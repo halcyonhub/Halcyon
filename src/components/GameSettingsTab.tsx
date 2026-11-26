@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { RotateCcw, Save, AlertCircle, FileCode2, Info } from "lucide-react";
+import { RotateCcw, Save, AlertCircle, FileCode2, Info, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import {
   DomainPickerField,
@@ -425,6 +425,54 @@ function SectionCard({
   );
 }
 
+function CollapsibleSectionCard({
+  title,
+  subtitle,
+  defaultOpen = false,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="row-interactive flex w-full items-center justify-between gap-3 rounded-xl px-4 py-3 text-left"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <ChevronDown
+            className={cn(
+              "h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)] transition-transform duration-200 ease-[var(--ease-out)]",
+              open ? "" : "-rotate-90"
+            )}
+          />
+          <span className="text-[13px] font-medium text-[var(--text-secondary)]">
+            {title}
+          </span>
+          {subtitle && (
+            <span className="text-[11.5px] text-[var(--text-subtle)] truncate">
+              · {subtitle}
+            </span>
+          )}
+        </div>
+        <span className="shrink-0 text-[11px] text-[var(--text-subtle)]">
+          {open ? "Hide" : "Show"}
+        </span>
+      </button>
+      <div className="collapsible-grid" data-open={open}>
+        <div className="border-t border-[var(--border-hairline)] divide-y divide-[var(--border-hairline)]">
+          {children}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function GameSettingsTab({ gameId }: { gameId: GameId }) {
   const meta = GAMES[gameId];
   const [loading, setLoading] = useState(true);
@@ -679,6 +727,12 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
                 checked={s.kazuha_pickup}
                 onToggle={() => patch({ kazuha_pickup: !s.kazuha_pickup })}
               />
+            </SectionCard>
+
+            <CollapsibleSectionCard
+              title="Advanced"
+              subtitle="Launch, overlay, capture mode & paths"
+            >
               <InputRow
                 title="Combat timeout (seconds)"
                 info="Maximum duration a single fight can run before BetterGI aborts and recovers."
@@ -687,9 +741,6 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
                 value={s.fight_timeout}
                 onChange={(v) => patch({ fight_timeout: Number(v) || 120 })}
               />
-            </SectionCard>
-
-            <SectionCard title="Launch, overlay & capture" accent={meta.accent}>
               <ToggleRow
                 title="Auto-enter game at title screen"
                 info="Clicks through the Celestia login door automatically after Genshin launches."
@@ -753,7 +804,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
                 value={s.install_path}
                 onChange={(v) => patch({ install_path: v })}
               />
-            </SectionCard>
+            </CollapsibleSectionCard>
           </div>
         );
       })()}
@@ -981,10 +1032,13 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
             </SectionCard>
 
-            <SectionCard title="General & launch" accent={meta.accent}>
+            <CollapsibleSectionCard
+              title="Advanced"
+              subtitle="After-finish action, overlay, failure handling & paths"
+            >
               <SelectRow
                 title="Action after run finishes"
-                info="What March7thAssistant should do once all Star Rail tasks complete."
+                info="Keep set to 'Do nothing' or 'Exit' when using Halcyon's 'Run all dailies' — Halcyon closes Star Rail automatically before moving to ZZZ, whereas Shutdown/Sleep here would power off your PC mid-queue."
                 value={s.after_finish}
                 options={HSR_AFTER_FINISH}
                 onChange={(v) => patch({ after_finish: v })}
@@ -1018,7 +1072,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
                 value={s.game_path}
                 onChange={(v) => patch({ game_path: v })}
               />
-            </SectionCard>
+            </CollapsibleSectionCard>
           </div>
         );
       })()}
@@ -1072,7 +1126,10 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
             </SectionCard>
 
-            <SectionCard title="Game & region" accent={meta.accent}>
+            <CollapsibleSectionCard
+              title="Advanced"
+              subtitle="Language, server region & game path"
+            >
               <SelectRow
                 title="Game language"
                 info="Must match the UI text language configured inside Zenless Zone Zero so OCR recognition works."
@@ -1102,7 +1159,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
                 value={s.game_path}
                 onChange={(v) => patch({ game_path: v })}
               />
-            </SectionCard>
+            </CollapsibleSectionCard>
           </div>
         );
       })()}

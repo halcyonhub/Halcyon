@@ -22,6 +22,7 @@ import {
   Zap,
   ChevronDown,
   AlertTriangle,
+  Info,
 } from "lucide-react";
 import type { AppPreferences } from "../lib/preferences";
 import inteyvatImg from "../assets/inteyvat.png";
@@ -1201,6 +1202,7 @@ function SettingSwitchRow({
   desc,
   checked,
   impact,
+  importantNote,
   disabled = false,
   overriddenLabel,
   onToggle,
@@ -1209,10 +1211,13 @@ function SettingSwitchRow({
   desc: string;
   checked: boolean;
   impact?: PerfImpactMeta;
+  importantNote?: string;
   disabled?: boolean;
   overriddenLabel?: string;
   onToggle: () => void;
 }) {
+  const [noteOpen, setNoteOpen] = useState(false);
+
   return (
     <div
       className={cn(
@@ -1220,11 +1225,29 @@ function SettingSwitchRow({
         disabled ? "opacity-45" : ""
       )}
     >
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[13.5px] font-medium text-[var(--text-primary)]">
             {title}
           </span>
+          {importantNote && (
+            <button
+              type="button"
+              onClick={() => setNoteOpen((o) => !o)}
+              title="Why this is important (click to read)"
+              aria-label={`Why ${title} is important`}
+              aria-expanded={noteOpen}
+              className={cn(
+                "btn-press inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10.5px] font-medium leading-none transition-colors duration-150",
+                noteOpen
+                  ? "border-amber-500/50 bg-amber-500/20 text-amber-400"
+                  : "border-amber-500/30 bg-amber-500/10 text-amber-500 hover:border-amber-500/50 hover:bg-amber-500/15"
+              )}
+            >
+              <Info className="h-3 w-3" />
+              <span>Important</span>
+            </button>
+          )}
           {impact && <PerfImpactTag impact={impact} />}
           {disabled && overriddenLabel && (
             <span className="inline-flex items-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-subtle)] leading-none">
@@ -1235,6 +1258,15 @@ function SettingSwitchRow({
         <div className="mt-0.5 text-[12px] text-[var(--text-muted)] leading-relaxed">
           {desc}
         </div>
+        {importantNote && (
+          <div className="collapsible-grid" data-open={noteOpen}>
+            <div>
+              <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                {importantNote}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
       <button
         type="button"
@@ -1785,6 +1817,7 @@ export function SettingsView({
                 <SettingSwitchRow
                   title="Start Halcyon with Windows (elevated)"
                   desc="Registers the HalcyonAutostart Task Scheduler entry so Halcyon launches automatically at sign-in with administrator privileges and no UAC prompt."
+                  importantNote="Why this is important: BetterGI, March7thAssistant, and OneDragon all need administrator privileges to send automated inputs to games and manage Windows Task Scheduler. Turning this on lets Halcyon start elevated silently at sign-in so scheduled dailies, bot updates, and one-click runs work reliably without UAC popups blocking them."
                   checked={autostart?.enabled ?? false}
                   disabled={savingAutostart}
                   onToggle={async () => {
