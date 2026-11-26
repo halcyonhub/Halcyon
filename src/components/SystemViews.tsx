@@ -1,0 +1,914 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import {
+  Search,
+  Terminal,
+  CheckCircle2,
+  XCircle,
+  RefreshCw,
+  ExternalLink,
+  Clock,
+  AlertCircle,
+  Languages,
+  ChevronDown,
+  Download,
+} from "lucide-react";
+import { ThinkingOrb } from "./ThinkingOrb";
+import { HalcyonLogo } from "./HalcyonLogo";
+import {
+  isTauriEnv,
+  launchBotUpdater,
+  readScreenshotBase64,
+  setSchedule,
+  type BotUpdateInfo,
+  type RunHistoryResponse,
+  type RunRecord,
+  type ScheduleInfo,
+  type ScreenshotEntry,
+} from "../lib/tauri";
+import {
+  GAMES,
+  GAME_LIST,
+  cn,
+  formatClockTime,
+  formatDuration,
+  type GameId,
+} from "../lib/utils";
+import { toast } from "sonner";
+
+/* ===========================
+   HISTORY VIEW
+=========================== */
+
+function GalleryCard({
+  entry,
+  onOpen,
+}: {
+  entry: ScreenshotEntry;
+  onOpen: (src: string, label: string, filePath?: string | null) => void;
+}) {
+  const [src, setSrc] = useState<string | null>(null);
+  const [visible, setVisible] = useState(false);
+  const ref = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setVisible(true);
+          obs.disconnect();
+        }
+      },
+      { rootMargin: "180px" }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    readScreenshotBase64(entry.path)
+      .then((d) => {
+        if (active) setSrc(d);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [entry.path, visible]);
+
+  const gameName =
+    entry.game in GAMES ? GAMES[entry.game as GameId].shortName : entry.game;
+  const accent =
+    entry.game in GAMES ? GAMES[entry.game as GameId].accent : "#8b8b99";
+
+  return (
+    <button
+      ref={ref}
+      type="button"
+      disabled={!src}
+      onClick={() =>
+        src && onOpen(src, `${gameName} · ${entry.timestamp_label}`, entry.path)
+      }
+      className="btn-press card-interactive group relative aspect-[16/10] w-full overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-left"
+    >
+      {src ? (
+        <img
+          src={src}
+          alt={`${gameName} ${entry.timestamp_label}`}
+          className="h-full w-full object-cover opacity-95 transition-opacity duration-150 group-hover:opacity-100"
+        />
+      ) : (
+        <div className="skeleton-box h-full w-full" aria-label="Loading capture" />
+      )}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-black/80 via-black/35 to-transparent px-2.5 py-2">
+        <span className="flex items-center gap-1.5 text-[11px] font-medium text-white">
+          <span
+            className="h-1.5 w-1.5 rounded-full"
+            style={{ backgroundColor: accent }}
+          />
+          {gameName}
+        </span>
+        <span className="font-mono-tech text-[10.5px] text-white/80">
+          {entry.timestamp_label}
+        </span>
+      </div>
+    </button>
+  );
+}
+
+interface HistoryViewProps {
+  history: RunHistoryResponse;
+  screenshots: ScreenshotEntry[];
+  onRefresh: () => void;
+  onOpenScreenshot: (src: string, label: string, filePath?: string | null) => void;
+  onViewRunLog: (run: RunRecord) => void;
+}
+
+export function HistoryView({
+  history,
+  screenshots,
+  onRefresh,
+  onOpenScreenshot,
+  onViewRunLog,
+}: HistoryViewProps) {
+  const [query, setQuery] = useState("");
+  const [gameFilter, setGameFilter] = useState<"all" | GameId>("all");
+  const [tab, setTab] = useState<"runs" | "screenshots">("runs");
+  const [shotLimit, setShotLimit] = useState(9);
+
+  const filteredRuns = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return history.runs.filter((run) => {
+      if (
+        gameFilter !== "all" &&
+        !run.results.some((r) => r.game === gameFilter)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      const hay = [
+        run.timestamp ?? "",
+        run.mode ?? "",
+        ...run.results.map(
+          (r) =>
+            `${r.game} ${r.display_name ?? ""} ${r.status} ${r.error ?? ""}`
+        ),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [history.runs, query, gameFilter]);
+
+  const filteredShots = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return screenshots.filter((s) => {
+      if (gameFilter !== "all" && s.game !== gameFilter) return false;
+      if (!q) return true;
+      return `${s.game} ${s.timestamp_label} ${s.filename}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [screenshots, query, gameFilter]);
+
+  return (
+    <div className="flex-1 overflow-y-auto px-7 py-6 animate-panel-enter">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-[22px] font-medium tracking-[-0.025em] text-[var(--text-primary)]">
+            History
+          </h1>
+          <p className="mt-1 text-[13px] text-[var(--text-muted)]">
+            Search past daily runs and browse completion screenshots across days.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={onRefresh}
+          className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+        >
+          <RefreshCw className="h-3 w-3" />
+          <span>Refresh</span>
+        </button>
+      </div>
+
+      {/* Search + filter bar */}
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="relative flex-1 min-w-[220px] max-w-[340px]">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-subtle)]" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter by game, date, or status..."
+            className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] pl-8 pr-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+          />
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
+            {(["all", "GenshinImpact", "StarRail", "ZenlessZoneZero"] as const).map(
+              (id) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setGameFilter(id)}
+                  className={cn(
+                    "btn-press rounded-md px-2.5 py-1 text-[11.5px] transition-colors duration-150",
+                    gameFilter === id
+                      ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  )}
+                >
+                  {id === "all" ? "All" : GAMES[id].shortName}
+                </button>
+              )
+            )}
+          </div>
+
+          <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
+            <button
+              type="button"
+              onClick={() => setTab("runs")}
+              className={cn(
+                "btn-press rounded-md px-2.5 py-1 text-[11.5px] transition-colors duration-150",
+                tab === "runs"
+                  ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              )}
+            >
+              Runs ({filteredRuns.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("screenshots")}
+              className={cn(
+                "btn-press rounded-md px-2.5 py-1 text-[11.5px] transition-colors duration-150",
+                tab === "screenshots"
+                  ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              )}
+            >
+              Captures ({filteredShots.length})
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {tab === "runs" ? (
+        <div className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)] overflow-hidden">
+          {filteredRuns.length === 0 ? (
+            <div className="px-4 py-10 text-center text-[13px] text-[var(--text-subtle)]">
+              No matching runs found.
+            </div>
+          ) : (
+            filteredRuns.map((run, idx) => {
+              const totalSec = run.results.reduce(
+                (acc, r) => acc + (r.duration_sec ?? 0),
+                0
+              );
+              const passed = run.results.filter(
+                (r) => r.status === "success"
+              ).length;
+              const total = run.results.length;
+              const allOk = run.exit_code === 0 && passed === total;
+
+              return (
+                <div
+                  key={`${run.timestamp ?? idx}-${idx}`}
+                  className="flex items-center justify-between gap-4 px-4 py-3 text-[12.5px]"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {allOk ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                    ) : (
+                      <XCircle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-[var(--text-primary)] truncate">
+                        {run.results.length > 0
+                          ? run.results
+                              .map((r) =>
+                                r.game in GAMES
+                                  ? GAMES[r.game as GameId].shortName
+                                  : r.display_name || r.game
+                              )
+                              .join(", ")
+                          : run.mode || "Daily run"}
+                      </div>
+                      <div className="text-[11.5px] text-[var(--text-subtle)]">
+                        {passed}/{total} completed
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3 shrink-0">
+                    <div className="font-mono-tech flex items-center gap-3.5 text-[11.5px] text-[var(--text-muted)]">
+                      <span>{formatDuration(totalSec)}</span>
+                      <span className="text-[var(--text-subtle)]">
+                        {formatClockTime(run.timestamp)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onViewRunLog(run)}
+                      className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                    >
+                      <Terminal className="h-3 w-3" />
+                      <span>View logs</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      ) : (
+        <div className="mt-4 pb-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            {filteredShots.length === 0 ? (
+              <div className="col-span-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-10 text-center text-[13px] text-[var(--text-subtle)]">
+                No matching completion captures found.
+              </div>
+            ) : (
+              filteredShots.slice(0, shotLimit).map((shot) => (
+                <GalleryCard
+                  key={shot.path}
+                  entry={shot}
+                  onOpen={onOpenScreenshot}
+                />
+              ))
+            )}
+          </div>
+          {filteredShots.length > shotLimit && (
+            <div className="mt-4 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setShotLimit((n) => n + 9)}
+                className="btn-press inline-flex h-8 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              >
+                Load more ({filteredShots.length - shotLimit} remaining)
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ===========================
+   SCHEDULE VIEW
+=========================== */
+
+type ServerRegion = "asia" | "europe" | "america";
+
+const REGION_OFFSET_HOURS: Record<ServerRegion, { label: string; utcOffset: number }> = {
+  asia: { label: "Asia (UTC+8)", utcOffset: 8 },
+  europe: { label: "Europe (UTC+1)", utcOffset: 1 },
+  america: { label: "America (UTC-5)", utcOffset: -5 },
+};
+
+function computeNextReset(utcOffsetHours: number, now: Date) {
+  // HoYoverse daily reset is 04:00 server time -> (4 - utcOffsetHours) UTC
+  const resetUtcHour = ((4 - utcOffsetHours) % 24 + 24) % 24;
+  const target = new Date(
+    Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate(),
+      resetUtcHour,
+      0,
+      0,
+      0
+    )
+  );
+  if (target.getTime() <= now.getTime()) {
+    target.setUTCDate(target.getUTCDate() + 1);
+  }
+  const diffSec = Math.max(0, Math.floor((target.getTime() - now.getTime()) / 1000));
+  const h = Math.floor(diffSec / 3600);
+  const m = Math.floor((diffSec % 3600) / 60);
+  const s = diffSec % 60;
+  return {
+    countdown: `${h}h ${m.toString().padStart(2, "0")}m ${s.toString().padStart(2, "0")}s`,
+    localTime: target.toLocaleTimeString(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+    }),
+  };
+}
+
+interface ScheduleViewProps {
+  schedule: ScheduleInfo | null;
+  onScheduleUpdated: (next: ScheduleInfo) => void;
+}
+
+export function ScheduleView({
+  schedule,
+  onScheduleUpdated,
+}: ScheduleViewProps) {
+  const [region, setRegion] = useState<ServerRegion>(() => {
+    const saved = localStorage.getItem("halcyon.region.v1");
+    if (saved === "asia" || saved === "europe" || saved === "america") return saved;
+    return "asia";
+  });
+  const [now, setNow] = useState(() => new Date());
+  const [mode, setMode] = useState<"daily" | "logon" | "manual">(
+    schedule?.mode ?? "daily"
+  );
+  const [time, setTime] = useState(schedule?.time ?? "04:00");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    if (schedule) {
+      setMode(schedule.mode);
+      if (schedule.time) setTime(schedule.time);
+    }
+  }, [schedule]);
+
+  const handleRegionChange = (next: ServerRegion) => {
+    setRegion(next);
+    localStorage.setItem("halcyon.region.v1", next);
+  };
+
+  const resetInfo = computeNextReset(REGION_OFFSET_HOURS[region].utcOffset, now);
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const updated = await setSchedule(mode, time);
+      onScheduleUpdated(updated);
+      toast.success("Schedule updated in Windows Task Scheduler");
+    } catch (err) {
+      toast.error(
+        typeof err === "string"
+          ? err
+          : "Could not update Windows Task Scheduler"
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="flex-1 overflow-y-auto px-7 py-6 animate-panel-enter">
+      <div className="max-w-[740px]">
+        <h1 className="text-[22px] font-medium tracking-[-0.025em] text-[var(--text-primary)]">
+          Schedule
+        </h1>
+        <p className="mt-1 text-[13px] text-[var(--text-muted)]">
+          Server daily reset countdowns and automatic Windows Task Scheduler timing.
+        </p>
+
+        {/* Server reset countdowns */}
+        <section className="mt-6 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                Daily server resets
+              </h2>
+              <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                Resets at 04:00 server time ({resetInfo.localTime} your local time)
+              </p>
+            </div>
+
+            <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-0.5">
+              {(["asia", "europe", "america"] as const).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => handleRegionChange(r)}
+                  className={cn(
+                    "btn-press rounded-md px-2.5 py-1 text-[11.5px] transition-colors duration-150",
+                    region === r
+                      ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  )}
+                >
+                  {REGION_OFFSET_HOURS[r].label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {GAME_LIST.map((game) => (
+              <div
+                key={game.id}
+                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5"
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: game.accent }}
+                  />
+                  <span className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                    {game.shortName}
+                  </span>
+                </div>
+                <div className="font-mono-tech mt-3 text-[18px] font-medium tracking-[-0.02em] text-[var(--text-primary)]">
+                  {resetInfo.countdown}
+                </div>
+                <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--text-subtle)]">
+                  <Clock className="h-3 w-3" />
+                  <span>Next reset · {resetInfo.localTime}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Task Scheduler config */}
+        <section className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                Automatic run schedule
+              </h2>
+              <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                Windows Task Scheduler job{" "}
+                <span className="font-mono-tech text-[var(--text-secondary)]">
+                  HermesGachaDailies
+                </span>
+              </p>
+            </div>
+            {schedule?.state && (
+              <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11.5px] text-[var(--text-secondary)]">
+                {schedule.state}
+              </span>
+            )}
+          </div>
+
+          <div className="mt-4 grid grid-cols-3 gap-2">
+            {(
+              [
+                { id: "daily", label: "Every day" },
+                { id: "logon", label: "At sign-in" },
+                { id: "manual", label: "Manual only" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setMode(opt.id)}
+                className={cn(
+                  "btn-press h-9 rounded-lg border text-[12.5px] font-medium transition-colors duration-150",
+                  mode === opt.id
+                    ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]"
+                    : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {mode === "daily" && (
+            <div className="mt-3 flex items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
+              <span className="text-[12.5px] text-[var(--text-secondary)]">
+                Daily start time
+              </span>
+              <input
+                type="time"
+                value={time}
+                onChange={(e) => setTime(e.target.value)}
+                className="font-mono-tech rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12.5px] text-[var(--text-primary)] outline-none"
+              />
+            </div>
+          )}
+
+          <div className="mt-4 flex justify-end">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleSave}
+              className="btn-press inline-flex h-8 items-center rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+            >
+              {saving ? "Saving..." : "Save schedule"}
+            </button>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+/* ===========================
+   UPDATES VIEW
+=========================== */
+
+interface UpdatesViewProps {
+  updates: BotUpdateInfo[] | null;
+  checking: boolean;
+  autoTranslate: boolean;
+  onCheckUpdates: () => void;
+}
+
+export function UpdatesView({
+  updates,
+  checking,
+  autoTranslate,
+  onCheckUpdates,
+}: UpdatesViewProps) {
+  const [showOriginal, setShowOriginal] = useState<Record<string, boolean>>({});
+  const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
+
+  const toggleOriginal = (id: string) => {
+    setShowOriginal((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const isExpanded = (bot: BotUpdateInfo) => {
+    if (bot.id in expandedCards) return expandedCards[bot.id];
+    // Updates available default to expanded; up-to-date default to collapsed
+    return bot.update_available;
+  };
+
+  const toggleExpand = (bot: BotUpdateInfo) => {
+    const current = isExpanded(bot);
+    setExpandedCards((prev) => ({ ...prev, [bot.id]: !current }));
+  };
+
+  const handleOpenRelease = async (url: string) => {
+    try {
+      if (isTauriEnv()) {
+        await openUrl(url);
+      } else {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    } catch {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  };
+
+  const handleRunUpdater = async (bot: BotUpdateInfo) => {
+    try {
+      const msg = await launchBotUpdater(bot.id);
+      toast.success(msg);
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : `Could not launch ${bot.bot_name} updater`);
+    }
+  };
+
+  const needsUpdate = (updates ?? []).filter((b) => b.update_available);
+  const upToDate = (updates ?? []).filter((b) => !b.update_available);
+
+  const renderBotCard = (bot: BotUpdateInfo) => {
+    const accent = bot.id in GAMES ? GAMES[bot.id as GameId].accent : "#8b8b99";
+    const expanded = isExpanded(bot);
+    const useOriginal = showOriginal[bot.id] ?? !autoTranslate;
+
+    return (
+      <div
+        key={bot.id}
+        className="card-interactive rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden"
+      >
+        <div className="flex items-center justify-between gap-4 p-4">
+          <button
+            type="button"
+            onClick={() => toggleExpand(bot)}
+            className="flex flex-1 items-start gap-3 text-left min-w-0"
+          >
+            <ChevronDown
+              className={cn(
+                "mt-1 h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)] transition-transform duration-150",
+                expanded ? "" : "-rotate-90"
+              )}
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: accent }}
+                />
+                <span className="text-[14px] font-medium text-[var(--text-primary)]">
+                  {bot.bot_name}
+                </span>
+                <span className="text-[12px] text-[var(--text-subtle)]">
+                  {bot.game_name}
+                </span>
+              </div>
+
+              <div className="font-mono-tech mt-1.5 flex flex-wrap items-center gap-3 text-[12px]">
+                <span className="text-[var(--text-muted)]">
+                  Installed:{" "}
+                  <span className="text-[var(--text-primary)]">
+                    {bot.installed_version ?? "Unknown"}
+                  </span>
+                </span>
+                <span className="text-[var(--text-muted)]">
+                  Latest:{" "}
+                  <span className="text-[var(--text-primary)]">
+                    {bot.latest_version ?? "—"}
+                  </span>
+                </span>
+                {bot.published_at && (
+                  <span className="text-[var(--text-subtle)]">
+                    {formatClockTime(bot.published_at)}
+                  </span>
+                )}
+              </div>
+            </div>
+          </button>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {bot.error ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11.5px] text-amber-500">
+                <AlertCircle className="h-3 w-3" />
+                Offline
+              </span>
+            ) : bot.update_available ? (
+              <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11.5px] text-amber-500">
+                Update available
+              </span>
+            ) : bot.latest_version ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11.5px] text-emerald-500">
+                <CheckCircle2 className="h-3 w-3" />
+                Up to date
+              </span>
+            ) : null}
+
+            {bot.update_available && (
+              <button
+                type="button"
+                onClick={() => handleRunUpdater(bot)}
+                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
+              >
+                <Download className="h-3 w-3" />
+                <span>Update</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => handleOpenRelease(bot.release_url)}
+              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            >
+              <span>Release</span>
+              <ExternalLink className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+
+        {expanded && (bot.error || bot.notes_en || bot.notes) && (
+          <div className="border-t border-[var(--border-subtle)] px-4 pb-4 pt-3">
+            {bot.error && (
+              <div className="text-[12px] text-amber-500/90">{bot.error}</div>
+            )}
+
+            {(bot.notes_en || bot.notes) && (
+              <div>
+                {bot.notes_en && bot.notes && (
+                  <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--text-subtle)]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Languages className="h-3 w-3" />
+                      <span>
+                        {useOriginal
+                          ? "Original release notes"
+                          : "Auto-translated to English"}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => toggleOriginal(bot.id)}
+                      className="btn-press text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline underline-offset-2"
+                    >
+                      {useOriginal ? "Show English" : "Show original"}
+                    </button>
+                  </div>
+                )}
+                <pre className="font-mono-tech max-h-[140px] overflow-y-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-2.5 text-[11px] leading-relaxed text-[var(--text-muted)] whitespace-pre-wrap break-words m-0">
+                  {useOriginal ? bot.notes : bot.notes_en ?? bot.notes}
+                </pre>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="flex-1 overflow-y-auto px-7 py-6 animate-panel-enter">
+      <div className="max-w-[740px]">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h1 className="text-[22px] font-medium tracking-[-0.025em] text-[var(--text-primary)]">
+              Updates
+            </h1>
+            <p className="mt-1 text-[13px] text-[var(--text-muted)]">
+              Check Halcyon and your automation bots against the latest releases.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={checking}
+            onClick={onCheckUpdates}
+            className="btn-press inline-flex h-9 items-center gap-2 rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-50"
+          >
+            {checking ? (
+              <>
+                <ThinkingOrb variant="braille" color="currentColor" />
+                <span>Checking...</span>
+              </>
+            ) : (
+              <>
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Check for updates</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* Halcyon App status card */}
+        <section className="mt-6 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <HalcyonLogo size={32} />
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="font-brand text-[14.5px] font-semibold text-[var(--text-primary)]">
+                  Halcyon
+                </span>
+                <span className="font-mono-tech text-[11.5px] text-[var(--text-muted)]">
+                  v0.1.0
+                </span>
+              </div>
+              <div className="text-[12px] text-[var(--text-subtle)]">
+                Desktop hub · Local development build
+              </div>
+            </div>
+          </div>
+
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11.5px] text-emerald-500">
+            <CheckCircle2 className="h-3 w-3" />
+            Up to date
+          </span>
+        </section>
+
+        {/* Bot Releases */}
+        <div className="mt-6 space-y-5 pb-6">
+          {checking && !updates ? (
+            <div className="space-y-3">
+              {[0, 1, 2].map((n) => (
+                <div
+                  key={n}
+                  className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-3"
+                >
+                  <div className="flex items-start justify-between">
+                    <div className="space-y-2">
+                      <div className="skeleton-box h-4 w-40 rounded" />
+                      <div className="skeleton-box h-3 w-56 rounded" />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="skeleton-box h-6 w-20 rounded-full" />
+                      <div className="skeleton-box h-8 w-20 rounded-lg" />
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 space-y-2">
+                    <div className="skeleton-box h-3 w-5/6 rounded" />
+                    <div className="skeleton-box h-3 w-2/3 rounded" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : !updates ? (
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-5 py-10 text-center text-[13px] text-[var(--text-muted)]">
+              Click Check for updates to compare your installed bots with GitHub Releases.
+            </div>
+          ) : (
+            <>
+              {needsUpdate.length > 0 && (
+                <div>
+                  <div className="mb-2.5 text-[11px] font-medium tracking-[0.06em] uppercase text-[var(--text-subtle)]">
+                    Updates available ({needsUpdate.length})
+                  </div>
+                  <div className="space-y-3">{needsUpdate.map(renderBotCard)}</div>
+                </div>
+              )}
+
+              {upToDate.length > 0 && (
+                <div>
+                  <div className="mb-2.5 text-[11px] font-medium tracking-[0.06em] uppercase text-[var(--text-subtle)]">
+                    Up to date ({upToDate.length})
+                  </div>
+                  <div className="space-y-2.5">{upToDate.map(renderBotCard)}</div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

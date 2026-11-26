@@ -1,51 +1,1092 @@
-import { useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
-import "./App.css";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  LayoutGrid,
+  Settings as SettingsIcon,
+  X,
+  Copy,
+  Check,
+  Search,
+  History,
+  Clock,
+  ArrowDownCircle,
+  FolderOpen,
+  AlertCircle,
+  ChevronDown,
+} from "lucide-react";
+import { Toaster, toast } from "sonner";
+import { Titlebar } from "./components/Titlebar";
+import { Onboarding } from "./components/Onboarding";
+import {
+  DEFAULT_OVERVIEW_SECTIONS,
+  GameDetailView,
+  OverviewView,
+  SettingsView,
+  type AppPreferences,
+  type OverviewSectionConfig,
+  type ThemePreference,
+} from "./components/HubViews";
+import {
+  HistoryView,
+  ScheduleView,
+  UpdatesView,
+} from "./components/SystemViews";
+import { ComingSoonView } from "./components/ComingSoonView";
+import { CommandPalette, type CommandPage } from "./components/CommandPalette";
+import { ImageLightbox } from "./components/ImageLightbox";
+import { ThinkingOrb } from "./components/ThinkingOrb";
+import { DitherTexture, SidebarPillDither } from "./components/DitherTexture";
+import {
+  checkBotUpdates,
+  cleanupProcesses,
+  getRunHistory,
+  getRunnerStatus,
+  getSchedule,
+  listScreenshots,
+  onRunnerLog,
+  onRunnerState,
+  openAutomationFolder,
+  readBotLog,
+  readRunLog,
+  runDailies,
+  scanEnvironment,
+  stopDailies,
+  type BotUpdateInfo,
+  type EnvironmentScan,
+  type RunHistoryResponse,
+  type RunRecord,
+  type RunnerLogEvent,
+  type ScheduleInfo,
+  type ScreenshotEntry,
+} from "./lib/tauri";
+import {
+  COMING_SOON_GAMES,
+  COMING_SOON_LIST,
+  GAMES,
+  GAME_LIST,
+  cn,
+  type ComingSoonGameId,
+  type GameId,
+} from "./lib/utils";
 
-function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+const STORAGE_ONBOARDED = "halcyon.onboarded.v1";
+const STORAGE_GAMES = "halcyon.games.v1";
+const STORAGE_PINNED = "halcyon.pinned.v1";
+const STORAGE_SECTIONS = "halcyon.overview.sections.v1";
+const STORAGE_THEME = "halcyon.theme.v1";
+const STORAGE_COLLAPSED = "halcyon.sidebar.collapsed.v1";
+const STORAGE_STATUS_COLLAPSED = "halcyon.statusCard.collapsed.v1";
+const STORAGE_PREFS = "halcyon.prefs.v1";
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
+function loadPrefs(): AppPreferences {
+  try {
+    const raw = localStorage.getItem(STORAGE_PREFS);
+    if (raw) {
+      return {
+        checkUpdatesOnLaunch: true,
+        autoTranslateNotes: true,
+        notifyOnFinish: true,
+        ...(JSON.parse(raw) as Partial<AppPreferences>),
+      };
+    }
+  } catch {
+    // ignore
   }
+  return {
+    checkUpdatesOnLaunch: true,
+    autoTranslateNotes: true,
+    notifyOnFinish: true,
+  };
+}
 
+function loadEnabledGames(): GameId[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_GAMES);
+    if (raw) {
+      const parsed = JSON.parse(raw) as GameId[];
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return ["GenshinImpact", "StarRail", "ZenlessZoneZero"];
+}
+
+function loadPinnedGames(): GameId[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_PINNED);
+    if (raw) {
+      const parsed = JSON.parse(raw) as GameId[];
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return ["GenshinImpact", "StarRail", "ZenlessZoneZero"];
+}
+
+function loadOverviewSections(): OverviewSectionConfig[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_SECTIONS);
+    if (raw) {
+      const parsed = JSON.parse(raw) as OverviewSectionConfig[];
+      if (Array.isArray(parsed) && parsed.length === DEFAULT_OVERVIEW_SECTIONS.length) {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_OVERVIEW_SECTIONS;
+}
+
+function loadCollapsedGroups(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(STORAGE_COLLAPSED);
+    if (raw) return JSON.parse(raw) as Record<string, boolean>;
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function loadTheme(): ThemePreference {
+  const saved = localStorage.getItem(STORAGE_THEME);
+  if (saved === "dark" || saved === "light" || saved === "system") return saved;
+  return "dark";
+}
+
+function isSameLocalDay(iso?: string | null): boolean {
+  if (!iso) return false;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return false;
+  const now = new Date();
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
-
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
-
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
-    </main>
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
   );
 }
 
-export default App;
+function computeNextScheduleLabel(schedule: ScheduleInfo | null): string {
+  if (!schedule) return "Checking schedule...";
+  if (schedule.mode === "manual") return "Manual runs only";
+  if (schedule.mode === "logon") return "Runs at sign-in";
+  const [hh, mm] = (schedule.time || "04:00").split(":").map(Number);
+  if (Number.isNaN(hh) || Number.isNaN(mm)) return `Daily at ${schedule.time}`;
+  const now = new Date();
+  const next = new Date(now);
+  next.setHours(hh, mm, 0, 0);
+  if (next.getTime() <= now.getTime()) {
+    next.setDate(next.getDate() + 1);
+  }
+  const diffMin = Math.max(1, Math.round((next.getTime() - now.getTime()) / 60000));
+  const h = Math.floor(diffMin / 60);
+  const m = diffMin % 60;
+  return `Next · ${schedule.time} (in ${h}h ${m}m)`;
+}
+
+function isComingSoonPage(p: CommandPage): p is ComingSoonGameId {
+  return p in COMING_SOON_GAMES;
+}
+
+export default function App() {
+  const [theme, setTheme] = useState<ThemePreference>(loadTheme);
+  const [resolvedTheme, setResolvedTheme] = useState<"dark" | "light">("dark");
+  const [onboarded, setOnboarded] = useState<boolean>(
+    () => localStorage.getItem(STORAGE_ONBOARDED) === "true"
+  );
+  const [enabledGames, setEnabledGames] = useState<GameId[]>(loadEnabledGames);
+  const [pinnedGames, setPinnedGames] = useState<GameId[]>(loadPinnedGames);
+  const [overviewSections, setOverviewSections] =
+    useState<OverviewSectionConfig[]>(loadOverviewSections);
+  const [collapsedGroups, setCollapsedGroups] =
+    useState<Record<string, boolean>>(loadCollapsedGroups);
+  const [statusCollapsed, setStatusCollapsed] = useState<boolean>(
+    () => localStorage.getItem(STORAGE_STATUS_COLLAPSED) === "true"
+  );
+  const [prefs, setPrefs] = useState<AppPreferences>(loadPrefs);
+
+  const [page, setPage] = useState<CommandPage>("overview");
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
+
+  const [scan, setScan] = useState<EnvironmentScan | null>(null);
+  const [history, setHistory] = useState<RunHistoryResponse>({
+    latest: null,
+    runs: [],
+  });
+  const [screenshots, setScreenshots] = useState<ScreenshotEntry[]>([]);
+  const [schedule, setSchedule] = useState<ScheduleInfo | null>(null);
+  const [updates, setUpdates] = useState<BotUpdateInfo[] | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+
+  const [activeRunGame, setActiveRunGame] = useState<string | null>(null);
+  const [logs, setLogs] = useState<RunnerLogEvent[]>([]);
+  const [lightbox, setLightbox] = useState<{
+    src: string;
+    label: string;
+    filePath?: string | null;
+  } | null>(null);
+  const [logModal, setLogModal] = useState<{
+    title: string;
+    path: string;
+    content: string;
+    loading: boolean;
+  } | null>(null);
+  const [copiedLog, setCopiedLog] = useState(false);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      const next: "dark" | "light" =
+        theme === "system" ? (mq.matches ? "dark" : "light") : theme;
+      setResolvedTheme(next);
+      document.documentElement.dataset.theme = next;
+    };
+    apply();
+    localStorage.setItem(STORAGE_THEME, theme);
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [theme]);
+
+  const handleToggleTheme = () => {
+    setTheme(resolvedTheme === "dark" ? "light" : "dark");
+  };
+
+  const toggleGroup = (key: string) => {
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      localStorage.setItem(STORAGE_COLLAPSED, JSON.stringify(next));
+      return next;
+    });
+  };
+
+  const toggleStatusCollapsed = () => {
+    setStatusCollapsed((prev) => {
+      const next = !prev;
+      localStorage.setItem(STORAGE_STATUS_COLLAPSED, String(next));
+      return next;
+    });
+  };
+
+  const handleTogglePin = (id: GameId) => {
+    setPinnedGames((prev) => {
+      const exists = prev.includes(id);
+      const next = exists ? prev.filter((g) => g !== id) : [...prev, id];
+      localStorage.setItem(STORAGE_PINNED, JSON.stringify(next));
+      toast.message(
+        exists
+          ? `Unpinned ${GAMES[id].shortName} from Overview`
+          : `Pinned ${GAMES[id].shortName} to Overview`
+      );
+      return next;
+    });
+  };
+
+  const handleChangePrefs = (patch: Partial<AppPreferences>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      localStorage.setItem(STORAGE_PREFS, JSON.stringify(next));
+      return next;
+    });
+  };
+
+  const handleChangeSections = (next: OverviewSectionConfig[]) => {
+    setOverviewSections(next);
+    localStorage.setItem(STORAGE_SECTIONS, JSON.stringify(next));
+  };
+
+  const refreshData = useCallback(async () => {
+    try {
+      const [env, hist, shots, sched, status] = await Promise.all([
+        scanEnvironment(),
+        getRunHistory(),
+        listScreenshots(),
+        getSchedule(),
+        getRunnerStatus(),
+      ]);
+      setScan(env);
+      setHistory(hist);
+      setScreenshots(shots);
+      setSchedule(sched);
+      setActiveRunGame(status?.game ?? null);
+    } finally {
+      setInitialLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshData();
+  }, [refreshData]);
+
+  useEffect(() => {
+    let unlistenLog: (() => void) | undefined;
+    let unlistenState: (() => void) | undefined;
+
+    onRunnerLog((ev) => {
+      setLogs((prev) => [...prev.slice(-240), ev]);
+    }).then((fn) => {
+      unlistenLog = fn;
+    });
+
+    onRunnerState((ev) => {
+      if (ev.running) {
+        setActiveRunGame(ev.game ?? "All");
+      } else {
+        setActiveRunGame(null);
+        if (ev.message) {
+          if (ev.exit_code === 0) {
+            toast.success(ev.message);
+          } else {
+            toast.message(ev.message);
+          }
+        }
+        getRunHistory().then(setHistory).catch(() => {});
+        listScreenshots().then(setScreenshots).catch(() => {});
+        scanEnvironment().then(setScan).catch(() => {});
+      }
+    }).then((fn) => {
+      unlistenState = fn;
+    });
+
+    return () => {
+      unlistenLog?.();
+      unlistenState?.();
+    };
+  }, []);
+
+  const handleCheckUpdates = useCallback(async () => {
+    setCheckingUpdates(true);
+    try {
+      const res = await checkBotUpdates();
+      setUpdates(res);
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : "Could not check for updates");
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }, []);
+
+  // Silent background check on launch if enabled so Titlebar pill appears automatically
+  useEffect(() => {
+    if (onboarded && prefs.checkUpdatesOnLaunch && updates === null && !checkingUpdates) {
+      handleCheckUpdates();
+    }
+  }, [onboarded, prefs.checkUpdatesOnLaunch, updates, checkingUpdates, handleCheckUpdates]);
+
+  useEffect(() => {
+    if (page === "updates" && updates === null && !checkingUpdates) {
+      handleCheckUpdates();
+    }
+  }, [page, updates, checkingUpdates, handleCheckUpdates]);
+
+  const handleCompleteOnboarding = (selected: GameId[]) => {
+    localStorage.setItem(STORAGE_ONBOARDED, "true");
+    localStorage.setItem(STORAGE_GAMES, JSON.stringify(selected));
+    localStorage.setItem(STORAGE_PINNED, JSON.stringify(selected));
+    setEnabledGames(selected);
+    setPinnedGames(selected);
+    setOnboarded(true);
+    setPage("overview");
+    refreshData();
+  };
+
+  const handleReplayOnboarding = () => {
+    setOnboarded(false);
+  };
+
+  const handleToggleGame = (id: GameId) => {
+    setEnabledGames((prev) => {
+      const exists = prev.includes(id);
+      const next = exists ? prev.filter((g) => g !== id) : [...prev, id];
+      if (next.length === 0) {
+        toast.message("Keep at least one game enabled");
+        return prev;
+      }
+      localStorage.setItem(STORAGE_GAMES, JSON.stringify(next));
+      if (page === id && !next.includes(id)) {
+        setPage("overview");
+      }
+      return next;
+    });
+  };
+
+  const handleRun = async (target: "All" | GameId) => {
+    setLogs([]);
+    try {
+      await runDailies(target);
+      toast.message(
+        target === "All"
+          ? "Started all dailies"
+          : `Started ${GAMES[target].shortName} dailies`
+      );
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : "Failed to start dailies");
+    }
+  };
+
+  const handleStop = async () => {
+    try {
+      await stopDailies();
+      toast.message("Stopped active run");
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : "Failed to stop run");
+    }
+  };
+
+  const handleCleanup = async () => {
+    const id = toast.loading("Cleaning up leftover game processes...");
+    try {
+      await cleanupProcesses();
+      toast.success("Cleanup complete", { id });
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : "Cleanup failed", { id });
+    }
+  };
+
+  const handleOpenFolder = async () => {
+    try {
+      await openAutomationFolder();
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : "Could not open C:\\Automation");
+    }
+  };
+
+  const handleViewRunLog = async (run: RunRecord) => {
+    const title = `Run log · ${
+      run.timestamp ? new Date(run.timestamp).toLocaleString() : "Recent run"
+    }`;
+    setCopiedLog(false);
+    if (run.log_file) {
+      setLogModal({ title, path: run.log_file, content: "", loading: true });
+      try {
+        const res = await readRunLog(run.log_file);
+        setLogModal({ title, path: res.path, content: res.content, loading: false });
+      } catch (err) {
+        setLogModal({
+          title,
+          path: run.log_file,
+          content: typeof err === "string" ? err : JSON.stringify(run, null, 2),
+          loading: false,
+        });
+      }
+    } else {
+      setLogModal({
+        title,
+        path: "C:\\Automation\\logs",
+        content: JSON.stringify(run, null, 2),
+        loading: false,
+      });
+    }
+  };
+
+  const handleViewBotLog = async (gameId: GameId) => {
+    const meta = GAMES[gameId];
+    const title = `${meta.name} · ${meta.botName} log`;
+    setCopiedLog(false);
+    setLogModal({ title, path: "Loading...", content: "", loading: true });
+    try {
+      const res = await readBotLog(gameId);
+      setLogModal({ title, path: res.path, content: res.content, loading: false });
+    } catch (err) {
+      setLogModal({
+        title,
+        path: "Not found",
+        content: typeof err === "string" ? err : "Could not read bot log file.",
+        loading: false,
+      });
+    }
+  };
+
+  const handleCopyLog = async () => {
+    if (!logModal?.content) return;
+    try {
+      await navigator.clipboard.writeText(logModal.content);
+      setCopiedLog(true);
+      window.setTimeout(() => setCopiedLog(false), 1800);
+    } catch {
+      toast.error("Could not copy to clipboard");
+    }
+  };
+
+  const todayStatusByGame = useMemo(() => {
+    const map: Partial<Record<GameId, "success" | "failed">> = {};
+    const allRuns = [
+      ...(history.latest ? [history.latest] : []),
+      ...history.runs,
+    ];
+    for (const run of allRuns) {
+      if (!isSameLocalDay(run.timestamp)) continue;
+      for (const res of run.results) {
+        const id = res.game as GameId;
+        if (!(id in GAMES) || map[id]) continue;
+        map[id] = res.status === "success" ? "success" : "failed";
+      }
+    }
+    return map;
+  }, [history]);
+
+  const sidebarGames = GAME_LIST.filter((g) => enabledGames.includes(g.id));
+  const completedTodayCount = sidebarGames.filter(
+    (g) => todayStatusByGame[g.id] === "success"
+  ).length;
+  const progressPct =
+    sidebarGames.length > 0
+      ? Math.round((completedTodayCount / sidebarGames.length) * 100)
+      : 0;
+  const updatesCount = updates?.filter((u) => u.update_available).length ?? 0;
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <Toaster
+        theme={resolvedTheme}
+        position="bottom-right"
+        toastOptions={{
+          style: {
+            background: "var(--bg-surface)",
+            border: "1px solid var(--border-strong)",
+            color: "var(--text-primary)",
+          },
+        }}
+      />
+
+      <Titlebar
+        activeRunGame={activeRunGame}
+        resolvedTheme={resolvedTheme}
+        onToggleTheme={handleToggleTheme}
+        onClickBrand={() => {
+          if (onboarded) setPage("overview");
+        }}
+        onClickActivePill={() => {
+          if (!onboarded) return;
+          if (activeRunGame && activeRunGame in GAMES) {
+            setPage(activeRunGame as GameId);
+          } else {
+            setPage("overview");
+          }
+        }}
+      />
+
+      {!onboarded ? (
+        <Onboarding onComplete={handleCompleteOnboarding} />
+      ) : (
+        <div className="flex flex-1 min-h-0">
+          {/* Linear-style Left Sidebar */}
+          <aside className="relative w-[232px] shrink-0 flex flex-col justify-between border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-2.5 py-2.5 overflow-hidden">
+            {/* Organic Ask-style dithered texture at the bottom of the sidebar */}
+            <DitherTexture
+              variant="sidebar"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-32 w-full"
+            />
+
+            <div className="relative z-10 flex flex-col min-h-0 overflow-y-auto pr-0.5">
+              {/* Top Quick Action: Ctrl+K Command Palette trigger */}
+              <button
+                type="button"
+                onClick={() => setCmdOpen(true)}
+                className="btn-press mb-3 flex h-8 w-full shrink-0 items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[12px] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              >
+                <span className="flex items-center gap-2">
+                  <Search className="h-3.5 w-3.5" />
+                  <span>Quick actions...</span>
+                </span>
+                <kbd className="font-mono-tech rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] text-[var(--text-subtle)]">
+                  Ctrl K
+                </kbd>
+              </button>
+
+              <nav className="space-y-3.5">
+                {/* HUB (Overview, History, Schedule) */}
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup("hub")}
+                    className="group flex w-full items-center justify-between px-2.5 pb-1 text-[10px] font-medium tracking-[0.06em] uppercase text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
+                  >
+                    <span>Hub</span>
+                    <ChevronDown
+                      className={cn(
+                        "h-3 w-3 transition-transform duration-150",
+                        collapsedGroups.hub ? "-rotate-90" : ""
+                      )}
+                    />
+                  </button>
+                  {!collapsedGroups.hub && (
+                    <div className="space-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setPage("overview")}
+                        className={cn(
+                          "btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px]",
+                          page === "overview"
+                            ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
+                            : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                        )}
+                      >
+                        <LayoutGrid className="h-3.5 w-3.5" />
+                        <span>Overview</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setPage("history")}
+                        className={cn(
+                          "btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px]",
+                          page === "history"
+                            ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
+                            : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                        )}
+                      >
+                        <History className="h-3.5 w-3.5" />
+                        <span>History</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setPage("schedule")}
+                        className={cn(
+                          "btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px]",
+                          page === "schedule"
+                            ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
+                            : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                        )}
+                      >
+                        <Clock className="h-3.5 w-3.5" />
+                        <span>Schedule</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* GAMES */}
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup("games")}
+                    className="group flex w-full items-center justify-between px-2.5 pb-1 text-[10px] font-medium tracking-[0.06em] uppercase text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
+                  >
+                    <span>Games</span>
+                    <ChevronDown
+                      className={cn(
+                        "h-3 w-3 transition-transform duration-150",
+                        collapsedGroups.games ? "-rotate-90" : ""
+                      )}
+                    />
+                  </button>
+                  {!collapsedGroups.games && (
+                    <div className="space-y-0.5">
+                      {sidebarGames.map((game) => {
+                        const active = page === game.id;
+                        const isRunningThis =
+                          activeRunGame === game.id || activeRunGame === "All";
+                        const todayStatus = todayStatusByGame[game.id];
+
+                        return (
+                          <button
+                            key={game.id}
+                            type="button"
+                            onClick={() => setPage(game.id)}
+                            className={cn(
+                              "btn-press relative overflow-hidden flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px]",
+                              active
+                                ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
+                                : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                            )}
+                          >
+                            {active && (
+                              <SidebarPillDither
+                                gameId={game.id}
+                                accent={game.accent}
+                                className="pointer-events-none absolute inset-0 h-full w-full"
+                              />
+                            )}
+
+                            <span className="relative z-10 flex items-center gap-2.5 truncate">
+                              <span
+                                className="h-2 w-2 shrink-0 rounded-full"
+                                style={{
+                                  backgroundColor:
+                                    active || isRunningThis
+                                      ? game.accent
+                                      : "var(--border-strong)",
+                                }}
+                              />
+                              <span className="truncate">{game.name}</span>
+                            </span>
+
+                            <span className="relative z-10 shrink-0 ml-1.5 flex items-center">
+                              {isRunningThis ? (
+                                <ThinkingOrb variant="braille" color={game.accent} />
+                              ) : todayStatus === "success" ? (
+                                <Check
+                                  className="h-3.5 w-3.5 text-emerald-500"
+                                  aria-label="Completed today"
+                                />
+                              ) : todayStatus === "failed" ? (
+                                <AlertCircle
+                                  className="h-3.5 w-3.5 text-amber-500"
+                                  aria-label="Needs attention"
+                                />
+                              ) : null}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* COMING SOON */}
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup("comingSoon")}
+                    className="group flex w-full items-center justify-between px-2.5 pb-1 text-[10px] font-medium tracking-[0.06em] uppercase text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
+                  >
+                    <span>Coming soon</span>
+                    <ChevronDown
+                      className={cn(
+                        "h-3 w-3 transition-transform duration-150",
+                        collapsedGroups.comingSoon ? "-rotate-90" : ""
+                      )}
+                    />
+                  </button>
+                  {!collapsedGroups.comingSoon && (
+                    <div className="space-y-0.5">
+                      {COMING_SOON_LIST.map((game) => {
+                        const active = page === game.id;
+                        return (
+                          <button
+                            key={game.id}
+                            type="button"
+                            onClick={() => setPage(game.id)}
+                            className={cn(
+                              "btn-press relative overflow-hidden flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px]",
+                              active
+                                ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
+                                : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                            )}
+                          >
+                            {active && (
+                              <SidebarPillDither
+                                gameId={game.id}
+                                accent={game.accent}
+                                className="pointer-events-none absolute inset-0 h-full w-full"
+                              />
+                            )}
+
+                            <span className="relative z-10 flex items-center gap-2.5 truncate">
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full opacity-80"
+                                style={{
+                                  backgroundColor: active
+                                    ? game.accent
+                                    : "var(--border-strong)",
+                                }}
+                              />
+                              <span className="truncate">{game.name}</span>
+                            </span>
+                            <span className="relative z-10 text-[10px] text-[var(--text-subtle)] shrink-0 ml-1">
+                              Soon
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+              </nav>
+            </div>
+
+            {/* Bottom: Completely Collapsible Status Card + Settings & Quick Utilities */}
+            <div className="relative z-10 space-y-2 pt-2">
+              <div>
+                <button
+                  type="button"
+                  onClick={toggleStatusCollapsed}
+                  className="group flex w-full items-center justify-between px-2.5 pb-1 text-[10px] font-medium tracking-[0.06em] uppercase text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
+                >
+                  <span>Today</span>
+                  <ChevronDown
+                    className={cn(
+                      "h-3 w-3 transition-transform duration-150",
+                      statusCollapsed ? "-rotate-90" : ""
+                    )}
+                  />
+                </button>
+
+                {!statusCollapsed && (
+                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/92 p-2.5 transition-colors duration-150 hover:border-[var(--border-strong)]">
+                    <div className="flex items-center justify-between text-[11.5px]">
+                      <span className="font-medium text-[var(--text-primary)]">
+                        {completedTodayCount}/{sidebarGames.length} completed today
+                      </span>
+                      <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
+                        {progressPct}%
+                      </span>
+                    </div>
+                    <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+                      <div
+                        className="h-full rounded-full bg-emerald-500/85 transition-[width] duration-300"
+                        style={{ width: `${progressPct}%` }}
+                      />
+                    </div>
+                    <div className="mt-2 text-[11px] text-[var(--text-muted)] truncate">
+                      {computeNextScheduleLabel(schedule)}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1 border-t border-[var(--border-subtle)] pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPage("settings")}
+                  className={cn(
+                    "btn-press flex flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px]",
+                    page === "settings"
+                      ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
+                      : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  )}
+                >
+                  <SettingsIcon className="h-3.5 w-3.5" />
+                  <span>Settings</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPage("updates")}
+                  title={
+                    updatesCount > 0
+                      ? `Updates (${updatesCount} available)`
+                      : "Updates"
+                  }
+                  aria-label="Updates"
+                  className={cn(
+                    "btn-press relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg",
+                    page === "updates"
+                      ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                      : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  )}
+                >
+                  <ArrowDownCircle className="h-3.5 w-3.5" />
+                  {updatesCount > 0 && (
+                    <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-amber-500" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleOpenFolder}
+                  title="Open C:\Automation folder"
+                  aria-label="Open C:\Automation folder"
+                  className="btn-press inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </aside>
+
+          {/* Main Content */}
+          <main className="flex flex-1 min-w-0 flex-col bg-[var(--bg-canvas)]">
+            {page === "overview" && (
+              <OverviewView
+                enabledGames={enabledGames}
+                pinnedGames={pinnedGames}
+                onTogglePin={handleTogglePin}
+                sections={overviewSections}
+                onChangeSections={handleChangeSections}
+                initialLoading={initialLoading}
+                scan={scan}
+                history={history}
+                schedule={schedule}
+                activeRunGame={activeRunGame}
+                logs={logs}
+                onRun={handleRun}
+                onStop={handleStop}
+                onCleanup={handleCleanup}
+                onSelectGame={(id) => setPage(id)}
+                onOpenScreenshot={(src, label, filePath) =>
+                  setLightbox({ src, label, filePath })
+                }
+                onViewRunLog={handleViewRunLog}
+              />
+            )}
+
+            {(page === "GenshinImpact" ||
+              page === "StarRail" ||
+              page === "ZenlessZoneZero") && (
+              <GameDetailView
+                gameId={page}
+                pinned={pinnedGames.includes(page)}
+                onTogglePin={handleTogglePin}
+                scan={scan}
+                history={history}
+                activeRunGame={activeRunGame}
+                logs={logs}
+                onRun={handleRun}
+                onStop={handleStop}
+                onOpenScreenshot={(src, label, filePath) =>
+                  setLightbox({ src, label, filePath })
+                }
+                onViewRunLog={handleViewRunLog}
+                onViewBotLog={handleViewBotLog}
+              />
+            )}
+
+            {isComingSoonPage(page) && <ComingSoonView gameId={page} />}
+
+            {page === "history" && (
+              <HistoryView
+                history={history}
+                screenshots={screenshots}
+                onRefresh={() => {
+                  refreshData();
+                  toast.success("Refreshed run history");
+                }}
+                onOpenScreenshot={(src, label, filePath) =>
+                  setLightbox({ src, label, filePath })
+                }
+                onViewRunLog={handleViewRunLog}
+              />
+            )}
+
+            {page === "schedule" && (
+              <ScheduleView
+                schedule={schedule}
+                onScheduleUpdated={setSchedule}
+              />
+            )}
+
+            {page === "updates" && (
+              <UpdatesView
+                updates={updates}
+                checking={checkingUpdates}
+                autoTranslate={prefs.autoTranslateNotes}
+                onCheckUpdates={handleCheckUpdates}
+              />
+            )}
+
+            {page === "settings" && (
+              <SettingsView
+                theme={theme}
+                onChangeTheme={setTheme}
+                prefs={prefs}
+                onChangePrefs={handleChangePrefs}
+                enabledGames={enabledGames}
+                onToggleGame={handleToggleGame}
+                scan={scan}
+                schedule={schedule}
+                onScheduleUpdated={setSchedule}
+                onRefreshScan={() => {
+                  refreshData();
+                  toast.success("Rescanned C:\\Automation");
+                }}
+                onOpenFolder={handleOpenFolder}
+                onCleanup={handleCleanup}
+                onReplayOnboarding={handleReplayOnboarding}
+              />
+            )}
+          </main>
+        </div>
+      )}
+
+      {/* Ctrl+K Command Palette */}
+      {onboarded && (
+        <CommandPalette
+          open={cmdOpen}
+          onOpenChange={setCmdOpen}
+          enabledGames={enabledGames}
+          activeRunGame={activeRunGame}
+          resolvedTheme={resolvedTheme}
+          onNavigate={setPage}
+          onRun={handleRun}
+          onStop={handleStop}
+          onCleanup={handleCleanup}
+          onOpenFolder={handleOpenFolder}
+          onToggleTheme={handleToggleTheme}
+          onReplayOnboarding={handleReplayOnboarding}
+        />
+      )}
+
+      {/* Log Viewer Modal */}
+      {logModal && (
+        <div
+          onClick={() => setLogModal(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-6"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="animate-modal-enter relative flex max-h-[82vh] max-w-[820px] w-full flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]"
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-4 py-3">
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+                  {logModal.title}
+                </div>
+                <div className="font-mono-tech mt-0.5 text-[11px] text-[var(--text-subtle)] truncate">
+                  {logModal.path}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={logModal.loading || !logModal.content}
+                  onClick={handleCopyLog}
+                  className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  {copiedLog ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-500" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLogModal(null)}
+                  className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {logModal.loading ? (
+              <div className="flex-1 p-4 space-y-2.5 bg-[var(--bg-canvas)]">
+                {[82, 65, 91, 54, 78, 88, 60].map((w, i) => (
+                  <div
+                    key={i}
+                    className="skeleton-box h-3 rounded"
+                    style={{ width: `${w}%` }}
+                  />
+                ))}
+              </div>
+            ) : (
+              <pre className="font-mono-tech flex-1 overflow-auto p-4 text-[11.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words select-text bg-[var(--bg-canvas)] m-0">
+                {logModal.content || "(Empty log file)"}
+              </pre>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Screenshot Lightbox Modal */}
+      {lightbox && (
+        <ImageLightbox
+          src={lightbox.src}
+          label={lightbox.label}
+          filePath={lightbox.filePath}
+          onClose={() => setLightbox(null)}
+        />
+      )}
+    </div>
+  );
+}
