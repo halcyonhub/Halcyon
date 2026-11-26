@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -46,12 +47,51 @@ pub struct HoyolabAccount {
 struct StoredHoyolab {
     cookie: String,
     accounts: Vec<HoyolabAccount>,
+    #[serde(default)]
+    selected_uids: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HoyolabStatus {
     pub connected: bool,
     pub accounts: Vec<HoyolabAccount>,
+    pub selected_uids: HashMap<String, String>,
+}
+
+fn default_selected_uids(accounts: &[HoyolabAccount]) -> HashMap<String, String> {
+    let mut best: HashMap<String, &HoyolabAccount> = HashMap::new();
+    for acc in accounts {
+        best.entry(acc.game.clone())
+            .and_modify(|cur| {
+                if acc.level > cur.level {
+                    *cur = acc;
+                }
+            })
+            .or_insert(acc);
+    }
+    best.into_iter()
+        .map(|(g, a)| (g, a.uid.clone()))
+        .collect()
+}
+
+fn resolve_account<'a>(
+    stored: &'a StoredHoyolab,
+    game: &str,
+) -> Option<&'a HoyolabAccount> {
+    if let Some(uid) = stored.selected_uids.get(game) {
+        if let Some(found) = stored
+            .accounts
+            .iter()
+            .find(|a| a.game == game && &a.uid == uid)
+        {
+            return Some(found);
+        }
+    }
+    stored
+        .accounts
+        .iter()
+        .filter(|a| a.game == game)
+        .max_by_key(|a| a.level)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -340,13 +380,21 @@ fn fetch_zzz_note(cookie: &str, acc: &HoyolabAccount) -> Result<ZzzNote, String>
 #[tauri::command]
 pub async fn get_hoyolab_status() -> Result<HoyolabStatus, String> {
     tauri::async_runtime::spawn_blocking(|| match load_stored() {
-        Some(stored) => HoyolabStatus {
-            connected: !stored.cookie.trim().is_empty(),
-            accounts: stored.accounts,
-        },
+        Some(stored) => {
+            let mut selected = default_selected_uids(&stored.accounts);
+            for (k, v) in stored.selected_uids {
+                selected.insert(k, v);
+            }
+            HoyolabStatus {
+                connected: !stored.cookie.trim().is_empty(),
+                accounts: stored.accounts,
+                selected_uids: selected,
+            }
+        }
         None => HoyolabStatus {
             connected: false,
             accounts: Vec::new(),
+            selected_uids: HashMap::new(),
         },
     })
     .await
@@ -361,9 +409,11 @@ pub async fn save_hoyolab_cookie(cookie: String) -> Result<HoyolabStatus, String
             return Err("Please paste a valid HoYoLAB cookie string.".to_string());
         }
         let accounts = fetch_roles(&cleaned)?;
+        let selected_uids = default_selected_uids(&accounts);
         let stored = StoredHoyolab {
             cookie: cleaned,
             accounts: accounts.clone(),
+            selected_uids: selected_uids.clone(),
         };
         let path = storage_path();
         if let Some(parent) = path.parent() {
@@ -378,6 +428,41 @@ pub async fn save_hoyolab_cookie(cookie: String) -> Result<HoyolabStatus, String
         Ok(HoyolabStatus {
             connected: true,
             accounts,
+            selected_uids,
+        })
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn set_hoyolab_account(game: String, uid: String) -> Result<HoyolabStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut stored = load_stored().ok_or_else(|| "HoYoLAB is not connected".to_string())?;
+        if !stored
+            .accounts
+            .iter()
+            .any(|a| a.game == game && a.uid == uid)
+        {
+            return Err("Selected account not found".to_string());
+        }
+        let mut selected = default_selected_uids(&stored.accounts);
+        for (k, v) in stored.selected_uids.iter() {
+            selected.insert(k.clone(), v.clone());
+        }
+        selected.insert(game, uid);
+        stored.selected_uids = selected.clone();
+
+        let path = storage_path();
+        let json_str = serde_json::to_string_pretty(&stored)
+            .map_err(|e| format!("Failed to serialize HoYoLAB config: {e}"))?;
+        fs::write(&path, json_str)
+            .map_err(|e| format!("Failed to save selected account: {e}"))?;
+
+        Ok(HoyolabStatus {
+            connected: true,
+            accounts: stored.accounts,
+            selected_uids: selected,
         })
     })
     .await
@@ -412,21 +497,9 @@ pub async fn fetch_hoyolab_notes() -> Result<HoyolabNotesResponse, String> {
             };
         };
 
-        let gi_acc = stored
-            .accounts
-            .iter()
-            .find(|a| a.game == "GenshinImpact")
-            .cloned();
-        let hsr_acc = stored
-            .accounts
-            .iter()
-            .find(|a| a.game == "StarRail")
-            .cloned();
-        let zzz_acc = stored
-            .accounts
-            .iter()
-            .find(|a| a.game == "ZenlessZoneZero")
-            .cloned();
+        let gi_acc = resolve_account(&stored, "GenshinImpact").cloned();
+        let hsr_acc = resolve_account(&stored, "StarRail").cloned();
+        let zzz_acc = resolve_account(&stored, "ZenlessZoneZero").cloned();
 
         let c1 = stored.cookie.clone();
         let c2 = stored.cookie.clone();

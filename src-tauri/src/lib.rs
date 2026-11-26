@@ -5,6 +5,7 @@ mod runner;
 use bot_config::{get_autostart_status, get_bot_config, save_bot_config, set_autostart};
 use hoyolab::{
     disconnect_hoyolab, fetch_hoyolab_notes, get_hoyolab_status, save_hoyolab_cookie,
+    set_hoyolab_account,
 };
 use runner::{
     check_bot_updates, cleanup_processes, get_run_history, get_runner_status, get_schedule,
@@ -133,6 +134,7 @@ pub fn run() {
             set_autostart,
             get_hoyolab_status,
             save_hoyolab_cookie,
+            set_hoyolab_account,
             disconnect_hoyolab,
             fetch_hoyolab_notes,
         ])

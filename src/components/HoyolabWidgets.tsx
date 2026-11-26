@@ -277,12 +277,14 @@ export function HoyolabConnectCard({
   status,
   syncing,
   onConnect,
+  onSelectAccount,
   onDisconnect,
   onRefreshNotes,
 }: {
   status: HoyolabStatus | null;
   syncing: boolean;
   onConnect: (cookie: string) => Promise<void>;
+  onSelectAccount: (game: GameId, uid: string) => Promise<void>;
   onDisconnect: () => Promise<void>;
   onRefreshNotes: () => void;
 }) {
@@ -327,35 +329,94 @@ export function HoyolabConnectCard({
 
       {status?.connected ? (
         <div className="p-5 space-y-4">
-          <div className="space-y-2">
-            {status.accounts.map((acc) => {
-              const gameMeta =
-                acc.game in GAMES ? GAMES[acc.game as GameId] : undefined;
-              return (
-                <div
-                  key={`${acc.game}-${acc.uid}`}
-                  className="flex items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[12.5px]"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{ backgroundColor: gameMeta?.accent ?? "#8b8b99" }}
-                    />
-                    <span className="font-medium text-[var(--text-primary)] truncate">
-                      {acc.nickname || gameMeta?.shortName || acc.game}
-                    </span>
-                    <span className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
-                      UID {acc.uid}
-                    </span>
+          <div className="text-[11.5px] text-[var(--text-subtle)]">
+            Click an account below to choose which server profile Halcyon tracks for each game.
+          </div>
+          <div className="space-y-3">
+            {(["GenshinImpact", "StarRail", "ZenlessZoneZero"] as const).map(
+              (gameId) => {
+                const gameAccounts = status.accounts.filter(
+                  (a) => a.game === gameId
+                );
+                if (gameAccounts.length === 0) return null;
+                const gameMeta = GAMES[gameId];
+                const selectedUid =
+                  status.selected_uids?.[gameId] ?? gameAccounts[0]?.uid;
+
+                return (
+                  <div key={gameId} className="space-y-1.5">
+                    <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.05em] text-[var(--text-subtle)]">
+                      <span
+                        className="h-1.5 w-1.5 rounded-full"
+                        style={{ backgroundColor: gameMeta.accent }}
+                      />
+                      <span>{gameMeta.name}</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {gameAccounts.map((acc) => {
+                        const isSelected = acc.uid === selectedUid;
+                        return (
+                          <button
+                            key={`${acc.game}-${acc.uid}`}
+                            type="button"
+                            onClick={() => {
+                              if (!isSelected) {
+                                onSelectAccount(gameId, acc.uid);
+                              }
+                            }}
+                            style={
+                              isSelected
+                                ? { borderColor: `${gameMeta.accent}66` }
+                                : undefined
+                            }
+                            className={cn(
+                              "btn-press flex w-full items-center justify-between rounded-lg border px-3.5 py-2.5 text-left text-[12.5px] transition-colors duration-150",
+                              isSelected
+                                ? "bg-[var(--bg-hover)]/80"
+                                : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] opacity-75 hover:opacity-100 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
+                            )}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className="h-2 w-2 shrink-0 rounded-full"
+                                style={{
+                                  backgroundColor: isSelected
+                                    ? gameMeta.accent
+                                    : "var(--border-strong)",
+                                }}
+                              />
+                              <span className="font-medium text-[var(--text-primary)] truncate">
+                                {acc.nickname || gameMeta.shortName}
+                              </span>
+                              <span className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
+                                UID {acc.uid}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2.5 text-[11.5px] text-[var(--text-muted)] shrink-0">
+                              <span>Lv. {acc.level}</span>
+                              <span className="text-[var(--text-subtle)]">·</span>
+                              <span>{acc.region_name || acc.region}</span>
+                              {isSelected && (
+                                <span
+                                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                                  style={{
+                                    color: gameMeta.accent,
+                                    backgroundColor: `${gameMeta.accent}18`,
+                                  }}
+                                >
+                                  <CheckCircle2 className="h-2.5 w-2.5" />
+                                  Active
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2 text-[11.5px] text-[var(--text-muted)] shrink-0">
-                    <span>Lv. {acc.level}</span>
-                    <span className="text-[var(--text-subtle)]">·</span>
-                    <span>{acc.region_name || acc.region}</span>
-                  </div>
-                </div>
-              );
-            })}
+                );
+              }
+            )}
           </div>
 
           <div className="flex items-center justify-between gap-2">

@@ -62,6 +62,7 @@ import {
   saveHoyolabCookie,
   scanEnvironment,
   setAutostart,
+  setHoyolabAccount,
   setMinimizeToTray,
   stopDailies,
   type AutostartStatus,
@@ -574,10 +575,23 @@ export default function App() {
     }
   };
 
+  const handleSelectHoyolabAccount = async (game: GameId, uid: string) => {
+    try {
+      const st = await setHoyolabAccount(game, uid);
+      setHoyolabStatus(st);
+      toast.success(`Switched ${GAMES[game].shortName} account to UID ${uid}`);
+      refreshHoyolabNotes(true);
+    } catch (err) {
+      toast.error(
+        typeof err === "string" ? err : "Could not switch HoYoLAB account"
+      );
+    }
+  };
+
   const handleDisconnectHoyolab = async () => {
     try {
       await disconnectHoyolab();
-      setHoyolabStatus({ connected: false, accounts: [] });
+      setHoyolabStatus({ connected: false, accounts: [], selected_uids: {} });
       setHoyolabNotes(null);
       toast.message("Disconnected HoYoLAB");
     } catch (err) {
@@ -1536,6 +1550,7 @@ export default function App() {
                 hoyolabStatus={hoyolabStatus}
                 hoyolabSyncing={hoyolabSyncing}
                 onConnectHoyolab={handleConnectHoyolab}
+                onSelectHoyolabAccount={handleSelectHoyolabAccount}
                 onDisconnectHoyolab={handleDisconnectHoyolab}
                 onRefreshHoyolab={() => refreshHoyolabNotes(false)}
                 onScheduleUpdated={setSchedule}

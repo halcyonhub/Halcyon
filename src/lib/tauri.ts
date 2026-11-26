@@ -199,6 +199,7 @@ export interface HoyolabAccount {
 export interface HoyolabStatus {
   connected: boolean;
   accounts: HoyolabAccount[];
+  selected_uids: Record<string, string>;
 }
 
 export interface GenshinNote {
@@ -437,7 +438,7 @@ export async function setAutostart(enabled: boolean): Promise<AutostartStatus> {
 
 export async function getHoyolabStatus(): Promise<HoyolabStatus> {
   if (!isTauriEnv()) {
-    return { connected: false, accounts: [] };
+    return { connected: false, accounts: [], selected_uids: {} };
   }
   return invoke<HoyolabStatus>("get_hoyolab_status");
 }
@@ -447,6 +448,16 @@ export async function saveHoyolabCookie(cookie: string): Promise<HoyolabStatus> 
     throw new Error("HoYoLAB connection requires the desktop app.");
   }
   return invoke<HoyolabStatus>("save_hoyolab_cookie", { cookie });
+}
+
+export async function setHoyolabAccount(
+  game: GameId,
+  uid: string
+): Promise<HoyolabStatus> {
+  if (!isTauriEnv()) {
+    return { connected: false, accounts: [], selected_uids: {} };
+  }
+  return invoke<HoyolabStatus>("set_hoyolab_account", { game, uid });
 }
 
 export async function disconnectHoyolab(): Promise<void> {

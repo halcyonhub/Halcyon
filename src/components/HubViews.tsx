@@ -1293,6 +1293,7 @@ interface SettingsViewProps {
   hoyolabStatus: HoyolabStatus | null;
   hoyolabSyncing: boolean;
   onConnectHoyolab: (cookie: string) => Promise<void>;
+  onSelectHoyolabAccount: (game: GameId, uid: string) => Promise<void>;
   onDisconnectHoyolab: () => Promise<void>;
   onRefreshHoyolab: () => void;
   onScheduleUpdated: (next: ScheduleInfo) => void;
@@ -1317,6 +1318,7 @@ export function SettingsView({
   hoyolabStatus,
   hoyolabSyncing,
   onConnectHoyolab,
+  onSelectHoyolabAccount,
   onDisconnectHoyolab,
   onRefreshHoyolab,
   onScheduleUpdated,
@@ -1757,6 +1759,7 @@ export function SettingsView({
             status={hoyolabStatus}
             syncing={hoyolabSyncing}
             onConnect={onConnectHoyolab}
+            onSelectAccount={onSelectHoyolabAccount}
             onDisconnect={onDisconnectHoyolab}
             onRefreshNotes={onRefreshHoyolab}
           />
