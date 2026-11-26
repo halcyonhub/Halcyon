@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { ThinkingOrb } from "./ThinkingOrb";
 import { HalcyonLogo } from "./HalcyonLogo";
+import { SegmentedControl } from "./SegmentedControl";
 import {
   isTauriEnv,
   launchBotUpdater,
@@ -211,52 +212,25 @@ export function HistoryView({
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
-            {(["all", "GenshinImpact", "StarRail", "ZenlessZoneZero"] as const).map(
-              (id) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setGameFilter(id)}
-                  className={cn(
-                    "btn-press rounded-md px-2.5 py-1 text-[11.5px] transition-colors duration-150",
-                    gameFilter === id
-                      ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  )}
-                >
-                  {id === "all" ? "All" : GAMES[id].shortName}
-                </button>
-              )
-            )}
-          </div>
+          <SegmentedControl
+            value={gameFilter}
+            onChange={setGameFilter}
+            options={[
+              { id: "all", label: "All" },
+              { id: "GenshinImpact", label: GAMES.GenshinImpact.shortName },
+              { id: "StarRail", label: GAMES.StarRail.shortName },
+              { id: "ZenlessZoneZero", label: GAMES.ZenlessZoneZero.shortName },
+            ]}
+          />
 
-          <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
-            <button
-              type="button"
-              onClick={() => setTab("runs")}
-              className={cn(
-                "btn-press rounded-md px-2.5 py-1 text-[11.5px] transition-colors duration-150",
-                tab === "runs"
-                  ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              )}
-            >
-              Runs ({filteredRuns.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab("screenshots")}
-              className={cn(
-                "btn-press rounded-md px-2.5 py-1 text-[11.5px] transition-colors duration-150",
-                tab === "screenshots"
-                  ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              )}
-            >
-              Captures ({filteredShots.length})
-            </button>
-          </div>
+          <SegmentedControl
+            value={tab}
+            onChange={setTab}
+            options={[
+              { id: "runs", label: `Runs (${filteredRuns.length})` },
+              { id: "screenshots", label: `Captures (${filteredShots.length})` },
+            ]}
+          />
         </div>
       </div>
 
@@ -483,23 +457,15 @@ export function ScheduleView({
               </p>
             </div>
 
-            <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-0.5">
-              {(["asia", "europe", "america"] as const).map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  onClick={() => handleRegionChange(r)}
-                  className={cn(
-                    "btn-press rounded-md px-2.5 py-1 text-[11.5px] transition-colors duration-150",
-                    region === r
-                      ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  )}
-                >
-                  {REGION_OFFSET_HOURS[r].label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              value={region}
+              onChange={handleRegionChange}
+              options={[
+                { id: "asia", label: REGION_OFFSET_HOURS.asia.label },
+                { id: "europe", label: REGION_OFFSET_HOURS.europe.label },
+                { id: "america", label: REGION_OFFSET_HOURS.america.label },
+              ]}
+            />
           </div>
 
           <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -550,29 +516,19 @@ export function ScheduleView({
             )}
           </div>
 
-          <div className="mt-4 grid grid-cols-3 gap-2">
-            {(
-              [
-                { id: "daily", label: "Every day" },
-                { id: "logon", label: "At sign-in" },
-                { id: "manual", label: "Manual only" },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setMode(opt.id)}
-                className={cn(
-                  "btn-press h-9 rounded-lg border text-[12.5px] font-medium transition-colors duration-150",
-                  mode === opt.id
-                    ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]"
-                    : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                )}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            className="mt-4"
+            fullWidth
+            size="md"
+            variant="primary"
+            value={mode}
+            onChange={setMode}
+            options={[
+              { id: "daily", label: "Every day" },
+              { id: "logon", label: "At sign-in" },
+              { id: "manual", label: "Manual only" },
+            ]}
+          />
 
           {mode === "daily" && (
             <div className="mt-3 flex items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5">

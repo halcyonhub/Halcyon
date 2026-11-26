@@ -30,6 +30,7 @@ import astralExpressImg from "../assets/astral-express.png";
 import bangbooImg from "../assets/bangboo.png";
 import { BrailleArtCanvas } from "./BrailleArtCanvas";
 import { GameSettingsTab } from "./GameSettingsTab";
+import { SegmentedControl } from "./SegmentedControl";
 import {
   HoyolabCompactStats,
   HoyolabConnectCard,
@@ -970,34 +971,16 @@ export function GameDetailView({
         </div>
       </div>
 
-      {/* Per-game sub-tabs: Overview vs English Bot Settings */}
+      {/* Per-game sub-tabs: Overview vs Config */}
       <div className="mt-5 flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
-        <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
-          <button
-            type="button"
-            onClick={() => setActiveTab("overview")}
-            className={cn(
-              "btn-press rounded-md px-3 py-1.5 text-[12px] transition-colors duration-150",
-              activeTab === "overview"
-                ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            )}
-          >
-            Overview
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("settings")}
-            className={cn(
-              "btn-press rounded-md px-3 py-1.5 text-[12px] transition-colors duration-150",
-              activeTab === "settings"
-                ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            )}
-          >
-            Config
-          </button>
-        </div>
+        <SegmentedControl
+          value={activeTab}
+          onChange={setActiveTab}
+          options={[
+            { id: "overview", label: "Overview" },
+            { id: "settings", label: "Config" },
+          ]}
+        />
       </div>
 
       {activeTab === "settings" ? (
@@ -1619,41 +1602,19 @@ export function SettingsView({
                     Choose dark, light, or follow your Windows theme.
                   </p>
                 </div>
-                <div className="mt-4 grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      { id: "dark", label: "Dark" },
-                      { id: "light", label: "Light", badge: "Alpha" },
-                      { id: "system", label: "System" },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => onChangeTheme(opt.id)}
-                      className={cn(
-                        "btn-press inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border text-[12.5px] font-medium transition-colors duration-150",
-                        theme === opt.id
-                          ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]"
-                          : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                      )}
-                    >
-                      <span>{opt.label}</span>
-                      {"badge" in opt && (
-                        <span
-                          className={cn(
-                            "rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.04em] leading-none",
-                            theme === opt.id
-                              ? "bg-amber-500/25 text-amber-300"
-                              : "border border-amber-500/30 bg-amber-500/10 text-amber-500"
-                          )}
-                        >
-                          {opt.badge}
-                        </span>
-                      )}
-                    </button>
-                  ))}
-                </div>
+                <SegmentedControl
+                  className="mt-4"
+                  fullWidth
+                  size="md"
+                  variant="primary"
+                  value={theme}
+                  onChange={onChangeTheme}
+                  options={[
+                    { id: "dark", label: "Dark" },
+                    { id: "light", label: "Light", badge: "Alpha" },
+                    { id: "system", label: "System" },
+                  ]}
+                />
 
                 {/* Light mode alpha warning */}
                 <div
@@ -1865,29 +1826,19 @@ export function SettingsView({
               )}
             </div>
 
-            <div className="mt-4 grid grid-cols-3 gap-2">
-              {(
-                [
-                  { id: "daily", label: "Every day" },
-                  { id: "logon", label: "At sign-in" },
-                  { id: "manual", label: "Manual only" },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setMode(opt.id)}
-                  className={cn(
-                    "btn-press h-9 rounded-lg border text-[12.5px] font-medium transition-colors duration-150",
-                    mode === opt.id
-                      ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]"
-                      : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                  )}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              className="mt-4"
+              fullWidth
+              size="md"
+              variant="primary"
+              value={mode}
+              onChange={setMode}
+              options={[
+                { id: "daily", label: "Every day" },
+                { id: "logon", label: "At sign-in" },
+                { id: "manual", label: "Manual only" },
+              ]}
+            />
 
             {mode === "daily" && (
               <div className="mt-3 flex items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
