@@ -50,13 +50,13 @@ export function NotificationTray({
   const iconFor = (kind: NotificationKind) => {
     switch (kind) {
       case "success":
-        return <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />;
+        return <CheckCircle2 className="h-4 w-4 shrink-0 text-[#82be90]" />;
       case "warning":
-        return <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />;
+        return <AlertTriangle className="h-4 w-4 shrink-0 text-[#d6b46a]" />;
       case "error":
-        return <XCircle className="h-4 w-4 shrink-0 text-rose-500" />;
+        return <XCircle className="h-4 w-4 shrink-0 text-[#eba5ad]" />;
       default:
-        return <Info className="h-4 w-4 shrink-0 text-sky-400" />;
+        return <Info className="h-4 w-4 shrink-0 text-[#7E97B8]" />;
     }
   };
 
@@ -99,7 +99,7 @@ export function NotificationTray({
               Notifications
             </span>
             {notifications.length > 0 && (
-              <span className="font-mono-tech rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+              <span className="tabular-nums-ui rounded-full bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
                 {notifications.length}
               </span>
             )}
@@ -127,7 +127,12 @@ export function NotificationTray({
         </div>
 
         {/* Feed */}
-        <div className="relative z-10 flex-1 overflow-y-auto p-3">
+        <div
+          className={cn(
+            "relative z-10 flex-1 overflow-y-auto",
+            notifications.length === 0 ? "p-3" : ""
+          )}
+        >
           {notifications.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center px-5 text-center">
               <pre
@@ -144,20 +149,18 @@ export function NotificationTray({
               </p>
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="divide-y divide-[var(--border-hairline)]">
               {notifications.map((n) => (
                 <div
                   key={n.id}
                   className={cn(
-                    "group relative rounded-xl border p-3 transition-colors duration-150",
-                    n.read
-                      ? "border-[var(--border-hairline)] bg-[var(--bg-surface)]/85"
-                      : "border-[var(--border-strong)] bg-[var(--bg-elevated)]/90"
+                    "group relative px-4 py-3 transition-colors duration-150 hover:bg-[var(--bg-hover)]/45",
+                    !n.read && "bg-[var(--bg-elevated)]/30"
                   )}
                 >
                   <div className="flex items-start gap-2.5">
                     <div className="mt-0.5">{iconFor(n.kind)}</div>
-                    <div className="min-w-0 flex-1 pr-5">
+                    <div className="min-w-0 flex-1 pr-6">
                       <div className="text-[12.5px] font-medium text-[var(--text-primary)] leading-snug">
                         {n.title}
                       </div>
@@ -166,7 +169,7 @@ export function NotificationTray({
                           {n.detail}
                         </div>
                       )}
-                      <div className="font-mono-tech mt-1.5 text-[10.5px] text-[var(--text-subtle)]">
+                      <div className="font-mono-tech mt-1 text-[10.5px] text-[var(--text-subtle)]">
                         {formatRelativeTimestamp(n.timestamp)}
                       </div>
                     </div>
@@ -174,7 +177,7 @@ export function NotificationTray({
                       type="button"
                       onClick={() => onDismissOne(n.id)}
                       aria-label="Dismiss notification"
-                      className="btn-press absolute right-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-subtle)] opacity-0 group-hover:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      className="btn-press absolute right-2.5 top-2.5 inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-subtle)] opacity-0 group-hover:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
                       <X className="h-3 w-3" />
                     </button>

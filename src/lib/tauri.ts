@@ -171,6 +171,9 @@ export interface OneDragonSettings {
   game_path: string;
   charge_plan_loop: boolean;
   restore_charge: string;
+  charge_category: string;
+  charge_mission_type: string;
+  charge_mission_name: string;
   apps: OneDragonAppToggle[];
 }
 
@@ -508,12 +511,28 @@ export async function setProcessLowPriority(low: boolean): Promise<void> {
   return invoke<void>("set_process_low_priority", { low });
 }
 
+export const DISCORD_RPC_APPS = {
+  Halcyon: "1575574401481445406",
+  GenshinImpact: "1575577444734210178",
+  StarRail: "1575578430056046643",
+  ZenlessZoneZero: "1575577892874748016",
+} as const;
+
+export const DISCORD_RPC_GAME_ASSETS: Record<GameId, string> = {
+  GenshinImpact: "genshin",
+  StarRail: "hsr",
+  ZenlessZoneZero: "zzz",
+};
+
 export async function setDiscordRpc(params: {
   enabled: boolean;
   clientId?: string;
   details: string;
   activityState: string;
+  largeImage?: string;
   largeText?: string;
+  smallImage?: string;
+  smallText?: string;
 }): Promise<boolean> {
   if (!isTauriEnv()) return false;
   return invoke<boolean>("set_discord_rpc", {
@@ -521,7 +540,10 @@ export async function setDiscordRpc(params: {
     clientId: params.clientId || null,
     details: params.details,
     activityState: params.activityState,
+    largeImage: params.largeImage || null,
     largeText: params.largeText || null,
+    smallImage: params.smallImage || null,
+    smallText: params.smallText || null,
   });
 }
 

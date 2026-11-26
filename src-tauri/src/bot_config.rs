@@ -562,7 +562,259 @@ pub struct OneDragonSettings {
     pub game_path: String,
     pub charge_plan_loop: bool,
     pub restore_charge: String,
+    #[serde(default)]
+    pub charge_category: String,
+    #[serde(default)]
+    pub charge_mission_type: String,
+    #[serde(default)]
+    pub charge_mission_name: String,
     pub apps: Vec<OneDragonAppToggle>,
+}
+
+pub(crate) fn parse_onedragon_first_plan(content: &str) -> (String, String, String) {
+    let mut in_plan_list = false;
+    let mut in_first_item = false;
+    let mut item_dash_indent: usize = 0;
+    let mut category = String::new();
+    let mut mission_type = String::new();
+    let mut mission_name = String::new();
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+
+        if !in_plan_list {
+            if indent == 0 && trimmed.starts_with("plan_list:") {
+                in_plan_list = true;
+            }
+            continue;
+        }
+
+        if indent == 0 && !trimmed.starts_with('-') {
+            break;
+        }
+
+        if !in_first_item {
+            if trimmed.starts_with('-') {
+                in_first_item = true;
+                item_dash_indent = indent;
+                let rest = trimmed.trim_start_matches('-').trim();
+                if let Some(v) = rest.strip_prefix("category_name:") {
+                    category = unquote_yaml(v);
+                } else if let Some(v) = rest.strip_prefix("mission_type_name:") {
+                    mission_type = unquote_yaml(v);
+                } else if let Some(v) = rest.strip_prefix("mission_name:") {
+                    mission_name = unquote_yaml(v);
+                }
+            }
+            continue;
+        }
+
+        if indent <= item_dash_indent && trimmed.starts_with('-') {
+            break;
+        }
+
+        if let Some(v) = trimmed.strip_prefix("category_name:") {
+            category = unquote_yaml(v);
+        } else if let Some(v) = trimmed.strip_prefix("mission_type_name:") {
+            mission_type = unquote_yaml(v);
+        } else if let Some(v) = trimmed.strip_prefix("mission_name:") {
+            mission_name = unquote_yaml(v);
+        }
+    }
+
+    let clean_opt = |s: String| {
+        if s.eq_ignore_ascii_case("null") || s == "~" {
+            String::new()
+        } else {
+            s
+        }
+    };
+
+    let cat = clean_opt(category);
+    (
+        if cat.is_empty() {
+            "区域巡防".to_string()
+        } else {
+            cat
+        },
+        clean_opt(mission_type),
+        clean_opt(mission_name),
+    )
+}
+
+pub(crate) fn update_onedragon_first_plan(
+    content: &str,
+    category_name: &str,
+    mission_type_name: &str,
+    mission_name: &str,
+) -> String {
+    let fmt_opt = |val: &str| {
+        if val.trim().is_empty() {
+            "null".to_string()
+        } else {
+            format_yaml_scalar(val, false)
+        }
+    };
+
+    let (prev_cat, prev_type, prev_name) = parse_onedragon_first_plan(content);
+    let stage_changed = prev_cat != category_name
+        || prev_type != mission_type_name
+        || prev_name != mission_name;
+
+    let lines: Vec<&str> = content.lines().collect();
+    let mut plan_list_idx: Option<usize> = None;
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        let indent = line.len() - line.trim_start().len();
+        if indent == 0 && trimmed.starts_with("plan_list:") {
+            plan_list_idx = Some(i);
+            break;
+        }
+    }
+
+    let default_block = |cat: &str, mtype: &str, mname: &str| {
+        format!(
+            "plan_list:\n- tab_name: 训练\n  category_name: {}\n  mission_type_name: {}\n  mission_name: {}\n  level: 默认等级\n  auto_battle_config: 全配队通用\n  run_times: 0\n  plan_times: 1\n  card_num: 默认数量\n  predefined_team_idx: -1\n  notorious_hunt_buff_num: 1",
+            fmt_opt(cat),
+            fmt_opt(mtype),
+            fmt_opt(mname)
+        )
+    };
+
+    let Some(pl_idx) = plan_list_idx else {
+        let mut out = content.trim_end().to_string();
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&default_block(category_name, mission_type_name, mission_name));
+        out.push('\n');
+        return out;
+    };
+
+    // Find first item start & end within plan_list
+    let mut item_start: Option<usize> = None;
+    let mut item_dash_indent: usize = 0;
+    let mut item_end: usize = lines.len();
+
+    for i in (pl_idx + 1)..lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if item_start.is_none() {
+            if indent == 0 && !trimmed.starts_with('-') {
+                item_end = i;
+                break;
+            }
+            if trimmed.starts_with('-') {
+                item_start = Some(i);
+                item_dash_indent = indent;
+            }
+        } else if (indent == 0 && !trimmed.starts_with('-'))
+            || (indent <= item_dash_indent && trimmed.starts_with('-'))
+        {
+            item_end = i;
+            break;
+        }
+    }
+
+    let Some(start) = item_start else {
+        // plan_list: [] or empty
+        let mut out_lines: Vec<String> = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            if i == pl_idx {
+                out_lines.push(default_block(
+                    category_name,
+                    mission_type_name,
+                    mission_name,
+                ));
+            } else {
+                out_lines.push((*line).to_string());
+            }
+        }
+        return format!("{}\n", out_lines.join("\n"));
+    };
+
+    let key_indent = " ".repeat(item_dash_indent + 2);
+    let mut out_lines: Vec<String> = Vec::with_capacity(lines.len() + 3);
+    for line in &lines[..start] {
+        out_lines.push((*line).to_string());
+    }
+
+    let mut seen_cat = false;
+    let mut seen_type = false;
+    let mut seen_name = false;
+
+    for (offset, line) in lines[start..item_end].iter().enumerate() {
+        let trimmed = line.trim();
+        if offset == 0 && trimmed.starts_with('-') {
+            let after_dash = trimmed.trim_start_matches('-').trim();
+            let dash_prefix = format!("{}- ", " ".repeat(item_dash_indent));
+            if after_dash.starts_with("category_name:") {
+                seen_cat = true;
+                out_lines.push(format!("{dash_prefix}category_name: {}", fmt_opt(category_name)));
+            } else if after_dash.starts_with("mission_type_name:") {
+                seen_type = true;
+                out_lines.push(format!(
+                    "{dash_prefix}mission_type_name: {}",
+                    fmt_opt(mission_type_name)
+                ));
+            } else if after_dash.starts_with("mission_name:") {
+                seen_name = true;
+                out_lines.push(format!("{dash_prefix}mission_name: {}", fmt_opt(mission_name)));
+            } else if after_dash.starts_with("tab_name:") {
+                out_lines.push(format!("{dash_prefix}tab_name: 训练"));
+            } else {
+                out_lines.push((*line).to_string());
+            }
+            continue;
+        }
+
+        if trimmed.starts_with("category_name:") {
+            seen_cat = true;
+            out_lines.push(format!("{key_indent}category_name: {}", fmt_opt(category_name)));
+        } else if trimmed.starts_with("mission_type_name:") {
+            seen_type = true;
+            out_lines.push(format!(
+                "{key_indent}mission_type_name: {}",
+                fmt_opt(mission_type_name)
+            ));
+        } else if trimmed.starts_with("mission_name:") {
+            seen_name = true;
+            out_lines.push(format!("{key_indent}mission_name: {}", fmt_opt(mission_name)));
+        } else if trimmed.starts_with("tab_name:") {
+            out_lines.push(format!("{key_indent}tab_name: 训练"));
+        } else if stage_changed && trimmed.starts_with("run_times:") {
+            out_lines.push(format!("{key_indent}run_times: 0"));
+        } else {
+            out_lines.push((*line).to_string());
+        }
+    }
+
+    if !seen_cat {
+        out_lines.push(format!("{key_indent}category_name: {}", fmt_opt(category_name)));
+    }
+    if !seen_type {
+        out_lines.push(format!(
+            "{key_indent}mission_type_name: {}",
+            fmt_opt(mission_type_name)
+        ));
+    }
+    if !seen_name {
+        out_lines.push(format!("{key_indent}mission_name: {}", fmt_opt(mission_name)));
+    }
+
+    for line in &lines[item_end..] {
+        out_lines.push((*line).to_string());
+    }
+
+    format!("{}\n", out_lines.join("\n"))
 }
 
 pub(crate) fn parse_onedragon_group_apps(content: &str) -> Vec<OneDragonAppToggle> {
@@ -610,12 +862,18 @@ fn read_onedragon_sync() -> Result<Value, String> {
     let group_yml =
         fs::read_to_string(cfg_dir.join("one_dragon").join("_group.yml")).unwrap_or_default();
 
+    let (charge_category, charge_mission_type, charge_mission_name) =
+        parse_onedragon_first_plan(&charge_yml);
+
     let s = OneDragonSettings {
         game_language: yaml_get_str(&game_yml, "game_language", "en"),
         game_region: yaml_get_str(&game_yml, "game_region", "asia"),
         game_path: yaml_get_str(&game_yml, "game_path", ""),
         charge_plan_loop: yaml_get_bool(&charge_yml, "loop", true),
         restore_charge: yaml_get_str(&charge_yml, "restore_charge", "不使用"),
+        charge_category,
+        charge_mission_type,
+        charge_mission_name,
         apps: parse_onedragon_group_apps(&group_yml),
     };
 
@@ -652,7 +910,7 @@ fn save_onedragon_sync(settings_val: Value) -> Result<(), String> {
     let charge_file = cfg_dir.join("one_dragon").join("charge_plan.yml");
     if charge_file.exists() {
         let charge_raw = fs::read_to_string(&charge_file).unwrap_or_default();
-        let charge_updated = yaml_set_keys(
+        let mut charge_updated = yaml_set_keys(
             &charge_raw,
             &[
                 (
@@ -662,6 +920,14 @@ fn save_onedragon_sync(settings_val: Value) -> Result<(), String> {
                 ("restore_charge", format_yaml_scalar(&s.restore_charge, false)),
             ],
         );
+        if !s.charge_category.trim().is_empty() {
+            charge_updated = update_onedragon_first_plan(
+                &charge_updated,
+                &s.charge_category,
+                &s.charge_mission_type,
+                &s.charge_mission_name,
+            );
+        }
         fs::write(&charge_file, charge_updated)
             .map_err(|e| format!("Failed to write charge_plan.yml: {e}"))?;
     }

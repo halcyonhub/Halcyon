@@ -14,7 +14,11 @@ import {
   HSR_INSTANCE_TYPES,
   HSR_STAGES_BY_TYPE,
   ZZZ_APP_LABELS,
+  ZZZ_CHARGE_CATEGORIES,
   ZZZ_RESTORE_OPTIONS,
+  ZZZ_STAGES_BY_CATEGORY,
+  decodeZzzStageValue,
+  encodeZzzStageValue,
 } from "../lib/gameOptions";
 import {
   getBotConfig,
@@ -65,7 +69,7 @@ function ToggleRow({
   onToggle: () => void;
 }) {
   return (
-    <div className="row-interactive flex items-center justify-between gap-4 px-4 py-3">
+    <div className="row-interactive flex items-center justify-between gap-4 px-4 py-2.5">
       <LabelWithInfo title={title} info={info} />
       <button
         type="button"
@@ -75,15 +79,15 @@ function ToggleRow({
         className={cn(
           "btn-press group/sw relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150",
           checked
-            ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] hover:brightness-110"
-            : "border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:border-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+            ? "border-[var(--switch-on-bg)] bg-[var(--switch-on-bg)] hover:brightness-105"
+            : "border-[var(--border-strong)] bg-[var(--bg-sidebar)] hover:border-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
         )}
       >
         <span
           className={cn(
             "switch-thumb inline-block h-3.5 w-3.5 rounded-full group-hover/sw:scale-105",
             checked
-              ? "translate-x-[18px] bg-[var(--btn-primary-text)]"
+              ? "translate-x-[18px] bg-[var(--switch-thumb-on)]"
               : "translate-x-[2px] bg-[var(--text-subtle)] group-hover/sw:bg-[var(--text-secondary)]"
           )}
         />
@@ -110,7 +114,7 @@ function InputRow({
   onChange: (val: string) => void;
 }) {
   return (
-    <div className="row-interactive flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+    <div className="row-interactive flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
       <LabelWithInfo title={title} info={info} />
       <input
         type={type}
@@ -118,7 +122,7 @@ function InputRow({
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
         className={cn(
-          "h-8 w-full sm:w-[268px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none transition-colors duration-150 hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]",
+          "h-8 w-full sm:w-[268px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none transition-colors duration-150 hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]",
           mono ? "font-mono-tech" : ""
         )}
       />
@@ -140,7 +144,7 @@ function SelectRow({
   onChange: (val: string) => void;
 }) {
   return (
-    <div className="row-interactive flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+    <div className="row-interactive flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
       <LabelWithInfo title={title} info={info} />
       <HalcyonSelect value={value} options={options} onChange={onChange} />
     </div>
@@ -165,7 +169,7 @@ function DomainRow({
   onChange: (val: string) => void;
 }) {
   return (
-    <div className="row-interactive flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+    <div className="row-interactive flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
       <LabelWithInfo title={title} info={info} />
       <DomainPickerField
         value={value}
@@ -180,7 +184,7 @@ function DomainRow({
 
 function SectionCard({
   title,
-  accent,
+  accent: _accent,
   defaultOpen = true,
   children,
 }: {
@@ -189,23 +193,18 @@ function SectionCard({
   defaultOpen?: boolean;
   children: React.ReactNode;
 }) {
+  void _accent;
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+    <section className="surface-card rounded-xl">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="row-interactive flex w-full items-center justify-between gap-2 rounded-xl px-4 py-3 text-left"
+        className="row-interactive flex w-full items-center justify-between gap-2 rounded-xl px-4 py-2.5 text-left"
       >
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className="h-3 w-[2.5px] shrink-0 rounded-full"
-            style={{ backgroundColor: accent }}
-          />
-          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-            {title}
-          </h3>
-        </div>
+        <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
+          {title}
+        </h3>
         <ChevronDown
           className={cn(
             "h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)] transition-transform duration-200 ease-[var(--ease-out)]",
@@ -214,7 +213,7 @@ function SectionCard({
         />
       </button>
       <div className="collapsible-grid" data-open={open}>
-        <div className="border-t border-[var(--border-hairline)] divide-y divide-[var(--border-hairline)]">
+        <div className="border-t border-[var(--border-hairline)] divide-y divide-[var(--border-subtle)]">
           {children}
         </div>
       </div>
@@ -235,11 +234,11 @@ function CollapsibleSectionCard({
 }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+    <section className="surface-card rounded-xl">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="row-interactive flex w-full items-center justify-between gap-3 rounded-xl px-4 py-3 text-left"
+        className="row-interactive flex w-full items-center justify-between gap-3 rounded-xl px-4 py-2.5 text-left"
       >
         <div className="flex items-center gap-2 min-w-0">
           <ChevronDown
@@ -262,7 +261,7 @@ function CollapsibleSectionCard({
         </span>
       </button>
       <div className="collapsible-grid" data-open={open}>
-        <div className="border-t border-[var(--border-hairline)] divide-y divide-[var(--border-hairline)]">
+        <div className="border-t border-[var(--border-hairline)] divide-y divide-[var(--border-subtle)]">
           {children}
         </div>
       </div>
@@ -1084,6 +1083,57 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
             </SectionCard>
 
             <SectionCard title="Battery & charge plan" accent={meta.accent}>
+              <SelectRow
+                title="Activity type"
+                info="Selects which HIA / Scott Outpost farming category OneDragon runs first in your Charge Plan."
+                value={s.charge_category || "区域巡防"}
+                options={ZZZ_CHARGE_CATEGORIES}
+                onChange={(nextCat) => {
+                  const stages = ZZZ_STAGES_BY_CATEGORY[nextCat] ?? [];
+                  const first = stages[0]?.value ?? "";
+                  const { missionType, missionName } = decodeZzzStageValue(
+                    nextCat,
+                    first
+                  );
+                  patch({
+                    charge_category: nextCat,
+                    charge_mission_type: missionType,
+                    charge_mission_name: missionName,
+                  });
+                }}
+              />
+              {(ZZZ_STAGES_BY_CATEGORY[s.charge_category || "区域巡防"] ?? []).length > 0 && (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-5 py-2.5">
+                  <div className="min-w-0 pr-3">
+                    <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                      Target stage
+                    </div>
+                    <div className="mt-0.5 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+                      Exact stage written to OneDragon's Charge Plan (first priority slot).
+                    </div>
+                  </div>
+                  <DomainPickerField
+                    value={encodeZzzStageValue(
+                      s.charge_category || "区域巡防",
+                      s.charge_mission_type || "",
+                      s.charge_mission_name || ""
+                    )}
+                    accent={meta.accent}
+                    title={`Choose ZZZ Stage`}
+                    options={ZZZ_STAGES_BY_CATEGORY[s.charge_category || "区域巡防"] ?? []}
+                    onChange={(encoded) => {
+                      const { missionType, missionName } = decodeZzzStageValue(
+                        s.charge_category || "区域巡防",
+                        encoded
+                      );
+                      patch({
+                        charge_mission_type: missionType,
+                        charge_mission_name: missionName,
+                      });
+                    }}
+                  />
+                </div>
+              )}
               <ToggleRow
                 title="Loop charge plan"
                 info="Repeats your configured OneDragon farming stages until all available Battery Charge is spent."

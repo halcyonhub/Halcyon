@@ -17,7 +17,6 @@ import {
   X,
   Zap,
   ChevronDown,
-  AlertTriangle,
   Info,
   Workflow,
   Keyboard,
@@ -72,14 +71,18 @@ import {
 } from "./HoyolabWidgets";
 import { ThinkingOrb } from "./ThinkingOrb";
 import {
+  getBotConfig,
   readScreenshotBase64,
   setSchedule,
   type AutostartStatus,
+  type BetterGiSettings,
   type BotUpdateInfo,
   type EnvironmentScan,
   type GameRunResult,
   type HoyolabNotesResponse,
   type HoyolabStatus,
+  type March7thSettings,
+  type OneDragonSettings,
   type RoutineDocument,
   type RunHistoryResponse,
   type RunRecord,
@@ -87,14 +90,23 @@ import {
   type ScheduleInfo,
 } from "../lib/tauri";
 import {
+  GENSHIN_DOMAINS,
+  HSR_INSTANCE_TYPES,
+  HSR_STAGES_BY_TYPE,
+  lookupZzzStageLabel,
+} from "../lib/gameOptions";
+import {
   GAMES,
   GAME_LIST,
   cn,
+  formatCaptureDateTime,
   formatClockTime,
   formatDuration,
   formatRelativeTimestamp,
+  parseCaptureTimestamp,
   type GameId,
 } from "../lib/utils";
+import type { LightboxItem } from "./ImageLightbox";
 import { toast } from "sonner";
 
 export type ThemePreference = "dark" | "light" | "system";
@@ -240,7 +252,12 @@ interface OverviewViewProps {
   onStop: () => void;
   onCleanup: () => void;
   onSelectGame: (id: GameId) => void;
-  onOpenScreenshot: (src: string, label: string, filePath?: string | null) => void;
+  onOpenScreenshot: (
+    src: string,
+    label: string,
+    filePath?: string | null,
+    gallery?: { items: LightboxItem[]; initialIndex: number }
+  ) => void;
   onViewRunLog: (run: RunRecord) => void;
 }
 
@@ -265,11 +282,12 @@ export function OverviewView({
   onOpenSettings,
   onOpenUpdates,
   onStop,
-  onCleanup,
+  onCleanup: _onCleanup,
   onSelectGame,
   onOpenScreenshot,
   onViewRunLog,
 }: OverviewViewProps) {
+  void _onCleanup;
   const [editMode, setEditMode] = useState(false);
   const [galleryOpen, setGalleryOpen] = useState(false);
 
@@ -543,10 +561,8 @@ export function OverviewView({
         <div
           onClick={() => onSelectGame(game.id)}
           className={cn(
-            "card-interactive group relative h-full overflow-hidden rounded-xl border bg-[var(--bg-surface)] p-4 cursor-pointer",
-            isThisRunning
-              ? "border-[var(--border-strong)]"
-              : "border-[var(--border-hairline)]"
+            "surface-card card-interactive group relative h-full overflow-hidden rounded-xl p-4 cursor-pointer",
+            isThisRunning ? "ring-1 ring-[var(--border-strong)]" : ""
           )}
         >
           {/* Right-aligned Braille/ASCII art accent */}
@@ -598,7 +614,7 @@ export function OverviewView({
                   onRun(game.id);
                 }}
                 title={`Run ${game.shortName} dailies`}
-                className="btn-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)]/92 backdrop-blur-sm text-[var(--text-primary)] shadow-sm hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+                className="btn-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[var(--bg-elevated)]/95 text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
               >
                 {isThisRunning ? (
                   <ThinkingOrb variant="braille" color={game.accent} />
@@ -622,13 +638,13 @@ export function OverviewView({
                     </>
                   ) : ok ? (
                     <>
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                      <span className="text-emerald-500">Completed</span>
+                      <CheckCircle2 className="h-3.5 w-3.5 text-[#82be90]" />
+                      <span className="text-[#82be90]">Completed</span>
                     </>
                   ) : failed ? (
                     <>
-                      <XCircle className="h-3.5 w-3.5 text-rose-500" />
-                      <span className="text-rose-500">Needs attention</span>
+                      <XCircle className="h-3.5 w-3.5 text-[#eba5ad]" />
+                      <span className="text-[#eba5ad]">Needs attention</span>
                     </>
                   ) : (
                     <>
@@ -637,7 +653,7 @@ export function OverviewView({
                     </>
                   )}
                 </div>
-                <div className="font-mono-tech mt-1 text-[11.5px] text-[var(--text-muted)]">
+                <div className="tabular-nums-ui mt-1 text-[11.5px] text-[var(--text-muted)]">
                   {last?.duration_sec
                     ? formatDuration(last.duration_sec)
                     : "No runs yet"}
@@ -704,8 +720,23 @@ export function OverviewView({
     }
 
     if (id === "captures") {
+      const captureEntries = activeGames.map((game) => {
+        const probe = scan?.games.find((g) => g.id === game.id);
+        const last = latestResultFor(game.id);
+        const shot = last?.screenshot_path ?? probe?.latest_screenshot ?? null;
+        const parsed =
+          parseCaptureTimestamp(shot) ??
+          parseCaptureTimestamp(history.latest?.timestamp);
+        return {
+          game,
+          shot,
+          timestamp: parsed ? formatCaptureDateTime(parsed) : null,
+        };
+      });
+      const validCaptures = captureEntries.filter((e) => Boolean(e.shot));
+
       return (
-        <div className="h-full flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 overflow-hidden">
+        <div className="surface-card h-full flex flex-col rounded-xl p-4 overflow-hidden">
           <div className="flex items-center justify-between mb-2.5 shrink-0">
             <h2 className="text-[13px] font-medium text-[var(--text-primary)]">
               Latest completion captures
@@ -718,36 +749,46 @@ export function OverviewView({
           </div>
 
           <div className="grid flex-1 min-h-0 grid-cols-1 md:grid-cols-3 gap-3">
-            {activeGames.map((game) => {
-              const probe = scan?.games.find((g) => g.id === game.id);
-              const last = latestResultFor(game.id);
-              const shot = last?.screenshot_path ?? probe?.latest_screenshot;
-              return (
-                <ScreenshotThumb
-                  key={game.id}
-                  path={shot}
-                  label={game.name}
-                  onOpen={onOpenScreenshot}
-                  className="h-full w-full min-h-[96px]"
-                />
-              );
-            })}
+            {captureEntries.map(({ game, shot }) => (
+              <ScreenshotThumb
+                key={game.id}
+                path={shot}
+                label={game.name}
+                onOpen={(loadedSrc, lbl, fp) => {
+                  const initialIndex = Math.max(
+                    0,
+                    validCaptures.findIndex((c) => c.shot === shot)
+                  );
+                  const items: LightboxItem[] = validCaptures.map((c, idx) => ({
+                    src: idx === initialIndex ? loadedSrc : undefined,
+                    label: c.game.name,
+                    timestamp: c.timestamp,
+                    filePath: c.shot,
+                  }));
+                  onOpenScreenshot(loadedSrc, lbl, fp, {
+                    items,
+                    initialIndex,
+                  });
+                }}
+                className="h-full w-full min-h-[96px]"
+              />
+            ))}
           </div>
         </div>
       );
     }
 
     return (
-      <div className="h-full flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
+      <div className="surface-card h-full flex flex-col rounded-xl overflow-hidden">
         <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-2.5 shrink-0">
           <h2 className="text-[13px] font-medium text-[var(--text-primary)]">
             Recent runs
           </h2>
-          <span className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
+          <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
             {history.runs.length} total
           </span>
         </div>
-        <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)]">
+        <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]">
           {initialLoading ? (
             [0, 1, 2].map((n) => (
               <div key={n} className="flex items-center justify-between px-4 py-3.5">
@@ -797,9 +838,9 @@ export function OverviewView({
                   </div>
 
                   <div className="flex items-center gap-3 shrink-0">
-                    <div className="font-mono-tech flex items-center gap-3.5 text-[11.5px] text-[var(--text-muted)]">
-                      <span>{formatDuration(totalSec)}</span>
-                      <span className="text-[var(--text-subtle)]">
+                    <div className="flex items-center gap-3.5 text-[11.5px] text-[var(--text-muted)]">
+                      <span className="tabular-nums-ui">{formatDuration(totalSec)}</span>
+                      <span className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
                         {formatClockTime(run.timestamp)}
                       </span>
                     </div>
@@ -889,17 +930,6 @@ export function OverviewView({
             <span>{editMode ? "Done editing" : "Edit layout"}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={onCleanup}
-            disabled={isRunning}
-            title="Close leftover game or bot processes"
-            className="btn-press inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[12.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            <span className="hidden xl:inline">Clean up</span>
-          </button>
-
           {isRunning ? (
             <button
               type="button"
@@ -918,7 +948,7 @@ export function OverviewView({
                     ? onRunRoutine(defaultRoutine.id)
                     : onRun("All")
                 }
-                className="btn-press inline-flex h-9 items-center gap-2 rounded-l-lg bg-[var(--btn-primary-bg)] pl-3.5 pr-3 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
+                className="btn-press btn-tactile inline-flex h-9 items-center gap-2 rounded-l-lg bg-[var(--btn-primary-bg)] pl-3.5 pr-3 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
               >
                 <Play className="h-3.5 w-3.5 fill-current" />
                 <span>
@@ -930,7 +960,7 @@ export function OverviewView({
                 aria-label="Choose routine to run"
                 aria-expanded={routineMenuOpen}
                 onClick={() => setRoutineMenuOpen((o) => !o)}
-                className="btn-press inline-flex h-9 w-8 items-center justify-center rounded-r-lg border-l border-black/15 bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
+                className="btn-press btn-tactile inline-flex h-9 w-8 items-center justify-center rounded-r-lg border-l border-black/15 bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
               >
                 <ChevronDown
                   className={cn(
@@ -941,9 +971,9 @@ export function OverviewView({
               </button>
 
               {routineMenuOpen && (
-                <div className="animate-modal-enter absolute right-0 top-[calc(100%+6px)] z-40 w-[252px] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/98 p-1.5 shadow-2xl backdrop-blur-md">
-                  <div className="px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.06em] text-[var(--text-subtle)]">
-                    Saved Routines
+                <div className="animate-modal-enter surface-card absolute right-0 top-[calc(100%+6px)] z-40 w-[252px] overflow-hidden rounded-xl p-1.5 shadow-[0_20px_48px_rgba(0,0,0,0.55)]">
+                  <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-subtle)]">
+                    Saved routines
                   </div>
                   {routines.map((r) => {
                     const RIcon = getRoutineIconComponent(r.icon);
@@ -1324,7 +1354,12 @@ interface GameDetailViewProps {
   logs: RunnerLogEvent[];
   onRun: (target: GameId) => void;
   onStop: () => void;
-  onOpenScreenshot: (src: string, label: string, filePath?: string | null) => void;
+  onOpenScreenshot: (
+    src: string,
+    label: string,
+    filePath?: string | null,
+    gallery?: { items: LightboxItem[]; initialIndex: number }
+  ) => void;
   onViewRunLog: (run: RunRecord) => void;
   onViewBotLog: (gameId: GameId) => void;
 }
@@ -1345,11 +1380,79 @@ export function GameDetailView({
   onViewBotLog,
 }: GameDetailViewProps) {
   const [activeTab, setActiveTab] = useState<"overview" | "settings">("overview");
+  const [activeTarget, setActiveTarget] = useState<string | null>(null);
   const meta = GAMES[gameId];
 
   useEffect(() => {
     setActiveTab("overview");
   }, [gameId]);
+
+  useEffect(() => {
+    if (activeTab !== "overview") return;
+    let alive = true;
+    (async () => {
+      try {
+        if (gameId === "GenshinImpact") {
+          const res = await getBotConfig<BetterGiSettings>("GenshinImpact");
+          if (!alive) return;
+          const domain = res.settings?.domain_name?.trim();
+          const label = domain
+            ? GENSHIN_DOMAINS.find((d) => d.value === domain)?.label ?? domain
+            : "Not set";
+          setActiveTarget(label);
+        } else if (gameId === "StarRail") {
+          const res = await getBotConfig<March7thSettings>("StarRail");
+          if (!alive) return;
+          const s = res.settings;
+          if (!s) {
+            setActiveTarget(null);
+            return;
+          }
+          const stageList = HSR_STAGES_BY_TYPE[s.instance_type] ?? [];
+          const stageLabel =
+            stageList.find((st) => st.value === s.instance_name)?.label ??
+            s.instance_name?.trim() ??
+            HSR_INSTANCE_TYPES.find((t) => t.value === s.instance_type)?.label ??
+            "Not set";
+          setActiveTarget(stageLabel || "Not set");
+        } else if (gameId === "ZenlessZoneZero") {
+          const res = await getBotConfig<OneDragonSettings>("ZenlessZoneZero");
+          if (!alive) return;
+          const s = res.settings;
+          if (!s) {
+            setActiveTarget(null);
+            return;
+          }
+          const stage = lookupZzzStageLabel(
+            s.charge_category || "区域巡防",
+            s.charge_mission_type || "",
+            s.charge_mission_name || ""
+          );
+          setActiveTarget(
+            s.charge_plan_loop ? stage : `${stage} (Daily errands)`
+          );
+        }
+      } catch {
+        if (alive) setActiveTarget(null);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [gameId, activeTab]);
+
+  const syncedLabel = useMemo(() => {
+    const raw = hoyolabNotes?.fetched_at?.trim();
+    if (!raw) return null;
+    const asNum = Number(raw);
+    const iso =
+      Number.isFinite(asNum) && asNum > 1_000_000_000
+        ? new Date(asNum * 1000).toISOString()
+        : raw;
+    const rel = formatRelativeTimestamp(iso);
+    if (!rel || rel === "Never") return null;
+    return rel === "Just now" ? "Synced just now" : `Synced ${rel}`;
+  }, [hoyolabNotes?.fetched_at]);
   const probe = scan?.games.find((g) => g.id === gameId);
   const isRunningAny = activeRunGame !== null;
   const isThisRunning = activeRunGame === gameId || activeRunGame === "All";
@@ -1413,8 +1516,8 @@ export function GameDetailView({
 
         {/* Left foreground controls */}
         <div className="relative z-10 p-6 max-w-[460px]">
-          {/* Bespoke split telemetry chip for bot engine & live status */}
-          <div className="inline-flex items-stretch overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)]/88 shadow-md backdrop-blur-md">
+          {/* Split telemetry chip for bot engine & live status */}
+          <div className="inline-flex items-stretch overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/90 shadow-sm">
             <span
               aria-hidden="true"
               className="w-[3px] shrink-0"
@@ -1427,7 +1530,7 @@ export function GameDetailView({
             <span className="w-px self-stretch bg-[var(--border-hairline)]" />
             {isThisRunning ? (
               <span
-                className="font-mono-tech inline-flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.07em]"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[10.5px] font-medium"
                 style={{
                   backgroundColor: `${meta.accent}1a`,
                   color: meta.accent,
@@ -1438,21 +1541,18 @@ export function GameDetailView({
               </span>
             ) : probe ? (
               probe.bot_detected ? (
-                <span className="font-mono-tech inline-flex items-center gap-1.5 bg-emerald-500/10 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.07em] text-emerald-400">
-                  <span className="relative flex h-1.5 w-1.5">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-55" />
-                    <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                  </span>
+                <span className="inline-flex items-center gap-1.5 bg-[#82be90]/10 px-2.5 py-1 text-[10.5px] font-medium text-[#82be90]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#82be90]" />
                   <span>Online</span>
                 </span>
               ) : (
-                <span className="font-mono-tech inline-flex items-center gap-1.5 bg-rose-500/12 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.07em] text-rose-400">
-                  <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
+                <span className="inline-flex items-center gap-1.5 bg-[#eba5ad]/10 px-2.5 py-1 text-[10.5px] font-medium text-[#eba5ad]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#eba5ad]" />
                   <span>Missing</span>
                 </span>
               )
             ) : (
-              <span className="font-mono-tech inline-flex items-center gap-1.5 bg-[var(--bg-elevated)]/60 px-2.5 py-1 text-[10px] uppercase tracking-[0.07em] text-[var(--text-subtle)]">
+              <span className="inline-flex items-center gap-1.5 bg-[var(--bg-elevated)]/60 px-2.5 py-1 text-[10.5px] text-[var(--text-subtle)]">
                 <span>Checking</span>
               </span>
             )}
@@ -1482,9 +1582,9 @@ export function GameDetailView({
                 onClick={() => onRun(gameId)}
                 style={{
                   backgroundColor: meta.accent,
-                  color: "#111110",
+                  color: "#131215",
                 }}
-                className="btn-press inline-flex h-9 items-center gap-2 rounded-lg px-4 text-[13px] font-medium hover:brightness-110 disabled:opacity-40"
+                className="btn-press btn-tactile inline-flex h-9 items-center gap-2 rounded-lg px-4 text-[13px] font-medium hover:brightness-105 disabled:opacity-40"
               >
                 <Play className="h-3.5 w-3.5 fill-current" />
                 <span>Run {meta.shortName}</span>
@@ -1493,7 +1593,7 @@ export function GameDetailView({
             <button
               type="button"
               onClick={() => onViewBotLog(gameId)}
-              className="btn-press inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)]/90 px-3.5 text-[12.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              className="btn-press surface-card inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <Terminal className="h-3.5 w-3.5" />
               <span>View logs</span>
@@ -1502,8 +1602,8 @@ export function GameDetailView({
         </div>
       </div>
 
-      {/* Per-game sub-tabs: Overview vs Config */}
-      <div className="mt-5 flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
+      {/* Per-game sub-tabs: Overview vs Config + HoYoLAB sync status & refresh */}
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-2.5">
         <SegmentedControl
           value={activeTab}
           onChange={setActiveTab}
@@ -1512,6 +1612,27 @@ export function GameDetailView({
             { id: "settings", label: "Config" },
           ]}
         />
+
+        {activeTab === "overview" && hoyolabNotes?.connected && (
+          <div className="flex items-center gap-2.5">
+            {syncedLabel && (
+              <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+                {syncedLabel}
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={hoyolabSyncing}
+              onClick={onRefreshHoyolab}
+              className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <RefreshCw
+                className={cn("h-3 w-3", hoyolabSyncing ? "animate-spin" : "")}
+              />
+              <span>{hoyolabSyncing ? "Syncing..." : "Refresh"}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {activeTab === "settings" ? (
@@ -1523,6 +1644,9 @@ export function GameDetailView({
             notes={hoyolabNotes}
             loading={hoyolabSyncing}
             onRefresh={onRefreshHoyolab}
+            activeTarget={activeTarget}
+            onOpenConfig={() => setActiveTab("settings")}
+            hideHeader
           />
 
           {/* Live console when running or logs present */}
@@ -1565,30 +1689,41 @@ export function GameDetailView({
       )}
 
       {/* Two-column details: Latest screenshot + Recent runs */}
-      <div className="mt-6 grid grid-cols-1 lg:grid-cols-5 gap-4 pb-4">
+      <div className="mt-5 grid grid-cols-1 lg:grid-cols-5 gap-4 pb-4">
         <div className="lg:col-span-2">
-          <h2 className="flex items-center gap-2 text-[13.5px] font-medium text-[var(--text-primary)] mb-2.5">
-            <span
-              className="h-3 w-[2.5px] rounded-full"
-              style={{ backgroundColor: meta.accent }}
-            />
-            <span>Latest capture</span>
+          <h2 className="text-[13px] font-medium text-[var(--text-secondary)] mb-2">
+            Latest capture
           </h2>
           <ScreenshotThumb
             path={latestShot}
-            label={`${meta.name} completion`}
-            onOpen={onOpenScreenshot}
+            label={meta.name}
+            onOpen={(loadedSrc, lbl, fp) => {
+              const parsed =
+                parseCaptureTimestamp(fp) ??
+                parseCaptureTimestamp(gameRuns[0]?.timestamp);
+              onOpenScreenshot(loadedSrc, lbl, fp, {
+                items: [
+                  {
+                    src: loadedSrc,
+                    label: meta.name,
+                    timestamp: parsed ? formatCaptureDateTime(parsed) : null,
+                    filePath: fp,
+                  },
+                ],
+                initialIndex: 0,
+              });
+            }}
             className="aspect-[16/10] w-full"
           />
           {latest && (
-            <div className="mt-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5 space-y-2 text-[12px]">
+            <div className="surface-card mt-3 rounded-xl p-3.5 space-y-2 text-[12px]">
               <div className="flex justify-between">
                 <span className="text-[var(--text-subtle)]">Last status</span>
                 <span
                   className={
                     latest.status === "success"
-                      ? "text-emerald-500"
-                      : "text-rose-500"
+                      ? "text-[#82be90]"
+                      : "text-[#eba5ad]"
                   }
                 >
                   {latest.status === "success" ? "Completed" : latest.status}
@@ -1596,7 +1731,7 @@ export function GameDetailView({
               </div>
               <div className="flex justify-between">
                 <span className="text-[var(--text-subtle)]">Duration</span>
-                <span className="font-mono-tech text-[var(--text-primary)]">
+                <span className="tabular-nums-ui text-[var(--text-primary)]">
                   {formatDuration(latest.duration_sec)}
                 </span>
               </div>
@@ -1605,7 +1740,7 @@ export function GameDetailView({
                   <span className="text-[var(--text-subtle)] shrink-0">
                     Cleaned up
                   </span>
-                  <span className="font-mono-tech text-[var(--text-secondary)] truncate">
+                  <span className="font-mono-tech text-[11px] text-[var(--text-secondary)] truncate">
                     {latest.cleaned_procs}
                   </span>
                 </div>
@@ -1615,14 +1750,10 @@ export function GameDetailView({
         </div>
 
         <div className="lg:col-span-3">
-          <h2 className="flex items-center gap-2 text-[13.5px] font-medium text-[var(--text-primary)] mb-2.5">
-            <span
-              className="h-3 w-[2.5px] rounded-full"
-              style={{ backgroundColor: meta.accent }}
-            />
-            <span>Run history</span>
+          <h2 className="text-[13px] font-medium text-[var(--text-secondary)] mb-2">
+            Run history
           </h2>
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)] overflow-hidden">
+          <div className="surface-card rounded-xl divide-y divide-[var(--border-subtle)] overflow-hidden">
             {gameRuns.length === 0 ? (
               <div className="px-4 py-8 text-center text-[13px] text-[var(--text-subtle)]">
                 No recorded runs for {meta.shortName} yet.
@@ -1631,13 +1762,13 @@ export function GameDetailView({
               gameRuns.slice(0, 8).map((entry, idx) => (
                 <div
                   key={`${entry.timestamp ?? idx}-${idx}`}
-                  className="flex items-center justify-between px-4 py-3 text-[12.5px]"
+                  className="row-interactive flex items-center justify-between px-4 py-2.5 text-[12.5px]"
                 >
                   <div className="flex items-center gap-2.5">
                     {entry.result.status === "success" ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                      <CheckCircle2 className="h-3.5 w-3.5 text-[#82be90]" />
                     ) : (
-                      <XCircle className="h-3.5 w-3.5 text-rose-500" />
+                      <XCircle className="h-3.5 w-3.5 text-[#eba5ad]" />
                     )}
                     <span className="text-[var(--text-primary)]">
                       {entry.result.status === "success"
@@ -1646,16 +1777,18 @@ export function GameDetailView({
                     </span>
                   </div>
                   <div className="flex items-center gap-3 shrink-0">
-                    <div className="font-mono-tech flex items-center gap-3 text-[11.5px] text-[var(--text-muted)]">
-                      <span>{formatDuration(entry.result.duration_sec)}</span>
-                      <span className="text-[var(--text-subtle)]">
+                    <div className="flex items-center gap-3 text-[11.5px] text-[var(--text-muted)]">
+                      <span className="tabular-nums-ui">
+                        {formatDuration(entry.result.duration_sec)}
+                      </span>
+                      <span className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
                         {formatClockTime(entry.timestamp)}
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => onViewRunLog(entry.run)}
-                      className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
                       <Terminal className="h-3 w-3" />
                       <span>Logs</span>
@@ -1730,12 +1863,12 @@ function SettingSwitchRow({
   overriddenLabel?: string;
   onToggle: () => void;
 }) {
-  const [noteOpen, setNoteOpen] = useState(false);
+  const [noteOpen, setNoteOpen] = useState(true);
 
   return (
     <div
       className={cn(
-        "flex items-center justify-between gap-4 px-5 py-3.5 transition-opacity duration-150",
+        "flex items-center justify-between gap-4 px-5 py-3 transition-opacity duration-150",
         disabled ? "opacity-45" : ""
       )}
     >
@@ -1748,14 +1881,14 @@ function SettingSwitchRow({
             <button
               type="button"
               onClick={() => setNoteOpen((o) => !o)}
-              title="Why this is important (click to read)"
+              title="Why this is important (click to toggle)"
               aria-label={`Why ${title} is important`}
               aria-expanded={noteOpen}
               className={cn(
                 "btn-press inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10.5px] font-medium leading-none transition-colors duration-150",
                 noteOpen
-                  ? "border-amber-500/50 bg-amber-500/20 text-amber-400"
-                  : "border-amber-500/30 bg-amber-500/10 text-amber-500 hover:border-amber-500/50 hover:bg-amber-500/15"
+                  ? "border-[#d6b46a]/35 bg-[#d6b46a]/14 text-[#d6b46a]"
+                  : "border-[#d6b46a]/22 bg-[#d6b46a]/8 text-[#d6b46a]/85 hover:border-[#d6b46a]/35 hover:bg-[#d6b46a]/14"
               )}
             >
               <Info className="h-3 w-3" />
@@ -1775,7 +1908,7 @@ function SettingSwitchRow({
         {importantNote && (
           <div className="collapsible-grid" data-open={noteOpen}>
             <div>
-              <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+              <div className="mt-2 rounded-lg border border-[#d6b46a]/22 bg-[#d6b46a]/8 px-3 py-2 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
                 {importantNote}
               </div>
             </div>
@@ -1792,15 +1925,15 @@ function SettingSwitchRow({
           "btn-press group/sw relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150",
           disabled ? "cursor-not-allowed" : "cursor-pointer",
           checked
-            ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] hover:brightness-110"
-            : "border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:border-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+            ? "border-[var(--switch-on-bg)] bg-[var(--switch-on-bg)] hover:brightness-105"
+            : "border-[var(--border-strong)] bg-[var(--bg-sidebar)] hover:border-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
         )}
       >
         <span
           className={cn(
             "switch-thumb inline-block h-3.5 w-3.5 rounded-full group-hover/sw:scale-105",
             checked
-              ? "translate-x-[18px] bg-[var(--btn-primary-text)]"
+              ? "translate-x-[18px] bg-[var(--switch-thumb-on)]"
               : "translate-x-[2px] bg-[var(--text-subtle)] group-hover/sw:bg-[var(--text-secondary)]"
           )}
         />
@@ -1840,7 +1973,7 @@ interface SettingsViewProps {
 
 export function SettingsView({
   theme,
-  resolvedTheme,
+  resolvedTheme: _resolvedTheme,
   onChangeTheme,
   prefs,
   onChangePrefs,
@@ -1869,6 +2002,7 @@ export function SettingsView({
   const [mode, setMode] = useState<"daily" | "logon" | "manual">(
     schedule?.mode ?? "daily"
   );
+  void _resolvedTheme;
   const [time, setTime] = useState(schedule?.time ?? "04:00");
   const [saving, setSaving] = useState(false);
   const [savingAutostart, setSavingAutostart] = useState(false);
@@ -2076,7 +2210,7 @@ export function SettingsView({
     showUpdateSourceRow;
 
   const showScheduleSection = matches(
-    "daily schedule windows task scheduler hermesgachadailies time logon manual"
+    "daily schedule windows task scheduler halcyon time logon manual"
   );
 
   const matchedGames = GAME_LIST.filter((g) =>
@@ -2141,28 +2275,28 @@ export function SettingsView({
             </div>
           )}
 
-          {/* GROUP 1: GENERAL */}
+          {/* Group 1: General */}
           {showGeneralGroup && (
             <div className="mt-6">
-              <div className="mb-2.5 px-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--text-subtle)]">
+              <div className="mb-2 px-1 text-[11.5px] font-medium text-[var(--text-subtle)]">
                 General
               </div>
               <div className="space-y-4">
           {/* Appearance & Window Size */}
           {showAppearanceSection && (
-            <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden divide-y divide-[var(--border-hairline)]">
+            <section className="surface-card rounded-xl overflow-hidden divide-y divide-[var(--border-subtle)]">
               {showThemeCard && (
-                <div className="p-5">
+                <div className="px-5 py-4">
                   <div>
-                    <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                    <h2 className="text-[13.5px] font-medium text-[var(--text-primary)]">
                       Appearance
                     </h2>
-                    <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                    <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
                       Choose dark, light, or follow your Windows theme.
                     </p>
                   </div>
                   <SegmentedControl
-                    className="mt-4"
+                    className="mt-3"
                     fullWidth
                     size="md"
                     variant="primary"
@@ -2174,29 +2308,14 @@ export function SettingsView({
                       { id: "system", label: "System" },
                     ]}
                   />
-
-                  {/* Light mode alpha warning */}
-                  <div
-                    className={cn(
-                      "mt-3 flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-[12px] leading-relaxed",
-                      theme === "light" || resolvedTheme === "light"
-                        ? "border-amber-500/35 bg-amber-500/10 text-amber-500"
-                        : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-muted)]"
-                    )}
-                  >
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
-                    <span>
-                      <strong className="font-medium text-[var(--text-primary)]">
-                        Light mode is in alpha
-                      </strong>{" "}
-                      and currently looks rough in places. Dark mode is recommended for the best visual quality.
-                    </span>
-                  </div>
+                  <p className="mt-2 text-[11.5px] text-[var(--text-subtle)]">
+                    Light mode is in alpha and may look rough in places — dark mode is recommended.
+                  </p>
                 </div>
               )}
 
               {showWindowSizeRow && (
-                <div className="px-5 py-4">
+                <div className="px-5 py-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-4">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
@@ -2204,7 +2323,7 @@ export function SettingsView({
                         <span>Window size</span>
                       </div>
                       <div className="mt-0.5 text-[12px] leading-relaxed text-[var(--text-muted)]">
-                        Locked launcher frame (no accidental resize or maximize). Swap cleanly between Default and Small.
+                        Fixed launcher frame without accidental resize or maximize.
                       </div>
                     </div>
                     <SegmentedControl
@@ -2218,24 +2337,9 @@ export function SettingsView({
                       ]}
                     />
                   </div>
-
-                  {/* Small window alpha warning */}
-                  <div
-                    className={cn(
-                      "mt-3 flex items-start gap-2.5 rounded-lg border px-3 py-2 text-[12px] leading-relaxed",
-                      prefs.windowSize === "small"
-                        ? "border-amber-500/35 bg-amber-500/10 text-amber-500"
-                        : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-muted)]"
-                    )}
-                  >
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
-                    <span>
-                      <strong className="font-medium text-[var(--text-primary)]">
-                        Small screen mode is in alpha
-                      </strong>{" "}
-                      — tighter layouts like the Routines canvas and multi-column widgets may feel cramped at 940×620. Default (1180×760) is recommended.
-                    </span>
-                  </div>
+                  <p className="mt-2 text-[11.5px] text-[var(--text-subtle)]">
+                    Small screen mode is in alpha and may feel tighter on dense views like Routines.
+                  </p>
                 </div>
               )}
 
@@ -2254,9 +2358,9 @@ export function SettingsView({
             </section>
           )}
 
-          {/* Keyboard Shortcuts (Collapse-style) */}
+          {/* Keyboard Shortcuts */}
           {showShortcutsSection && (
-            <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden divide-y divide-[var(--border-hairline)]">
+            <section className="surface-card rounded-xl overflow-hidden divide-y divide-[var(--border-subtle)]">
               <SettingSwitchRow
                 title="Keyboard shortcuts"
                 desc="Enable editable global keyboard shortcuts for quick navigation, notifications, and running routines."
@@ -2265,11 +2369,11 @@ export function SettingsView({
                   onChangePrefs({ shortcutsEnabled: !prefs.shortcutsEnabled })
                 }
               />
-              <div className="flex flex-wrap items-center gap-2 px-5 py-3.5 bg-[var(--bg-canvas)]/35">
+              <div className="flex flex-wrap items-center gap-2 px-5 py-3 bg-[var(--bg-sidebar)]/50">
                 <button
                   type="button"
                   onClick={onOpenShortcutsModal}
-                  className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-3.5 text-[12px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)]"
                 >
                   <Keyboard className="h-3.5 w-3.5" />
                   <span>Show &amp; edit shortcuts</span>
@@ -2277,7 +2381,7 @@ export function SettingsView({
                 <button
                   type="button"
                   onClick={onResetShortcuts}
-                  className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
                   <RotateCcw className="h-3 w-3" />
                   <span>Reset to defaults</span>
@@ -2289,10 +2393,10 @@ export function SettingsView({
             </div>
           )}
 
-          {/* GROUP 2: INTEGRATIONS */}
+          {/* Group 2: Integrations */}
           {showIntegrationsGroup && (
             <div className="mt-7">
-              <div className="mb-2.5 px-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--text-subtle)]">
+              <div className="mb-2 px-1 text-[11.5px] font-medium text-[var(--text-subtle)]">
                 Integrations
               </div>
               <div className="space-y-4">
@@ -2308,7 +2412,7 @@ export function SettingsView({
                 )}
 
                 {showDiscordRpcSection && (
-                  <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
+                  <section className="surface-card rounded-xl overflow-hidden">
                     <div className="px-5 py-4 border-b border-[var(--border-hairline)]">
                       <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
                         <Radio className="h-3.5 w-3.5 text-indigo-400" />
@@ -2346,37 +2450,8 @@ export function SettingsView({
                         }
                       />
                       {prefs.discordRpcEnabled && (
-                        <div className="px-5 py-3.5 bg-[var(--bg-canvas)]/35 space-y-2.5">
-                          <div className="flex flex-wrap items-center justify-between gap-3">
-                            <div className="min-w-0 flex-1">
-                              <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
-                                Discord Application Client ID{" "}
-                                <span className="text-[11px] font-normal text-amber-400">
-                                  (Required)
-                                </span>
-                              </div>
-                              <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
-                                Discord IPC requires a real numeric App ID from the Discord Developer Portal (create a free app named &ldquo;Halcyon&rdquo; and paste its Application ID here).
-                              </div>
-                            </div>
-                            <input
-                              type="text"
-                              value={prefs.discordRpcClientId}
-                              onChange={(e) =>
-                                onChangePrefs({ discordRpcClientId: e.target.value })
-                              }
-                              placeholder="e.g. 1314289104210000000"
-                              className="font-mono-tech h-8 w-[210px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
-                            />
-                          </div>
-                          {!/^\d{17,20}$/.test(prefs.discordRpcClientId.trim()) && (
-                            <div className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11.5px] text-amber-400">
-                              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                              <span>
-                                Paste a valid 17–20 digit Discord Application ID above for Rich Presence to show up in your local Discord client.
-                              </span>
-                            </div>
-                          )}
+                        <div className="px-5 py-3 bg-[var(--bg-canvas)]/25 text-[11.5px] text-[var(--text-muted)]">
+                          Uses Halcyon&apos;s built-in Discord presence apps automatically &mdash; shows each active game&apos;s title and icon with a Halcyon badge whenever Discord is open.
                         </div>
                       )}
                     </div>
@@ -2386,13 +2461,13 @@ export function SettingsView({
             </div>
           )}
 
-          {/* GROUP 3: PERFORMANCE */}
+          {/* Group 3: Performance */}
           {showPerformanceSection && (
             <div className="mt-7">
-              <div className="mb-2.5 px-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--text-subtle)]">
+              <div className="mb-2 px-1 text-[11.5px] font-medium text-[var(--text-subtle)]">
                 Performance
               </div>
-            <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
+            <section className="surface-card rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
               <div>
                 <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
@@ -2491,16 +2566,16 @@ export function SettingsView({
             </div>
           )}
 
-        {/* GROUP 4: BEHAVIOR & SYSTEM */}
+        {/* Group 4: Automation & System */}
         {(showBehaviorSection || showAutomationGroup) && (
           <div className="mt-7">
-            <div className="mb-2.5 px-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--text-subtle)]">
-              Automation &amp; System
+            <div className="mb-2 px-1 text-[11.5px] font-medium text-[var(--text-subtle)]">
+              Automation &amp; system
             </div>
             <div className="space-y-4">
         {/* Behavior & Preferences */}
         {showBehaviorSection && (
-          <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
+          <section className="surface-card rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-[var(--border-hairline)]">
               <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
                 Behavior
@@ -2629,28 +2704,25 @@ export function SettingsView({
 
         {/* Windows Task Scheduler */}
         {showScheduleSection && (
-          <section className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
+          <section className="surface-card mt-4 rounded-xl p-5">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                <h2 className="text-[13.5px] font-medium text-[var(--text-primary)]">
                   Daily schedule
                 </h2>
-                <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                  Windows Task Scheduler job{" "}
-                  <span className="font-mono-tech text-[var(--text-secondary)]">
-                    HermesGachaDailies
-                  </span>
+                <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                  Managed via Windows Task Scheduler
                 </p>
               </div>
               {schedule?.state && (
-                <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11.5px] text-[var(--text-secondary)]">
+                <span className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
                   {schedule.state}
                 </span>
               )}
             </div>
 
             <SegmentedControl
-              className="mt-4"
+              className="mt-3.5"
               fullWidth
               size="md"
               variant="primary"
@@ -2664,7 +2736,7 @@ export function SettingsView({
             />
 
             {mode === "daily" && (
-              <div className="mt-3 flex items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
+              <div className="mt-3 flex items-center justify-between rounded-lg bg-[var(--bg-sidebar)] px-3.5 py-2">
                 <span className="text-[12.5px] text-[var(--text-secondary)]">
                   Run time
                 </span>
@@ -2672,7 +2744,7 @@ export function SettingsView({
                   type="time"
                   value={time}
                   onChange={(e) => setTime(e.target.value)}
-                  className="font-mono-tech rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12.5px] text-[var(--text-primary)] outline-none"
+                  className="tabular-nums-ui rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12.5px] text-[var(--text-primary)] outline-none"
                 />
               </div>
             )}
@@ -2682,7 +2754,7 @@ export function SettingsView({
                 type="button"
                 disabled={saving}
                 onClick={handleSaveSchedule}
-                className="btn-press inline-flex h-8 items-center rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+                className="btn-press btn-tactile inline-flex h-8 items-center rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
               >
                 {saving ? "Saving..." : "Save schedule"}
               </button>
@@ -2749,15 +2821,15 @@ export function SettingsView({
                       className={cn(
                         "btn-press relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150",
                         enabled
-                          ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)]"
-                          : "border-[var(--border-strong)] bg-[var(--bg-elevated)]"
+                          ? "border-[var(--switch-on-bg)] bg-[var(--switch-on-bg)]"
+                          : "border-[var(--border-strong)] bg-[var(--bg-sidebar)]"
                       )}
                     >
                       <span
                         className={cn(
                           "inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150",
                           enabled
-                            ? "translate-x-[18px] bg-[var(--btn-primary-text)]"
+                            ? "translate-x-[18px] bg-[var(--switch-thumb-on)]"
                             : "translate-x-[2px] bg-[var(--text-subtle)]"
                         )}
                       />
@@ -2865,47 +2937,32 @@ export function SettingsView({
             )}
           </div>
 
-          <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--text-subtle)] px-0.5">
+          <div className="text-[11.5px] font-medium text-[var(--text-subtle)] px-0.5">
             About
           </div>
 
-          {/* About Halcyon Card */}
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-3">
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <HalcyonLogo size={26} />
-                <div>
-                  <div className="font-brand text-[14px] font-semibold leading-tight text-[var(--text-primary)]">
-                    Halcyon
-                  </div>
-                  <div className="font-mono-tech text-[11px] text-[var(--text-muted)]">
-                    v0.1.0 · Phase 3
-                  </div>
-                </div>
+          {/* About Halcyon Card — calm, no tech-stack badge clutter */}
+          <div className="surface-card rounded-xl p-4 space-y-2.5">
+            <div className="flex items-center gap-2.5">
+              <HalcyonLogo size={24} />
+              <div className="font-brand text-[14px] font-semibold leading-tight text-[var(--text-primary)]">
+                Halcyon
               </div>
-              <span className="rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-500">
-                Stable
-              </span>
             </div>
 
             <p className="text-[11.5px] leading-relaxed text-[var(--text-muted)]">
               Unified gacha automation hub with Visual Routines, crash-safe config overrides, and HoYoLAB Real-Time Notes.
             </p>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-mono-tech rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)]">
-                Tauri v2 · Rust
-              </span>
-              <span className="font-mono-tech rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)]">
-                {prefs.windowSize === "small" ? "940×620" : "1180×760"}
-              </span>
+            <div className="pt-1 border-t border-[var(--border-subtle)] font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
+              v0.1.0
             </div>
           </div>
 
-          {/* Integrated Automation Stack Card */}
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-2.5">
+          {/* Connected Bots Card */}
+          <div className="surface-card rounded-xl p-4 space-y-2.5">
             <div className="text-[12px] font-medium text-[var(--text-primary)]">
-              Integrated bots &amp; stack
+              Connected bots
             </div>
             <div className="space-y-1.5 text-[11.5px] text-[var(--text-muted)]">
               <div className="flex items-center justify-between">

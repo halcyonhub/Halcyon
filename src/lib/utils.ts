@@ -23,8 +23,8 @@ export const GAMES: Record<GameId, GameMeta> = {
     name: "Genshin Impact",
     shortName: "Genshin",
     botName: "BetterGI",
-    accent: "#e5b84b",
-    accentSoft: "rgba(229, 184, 75, 0.14)",
+    accent: "#d6b46a",
+    accentSoft: "rgba(214, 180, 106, 0.14)",
     tagline: "Commissions, resin, and expeditions via BetterGI",
   },
   StarRail: {
@@ -32,8 +32,8 @@ export const GAMES: Record<GameId, GameMeta> = {
     name: "Honkai: Star Rail",
     shortName: "Star Rail",
     botName: "March7thAssistant",
-    accent: "#a78bfa",
-    accentSoft: "rgba(167, 139, 250, 0.14)",
+    accent: "#a696d6",
+    accentSoft: "rgba(166, 150, 214, 0.14)",
     tagline: "Daily training, trailblaze power, and assignments",
   },
   ZenlessZoneZero: {
@@ -41,8 +41,8 @@ export const GAMES: Record<GameId, GameMeta> = {
     name: "Zenless Zone Zero",
     shortName: "ZZZ",
     botName: "OneDragon",
-    accent: "#74d680",
-    accentSoft: "rgba(116, 214, 128, 0.14)",
+    accent: "#82be90",
+    accentSoft: "rgba(130, 190, 144, 0.14)",
     tagline: "Scratch card, coffee, video store, and battery charge",
   },
 };
@@ -82,7 +82,7 @@ export const COMING_SOON_GAMES: Record<ComingSoonGameId, ComingSoonGameMeta> = {
     botName: "MAA (MaaAssistantArknights)",
     framework: "MaaFramework",
     repoUrl: "https://github.com/MaaAssistantArknights/MaaAssistantArknights",
-    accent: "#58a6f5",
+    accent: "#75a3cf",
     tagline: "Sanity spending, base rotation, recruitment, and IS grinding",
     description:
       "The gold standard of gacha automation. Handles sanity spending, automatic base rotation & efficiency calculation, public recruitment with auto-refresh and high-star alerts, daily rewards, Integrated Strategies grinding, and auto-loading JSON stage clears.",
@@ -102,7 +102,7 @@ export const COMING_SOON_GAMES: Record<ComingSoonGameId, ComingSoonGameMeta> = {
     botName: "MaaEnd",
     framework: "MaaFramework",
     repoUrl: "https://github.com/MaaEnd/MaaEnd",
-    accent: "#e6e240",
+    accent: "#cfc96c",
     tagline: "Combat assists, stamina farming, Dijiang base, and delivery runs",
     description:
       "Built on MaaFramework for Arknights: Endfield. Automates combat assists, daily stamina farming, resource gathering routes, Dijiang base/ship management, puzzle solving, and trading/delivery runs.",
@@ -122,7 +122,7 @@ export const COMING_SOON_GAMES: Record<ComingSoonGameId, ComingSoonGameMeta> = {
     botName: "MaaFgo",
     framework: "MaaFramework",
     repoUrl: "https://github.com/MaaXYZ/MaaFramework",
-    accent: "#7aa2f7",
+    accent: "#86a0d4",
     tagline: "Node farming, skill rotations, support selection, and lottery boxes",
     description:
       "Powered by MaaFramework for Fate/Grand Order. Automates farming nodes, scripted skill rotations, support Servant & Craft Essence selection, lottery box openings, and friend point gacha.",
@@ -142,7 +142,7 @@ export const COMING_SOON_GAMES: Record<ComingSoonGameId, ComingSoonGameMeta> = {
     botName: "ok-wuthering-waves (ok-ww)",
     framework: "ok-script CV",
     repoUrl: "https://github.com/ok-oldking/ok-wuthering-waves",
-    accent: "#2dd4bf",
+    accent: "#6db8ae",
     tagline: "Background mode, auto-combat, Tacet Fields, and Echo merging",
     description:
       "Built on the ok-script CV framework. Supports true background mode while minimized or occluded, auto-combat with character recognition, daily tasks, Tacet Field & material domain farming, and Echo merging/enhancing.",
@@ -162,7 +162,7 @@ export const COMING_SOON_GAMES: Record<ComingSoonGameId, ComingSoonGameMeta> = {
     botName: "NIKKEAutoScript (NKAS)",
     framework: "Alas / NKAS",
     repoUrl: "https://github.com/megumiss/NIKKEAutoScript",
-    accent: "#e85d68",
+    accent: "#cf7d84",
     tagline: "Outpost dispatch, Advise, Simulation Room, Tribe Tower, and Arena",
     description:
       "Supports both the PC client (including background/virtual display operation) and Android emulators. Automates Outpost defense & dispatch, Advise sessions, Simulation Room, Tribe Tower, Arena, shop purchases, and event sweeps.",
@@ -232,4 +232,76 @@ export function formatClockTime(iso?: string | null): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+export function parseCaptureTimestamp(input?: string | null): Date | null {
+  if (!input) return null;
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  // Match "YYYY-MM-DD HH:MM" or "YYYY-MM-DD_HH-MM-SS"
+  const hyphenMatch = trimmed.match(
+    /(\d{4})-(\d{2})-(\d{2})[ T_](\d{2})[:-](\d{2})(?:[:-](\d{2}))?/
+  );
+  if (hyphenMatch) {
+    const [, y, mo, d, h, mi, s] = hyphenMatch;
+    const dt = new Date(
+      Number(y),
+      Number(mo) - 1,
+      Number(d),
+      Number(h),
+      Number(mi),
+      s ? Number(s) : 0
+    );
+    if (!Number.isNaN(dt.getTime())) return dt;
+  }
+
+  // Match compact filename stamp "YYYYMMDD_HHMMSS" or "YYYYMMDD-HHMM"
+  const compactMatch = trimmed.match(
+    /(\d{4})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})?/
+  );
+  if (compactMatch) {
+    const [, y, mo, d, h, mi, s] = compactMatch;
+    const dt = new Date(
+      Number(y),
+      Number(mo) - 1,
+      Number(d),
+      Number(h),
+      Number(mi),
+      s ? Number(s) : 0
+    );
+    if (!Number.isNaN(dt.getTime())) return dt;
+  }
+
+  const parsed = new Date(trimmed);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+export function formatCaptureDateHeading(date: Date): string {
+  const now = new Date();
+  const sameYear = date.getFullYear() === now.getFullYear();
+  return date.toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
+}
+
+export function formatCaptureTime(date: Date): string {
+  const h24 = date.getHours();
+  const m = date.getMinutes().toString().padStart(2, "0");
+  const period = h24 >= 12 ? "pm" : "am";
+  const h12 = h24 % 12 || 12;
+  return `${h12}:${m} ${period}`;
+}
+
+export function formatCaptureDateTime(date: Date): string {
+  return `${formatCaptureDateHeading(date)}, ${formatCaptureTime(date)}`;
+}
+
+export function getCaptureDateKey(date: Date): string {
+  const y = date.getFullYear();
+  const mo = (date.getMonth() + 1).toString().padStart(2, "0");
+  const d = date.getDate().toString().padStart(2, "0");
+  return `${y}-${mo}-${d}`;
 }

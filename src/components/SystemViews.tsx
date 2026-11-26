@@ -32,10 +32,16 @@ import {
   GAMES,
   GAME_LIST,
   cn,
+  formatCaptureDateHeading,
+  formatCaptureDateTime,
+  formatCaptureTime,
   formatClockTime,
   formatDuration,
+  getCaptureDateKey,
+  parseCaptureTimestamp,
   type GameId,
 } from "../lib/utils";
+import type { LightboxItem } from "./ImageLightbox";
 import { toast } from "sonner";
 
 /* ===========================
@@ -44,10 +50,10 @@ import { toast } from "sonner";
 
 function GalleryCard({
   entry,
-  onOpen,
+  onSelect,
 }: {
   entry: ScreenshotEntry;
-  onOpen: (src: string, label: string, filePath?: string | null) => void;
+  onSelect: (src: string) => void;
 }) {
   const [src, setSrc] = useState<string | null>(null);
   const [visible, setVisible] = useState(false);
@@ -85,37 +91,42 @@ function GalleryCard({
   const gameName =
     entry.game in GAMES ? GAMES[entry.game as GameId].shortName : entry.game;
   const accent =
-    entry.game in GAMES ? GAMES[entry.game as GameId].accent : "#8b8b99";
+    entry.game in GAMES ? GAMES[entry.game as GameId].accent : "#9e9890";
+  const parsedDate = parseCaptureTimestamp(entry.timestamp_label) ?? parseCaptureTimestamp(entry.filename);
+  const timeText = parsedDate ? formatCaptureTime(parsedDate) : entry.timestamp_label;
 
   return (
     <button
       ref={ref}
       type="button"
       disabled={!src}
-      onClick={() =>
-        src && onOpen(src, `${gameName} · ${entry.timestamp_label}`, entry.path)
-      }
-      className="btn-press card-interactive group relative aspect-[16/10] w-full overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-left"
+      onClick={() => src && onSelect(src)}
+      className="btn-press surface-card card-interactive group flex w-full flex-col overflow-hidden rounded-xl text-left"
     >
-      {src ? (
-        <img
-          src={src}
-          alt={`${gameName} ${entry.timestamp_label}`}
-          className="h-full w-full object-cover opacity-95 transition-opacity duration-150 group-hover:opacity-100"
-        />
-      ) : (
-        <div className="skeleton-box h-full w-full" aria-label="Loading capture" />
-      )}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-black/80 via-black/35 to-transparent px-2.5 py-2">
-        <span className="flex items-center gap-1.5 text-[11px] font-medium text-white">
+      {/* Clean unobstructed screenshot frame */}
+      <div className="relative aspect-[16/10] w-full overflow-hidden bg-[var(--bg-sidebar)]">
+        {src ? (
+          <img
+            src={src}
+            alt={`${gameName} ${entry.timestamp_label}`}
+            className="h-full w-full object-cover opacity-95 transition-[opacity,transform] duration-200 group-hover:opacity-100 group-hover:scale-[1.015]"
+          />
+        ) : (
+          <div className="skeleton-box h-full w-full" aria-label="Loading capture" />
+        )}
+      </div>
+
+      {/* Slim borderless matte footer strip */}
+      <div className="flex items-center justify-between gap-2 bg-[var(--bg-surface)] px-3 py-2 transition-colors duration-150 group-hover:bg-[var(--bg-hover)]/75">
+        <span className="flex items-center gap-1.5 min-w-0 text-[12px] font-medium text-[var(--text-primary)]">
           <span
-            className="h-1.5 w-1.5 rounded-full"
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
             style={{ backgroundColor: accent }}
           />
-          {gameName}
+          <span className="truncate">{gameName}</span>
         </span>
-        <span className="font-mono-tech text-[10.5px] text-white/80">
-          {entry.timestamp_label}
+        <span className="tabular-nums-ui shrink-0 text-[11px] text-[var(--text-muted)]">
+          {timeText}
         </span>
       </div>
     </button>
@@ -126,7 +137,12 @@ interface HistoryViewProps {
   history: RunHistoryResponse;
   screenshots: ScreenshotEntry[];
   onRefresh: () => void;
-  onOpenScreenshot: (src: string, label: string, filePath?: string | null) => void;
+  onOpenScreenshot: (
+    src: string,
+    label: string,
+    filePath?: string | null,
+    gallery?: { items: LightboxItem[]; initialIndex: number }
+  ) => void;
   onViewRunLog: (run: RunRecord) => void;
 }
 
@@ -177,9 +193,60 @@ export function HistoryView({
     });
   }, [screenshots, query, gameFilter]);
 
+  const visibleShots = useMemo(
+    () => filteredShots.slice(0, shotLimit),
+    [filteredShots, shotLimit]
+  );
+
+  const groupedShots = useMemo(() => {
+    const groups: Array<{
+      key: string;
+      heading: string;
+      entries: Array<{ shot: ScreenshotEntry; flatIndex: number }>;
+    }> = [];
+    const byKey = new Map<string, (typeof groups)[number]>();
+
+    visibleShots.forEach((shot, flatIndex) => {
+      const parsed =
+        parseCaptureTimestamp(shot.timestamp_label) ??
+        parseCaptureTimestamp(shot.filename);
+      const key = parsed ? getCaptureDateKey(parsed) : "other";
+      const heading = parsed ? formatCaptureDateHeading(parsed) : "Earlier";
+      let group = byKey.get(key);
+      if (!group) {
+        group = { key, heading, entries: [] };
+        byKey.set(key, group);
+        groups.push(group);
+      }
+      group.entries.push({ shot, flatIndex });
+    });
+
+    return groups;
+  }, [visibleShots]);
+
+  const lightboxGalleryItems = useMemo<LightboxItem[]>(
+    () =>
+      filteredShots.map((shot) => {
+        const fullName =
+          shot.game in GAMES ? GAMES[shot.game as GameId].name : shot.game;
+        const parsed =
+          parseCaptureTimestamp(shot.timestamp_label) ??
+          parseCaptureTimestamp(shot.filename);
+        return {
+          label: fullName,
+          timestamp: parsed
+            ? formatCaptureDateTime(parsed)
+            : shot.timestamp_label,
+          filePath: shot.path,
+        };
+      }),
+    [filteredShots]
+  );
+
   return (
     <div className="flex-1 overflow-y-auto px-7 py-6 animate-panel-enter">
-      <div className="flex items-start justify-between gap-4">
+      {/* Header row with Runs | Captures view switcher separated from filters below */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-[22px] font-medium tracking-[-0.025em] text-[var(--text-primary)]">
             History
@@ -189,18 +256,29 @@ export function HistoryView({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onRefresh}
-          className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-        >
-          <RefreshCw className="h-3 w-3" />
-          <span>Refresh</span>
-        </button>
+        <div className="flex items-center gap-2.5">
+          <SegmentedControl
+            value={tab}
+            onChange={setTab}
+            options={[
+              { id: "runs", label: `Runs (${filteredRuns.length})` },
+              { id: "screenshots", label: `Captures (${filteredShots.length})` },
+            ]}
+          />
+
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          >
+            <RefreshCw className="h-3 w-3" />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
-      {/* Search + filter bar */}
-      <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+      {/* Dedicated filter bar: search + game filter pills */}
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
         <div className="relative flex-1 min-w-[220px] max-w-[340px]">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-subtle)]" />
           <input
@@ -212,31 +290,20 @@ export function HistoryView({
           />
         </div>
 
-        <div className="flex items-center gap-2">
-          <SegmentedControl
-            value={gameFilter}
-            onChange={setGameFilter}
-            options={[
-              { id: "all", label: "All" },
-              { id: "GenshinImpact", label: GAMES.GenshinImpact.shortName },
-              { id: "StarRail", label: GAMES.StarRail.shortName },
-              { id: "ZenlessZoneZero", label: GAMES.ZenlessZoneZero.shortName },
-            ]}
-          />
-
-          <SegmentedControl
-            value={tab}
-            onChange={setTab}
-            options={[
-              { id: "runs", label: `Runs (${filteredRuns.length})` },
-              { id: "screenshots", label: `Captures (${filteredShots.length})` },
-            ]}
-          />
-        </div>
+        <SegmentedControl
+          value={gameFilter}
+          onChange={setGameFilter}
+          options={[
+            { id: "all", label: "All" },
+            { id: "GenshinImpact", label: GAMES.GenshinImpact.shortName },
+            { id: "StarRail", label: GAMES.StarRail.shortName },
+            { id: "ZenlessZoneZero", label: GAMES.ZenlessZoneZero.shortName },
+          ]}
+        />
       </div>
 
       {tab === "runs" ? (
-        <div className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)] overflow-hidden">
+        <div className="surface-card mt-4 rounded-xl divide-y divide-[var(--border-subtle)] overflow-hidden">
           {filteredRuns.length === 0 ? (
             <div className="relative overflow-hidden px-4 py-12 text-center bg-[var(--bg-sidebar)]">
               <DitherTexture
@@ -274,13 +341,13 @@ export function HistoryView({
               return (
                 <div
                   key={`${run.timestamp ?? idx}-${idx}`}
-                  className="flex items-center justify-between gap-4 px-4 py-3 text-[12.5px]"
+                  className="row-interactive flex items-center justify-between gap-4 px-4 py-2.5 text-[12.5px]"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     {allOk ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#82be90]" />
                     ) : (
-                      <XCircle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                      <XCircle className="h-3.5 w-3.5 shrink-0 text-[#d6b46a]" />
                     )}
                     <div className="min-w-0">
                       <div className="text-[var(--text-primary)] truncate">
@@ -294,23 +361,23 @@ export function HistoryView({
                               .join(", ")
                           : run.mode || "Daily run"}
                       </div>
-                      <div className="text-[11.5px] text-[var(--text-subtle)]">
+                      <div className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
                         {passed}/{total} completed
                       </div>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-3 shrink-0">
-                    <div className="font-mono-tech flex items-center gap-3.5 text-[11.5px] text-[var(--text-muted)]">
-                      <span>{formatDuration(totalSec)}</span>
-                      <span className="text-[var(--text-subtle)]">
+                    <div className="flex items-center gap-3.5 text-[11.5px] text-[var(--text-muted)]">
+                      <span className="tabular-nums-ui">{formatDuration(totalSec)}</span>
+                      <span className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
                         {formatClockTime(run.timestamp)}
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => onViewRunLog(run)}
-                      className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
                       <Terminal className="h-3 w-3" />
                       <span>View logs</span>
@@ -322,42 +389,63 @@ export function HistoryView({
           )}
         </div>
       ) : (
-        <div className="mt-4 pb-6">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            {filteredShots.length === 0 ? (
-              <div className="relative col-span-full overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-4 py-12 text-center">
-                <DitherTexture
-                  variant="sidebar"
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-28 w-full opacity-70"
-                />
-                <pre
-                  aria-hidden="true"
-                  className="font-mono-tech relative z-10 m-0 select-none text-[10px] leading-[1.35] text-[var(--text-subtle)] opacity-75"
-                >
+        <div className="mt-5 pb-6 space-y-5">
+          {filteredShots.length === 0 ? (
+            <div className="relative overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-4 py-12 text-center">
+              <DitherTexture
+                variant="sidebar"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-28 w-full opacity-70"
+              />
+              <pre
+                aria-hidden="true"
+                className="font-mono-tech relative z-10 m-0 select-none text-[10px] leading-[1.35] text-[var(--text-subtle)] opacity-75"
+              >
 {`     ┌─────── ✦ ───────┐
      │   ·  ∘   ∘  ·   │
      │   no captures   │
      └─────────────────┘`}
-                </pre>
-                <p className="relative z-10 mt-3 text-[13px] font-medium text-[var(--text-secondary)]">
-                  No matching completion captures
-                </p>
-                <p className="relative z-10 mt-0.5 text-[11.5px] text-[var(--text-subtle)]">
-                  End-of-run screenshots appear here after bots finish.
-                </p>
-              </div>
-            ) : (
-              filteredShots.slice(0, shotLimit).map((shot) => (
-                <GalleryCard
-                  key={shot.path}
-                  entry={shot}
-                  onOpen={onOpenScreenshot}
-                />
-              ))
-            )}
-          </div>
+              </pre>
+              <p className="relative z-10 mt-3 text-[13px] font-medium text-[var(--text-secondary)]">
+                No matching completion captures
+              </p>
+              <p className="relative z-10 mt-0.5 text-[11.5px] text-[var(--text-subtle)]">
+                End-of-run screenshots appear here after bots finish.
+              </p>
+            </div>
+          ) : (
+            groupedShots.map((group) => (
+              <section key={group.key}>
+                <div className="mb-2.5 flex items-center gap-2.5">
+                  <h2 className="text-[12px] font-medium text-[var(--text-muted)]">
+                    {group.heading}
+                  </h2>
+                  <div className="h-px flex-1 bg-[var(--border-subtle)]" />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                  {group.entries.map(({ shot, flatIndex }) => (
+                    <GalleryCard
+                      key={shot.path}
+                      entry={shot}
+                      onSelect={(loadedSrc) => {
+                        const items = lightboxGalleryItems.map((item, idx) =>
+                          idx === flatIndex ? { ...item, src: loadedSrc } : item
+                        );
+                        const active = items[flatIndex];
+                        onOpenScreenshot(
+                          loadedSrc,
+                          active?.label ?? shot.game,
+                          shot.path,
+                          { items, initialIndex: flatIndex }
+                        );
+                      }}
+                    />
+                  ))}
+                </div>
+              </section>
+            ))
+          )}
           {filteredShots.length > shotLimit && (
-            <div className="mt-4 flex justify-center">
+            <div className="pt-1 flex justify-center">
               <button
                 type="button"
                 onClick={() => setShotLimit((n) => n + 9)}
@@ -547,28 +635,25 @@ export function ScheduleView({
         </section>
 
         {/* Task Scheduler config */}
-        <section className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
+        <section className="surface-card mt-4 rounded-xl p-5">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+              <h2 className="text-[13.5px] font-medium text-[var(--text-primary)]">
                 Automatic run schedule
               </h2>
-              <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                Windows Task Scheduler job{" "}
-                <span className="font-mono-tech text-[var(--text-secondary)]">
-                  HermesGachaDailies
-                </span>
+              <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                Managed via Windows Task Scheduler
               </p>
             </div>
             {schedule?.state && (
-              <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11.5px] text-[var(--text-secondary)]">
+              <span className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
                 {schedule.state}
               </span>
             )}
           </div>
 
           <SegmentedControl
-            className="mt-4"
+            className="mt-3.5"
             fullWidth
             size="md"
             variant="primary"
@@ -582,7 +667,7 @@ export function ScheduleView({
           />
 
           {mode === "daily" && (
-            <div className="mt-3 flex items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
+            <div className="mt-3 flex items-center justify-between rounded-lg bg-[var(--bg-sidebar)] px-3.5 py-2">
               <span className="text-[12.5px] text-[var(--text-secondary)]">
                 Daily start time
               </span>
@@ -590,7 +675,7 @@ export function ScheduleView({
                 type="time"
                 value={time}
                 onChange={(e) => setTime(e.target.value)}
-                className="font-mono-tech rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12.5px] text-[var(--text-primary)] outline-none"
+                className="tabular-nums-ui rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12.5px] text-[var(--text-primary)] outline-none"
               />
             </div>
           )}
@@ -600,7 +685,7 @@ export function ScheduleView({
               type="button"
               disabled={saving}
               onClick={handleSave}
-              className="btn-press inline-flex h-8 items-center rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+              className="btn-press btn-tactile inline-flex h-8 items-center rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
             >
               {saving ? "Saving..." : "Save schedule"}
             </button>
@@ -842,9 +927,9 @@ export function UpdatesView({
     return (
       <div
         key={bot.id}
-        className="card-interactive rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden"
+        className="surface-card card-interactive rounded-xl overflow-hidden"
       >
-        <div className="flex items-center justify-between gap-4 p-4">
+        <div className="flex items-center justify-between gap-4 px-4 py-3">
           <button
             type="button"
             onClick={() => toggleExpand(bot)}
@@ -914,7 +999,7 @@ export function UpdatesView({
                 type="button"
                 disabled={Boolean(updatingBot[bot.id])}
                 onClick={() => handleRunUpdater(bot)}
-                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-60"
+                className="btn-press btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-60"
               >
                 {updatingBot[bot.id] ? (
                   <>
@@ -998,7 +1083,7 @@ export function UpdatesView({
             type="button"
             disabled={checking}
             onClick={onCheckUpdates}
-            className="btn-press inline-flex h-9 items-center gap-2 rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-50"
+            className="btn-press btn-tactile inline-flex h-9 items-center gap-2 rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-50"
           >
             {checking ? (
               <>
@@ -1015,7 +1100,7 @@ export function UpdatesView({
         </div>
 
         {/* Halcyon App status card */}
-        <section className="mt-6 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 flex items-center justify-between gap-4">
+        <section className="surface-card mt-5 rounded-xl px-4 py-3.5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <HalcyonLogo size={32} />
             <div>
@@ -1034,7 +1119,7 @@ export function UpdatesView({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11.5px] text-emerald-500">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#82be90]/25 bg-[#82be90]/10 px-2.5 py-0.5 text-[11.5px] text-[#82be90]">
               <CheckCircle2 className="h-3 w-3" />
               Up to date
             </span>
@@ -1083,7 +1168,7 @@ export function UpdatesView({
             <>
               {needsUpdate.length > 0 && (
                 <div>
-                  <div className="mb-2.5 text-[11px] font-medium tracking-[0.06em] uppercase text-[var(--text-subtle)]">
+                  <div className="mb-2.5 text-[11.5px] font-medium text-[var(--text-subtle)]">
                     Updates available ({needsUpdate.length})
                   </div>
                   <div className="space-y-3">{needsUpdate.map(renderBotCard)}</div>
@@ -1092,7 +1177,7 @@ export function UpdatesView({
 
               {upToDate.length > 0 && (
                 <div>
-                  <div className="mb-2.5 text-[11px] font-medium tracking-[0.06em] uppercase text-[var(--text-subtle)]">
+                  <div className="mb-2.5 text-[11.5px] font-medium text-[var(--text-subtle)]">
                     Up to date ({upToDate.length})
                   </div>
                   <div className="space-y-2.5">{upToDate.map(renderBotCard)}</div>

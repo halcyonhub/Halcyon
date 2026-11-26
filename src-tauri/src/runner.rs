@@ -18,7 +18,8 @@ pub const AUTOMATION_ROOT: &str = r"C:\Automation";
 pub const RUNNER_SCRIPT: &str = r"C:\Automation\run_gacha_dailies.ps1";
 pub const LOGS_DIR: &str = r"C:\Automation\logs";
 pub const SCREENSHOTS_DIR: &str = r"C:\Automation\screenshots";
-pub const TASK_NAME: &str = "HermesGachaDailies";
+pub const TASK_NAME: &str = "HalcyonGachaDailies";
+const LEGACY_TASK_NAME: &str = "HermesGachaDailies";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActiveRun {
@@ -1472,12 +1473,17 @@ pub async fn get_schedule() -> Result<ScheduleInfo, String> {
 fn get_schedule_sync() -> ScheduleInfo {
     let script = format!(
         r#"
-$t = Get-ScheduledTask -TaskName '{TASK_NAME}' -ErrorAction SilentlyContinue
+$activeName = '{TASK_NAME}'
+$t = Get-ScheduledTask -TaskName $activeName -ErrorAction SilentlyContinue
+if (-not $t) {{
+    $activeName = '{LEGACY_TASK_NAME}'
+    $t = Get-ScheduledTask -TaskName $activeName -ErrorAction SilentlyContinue
+}}
 if (-not $t) {{
     [ordered]@{{ exists = $false; mode = 'manual'; time = '04:00'; state = 'Not registered'; next_run = $null }} | ConvertTo-Json -Compress
     exit 0
 }}
-$info = Get-ScheduledTaskInfo -TaskName '{TASK_NAME}' -ErrorAction SilentlyContinue
+$info = Get-ScheduledTaskInfo -TaskName $activeName -ErrorAction SilentlyContinue
 $enabledTrigger = $t.Triggers | Where-Object {{ $_.Enabled -eq $true }} | Select-Object -First 1
 $mode = 'manual'
 $time = '04:00'
@@ -1550,15 +1556,40 @@ fn set_schedule_sync(mode: String, time: String) -> Result<ScheduleInfo, String>
         "04:00".to_string()
     };
 
+    // If user chose Manual only and no scheduled task is currently registered, skip UAC completely
+    if clean_mode == "manual" {
+        let current = get_schedule_sync();
+        if !current.exists {
+            return Ok(current);
+        }
+
+        let remove_script = format!(
+            r#"$ErrorActionPreference = 'Stop'
+foreach ($name in @('{TASK_NAME}', '{LEGACY_TASK_NAME}')) {{
+    $t = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+    if ($t) {{
+        Unregister-ScheduledTask -TaskName $name -Confirm:$false
+    }}
+}}
+"#
+        );
+
+        crate::bot_config::run_elevated_powershell(
+            &remove_script,
+            "halcyon_schedule",
+            "Administrator approval was cancelled. Approve the UAC prompt to clear the Windows schedule.",
+        )?;
+
+        return Ok(get_schedule_sync());
+    }
+
     let trigger_block = match clean_mode {
         "daily" => format!(r#"$trigger = New-ScheduledTaskTrigger -Daily -At '{clean_time}'"#),
-        "logon" => r#"$trigger = New-ScheduledTaskTrigger -AtLogOn"#.to_string(),
-        _ => r#"$trigger = New-ScheduledTaskTrigger -AtLogOn; $trigger.Enabled = $false"#.to_string(),
+        _ => r#"$trigger = New-ScheduledTaskTrigger -AtLogOn"#.to_string(),
     };
 
     let script = format!(
-        r#"
-$ErrorActionPreference = 'Stop'
+        r#"$ErrorActionPreference = 'Stop'
 $user = "$env:USERDOMAIN\$env:USERNAME"
 $pwsh = if (Get-Command pwsh.exe -ErrorAction SilentlyContinue) {{ 'pwsh.exe' }} else {{ 'powershell.exe' }}
 $action = New-ScheduledTaskAction -Execute $pwsh -Argument '-NoProfile -ExecutionPolicy Bypass -File "{RUNNER_SCRIPT}" -Game All' -WorkingDirectory '{AUTOMATION_ROOT}'
@@ -1566,22 +1597,18 @@ $action = New-ScheduledTaskAction -Execute $pwsh -Argument '-NoProfile -Executio
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4) -StartWhenAvailable
 Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -Description 'Runs configured gacha dailies via Halcyon.' | Out-Null
+$legacy = Get-ScheduledTask -TaskName '{LEGACY_TASK_NAME}' -ErrorAction SilentlyContinue
+if ($legacy) {{
+    Unregister-ScheduledTask -TaskName '{LEGACY_TASK_NAME}' -Confirm:$false -ErrorAction SilentlyContinue
+}}
 "#
     );
 
-    let out = hidden_cmd("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
-        .output()
-        .map_err(|e| format!("Failed to update Windows Task Scheduler: {e}"))?;
-
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            "Task Scheduler update requires administrator privileges".to_string()
-        } else {
-            err
-        });
-    }
+    crate::bot_config::run_elevated_powershell(
+        &script,
+        "halcyon_schedule",
+        "Administrator approval was cancelled. Approve the UAC prompt to update the Windows schedule.",
+    )?;
 
     Ok(get_schedule_sync())
 }

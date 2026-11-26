@@ -62,7 +62,13 @@ import {
   GENSHIN_DOMAINS,
   HSR_INSTANCE_TYPES,
   HSR_STAGES_BY_TYPE,
+  ZZZ_CHARGE_CATEGORIES,
   ZZZ_RESTORE_OPTIONS,
+  ZZZ_STAGES_BY_CATEGORY,
+  decodeZzzStageValue,
+  encodeZzzStageValue,
+  lookupZzzCategoryLabel,
+  lookupZzzStageLabel,
 } from "../lib/gameOptions";
 import {
   deleteRoutine,
@@ -99,10 +105,42 @@ interface LoadedBotConfigs {
   ZenlessZoneZero: OneDragonSettings | null;
 }
 
+interface EffectiveStepTask {
+  label: string;
+  overridden: boolean;
+  tone?: "on" | "off";
+}
+
 interface EffectiveStepSummary {
   primaryTarget: string;
+  primarySublabel?: string;
   targetOverridden: boolean;
-  tasks: Array<{ label: string; overridden: boolean }>;
+  tasks: EffectiveStepTask[];
+}
+
+function countLogicalOverrides(
+  gameId: GameId,
+  overrides: Record<string, unknown>
+): number {
+  const keys = Object.keys(overrides);
+  if (
+    gameId === "StarRail" &&
+    "instance_type" in overrides &&
+    "instance_name" in overrides
+  ) {
+    return Math.max(1, keys.length - 1);
+  }
+  if (gameId === "ZenlessZoneZero") {
+    const stageKeys = [
+      "charge_category",
+      "charge_mission_type",
+      "charge_mission_name",
+    ].filter((k) => k in overrides).length;
+    if (stageKeys > 1) {
+      return Math.max(1, keys.length - (stageKeys - 1));
+    }
+  }
+  return keys.length;
 }
 
 function lookupGenshinDomainLabel(raw: string): string {
@@ -110,9 +148,12 @@ function lookupGenshinDomainLabel(raw: string): string {
   return GENSHIN_DOMAINS.find((d) => d.value === raw)?.label ?? raw;
 }
 
+function lookupHsrTypeLabel(instType: string): string {
+  return HSR_INSTANCE_TYPES.find((t) => t.value === instType)?.label ?? instType;
+}
+
 function lookupHsrStageLabel(instType: string, instName: string): string {
-  const typeLabel =
-    HSR_INSTANCE_TYPES.find((t) => t.value === instType)?.label ?? instType;
+  const typeLabel = lookupHsrTypeLabel(instType);
   const stageLabel =
     (HSR_STAGES_BY_TYPE[instType] ?? []).find((s) => s.value === instName)
       ?.label ?? instName;
@@ -126,7 +167,7 @@ function computeEffectiveGameSummary(
   overrides: Record<string, unknown>,
   configs: LoadedBotConfigs
 ): EffectiveStepSummary {
-  const tasks: Array<{ label: string; overridden: boolean }> = [];
+  const tasks: EffectiveStepTask[] = [];
 
   if (gameId === "GenshinImpact") {
     const cfg = configs.GenshinImpact;
@@ -136,38 +177,63 @@ function computeEffectiveGameSummary(
         : cfg?.domain_name ?? "";
     const primaryTarget = `Domain: ${lookupGenshinDomainLabel(rawDomain)}`;
 
-    const dailyOn =
-      "auto_claim_daily_rewards" in overrides
-        ? Boolean(overrides.auto_claim_daily_rewards)
-        : cfg?.auto_claim_daily_rewards ?? true;
+    const dailyOverridden = "auto_claim_daily_rewards" in overrides;
+    const dailyOn = dailyOverridden
+      ? Boolean(overrides.auto_claim_daily_rewards)
+      : cfg?.auto_claim_daily_rewards ?? true;
     if (dailyOn) {
       tasks.push({
         label: "Katheryne dailies",
-        overridden: "auto_claim_daily_rewards" in overrides,
+        overridden: dailyOverridden,
+        tone: "on",
       });
+    } else if (dailyOverridden) {
+      tasks.push({ label: "Skip dailies", overridden: true, tone: "off" });
     }
 
-    const expOn =
-      "auto_re_explore" in overrides
-        ? Boolean(overrides.auto_re_explore)
-        : cfg?.auto_re_explore ?? true;
+    const expOverridden = "auto_re_explore" in overrides;
+    const expOn = expOverridden
+      ? Boolean(overrides.auto_re_explore)
+      : cfg?.auto_re_explore ?? true;
     if (expOn) {
       tasks.push({
         label: "Expeditions",
-        overridden: "auto_re_explore" in overrides,
+        overridden: expOverridden,
+        tone: "on",
       });
+    } else if (expOverridden) {
+      tasks.push({ label: "Skip expeditions", overridden: true, tone: "off" });
     }
 
-    const guideOn =
-      "training_guide_calc_runs" in overrides
-        ? Boolean(overrides.training_guide_calc_runs)
-        : cfg?.training_guide_calc_runs ?? true;
+    const guideOverridden = "training_guide_calc_runs" in overrides;
+    const guideOn = guideOverridden
+      ? Boolean(overrides.training_guide_calc_runs)
+      : cfg?.training_guide_calc_runs ?? true;
     if (guideOn) {
       tasks.push({
         label: "Auto Resin",
-        overridden: "training_guide_calc_runs" in overrides,
+        overridden: guideOverridden,
+        tone: "on",
       });
+    } else if (guideOverridden) {
+      tasks.push({ label: "Skip Auto Resin", overridden: true, tone: "off" });
     }
+
+    const resinOverridden = "specify_resin_use" in overrides;
+    const resinOn = resinOverridden
+      ? Boolean(overrides.specify_resin_use)
+      : cfg?.specify_resin_use ?? false;
+    if (resinOn) {
+      tasks.push({
+        label: "Custom resin",
+        overridden: resinOverridden,
+        tone: "on",
+      });
+    } else if (resinOverridden) {
+      tasks.push({ label: "Default resin", overridden: true, tone: "off" });
+    }
+
+    tasks.sort((a, b) => Number(b.overridden) - Number(a.overridden));
 
     return {
       primaryTarget,
@@ -178,6 +244,8 @@ function computeEffectiveGameSummary(
 
   if (gameId === "StarRail") {
     const cfg = configs.StarRail;
+    const targetOverridden =
+      "instance_type" in overrides || "instance_name" in overrides;
     const instType =
       "instance_type" in overrides
         ? String(overrides.instance_type ?? "")
@@ -186,55 +254,64 @@ function computeEffectiveGameSummary(
       "instance_name" in overrides
         ? String(overrides.instance_name ?? "")
         : cfg?.instance_name ?? "";
-    const primaryTarget = `Farm: ${lookupHsrStageLabel(instType, instName)}`;
+    const stageLabel = lookupHsrStageLabel(instType, instName);
+    const typeLabel = lookupHsrTypeLabel(instType);
+    const primaryTarget = `Farm: ${stageLabel}`;
+    const primarySublabel =
+      targetOverridden && typeLabel && typeLabel !== stageLabel
+        ? typeLabel
+        : undefined;
 
     if (cfg?.daily_enable ?? true) {
-      tasks.push({ label: "Daily training", overridden: false });
+      tasks.push({ label: "Daily training", overridden: false, tone: "on" });
     }
-    const duOn =
-      "weekly_divergent_enable" in overrides
-        ? Boolean(overrides.weekly_divergent_enable)
-        : cfg?.weekly_divergent_enable ?? false;
-    if (duOn) {
-      tasks.push({
-        label: "+ Divergent Univ.",
-        overridden: "weekly_divergent_enable" in overrides,
-      });
-    }
-    const eowOn =
-      "echo_of_war_enable" in overrides
-        ? Boolean(overrides.echo_of_war_enable)
-        : cfg?.echo_of_war_enable ?? false;
-    if (eowOn) {
-      tasks.push({
-        label: "+ Echo of War",
-        overridden: "echo_of_war_enable" in overrides,
-      });
-    }
-    const cwOn =
-      "currencywars_enable" in overrides
-        ? Boolean(overrides.currencywars_enable)
-        : cfg?.currencywars_enable ?? false;
-    if (cwOn) {
-      tasks.push({
-        label: "+ Currency Wars",
-        overridden: "currencywars_enable" in overrides,
-      });
-    }
-    const resOn =
-      "use_reserved_trailblaze_power" in overrides
-        ? Boolean(overrides.use_reserved_trailblaze_power)
-        : cfg?.use_reserved_trailblaze_power ?? false;
-    if (resOn) {
-      tasks.push({
-        label: "Reserved Power",
-        overridden: "use_reserved_trailblaze_power" in overrides,
-      });
-    }
+
+    const pushBoolTask = (
+      key: string,
+      cfgVal: boolean | undefined,
+      onLabel: string,
+      offLabel: string
+    ) => {
+      const overridden = key in overrides;
+      const val = overridden ? Boolean(overrides[key]) : cfgVal ?? false;
+      if (val) {
+        tasks.push({ label: onLabel, overridden, tone: "on" });
+      } else if (overridden) {
+        tasks.push({ label: offLabel, overridden: true, tone: "off" });
+      }
+    };
+
+    pushBoolTask(
+      "weekly_divergent_enable",
+      cfg?.weekly_divergent_enable,
+      "+ Divergent Univ.",
+      "Skip Divergent Univ."
+    );
+    pushBoolTask(
+      "echo_of_war_enable",
+      cfg?.echo_of_war_enable,
+      "+ Echo of War",
+      "Skip Echo of War"
+    );
+    pushBoolTask(
+      "currencywars_enable",
+      cfg?.currencywars_enable,
+      "+ Currency Wars",
+      "Skip Currency Wars"
+    );
+    pushBoolTask(
+      "use_reserved_trailblaze_power",
+      cfg?.use_reserved_trailblaze_power,
+      "+ Reserved Power",
+      "No Reserved Power"
+    );
+
+    tasks.sort((a, b) => Number(b.overridden) - Number(a.overridden));
 
     return {
       primaryTarget,
-      targetOverridden: "instance_type" in overrides || "instance_name" in overrides,
+      primarySublabel,
+      targetOverridden,
       tasks,
     };
   }
@@ -246,39 +323,97 @@ function computeEffectiveGameSummary(
     const found = cfg?.apps.find((a) => a.app_id === appId);
     return found ? found.enabled : fallback;
   };
-  const loopOn =
-    "charge_plan_loop" in overrides
-      ? Boolean(overrides.charge_plan_loop)
-      : cfg?.charge_plan_loop ?? true;
-  const restore =
-    "restore_charge" in overrides
-      ? String(overrides.restore_charge ?? "不使用")
-      : cfg?.restore_charge ?? "不使用";
+  const stageOverridden =
+    "charge_category" in overrides ||
+    "charge_mission_type" in overrides ||
+    "charge_mission_name" in overrides;
+  const chargeCategory =
+    "charge_category" in overrides
+      ? String(overrides.charge_category ?? "区域巡防")
+      : cfg?.charge_category ?? "区域巡防";
+  const chargeMissionType =
+    "charge_mission_type" in overrides
+      ? String(overrides.charge_mission_type ?? "")
+      : cfg?.charge_mission_type ?? "";
+  const chargeMissionName =
+    "charge_mission_name" in overrides
+      ? String(overrides.charge_mission_name ?? "")
+      : cfg?.charge_mission_name ?? "";
+  const zzzStageLabel = lookupZzzStageLabel(
+    chargeCategory,
+    chargeMissionType,
+    chargeMissionName
+  );
+  const zzzCatLabel = lookupZzzCategoryLabel(chargeCategory);
+
+  const loopOverridden = "charge_plan_loop" in overrides;
+  const loopOn = loopOverridden
+    ? Boolean(overrides.charge_plan_loop)
+    : cfg?.charge_plan_loop ?? true;
+  const restoreOverridden = "restore_charge" in overrides;
+  const restore = restoreOverridden
+    ? String(overrides.restore_charge ?? "不使用")
+    : cfg?.restore_charge ?? "不使用";
   const restoreLabel =
     ZZZ_RESTORE_OPTIONS.find((o) => o.value === restore)?.label ?? "Natural Battery";
 
   const primaryTarget = loopOn
-    ? `Charge Plan (${restore === "不使用" ? "Natural Battery" : restoreLabel})`
+    ? `Farm: ${zzzStageLabel}`
     : "Daily errands (No charge loop)";
+  const primarySublabel =
+    stageOverridden && zzzCatLabel && zzzCatLabel !== zzzStageLabel
+      ? zzzCatLabel
+      : undefined;
 
-  if (appEnabled("coffee", true)) tasks.push({ label: "Coffee", overridden: false });
-  if (appEnabled("scratch_card", true)) tasks.push({ label: "Scratch", overridden: false });
+  if (loopOverridden) {
+    tasks.push({
+      label: loopOn ? "Charge Plan ON" : "Skip Charge Plan",
+      overridden: true,
+      tone: loopOn ? "on" : "off",
+    });
+  }
+  if (restoreOverridden) {
+    tasks.push({
+      label:
+        restore === "不使用"
+          ? "No Battery Restore"
+          : `Restore: ${restoreLabel}`,
+      overridden: true,
+      tone: restore === "不使用" ? "off" : "on",
+    });
+  }
+
+  if (appEnabled("coffee", true)) tasks.push({ label: "Coffee", overridden: false, tone: "on" });
+  if (appEnabled("scratch_card", true)) tasks.push({ label: "Scratch", overridden: false, tone: "on" });
+
+  const hzOverridden = "hollow_zero" in overrides;
   if (appEnabled("hollow_zero", false)) {
     tasks.push({
       label: "+ Hollow Zero",
-      overridden: "hollow_zero" in overrides,
+      overridden: hzOverridden,
+      tone: "on",
     });
+  } else if (hzOverridden) {
+    tasks.push({ label: "Skip Hollow Zero", overridden: true, tone: "off" });
   }
+
+  const riduOverridden = "ridu_weekly" in overrides;
   if (appEnabled("ridu_weekly", false)) {
     tasks.push({
       label: "+ Ridu Weekly",
-      overridden: "ridu_weekly" in overrides,
+      overridden: riduOverridden,
+      tone: "on",
     });
+  } else if (riduOverridden) {
+    tasks.push({ label: "Skip Ridu Weekly", overridden: true, tone: "off" });
   }
+
+  tasks.sort((a, b) => Number(b.overridden) - Number(a.overridden));
 
   return {
     primaryTarget,
-    targetOverridden: "charge_plan_loop" in overrides || "restore_charge" in overrides,
+    primarySublabel,
+    targetOverridden: stageOverridden || loopOverridden || restoreOverridden,
     tasks,
   };
 }
@@ -493,11 +628,18 @@ function GameNodeCard({ data, selected }: NodeProps) {
   const gameId = ((data.gameId as string) || "GenshinImpact") as GameId;
   const meta = GAMES[gameId] ?? GAMES.GenshinImpact;
   const overrides = (data.overrides as Record<string, unknown>) || {};
-  const overrideCount = Object.keys(overrides).length;
+  const overrideCount = countLogicalOverrides(gameId, overrides);
   const cleanup = (data.cleanup as string) || "close";
   const liveStatus = data._status as RoutineNodeStatus | undefined;
   const liveDetail = data._detail as string | undefined;
   const summary = data._summary as EffectiveStepSummary | undefined;
+
+  const visibleTasks = summary
+    ? [
+        ...summary.tasks.filter((t) => t.overridden),
+        ...summary.tasks.filter((t) => !t.overridden).slice(0, 3),
+      ]
+    : [];
 
   return (
     <div
@@ -555,41 +697,66 @@ function GameNodeCard({ data, selected }: NodeProps) {
         ) : (
           summary && (
             <>
-              <div
-                className="text-[11px] font-medium truncate"
-                style={{
-                  color: summary.targetOverridden
-                    ? meta.accent
-                    : "var(--text-secondary)",
-                }}
-                title={summary.primaryTarget}
-              >
-                {summary.primaryTarget}
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {summary.targetOverridden && (
+                    <span
+                      className="shrink-0 rounded px-1 py-0.5 text-[8.5px] font-medium leading-none"
+                      style={{
+                        backgroundColor: `${meta.accent}22`,
+                        color: meta.accent,
+                      }}
+                    >
+                      Override
+                    </span>
+                  )}
+                  <div
+                    className="text-[11px] font-medium truncate"
+                    style={{
+                      color: summary.targetOverridden
+                        ? meta.accent
+                        : "var(--text-secondary)",
+                    }}
+                    title={summary.primaryTarget}
+                  >
+                    {summary.primaryTarget}
+                  </div>
+                </div>
+                {summary.primarySublabel && (
+                  <div className="text-[10px] text-[var(--text-subtle)] truncate">
+                    {summary.primarySublabel}
+                  </div>
+                )}
               </div>
 
-              {summary.tasks.length > 0 && (
+              {visibleTasks.length > 0 && (
                 <div className="flex flex-wrap gap-1">
-                  {summary.tasks.slice(0, 4).map((t) => (
-                    <span
-                      key={t.label}
-                      style={
-                        t.overridden
-                          ? {
-                              borderColor: `${meta.accent}55`,
-                              backgroundColor: `${meta.accent}16`,
-                              color: meta.accent,
-                            }
-                          : undefined
-                      }
-                      className={cn(
-                        "rounded border px-1.5 py-0.5 text-[9.5px] leading-none",
-                        !t.overridden &&
-                          "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-muted)]"
-                      )}
-                    >
-                      {t.label}
-                    </span>
-                  ))}
+                  {visibleTasks.map((t) => {
+                    const isOffOverride = t.overridden && t.tone === "off";
+                    return (
+                      <span
+                        key={t.label}
+                        style={
+                          t.overridden && !isOffOverride
+                            ? {
+                                borderColor: `${meta.accent}50`,
+                                backgroundColor: `${meta.accent}18`,
+                                color: meta.accent,
+                              }
+                            : undefined
+                        }
+                        className={cn(
+                          "rounded border px-1.5 py-0.5 text-[9.5px] leading-none",
+                          isOffOverride &&
+                            "border-[#eba5ad]/30 bg-[#eba5ad]/10 text-[#eba5ad]",
+                          !t.overridden &&
+                            "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-muted)]"
+                        )}
+                      >
+                        {t.label}
+                      </span>
+                    );
+                  })}
                 </div>
               )}
             </>
@@ -695,53 +862,130 @@ const NODE_TYPES = {
    SMALL INSPECTOR HELPERS
 =========================== */
 
-function OverrideToggleRow({
+function CustomBadgeRow({
   label,
-  inheritedValue,
-  active,
-  value,
-  onToggleActive,
-  onToggleValue,
+  isCustom,
+  accent,
+  onReset,
 }: {
   label: string;
-  inheritedValue?: boolean;
-  active: boolean;
-  value: boolean;
-  onToggleActive: () => void;
-  onToggleValue: (next: boolean) => void;
+  isCustom: boolean;
+  accent: string;
+  onReset: () => void;
 }) {
   return (
-    <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 px-2.5 py-2">
-      <div className="flex items-center justify-between gap-2">
-        <label className="flex items-center gap-2 text-[11.5px] text-[var(--text-secondary)] cursor-pointer select-none min-w-0">
-          <input
-            type="checkbox"
-            checked={active}
-            onChange={onToggleActive}
-            className="h-3.5 w-3.5 rounded accent-[var(--btn-primary-bg)]"
+    <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center gap-1.5 min-w-0">
+        {isCustom && (
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: accent }}
           />
-          <span className="truncate">{label}</span>
-        </label>
-        {active ? (
-          <button
-            type="button"
-            onClick={() => onToggleValue(!value)}
-            className={cn(
-              "btn-press rounded-md px-2 py-0.5 text-[10.5px] font-medium border shrink-0",
-              value
-                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-400"
-                : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-muted)]"
-            )}
+        )}
+        <span className="text-[12px] font-medium text-[var(--text-primary)] leading-snug">
+          {label}
+        </span>
+        {isCustom && (
+          <span
+            className="shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium leading-none"
+            style={{
+              backgroundColor: `${accent}1c`,
+              color: accent,
+            }}
           >
-            {value ? "ON" : "OFF"}
-          </button>
-        ) : (
-          <span className="font-mono-tech text-[10px] text-[var(--text-subtle)] shrink-0">
-            {inheritedValue === undefined
-              ? "Inherit"
-              : `Inherit · ${inheritedValue ? "ON" : "OFF"}`}
+            Custom
           </span>
         )}
+      </div>
+      {isCustom && (
+        <button
+          type="button"
+          onClick={onReset}
+          className="btn-press shrink-0 text-[11px] text-[var(--text-subtle)] hover:text-[var(--text-primary)] transition-colors"
+        >
+          Reset
+        </button>
+      )}
+    </div>
+  );
+}
+
+function DirectToggleRow({
+  label,
+  checked,
+  isCustom,
+  accent,
+  onChange,
+  onReset,
+}: {
+  label: string;
+  checked: boolean;
+  isCustom: boolean;
+  accent: string;
+  onChange: (next: boolean) => void;
+  onReset: () => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          {isCustom && (
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: accent }}
+            />
+          )}
+          <span className="text-[12px] leading-snug text-[var(--text-secondary)]">
+            {label}
+          </span>
+          {isCustom && (
+            <span
+              className="shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium leading-none"
+              style={{
+                backgroundColor: `${accent}1c`,
+                color: accent,
+              }}
+            >
+              Custom
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2 shrink-0">
+        {isCustom && (
+          <button
+            type="button"
+            onClick={onReset}
+            className="btn-press text-[10.5px] text-[var(--text-subtle)] hover:text-[var(--text-primary)] transition-colors"
+          >
+            Reset
+          </button>
+        )}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={checked}
+          aria-label={label}
+          onClick={() => onChange(!checked)}
+          className={cn(
+            "btn-press relative inline-flex h-[18px] w-[32px] shrink-0 items-center rounded-full border transition-colors duration-150",
+            checked
+              ? "border-[var(--switch-on-bg)] bg-[var(--switch-on-bg)]"
+              : "border-[var(--border-strong)] bg-[var(--bg-sidebar)] hover:border-[var(--text-subtle)]"
+          )}
+        >
+          <span
+            className={cn(
+              "inline-block h-3 w-3 rounded-full transition-transform duration-150",
+              checked
+                ? "translate-x-[15px] bg-[var(--switch-thumb-on)]"
+                : "translate-x-[2px] bg-[var(--text-subtle)]"
+            )}
+          />
+        </button>
       </div>
     </div>
   );
@@ -1700,78 +1944,80 @@ function RoutinesEditorInner({
           onScheduleUpdated={onScheduleUpdated}
         />
       ) : (
-      /* Full-Bleed Graph Canvas */
-      <div className="relative flex-1 min-h-0 halcyon-flow">
-        <ReactFlow
-          nodes={displayNodes}
-          edges={displayEdges}
-          nodeTypes={NODE_TYPES}
-          onNodesChange={onNodesChange}
-          onEdgesChange={onEdgesChange}
-          onNodeDragStop={() => setDirty(true)}
-          onNodesDelete={() => setDirty(true)}
-          onEdgesDelete={() => setDirty(true)}
-          onConnect={onConnect}
-          onNodeClick={(_, node) => setSelectedNodeId(node.id)}
-          onPaneClick={() => setSelectedNodeId(null)}
-          connectionLineType={ConnectionLineType.SmoothStep}
-          fitView
-          fitViewOptions={{ padding: 0.14, maxZoom: 1.05 }}
-          proOptions={{ hideAttribution: true }}
-          deleteKeyCode={["Delete", "Backspace"]}
-        >
-          <Background
-            variant={BackgroundVariant.Dots}
-            gap={20}
-            size={1.2}
-            color="var(--border-strong)"
-          />
-          <Controls showInteractive={false} position="bottom-left" />
-        </ReactFlow>
+      /* Graph Canvas + Cleanly Docked Side Inspector (toolbar stays centered in remaining canvas!) */
+      <div className="flex flex-1 min-h-0 overflow-hidden">
+        <div className="relative flex-1 min-w-0 min-h-0 halcyon-flow">
+          <ReactFlow
+            nodes={displayNodes}
+            edges={displayEdges}
+            nodeTypes={NODE_TYPES}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onNodeDragStop={() => setDirty(true)}
+            onNodesDelete={() => setDirty(true)}
+            onEdgesDelete={() => setDirty(true)}
+            onConnect={onConnect}
+            onNodeClick={(_, node) => setSelectedNodeId(node.id)}
+            onPaneClick={() => setSelectedNodeId(null)}
+            connectionLineType={ConnectionLineType.SmoothStep}
+            fitView
+            fitViewOptions={{ padding: 0.14, maxZoom: 1.05 }}
+            proOptions={{ hideAttribution: true }}
+            deleteKeyCode={["Delete", "Backspace"]}
+          >
+            <Background
+              variant={BackgroundVariant.Dots}
+              gap={20}
+              size={1.2}
+              color="var(--border-strong)"
+            />
+            <Controls showInteractive={false} position="bottom-left" />
+          </ReactFlow>
 
-        {/* Bottom Floating Toolbar (cleanly offset from bottom-left zoom controls) */}
-        <div className="pointer-events-none absolute inset-x-0 bottom-3.5 z-10 flex justify-center pl-14 pr-4">
-          <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 p-1.5 shadow-2xl backdrop-blur-md">
-            <button
-              type="button"
-              onClick={() => handleAddNode("game")}
-              className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap"
-            >
-              <Gamepad2 className="h-3.5 w-3.5 text-amber-400" />
-              <span>+ Game</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleAddNode("condition")}
-              className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap"
-            >
-              <GitBranch className="h-3.5 w-3.5 text-emerald-400" />
-              <span>+ Condition</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleAddNode("action")}
-              className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap"
-            >
-              <Flag className="h-3.5 w-3.5 text-violet-400" />
-              <span>+ Action</span>
-            </button>
-            <div className="mx-1 h-4 w-px bg-[var(--border-hairline)]" />
-            <button
-              type="button"
-              onClick={handleAutoLayout}
-              title="Auto-arrange nodes left to right"
-              className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap"
-            >
-              <LayoutTemplate className="h-3.5 w-3.5" />
-              <span>Auto-layout</span>
-            </button>
+          {/* Bottom Floating Toolbar — centered in canvas, never collides with the docked inspector */}
+          <div className="pointer-events-none absolute inset-x-0 bottom-3.5 z-10 flex justify-center pl-14 pr-4">
+            <div className="pointer-events-auto surface-card flex items-center gap-1 rounded-xl p-1.5 shadow-[0_14px_34px_rgba(0,0,0,0.48)]">
+              <button
+                type="button"
+                onClick={() => handleAddNode("game")}
+                className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap"
+              >
+                <Gamepad2 className="h-3.5 w-3.5 text-[#d6b46a]" />
+                <span>+ Game</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAddNode("condition")}
+                className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap"
+              >
+                <GitBranch className="h-3.5 w-3.5 text-[#82be90]" />
+                <span>+ Condition</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAddNode("action")}
+                className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap"
+              >
+                <Flag className="h-3.5 w-3.5 text-[#a696d6]" />
+                <span>+ Action</span>
+              </button>
+              <div className="mx-1 h-4 w-px bg-[var(--border-hairline)]" />
+              <button
+                type="button"
+                onClick={handleAutoLayout}
+                title="Auto-arrange nodes left to right"
+                className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap"
+              >
+                <LayoutTemplate className="h-3.5 w-3.5" />
+                <span>Auto-layout</span>
+              </button>
+            </div>
           </div>
         </div>
 
-        {/* Floating Slide-Over Node Inspector (never squishes the canvas!) */}
+        {/* Cleanly Docked Node Inspector */}
         {selectedNode && (
-          <aside className="animate-panel-enter absolute right-3 top-3 bottom-3 z-20 flex w-[300px] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/96 shadow-2xl backdrop-blur-md">
+          <aside className="animate-panel-enter flex w-[328px] shrink-0 flex-col overflow-hidden border-l border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
             <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-3">
               <span className="text-[12.5px] font-medium text-[var(--text-primary)] capitalize">
                 {selectedNode.type} Inspector
@@ -1823,18 +2069,34 @@ function RoutinesEditorInner({
                       />
                     </div>
 
-                    <label className="flex items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
-                      <span>Default routine (Overview quick-run)</span>
-                      <input
-                        type="checkbox"
-                        checked={isDefault}
-                        onChange={(e) => {
-                          setIsDefault(e.target.checked);
+                    <div className="surface-card flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-[12px] text-[var(--text-secondary)]">
+                      <span className="leading-snug">Default routine (Overview quick-run)</span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isDefault}
+                        aria-label="Default routine (Overview quick-run)"
+                        onClick={() => {
+                          setIsDefault((v) => !v);
                           setDirty(true);
                         }}
-                        className="h-3.5 w-3.5 accent-[var(--btn-primary-bg)]"
-                      />
-                    </label>
+                        className={cn(
+                          "btn-press relative inline-flex h-[18px] w-[32px] shrink-0 items-center rounded-full border transition-colors duration-150",
+                          isDefault
+                            ? "border-[var(--switch-on-bg)] bg-[var(--switch-on-bg)]"
+                            : "border-[var(--border-strong)] bg-[var(--bg-sidebar)] hover:border-[var(--text-subtle)]"
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "inline-block h-3 w-3 rounded-full transition-transform duration-150",
+                            isDefault
+                              ? "translate-x-[15px] bg-[var(--switch-thumb-on)]"
+                              : "translate-x-[2px] bg-[var(--text-subtle)]"
+                          )}
+                        />
+                      </button>
+                    </div>
 
                     <div className="space-y-2">
                       <label className="text-[11px] font-medium text-[var(--text-muted)]">
@@ -1898,7 +2160,7 @@ function RoutinesEditorInner({
                     )}
 
                     {/* Windows Task Scheduler Sync */}
-                    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-3 space-y-2.5">
+                    <div className="surface-card rounded-xl p-3 space-y-2.5">
                       <div className="flex items-center justify-between">
                         <span className="text-[11.5px] font-medium text-[var(--text-primary)]">
                           Windows Task Scheduler
@@ -1907,7 +2169,7 @@ function RoutinesEditorInner({
                           className={cn(
                             "rounded-full border px-2 py-0.5 text-[10px]",
                             schedStatus?.registered
-                              ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-400"
+                              ? "border-[#82be90]/30 bg-[#82be90]/10 text-[#82be90]"
                               : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-subtle)]"
                           )}
                         >
@@ -1917,21 +2179,27 @@ function RoutinesEditorInner({
                       <p className="font-mono-tech text-[10px] text-[var(--text-subtle)] truncate">
                         {schedStatus?.task_name ?? `HalcyonRoutine_${selectedRoutine?.id}`}
                       </p>
-                      <button
-                        type="button"
-                        disabled={syncingSched}
-                        onClick={handleSyncSchedule}
-                        className="btn-press flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                      >
-                        <RefreshCw className={cn("h-3 w-3", syncingSched ? "animate-spin" : "")} />
-                        <span>
-                          {syncingSched
-                            ? "Syncing..."
-                            : mode === "manual"
-                            ? "Remove scheduled task"
-                            : "Sync schedule to Windows"}
-                        </span>
-                      </button>
+                      {mode === "manual" && !schedStatus?.registered ? (
+                        <p className="text-[11px] leading-relaxed text-[var(--text-subtle)]">
+                          No Windows task is registered. Switch to Schedule or Sign-in to sync automatically.
+                        </p>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={syncingSched}
+                          onClick={handleSyncSchedule}
+                          className="btn-press flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                        >
+                          <RefreshCw className={cn("h-3 w-3", syncingSched ? "animate-spin" : "")} />
+                          <span>
+                            {syncingSched
+                              ? "Syncing..."
+                              : mode === "manual"
+                              ? "Remove scheduled task"
+                              : "Sync schedule to Windows"}
+                          </span>
+                        </button>
+                      )}
                     </div>
                   </>
                 );
@@ -2073,16 +2341,33 @@ function RoutinesEditorInner({
                   (selectedNode.data.overrides as Record<string, unknown>) || {};
 
                 const has = (k: string) => k in overrides;
+                const overrideCount = countLogicalOverrides(gameId, overrides);
                 const giCfg = botConfigs.GenshinImpact;
                 const hsrCfg = botConfigs.StarRail;
                 const zzzCfg = botConfigs.ZenlessZoneZero;
-                const zzzAppVal = (id: string) =>
-                  zzzCfg?.apps.find((a) => a.app_id === id)?.enabled;
+                const zzzAppVal = (id: string, fallback = false) =>
+                  zzzCfg?.apps.find((a) => a.app_id === id)?.enabled ?? fallback;
+
+                const setBoolDirect = (
+                  key: string,
+                  configDefault: boolean,
+                  nextVal: boolean
+                ) => {
+                  if (nextVal === configDefault) {
+                    setOverrideKey(selectedNode.id, key, undefined);
+                  } else {
+                    setOverrideKey(selectedNode.id, key, nextVal);
+                  }
+                };
+
+                const resetAllOverrides = () => {
+                  updateNodeData(selectedNode.id, { overrides: {} });
+                };
 
                 return (
                   <>
                     <div className="space-y-1.5">
-                      <label className="text-[11px] font-medium text-[var(--text-muted)]">
+                      <label className="text-[11.5px] font-medium text-[var(--text-muted)]">
                         Game
                       </label>
                       <HalcyonSelect
@@ -2102,16 +2387,8 @@ function RoutinesEditorInner({
                       />
                     </div>
 
-                    {/* Built-in runner guarantee box */}
-                    <div className="flex items-start gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/8 px-2.5 py-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                      <Camera className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                      <span>
-                        Runs via <span className="font-mono-tech">run_gacha_dailies.ps1</span> — automatically captures completion screenshots, records logs, and restores overrides after finishing.
-                      </span>
-                    </div>
-
                     <div className="space-y-1.5">
-                      <label className="text-[11px] font-medium text-[var(--text-muted)]">
+                      <label className="text-[11.5px] font-medium text-[var(--text-muted)]">
                         After step finishes
                       </label>
                       <SegmentedControl
@@ -2126,390 +2403,516 @@ function RoutinesEditorInner({
                       />
                     </div>
 
-                    <div className="space-y-2 pt-1">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11.5px] font-medium text-[var(--text-primary)]">
-                          Per-step overrides
-                        </span>
-                        <span className="text-[10px] text-[var(--text-subtle)]">
-                          Unchecked = Config tab
-                        </span>
+                    <div className="space-y-3 pt-1">
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[12px] font-medium text-[var(--text-primary)]">
+                            Step settings
+                          </span>
+                          {overrideCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={resetAllOverrides}
+                              className="btn-press text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+                            >
+                              Reset all
+                            </button>
+                          )}
+                        </div>
+                        <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-subtle)]">
+                          Changes here only apply to this routine — your main Config stays untouched.
+                        </p>
                       </div>
 
-                      {/* Genshin Impact (BetterGI) Overrides */}
-                      {gameId === "GenshinImpact" && (
-                        <div className="space-y-2">
-                          <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-2.5 space-y-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="flex items-center gap-2 text-[11.5px] text-[var(--text-secondary)] cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={has("domain_name")}
-                                  onChange={() =>
-                                    setOverrideKey(
-                                      selectedNode.id,
-                                      "domain_name",
-                                      has("domain_name")
-                                        ? undefined
-                                        : giCfg?.domain_name || GENSHIN_DOMAINS[0].value
-                                    )
-                                  }
-                                  className="h-3.5 w-3.5 accent-[var(--btn-primary-bg)]"
-                                />
-                                <span>Target domain</span>
-                              </label>
-                              {!has("domain_name") && (
-                                <span className="font-mono-tech text-[10px] text-[var(--text-subtle)] truncate max-w-[120px]">
-                                  {lookupGenshinDomainLabel(giCfg?.domain_name ?? "")}
-                                </span>
-                              )}
-                            </div>
-                            {has("domain_name") && (
-                              <DomainPickerField
-                                value={(overrides.domain_name as string) || ""}
+                      {/* Genshin Impact (BetterGI) Direct Controls */}
+                      {gameId === "GenshinImpact" && (() => {
+                        const cfgDomain = giCfg?.domain_name ?? "";
+                        const effectiveDomain = has("domain_name")
+                          ? String(overrides.domain_name ?? "")
+                          : cfgDomain;
+                        const cfgGuide = giCfg?.training_guide_calc_runs ?? true;
+                        const cfgDaily = giCfg?.auto_claim_daily_rewards ?? true;
+                        const cfgExp = giCfg?.auto_re_explore ?? true;
+                        const cfgResin = giCfg?.specify_resin_use ?? false;
+
+                        return (
+                          <div className="space-y-3">
+                            <div className="space-y-1.5">
+                              <CustomBadgeRow
+                                label="Target domain"
+                                isCustom={has("domain_name")}
                                 accent={meta.accent}
-                                title="Override Genshin Domain"
-                                options={GENSHIN_DOMAINS}
-                                onChange={(v) =>
-                                  setOverrideKey(selectedNode.id, "domain_name", v)
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "domain_name", undefined)
                                 }
                               />
-                            )}
-                          </div>
-
-                          <OverrideToggleRow
-                            label="Training Guide auto-runs"
-                            inheritedValue={giCfg?.training_guide_calc_runs}
-                            active={has("training_guide_calc_runs")}
-                            value={Boolean(overrides.training_guide_calc_runs)}
-                            onToggleActive={() =>
-                              setOverrideKey(
-                                selectedNode.id,
-                                "training_guide_calc_runs",
-                                has("training_guide_calc_runs") ? undefined : true
-                              )
-                            }
-                            onToggleValue={(v) =>
-                              setOverrideKey(
-                                selectedNode.id,
-                                "training_guide_calc_runs",
-                                v
-                              )
-                            }
-                          />
-                          <OverrideToggleRow
-                            label="Auto-claim daily rewards"
-                            inheritedValue={giCfg?.auto_claim_daily_rewards}
-                            active={has("auto_claim_daily_rewards")}
-                            value={Boolean(overrides.auto_claim_daily_rewards)}
-                            onToggleActive={() =>
-                              setOverrideKey(
-                                selectedNode.id,
-                                "auto_claim_daily_rewards",
-                                has("auto_claim_daily_rewards") ? undefined : true
-                              )
-                            }
-                            onToggleValue={(v) =>
-                              setOverrideKey(
-                                selectedNode.id,
-                                "auto_claim_daily_rewards",
-                                v
-                              )
-                            }
-                          />
-                          <OverrideToggleRow
-                            label="Auto re-dispatch expeditions"
-                            inheritedValue={giCfg?.auto_re_explore}
-                            active={has("auto_re_explore")}
-                            value={Boolean(overrides.auto_re_explore)}
-                            onToggleActive={() =>
-                              setOverrideKey(
-                                selectedNode.id,
-                                "auto_re_explore",
-                                has("auto_re_explore") ? undefined : true
-                              )
-                            }
-                            onToggleValue={(v) =>
-                              setOverrideKey(selectedNode.id, "auto_re_explore", v)
-                            }
-                          />
-                          <OverrideToggleRow
-                            label="Specify custom resin usage"
-                            inheritedValue={giCfg?.specify_resin_use}
-                            active={has("specify_resin_use")}
-                            value={Boolean(overrides.specify_resin_use)}
-                            onToggleActive={() =>
-                              setOverrideKey(
-                                selectedNode.id,
-                                "specify_resin_use",
-                                has("specify_resin_use") ? undefined : true
-                              )
-                            }
-                            onToggleValue={(v) =>
-                              setOverrideKey(selectedNode.id, "specify_resin_use", v)
-                            }
-                          />
-                        </div>
-                      )}
-
-                      {/* Honkai: Star Rail (March7thAssistant) Overrides */}
-                      {gameId === "StarRail" && (() => {
-                        const instType =
-                          (overrides.instance_type as string) ||
-                          hsrCfg?.instance_type ||
-                          "侵蚀隧洞";
-                        const stages = HSR_STAGES_BY_TYPE[instType] ?? [];
-                        return (
-                          <div className="space-y-2">
-                            <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-2.5 space-y-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <label className="flex items-center gap-2 text-[11.5px] text-[var(--text-secondary)] cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={has("instance_type")}
-                                    onChange={() => {
-                                      if (has("instance_type")) {
-                                        const next = { ...overrides };
-                                        delete next.instance_type;
-                                        delete next.instance_name;
-                                        updateNodeData(selectedNode.id, {
-                                          overrides: next,
-                                        });
-                                      } else {
-                                        setOverrideKey(
-                                          selectedNode.id,
-                                          "instance_type",
-                                          hsrCfg?.instance_type || "侵蚀隧洞"
-                                        );
-                                      }
-                                    }}
-                                    className="h-3.5 w-3.5 accent-[var(--btn-primary-bg)]"
-                                  />
-                                  <span>Target stage</span>
-                                </label>
-                                {!has("instance_type") && (
-                                  <span className="font-mono-tech text-[10px] text-[var(--text-subtle)] truncate max-w-[125px]">
-                                    {lookupHsrStageLabel(
-                                      hsrCfg?.instance_type ?? "",
-                                      hsrCfg?.instance_name ?? ""
-                                    )}
-                                  </span>
-                                )}
-                              </div>
-                              {has("instance_type") && (
-                                <div className="space-y-2">
-                                  <HalcyonSelect
-                                    className="sm:w-full"
-                                    value={instType}
-                                    options={HSR_INSTANCE_TYPES}
-                                    onChange={(v) => {
-                                      const firstStage =
-                                        HSR_STAGES_BY_TYPE[v]?.[0]?.value ?? "";
-                                      updateNodeData(selectedNode.id, {
-                                        overrides: {
-                                          ...overrides,
-                                          instance_type: v,
-                                          instance_name: firstStage,
-                                        },
-                                      });
-                                    }}
-                                  />
-                                  {stages.length > 0 && (
-                                    <DomainPickerField
-                                      value={(overrides.instance_name as string) || ""}
-                                      accent={meta.accent}
-                                      title="Override HSR Stage"
-                                      options={stages}
-                                      onChange={(v) =>
-                                        setOverrideKey(
-                                          selectedNode.id,
-                                          "instance_name",
-                                          v
-                                        )
-                                      }
-                                    />
-                                  )}
-                                </div>
-                              )}
+                              <DomainPickerField
+                                className="sm:w-full"
+                                value={effectiveDomain}
+                                accent={meta.accent}
+                                title="Choose Genshin Domain"
+                                options={GENSHIN_DOMAINS}
+                                onChange={(v) =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "domain_name",
+                                    v === cfgDomain ? undefined : v
+                                  )
+                                }
+                              />
                             </div>
 
-                            <OverrideToggleRow
-                              label="Divergent Universe (weekly)"
-                              inheritedValue={hsrCfg?.weekly_divergent_enable}
-                              active={has("weekly_divergent_enable")}
-                              value={Boolean(overrides.weekly_divergent_enable)}
-                              onToggleActive={() =>
-                                setOverrideKey(
-                                  selectedNode.id,
-                                  "weekly_divergent_enable",
-                                  has("weekly_divergent_enable") ? undefined : true
-                                )
-                              }
-                              onToggleValue={(v) =>
-                                setOverrideKey(
-                                  selectedNode.id,
-                                  "weekly_divergent_enable",
-                                  v
-                                )
-                              }
-                            />
-                            <OverrideToggleRow
-                              label="Echo of War (weekly)"
-                              inheritedValue={hsrCfg?.echo_of_war_enable}
-                              active={has("echo_of_war_enable")}
-                              value={Boolean(overrides.echo_of_war_enable)}
-                              onToggleActive={() =>
-                                setOverrideKey(
-                                  selectedNode.id,
-                                  "echo_of_war_enable",
-                                  has("echo_of_war_enable") ? undefined : true
-                                )
-                              }
-                              onToggleValue={(v) =>
-                                setOverrideKey(
-                                  selectedNode.id,
-                                  "echo_of_war_enable",
-                                  v
-                                )
-                              }
-                            />
-                            <OverrideToggleRow
-                              label="Currency Wars"
-                              inheritedValue={hsrCfg?.currencywars_enable}
-                              active={has("currencywars_enable")}
-                              value={Boolean(overrides.currencywars_enable)}
-                              onToggleActive={() =>
-                                setOverrideKey(
-                                  selectedNode.id,
-                                  "currencywars_enable",
-                                  has("currencywars_enable") ? undefined : true
-                                )
-                              }
-                              onToggleValue={(v) =>
-                                setOverrideKey(
-                                  selectedNode.id,
-                                  "currencywars_enable",
-                                  v
-                                )
-                              }
-                            />
-                            <OverrideToggleRow
-                              label="Use Reserved Trailblaze Power"
-                              inheritedValue={hsrCfg?.use_reserved_trailblaze_power}
-                              active={has("use_reserved_trailblaze_power")}
-                              value={Boolean(overrides.use_reserved_trailblaze_power)}
-                              onToggleActive={() =>
-                                setOverrideKey(
-                                  selectedNode.id,
-                                  "use_reserved_trailblaze_power",
-                                  has("use_reserved_trailblaze_power")
-                                    ? undefined
-                                    : true
-                                )
-                              }
-                              onToggleValue={(v) =>
-                                setOverrideKey(
-                                  selectedNode.id,
-                                  "use_reserved_trailblaze_power",
-                                  v
-                                )
-                              }
-                            />
+                            <div className="surface-card rounded-xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+                              <DirectToggleRow
+                                label="Training Guide auto-runs"
+                                checked={
+                                  has("training_guide_calc_runs")
+                                    ? Boolean(overrides.training_guide_calc_runs)
+                                    : cfgGuide
+                                }
+                                isCustom={has("training_guide_calc_runs")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("training_guide_calc_runs", cfgGuide, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "training_guide_calc_runs",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Auto-claim daily rewards"
+                                checked={
+                                  has("auto_claim_daily_rewards")
+                                    ? Boolean(overrides.auto_claim_daily_rewards)
+                                    : cfgDaily
+                                }
+                                isCustom={has("auto_claim_daily_rewards")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("auto_claim_daily_rewards", cfgDaily, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "auto_claim_daily_rewards",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Auto re-dispatch expeditions"
+                                checked={
+                                  has("auto_re_explore")
+                                    ? Boolean(overrides.auto_re_explore)
+                                    : cfgExp
+                                }
+                                isCustom={has("auto_re_explore")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("auto_re_explore", cfgExp, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "auto_re_explore",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Specify custom resin usage"
+                                checked={
+                                  has("specify_resin_use")
+                                    ? Boolean(overrides.specify_resin_use)
+                                    : cfgResin
+                                }
+                                isCustom={has("specify_resin_use")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("specify_resin_use", cfgResin, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "specify_resin_use",
+                                    undefined
+                                  )
+                                }
+                              />
+                            </div>
                           </div>
                         );
                       })()}
 
-                      {/* ZZZ (OneDragon) Overrides */}
-                      {gameId === "ZenlessZoneZero" && (
-                        <div className="space-y-2">
-                          <OverrideToggleRow
-                            label="Hollow Zero / Lost Void"
-                            inheritedValue={zzzAppVal("hollow_zero") ?? zzzAppVal("lost_void")}
-                            active={has("hollow_zero")}
-                            value={Boolean(overrides.hollow_zero)}
-                            onToggleActive={() =>
-                              setOverrideKey(
-                                selectedNode.id,
-                                "hollow_zero",
-                                has("hollow_zero") ? undefined : true
-                              )
-                            }
-                            onToggleValue={(v) =>
-                              setOverrideKey(selectedNode.id, "hollow_zero", v)
-                            }
-                          />
-                          <OverrideToggleRow
-                            label="Ridu Weekly rewards"
-                            inheritedValue={zzzAppVal("ridu_weekly")}
-                            active={has("ridu_weekly")}
-                            value={Boolean(overrides.ridu_weekly)}
-                            onToggleActive={() =>
-                              setOverrideKey(
-                                selectedNode.id,
-                                "ridu_weekly",
-                                has("ridu_weekly") ? undefined : true
-                              )
-                            }
-                            onToggleValue={(v) =>
-                              setOverrideKey(selectedNode.id, "ridu_weekly", v)
-                            }
-                          />
-                          <OverrideToggleRow
-                            label="Charge Plan loop"
-                            inheritedValue={zzzCfg?.charge_plan_loop}
-                            active={has("charge_plan_loop")}
-                            value={Boolean(overrides.charge_plan_loop)}
-                            onToggleActive={() =>
-                              setOverrideKey(
-                                selectedNode.id,
-                                "charge_plan_loop",
-                                has("charge_plan_loop") ? undefined : true
-                              )
-                            }
-                            onToggleValue={(v) =>
-                              setOverrideKey(selectedNode.id, "charge_plan_loop", v)
-                            }
-                          />
-                          <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-2.5 space-y-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="flex items-center gap-2 text-[11.5px] text-[var(--text-secondary)] cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={has("restore_charge")}
-                                  onChange={() =>
-                                    setOverrideKey(
-                                      selectedNode.id,
-                                      "restore_charge",
-                                      has("restore_charge")
-                                        ? undefined
-                                        : zzzCfg?.restore_charge || "不使用"
-                                    )
-                                  }
-                                  className="h-3.5 w-3.5 accent-[var(--btn-primary-bg)]"
+                      {/* Honkai: Star Rail (March7thAssistant) Direct Controls */}
+                      {gameId === "StarRail" && (() => {
+                        const cfgType = hsrCfg?.instance_type || "侵蚀隧洞";
+                        const cfgStage = hsrCfg?.instance_name || "";
+                        const stageIsCustom =
+                          has("instance_type") || has("instance_name");
+                        const effectiveType = has("instance_type")
+                          ? String(overrides.instance_type ?? cfgType)
+                          : cfgType;
+                        const effectiveStage = has("instance_name")
+                          ? String(overrides.instance_name ?? "")
+                          : effectiveType === cfgType
+                          ? cfgStage
+                          : HSR_STAGES_BY_TYPE[effectiveType]?.[0]?.value ?? "";
+                        const stages = HSR_STAGES_BY_TYPE[effectiveType] ?? [];
+
+                        const cfgDu = hsrCfg?.weekly_divergent_enable ?? false;
+                        const cfgEow = hsrCfg?.echo_of_war_enable ?? false;
+                        const cfgCw = hsrCfg?.currencywars_enable ?? false;
+                        const cfgRes = hsrCfg?.use_reserved_trailblaze_power ?? false;
+
+                        const resetHsrStage = () => {
+                          const next = { ...overrides };
+                          delete next.instance_type;
+                          delete next.instance_name;
+                          updateNodeData(selectedNode.id, { overrides: next });
+                        };
+
+                        const setHsrStage = (nextType: string, nextStage: string) => {
+                          if (nextType === cfgType && nextStage === cfgStage) {
+                            resetHsrStage();
+                          } else {
+                            updateNodeData(selectedNode.id, {
+                              overrides: {
+                                ...overrides,
+                                instance_type: nextType,
+                                instance_name: nextStage,
+                              },
+                            });
+                          }
+                        };
+
+                        return (
+                          <div className="space-y-3">
+                            <div className="space-y-1.5">
+                              <CustomBadgeRow
+                                label="Target stage"
+                                isCustom={stageIsCustom}
+                                accent={meta.accent}
+                                onReset={resetHsrStage}
+                              />
+                              <div className="space-y-2">
+                                <HalcyonSelect
+                                  className="sm:w-full"
+                                  value={effectiveType}
+                                  options={HSR_INSTANCE_TYPES}
+                                  onChange={(v) => {
+                                    const firstStage =
+                                      v === cfgType
+                                        ? cfgStage
+                                        : HSR_STAGES_BY_TYPE[v]?.[0]?.value ?? "";
+                                    setHsrStage(v, firstStage);
+                                  }}
                                 />
-                                <span>Restore Charge</span>
-                              </label>
-                              {!has("restore_charge") && (
-                                <span className="font-mono-tech text-[10px] text-[var(--text-subtle)]">
-                                  {ZZZ_RESTORE_OPTIONS.find(
-                                    (o) => o.value === (zzzCfg?.restore_charge ?? "不使用")
-                                  )?.label ?? "Inherit"}
-                                </span>
-                              )}
+                                {stages.length > 0 && (
+                                  <DomainPickerField
+                                    className="sm:w-full"
+                                    value={effectiveStage}
+                                    accent={meta.accent}
+                                    title="Choose Star Rail Stage"
+                                    options={stages}
+                                    onChange={(v) => setHsrStage(effectiveType, v)}
+                                  />
+                                )}
+                              </div>
                             </div>
-                            {has("restore_charge") && (
-                              <HalcyonSelect
-                                className="sm:w-full"
-                                value={(overrides.restore_charge as string) || "不使用"}
-                                options={ZZZ_RESTORE_OPTIONS}
-                                onChange={(v) =>
-                                  setOverrideKey(selectedNode.id, "restore_charge", v)
+
+                            <div className="surface-card rounded-xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+                              <DirectToggleRow
+                                label="Divergent Universe (weekly)"
+                                checked={
+                                  has("weekly_divergent_enable")
+                                    ? Boolean(overrides.weekly_divergent_enable)
+                                    : cfgDu
+                                }
+                                isCustom={has("weekly_divergent_enable")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("weekly_divergent_enable", cfgDu, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "weekly_divergent_enable",
+                                    undefined
+                                  )
                                 }
                               />
-                            )}
+                              <DirectToggleRow
+                                label="Echo of War (weekly)"
+                                checked={
+                                  has("echo_of_war_enable")
+                                    ? Boolean(overrides.echo_of_war_enable)
+                                    : cfgEow
+                                }
+                                isCustom={has("echo_of_war_enable")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("echo_of_war_enable", cfgEow, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "echo_of_war_enable",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Currency Wars"
+                                checked={
+                                  has("currencywars_enable")
+                                    ? Boolean(overrides.currencywars_enable)
+                                    : cfgCw
+                                }
+                                isCustom={has("currencywars_enable")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("currencywars_enable", cfgCw, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "currencywars_enable",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Use Reserved Trailblaze Power"
+                                checked={
+                                  has("use_reserved_trailblaze_power")
+                                    ? Boolean(overrides.use_reserved_trailblaze_power)
+                                    : cfgRes
+                                }
+                                isCustom={has("use_reserved_trailblaze_power")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect(
+                                    "use_reserved_trailblaze_power",
+                                    cfgRes,
+                                    next
+                                  )
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "use_reserved_trailblaze_power",
+                                    undefined
+                                  )
+                                }
+                              />
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        );
+                      })()}
+
+                      {/* ZZZ (OneDragon) Direct Controls */}
+                      {gameId === "ZenlessZoneZero" && (() => {
+                        const cfgCat = zzzCfg?.charge_category || "区域巡防";
+                        const cfgType = zzzCfg?.charge_mission_type || "";
+                        const cfgName = zzzCfg?.charge_mission_name || "";
+                        const stageIsCustom =
+                          has("charge_category") ||
+                          has("charge_mission_type") ||
+                          has("charge_mission_name");
+                        const effectiveCat = has("charge_category")
+                          ? String(overrides.charge_category ?? cfgCat)
+                          : cfgCat;
+                        const effectiveType = has("charge_mission_type")
+                          ? String(overrides.charge_mission_type ?? "")
+                          : effectiveCat === cfgCat
+                          ? cfgType
+                          : "";
+                        const effectiveName = has("charge_mission_name")
+                          ? String(overrides.charge_mission_name ?? "")
+                          : effectiveCat === cfgCat
+                          ? cfgName
+                          : "";
+                        const zzzStages = ZZZ_STAGES_BY_CATEGORY[effectiveCat] ?? [];
+                        const zzzStageEncoded = encodeZzzStageValue(
+                          effectiveCat,
+                          effectiveType,
+                          effectiveName
+                        );
+
+                        const cfgHz =
+                          zzzAppVal("hollow_zero", false) ||
+                          zzzAppVal("lost_void", false);
+                        const cfgRidu = zzzAppVal("ridu_weekly", false);
+                        const cfgLoop = zzzCfg?.charge_plan_loop ?? true;
+                        const cfgRestore = zzzCfg?.restore_charge || "不使用";
+                        const effectiveRestore = has("restore_charge")
+                          ? String(overrides.restore_charge ?? cfgRestore)
+                          : cfgRestore;
+
+                        const resetZzzStage = () => {
+                          const next = { ...overrides };
+                          delete next.charge_category;
+                          delete next.charge_mission_type;
+                          delete next.charge_mission_name;
+                          updateNodeData(selectedNode.id, { overrides: next });
+                        };
+
+                        const setZzzStage = (
+                          nextCat: string,
+                          nextType: string,
+                          nextName: string
+                        ) => {
+                          if (
+                            nextCat === cfgCat &&
+                            nextType === cfgType &&
+                            nextName === cfgName
+                          ) {
+                            resetZzzStage();
+                          } else {
+                            updateNodeData(selectedNode.id, {
+                              overrides: {
+                                ...overrides,
+                                charge_category: nextCat,
+                                charge_mission_type: nextType,
+                                charge_mission_name: nextName,
+                              },
+                            });
+                          }
+                        };
+
+                        return (
+                          <div className="space-y-3">
+                            <div className="space-y-1.5">
+                              <CustomBadgeRow
+                                label="Target stage"
+                                isCustom={stageIsCustom}
+                                accent={meta.accent}
+                                onReset={resetZzzStage}
+                              />
+                              <div className="space-y-2">
+                                <HalcyonSelect
+                                  className="sm:w-full"
+                                  value={effectiveCat}
+                                  options={ZZZ_CHARGE_CATEGORIES}
+                                  onChange={(nextCat) => {
+                                    if (nextCat === cfgCat) {
+                                      setZzzStage(cfgCat, cfgType, cfgName);
+                                      return;
+                                    }
+                                    const firstEncoded =
+                                      ZZZ_STAGES_BY_CATEGORY[nextCat]?.[0]
+                                        ?.value ?? "";
+                                    const { missionType, missionName } =
+                                      decodeZzzStageValue(nextCat, firstEncoded);
+                                    setZzzStage(nextCat, missionType, missionName);
+                                  }}
+                                />
+                                {zzzStages.length > 0 && (
+                                  <DomainPickerField
+                                    className="sm:w-full"
+                                    value={zzzStageEncoded}
+                                    accent={meta.accent}
+                                    title="Choose ZZZ Stage"
+                                    options={zzzStages}
+                                    onChange={(encoded) => {
+                                      const { missionType, missionName } =
+                                        decodeZzzStageValue(effectiveCat, encoded);
+                                      setZzzStage(effectiveCat, missionType, missionName);
+                                    }}
+                                  />
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="surface-card rounded-xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+                              <DirectToggleRow
+                                label="Hollow Zero / Lost Void"
+                                checked={
+                                  has("hollow_zero")
+                                    ? Boolean(overrides.hollow_zero)
+                                    : cfgHz
+                                }
+                                isCustom={has("hollow_zero")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("hollow_zero", cfgHz, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "hollow_zero", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Ridu Weekly rewards"
+                                checked={
+                                  has("ridu_weekly")
+                                    ? Boolean(overrides.ridu_weekly)
+                                    : cfgRidu
+                                }
+                                isCustom={has("ridu_weekly")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("ridu_weekly", cfgRidu, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "ridu_weekly", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Loop charge plan"
+                                checked={
+                                  has("charge_plan_loop")
+                                    ? Boolean(overrides.charge_plan_loop)
+                                    : cfgLoop
+                                }
+                                isCustom={has("charge_plan_loop")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("charge_plan_loop", cfgLoop, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "charge_plan_loop",
+                                    undefined
+                                  )
+                                }
+                              />
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <CustomBadgeRow
+                                label="Restore Battery Charge"
+                                isCustom={has("restore_charge")}
+                                accent={meta.accent}
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "restore_charge",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <HalcyonSelect
+                                className="sm:w-full"
+                                value={effectiveRestore}
+                                options={ZZZ_RESTORE_OPTIONS}
+                                onChange={(v) =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "restore_charge",
+                                    v === cfgRestore ? undefined : v
+                                  )
+                                }
+                              />
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                   </>
                 );

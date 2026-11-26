@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   X,
   ZoomIn,
@@ -10,14 +10,30 @@ import {
   Info,
   Link2,
   Check,
+  ChevronLeft,
   ChevronRight,
 } from "lucide-react";
 import { toast } from "sonner";
+import { readScreenshotBase64 } from "../lib/tauri";
+import {
+  formatCaptureDateTime,
+  parseCaptureTimestamp,
+} from "../lib/utils";
+
+export interface LightboxItem {
+  src?: string;
+  label: string;
+  timestamp?: string | null;
+  filePath?: string | null;
+}
 
 interface ImageLightboxProps {
   src: string;
   label: string;
+  timestamp?: string | null;
   filePath?: string | null;
+  items?: LightboxItem[];
+  initialIndex?: number;
   onClose: () => void;
 }
 
@@ -27,12 +43,45 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function deriveTimestamp(
+  explicit?: string | null,
+  filePath?: string | null
+): string | null {
+  if (explicit && explicit.trim()) {
+    const parsed = parseCaptureTimestamp(explicit);
+    return parsed ? formatCaptureDateTime(parsed) : explicit.trim();
+  }
+  if (filePath) {
+    const parsed = parseCaptureTimestamp(filePath);
+    if (parsed) return formatCaptureDateTime(parsed);
+  }
+  return null;
+}
+
 export function ImageLightbox({
   src,
   label,
+  timestamp,
   filePath,
+  items,
+  initialIndex = 0,
   onClose,
 }: ImageLightboxProps) {
+  const gallery = useMemo<LightboxItem[]>(() => {
+    if (items && items.length > 0) return items;
+    return [{ src, label, timestamp, filePath }];
+  }, [items, src, label, timestamp, filePath]);
+
+  const [index, setIndex] = useState(() =>
+    Math.max(0, Math.min(initialIndex, gallery.length - 1))
+  );
+  const currentItem = gallery[index] ?? gallery[0];
+
+  const [resolvedSrc, setResolvedSrc] = useState<string>(
+    currentItem?.src ?? src
+  );
+  const [loadingImage, setLoadingImage] = useState(false);
+
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
@@ -40,38 +89,113 @@ export function ImageLightbox({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [copiedImg, setCopiedImg] = useState(false);
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
+  const [hintVisible, setHintVisible] = useState(true);
   const dragStartRef = useRef({ x: 0, y: 0, ox: 0, oy: 0 });
 
-  const fileName = useMemo(() => {
-    if (filePath) {
-      const parts = filePath.split(/[\\/]/);
-      return parts[parts.length - 1] || `${label}.png`;
+  const hasMultiple = gallery.length > 1;
+  const activeLabel = currentItem?.label ?? label;
+  const activeFilePath = currentItem?.filePath ?? null;
+  const activeTimestamp = useMemo(
+    () => deriveTimestamp(currentItem?.timestamp, activeFilePath),
+    [currentItem?.timestamp, activeFilePath]
+  );
+
+  // Sync image source when switching items in the gallery
+  useEffect(() => {
+    let active = true;
+    setDims(null);
+
+    if (currentItem?.src) {
+      setResolvedSrc(currentItem.src);
+      setLoadingImage(false);
+      return;
     }
-    return `${label.toLowerCase().replace(/[^a-z0-9]+/g, "_")}.png`;
-  }, [filePath, label]);
+
+    if (currentItem?.filePath) {
+      setLoadingImage(true);
+      readScreenshotBase64(currentItem.filePath)
+        .then((dataUrl) => {
+          if (active) setResolvedSrc(dataUrl);
+        })
+        .catch(() => {
+          if (active) toast.error("Could not load capture");
+        })
+        .finally(() => {
+          if (active) setLoadingImage(false);
+        });
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [currentItem?.src, currentItem?.filePath]);
+
+  // Preload adjacent screenshots into memory cache for instant flipping
+  useEffect(() => {
+    if (!hasMultiple) return;
+    const nextItem = gallery[(index + 1) % gallery.length];
+    const prevItem = gallery[(index - 1 + gallery.length) % gallery.length];
+    if (nextItem?.filePath && !nextItem.src) {
+      readScreenshotBase64(nextItem.filePath).catch(() => {});
+    }
+    if (prevItem?.filePath && !prevItem.src) {
+      readScreenshotBase64(prevItem.filePath).catch(() => {});
+    }
+  }, [gallery, index, hasMultiple]);
+
+  // Auto-fade bottom hint pill after ~3 seconds
+  useEffect(() => {
+    const timer = window.setTimeout(() => setHintVisible(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const fileName = useMemo(() => {
+    if (activeFilePath) {
+      const parts = activeFilePath.split(/[\\/]/);
+      return parts[parts.length - 1] || `${activeLabel}.png`;
+    }
+    return `${activeLabel.toLowerCase().replace(/[^a-z0-9]+/g, "_")}.png`;
+  }, [activeFilePath, activeLabel]);
 
   const approxBytes = useMemo(() => {
-    const comma = src.indexOf(",");
+    const comma = resolvedSrc.indexOf(",");
     if (comma === -1) return null;
-    const b64 = src.slice(comma + 1);
+    const b64 = resolvedSrc.slice(comma + 1);
     return Math.floor((b64.length * 3) / 4);
-  }, [src]);
+  }, [resolvedSrc]);
 
   const clampScale = (s: number) =>
     Math.max(0.5, Math.min(5, Math.round(s * 100) / 100));
 
-  const resetView = () => {
+  const resetView = useCallback(() => {
     setScale(1);
     setOffset({ x: 0, y: 0 });
-  };
+  }, []);
 
-  const zoomBy = (delta: number) => {
+  const zoomBy = useCallback((delta: number) => {
+    setHintVisible(false);
     setScale((prev) => {
       const next = clampScale(prev + delta);
       if (next <= 1) setOffset({ x: 0, y: 0 });
       return next;
     });
-  };
+  }, []);
+
+  const goPrev = useCallback(() => {
+    if (!hasMultiple) return;
+    resetView();
+    setMenuOpen(false);
+    setDetailsOpen(false);
+    setIndex((i) => (i - 1 + gallery.length) % gallery.length);
+  }, [hasMultiple, gallery.length, resetView]);
+
+  const goNext = useCallback(() => {
+    if (!hasMultiple) return;
+    resetView();
+    setMenuOpen(false);
+    setDetailsOpen(false);
+    setIndex((i) => (i + 1) % gallery.length);
+  }, [hasMultiple, gallery.length, resetView]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -83,6 +207,12 @@ export function ImageLightbox({
         } else {
           onClose();
         }
+      } else if (e.key === "ArrowLeft" && hasMultiple) {
+        e.preventDefault();
+        goPrev();
+      } else if (e.key === "ArrowRight" && hasMultiple) {
+        e.preventDefault();
+        goNext();
       } else if (e.key === "+" || e.key === "=") {
         e.preventDefault();
         zoomBy(0.35);
@@ -96,11 +226,12 @@ export function ImageLightbox({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, menuOpen]);
+  }, [onClose, menuOpen, hasMultiple, goPrev, goNext, zoomBy, resetView]);
 
   const handleCopyImage = async () => {
+    if (!resolvedSrc) return;
     try {
-      const res = await fetch(src);
+      const res = await fetch(resolvedSrc);
       const blob = await res.blob();
       const pngBlob =
         blob.type === "image/png" ? blob : new Blob([blob], { type: "image/png" });
@@ -118,9 +249,9 @@ export function ImageLightbox({
   };
 
   const handleCopyPath = async () => {
-    if (!filePath) return;
+    if (!activeFilePath) return;
     try {
-      await navigator.clipboard.writeText(filePath);
+      await navigator.clipboard.writeText(activeFilePath);
       toast.success("Copied file path");
       setMenuOpen(false);
       setDetailsOpen(false);
@@ -130,8 +261,9 @@ export function ImageLightbox({
   };
 
   const handleDownload = () => {
+    if (!resolvedSrc) return;
     const a = document.createElement("a");
-    a.href = src;
+    a.href = resolvedSrc;
     a.download = fileName;
     document.body.appendChild(a);
     a.click();
@@ -153,6 +285,7 @@ export function ImageLightbox({
       setDetailsOpen(false);
     }
     if (scale <= 1) return;
+    setHintVisible(false);
     e.currentTarget.setPointerCapture(e.pointerId);
     setDragging(true);
     dragStartRef.current = {
@@ -176,6 +309,7 @@ export function ImageLightbox({
   };
 
   const handleDoubleClick = () => {
+    setHintVisible(false);
     if (scale > 1.05) {
       resetView();
     } else {
@@ -186,32 +320,48 @@ export function ImageLightbox({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 backdrop-blur-sm p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/78 p-5"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="animate-modal-enter relative flex h-[88vh] w-[92vw] max-w-[1320px] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[#0c0c0b] shadow-2xl"
+        className="animate-modal-enter relative flex h-[88vh] w-[92vw] max-w-[1320px] flex-col overflow-hidden rounded-2xl border border-[rgba(255,248,235,0.08)] bg-[#131215] shadow-[0_28px_72px_rgba(0,0,0,0.7)]"
       >
-        {/* Top-left subtle caption */}
-        <div className="pointer-events-none absolute left-4 top-3.5 z-20 rounded-full border border-white/10 bg-[#141413]/85 px-3 py-1.5 text-[12px] font-medium text-[#e7e5e0] backdrop-blur-md">
-          {label}
+        {/* Top-left caption pill with formatted capture date & time */}
+        <div className="pointer-events-none absolute left-4 top-3.5 z-20 flex items-center gap-1.5 rounded-full border border-[rgba(255,248,235,0.08)] bg-[#1E1C22]/90 px-3.5 py-1.5 text-[12px] shadow-sm">
+          <span className="font-medium text-[#ECE7DF]">{activeLabel}</span>
+          {activeTimestamp && (
+            <>
+              <span className="text-[#6E6862]">·</span>
+              <span className="tabular-nums-ui text-[#9E9890]">
+                {activeTimestamp}
+              </span>
+            </>
+          )}
+          {hasMultiple && (
+            <>
+              <span className="text-[#6E6862]">·</span>
+              <span className="tabular-nums-ui text-[11px] text-[#6E6862]">
+                {index + 1} / {gallery.length}
+              </span>
+            </>
+          )}
         </div>
 
-        {/* Discord-style floating top-right pill toolbar + close button */}
+        {/* Floating top-right toolbar + close button */}
         <div className="absolute right-4 top-3 z-30 flex items-center gap-2">
-          <div className="flex items-center gap-0.5 rounded-xl border border-white/10 bg-[#181816]/92 px-1.5 py-1 text-[#d4d2cb] shadow-lg backdrop-blur-md">
+          <div className="flex items-center gap-0.5 rounded-xl border border-[rgba(255,248,235,0.08)] bg-[#1E1C22]/92 px-1.5 py-1 text-[#C5BEB4] shadow-lg">
             <button
               type="button"
               onClick={() => zoomBy(-0.35)}
               disabled={scale <= 0.5}
               title="Zoom out (-)"
               aria-label="Zoom out"
-              className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-white/10 hover:text-white disabled:opacity-35"
+              className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[#26232B] hover:text-[#ECE7DF] disabled:opacity-35"
             >
               <ZoomOut className="h-3.5 w-3.5" />
             </button>
 
-            <span className="font-mono-tech min-w-[44px] text-center text-[11px] text-[#b5b2aa]">
+            <span className="tabular-nums-ui min-w-[44px] text-center text-[11px] text-[#9E9890]">
               {Math.round(scale * 100)}%
             </span>
 
@@ -221,7 +371,7 @@ export function ImageLightbox({
               disabled={scale >= 5}
               title="Zoom in (+)"
               aria-label="Zoom in"
-              className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-white/10 hover:text-white disabled:opacity-35"
+              className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[#26232B] hover:text-[#ECE7DF] disabled:opacity-35"
             >
               <ZoomIn className="h-3.5 w-3.5" />
             </button>
@@ -232,23 +382,23 @@ export function ImageLightbox({
                 onClick={resetView}
                 title="Reset zoom (0)"
                 aria-label="Reset zoom"
-                className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-white/10 hover:text-white"
+                className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[#26232B] hover:text-[#ECE7DF]"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
               </button>
             )}
 
-            <div className="mx-1 h-4 w-px bg-white/10" />
+            <div className="mx-1 h-4 w-px bg-[rgba(255,248,235,0.08)]" />
 
             <button
               type="button"
               onClick={handleCopyImage}
               title="Copy image"
               aria-label="Copy image"
-              className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-white/10 hover:text-white"
+              className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[#26232B] hover:text-[#ECE7DF]"
             >
               {copiedImg ? (
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                <Check className="h-3.5 w-3.5 text-[#82be90]" />
               ) : (
                 <Copy className="h-3.5 w-3.5" />
               )}
@@ -259,7 +409,7 @@ export function ImageLightbox({
               onClick={handleDownload}
               title="Save image"
               aria-label="Save image"
-              className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-white/10 hover:text-white"
+              className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[#26232B] hover:text-[#ECE7DF]"
             >
               <Download className="h-3.5 w-3.5" />
             </button>
@@ -272,21 +422,20 @@ export function ImageLightbox({
               }}
               title="More options"
               aria-label="More options"
-              className={`btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-white/10 hover:text-white ${
-                menuOpen ? "bg-white/10 text-white" : ""
+              className={`btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[#26232B] hover:text-[#ECE7DF] ${
+                menuOpen ? "bg-[#26232B] text-[#ECE7DF]" : ""
               }`}
             >
               <MoreHorizontal className="h-4 w-4" />
             </button>
           </div>
 
-          {/* Separate Discord-style Close pill */}
           <button
             type="button"
             onClick={onClose}
             title="Close (Esc)"
             aria-label="Close"
-            className="btn-press inline-flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-[#181816]/92 text-[#d4d2cb] shadow-lg backdrop-blur-md hover:bg-white/10 hover:text-white"
+            className="btn-press inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[rgba(255,248,235,0.08)] bg-[#1E1C22]/92 text-[#C5BEB4] shadow-lg hover:bg-[#26232B] hover:text-[#ECE7DF]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -295,41 +444,41 @@ export function ImageLightbox({
           {menuOpen && (
             <div className="absolute right-0 top-11 z-40 flex items-start gap-2">
               {detailsOpen && (
-                <div className="w-[220px] rounded-xl border border-white/12 bg-[#161614]/96 p-3.5 text-left shadow-2xl backdrop-blur-md animate-modal-enter">
-                  <div className="text-[11px] font-medium text-[#e7e5e0]">
+                <div className="w-[224px] rounded-xl border border-[rgba(255,248,235,0.09)] bg-[#1E1C22]/98 p-3.5 text-left shadow-2xl animate-modal-enter">
+                  <div className="text-[11px] font-medium text-[#ECE7DF]">
                     Filename
                   </div>
-                  <div className="font-mono-tech mt-0.5 text-[11.5px] text-[#9a978e] break-all">
+                  <div className="font-mono-tech mt-0.5 text-[11px] text-[#9E9890] break-all">
                     {fileName}
                   </div>
 
-                  <div className="mt-3 text-[11px] font-medium text-[#e7e5e0]">
+                  <div className="mt-3 text-[11px] font-medium text-[#ECE7DF]">
                     Size
                   </div>
-                  <div className="font-mono-tech mt-0.5 text-[11.5px] text-[#9a978e]">
+                  <div className="font-mono-tech mt-0.5 text-[11px] text-[#9E9890]">
                     {dims ? `${dims.w}×${dims.h}` : "—"}
                     {approxBytes ? ` (${formatBytes(approxBytes)})` : ""}
                   </div>
                 </div>
               )}
 
-              <div className="w-[196px] rounded-xl border border-white/12 bg-[#161614]/96 p-1.5 shadow-2xl backdrop-blur-md animate-modal-enter">
+              <div className="w-[196px] rounded-xl border border-[rgba(255,248,235,0.09)] bg-[#1E1C22]/98 p-1.5 shadow-2xl animate-modal-enter">
                 <button
                   type="button"
                   onClick={handleCopyImage}
-                  className="btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12.5px] text-[#e7e5e0] hover:bg-white/10"
+                  className="btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12.5px] text-[#ECE7DF] hover:bg-[#26232B]"
                 >
-                  <Copy className="h-3.5 w-3.5 text-[#a3a098]" />
+                  <Copy className="h-3.5 w-3.5 text-[#9E9890]" />
                   <span>Copy Image</span>
                 </button>
 
-                {filePath && (
+                {activeFilePath && (
                   <button
                     type="button"
                     onClick={handleCopyPath}
-                    className="btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12.5px] text-[#e7e5e0] hover:bg-white/10"
+                    className="btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12.5px] text-[#ECE7DF] hover:bg-[#26232B]"
                   >
-                    <Link2 className="h-3.5 w-3.5 text-[#a3a098]" />
+                    <Link2 className="h-3.5 w-3.5 text-[#9E9890]" />
                     <span>Copy File Path</span>
                   </button>
                 )}
@@ -338,23 +487,23 @@ export function ImageLightbox({
                   type="button"
                   onClick={() => setDetailsOpen((d) => !d)}
                   onMouseEnter={() => setDetailsOpen(true)}
-                  className={`btn-press flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[12.5px] text-[#e7e5e0] hover:bg-white/10 ${
-                    detailsOpen ? "bg-white/10" : ""
+                  className={`btn-press flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[12.5px] text-[#ECE7DF] hover:bg-[#26232B] ${
+                    detailsOpen ? "bg-[#26232B]" : ""
                   }`}
                 >
                   <span className="flex items-center gap-2.5">
-                    <Info className="h-3.5 w-3.5 text-[#a3a098]" />
+                    <Info className="h-3.5 w-3.5 text-[#9E9890]" />
                     <span>View Details</span>
                   </span>
-                  <ChevronRight className="h-3.5 w-3.5 text-[#8a877f]" />
+                  <ChevronRight className="h-3.5 w-3.5 text-[#6E6862]" />
                 </button>
 
                 <button
                   type="button"
                   onClick={handleDownload}
-                  className="btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12.5px] text-[#e7e5e0] hover:bg-white/10"
+                  className="btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12.5px] text-[#ECE7DF] hover:bg-[#26232B]"
                 >
-                  <Download className="h-3.5 w-3.5 text-[#a3a098]" />
+                  <Download className="h-3.5 w-3.5 text-[#9E9890]" />
                   <span>Save Image</span>
                 </button>
               </div>
@@ -370,7 +519,7 @@ export function ImageLightbox({
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           onDoubleClick={handleDoubleClick}
-          className={`relative flex-1 overflow-hidden bg-[#0c0c0b] flex items-center justify-center select-none ${
+          className={`group/viewport relative flex-1 overflow-hidden bg-[#131215] flex items-center justify-center select-none ${
             scale > 1
               ? dragging
                 ? "cursor-grabbing"
@@ -378,27 +527,71 @@ export function ImageLightbox({
               : "cursor-zoom-in"
           }`}
         >
-          <img
-            src={src}
-            alt={label}
-            draggable={false}
-            onLoad={(e) =>
-              setDims({
-                w: e.currentTarget.naturalWidth,
-                h: e.currentTarget.naturalHeight,
-              })
-            }
-            style={{
-              transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,
-              transition: dragging
-                ? "none"
-                : "transform 140ms cubic-bezier(0.23, 1, 0.32, 1)",
-            }}
-            className="max-h-full max-w-full object-contain pointer-events-none"
-          />
+          {/* Quiet Prev / Next edge navigation buttons */}
+          {hasMultiple && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goPrev();
+                }}
+                onPointerDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                title="Previous capture (←)"
+                aria-label="Previous capture"
+                className="btn-press absolute left-3.5 top-1/2 z-20 -translate-y-1/2 inline-flex h-10 w-10 items-center justify-center rounded-full border border-[rgba(255,248,235,0.08)] bg-[#1E1C22]/85 text-[#C5BEB4] opacity-0 shadow-lg transition-all duration-200 group-hover/viewport:opacity-100 focus-visible:opacity-100 hover:bg-[#26232B] hover:text-[#ECE7DF]"
+              >
+                <ChevronLeft className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goNext();
+                }}
+                onPointerDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                title="Next capture (→)"
+                aria-label="Next capture"
+                className="btn-press absolute right-3.5 top-1/2 z-20 -translate-y-1/2 inline-flex h-10 w-10 items-center justify-center rounded-full border border-[rgba(255,248,235,0.08)] bg-[#1E1C22]/85 text-[#C5BEB4] opacity-0 shadow-lg transition-all duration-200 group-hover/viewport:opacity-100 focus-visible:opacity-100 hover:bg-[#26232B] hover:text-[#ECE7DF]"
+              >
+                <ChevronRight className="h-5 w-5" />
+              </button>
+            </>
+          )}
 
-          <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-white/10 bg-black/65 px-3 py-1 text-[11px] text-white/75 backdrop-blur-sm">
+          {loadingImage ? (
+            <div className="skeleton-box h-[58vh] w-[72%] rounded-xl opacity-60" />
+          ) : (
+            <img
+              src={resolvedSrc}
+              alt={activeLabel}
+              draggable={false}
+              onLoad={(e) =>
+                setDims({
+                  w: e.currentTarget.naturalWidth,
+                  h: e.currentTarget.naturalHeight,
+                })
+              }
+              style={{
+                transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,
+                transition: dragging
+                  ? "none"
+                  : "transform 140ms cubic-bezier(0.23, 1, 0.32, 1)",
+              }}
+              className="max-h-full max-w-full object-contain pointer-events-none"
+            />
+          )}
+
+          {/* Auto-fading bottom hint pill */}
+          <div
+            className={`pointer-events-none absolute bottom-3.5 left-1/2 -translate-x-1/2 rounded-full border border-[rgba(255,248,235,0.07)] bg-[#1E1C22]/85 px-3 py-1 text-[11px] text-[#9E9890] transition-opacity duration-500 ${
+              hintVisible ? "opacity-100" : "opacity-0"
+            }`}
+          >
             Scroll to zoom · Double-click to toggle 220% · Drag to pan
+            {hasMultiple ? " · ← → to flip" : ""}
           </div>
         </div>
       </div>

@@ -188,10 +188,162 @@ export const HSR_AFTER_FINISH: SelectOption[] = [
   { value: "TurnOffDisplay", label: "Turn off display" },
 ];
 
+/* ===========================
+   ZENLESS ZONE ZERO STAGES (OneDragon — exact names from compendium_data.yml)
+=========================== */
+
+export const ZZZ_CHARGE_CATEGORIES: SelectOption[] = [
+  { value: "区域巡防", label: "Routine Cleanup", sublabel: "Drive Disc sets (60 Battery)" },
+  { value: "实战模拟室", label: "Combat Simulation", sublabel: "EXP, Dennies, Promotion, W-Engine & Skill chips" },
+  { value: "专业挑战室", label: "Expert Challenge", sublabel: "Boss core skill materials (40 Battery)" },
+  { value: "恶名狩猎", label: "Notorious Hunt", sublabel: "Weekly Boss materials (60 Battery)" },
+  { value: "合成电池", label: "Battery Synthesis", sublabel: "Convert Battery Charge into Ether Battery" },
+];
+
+export const ZZZ_STAGES_BY_CATEGORY: Record<string, DomainOption[]> = {
+  "区域巡防": [
+    { value: "迅脊与裂爪", label: "Swiftspine & Splitclaw", drops: "谶羽之誓 · 荆棘玫瑰", category: "Drive Discs" },
+    { value: "机师与叛甲", label: "Pilot & Rogue Mech", drops: "呼啸沙龙 · 拂晓行纪", category: "Drive Discs" },
+    { value: "伏龙与战车", label: "Hidden Dragon & Chariot", drops: "雪兔梦游仙境 · 囚徒手记", category: "Drive Discs" },
+    { value: "诡步与重壁", label: "Phantom Step & Iron Wall", drops: "沧浪行歌 · 流光咏叹", category: "Drive Discs" },
+    { value: "铁律与狂徒", label: "Iron Law & Outlaw", drops: "Dawn's Bloom · Moonlight Lullaby", category: "Drive Discs" },
+    { value: "口舌与刀兵", label: "Words & Blades", drops: "Yunkui Tales · King of the Summit", category: "Drive Discs" },
+    { value: "游侠与守卫", label: "Ranger & Guardian", drops: "Shadow Harmony · Phaethon's Melody", category: "Drive Discs" },
+    { value: "怪兽二重奏", label: "Monster Duet", drops: "Branch & Blade Song · Astral Voice", category: "Drive Discs" },
+    { value: "猎手与凶兽", label: "Hunter & Hounds", drops: "Chaos Jazz · Proto Punk", category: "Drive Discs" },
+    { value: "锐牙与钝斧", label: "Sharp Fang & Blunt Axe", drops: "Freedom Blues · Polar Metal", category: "Drive Discs" },
+    { value: "疯子与追随者", label: "Madman & Followers", drops: "Puffer Electro · Inferno Metal", category: "Drive Discs" },
+    { value: "高塔与巨炮", label: "Tower & Cannon", drops: "Woodpecker Electro · Soul Rock", category: "Drive Discs" },
+    { value: "猎人与忠犬", label: "Hunter & Hound", drops: "Shockstar Disco · Thunder Metal", category: "Drive Discs" },
+    { value: "恶拳与凶枪", label: "Fierce Fist & Cruel Gun", drops: "Hormone Punk · Fanged Metal", category: "Drive Discs" },
+    { value: "怪兽与怪客", label: "Monster & Weirdo", drops: "Swing Jazz · Chaotic Metal", category: "Drive Discs" },
+    { value: "代理人方案培养", label: "Agent Training Goal", drops: "Follow in-game Special Training Plan", category: "Training" },
+  ],
+  "实战模拟室": [
+    // Basic Materials (基础材料)
+    { value: "基础材料::调查专项", label: "Investigation Specialization", drops: "Agent EXP (Investigator Logs)", category: "Basic Materials" },
+    { value: "基础材料::音擎专项", label: "W-Engine Specialization", drops: "W-Engine EXP (W-Engine Energy Modules)", category: "Basic Materials" },
+    { value: "基础材料::赏金专项", label: "Bounty Specialization", drops: "Dennies", category: "Basic Materials" },
+    { value: "基础材料::镀剂专项", label: "Plating Agent Specialization", drops: "Drive Disc EXP (Plating Agents)", category: "Basic Materials" },
+    // Agent Promotion (代理人晋升)
+    { value: "代理人晋升::锋御演练", label: "Vanguard Drill (锋御)", drops: "锋御 Agent Promotion Seals", category: "Promotion" },
+    { value: "代理人晋升::命破演练", label: "Rupture Drill (命破)", drops: "Rupture Agent Promotion Seals", category: "Promotion" },
+    { value: "代理人晋升::强攻演练", label: "Attack Drill", drops: "Attack Agent Promotion Seals", category: "Promotion" },
+    { value: "代理人晋升::击破演练", label: "Stun Drill", drops: "Stun Agent Promotion Seals", category: "Promotion" },
+    { value: "代理人晋升::异常演练", label: "Anomaly Drill", drops: "Anomaly Agent Promotion Seals", category: "Promotion" },
+    { value: "代理人晋升::支援演练", label: "Support Drill", drops: "Support Agent Promotion Seals", category: "Promotion" },
+    { value: "代理人晋升::防护演练", label: "Defense Drill", drops: "Defense Agent Promotion Seals", category: "Promotion" },
+    // W-Engine Modification (音擎改装)
+    { value: "音擎改装::锋御耦合试验", label: "Vanguard Coupling Test (锋御)", drops: "锋御 W-Engine Modification Components", category: "W-Engine" },
+    { value: "音擎改装::命破共鸣试验", label: "Rupture Resonance Test (命破)", drops: "Rupture W-Engine Modification Components", category: "W-Engine" },
+    { value: "音擎改装::强攻极片试验", label: "Attack Component Test", drops: "Attack W-Engine Modification Components", category: "W-Engine" },
+    { value: "音擎改装::击破振膜试验", label: "Stun Component Test", drops: "Stun W-Engine Modification Components", category: "W-Engine" },
+    { value: "音擎改装::异常磁体试验", label: "Anomaly Component Test", drops: "Anomaly W-Engine Modification Components", category: "W-Engine" },
+    { value: "音擎改装::支援分频试验", label: "Support Component Test", drops: "Support W-Engine Modification Components", category: "W-Engine" },
+    { value: "音擎改装::防护音圈试验", label: "Defense Component Test", drops: "Defense W-Engine Modification Components", category: "W-Engine" },
+    // Agent Skills (代理人技能)
+    { value: "代理人技能::刚性测试", label: "Rigidity Test (Physical)", drops: "Physical Tactical Chips", category: "Skills" },
+    { value: "代理人技能::升温测试", label: "Thermal Test (Fire)", drops: "Fire Tactical Chips", category: "Skills" },
+    { value: "代理人技能::冰结测试", label: "Freeze Test (Ice)", drops: "Ice Tactical Chips", category: "Skills" },
+    { value: "代理人技能::电流测试", label: "Current Test (Electric)", drops: "Electric Tactical Chips", category: "Skills" },
+    { value: "代理人技能::风切测试", label: "Wind Shear Test (Wind)", drops: "Wind Tactical Chips", category: "Skills" },
+    { value: "代理人技能::共鸣测试", label: "Resonance Test (Ether)", drops: "Ether Tactical Chips", category: "Skills" },
+    { value: "代理人技能::琢光测试", label: "Lumen Test (流明)", drops: "Lumen Tactical Chips (流明)", category: "Skills" },
+    // Custom Cards (自定义模板)
+    { value: "自定义模板::自定义卡组1", label: "Custom Deck 1", drops: "In-game Custom Card Preset 1", category: "Custom" },
+    { value: "自定义模板::自定义卡组2", label: "Custom Deck 2", drops: "In-game Custom Card Preset 2", category: "Custom" },
+    { value: "自定义模板::自定义卡组3", label: "Custom Deck 3", drops: "In-game Custom Card Preset 3", category: "Custom" },
+    { value: "自定义模板::自定义卡组4", label: "Custom Deck 4", drops: "In-game Custom Card Preset 4", category: "Custom" },
+    { value: "自定义模板::自定义卡组5", label: "Custom Deck 5", drops: "In-game Custom Card Preset 5", category: "Custom" },
+    // Training Goal
+    { value: "代理人方案培养::代理人方案培养", label: "Agent Training Goal", drops: "Follow in-game Special Training Plan", category: "Training" },
+  ],
+  "专业挑战室": [
+    { value: "「征服者」", label: "The Conqueror", drops: "Expert Challenge Boss (「征服者」)", category: "Expert Challenge" },
+    { value: "空域戒戍者", label: "Airspace Warden", drops: "Expert Challenge Boss (空域戒戍者)", category: "Expert Challenge" },
+    { value: "牲鬼·卫律使者", label: "Sacrifice: Lawkeeper", drops: "Expert Challenge Boss (牲鬼·卫律使者)", category: "Expert Challenge" },
+    { value: "秽息行者·蝎骸", label: "Miasma Walker: Scorpoid", drops: "Expert Challenge Boss (秽息行者·蝎骸)", category: "Expert Challenge" },
+    { value: "秽蚀·狛野真斗", label: "Corrupted Komano Manato", drops: "Expert Challenge Boss (秽蚀·狛野真斗)", category: "Expert Challenge" },
+    { value: "牲鬼·凶魁愚者", label: "Sacrifice: Fiendish Fool", drops: "Expert Challenge Boss (牲鬼·凶魁愚者)", category: "Expert Challenge" },
+    { value: "秽息蚀者·阿瓦鲁斯", label: "Miasma Ravager: Avarus", drops: "Expert Challenge Boss (秽息蚀者·阿瓦鲁斯)", category: "Expert Challenge" },
+    { value: "伐木机", label: "Lumberjack", drops: "Expert Challenge Boss (伐木机)", category: "Expert Challenge" },
+    { value: "色雷斯人", label: "Thracian", drops: "Expert Challenge Boss (色雷斯人)", category: "Expert Challenge" },
+    { value: "多佩冈亚·简", label: "Doppelganger: Jane", drops: "Expert Challenge Boss (多佩冈亚·简)", category: "Expert Challenge" },
+    { value: "蛮横力士", label: "Rampant Brute", drops: "Expert Challenge Boss (蛮横力士)", category: "Expert Challenge" },
+    { value: "「提丰·重击者型」", label: "Typhon Slugger", drops: "Expert Challenge Boss (「提丰·重击者型」)", category: "Expert Challenge" },
+    { value: "汉斯·蓄能型", label: "Hans: Energized", drops: "Expert Challenge Boss (汉斯·蓄能型)", category: "Expert Challenge" },
+    { value: "恶名·装甲哈提", label: "Notorious: Armored Hati", drops: "Expert Challenge Boss (恶名·装甲哈提)", category: "Expert Challenge" },
+    { value: "祸首·通缉打手", label: "Wanted Enforcer", drops: "Expert Challenge Boss (祸首·通缉打手)", category: "Expert Challenge" },
+    { value: "恶名·杜拉罕", label: "Notorious: Dullahan", drops: "Expert Challenge Boss (恶名·杜拉罕)", category: "Expert Challenge" },
+    { value: "代理人方案培养", label: "Agent Training Goal", drops: "Follow in-game Special Training Plan", category: "Training" },
+  ],
+  "恶名狩猎": [
+    { value: "库萨里库", label: "Kusarikku", drops: "Notorious Hunt Weekly Boss (库萨里库)", category: "Notorious Hunt" },
+    { value: "基塔布鲁", label: "Kitaburu", drops: "Notorious Hunt Weekly Boss (基塔布鲁)", category: "Notorious Hunt" },
+    { value: "猎血清道夫", label: "Bloodhound Cleaner", drops: "Notorious Hunt Weekly Boss (猎血清道夫)", category: "Notorious Hunt" },
+    { value: "魇缚者·叶释渊", label: "Nightmare-Bound: Ye Shiyuan", drops: "Notorious Hunt Weekly Boss (魇缚者·叶释渊)", category: "Notorious Hunt" },
+    { value: "彷徨猎手", label: "Wandering Hunter", drops: "Notorious Hunt Weekly Boss (彷徨猎手)", category: "Notorious Hunt" },
+    { value: "秽息司祭", label: "Miasma Priest", drops: "Notorious Hunt Weekly Boss (秽息司祭)", category: "Notorious Hunt" },
+    { value: "牲鬼·布林格", label: "Sacrifice: Bringer", drops: "Notorious Hunt Weekly Boss (牲鬼·布林格)", category: "Notorious Hunt" },
+    { value: "「霸主侵蚀体·庞培」", label: "Corrupted Overlord: Pompey", drops: "Notorious Hunt Weekly Boss (「霸主侵蚀体·庞培」)", category: "Notorious Hunt" },
+    { value: "冥宁芙·双子", label: "Twin Marionettes", drops: "Notorious Hunt Weekly Boss (冥宁芙·双子)", category: "Notorious Hunt" },
+    { value: "未知复合侵蚀体", label: "Unknown Corruption Complex", drops: "Notorious Hunt Weekly Boss (未知复合侵蚀体)", category: "Notorious Hunt" },
+    { value: "初生死路屠夫", label: "Dead End Butcher", drops: "Notorious Hunt Weekly Boss (初生死路屠夫)", category: "Notorious Hunt" },
+    { value: "代理人方案培养", label: "Agent Training Goal", drops: "Follow in-game Special Training Plan", category: "Training" },
+  ],
+  "合成电池": [],
+};
+
+export function encodeZzzStageValue(
+  category: string,
+  missionType: string,
+  missionName: string
+): string {
+  if (category === "实战模拟室") {
+    return missionType && missionName ? `${missionType}::${missionName}` : missionType || "";
+  }
+  return missionType || "";
+}
+
+export function decodeZzzStageValue(
+  category: string,
+  encoded: string
+): { missionType: string; missionName: string } {
+  if (category === "合成电池") {
+    return { missionType: "", missionName: "" };
+  }
+  if (category === "实战模拟室" && encoded.includes("::")) {
+    const [missionType, missionName] = encoded.split("::");
+    return { missionType: missionType ?? "", missionName: missionName ?? "" };
+  }
+  return { missionType: encoded, missionName: "" };
+}
+
+export function lookupZzzCategoryLabel(category: string): string {
+  return (
+    ZZZ_CHARGE_CATEGORIES.find((c) => c.value === category)?.label ?? category
+  );
+}
+
+export function lookupZzzStageLabel(
+  category: string,
+  missionType: string,
+  missionName: string
+): string {
+  if (category === "合成电池") return "Battery Synthesis";
+  const encoded = encodeZzzStageValue(category, missionType, missionName);
+  const found = (ZZZ_STAGES_BY_CATEGORY[category] ?? []).find(
+    (s) => s.value === encoded
+  );
+  if (found) return found.label;
+  return missionName || missionType || lookupZzzCategoryLabel(category) || "Charge Plan";
+}
+
 export const ZZZ_RESTORE_OPTIONS: SelectOption[] = [
   { value: "不使用", label: "Do not restore", sublabel: "Only spend natural Battery Charge" },
-  { value: "以太电池", label: "Use Ether Battery", sublabel: "Consume Ether Batteries from inventory" },
-  { value: "储备电量", label: "Use Backup Battery", sublabel: "Withdraw overflow Backup Battery" },
+  { value: "使用储蓄电量", label: "Use Backup Battery", sublabel: "Withdraw overflow Backup Battery" },
+  { value: "使用以太电池", label: "Use Ether Battery", sublabel: "Consume Ether Batteries from inventory" },
+  { value: "同时使用储蓄电量和以太电池", label: "Use Backup + Ether Battery", sublabel: "Use Backup Battery first, then Ether Batteries" },
 ];
 
 export const ZZZ_APP_LABELS: Record<string, { title: string; info: string }> = {

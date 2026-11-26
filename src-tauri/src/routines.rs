@@ -817,9 +817,38 @@ fn mutate_bot_config_with_overrides(
                 if let Some(val) = overrides.get("restore_charge").and_then(|x| x.as_str()) {
                     updates.push(("restore_charge", format_yaml_scalar(val, false)));
                 }
-                if !updates.is_empty() {
+                let has_stage_override = overrides.contains_key("charge_category")
+                    || overrides.contains_key("charge_mission_type")
+                    || overrides.contains_key("charge_mission_name");
+                if !updates.is_empty() || has_stage_override {
                     let charge_raw = fs::read_to_string(&charge_file).unwrap_or_default();
-                    let charge_updated = yaml_set_keys(&charge_raw, &updates);
+                    let mut charge_updated = if updates.is_empty() {
+                        charge_raw
+                    } else {
+                        yaml_set_keys(&charge_raw, &updates)
+                    };
+                    if has_stage_override {
+                        let (cur_cat, cur_type, cur_name) =
+                            crate::bot_config::parse_onedragon_first_plan(&charge_updated);
+                        let next_cat = overrides
+                            .get("charge_category")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or(&cur_cat);
+                        let next_type = overrides
+                            .get("charge_mission_type")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or(&cur_type);
+                        let next_name = overrides
+                            .get("charge_mission_name")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or(&cur_name);
+                        charge_updated = crate::bot_config::update_onedragon_first_plan(
+                            &charge_updated,
+                            next_cat,
+                            next_type,
+                            next_name,
+                        );
+                    }
                     fs::write(&charge_file, charge_updated)
                         .map_err(|e| format!("Failed to write charge_plan.yml: {e}"))?;
                 }

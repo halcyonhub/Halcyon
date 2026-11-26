@@ -86,7 +86,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#e5b84b",
+    accent: "#d6b46a",
   },
   {
     id: "game_hsr",
@@ -99,7 +99,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#a78bfa",
+    accent: "#a696d6",
   },
   {
     id: "game_zzz",
@@ -112,7 +112,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#74d680",
+    accent: "#82be90",
   },
   {
     id: "stamina_tracker",
@@ -125,7 +125,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#60a5fa",
+    accent: "#75a3cf",
   },
   {
     id: "quick_routines",
@@ -138,7 +138,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#a78bfa",
+    accent: "#a696d6",
   },
   {
     id: "reset_countdowns",
@@ -151,7 +151,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#2dd4bf",
+    accent: "#6db8ae",
   },
   {
     id: "today_progress",
@@ -164,7 +164,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#10b981",
+    accent: "#82be90",
   },
   {
     id: "bot_health",
@@ -177,7 +177,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#f59e0b",
+    accent: "#d6b46a",
   },
   {
     id: "captures",
@@ -190,7 +190,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#74d680",
+    accent: "#82be90",
   },
   {
     id: "recent_runs",
@@ -203,7 +203,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 3,
-    accent: "#94a3b8",
+    accent: "#9e9890",
   },
   {
     id: "quick_notes",
@@ -216,7 +216,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#f472b6",
+    accent: "#c98ca6",
   },
 ];
 
@@ -297,11 +297,11 @@ export function AddWidgetModal({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-[65] flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-[65] flex items-center justify-center bg-black/55 p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="animate-modal-enter relative flex max-h-[82vh] w-full max-w-[680px] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-sidebar)] shadow-2xl"
+        className="animate-modal-enter surface-card relative flex max-h-[82vh] w-full max-w-[680px] flex-col overflow-hidden rounded-2xl bg-[var(--bg-sidebar)] shadow-[0_24px_60px_rgba(0,0,0,0.55)]"
       >
         <DitherTexture
           variant="sidebar"
@@ -448,14 +448,11 @@ export function StaminaTrackerWidget({
 }) {
   if (!notes?.connected) {
     return (
-      <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 flex flex-col justify-between h-full">
+      <div className="surface-card rounded-xl p-4 flex flex-col justify-between h-full">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-3.5 w-3.5 text-sky-400" />
-            <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-              HoYoLAB Stamina &amp; Resin
-            </h3>
-          </div>
+          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
+            Stamina &amp; Resin
+          </h3>
         </div>
         <div className="my-4 text-center">
           <p className="text-[12px] text-[var(--text-muted)]">
@@ -464,7 +461,7 @@ export function StaminaTrackerWidget({
           <button
             type="button"
             onClick={onOpenSettings}
-            className="btn-press mt-2.5 inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 text-[11.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="btn-press mt-2.5 inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--bg-hover)] px-3 text-[11.5px] text-[var(--text-primary)] hover:brightness-110"
           >
             <span>Connect HoYoLAB</span>
             <ArrowUpRight className="h-3 w-3" />
@@ -509,14 +506,11 @@ export function StaminaTrackerWidget({
   }>;
 
   return (
-    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 h-full flex flex-col overflow-hidden">
+    <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
       <div className="flex items-center justify-between mb-3 shrink-0">
-        <div className="flex items-center gap-2">
-          <Sparkles className="h-3.5 w-3.5 text-sky-400" />
-          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-            Stamina &amp; Resin
-          </h3>
-        </div>
+        <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
+          Stamina &amp; Resin
+        </h3>
         <button
           type="button"
           onClick={onRefresh}
@@ -528,7 +522,7 @@ export function StaminaTrackerWidget({
         </button>
       </div>
 
-      <div className="space-y-3 flex-1 overflow-y-auto pr-0.5">
+      <div className="space-y-2.5 flex-1 overflow-y-auto pr-0.5">
         {rows.map((r) => {
           const meta = GAMES[r.id];
           const pct = Math.min(100, Math.round((r.cur / Math.max(1, r.max)) * 100));
@@ -541,21 +535,21 @@ export function StaminaTrackerWidget({
                     style={{ backgroundColor: meta.accent }}
                   />
                   <span>{meta.shortName}</span>
-                  <span className="text-[10.5px] font-normal text-[var(--text-subtle)]">
+                  <span className="tabular-nums-ui text-[10.5px] font-normal text-[var(--text-subtle)]">
                     · {r.extra}
                   </span>
                 </span>
-                <span className="font-mono-tech text-[11.5px] text-[var(--text-secondary)]">
+                <span className="tabular-nums-ui text-[11.5px] font-medium text-[var(--text-secondary)]">
                   {r.cur}/{r.max}
                 </span>
               </div>
-              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-sidebar)]">
                 <div
                   className="h-full rounded-full transition-[width] duration-300"
                   style={{ width: `${pct}%`, backgroundColor: meta.accent }}
                 />
               </div>
-              <div className="mt-0.5 text-right font-mono-tech text-[10px] text-[var(--text-subtle)]">
+              <div className="tabular-nums-ui mt-0.5 text-right text-[10.5px] text-[var(--text-subtle)]">
                 {r.eta}
               </div>
             </div>
@@ -578,10 +572,10 @@ export function QuickRoutinesWidget({
   onOpenRoutines: () => void;
 }) {
   return (
-    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 h-full flex flex-col">
-      <div className="flex items-center justify-between mb-3">
+    <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
+      <div className="flex items-center justify-between mb-2 shrink-0">
         <div className="flex items-center gap-2">
-          <Workflow className="h-3.5 w-3.5 text-violet-400" />
+          <Workflow className="h-3.5 w-3.5 text-[var(--text-muted)]" />
           <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
             Quick Routines
           </h3>
@@ -596,7 +590,8 @@ export function QuickRoutinesWidget({
         </button>
       </div>
 
-      <div className="space-y-2 flex-1 overflow-y-auto pr-0.5">
+      {/* Flattened rows directly inside container — no nested bordered cards */}
+      <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)] -mx-1.5">
         {routines.slice(0, 4).map((r) => {
           const trig = r.nodes.find((n) => n.type === "trigger");
           const mode = (trig?.data?.mode as string) || "manual";
@@ -607,14 +602,13 @@ export function QuickRoutinesWidget({
           return (
             <div
               key={r.id}
-              className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 px-3 py-2"
+              className="flex items-center justify-between gap-2 rounded-lg px-2 py-2 transition-colors hover:bg-[var(--bg-hover)]/65"
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 <span
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
                   style={{
-                    borderColor: `${rColor}44`,
-                    backgroundColor: `${rColor}18`,
+                    backgroundColor: `${rColor}1a`,
                     color: rColor,
                   }}
                 >
@@ -626,16 +620,16 @@ export function QuickRoutinesWidget({
                       {r.name}
                     </span>
                     {r.isDefault && (
-                      <Star className="h-3 w-3 shrink-0 text-amber-400 fill-amber-400" />
+                      <Star className="h-3 w-3 shrink-0 text-[#d6b46a] fill-[#d6b46a]" />
                     )}
                   </div>
-                  <div className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
+                  <div className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
                     {gameCount} game{gameCount === 1 ? "" : "s"} ·{" "}
                     {mode === "manual"
                       ? "Manual"
                       : mode === "logon"
                       ? "At sign-in"
-                      : `Sched ${time}`}
+                      : `Daily ${time}`}
                   </div>
                 </div>
               </div>
@@ -643,7 +637,7 @@ export function QuickRoutinesWidget({
                 type="button"
                 disabled={isRunning}
                 onClick={() => onRunRoutine(r.id)}
-                className="btn-press inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                className="btn-press inline-flex h-7 items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
               >
                 <Play className="h-2.5 w-2.5 fill-current" />
                 <span>Run</span>
@@ -705,6 +699,70 @@ function computeResetRemaining(utcOffsetHours: number) {
   };
 }
 
+const ROLLING_DIGITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
+
+function RollingCounter({
+  value,
+  className,
+}: {
+  value: string;
+  className?: string;
+}) {
+  // Split into digit runs and static separators so each digit rolls smoothly in place
+  const tokens = value.match(/\d+|[^\d]+/g) ?? [value];
+
+  return (
+    <span
+      className={cn("tabular-nums-ui inline-flex items-center", className)}
+      aria-label={value}
+    >
+      {tokens.map((token, tIdx) => {
+        if (!/^\d+$/.test(token)) {
+          return (
+            <span
+              key={`sep-${tIdx}`}
+              aria-hidden="true"
+              className="inline-flex h-[24px] items-center leading-[24px] whitespace-pre"
+            >
+              {token}
+            </span>
+          );
+        }
+        const chars = token.split("");
+        return (
+          <span key={`num-${tIdx}`} className="inline-flex items-center">
+            {chars.map((ch, idx) => {
+              const digit = Number(ch);
+              // Key from right within each numeric run so 1h -> 14h rolls ones smoothly
+              const posFromRight = chars.length - 1 - idx;
+              return (
+                <span
+                  key={`${tIdx}-d${posFromRight}`}
+                  aria-hidden="true"
+                  className="rolling-digit-window"
+                >
+                  <span
+                    className="rolling-digit-track"
+                    style={{
+                      transform: `translateY(-${digit * 24}px)`,
+                    }}
+                  >
+                    {ROLLING_DIGITS.map((d) => (
+                      <span key={d} className="rolling-digit-cell">
+                        {d}
+                      </span>
+                    ))}
+                  </span>
+                </span>
+              );
+            })}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
 export function ResetCountdownsWidget() {
   const [region, setRegion] = useState<"asia" | "america" | "europe">(() => {
     const saved = localStorage.getItem("halcyon.widget.serverRegion");
@@ -723,57 +781,51 @@ export function ResetCountdownsWidget() {
   const { daily, weekly } = computeResetRemaining(info.utcOffsetHours);
 
   return (
-    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 h-full flex flex-col justify-between">
-      <div className="flex items-center justify-between gap-2 mb-3">
+    <div className="surface-card rounded-xl p-4 h-full flex flex-col justify-between">
+      <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Timer className="h-3.5 w-3.5 text-teal-400" />
+          <Timer className="h-3.5 w-3.5 text-[var(--text-muted)]" />
           <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
             Server Resets
           </h3>
         </div>
-        <div className="flex items-center gap-1">
-          {(["asia", "america", "europe"] as const).map((r) => (
-            <button
-              key={r}
-              type="button"
-              onClick={() => {
-                setRegion(r);
-                localStorage.setItem("halcyon.widget.serverRegion", r);
-              }}
-              className={cn(
-                "btn-press rounded-md px-2 py-0.5 text-[10.5px] font-medium uppercase",
-                region === r
-                  ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                  : "text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
-              )}
-            >
-              {r === "asia" ? "Asia" : r === "america" ? "NA" : "EU"}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          size="sm"
+          value={region}
+          onChange={(r) => {
+            setRegion(r);
+            localStorage.setItem("halcyon.widget.serverRegion", r);
+          }}
+          options={[
+            { id: "asia", label: "Asia" },
+            { id: "america", label: "NA" },
+            { id: "europe", label: "EU" },
+          ]}
+        />
       </div>
 
-      <div className="grid grid-cols-2 gap-2.5">
-        <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-3">
-          <div className="text-[10.5px] uppercase tracking-[0.05em] text-[var(--text-subtle)]">
-            Daily Reset (04:00)
+      {/* Flattened 2-column split separated by a quiet divider — no nested bordered boxes */}
+      <div className="my-2 grid grid-cols-2 divide-x divide-[var(--border-hairline)] rounded-lg bg-[var(--bg-sidebar)]/70 py-3">
+        <div className="px-3.5">
+          <div className="text-[11px] text-[var(--text-muted)]">
+            Daily reset · 04:00
           </div>
-          <div className="font-mono-tech mt-1 text-[18px] font-semibold tracking-tight text-[var(--text-primary)]">
-            {daily}
+          <div className="mt-1 text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+            <RollingCounter value={daily} />
           </div>
         </div>
-        <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-3">
-          <div className="text-[10.5px] uppercase tracking-[0.05em] text-[var(--text-subtle)]">
-            Weekly Reset (Mon)
+        <div className="px-3.5">
+          <div className="text-[11px] text-[var(--text-muted)]">
+            Weekly reset · Mon
           </div>
-          <div className="font-mono-tech mt-1 text-[18px] font-semibold tracking-tight text-[var(--text-primary)]">
-            {weekly}
+          <div className="mt-1 text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+            <RollingCounter value={weekly} />
           </div>
         </div>
       </div>
 
-      <div className="mt-2.5 text-[11px] text-[var(--text-subtle)]">
-        Applies to Genshin Impact, Honkai: Star Rail &amp; ZZZ ({info.label}).
+      <div className="text-[11px] text-[var(--text-subtle)]">
+        Genshin Impact, Honkai: Star Rail &amp; ZZZ · {info.label}
       </div>
     </div>
   );
@@ -816,15 +868,15 @@ export function TodayProgressWidget({
     activeList.length > 0 ? Math.round((doneCount / activeList.length) * 100) : 0;
 
   return (
-    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 h-full flex flex-col justify-between">
-      <div className="flex items-center justify-between mb-3">
+    <div className="surface-card rounded-xl p-4 h-full flex flex-col justify-between">
+      <div className="flex items-center justify-between mb-2">
         <div className="flex items-center gap-2">
-          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+          <CheckCircle2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
           <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
             Today&apos;s Completion
           </h3>
         </div>
-        <span className="font-mono-tech text-[11.5px] text-[var(--text-muted)]">
+        <span className="tabular-nums-ui text-[11.5px] text-[var(--text-muted)]">
           {totalSec > 0 ? formatDuration(totalSec) : "0s"}
         </span>
       </div>
@@ -837,7 +889,7 @@ export function TodayProgressWidget({
               cy="24"
               r="20"
               fill="none"
-              stroke="var(--bg-elevated)"
+              stroke="var(--bg-sidebar)"
               strokeWidth="4"
             />
             <circle
@@ -845,13 +897,13 @@ export function TodayProgressWidget({
               cy="24"
               r="20"
               fill="none"
-              stroke="#10b981"
+              stroke="#82be90"
               strokeWidth="4"
               strokeLinecap="round"
               strokeDasharray={`${(pct / 100) * 125.6} 125.6`}
             />
           </svg>
-          <span className="font-mono-tech absolute text-[12px] font-semibold text-[var(--text-primary)]">
+          <span className="tabular-nums-ui absolute text-[12px] font-semibold text-[var(--text-primary)]">
             {pct}%
           </span>
         </div>
@@ -873,11 +925,11 @@ export function TodayProgressWidget({
                 </span>
                 <span
                   className={cn(
-                    "font-mono-tech text-[10.5px]",
+                    "text-[11px]",
                     st?.ok
-                      ? "text-emerald-500"
+                      ? "text-[#82be90]"
                       : st
-                      ? "text-amber-500"
+                      ? "text-[#d6b46a]"
                       : "text-[var(--text-subtle)]"
                   )}
                 >
@@ -904,10 +956,10 @@ export function BotHealthWidget({
   const availUpdates = updates?.filter((u) => u.update_available).length ?? 0;
 
   return (
-    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 h-full flex flex-col justify-between">
-      <div className="flex items-center justify-between mb-3">
+    <div className="surface-card rounded-xl p-4 h-full flex flex-col justify-between overflow-hidden">
+      <div className="flex items-center justify-between mb-2 shrink-0">
         <div className="flex items-center gap-2">
-          <ShieldCheck className="h-3.5 w-3.5 text-amber-400" />
+          <ShieldCheck className="h-3.5 w-3.5 text-[var(--text-muted)]" />
           <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
             Bot Health &amp; Updates
           </h3>
@@ -922,14 +974,15 @@ export function BotHealthWidget({
         </button>
       </div>
 
-      <div className="space-y-1.5">
+      {/* Flattened divider rows — no nested bordered boxes */}
+      <div className="divide-y divide-[var(--border-subtle)]">
         {GAME_LIST.map((g) => {
           const probe = scan?.games.find((p) => p.id === g.id);
           const upd = updates?.find((u) => u.id === g.id);
           return (
             <div
               key={g.id}
-              className="flex items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/65 px-3 py-1.5 text-[11.5px]"
+              className="flex items-center justify-between py-2 text-[12px]"
             >
               <span className="flex items-center gap-2 text-[var(--text-primary)]">
                 <span
@@ -940,12 +993,12 @@ export function BotHealthWidget({
               </span>
               <span
                 className={cn(
-                  "font-mono-tech text-[10.5px]",
+                  "text-[11px]",
                   !probe?.bot_detected
-                    ? "text-rose-400"
+                    ? "text-[#eba5ad]"
                     : upd?.update_available
-                    ? "text-amber-400"
-                    : "text-emerald-500"
+                    ? "text-[#d6b46a]"
+                    : "text-[#82be90]"
                 )}
               >
                 {!probe
@@ -1000,24 +1053,24 @@ export function QuickNotesWidget() {
   };
 
   return (
-    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 h-full flex flex-col">
-      <div className="flex items-center justify-between mb-2.5">
+    <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
+      <div className="flex items-center justify-between mb-2 shrink-0">
         <div className="flex items-center gap-2">
-          <StickyNote className="h-3.5 w-3.5 text-pink-400" />
+          <StickyNote className="h-3.5 w-3.5 text-[var(--text-muted)]" />
           <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
             Farming Checklist
           </h3>
         </div>
-        <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
+        <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
           {items.filter((i) => i.done).length}/{items.length}
         </span>
       </div>
 
-      <div className="flex-1 space-y-1.5 max-h-[126px] overflow-y-auto pr-0.5">
+      <div className="flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto pr-0.5">
         {items.map((item) => (
           <div
             key={item.id}
-            className="group flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 px-2.5 py-1.5 text-[11.5px]"
+            className="group flex items-center justify-between gap-2 py-1.5 text-[12px]"
           >
             <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
               <input
@@ -1030,7 +1083,7 @@ export function QuickNotesWidget() {
                     )
                   )
                 }
-                className="h-3.5 w-3.5 shrink-0 accent-emerald-500"
+                className="h-3.5 w-3.5 shrink-0 accent-[#82be90]"
               />
               <span
                 className={cn(
@@ -1047,7 +1100,7 @@ export function QuickNotesWidget() {
               type="button"
               onClick={() => persist(items.filter((x) => x.id !== item.id))}
               aria-label="Remove item"
-              className="opacity-0 group-hover:opacity-100 text-[var(--text-subtle)] hover:text-rose-400"
+              className="opacity-0 group-hover:opacity-100 text-[var(--text-subtle)] hover:text-[#eba5ad]"
             >
               <Trash2 className="h-3 w-3" />
             </button>
@@ -1060,19 +1113,19 @@ export function QuickNotesWidget() {
           e.preventDefault();
           addItem();
         }}
-        className="mt-2.5 flex items-center gap-1.5"
+        className="mt-2 flex items-center gap-1.5 shrink-0"
       >
         <input
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           placeholder="Add farming goal..."
-          className="h-7 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+          className="h-7 flex-1 rounded-lg bg-[var(--bg-sidebar)] px-2.5 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:ring-1 focus:ring-[var(--border-strong)]"
         />
         <button
           type="submit"
           aria-label="Add checklist item"
-          className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <Plus className="h-3.5 w-3.5" />
         </button>

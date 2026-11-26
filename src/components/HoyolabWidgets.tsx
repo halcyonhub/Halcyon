@@ -2,9 +2,9 @@ import { useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   Link2,
   RefreshCw,
-  Sparkles,
   Unlink,
   Zap,
 } from "lucide-react";
@@ -37,15 +37,15 @@ export function HoyolabCompactStats({
     const g = notes.genshin;
     const commDone = g.finished_task_num >= g.total_task_num;
     return (
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px]">
-        <span className="font-mono-tech inline-flex items-center gap-1 text-[var(--text-secondary)]">
-          <Zap className="h-3 w-3 text-[#e5b84b]" />
+      <div className="tabular-nums-ui flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px]">
+        <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
+          <Zap className="h-3 w-3" style={{ color: GAMES.GenshinImpact.accent }} />
           {g.current_resin}/{g.max_resin}
         </span>
         <span
           className={cn(
-            "font-mono-tech inline-flex items-center gap-1",
-            commDone ? "text-emerald-500" : "text-[var(--text-muted)]"
+            "inline-flex items-center gap-1",
+            commDone ? "text-[#82be90]" : "text-[var(--text-muted)]"
           )}
         >
           {commDone && <CheckCircle2 className="h-3 w-3" />}
@@ -59,15 +59,15 @@ export function HoyolabCompactStats({
     const h = notes.star_rail;
     const dailyDone = h.current_train_score >= h.max_train_score;
     return (
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px]">
-        <span className="font-mono-tech inline-flex items-center gap-1 text-[var(--text-secondary)]">
-          <Zap className="h-3 w-3 text-[#a78bfa]" />
+      <div className="tabular-nums-ui flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px]">
+        <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
+          <Zap className="h-3 w-3" style={{ color: GAMES.StarRail.accent }} />
           {h.current_stamina}/{h.max_stamina}
         </span>
         <span
           className={cn(
-            "font-mono-tech inline-flex items-center gap-1",
-            dailyDone ? "text-emerald-500" : "text-[var(--text-muted)]"
+            "inline-flex items-center gap-1",
+            dailyDone ? "text-[#82be90]" : "text-[var(--text-muted)]"
           )}
         >
           {dailyDone && <CheckCircle2 className="h-3 w-3" />}
@@ -81,15 +81,15 @@ export function HoyolabCompactStats({
     const z = notes.zzz;
     const engDone = z.vitality_current >= z.vitality_max;
     return (
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px]">
-        <span className="font-mono-tech inline-flex items-center gap-1 text-[var(--text-secondary)]">
-          <Zap className="h-3 w-3 text-[#74d680]" />
+      <div className="tabular-nums-ui flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px]">
+        <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
+          <Zap className="h-3 w-3" style={{ color: GAMES.ZenlessZoneZero.accent }} />
           {z.energy_current}/{z.energy_max}
         </span>
         <span
           className={cn(
-            "font-mono-tech inline-flex items-center gap-1",
-            engDone ? "text-emerald-500" : "text-[var(--text-muted)]"
+            "inline-flex items-center gap-1",
+            engDone ? "text-[#82be90]" : "text-[var(--text-muted)]"
           )}
         >
           {engDone && <CheckCircle2 className="h-3 w-3" />}
@@ -106,164 +106,361 @@ export function HoyolabCompactStats({
    GAME DETAIL TELEMETRY STRIP
 =========================== */
 
+type SecondaryNoteStatus = "done" | "partial" | "idle";
+
+interface PrimaryStaminaMeta {
+  label: string;
+  current: number;
+  max: number;
+  sub: string;
+  pct: number;
+  capacityNote: string;
+}
+
+interface SecondaryNoteTile {
+  label: string;
+  value: string;
+  sub: string;
+  pct?: number;
+  status: SecondaryNoteStatus;
+}
+
 export function HoyolabGameBannerStats({
   gameId,
   notes,
   loading,
   onRefresh,
+  activeTarget,
+  onOpenConfig,
+  hideHeader = false,
 }: {
   gameId: GameId;
   notes: HoyolabNotesResponse | null;
   loading: boolean;
   onRefresh: () => void;
+  activeTarget?: string | null;
+  onOpenConfig?: () => void;
+  hideHeader?: boolean;
 }) {
   if (!notes?.connected) return null;
 
   const accent = GAMES[gameId].accent;
-  const tiles: Array<{ label: string; value: string; sub: string; pct?: number; done?: boolean }> = [];
+  let primary: PrimaryStaminaMeta | null = null;
+  const secondary: SecondaryNoteTile[] = [];
 
   if (gameId === "GenshinImpact" && notes.genshin) {
     const g = notes.genshin;
-    tiles.push(
-      {
-        label: "Original Resin",
-        value: `${g.current_resin} / ${g.max_resin}`,
-        sub: formatRecoverCountdown(g.resin_recovery_time),
-        pct: Math.min(100, Math.round((g.current_resin / g.max_resin) * 100)),
-      },
+    const runs40 = Math.floor(g.current_resin / 40);
+    const runs20 = Math.floor(g.current_resin / 20);
+    const capacityNote =
+      runs40 > 0
+        ? `${runs40}× 40-resin ${runs40 === 1 ? "run" : "runs"} ready`
+        : runs20 > 0
+        ? `${runs20}× 20-resin ${runs20 === 1 ? "run" : "runs"} ready`
+        : "Recharging resin";
+
+    primary = {
+      label: "Original Resin",
+      current: g.current_resin,
+      max: g.max_resin,
+      sub: formatRecoverCountdown(g.resin_recovery_time),
+      pct: g.max_resin > 0 ? Math.min(100, Math.round((g.current_resin / g.max_resin) * 100)) : 0,
+      capacityNote,
+    };
+
+    const commDone = g.total_task_num > 0 && g.finished_task_num >= g.total_task_num;
+    const expFull = g.max_expedition_num > 0 && g.current_expedition_num >= g.max_expedition_num;
+    const coinFull = g.max_home_coin > 0 && g.current_home_coin >= g.max_home_coin;
+
+    secondary.push(
       {
         label: "Daily Commissions",
         value: `${g.finished_task_num} / ${g.total_task_num}`,
         sub: g.is_extra_task_reward_received
           ? "Bonus claimed"
-          : g.finished_task_num >= g.total_task_num
+          : commDone
           ? "Bonus ready at Katheryne"
           : "In progress",
-        done: g.finished_task_num >= g.total_task_num && g.is_extra_task_reward_received,
+        pct: g.total_task_num > 0 ? Math.min(100, Math.round((g.finished_task_num / g.total_task_num) * 100)) : 0,
+        status: commDone ? "done" : g.finished_task_num > 0 ? "partial" : "idle",
       },
       {
         label: "Expeditions",
         value: `${g.current_expedition_num} / ${g.max_expedition_num}`,
         sub: g.transformer_ready ? "Transformer ready" : "Active dispatches",
+        pct: g.max_expedition_num > 0 ? Math.min(100, Math.round((g.current_expedition_num / g.max_expedition_num) * 100)) : 0,
+        status: expFull ? "done" : g.current_expedition_num > 0 ? "partial" : "idle",
       },
       {
         label: "Realm Currency",
         value: `${g.current_home_coin} / ${g.max_home_coin}`,
         sub: "Serenitea Pot",
-        pct:
-          g.max_home_coin > 0
-            ? Math.min(100, Math.round((g.current_home_coin / g.max_home_coin) * 100))
-            : undefined,
+        pct: g.max_home_coin > 0 ? Math.min(100, Math.round((g.current_home_coin / g.max_home_coin) * 100)) : 0,
+        status: coinFull ? "done" : g.current_home_coin > 0 ? "partial" : "idle",
       }
     );
   } else if (gameId === "StarRail" && notes.star_rail) {
     const h = notes.star_rail;
-    tiles.push(
-      {
-        label: "Trailblaze Power",
-        value: `${h.current_stamina} / ${h.max_stamina}`,
-        sub:
-          h.current_reserve_stamina > 0
-            ? `${formatRecoverCountdown(h.stamina_recover_time)} · +${h.current_reserve_stamina} reserved`
-            : formatRecoverCountdown(h.stamina_recover_time),
-        pct: Math.min(100, Math.round((h.current_stamina / h.max_stamina) * 100)),
-      },
+    const runs60 = Math.floor(h.current_stamina / 60);
+    const runs40 = Math.floor(h.current_stamina / 40);
+    const baseCap =
+      runs60 > 0
+        ? `${runs60}× 60-power ${runs60 === 1 ? "run" : "runs"}`
+        : runs40 > 0
+        ? `${runs40}× 40-power ${runs40 === 1 ? "run" : "runs"}`
+        : "Recharging power";
+    const capacityNote =
+      h.current_reserve_stamina > 0
+        ? `${baseCap} · +${h.current_reserve_stamina} reserved`
+        : `${baseCap} ready`;
+
+    primary = {
+      label: "Trailblaze Power",
+      current: h.current_stamina,
+      max: h.max_stamina,
+      sub: formatRecoverCountdown(h.stamina_recover_time),
+      pct: h.max_stamina > 0 ? Math.min(100, Math.round((h.current_stamina / h.max_stamina) * 100)) : 0,
+      capacityNote,
+    };
+
+    const trainDone = h.max_train_score > 0 && h.current_train_score >= h.max_train_score;
+    const assignFull = h.total_expedition_num > 0 && h.accepted_epedition_num >= h.total_expedition_num;
+    const rogueDone = h.max_rogue_score > 0 && h.current_rogue_score >= h.max_rogue_score;
+
+    secondary.push(
       {
         label: "Daily Training",
         value: `${h.current_train_score} / ${h.max_train_score}`,
-        sub: h.current_train_score >= h.max_train_score ? "Completed today" : "In progress",
-        done: h.current_train_score >= h.max_train_score,
+        sub: trainDone ? "Completed today" : "In progress",
+        pct: h.max_train_score > 0 ? Math.min(100, Math.round((h.current_train_score / h.max_train_score) * 100)) : 0,
+        status: trainDone ? "done" : h.current_train_score > 0 ? "partial" : "idle",
       },
       {
         label: "Assignments",
         value: `${h.accepted_epedition_num} / ${h.total_expedition_num}`,
         sub: "Active dispatches",
+        pct: h.total_expedition_num > 0 ? Math.min(100, Math.round((h.accepted_epedition_num / h.total_expedition_num) * 100)) : 0,
+        status: assignFull ? "done" : h.accepted_epedition_num > 0 ? "partial" : "idle",
       },
       {
         label: "Simulated / Divergent",
         value: `${h.current_rogue_score} / ${h.max_rogue_score}`,
         sub: "Weekly points",
-        pct:
-          h.max_rogue_score > 0
-            ? Math.min(100, Math.round((h.current_rogue_score / h.max_rogue_score) * 100))
-            : undefined,
+        pct: h.max_rogue_score > 0 ? Math.min(100, Math.round((h.current_rogue_score / h.max_rogue_score) * 100)) : 0,
+        status: rogueDone ? "done" : h.current_rogue_score > 0 ? "partial" : "idle",
       }
     );
   } else if (gameId === "ZenlessZoneZero" && notes.zzz) {
     const z = notes.zzz;
     const scratchDone = z.card_sign === "CardSignDone";
     const storeOpen = z.vhs_sale_state === "SaleStateDoing" || z.vhs_sale_state === "SaleStateDone";
-    tiles.push(
-      {
-        label: "Battery Charge",
-        value: `${z.energy_current} / ${z.energy_max}`,
-        sub: formatRecoverCountdown(z.energy_restore_sec),
-        pct: Math.min(100, Math.round((z.energy_current / z.energy_max) * 100)),
-      },
+    const runs60 = Math.floor(z.energy_current / 60);
+    const runs20 = Math.floor(z.energy_current / 20);
+    const capacityNote =
+      runs60 > 0
+        ? `${runs60}× 60-battery ${runs60 === 1 ? "run" : "runs"} ready`
+        : runs20 > 0
+        ? `${runs20}× 20-battery ${runs20 === 1 ? "run" : "runs"} ready`
+        : "Recharging battery";
+
+    primary = {
+      label: "Battery Charge",
+      current: z.energy_current,
+      max: z.energy_max,
+      sub: formatRecoverCountdown(z.energy_restore_sec),
+      pct: z.energy_max > 0 ? Math.min(100, Math.round((z.energy_current / z.energy_max) * 100)) : 0,
+      capacityNote,
+    };
+
+    const engDone = z.vitality_max > 0 && z.vitality_current >= z.vitality_max;
+    const bountyDone = z.bounty_total > 0 && z.bounty_num >= z.bounty_total;
+
+    secondary.push(
       {
         label: "Daily Engagement",
         value: `${z.vitality_current} / ${z.vitality_max}`,
-        sub: z.vitality_current >= z.vitality_max ? "Completed today" : "In progress",
-        done: z.vitality_current >= z.vitality_max,
+        sub: engDone ? "Completed today" : "In progress",
+        pct: z.vitality_max > 0 ? Math.min(100, Math.round((z.vitality_current / z.vitality_max) * 100)) : 0,
+        status: engDone ? "done" : z.vitality_current > 0 ? "partial" : "idle",
       },
       {
         label: "Scratch Card & Store",
         value: scratchDone ? "Scratched" : "Pending",
         sub: storeOpen ? "Video Store active" : "Video Store closed",
-        done: scratchDone && storeOpen,
+        status: scratchDone && storeOpen ? "done" : scratchDone || storeOpen ? "partial" : "idle",
       },
       {
         label: "Bounty Commissions",
         value: `${z.bounty_num} / ${z.bounty_total}`,
         sub: "Weekly Hollow Zero",
+        pct: z.bounty_total > 0 ? Math.min(100, Math.round((z.bounty_num / z.bounty_total) * 100)) : 0,
+        status: bountyDone ? "done" : z.bounty_num > 0 ? "partial" : "idle",
       }
     );
   }
 
-  if (tiles.length === 0) return null;
+  if (!primary) return null;
 
   return (
-    <section className="mt-5">
-      <div className="mb-2.5 flex items-center justify-between">
-        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]">
-          <Sparkles className="h-3 w-3" style={{ color: accent }} />
-          <span>HoYoLAB Real-Time Notes</span>
-        </span>
-        <button
-          type="button"
-          disabled={loading}
-          onClick={onRefresh}
-          className="btn-press inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
-        >
-          <RefreshCw className={cn("h-2.5 w-2.5", loading ? "animate-spin" : "")} />
-          <span>{loading ? "Syncing..." : "Refresh"}</span>
-        </button>
-      </div>
-
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        {tiles.map((tile) => (
-          <div
-            key={tile.label}
-            className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5"
+    <section className={hideHeader ? "mt-3.5" : "mt-5"}>
+      {!hideHeader && (
+        <div className="mb-2 flex items-center justify-between">
+          <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">
+            HoYoLAB Real-Time Notes
+          </span>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={onRefresh}
+            className="btn-press inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
           >
-            <div className="text-[11px] text-[var(--text-subtle)]">{tile.label}</div>
-            <div className="font-mono-tech mt-1.5 flex items-center gap-1.5 text-[15px] font-medium text-[var(--text-primary)]">
-              <span>{tile.value}</span>
-              {tile.done && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />}
-            </div>
-            {tile.pct !== undefined && (
-              <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                <div
-                  className="h-full rounded-full transition-[width] duration-300"
-                  style={{ width: `${tile.pct}%`, backgroundColor: accent }}
-                />
-              </div>
-            )}
-            <div className="mt-1.5 text-[11px] text-[var(--text-muted)] truncate">
-              {tile.sub}
-            </div>
+            <RefreshCw className={cn("h-2.5 w-2.5", loading ? "animate-spin" : "")} />
+            <span>{loading ? "Syncing..." : "Refresh"}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Lifted asymmetric container: tight lead stamina meter on left, compact anchored rows on right */}
+      <div className="surface-card-lifted rounded-xl overflow-hidden flex flex-col md:flex-row">
+        {/* Primary Lead Stamina Meter — tightly grouped, no dead vertical gap */}
+        <div className="flex flex-col justify-center px-4 py-3.5 md:w-[46%] md:border-r border-b md:border-b-0 border-[var(--border-hairline)]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11.5px] font-medium text-[var(--text-muted)]">
+              {primary.label}
+            </span>
+            <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+              {primary.sub}
+            </span>
           </div>
-        ))}
+
+          <div className="tabular-nums-ui mt-1 flex items-baseline gap-1.5">
+            <span className="text-[22px] font-semibold leading-none tracking-[-0.025em] text-[var(--text-primary)]">
+              {primary.current}
+            </span>
+            <span className="text-[13px] font-medium text-[var(--text-subtle)]">
+              / {primary.max}
+            </span>
+          </div>
+
+          {/* Tactile 7px progress bar with warm recessed track & subtle quartile ticks */}
+          <div className="relative mt-2.5 h-[7px] w-full overflow-hidden rounded-full bg-[var(--bg-canvas)]/80 ring-1 ring-inset ring-[var(--border-subtle)]">
+            <div
+              className="h-full rounded-full transition-[width] duration-300"
+              style={{
+                width: `${primary.pct}%`,
+                backgroundColor: accent,
+                boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.24)",
+              }}
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 left-1/4 w-px bg-[var(--bg-notes-card)]/65"
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-[var(--bg-notes-card)]/65"
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 left-3/4 w-px bg-[var(--bg-notes-card)]/65"
+            />
+          </div>
+
+          {/* Compact metadata row: active bot target + quick capacity note */}
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px]">
+            {activeTarget ? (
+              onOpenConfig ? (
+                <button
+                  type="button"
+                  onClick={onOpenConfig}
+                  title={`Active target: ${activeTarget} (open Config)`}
+                  className="btn-press group inline-flex items-center gap-1 min-w-0 max-w-full text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+                >
+                  <span className="text-[var(--text-subtle)] shrink-0">Target:</span>
+                  <span className="truncate font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]">
+                    {activeTarget}
+                  </span>
+                  <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-subtle)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--text-primary)]" />
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1 min-w-0 max-w-full text-[var(--text-muted)]">
+                  <span className="text-[var(--text-subtle)] shrink-0">Target:</span>
+                  <span className="truncate font-medium text-[var(--text-secondary)]">
+                    {activeTarget}
+                  </span>
+                </span>
+              )
+            ) : null}
+
+            <span className="tabular-nums-ui text-[var(--text-subtle)] shrink-0">
+              {primary.capacityNote}
+            </span>
+          </div>
+        </div>
+
+        {/* Secondary Notes Stack — compact rows with quiet status dots & mini progress pills */}
+        <div className="flex-1 divide-y divide-[var(--border-subtle)] flex flex-col justify-center">
+          {secondary.map((tile) => (
+            <div
+              key={tile.label}
+              className="flex items-center justify-between gap-3 px-4 py-2"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "h-1.5 w-1.5 shrink-0 rounded-full",
+                    tile.status === "done"
+                      ? "bg-[#82be90]"
+                      : tile.status === "partial"
+                      ? "bg-[#d6b46a]/85"
+                      : "bg-[var(--text-subtle)]/40"
+                  )}
+                />
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium leading-tight text-[var(--text-secondary)]">
+                    {tile.label}
+                  </div>
+                  <div className="mt-0.5 text-[10.5px] leading-tight text-[var(--text-subtle)] truncate">
+                    {tile.sub}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5 shrink-0">
+                {tile.pct !== undefined && (
+                  <div className="hidden sm:block h-1.5 w-11 overflow-hidden rounded-full bg-[var(--bg-canvas)]/75">
+                    <div
+                      className="h-full rounded-full transition-[width] duration-300"
+                      style={{
+                        width: `${tile.pct}%`,
+                        backgroundColor:
+                          tile.status === "done"
+                            ? "#82be90"
+                            : tile.status === "partial"
+                            ? accent
+                            : "transparent",
+                        opacity: tile.status === "done" ? 0.9 : 0.72,
+                      }}
+                    />
+                  </div>
+                )}
+                <span
+                  className={cn(
+                    "tabular-nums-ui text-[12.5px] font-medium min-w-[54px] text-right",
+                    tile.status === "done"
+                      ? "text-[#82be90]"
+                      : tile.status === "partial"
+                      ? "text-[var(--text-primary)]"
+                      : "text-[var(--text-muted)]"
+                  )}
+                >
+                  {tile.value}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     </section>
   );
@@ -308,20 +505,19 @@ export function HoyolabConnectCard({
   };
 
   return (
-    <section className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
-      <div className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-4">
+    <section className="surface-card rounded-xl overflow-hidden">
+      <div className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5">
         <div>
-          <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
-            <Sparkles className="h-3.5 w-3.5 text-[#a78bfa]" />
-            <span>HoYoLAB Real-Time Notes</span>
+          <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+            HoYoLAB Real-Time Notes
           </h2>
-          <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+          <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
             Show live Resin, Trailblaze Power, Battery Charge, and daily commission progress.
           </p>
         </div>
         {status?.connected && (
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] text-emerald-500">
-            <CheckCircle2 className="h-3 w-3" />
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-[#82be90]">
+            <CheckCircle2 className="h-3.5 w-3.5" />
             Connected
           </span>
         )}
@@ -345,7 +541,7 @@ export function HoyolabConnectCard({
 
                 return (
                   <div key={gameId} className="space-y-1.5">
-                    <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.05em] text-[var(--text-subtle)]">
+                    <div className="flex items-center gap-2 text-[11.5px] font-medium text-[var(--text-subtle)]">
                       <span
                         className="h-1.5 w-1.5 rounded-full"
                         style={{ backgroundColor: gameMeta.accent }}

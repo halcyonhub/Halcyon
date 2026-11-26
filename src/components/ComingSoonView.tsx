@@ -1,5 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ExternalLink, Check, Sparkles, Monitor, Layers, Cpu } from "lucide-react";
+import { ExternalLink, Check, Monitor, Layers, Cpu } from "lucide-react";
 import arknightsImg from "../assets/arknights.png";
 import endfieldImg from "../assets/endfield.png";
 import fgoImg from "../assets/fgo.png";
@@ -88,7 +88,7 @@ export function ComingSoonView({ gameId }: ComingSoonViewProps) {
 
         <div className="relative z-10 p-6 max-w-[460px]">
           {/* Split hardware-telemetry chip matching active GameDetailView */}
-          <div className="inline-flex items-stretch overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)]/88 shadow-md backdrop-blur-md">
+          <div className="inline-flex items-stretch overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/90 shadow-sm">
             <span
               aria-hidden="true"
               className="w-[3px] shrink-0"
@@ -100,13 +100,12 @@ export function ComingSoonView({ gameId }: ComingSoonViewProps) {
             </span>
             <span className="w-px self-stretch bg-[var(--border-hairline)]" />
             <span
-              className="font-mono-tech inline-flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.07em]"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[10.5px] font-medium"
               style={{
                 backgroundColor: `${meta.accent}16`,
                 color: meta.accent,
               }}
             >
-              <Sparkles className="h-2.5 w-2.5 shrink-0" />
               <span>Coming soon</span>
             </span>
           </div>
@@ -124,9 +123,9 @@ export function ComingSoonView({ gameId }: ComingSoonViewProps) {
               onClick={handleOpenRepo}
               style={{
                 backgroundColor: meta.accent,
-                color: "#111110",
+                color: "#131215",
               }}
-              className="btn-press inline-flex h-9 items-center gap-1.5 rounded-lg px-4 text-[13px] font-medium hover:brightness-110"
+              className="btn-press btn-tactile inline-flex h-9 items-center gap-1.5 rounded-lg px-4 text-[13px] font-medium hover:brightness-105"
             >
               <span>View on GitHub</span>
               <ExternalLink className="h-3.5 w-3.5" />
@@ -134,7 +133,7 @@ export function ComingSoonView({ gameId }: ComingSoonViewProps) {
             <button
               type="button"
               disabled
-              className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 px-3.5 text-[12.5px] font-medium text-[var(--text-subtle)] cursor-not-allowed"
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)]/85 px-3.5 text-[12.5px] font-medium text-[var(--text-subtle)] cursor-not-allowed"
             >
               Integration planned
             </button>
@@ -144,30 +143,25 @@ export function ComingSoonView({ gameId }: ComingSoonViewProps) {
 
       {/* Details grid */}
       <div className="mt-6 grid grid-cols-1 lg:grid-cols-5 gap-4 pb-6">
-        <section className="lg:col-span-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
-          <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
-            <span
-              className="h-3 w-[2.5px] rounded-full"
-              style={{ backgroundColor: meta.accent }}
-            />
-            <span>Planned automation</span>
+        <section className="surface-card lg:col-span-3 rounded-xl p-5">
+          <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+            Planned automation
           </h2>
           <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--text-muted)]">
             {meta.description}
           </p>
 
-          <ul className="mt-4 space-y-2.5">
+          <ul className="mt-4 space-y-2">
             {meta.features.map((feat) => (
               <li
                 key={feat}
                 className="flex items-start gap-2.5 text-[12.5px] text-[var(--text-secondary)]"
               >
                 <span
-                  className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border"
+                  className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full"
                   style={{
                     color: meta.accent,
-                    borderColor: `${meta.accent}44`,
-                    backgroundColor: `${meta.accent}14`,
+                    backgroundColor: `${meta.accent}18`,
                   }}
                 >
                   <Check className="h-2.5 w-2.5 stroke-[2.5]" />
@@ -178,13 +172,9 @@ export function ComingSoonView({ gameId }: ComingSoonViewProps) {
           </ul>
         </section>
 
-        <section className="lg:col-span-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-4">
-          <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
-            <span
-              className="h-3 w-[2.5px] rounded-full"
-              style={{ backgroundColor: meta.accent }}
-            />
-            <span>Integration profile</span>
+        <section className="surface-card lg:col-span-2 rounded-xl p-5 space-y-4">
+          <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+            Integration profile
           </h2>
 
           <div className="space-y-3 text-[12.5px]">

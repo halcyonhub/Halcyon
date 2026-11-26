@@ -50,9 +50,9 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   customMirrorUrl: "",
   shortcutsEnabled: true,
 
-  discordRpcEnabled: false,
+  discordRpcEnabled: true,
   discordRpcShowGame: true,
-  discordRpcShowIdle: false,
+  discordRpcShowIdle: true,
   discordRpcClientId: "",
 
   windowSize: "default",

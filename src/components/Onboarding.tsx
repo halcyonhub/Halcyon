@@ -16,8 +16,11 @@ import {
 import { GAMES, GAME_LIST, cn, type GameId } from "../lib/utils";
 import { toast } from "sonner";
 
+import type { NotificationKind } from "./NotificationTray";
+
 interface OnboardingProps {
   onComplete: (selectedGames: GameId[]) => void;
+  onLogNotification?: (title: string, kind: NotificationKind, detail?: string) => void;
 }
 
 type Step = "welcome" | "games" | "verify" | "schedule";
@@ -28,7 +31,7 @@ function artForGame(id: GameId) {
   return { src: bangbooImg, motif: "zzz" as const, anchor: "center" as const };
 }
 
-export function Onboarding({ onComplete }: OnboardingProps) {
+export function Onboarding({ onComplete, onLogNotification }: OnboardingProps) {
   const [step, setStep] = useState<Step>("welcome");
   const [scan, setScan] = useState<EnvironmentScan | null>(null);
   const [selected, setSelected] = useState<Record<GameId, boolean>>({
@@ -105,12 +108,58 @@ export function Onboarding({ onComplete }: OnboardingProps) {
           : "Set to manual runs"
       );
     } catch (err) {
-      toast.message("Saved in Halcyon", {
-        description:
-          typeof err === "string"
-            ? err
-            : "Run Halcyon as administrator to update Windows Task Scheduler.",
-      });
+      const raw =
+        typeof err === "string"
+          ? err.trim()
+          : err instanceof Error
+          ? err.message.trim()
+          : "";
+      const lower = raw.toLowerCase();
+      const isPermissionError =
+        lower.includes("access is denied") ||
+        lower.includes("permissiondenied") ||
+        lower.includes("0x80070005") ||
+        lower.includes("administrator") ||
+        lower.includes("uac") ||
+        lower.includes("cancelled") ||
+        lower.includes("canceled");
+
+      if (isPermissionError) {
+        const msg =
+          "Windows denied Task Scheduler access. Run Halcyon as administrator to register the scheduled task.";
+        toast.warning("Saved locally · Schedule not updated", {
+          description: msg,
+        });
+        onLogNotification?.("Schedule not updated", "warning", msg);
+      } else {
+        const isRawPsDump =
+          !raw ||
+          raw.includes("CategoryInfo") ||
+          raw.includes("FullyQualifiedErrorId") ||
+          raw.includes("At line:") ||
+          raw.includes("~~~~");
+        const firstLine =
+          raw
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .find((l) => l.length > 0 && !l.startsWith("~") && !l.startsWith("+")) ?? "";
+        const summary = isRawPsDump
+          ? "Could not register the Windows scheduled task. You can retry anytime in Settings."
+          : firstLine;
+
+        toast.warning("Saved locally · Schedule not updated", {
+          description: summary,
+          action: raw
+            ? {
+                label: "Copy details",
+                onClick: () => {
+                  navigator.clipboard.writeText(raw).catch(() => {});
+                },
+              }
+            : undefined,
+        });
+        onLogNotification?.("Schedule update failed", "warning", raw || summary);
+      }
     } finally {
       setSavingSchedule(false);
       onComplete(selectedIds.length > 0 ? selectedIds : ["GenshinImpact"]);
@@ -144,7 +193,7 @@ export function Onboarding({ onComplete }: OnboardingProps) {
             <button
               type="button"
               onClick={() => setStep("games")}
-              className="btn-press inline-flex h-10 items-center justify-center rounded-[9.5px] bg-[var(--btn-primary-bg)] px-6 text-[13.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
+              className="btn-press inline-flex h-10 items-center justify-center rounded-[9.5px] bg-[var(--bg-surface)] px-6 text-[13.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_rgba(255,248,235,0.08)] hover:bg-[var(--bg-hover)]"
             >
               Get started
             </button>
@@ -167,8 +216,8 @@ export function Onboarding({ onComplete }: OnboardingProps) {
                     isCurrent
                       ? "w-7 bg-[var(--text-primary)]"
                       : isDone
-                      ? "w-3 bg-[var(--text-subtle)]"
-                      : "w-3 bg-[var(--border-hairline)]"
+                      ? "w-3 bg-[var(--text-subtle)]/75"
+                      : "w-3 bg-[var(--border-strong)]"
                   )}
                 />
               );
@@ -203,10 +252,10 @@ export function Onboarding({ onComplete }: OnboardingProps) {
                       type="button"
                       onClick={() => toggleGame(game.id)}
                       className={cn(
-                        "btn-press card-interactive group relative flex flex-col items-start justify-between overflow-hidden rounded-2xl border p-4 text-left min-h-[215px] backdrop-blur-md",
+                        "btn-press surface-card card-interactive group relative flex flex-col items-start justify-between overflow-hidden rounded-2xl p-4 text-left min-h-[215px]",
                         isSelected
-                          ? "border-[var(--border-strong)] bg-[var(--bg-surface)]/95"
-                          : "border-[var(--border-hairline)] bg-[var(--bg-surface)]/75 opacity-75 hover:opacity-100"
+                          ? "border-[var(--border-strong)] bg-[var(--bg-surface)]/96"
+                          : "bg-[var(--bg-surface)]/80 opacity-75 hover:opacity-100"
                       )}
                     >
                       {/* Braille art preview inside each game tile */}
@@ -262,8 +311,8 @@ export function Onboarding({ onComplete }: OnboardingProps) {
 
                       <div className="relative z-10 mt-4">
                         {probe?.game_detected ? (
-                          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-500">
-                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#82be90]/25 bg-[#82be90]/10 px-2 py-0.5 text-[11px] text-[#82be90]">
+                            <span className="h-1.5 w-1.5 rounded-full bg-[#82be90]" />
                             Detected on PC
                           </span>
                         ) : (
@@ -281,7 +330,7 @@ export function Onboarding({ onComplete }: OnboardingProps) {
                 <button
                   type="button"
                   onClick={() => setStep("welcome")}
-                  className="btn-press text-[13px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  className="btn-press inline-flex h-9 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/78 px-3.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]/90 hover:text-[var(--text-primary)]"
                 >
                   Back
                 </button>
@@ -289,7 +338,7 @@ export function Onboarding({ onComplete }: OnboardingProps) {
                   type="button"
                   disabled={selectedIds.length === 0}
                   onClick={() => setStep("verify")}
-                  className="btn-press inline-flex h-9 items-center rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+                  className="btn-press btn-tactile inline-flex h-9 items-center rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
                 >
                   Continue
                 </button>
@@ -314,16 +363,16 @@ export function Onboarding({ onComplete }: OnboardingProps) {
               </div>
 
               {/* Verification progress bar */}
-              <div className="mt-4 h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+              <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
                 <div
-                  className="h-full rounded-full bg-emerald-500/85 transition-[width] duration-300"
+                  className="h-full rounded-full bg-[#6f9579] transition-[width] duration-300"
                   style={{
                     width: `${Math.round((Math.min(verifiedCount, totalChecks) / totalChecks) * 100)}%`,
                   }}
                 />
               </div>
 
-              <div className="mt-4 border border-[var(--border-hairline)] rounded-2xl overflow-hidden bg-[var(--bg-surface)]/92 backdrop-blur-md divide-y divide-[var(--border-hairline)]">
+              <div className="surface-card mt-4 rounded-2xl overflow-hidden divide-y divide-[var(--border-hairline)]">
                 {selectedIds.map((id, idx) => {
                   const meta = GAMES[id];
                   const probe = scan?.games.find((g) => g.id === id);
@@ -364,12 +413,12 @@ export function Onboarding({ onComplete }: OnboardingProps) {
                             <span className="text-[var(--text-muted)]">Checking</span>
                           </>
                         ) : ok ? (
-                          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 text-[11.5px] text-emerald-500">
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#82be90]/25 bg-[#82be90]/10 px-2.5 py-0.5 text-[11.5px] text-[#82be90]">
                             <Check className="h-3 w-3" />
                             Ready
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-0.5 text-[11.5px] text-amber-500">
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#d6b46a]/25 bg-[#d6b46a]/10 px-2.5 py-0.5 text-[11.5px] text-[#d6b46a]">
                             <AlertCircle className="h-3 w-3" />
                             Missing
                           </span>
@@ -380,7 +429,7 @@ export function Onboarding({ onComplete }: OnboardingProps) {
                 })}
 
                 {/* Runner script row */}
-                <div className="flex items-center justify-between gap-4 px-4 py-3.5 bg-[var(--bg-canvas)]/45">
+                <div className="flex items-center justify-between gap-4 px-4 py-3.5 bg-[var(--bg-sidebar)]/55">
                   <div className="flex items-start gap-3 min-w-0">
                     <Terminal className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
                     <div className="min-w-0">
@@ -399,12 +448,12 @@ export function Onboarding({ onComplete }: OnboardingProps) {
                         Checking
                       </span>
                     ) : scan?.runner_script_found ? (
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 text-[11.5px] text-emerald-500">
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-[#82be90]/25 bg-[#82be90]/10 px-2.5 py-0.5 text-[11.5px] text-[#82be90]">
                         <Check className="h-3 w-3" />
                         Ready
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-0.5 text-[11.5px] text-amber-500">
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-[#d6b46a]/25 bg-[#d6b46a]/10 px-2.5 py-0.5 text-[11.5px] text-[#d6b46a]">
                         <AlertCircle className="h-3 w-3" />
                         Not found
                       </span>
@@ -417,7 +466,7 @@ export function Onboarding({ onComplete }: OnboardingProps) {
                 <button
                   type="button"
                   onClick={() => setStep("games")}
-                  className="btn-press text-[13px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  className="btn-press inline-flex h-9 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/78 px-3.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]/90 hover:text-[var(--text-primary)]"
                 >
                   Back
                 </button>
@@ -425,7 +474,7 @@ export function Onboarding({ onComplete }: OnboardingProps) {
                   type="button"
                   disabled={verifiedCount < totalChecks}
                   onClick={() => setStep("schedule")}
-                  className="btn-press inline-flex h-9 items-center rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+                  className="btn-press btn-tactile inline-flex h-9 items-center rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
                 >
                   Continue
                 </button>
@@ -442,7 +491,7 @@ export function Onboarding({ onComplete }: OnboardingProps) {
                 Synced directly with your Windows Task Scheduler job.
               </p>
 
-              <div className="mt-5 grid grid-cols-3 border border-[var(--border-hairline)] rounded-2xl overflow-hidden bg-[var(--bg-surface)]/92 backdrop-blur-md divide-x divide-[var(--border-hairline)]">
+              <div className="surface-card mt-5 grid grid-cols-3 rounded-2xl overflow-hidden divide-x divide-[var(--border-hairline)]">
                 {[
                   {
                     id: "daily" as const,
@@ -471,18 +520,30 @@ export function Onboarding({ onComplete }: OnboardingProps) {
                       type="button"
                       onClick={() => setScheduleMode(opt.id)}
                       className={cn(
-                        "btn-press flex flex-col items-start justify-between p-5 text-left min-h-[158px] transition-colors duration-150",
+                        "btn-press relative flex flex-col items-start justify-between p-5 text-left min-h-[158px] transition-colors duration-150",
                         active
-                          ? "bg-[var(--bg-elevated)]"
-                          : "bg-transparent hover:bg-[var(--bg-hover)]/70"
+                          ? "bg-[var(--bg-elevated)] ring-1 ring-inset ring-[rgba(236,231,223,0.16)]"
+                          : "bg-transparent hover:bg-[var(--bg-hover)]/65"
                       )}
                     >
-                      <Icon
-                        className={cn(
-                          "h-4 w-4",
-                          active ? "text-[var(--text-primary)]" : "text-[var(--text-subtle)]"
-                        )}
-                      />
+                      <div className="flex w-full items-center justify-between">
+                        <Icon
+                          className={cn(
+                            "h-4 w-4 transition-colors",
+                            active ? "text-[var(--text-primary)]" : "text-[var(--text-subtle)]"
+                          )}
+                        />
+                        <span
+                          className={cn(
+                            "inline-flex h-5 w-5 items-center justify-center rounded-md border transition-colors duration-150",
+                            active
+                              ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]"
+                              : "border-[var(--border-strong)] bg-[var(--bg-canvas)]/55 text-transparent"
+                          )}
+                        >
+                          <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                        </span>
+                      </div>
                       <div className="mt-6">
                         <div className="text-[14px] font-medium text-[var(--text-primary)]">
                           {opt.title}
@@ -497,7 +558,7 @@ export function Onboarding({ onComplete }: OnboardingProps) {
               </div>
 
               {scheduleMode === "daily" && (
-                <div className="mt-4 flex items-center justify-between rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/92 backdrop-blur-md px-4 py-3">
+                <div className="surface-card mt-4 flex items-center justify-between rounded-xl px-4 py-3">
                   <span className="text-[13px] text-[var(--text-secondary)]">
                     Daily start time
                   </span>
@@ -505,7 +566,7 @@ export function Onboarding({ onComplete }: OnboardingProps) {
                     type="time"
                     value={scheduleTime}
                     onChange={(e) => setScheduleTime(e.target.value)}
-                    className="font-mono-tech rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[13px] text-[var(--text-primary)] outline-none"
+                    className="tabular-nums-ui rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[13px] text-[var(--text-primary)] outline-none"
                   />
                 </div>
               )}
@@ -514,7 +575,7 @@ export function Onboarding({ onComplete }: OnboardingProps) {
                 <button
                   type="button"
                   onClick={() => setStep("verify")}
-                  className="btn-press text-[13px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  className="btn-press inline-flex h-9 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/78 px-3.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]/90 hover:text-[var(--text-primary)]"
                 >
                   Back
                 </button>
@@ -522,7 +583,7 @@ export function Onboarding({ onComplete }: OnboardingProps) {
                   type="button"
                   disabled={savingSchedule}
                   onClick={handleFinish}
-                  className="btn-press inline-flex h-9 items-center gap-2 rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-50"
+                  className="btn-press btn-tactile inline-flex h-9 items-center gap-2 rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-50"
                 >
                   {savingSchedule ? "Saving..." : "Enter Halcyon"}
                 </button>

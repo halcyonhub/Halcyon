@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, Search, X, Sparkles } from "lucide-react";
+import { Check, ChevronDown, Search, X } from "lucide-react";
 import { SegmentedControl } from "./SegmentedControl";
 import { cn } from "../lib/utils";
 
@@ -30,8 +30,15 @@ export function HalcyonSelect({
 }: HalcyonSelectProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [openUp, setOpenUp] = useState(false);
+  const [menuPos, setMenuPos] = useState<{
+    left: number;
+    width: number;
+    top?: number;
+    bottom?: number;
+    openUp: boolean;
+  } | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
   const showSearch = searchable ?? options.length > 6;
@@ -54,19 +61,40 @@ export function HalcyonSelect({
   useEffect(() => {
     if (!open) {
       setQuery("");
+      setMenuPos(null);
       return;
     }
-    const el = rootRef.current;
-    if (el) {
+
+    const updatePos = () => {
+      const el = rootRef.current;
+      if (!el) return;
       const rect = el.getBoundingClientRect();
-      setOpenUp(window.innerHeight - rect.bottom < 270 && rect.top > 260);
-    }
+      const width = Math.max(rect.width, 260);
+      const left = Math.max(
+        8,
+        Math.min(rect.right - width, window.innerWidth - width - 8)
+      );
+      const openUp = window.innerHeight - rect.bottom < 270 && rect.top > 260;
+      setMenuPos(
+        openUp
+          ? { left, width, bottom: window.innerHeight - rect.top + 6, openUp }
+          : { left, width, top: rect.bottom + 6, openUp }
+      );
+    };
+
+    updatePos();
+
     if (showSearch) {
       window.setTimeout(() => searchRef.current?.focus(), 20);
     }
 
     const onPointerDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        rootRef.current &&
+        !rootRef.current.contains(target) &&
+        (!menuRef.current || !menuRef.current.contains(target))
+      ) {
         setOpen(false);
       }
     };
@@ -76,11 +104,21 @@ export function HalcyonSelect({
         setOpen(false);
       }
     };
+    const onScrollOrResize = (e: Event) => {
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) {
+        return;
+      }
+      updatePos();
+    };
     document.addEventListener("mousedown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onScrollOrResize);
+    window.addEventListener("scroll", onScrollOrResize, true);
     return () => {
       document.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onScrollOrResize);
+      window.removeEventListener("scroll", onScrollOrResize, true);
     };
   }, [open, showSearch]);
 
@@ -109,76 +147,83 @@ export function HalcyonSelect({
         />
       </button>
 
-      {open && (
-        <div
-          role="listbox"
-          style={{
-            transformOrigin: openUp ? "bottom center" : "top center",
-          }}
-          className={cn(
-            "animate-modal-enter absolute right-0 z-50 w-full min-w-[260px] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/98 shadow-2xl backdrop-blur-md",
-            openUp ? "bottom-[calc(100%+6px)]" : "top-[calc(100%+6px)]"
-          )}
-        >
-          {showSearch && (
-            <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-2.5 py-2">
-              <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
-              <input
-                ref={searchRef}
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search options..."
-                className="w-full bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none"
-              />
-            </div>
-          )}
-
-          <div className="max-h-[240px] overflow-y-auto p-1">
-            {filtered.length === 0 ? (
-              <div className="px-3 py-5 text-center text-[12px] text-[var(--text-subtle)]">
-                No matching options
+      {open &&
+        menuPos &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="listbox"
+            style={{
+              position: "fixed",
+              left: `${menuPos.left}px`,
+              width: `${menuPos.width}px`,
+              ...(menuPos.openUp
+                ? { bottom: `${menuPos.bottom}px` }
+                : { top: `${menuPos.top}px` }),
+              transformOrigin: menuPos.openUp ? "bottom center" : "top center",
+            }}
+            className="animate-modal-enter surface-card z-[80] overflow-hidden rounded-xl shadow-[0_18px_42px_rgba(0,0,0,0.55)]"
+          >
+            {showSearch && (
+              <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-2.5 py-2">
+                <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
+                <input
+                  ref={searchRef}
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search options..."
+                  className="w-full bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none"
+                />
               </div>
-            ) : (
-              filtered.map((opt) => {
-                const isSelected = opt.value === value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    onClick={() => {
-                      onChange(opt.value);
-                      setOpen(false);
-                    }}
-                    className={cn(
-                      "btn-press flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors duration-120",
-                      isSelected
-                        ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                    )}
-                  >
-                    <div className="min-w-0">
-                      <div className="text-[12px] font-medium truncate">
-                        {opt.label}
-                      </div>
-                      {opt.sublabel && (
-                        <div className="text-[10.5px] text-[var(--text-subtle)] truncate">
-                          {opt.sublabel}
-                        </div>
-                      )}
-                    </div>
-                    {isSelected && (
-                      <Check className="h-3.5 w-3.5 shrink-0 text-[var(--text-primary)]" />
-                    )}
-                  </button>
-                );
-              })
             )}
-          </div>
-        </div>
-      )}
+
+            <div className="max-h-[240px] overflow-y-auto p-1">
+              {filtered.length === 0 ? (
+                <div className="px-3 py-5 text-center text-[12px] text-[var(--text-subtle)]">
+                  No matching options
+                </div>
+              ) : (
+                filtered.map((opt) => {
+                  const isSelected = opt.value === value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      onClick={() => {
+                        onChange(opt.value);
+                        setOpen(false);
+                      }}
+                      className={cn(
+                        "btn-press flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors duration-120",
+                        isSelected
+                          ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                      )}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-medium truncate">
+                          {opt.label}
+                        </div>
+                        {opt.sublabel && (
+                          <div className="text-[10.5px] text-[var(--text-subtle)] truncate">
+                            {opt.sublabel}
+                          </div>
+                        )}
+                      </div>
+                      {isSelected && (
+                        <Check className="h-3.5 w-3.5 shrink-0 text-[var(--text-primary)]" />
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
@@ -201,6 +246,7 @@ interface DomainPickerFieldProps {
   options: DomainOption[];
   categories?: string[];
   onChange: (value: string) => void;
+  className?: string;
 }
 
 export function DomainPickerField({
@@ -210,6 +256,7 @@ export function DomainPickerField({
   options,
   categories,
   onChange,
+  className,
 }: DomainPickerFieldProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -260,7 +307,10 @@ export function DomainPickerField({
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="btn-press group flex h-8 w-full sm:w-[268px] items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-left text-[12px] text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]/60"
+        className={cn(
+          "btn-press group flex h-8 w-full sm:w-[268px] items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-left text-[12px] text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]/60",
+          className
+        )}
       >
         <span className="flex items-center gap-2 min-w-0">
           <span
@@ -278,16 +328,19 @@ export function DomainPickerField({
         createPortal(
           <div
             onClick={() => setOpen(false)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="animate-modal-enter flex max-h-[78vh] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl"
+              className="animate-modal-enter surface-card flex max-h-[78vh] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl shadow-[0_24px_60px_rgba(0,0,0,0.55)]"
             >
-              {/* Header */}
+              {/* Header — clean, no decorative sparkles */}
               <div className="flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-4 py-3">
                 <div className="flex items-center gap-2">
-                  <Sparkles className="h-3.5 w-3.5" style={{ color: accent }} />
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: accent }}
+                  />
                   <span className="text-[13.5px] font-medium text-[var(--text-primary)]">
                     {title}
                   </span>
@@ -303,7 +356,7 @@ export function DomainPickerField({
               </div>
 
               {/* Search + Category Pills */}
-              <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 px-4 py-3 space-y-2.5">
+              <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/70 px-4 py-2.5 space-y-2">
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-subtle)]" />
                   <input
@@ -312,7 +365,7 @@ export function DomainPickerField({
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder="Search by domain name, artifact/relic set, or character..."
-                    className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] pl-8 pr-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+                    className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-8 pr-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
                   />
                 </div>
 
@@ -326,14 +379,14 @@ export function DomainPickerField({
                 )}
               </div>
 
-              {/* 2-Column Stage Grid */}
-              <div className="flex-1 overflow-y-auto p-3">
+              {/* Dense, calm borderless tile list */}
+              <div className="flex-1 overflow-y-auto p-2">
                 {filtered.length === 0 ? (
                   <div className="py-10 text-center text-[12.5px] text-[var(--text-subtle)]">
                     No matching stages found.
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
                     {filtered.map((opt) => {
                       const isSelected = opt.value === value;
                       return (
@@ -346,27 +399,27 @@ export function DomainPickerField({
                           }}
                           style={
                             isSelected
-                              ? { borderColor: `${accent}88` }
+                              ? { backgroundColor: `${accent}1a` }
                               : undefined
                           }
                           className={cn(
-                            "btn-press group flex items-start justify-between gap-2.5 rounded-xl border p-3 text-left transition-colors duration-140",
+                            "btn-press group flex items-start justify-between gap-2 rounded-lg px-3 py-2 text-left transition-colors duration-140",
                             isSelected
-                              ? "bg-[var(--bg-hover)]"
-                              : "border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
+                              ? "text-[var(--text-primary)]"
+                              : "hover:bg-[var(--bg-hover)]"
                           )}
                         >
                           <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-2">
                               <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
                                 {opt.label}
                               </span>
+                              <span className="shrink-0 text-[10px] text-[var(--text-subtle)]">
+                                {opt.category}
+                              </span>
                             </div>
-                            <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)] line-clamp-2">
+                            <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)] line-clamp-1">
                               {opt.drops}
-                            </div>
-                            <div className="mt-1 text-[10px] text-[var(--text-subtle)]">
-                              {opt.category}
                             </div>
                           </div>
                           {isSelected && (

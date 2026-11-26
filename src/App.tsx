@@ -3,9 +3,11 @@ import {
   LayoutGrid,
   Workflow,
   Settings as SettingsIcon,
-  X,
-  Copy,
   Check,
+  CheckCircle2,
+  AlertTriangle,
+  XCircle,
+  Info,
   Search,
   History,
   ArrowDownCircle,
@@ -61,7 +63,8 @@ import {
 } from "./components/SystemViews";
 import { ComingSoonView } from "./components/ComingSoonView";
 import { CommandPalette, type CommandPage } from "./components/CommandPalette";
-import { ImageLightbox } from "./components/ImageLightbox";
+import { ImageLightbox, type LightboxItem } from "./components/ImageLightbox";
+import { LogViewerModal } from "./components/LogViewerModal";
 import { ThinkingOrb } from "./components/ThinkingOrb";
 import { DitherTexture, SidebarPillDither } from "./components/DitherTexture";
 import { GameHoverCard, type HoveredSidebarGame } from "./components/GameHoverCard";
@@ -70,6 +73,8 @@ import {
   checkBotUpdates,
   cleanupProcesses,
   clearDiscordRpc,
+  DISCORD_RPC_APPS,
+  DISCORD_RPC_GAME_ASSETS,
   disconnectHoyolab,
   fetchHoyolabNotes,
   getActiveRoutine,
@@ -393,6 +398,8 @@ export default function App() {
     src: string;
     label: string;
     filePath?: string | null;
+    items?: LightboxItem[];
+    initialIndex?: number;
   } | null>(null);
   const [logModal, setLogModal] = useState<{
     title: string;
@@ -567,43 +574,97 @@ export default function App() {
     ).catch(() => {});
   }, [prefs.lowerResourceUsageDuringRun, activeRunGame]);
 
-  // Discord Rich Presence sync
+  // Resolve the currently executing game (direct run or active game node inside a routine)
+  const activeRpcGameId = useMemo<GameId | null>(() => {
+    if (activeRunGame && activeRunGame in GAMES) {
+      return activeRunGame as GameId;
+    }
+    if (activeRoutineId) {
+      const routine = routines.find((r) => r.id === activeRoutineId);
+      if (routine) {
+        for (const node of routine.nodes) {
+          const st = liveNodeStates[`${activeRoutineId}:${node.id}`];
+          if (st?.status === "running" && node.type === "game") {
+            const g = node.data?.game;
+            if (typeof g === "string" && g in GAMES) {
+              return g as GameId;
+            }
+          }
+        }
+      }
+    }
+    return null;
+  }, [activeRunGame, activeRoutineId, routines, liveNodeStates]);
+
+  // Discord Rich Presence sync (Collapse-style per-game apps + auto-reconnect)
   useEffect(() => {
     if (!prefs.discordRpcEnabled) {
       clearDiscordRpc().catch(() => {});
       return;
     }
-    if (activeRunGame) {
-      const label =
-        activeRunGame === "All"
+
+    const customOverride = /^\d{17,20}$/.test(prefs.discordRpcClientId.trim())
+      ? prefs.discordRpcClientId.trim()
+      : "";
+
+    const syncRpc = () => {
+      if (activeRpcGameId && prefs.discordRpcShowGame) {
+        const meta = GAMES[activeRpcGameId];
+        setDiscordRpc({
+          enabled: true,
+          clientId: customOverride || DISCORD_RPC_APPS[activeRpcGameId],
+          details: "Automating dailies",
+          activityState: `${meta.botName} · Halcyon`,
+          largeImage: DISCORD_RPC_GAME_ASSETS[activeRpcGameId],
+          largeText: meta.name,
+          smallImage: "halcyon_logo",
+          smallText: "Halcyon Automation Hub",
+        }).catch(() => {});
+      } else if (activeRunGame || activeRoutineId) {
+        const activeRoutine = activeRoutineId
+          ? routines.find((r) => r.id === activeRoutineId)
+          : null;
+        const label = activeRoutine
+          ? activeRoutine.name
+          : activeRunGame === "All"
           ? "All Dailies"
-          : activeRunGame in GAMES
+          : activeRunGame && activeRunGame in GAMES
           ? GAMES[activeRunGame as GameId].name
-          : activeRunGame;
-      setDiscordRpc({
-        enabled: true,
-        clientId: prefs.discordRpcClientId,
-        details: prefs.discordRpcShowGame ? `Running ${label}` : "Automating dailies",
-        activityState: "Managed by Halcyon",
-        largeText: "Halcyon Automation Hub",
-      }).catch(() => {});
-    } else if (prefs.discordRpcShowIdle) {
-      setDiscordRpc({
-        enabled: true,
-        clientId: prefs.discordRpcClientId,
-        details: "Idle in Halcyon",
-        activityState: "Ready for daily routines",
-        largeText: "Halcyon Automation Hub",
-      }).catch(() => {});
-    } else {
-      clearDiscordRpc().catch(() => {});
-    }
+          : activeRunGame || "Dailies";
+        setDiscordRpc({
+          enabled: true,
+          clientId: customOverride || DISCORD_RPC_APPS.Halcyon,
+          details: prefs.discordRpcShowGame ? `Running ${label}` : "Automating dailies",
+          activityState: "Managed by Halcyon",
+          largeImage: "halcyon_logo",
+          largeText: "Halcyon Automation Hub",
+        }).catch(() => {});
+      } else if (prefs.discordRpcShowIdle) {
+        setDiscordRpc({
+          enabled: true,
+          clientId: customOverride || DISCORD_RPC_APPS.Halcyon,
+          details: "Idle in Halcyon",
+          activityState: "Ready for daily routines",
+          largeImage: "halcyon_logo",
+          largeText: "Halcyon Automation Hub",
+        }).catch(() => {});
+      } else {
+        clearDiscordRpc().catch(() => {});
+      }
+    };
+
+    syncRpc();
+    const timer = window.setInterval(syncRpc, 20_000);
+    return () => window.clearInterval(timer);
   }, [
     prefs.discordRpcEnabled,
     prefs.discordRpcShowGame,
     prefs.discordRpcShowIdle,
     prefs.discordRpcClientId,
     activeRunGame,
+    activeRoutineId,
+    activeRpcGameId,
+    routines,
   ]);
 
   const handleChangeWindowSize = useCallback(
@@ -611,17 +672,11 @@ export default function App() {
       handleChangePrefs({ windowSize: preset });
       try {
         await setWindowSizePreset(preset, true);
-        pushNotification(
-          preset === "small"
-            ? "Switched window size to Small (940×620)"
-            : "Switched window size to Default (1180×760)",
-          "info"
-        );
       } catch (err) {
         toast.error(typeof err === "string" ? err : "Could not resize window");
       }
     },
-    [pushNotification]
+    []
   );
 
   const handleChangeShortcut = useCallback(
@@ -639,8 +694,8 @@ export default function App() {
     const defs = getDefaultShortcuts();
     setShortcuts(defs);
     saveShortcuts(defs);
-    pushNotification("Reset keyboard shortcuts to defaults", "info");
-  }, [pushNotification]);
+    toast.message("Reset keyboard shortcuts to defaults");
+  }, []);
 
   const handleToggleTheme = () => {
     setTheme(resolvedTheme === "dark" ? "light" : "dark");
@@ -1089,7 +1144,7 @@ export default function App() {
       } else if (matchesShortcut(e, shortcuts.refreshData)) {
         e.preventDefault();
         refreshData();
-        pushNotification("Refreshed dashboard data", "info");
+        toast.message("Refreshed dashboard data");
       } else if (matchesShortcut(e, shortcuts.goOverview)) {
         e.preventDefault();
         setPage("overview");
@@ -1123,7 +1178,6 @@ export default function App() {
     handleOpenNotifications,
     handleRunDefaultRoutine,
     refreshData,
-    pushNotification,
     setPage,
   ]);
 
@@ -1253,10 +1307,17 @@ export default function App() {
       <Toaster
         theme={resolvedTheme}
         position="bottom-right"
+        closeButton
+        icons={{
+          success: <CheckCircle2 className="h-4 w-4 text-[#82be90]" />,
+          warning: <AlertTriangle className="h-4 w-4 text-[#d6b46a]" />,
+          error: <XCircle className="h-4 w-4 text-[#eba5ad]" />,
+          info: <Info className="h-4 w-4 text-[#7E97B8]" />,
+        }}
         toastOptions={{
           style: {
             background: "var(--bg-surface)",
-            border: "1px solid var(--border-strong)",
+            border: "1px solid rgba(255, 248, 235, 0.08)",
             color: "var(--text-primary)",
           },
         }}
@@ -1298,7 +1359,12 @@ export default function App() {
       />
 
       {!onboarded ? (
-        <Onboarding onComplete={handleCompleteOnboarding} />
+        <Onboarding
+          onComplete={handleCompleteOnboarding}
+          onLogNotification={(title, kind, detail) =>
+            pushNotification(title, kind, detail, false)
+          }
+        />
       ) : (
         <div className="flex flex-1 min-h-0">
           {/* Linear-style Left Sidebar: smoothly morphs between 232px full sidebar and 56px icon rail */}
@@ -1544,12 +1610,12 @@ export default function App() {
                   className="pointer-events-none absolute inset-x-0 top-0 z-0 rounded-lg bg-[var(--bg-hover)]"
                 />
 
-                {/* HUB (Overview, History, Schedule) */}
+                {/* Hub */}
                 <div className="relative z-10">
                   <button
                     type="button"
                     onClick={() => toggleGroup("hub")}
-                    className="group flex w-full items-center justify-between px-2.5 pb-1 text-[10px] font-medium tracking-[0.06em] uppercase text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
+                    className="group flex w-full items-center justify-between px-2.5 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
                   >
                     <span>Hub</span>
                     <ChevronDown
@@ -1620,12 +1686,12 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* GAMES */}
+                {/* Games */}
                 <div className="relative z-10">
                   <button
                     type="button"
                     onClick={() => toggleGroup("games")}
-                    className="group flex w-full items-center justify-between px-2.5 pb-1 text-[10px] font-medium tracking-[0.06em] uppercase text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
+                    className="group flex w-full items-center justify-between px-2.5 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
                   >
                     <span>Games</span>
                     <ChevronDown
@@ -1712,12 +1778,12 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* COMING SOON */}
+                {/* Coming soon */}
                 <div className="relative z-10">
                   <button
                     type="button"
                     onClick={() => toggleGroup("comingSoon")}
-                    className="group flex w-full items-center justify-between px-2.5 pb-1 text-[10px] font-medium tracking-[0.06em] uppercase text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
+                    className="group flex w-full items-center justify-between px-2.5 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
                   >
                     <span>Coming soon</span>
                     <ChevronDown
@@ -1776,9 +1842,6 @@ export default function App() {
                               />
                               <span className="truncate">{game.name}</span>
                             </span>
-                            <span className="relative z-10 text-[10px] text-[var(--text-subtle)] shrink-0 ml-1">
-                              Soon
-                            </span>
                           </button>
                         );
                       })}
@@ -1795,7 +1858,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={toggleStatusCollapsed}
-                  className="group flex w-full items-center justify-between px-2.5 pb-1 text-[10px] font-medium tracking-[0.06em] uppercase text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
+                  className="group flex w-full items-center justify-between px-2.5 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
                 >
                   <span>Today</span>
                   <ChevronDown
@@ -1808,18 +1871,18 @@ export default function App() {
 
                 <div className="collapsible-grid" data-open={!statusCollapsed}>
                   <div>
-                    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/92 p-2.5 transition-colors duration-150 hover:border-[var(--border-strong)]">
+                    <div className="surface-card rounded-xl p-2.5 transition-colors duration-150">
                       <div className="flex items-center justify-between text-[11.5px]">
-                        <span className="font-medium text-[var(--text-primary)]">
+                        <span className="tabular-nums-ui font-medium text-[var(--text-primary)]">
                           {completedTodayCount}/{sidebarGames.length} completed today
                         </span>
-                        <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
+                        <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
                           {progressPct}%
                         </span>
                       </div>
                       <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
                         <div
-                          className="h-full rounded-full bg-emerald-500/85 transition-[width] duration-300 ease-[var(--ease-out)]"
+                          className="h-full rounded-full bg-[#82be90] transition-[width] duration-300 ease-[var(--ease-out)]"
                           style={{ width: `${progressPct}%` }}
                         />
                       </div>
@@ -1910,8 +1973,14 @@ export default function App() {
                 onStop={handleStop}
                 onCleanup={handleCleanup}
                 onSelectGame={(id) => setPage(id)}
-                onOpenScreenshot={(src, label, filePath) =>
-                  setLightbox({ src, label, filePath })
+                onOpenScreenshot={(src, label, filePath, gallery) =>
+                  setLightbox({
+                    src,
+                    label,
+                    filePath,
+                    items: gallery?.items,
+                    initialIndex: gallery?.initialIndex,
+                  })
                 }
                 onViewRunLog={handleViewRunLog}
               />
@@ -1947,8 +2016,14 @@ export default function App() {
                 logs={logs}
                 onRun={handleRun}
                 onStop={handleStop}
-                onOpenScreenshot={(src, label, filePath) =>
-                  setLightbox({ src, label, filePath })
+                onOpenScreenshot={(src, label, filePath, gallery) =>
+                  setLightbox({
+                    src,
+                    label,
+                    filePath,
+                    items: gallery?.items,
+                    initialIndex: gallery?.initialIndex,
+                  })
                 }
                 onViewRunLog={handleViewRunLog}
                 onViewBotLog={handleViewBotLog}
@@ -1965,8 +2040,14 @@ export default function App() {
                   refreshData();
                   toast.success("Refreshed run history");
                 }}
-                onOpenScreenshot={(src, label, filePath) =>
-                  setLightbox({ src, label, filePath })
+                onOpenScreenshot={(src, label, filePath, gallery) =>
+                  setLightbox({
+                    src,
+                    label,
+                    filePath,
+                    items: gallery?.items,
+                    initialIndex: gallery?.initialIndex,
+                  })
                 }
                 onViewRunLog={handleViewRunLog}
               />
@@ -2013,7 +2094,7 @@ export default function App() {
                 onScheduleUpdated={setSchedule}
                 onRefreshScan={() => {
                   refreshData();
-                  pushNotification("Rescanned C:\\Automation", "success");
+                  toast.success("Rescanned C:\\Automation");
                 }}
                 onOpenFolder={handleOpenFolder}
                 onCleanup={handleCleanup}
@@ -2063,10 +2144,12 @@ export default function App() {
           open={cmdOpen}
           onOpenChange={setCmdOpen}
           enabledGames={enabledGames}
+          routines={routines}
           activeRunGame={activeRunGame}
           resolvedTheme={resolvedTheme}
           onNavigate={setPage}
           onRun={handleRun}
+          onRunRoutine={handleRunRoutine}
           onStop={handleStop}
           onCleanup={handleCleanup}
           onOpenFolder={handleOpenFolder}
@@ -2077,69 +2160,15 @@ export default function App() {
 
       {/* Log Viewer Modal */}
       {logModal && (
-        <div
-          onClick={() => setLogModal(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-6"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="animate-modal-enter relative flex max-h-[82vh] max-w-[820px] w-full flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]"
-          >
-            <div className="flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-4 py-3">
-              <div className="min-w-0">
-                <div className="text-[13px] font-medium text-[var(--text-primary)] truncate">
-                  {logModal.title}
-                </div>
-                <div className="font-mono-tech mt-0.5 text-[11px] text-[var(--text-subtle)] truncate">
-                  {logModal.path}
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  disabled={logModal.loading || !logModal.content}
-                  onClick={handleCopyLog}
-                  className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
-                >
-                  {copiedLog ? (
-                    <>
-                      <Check className="h-3 w-3 text-emerald-500" />
-                      <span>Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3 w-3" />
-                      <span>Copy</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLogModal(null)}
-                  className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            {logModal.loading ? (
-              <div className="flex-1 p-4 space-y-2.5 bg-[var(--bg-canvas)]">
-                {[82, 65, 91, 54, 78, 88, 60].map((w, i) => (
-                  <div
-                    key={i}
-                    className="skeleton-box h-3 rounded"
-                    style={{ width: `${w}%` }}
-                  />
-                ))}
-              </div>
-            ) : (
-              <pre className="font-mono-tech flex-1 overflow-auto p-4 text-[11.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words select-text bg-[var(--bg-canvas)] m-0">
-                {logModal.content || "(Empty log file)"}
-              </pre>
-            )}
-          </div>
-        </div>
+        <LogViewerModal
+          title={logModal.title}
+          path={logModal.path}
+          content={logModal.content}
+          loading={logModal.loading}
+          copied={copiedLog}
+          onCopy={handleCopyLog}
+          onClose={() => setLogModal(null)}
+        />
       )}
 
       {/* Global In-House Tooltip Layer */}
@@ -2158,7 +2187,7 @@ export default function App() {
           onGoForward={handleGoForward}
           onRefresh={() => {
             refreshData();
-            pushNotification("Refreshed dashboard data", "info");
+            toast.message("Refreshed dashboard data");
           }}
           onOpenCommandPalette={() => setCmdOpen(true)}
           onOpenRoutines={() => setPage("routines")}
@@ -2208,6 +2237,8 @@ export default function App() {
           src={lightbox.src}
           label={lightbox.label}
           filePath={lightbox.filePath}
+          items={lightbox.items}
+          initialIndex={lightbox.initialIndex}
           onClose={() => setLightbox(null)}
         />
       )}

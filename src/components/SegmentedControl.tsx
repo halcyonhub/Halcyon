@@ -58,8 +58,8 @@ export function SegmentedControl<T extends string>({
       ref={containerRef}
       role="tablist"
       className={cn(
-        "relative inline-flex items-center rounded-lg border border-[var(--border-hairline)] p-0.5 select-none",
-        variant === "primary" ? "bg-[var(--bg-canvas)]" : "bg-[var(--bg-surface)]",
+        "relative inline-flex items-center rounded-lg p-0.5 select-none",
+        variant === "primary" ? "bg-[var(--bg-sidebar)]" : "bg-[var(--bg-sidebar)]/90",
         fullWidth ? "flex w-full" : "",
         className
       )}
@@ -77,8 +77,8 @@ export function SegmentedControl<T extends string>({
           className={cn(
             "pointer-events-none absolute top-0.5 bottom-0.5 left-0 rounded-md",
             variant === "primary"
-              ? "bg-[var(--btn-primary-bg)] shadow-sm"
-              : "bg-[var(--bg-hover)] border border-[var(--border-strong)]/60"
+              ? "bg-[var(--seg-active-bg)] shadow-[inset_0_1px_0_rgba(255,248,235,0.08),0_1px_2px_rgba(0,0,0,0.28)]"
+              : "bg-[var(--bg-hover)] shadow-[inset_0_1px_0_var(--surface-highlight)]"
           )}
         />
       )}
@@ -100,9 +100,7 @@ export function SegmentedControl<T extends string>({
               fullWidth ? "flex-1" : "",
               size === "md" ? "h-8 px-3 text-[12.5px]" : "px-3 py-1.5 text-[12px]",
               active
-                ? variant === "primary"
-                  ? "text-[var(--btn-primary-text)]"
-                  : "text-[var(--text-primary)]"
+                ? "text-[var(--text-primary)]"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             )}
           >
@@ -110,10 +108,10 @@ export function SegmentedControl<T extends string>({
             {opt.badge && (
               <span
                 className={cn(
-                  "rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.04em] leading-none",
-                  active && variant === "primary"
-                    ? "bg-amber-500/25 text-amber-300"
-                    : "border border-amber-500/30 bg-amber-500/10 text-amber-500"
+                  "rounded-full px-1.5 py-0.5 text-[9.5px] font-medium leading-none",
+                  active
+                    ? "bg-[#d6b46a]/18 text-[#d6b46a]"
+                    : "bg-[#d6b46a]/12 text-[#b89a5a]"
                 )}
               >
                 {opt.badge}
