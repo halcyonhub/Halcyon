@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { ThinkingOrb } from "./ThinkingOrb";
 import { HalcyonLogo } from "./HalcyonLogo";
+import { DitherTexture } from "./DitherTexture";
 import { SegmentedControl } from "./SegmentedControl";
 import {
   isTauriEnv,
@@ -237,8 +238,26 @@ export function HistoryView({
       {tab === "runs" ? (
         <div className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)] overflow-hidden">
           {filteredRuns.length === 0 ? (
-            <div className="px-4 py-10 text-center text-[13px] text-[var(--text-subtle)]">
-              No matching runs found.
+            <div className="relative overflow-hidden px-4 py-12 text-center bg-[var(--bg-sidebar)]">
+              <DitherTexture
+                variant="sidebar"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-28 w-full opacity-70"
+              />
+              <pre
+                aria-hidden="true"
+                className="font-mono-tech relative z-10 m-0 select-none text-[10px] leading-[1.35] text-[var(--text-subtle)] opacity-75"
+              >
+{`      ·  .   ✦   .  ·
+   ┄┄┄┄╱───────────╲┄┄┄┄
+      │  0 records  │
+      ╲─────────────╱`}
+              </pre>
+              <p className="relative z-10 mt-3 text-[13px] font-medium text-[var(--text-secondary)]">
+                No matching runs found
+              </p>
+              <p className="relative z-10 mt-0.5 text-[11.5px] text-[var(--text-subtle)]">
+                Completed dailies and visual routines will log here automatically.
+              </p>
             </div>
           ) : (
             filteredRuns.map((run, idx) => {
@@ -306,8 +325,26 @@ export function HistoryView({
         <div className="mt-4 pb-6">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
             {filteredShots.length === 0 ? (
-              <div className="col-span-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-10 text-center text-[13px] text-[var(--text-subtle)]">
-                No matching completion captures found.
+              <div className="relative col-span-full overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-4 py-12 text-center">
+                <DitherTexture
+                  variant="sidebar"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-28 w-full opacity-70"
+                />
+                <pre
+                  aria-hidden="true"
+                  className="font-mono-tech relative z-10 m-0 select-none text-[10px] leading-[1.35] text-[var(--text-subtle)] opacity-75"
+                >
+{`     ┌─────── ✦ ───────┐
+     │   ·  ∘   ∘  ·   │
+     │   no captures   │
+     └─────────────────┘`}
+                </pre>
+                <p className="relative z-10 mt-3 text-[13px] font-medium text-[var(--text-secondary)]">
+                  No matching completion captures
+                </p>
+                <p className="relative z-10 mt-0.5 text-[11.5px] text-[var(--text-subtle)]">
+                  End-of-run screenshots appear here after bots finish.
+                </p>
               </div>
             ) : (
               filteredShots.slice(0, shotLimit).map((shot) => (
@@ -446,14 +483,23 @@ export function ScheduleView({
         </p>
 
         {/* Server reset countdowns */}
-        <section className="mt-6 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <section className="relative mt-6 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-5">
+          <DitherTexture
+            variant="sidebar"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-28 w-full opacity-75"
+          />
+          <div className="relative z-10 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
-                Daily server resets
-              </h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                  Daily server resets
+                </h2>
+                <span className="font-mono-tech rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] uppercase tracking-[0.06em] text-[var(--text-subtle)]">
+                  04:00 Server
+                </span>
+              </div>
               <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                Resets at 04:00 server time ({resetInfo.localTime} your local time)
+                Next reset at {resetInfo.localTime} your local time
               </p>
             </div>
 
@@ -468,13 +514,18 @@ export function ScheduleView({
             />
           </div>
 
-          <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="relative z-10 mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
             {GAME_LIST.map((game) => (
               <div
                 key={game.id}
-                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5"
+                className="relative overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/92 p-3.5"
               >
-                <div className="flex items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-y-0 left-0 w-[2.5px]"
+                  style={{ backgroundColor: game.accent }}
+                />
+                <div className="flex items-center gap-2 pl-1">
                   <span
                     className="h-2 w-2 rounded-full"
                     style={{ backgroundColor: game.accent }}
@@ -483,10 +534,10 @@ export function ScheduleView({
                     {game.shortName}
                   </span>
                 </div>
-                <div className="font-mono-tech mt-3 text-[18px] font-medium tracking-[-0.02em] text-[var(--text-primary)]">
+                <div className="font-mono-tech mt-3 pl-1 text-[18px] font-medium tracking-[-0.02em] text-[var(--text-primary)]">
                   {resetInfo.countdown}
                 </div>
-                <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--text-subtle)]">
+                <div className="mt-1 flex items-center gap-1.5 pl-1 text-[11px] text-[var(--text-subtle)]">
                   <Clock className="h-3 w-3" />
                   <span>Next reset · {resetInfo.localTime}</span>
                 </div>
@@ -713,6 +764,7 @@ interface UpdatesViewProps {
   checking: boolean;
   autoTranslate: boolean;
   botUpdateMethod: "silent" | "launcher";
+  botUpdateMirror?: string;
   onCheckUpdates: () => void;
 }
 
@@ -721,6 +773,7 @@ export function UpdatesView({
   checking,
   autoTranslate,
   botUpdateMethod,
+  botUpdateMirror,
   onCheckUpdates,
 }: UpdatesViewProps) {
   const [showOriginal, setShowOriginal] = useState<Record<string, boolean>>({});
@@ -763,7 +816,7 @@ export function UpdatesView({
         : `Updating ${bot.bot_name} silently via Git / GitHub...`
     );
     try {
-      const msg = await launchBotUpdater(bot.id, botUpdateMethod);
+      const msg = await launchBotUpdater(bot.id, botUpdateMethod, botUpdateMirror);
       toast.success(msg, { id: toastId });
       if (botUpdateMethod === "silent") {
         onCheckUpdates();

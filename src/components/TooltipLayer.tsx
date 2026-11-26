@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 interface ActiveTooltip {
   text: string;
@@ -29,10 +29,24 @@ function findTooltipHost(start: EventTarget | null): HTMLElement | null {
 
 export function TooltipLayer() {
   const [tip, setTip] = useState<ActiveTooltip | null>(null);
+  const [clampedLeft, setClampedLeft] = useState<number | null>(null);
+  const tipRef = useRef<HTMLDivElement | null>(null);
   const currentHostRef = useRef<HTMLElement | null>(null);
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const lastClosedAtRef = useRef<number>(0);
+
+  useLayoutEffect(() => {
+    if (!tip || !tipRef.current) {
+      setClampedLeft(null);
+      return;
+    }
+    const w = tipRef.current.offsetWidth;
+    const pad = 8;
+    const idealLeft = tip.x - w / 2;
+    const clamped = Math.max(pad, Math.min(window.innerWidth - w - pad, idealLeft));
+    setClampedLeft(clamped);
+  }, [tip]);
 
   useEffect(() => {
     const clearTimers = () => {
@@ -132,15 +146,15 @@ export function TooltipLayer() {
 
   return (
     <div
+      ref={tipRef}
       role="tooltip"
       style={{
-        left: tip.x,
+        left: clampedLeft ?? tip.x,
         top: tip.y,
+        visibility: clampedLeft === null ? "hidden" : "visible",
         transformOrigin: tip.placement === "top" ? "bottom center" : "top center",
         transform:
-          tip.placement === "top"
-            ? "translate(-50%, -100%)"
-            : "translate(-50%, 0)",
+          tip.placement === "top" ? "translateY(-100%)" : "translateY(0)",
       }}
       className={`pointer-events-none fixed z-[100] max-w-[260px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)]/96 px-2.5 py-1 text-[11.5px] font-medium leading-snug text-[var(--text-primary)] shadow-xl backdrop-blur-md whitespace-nowrap ${
         tip.instant ? "" : "animate-modal-enter"

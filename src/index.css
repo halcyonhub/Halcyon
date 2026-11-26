@@ -388,3 +388,87 @@ body,
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
+
+/* ===========================
+   REACT FLOW — HALCYON THEME
+=========================== */
+
+.halcyon-flow {
+  --xy-background-color-default: var(--bg-canvas);
+  --xy-node-background-color-default: var(--bg-surface);
+  --xy-node-border-default: 1px solid var(--border-hairline);
+  --xy-node-color-default: var(--text-primary);
+  --xy-edge-stroke-default: var(--border-strong);
+  --xy-edge-stroke-selected-default: var(--text-primary);
+  --xy-connectionline-stroke-default: var(--text-secondary);
+  --xy-controls-button-background-color-default: var(--bg-surface);
+  --xy-controls-button-background-color-hover-default: var(--bg-hover);
+  --xy-controls-button-color-default: var(--text-secondary);
+  --xy-controls-button-color-hover-default: var(--text-primary);
+  --xy-controls-button-border-color-default: var(--border-hairline);
+  --xy-minimap-background-color-default: var(--bg-sidebar);
+  --xy-minimap-mask-background-color-default: rgba(10, 10, 10, 0.55);
+}
+
+:root[data-theme="light"] .halcyon-flow {
+  --xy-minimap-mask-background-color-default: rgba(235, 232, 224, 0.65);
+}
+
+.halcyon-flow .react-flow__controls {
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  overflow: hidden;
+  box-shadow: 0 8px 20px -12px rgba(0, 0, 0, 0.5);
+}
+
+.halcyon-flow .react-flow__controls-button {
+  border-bottom: 1px solid var(--border-hairline);
+  width: 28px;
+  height: 28px;
+}
+
+.halcyon-flow .react-flow__controls-button:last-child {
+  border-bottom: none;
+}
+
+.halcyon-flow .react-flow__handle {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--bg-surface);
+  transition: transform 140ms var(--ease-out), background-color 140ms ease;
+}
+
+.halcyon-flow .react-flow__handle:hover {
+  transform: scale(1.25);
+}
+
+.halcyon-flow .react-flow__edge-path {
+  stroke-width: 1.75;
+}
+
+.halcyon-flow .react-flow__edge.selected .react-flow__edge-path {
+  stroke: var(--text-primary);
+  stroke-width: 2.25;
+}
+
+@keyframes routineNodePulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(96, 165, 250, 0.35), 0 10px 26px -12px rgba(0, 0, 0, 0.6);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(96, 165, 250, 0.08), 0 10px 28px -10px rgba(0, 0, 0, 0.65);
+  }
+}
+
+.routine-node-running {
+  animation: routineNodePulse 1.8s ease-in-out infinite;
+}
+
+:root[data-reduce-motion="true"] .routine-node-running {
+  animation: none !important;
+}
+
+:root[data-reduce-motion="true"] .react-flow__edge.animated path {
+  animation: none !important;
+}

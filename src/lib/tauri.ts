@@ -250,6 +250,102 @@ export interface HoyolabNotesResponse {
   error: string | null;
 }
 
+/* ===========================
+   PHASE 3: VISUAL ROUTINES
+=========================== */
+
+export type RoutineNodeType = "trigger" | "condition" | "game" | "action";
+
+export interface RoutineNode {
+  id: string;
+  type: RoutineNodeType;
+  position: { x: number; y: number };
+  data: Record<string, unknown>;
+}
+
+export interface RoutineEdge {
+  id: string;
+  source: string;
+  target: string;
+  sourceHandle?: string | null;
+  targetHandle?: string | null;
+  label?: string | null;
+}
+
+export interface RoutineDocument {
+  id: string;
+  name: string;
+  description?: string | null;
+  icon?: string | null;
+  color?: string | null;
+  isDefault?: boolean;
+  updatedAt: string;
+  nodes: RoutineNode[];
+  edges: RoutineEdge[];
+}
+
+export type RoutineNodeStatus =
+  | "pending"
+  | "running"
+  | "success"
+  | "failed"
+  | "skipped";
+
+export interface NodeStateEvent {
+  routineId: string;
+  nodeId: string;
+  status: RoutineNodeStatus;
+  detail?: string | null;
+}
+
+export interface RoutineStateEvent {
+  running: boolean;
+  routineId: string | null;
+  routineName: string | null;
+  hadFailure: boolean;
+  message?: string | null;
+}
+
+export interface PowerCountdownEvent {
+  active: boolean;
+  action: "sleep" | "shutdown";
+  secondsTotal: number;
+  routineName: string;
+}
+
+export interface OverrideRecoveryReport {
+  recovered: boolean;
+  games: string[];
+  message: string | null;
+}
+
+export interface RoutineScheduleStatus {
+  routine_id: string;
+  task_name: string;
+  registered: boolean;
+  mode: string;
+  state: string;
+  next_run: string | null;
+}
+
+export interface ActiveRoutineRun {
+  routineId: string;
+  routineName: string;
+  startedAt: string;
+  nodeStates: Record<string, RoutineNodeStatus>;
+}
+
+export interface GameDisplayLangSettings {
+  game: GameId;
+  available: boolean;
+  width: number;
+  height: number;
+  fullscreen: boolean;
+  text_language: string;
+  audio_language: string;
+  note?: string | null;
+}
+
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -324,10 +420,11 @@ export async function openAutomationFolder(): Promise<void> {
 
 export async function launchBotUpdater(
   game: string,
-  method: "silent" | "launcher" = "silent"
+  method: "silent" | "launcher" = "silent",
+  mirror?: string
 ): Promise<string> {
   if (!isTauriEnv()) return "Updater launched";
-  return invoke<string>("launch_bot_updater", { game, method });
+  return invoke<string>("launch_bot_updater", { game, method, mirror: mirror ?? null });
 }
 
 export async function listScreenshots(): Promise<ScreenshotEntry[]> {
@@ -396,6 +493,173 @@ export async function setSchedule(
 export async function setMinimizeToTray(enabled: boolean): Promise<void> {
   if (!isTauriEnv()) return;
   return invoke<void>("set_minimize_to_tray", { enabled });
+}
+
+export async function setWindowSizePreset(
+  preset: "default" | "small",
+  recenter = true
+): Promise<void> {
+  if (!isTauriEnv()) return;
+  return invoke<void>("set_window_size_preset", { preset, recenter });
+}
+
+export async function setProcessLowPriority(low: boolean): Promise<void> {
+  if (!isTauriEnv()) return;
+  return invoke<void>("set_process_low_priority", { low });
+}
+
+export async function setDiscordRpc(params: {
+  enabled: boolean;
+  clientId?: string;
+  details: string;
+  activityState: string;
+  largeText?: string;
+}): Promise<boolean> {
+  if (!isTauriEnv()) return false;
+  return invoke<boolean>("set_discord_rpc", {
+    enabled: params.enabled,
+    clientId: params.clientId || null,
+    details: params.details,
+    activityState: params.activityState,
+    largeText: params.largeText || null,
+  });
+}
+
+export async function clearDiscordRpc(): Promise<void> {
+  if (!isTauriEnv()) return;
+  return invoke<void>("clear_discord_rpc");
+}
+
+export async function getGameDisplayLang(
+  game: GameId
+): Promise<GameDisplayLangSettings> {
+  if (!isTauriEnv()) {
+    return {
+      game,
+      available: false,
+      width: 1920,
+      height: 1080,
+      fullscreen: false,
+      text_language: "en",
+      audio_language: "en",
+      note: "Available in desktop app",
+    };
+  }
+  return invoke<GameDisplayLangSettings>("get_game_display_lang", { game });
+}
+
+export async function saveGameDisplayLang(
+  settings: GameDisplayLangSettings
+): Promise<void> {
+  if (!isTauriEnv()) return;
+  return invoke<void>("save_game_display_lang", { settings });
+}
+
+/* ===========================
+   ROUTINES COMMANDS & EVENTS
+=========================== */
+
+export async function listRoutines(): Promise<RoutineDocument[]> {
+  if (!isTauriEnv()) return [];
+  return invoke<RoutineDocument[]>("list_routines");
+}
+
+export async function saveRoutine(
+  routine: RoutineDocument
+): Promise<RoutineDocument> {
+  if (!isTauriEnv()) return routine;
+  return invoke<RoutineDocument>("save_routine", { routine });
+}
+
+export async function deleteRoutine(id: string): Promise<void> {
+  if (!isTauriEnv()) return;
+  return invoke<void>("delete_routine", { id });
+}
+
+export async function getRoutineSchedule(
+  routineId: string
+): Promise<RoutineScheduleStatus> {
+  if (!isTauriEnv()) {
+    return {
+      routine_id: routineId,
+      task_name: `HalcyonRoutine_${routineId}`,
+      registered: false,
+      mode: "manual",
+      state: "Not scheduled",
+      next_run: null,
+    };
+  }
+  return invoke<RoutineScheduleStatus>("get_routine_schedule", { routineId });
+}
+
+export async function syncRoutineSchedule(
+  routineId: string
+): Promise<RoutineScheduleStatus> {
+  if (!isTauriEnv()) {
+    return {
+      routine_id: routineId,
+      task_name: `HalcyonRoutine_${routineId}`,
+      registered: true,
+      mode: "daily",
+      state: "Ready",
+      next_run: null,
+    };
+  }
+  return invoke<RoutineScheduleStatus>("sync_routine_schedule", { routineId });
+}
+
+export async function runRoutine(routineId: string): Promise<ActiveRoutineRun> {
+  return invoke<ActiveRoutineRun>("run_routine", { routineId });
+}
+
+export async function stopRoutine(): Promise<void> {
+  if (!isTauriEnv()) return;
+  return invoke<void>("stop_routine");
+}
+
+export async function getActiveRoutine(): Promise<ActiveRoutineRun | null> {
+  if (!isTauriEnv()) return null;
+  return invoke<ActiveRoutineRun | null>("get_active_routine");
+}
+
+export async function recoverInterruptedOverrides(): Promise<OverrideRecoveryReport> {
+  if (!isTauriEnv()) {
+    return { recovered: false, games: [], message: null };
+  }
+  return invoke<OverrideRecoveryReport>("recover_interrupted_overrides");
+}
+
+export async function cancelPowerAction(): Promise<void> {
+  if (!isTauriEnv()) return;
+  return invoke<void>("cancel_power_action");
+}
+
+export async function executePowerActionNow(): Promise<void> {
+  if (!isTauriEnv()) return;
+  return invoke<void>("execute_power_action_now");
+}
+
+export async function onRoutineNodeState(
+  cb: (event: NodeStateEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriEnv()) return () => {};
+  return listen<NodeStateEvent>("routine:node_state", (e) => cb(e.payload));
+}
+
+export async function onRoutineState(
+  cb: (event: RoutineStateEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriEnv()) return () => {};
+  return listen<RoutineStateEvent>("routine:state", (e) => cb(e.payload));
+}
+
+export async function onPowerCountdown(
+  cb: (event: PowerCountdownEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriEnv()) return () => {};
+  return listen<PowerCountdownEvent>("routine:power_countdown", (e) =>
+    cb(e.payload)
+  );
 }
 
 export async function getBotConfig<T>(

@@ -1,12 +1,10 @@
-import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Minus,
-  Square,
-  Copy,
   X,
   Sun,
   Moon,
+  Bell,
   PanelLeftClose,
   PanelLeftOpen,
   ArrowLeft,
@@ -16,7 +14,7 @@ import { isTauriEnv } from "../lib/tauri";
 import { ThinkingOrb } from "./ThinkingOrb";
 import { HalcyonLogo } from "./HalcyonLogo";
 import { DitherTexture } from "./DitherTexture";
-import { GAMES, type GameId } from "../lib/utils";
+import { GAMES, cn, type GameId } from "../lib/utils";
 
 interface TitlebarProps {
   activeRunGame: string | null;
@@ -27,6 +25,9 @@ interface TitlebarProps {
   sidebarOpen?: boolean;
   canGoBack?: boolean;
   canGoForward?: boolean;
+  unreadNotifications?: number;
+  notificationsOpen?: boolean;
+  onToggleNotifications?: () => void;
   onToggleSidebar?: () => void;
   onGoBack?: () => void;
   onGoForward?: () => void;
@@ -44,6 +45,9 @@ export function Titlebar({
   sidebarOpen = true,
   canGoBack = false,
   canGoForward = false,
+  unreadNotifications = 0,
+  notificationsOpen = false,
+  onToggleNotifications,
   onToggleSidebar,
   onGoBack,
   onGoForward,
@@ -51,24 +55,9 @@ export function Titlebar({
   onClickBrand,
   onClickActivePill,
 }: TitlebarProps) {
-  const [maximized, setMaximized] = useState(false);
-
-  useEffect(() => {
-    if (!isTauriEnv()) return;
-    const win = getCurrentWindow();
-    win.isMaximized().then(setMaximized).catch(() => {});
-  }, []);
-
   const handleMinimize = async () => {
     if (!isTauriEnv()) return;
     await getCurrentWindow().minimize();
-  };
-
-  const handleToggleMax = async () => {
-    if (!isTauriEnv()) return;
-    const win = getCurrentWindow();
-    await win.toggleMaximize();
-    setMaximized(await win.isMaximized());
   };
 
   const handleCloseToTray = async () => {
@@ -93,7 +82,7 @@ export function Titlebar({
   return (
     <header
       data-tauri-drag-region
-      className="relative h-[40px] shrink-0 flex items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] pl-3.5 pr-1 select-none overflow-hidden"
+      className="relative h-[40px] shrink-0 flex items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] pl-3.5 pr-1.5 select-none overflow-hidden"
     >
       {/* Organic Ask-style dithered pixel cloud in the top chrome */}
       <DitherTexture
@@ -122,7 +111,7 @@ export function Titlebar({
         <button
           type="button"
           onClick={onClickBrand}
-          title="Go to Overview"
+          aria-label="Go to Overview"
           className="btn-press group inline-flex items-center gap-2 rounded-md px-1.5 py-1 hover:bg-[var(--bg-hover)]/80"
         >
           <span className="inline-flex items-center justify-center transition-transform duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] group-hover:rotate-45 group-hover:scale-105">
@@ -173,7 +162,7 @@ export function Titlebar({
         )}
       </div>
 
-      {/* Right: Optional theme toggle + Window controls */}
+      {/* Right: Optional theme toggle + Notification Bell + Locked Window Controls (Minimize & Close only) */}
       <div className="relative z-10 flex items-center gap-0.5">
         {showThemeToggle && (
           <button
@@ -185,12 +174,36 @@ export function Titlebar({
                 ? "Switch to light theme (Alpha)"
                 : "Switch to dark theme"
             }
-            className="btn-press mr-1 inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="btn-press inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             {resolvedTheme === "dark" ? (
               <Sun className="h-3.5 w-3.5" />
             ) : (
               <Moon className="h-3.5 w-3.5" />
+            )}
+          </button>
+        )}
+
+        {showNavControls && onToggleNotifications && (
+          <button
+            type="button"
+            onClick={onToggleNotifications}
+            aria-label="Notifications"
+            title={
+              unreadNotifications > 0
+                ? `Notifications (${unreadNotifications} unread · Ctrl+Q)`
+                : "Notifications (Ctrl+Q)"
+            }
+            className={cn(
+              "btn-press relative mr-1 inline-flex h-7 w-7 items-center justify-center rounded",
+              notificationsOpen
+                ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            )}
+          >
+            <Bell className="h-3.5 w-3.5" />
+            {unreadNotifications > 0 && (
+              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-sky-400 ring-2 ring-[var(--bg-sidebar)]" />
             )}
           </button>
         )}
@@ -204,20 +217,6 @@ export function Titlebar({
           className="btn-press inline-flex h-7 w-8 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <Minus className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={handleToggleMax}
-          aria-label={maximized ? "Restore" : "Maximize"}
-          title={maximized ? "Restore" : "Maximize"}
-          data-native-tooltip="true"
-          className="btn-press inline-flex h-7 w-8 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          {maximized ? (
-            <Copy className="h-3 w-3" />
-          ) : (
-            <Square className="h-3 w-3" />
-          )}
         </button>
         <button
           type="button"

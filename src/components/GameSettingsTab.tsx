@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { RotateCcw, Save, AlertCircle, FileCode2, Info, ChevronDown } from "lucide-react";
+import { RotateCcw, Save, AlertCircle, FileCode2, ChevronDown, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import {
   DomainPickerField,
@@ -8,244 +8,46 @@ import {
   type SelectOption,
 } from "./HalcyonSelect";
 import {
+  GENSHIN_DOMAINS,
+  HSR_AFTER_FINISH,
+  HSR_CALYX_REGIONS,
+  HSR_INSTANCE_TYPES,
+  HSR_STAGES_BY_TYPE,
+  ZZZ_APP_LABELS,
+  ZZZ_RESTORE_OPTIONS,
+} from "../lib/gameOptions";
+import {
   getBotConfig,
+  getGameDisplayLang,
   saveBotConfig,
+  saveGameDisplayLang,
   type BetterGiSettings,
+  type GameDisplayLangSettings,
   type March7thSettings,
   type OneDragonSettings,
 } from "../lib/tauri";
 import { GAMES, cn, type GameId } from "../lib/utils";
 
 /* ===========================
-   GENSHIN IMPACT DOMAINS (BetterGI)
-=========================== */
-
-const GENSHIN_DOMAINS: DomainOption[] = [
-  // Artifact Domains
-  { value: "虹灵的净土", label: "Sanctum of Rainbow Spirits", drops: "Obsidian Codex · Scroll of the Hero of Cinder City", category: "Artifacts" },
-  { value: "山风的荆冕", label: "Derelict Masonry Dock", drops: "Long Night's Oath · Finale of the Deep Galleries", category: "Artifacts" },
-  { value: "褪色的剧场", label: "Faded Theater", drops: "Fragment of Harmonic Whimsy · Unfinished Reverie", category: "Artifacts" },
-  { value: "临瀑之城", label: "Waterfall Wen", drops: "Song of Days Past · Nighttime Whispers", category: "Artifacts" },
-  { value: "罪祸的终末", label: "Denouement of Sin", drops: "Marechaussee Hunter · Golden Troupe", category: "Artifacts" },
-  { value: "熔铁的孤塞", label: "Molten Iron Fortress", drops: "Nymph's Dream · Vourukasha's Glow", category: "Artifacts" },
-  { value: "赤金的城墟", label: "City of Gold", drops: "Desert Pavilion Chronicle · Flower of Paradise Lost", category: "Artifacts" },
-  { value: "缘觉塔", label: "Spire of Solitary Enlightenment", drops: "Deepwood Memories · Gilded Dreams", category: "Artifacts" },
-  { value: "岩中幽谷", label: "The Lost Valley", drops: "Vermillion Hereafter · Echoes of an Offering", category: "Artifacts" },
-  { value: "沉眠之庭", label: "Slumbering Court", drops: "Husk of Opulent Dreams · Ocean-Hued Clam", category: "Artifacts" },
-  { value: "椛染之庭", label: "Momiji-Dyed Court", drops: "Emblem of Severed Fate · Shimenawa's Reminiscence", category: "Artifacts" },
-  { value: "山脊守望", label: "Ridge Watch", drops: "Tenacity of the Millelith · Pale Flame", category: "Artifacts" },
-  { value: "芬德尼尔之顶", label: "Peak of Vindagnyr", drops: "Blizzard Strayer · Heart of Depth", category: "Artifacts" },
-  { value: "华池岩岫", label: "Clear Pool and Mountain Cavern", drops: "Bloodstained Chivalry · Noblesse Oblige", category: "Artifacts" },
-  { value: "无妄引咎密宫", label: "Hidden Palace of Zhou Formula", drops: "Crimson Witch of Flames · Lavawalker", category: "Artifacts" },
-  { value: "孤云凌霄之处", label: "Domain of Guyun", drops: "Archaic Petra · Retracing Bolide", category: "Artifacts" },
-  { value: "铭记之谷", label: "Valley of Remembrance", drops: "Viridescent Venerer · Maiden Beloved", category: "Artifacts" },
-  { value: "仲夏庭园", label: "Midsummer Courtyard", drops: "Thundering Fury · Thundersoother", category: "Artifacts" },
-  // Talent Domains
-  { value: "蕴火的幽墟", label: "Blazing Ruins", drops: "Contention · Kindling · Conflict (Natlan Talents)", category: "Talents" },
-  { value: "苍白的遗荣", label: "Pale Forgotten Glory", drops: "Equity · Justice · Order (Fontaine Talents)", category: "Talents" },
-  { value: "昏识塔", label: "Steeple of Ignorance", drops: "Admonition · Ingenuity · Praxis (Sumeru Talents)", category: "Talents" },
-  { value: "堇色之庭", label: "Violet Court", drops: "Transience · Elegance · Light (Inazuma Talents)", category: "Talents" },
-  { value: "太山府", label: "Taishan Mansion", drops: "Prosperity · Diligence · Gold (Liyue Talents)", category: "Talents" },
-  { value: "忘却之峡", label: "Forsaken Rift", drops: "Freedom · Resistance · Ballad (Mondstadt Talents)", category: "Talents" },
-  // Weapon Domains
-  { value: "深古瞭望所", label: "Ancient Watchtower", drops: "Natlan Weapon Ascension Materials", category: "Weapons" },
-  { value: "深潮的余响", label: "Echoes of the Deep Tides", drops: "Fontaine Weapon Ascension Materials", category: "Weapons" },
-  { value: "有顶塔", label: "Tower of Abject Pride", drops: "Sumeru Weapon Ascension Materials", category: "Weapons" },
-  { value: "砂流之庭", label: "Court of Flowing Sand", drops: "Inazuma Weapon Ascension Materials", category: "Weapons" },
-  { value: "震雷连山密宫", label: "Hidden Palace of Lianshan Formula", drops: "Liyue Weapon Ascension Materials", category: "Weapons" },
-  { value: "塞西莉亚苗圃", label: "Cecilia Garden", drops: "Mondstadt Weapon Ascension Materials", category: "Weapons" },
-];
-
-/* ===========================
-   HONKAI: STAR RAIL DOMAINS (March7thAssistant)
-=========================== */
-
-const HSR_INSTANCE_TYPES: SelectOption[] = [
-  { value: "拟造花萼（金）", label: "Golden Calyx", sublabel: "Credits, Character EXP, Light Cone EXP" },
-  { value: "拟造花萼（赤）", label: "Crimson Calyx", sublabel: "Path Trace & Light Cone materials" },
-  { value: "凝滞虚影", label: "Stagnant Shadow", sublabel: "Character Ascension materials" },
-  { value: "侵蚀隧洞", label: "Cavern of Corrosion", sublabel: "4-piece Relic sets" },
-  { value: "饰品提取", label: "Planar Ornament Extraction", sublabel: "2-piece Planar Ornaments" },
-];
-
-const HSR_STAGES_BY_TYPE: Record<string, DomainOption[]> = {
-  "拟造花萼（金）": [
-    { value: "回忆之蕾", label: "Bud of Memories", drops: "Character EXP (Traveler's Guide)", category: "Golden Calyx" },
-    { value: "以太之蕾", label: "Bud of Aether", drops: "Light Cone EXP (Refined Aether)", category: "Golden Calyx" },
-    { value: "藏珍之蕾", label: "Bud of Treasures", drops: "Credits", category: "Golden Calyx" },
-  ],
-  "拟造花萼（赤）": [
-    { value: "收容舱段", label: "Storage Zone", drops: "Destruction (Shattered Blade)", category: "Crimson Calyx" },
-    { value: "鳞渊境", label: "Scalegorge Waterscape", drops: "Destruction (Borisin Teeth)", category: "Crimson Calyx" },
-    { value: "支援舱段", label: "Supply Zone", drops: "Preservation (Endurance of Bronze)", category: "Crimson Calyx" },
-    { value: "克劳克影视乐园", label: "Clock Studios Theme Park", drops: "Preservation (Scattered Stardust)", category: "Crimson Calyx" },
-    { value: "城郊雪原", label: "Outlying Snow Plains", drops: "The Hunt (Arrow of the Beast Hunter)", category: "Crimson Calyx" },
-    { value: "苏乐达™热砂海选会场", label: "Scorchsand Audition Venue", drops: "The Hunt (Meteoric Bullet)", category: "Crimson Calyx" },
-    { value: "边缘通路", label: "Backwater Pass", drops: "Abundance (Seed of Abundance)", category: "Crimson Calyx" },
-    { value: "绥园", label: "Fyxestroll Garden", drops: "Abundance (Alien Tree Seed)", category: "Crimson Calyx" },
-    { value: "铆钉镇", label: "Rivet Town", drops: "Erudition (Key of Inspiration)", category: "Crimson Calyx" },
-    { value: "匹诺康尼大剧院", label: "Penacony Grand Theater", drops: "Erudition (Rough Sketch)", category: "Crimson Calyx" },
-    { value: "机械聚落", label: "Robot Settlement", drops: "Harmony (Harmonic Tune)", category: "Crimson Calyx" },
-    { value: "「白日梦」酒店-梦境", label: "The Reverie (Dreamscape)", drops: "Harmony (Firmament Note)", category: "Crimson Calyx" },
-    { value: "大矿区", label: "Great Mine", drops: "Nihility (Obsidian of Dread)", category: "Crimson Calyx" },
-    { value: "丹鼎司", label: "Alchemy Commission", drops: "Nihility (Fiery Spirit)", category: "Crimson Calyx" },
-    { value: "「纷争荒墟」悬锋城", label: "Strife Ruins Castrum Kremnos", drops: "Remembrance (Bīja of Consciousness)", category: "Crimson Calyx" },
-    { value: "「辉痕圣林」神悟树庭", label: "Grove of Epiphany", drops: "Nihility (Amphoreus)", category: "Crimson Calyx" },
-  ],
-  "侵蚀隧洞": [
-    { value: "弦歌之径", label: "Path of Aria", drops: "Hero of Triumphant Song · Poet of Mourning Collapse", category: "Relics" },
-    { value: "迷识之径", label: "Path of Uncertainty", drops: "Sacerdos' Relived Ordeal · Scholar Lost in Erudition", category: "Relics" },
-    { value: "勇骑之径", label: "Path of Cavalier", drops: "Iron Cavalry Against the Scourge · The Wind-Soaring Valorous", category: "Relics" },
-    { value: "梦潜之径", label: "Path of Dreamdive", drops: "Pioneer Diver of Dead Waters · Watchmaker", category: "Relics" },
-    { value: "幽冥之径", label: "Path of Darkness", drops: "Ashblazing Grand Duke · Prisoner in Deep Confinement", category: "Relics" },
-    { value: "药使之径", label: "Path of Elixir Seekers", drops: "Longevous Disciple · Messenger Traversing Hackerspace", category: "Relics" },
-    { value: "睿治之径", label: "Path of Providence", drops: "Guard of Wuthering Snow · Genius of Brilliant Stars", category: "Relics" },
-    { value: "漂泊之径", label: "Path of Drifting", drops: "Passerby of Wandering Cloud · Musketeer of Wild Wheat", category: "Relics" },
-    { value: "圣颂之径", label: "Path of Holy Hymn", drops: "Knight of Purity Palace · Band of Sizzling Thunder", category: "Relics" },
-    { value: "野焰之径", label: "Path of Conflagration", drops: "Firesmith of Lava-Forging · Wastelander of Banditry Desert", category: "Relics" },
-    { value: "霜风之径", label: "Path of Gelid Wind", drops: "Hunter of Glacial Forest · Eagle of Twilight Line", category: "Relics" },
-    { value: "迅拳之径", label: "Path of Jabbing Punch", drops: "Champion of Streetwise Boxing · Thief of Shooting Meteor", category: "Relics" },
-    { value: "雳涌之径", label: "Path of Thunder", drops: "Warrior Goddess · Wavestrider Captain", category: "Relics" },
-    { value: "隐救之径", label: "Path of Deliverance", drops: "World-Remaking Deliverer · Self-Enshrouded Recluse", category: "Relics" },
-  ],
-  "饰品提取": [
-    { value: "纷争不休", label: "Strife Unending", drops: "Bone Collection's Serene Demesne · Giant Tree of Rapt Brooding", category: "Planar" },
-    { value: "蠹役饥肠", label: "Famished Worker", drops: "Lushaka, the Sunken Seas · The Wondrous BananAmusement Park", category: "Planar" },
-    { value: "永恒笑剧", label: "Eternal Comedy", drops: "Duran, Dynasty of Running Wolves · Forge of the Kalpagni Lantern", category: "Planar" },
-    { value: "伴你入眠", label: "Beside You in Slumber", drops: "Sigonia, the Unclaimed Desolation · Izumo Gensei and Takama Divine Realm", category: "Planar" },
-    { value: "天剑如雨", label: "Swords of Heaven", drops: "Firmament Frontline: Glamoth · Penacony, Land of the Dreams", category: "Planar" },
-    { value: "孽果盘生", label: "Bountiful Calamity", drops: "Rutilant Arena · Broken Keel", category: "Planar" },
-    { value: "百年冻土", label: "Centuries of Permafrost", drops: "Belobog of the Architects · Inert Salsotto", category: "Planar" },
-    { value: "温柔话语", label: "Gentle Words", drops: "Pan-Cosmic Commercial Enterprise · Celestial Differentiator", category: "Planar" },
-    { value: "浴火钢心", label: "Heart of Steel", drops: "Talia: Kingdom of Banditry · Sprightly Vonwacq", category: "Planar" },
-    { value: "坚城不倒", label: "Unbreakable Fortress", drops: "Space Sealing Station · Fleet of the Ageless", category: "Planar" },
-  ],
-  "凝滞虚影": [
-    { value: "今宵之形", label: "Shape of Gloam", drops: "Feixiao · Anaxa · Hyacine · Saber", category: "Stagnant Shadow" },
-    { value: "凛月之形", label: "Shape of Gelid Moon", drops: "Tribbie · Castorice · Cipher · Archer", category: "Stagnant Shadow" },
-    { value: "役轮之形", label: "Shape of Mechwolf / Wheel", drops: "Mydei · Silver Wolf", category: "Stagnant Shadow" },
-    { value: "弦音之形", label: "Shape of Timbre", drops: "Rappa · Sunday", category: "Stagnant Shadow" },
-    { value: "机狼之形", label: "Shape of Mechwolf", drops: "Moze · Aglaea", category: "Stagnant Shadow" },
-    { value: "职司之形", label: "Shape of Duty", drops: "Robin · Boothill · Yunli", category: "Stagnant Shadow" },
-    { value: "嗔怒之形", label: "Shape of Ire", drops: "Gallagher · Firefly · Jiaoqiu · Lingsha", category: "Stagnant Shadow" },
-    { value: "焦炙之形", label: "Shape of Roast", drops: "Sparkle · Jade", category: "Stagnant Shadow" },
-    { value: "冰酿之形", label: "Shape of Nectar", drops: "Misha · The Herta", category: "Stagnant Shadow" },
-    { value: "燔灼之形", label: "Shape of Scorch", drops: "Topaz & Numby · Guinaifen · Fugue", category: "Stagnant Shadow" },
-    { value: "震厄之形", label: "Shape of Doom", drops: "Jing Yuan · Kafka · Acheron", category: "Stagnant Shadow" },
-    { value: "偃偶之形", label: "Shape of Puppetry", drops: "Imbibitor Lunae · Dr. Ratio · Aventurine", category: "Stagnant Shadow" },
-    { value: "冰棱之形", label: "Shape of Icicle", drops: "Jingliu · Yanqing · Ruan Mei", category: "Stagnant Shadow" },
-    { value: "天人之形", label: "Shape of Celestial", drops: "Blade · Huohuo · Black Swan", category: "Stagnant Shadow" },
-    { value: "孽兽之形", label: "Shape of Abomination", drops: "Fu Xuan · Lynx · Xueyi", category: "Stagnant Shadow" },
-  ],
-};
-
-const HSR_CALYX_REGIONS: SelectOption[] = [
-  { value: "Jarilo-VI", label: "Jarilo-VI" },
-  { value: "XianzhouLuofu", label: "Xianzhou Luofu" },
-  { value: "Penacony", label: "Penacony" },
-];
-
-const HSR_AFTER_FINISH: SelectOption[] = [
-  { value: "None", label: "Do nothing", sublabel: "Leave game open after bot finishes" },
-  { value: "Exit", label: "Exit game & bot", sublabel: "Close Star Rail cleanly" },
-  { value: "Shutdown", label: "Shut down PC" },
-  { value: "Sleep", label: "Sleep PC" },
-  { value: "Hibernate", label: "Hibernate PC" },
-  { value: "TurnOffDisplay", label: "Turn off display" },
-];
-
-const ZZZ_RESTORE_OPTIONS: SelectOption[] = [
-  { value: "不使用", label: "Do not restore", sublabel: "Only spend natural Battery Charge" },
-  { value: "以太电池", label: "Use Ether Battery", sublabel: "Consume Ether Batteries from inventory" },
-  { value: "储备电量", label: "Use Backup Battery", sublabel: "Withdraw overflow Backup Battery" },
-];
-
-const ZZZ_APP_LABELS: Record<string, { title: string; info: string }> = {
-  daily_signin: {
-    title: "Daily sign-in",
-    info: "Claims the daily login check-in event rewards automatically when the game opens.",
-  },
-  coffee: {
-    title: "Coffee shop",
-    info: "Visits Coff Cafe to order daily coffee for +60 bonus Battery Charge.",
-  },
-  scratch_card: {
-    title: "Newsstand scratch card",
-    info: "Teleports to Howl's Newsstand and scratches your daily ticket for Polychromes or Dennies.",
-  },
-  email: {
-    title: "Claim mail",
-    info: "Opens the in-game mailbox and collects all unclaimed attachments.",
-  },
-  charge_plan: {
-    title: "Battery charge farming",
-    info: "Spends your available Battery Charge running the stages configured in OneDragon's charge plan.",
-  },
-  commission_assistant: {
-    title: "Commission assistant",
-    info: "Runs OneDragon's automated commission helper routines when active.",
-  },
-  city_fund: {
-    title: "New Eridu City Fund",
-    info: "Claims completed daily/weekly Battle Pass XP and unlocked reward tiers.",
-  },
-  ridu_weekly: {
-    title: "Ridu Weekly",
-    info: "Claims weekly Ridu errands & milestone rewards automatically.",
-  },
-  engagement_reward: {
-    title: "Daily engagement rewards",
-    info: "Collects all four daily Polychrome chests once 400 Engagement is reached.",
-  },
-};
-
-/* ===========================
-   SHARED SETTING ROW PRIMITIVES WITH (i) COLLAPSIBLE HELP
+   SHARED SETTING ROW PRIMITIVES
 =========================== */
 
 function LabelWithInfo({
   title,
   info,
-  expanded,
-  onToggleInfo,
 }: {
   title: string;
   info?: string;
-  expanded: boolean;
-  onToggleInfo: () => void;
 }) {
   return (
     <div className="min-w-0 flex-1">
-      <div className="flex items-center gap-1.5">
-        <span className="text-[13px] font-medium text-[var(--text-primary)]">
-          {title}
-        </span>
-        {info && (
-          <button
-            type="button"
-            onClick={onToggleInfo}
-            title={info}
-            aria-label={`About ${title}`}
-            aria-expanded={expanded}
-            className={cn(
-              "btn-press inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors duration-150",
-              expanded
-                ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                : "text-[var(--text-subtle)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-secondary)]"
-            )}
-          >
-            <Info className="h-3 w-3" />
-          </button>
-        )}
+      <div className="text-[13px] font-medium text-[var(--text-primary)]">
+        {title}
       </div>
       {info && (
-        <div className="collapsible-grid" data-open={expanded}>
-          <div>
-            <p className="m-0 pt-1 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-              {info}
-            </p>
-          </div>
-        </div>
+        <p className="m-0 mt-0.5 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+          {info}
+        </p>
       )}
     </div>
   );
@@ -262,15 +64,9 @@ function ToggleRow({
   checked: boolean;
   onToggle: () => void;
 }) {
-  const [infoOpen, setInfoOpen] = useState(false);
   return (
     <div className="row-interactive flex items-center justify-between gap-4 px-4 py-3">
-      <LabelWithInfo
-        title={title}
-        info={info}
-        expanded={infoOpen}
-        onToggleInfo={() => setInfoOpen((o) => !o)}
-      />
+      <LabelWithInfo title={title} info={info} />
       <button
         type="button"
         role="switch"
@@ -313,15 +109,9 @@ function InputRow({
   mono?: boolean;
   onChange: (val: string) => void;
 }) {
-  const [infoOpen, setInfoOpen] = useState(false);
   return (
     <div className="row-interactive flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-      <LabelWithInfo
-        title={title}
-        info={info}
-        expanded={infoOpen}
-        onToggleInfo={() => setInfoOpen((o) => !o)}
-      />
+      <LabelWithInfo title={title} info={info} />
       <input
         type={type}
         value={value}
@@ -349,15 +139,9 @@ function SelectRow({
   options: SelectOption[];
   onChange: (val: string) => void;
 }) {
-  const [infoOpen, setInfoOpen] = useState(false);
   return (
     <div className="row-interactive flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-      <LabelWithInfo
-        title={title}
-        info={info}
-        expanded={infoOpen}
-        onToggleInfo={() => setInfoOpen((o) => !o)}
-      />
+      <LabelWithInfo title={title} info={info} />
       <HalcyonSelect value={value} options={options} onChange={onChange} />
     </div>
   );
@@ -380,15 +164,9 @@ function DomainRow({
   options: DomainOption[];
   onChange: (val: string) => void;
 }) {
-  const [infoOpen, setInfoOpen] = useState(false);
   return (
     <div className="row-interactive flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-      <LabelWithInfo
-        title={title}
-        info={info}
-        expanded={infoOpen}
-        onToggleInfo={() => setInfoOpen((o) => !o)}
-      />
+      <LabelWithInfo title={title} info={info} />
       <DomainPickerField
         value={value}
         accent={accent}
@@ -403,24 +181,43 @@ function DomainRow({
 function SectionCard({
   title,
   accent,
+  defaultOpen = true,
   children,
 }: {
   title: string;
   accent: string;
+  defaultOpen?: boolean;
   children: React.ReactNode;
 }) {
+  const [open, setOpen] = useState(defaultOpen);
   return (
     <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-      <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-4 py-3">
-        <span
-          className="h-3 w-[2.5px] rounded-full"
-          style={{ backgroundColor: accent }}
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="row-interactive flex w-full items-center justify-between gap-2 rounded-xl px-4 py-3 text-left"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className="h-3 w-[2.5px] shrink-0 rounded-full"
+            style={{ backgroundColor: accent }}
+          />
+          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
+            {title}
+          </h3>
+        </div>
+        <ChevronDown
+          className={cn(
+            "h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)] transition-transform duration-200 ease-[var(--ease-out)]",
+            open ? "" : "-rotate-90"
+          )}
         />
-        <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-          {title}
-        </h3>
+      </button>
+      <div className="collapsible-grid" data-open={open}>
+        <div className="border-t border-[var(--border-hairline)] divide-y divide-[var(--border-hairline)]">
+          {children}
+        </div>
       </div>
-      <div className="divide-y divide-[var(--border-hairline)]">{children}</div>
     </section>
   );
 }
@@ -470,6 +267,184 @@ function CollapsibleSectionCard({
         </div>
       </div>
     </section>
+  );
+}
+
+const RES_PRESETS: SelectOption[] = [
+  { value: "1280x720-w", label: "1280×720 Windowed" },
+  { value: "1600x900-w", label: "1600×900 Windowed" },
+  { value: "1920x1080-w", label: "1920×1080 Windowed", sublabel: "Recommended for CV bots" },
+  { value: "1920x1080-f", label: "1920×1080 Fullscreen" },
+  { value: "2560x1440-w", label: "2560×1440 Windowed" },
+  { value: "2560x1440-f", label: "2560×1440 Fullscreen" },
+  { value: "3840x2160-f", label: "3840×2160 Fullscreen" },
+  { value: "custom", label: "Custom resolution" },
+];
+
+const TEXT_LANG_OPTIONS: SelectOption[] = [
+  { value: "en", label: "English" },
+  { value: "cn", label: "简体中文 (Simplified Chinese)" },
+  { value: "cht", label: "繁體中文 (Traditional Chinese)" },
+  { value: "jp", label: "日本語 (Japanese)" },
+  { value: "kr", label: "한국어 (Korean)" },
+];
+
+const AUDIO_LANG_OPTIONS: SelectOption[] = [
+  { value: "en", label: "English" },
+  { value: "cn", label: "Chinese (中文)" },
+  { value: "jp", label: "Japanese (日本語)" },
+  { value: "kr", label: "Korean (한국어)" },
+];
+
+function GameDisplayLangCard({ gameId }: { gameId: GameId }) {
+  const [data, setData] = useState<GameDisplayLangSettings | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    getGameDisplayLang(gameId)
+      .then((res) => {
+        if (active) setData(res);
+      })
+      .catch(() => {
+        if (active) setData(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [gameId]);
+
+  if (!data) return null;
+
+  const presetVal = (() => {
+    const key = `${data.width}x${data.height}-${data.fullscreen ? "f" : "w"}`;
+    return RES_PRESETS.some((p) => p.value === key) ? key : "custom";
+  })();
+
+  const applyPreset = (val: string) => {
+    if (val === "custom") return;
+    const [dims, mode] = val.split("-");
+    const [w, h] = dims.split("x").map(Number);
+    if (!Number.isNaN(w) && !Number.isNaN(h)) {
+      setData({ ...data, width: w, height: h, fullscreen: mode === "f" });
+    }
+  };
+
+  const handleApply = async () => {
+    setSaving(true);
+    try {
+      await saveGameDisplayLang(data);
+      toast.success(`Updated ${GAMES[gameId].shortName} display & language settings in Registry`);
+    } catch (err) {
+      toast.error(
+        typeof err === "string"
+          ? err
+          : "Could not save game display & language settings"
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <CollapsibleSectionCard
+      title="Game display & language (Windows Registry)"
+      subtitle={`Advanced · ${data.width}×${data.height} ${data.fullscreen ? "Fullscreen" : "Windowed"}`}
+    >
+      <div className="flex items-start gap-2.5 bg-amber-500/8 px-4 py-3 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+        <div>
+          <span className="font-medium text-amber-400">
+            Advanced — only edit if you know what you&apos;re doing.
+          </span>{" "}
+          These controls write directly to Windows Registry (the same Unity Screenmanager &amp; HoYo language keys Collapse Launcher edits). Your bots expect specific resolutions &amp; UI languages, and Halcyon&apos;s runner already flips and restores Genshin/HSR trial display &amp; language automatically during automated runs.
+        </div>
+      </div>
+
+      {!data.available ? (
+        <div className="px-4 py-3 text-[12px] text-[var(--text-muted)]">
+          {data.note || "Game registry key not found yet. Launch the game once first."}
+        </div>
+      ) : (
+        <>
+          <SelectRow
+            title="Resolution preset"
+            info="Directly updates Unity's Screenmanager registry keys (same mechanism as Collapse Launcher)."
+            value={presetVal}
+            options={RES_PRESETS}
+            onChange={applyPreset}
+          />
+          <div className="row-interactive flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <span className="text-[13px] font-medium text-[var(--text-primary)]">
+              Custom W × H &amp; mode
+            </span>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                value={data.width}
+                onChange={(e) =>
+                  setData({ ...data, width: Number(e.target.value) || 1920 })
+                }
+                className="font-mono-tech h-8 w-[84px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+              />
+              <span className="text-[11px] text-[var(--text-subtle)]">×</span>
+              <input
+                type="number"
+                value={data.height}
+                onChange={(e) =>
+                  setData({ ...data, height: Number(e.target.value) || 1080 })
+                }
+                className="font-mono-tech h-8 w-[84px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+              />
+              <button
+                type="button"
+                onClick={() => setData({ ...data, fullscreen: !data.fullscreen })}
+                className="btn-press h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              >
+                {data.fullscreen ? "Fullscreen" : "Windowed"}
+              </button>
+            </div>
+          </div>
+
+          {gameId !== "ZenlessZoneZero" && (
+            <>
+              <SelectRow
+                title="In-game text language"
+                info="Edits the game's Registry text language value directly (close the game before applying)."
+                value={data.text_language}
+                options={TEXT_LANG_OPTIONS}
+                onChange={(v) => setData({ ...data, text_language: v })}
+              />
+              <SelectRow
+                title="In-game voice audio"
+                info="Edits the game's Registry voice-over language value directly."
+                value={data.audio_language}
+                options={AUDIO_LANG_OPTIONS}
+                onChange={(v) => setData({ ...data, audio_language: v })}
+              />
+            </>
+          )}
+
+          {data.note && (
+            <div className="px-4 py-2.5 text-[11.5px] leading-relaxed text-[var(--text-muted)] bg-[var(--bg-canvas)]/45">
+              {data.note}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end px-4 py-3">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleApply}
+              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+            >
+              <Save className="h-3 w-3" />
+              <span>{saving ? "Applying..." : "Apply Registry Settings"}</span>
+            </button>
+          </div>
+        </>
+      )}
+    </CollapsibleSectionCard>
   );
 }
 
@@ -1163,6 +1138,9 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
           </div>
         );
       })()}
+
+      {/* Game Display & Language Registry Editor (Collapse-style) */}
+      <GameDisplayLangCard gameId={gameId} />
     </div>
   );
 }

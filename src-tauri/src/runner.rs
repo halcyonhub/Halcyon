@@ -104,7 +104,7 @@ pub struct ScheduleInfo {
     pub next_run: Option<String>,
 }
 
-fn hidden_cmd(program: &str) -> Command {
+pub(crate) fn hidden_cmd(program: &str) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -113,7 +113,7 @@ fn hidden_cmd(program: &str) -> Command {
     cmd
 }
 
-fn resolve_pwsh() -> &'static str {
+pub(crate) fn resolve_pwsh() -> &'static str {
     // Prefer pwsh if available on PATH, else fall back to Windows PowerShell
     if hidden_cmd("pwsh.exe")
         .arg("-Version")
@@ -128,7 +128,7 @@ fn resolve_pwsh() -> &'static str {
     }
 }
 
-fn now_iso_like() -> String {
+pub(crate) fn now_iso_like() -> String {
     let out = hidden_cmd("powershell.exe")
         .args(["-NoProfile", "-Command", "(Get-Date).ToString('o')"])
         .output();
@@ -145,7 +145,7 @@ pub async fn scan_environment() -> Result<EnvironmentScan, String> {
         .map_err(|e| format!("Task failed: {e}"))
 }
 
-fn scan_environment_sync() -> EnvironmentScan {
+pub(crate) fn scan_environment_sync() -> EnvironmentScan {
     let defs = [
         (
             "GenshinImpact",
@@ -467,6 +467,17 @@ fn copy_dir_overlay(src: &Path, dst: &Path, skip_rel_prefixes: &[&str], root: &P
     Ok(())
 }
 
+fn apply_mirror_url(url: &str, mirror: Option<&str>) -> String {
+    let Some(m) = mirror.map(|s| s.trim()).filter(|s| !s.is_empty() && *s != "github") else {
+        return url.to_string();
+    };
+    if m == "ghproxy" {
+        return format!("https://gh-proxy.com/{url}");
+    }
+    let prefix = m.trim_end_matches('/');
+    format!("{prefix}/{url}")
+}
+
 fn update_from_7z_release(
     bot_name: &str,
     repo: &str,
@@ -474,6 +485,7 @@ fn update_from_7z_release(
     process_name: &str,
     asset_matcher: impl Fn(&str) -> bool,
     skip_rel_prefixes: &[&str],
+    mirror: Option<&str>,
 ) -> Result<String, String> {
     let seven_zip = find_seven_zip()
         .ok_or_else(|| "7-Zip not found. Install 7-Zip to enable silent updates.".to_string())?;
@@ -503,10 +515,11 @@ fn update_from_7z_release(
         .get("name")
         .and_then(|v| v.as_str())
         .unwrap_or("update.7z");
-    let download_url = asset
+    let raw_download_url = asset
         .get("browser_download_url")
         .and_then(|v| v.as_str())
         .ok_or_else(|| format!("Missing download URL for {asset_name}."))?;
+    let download_url = apply_mirror_url(raw_download_url, mirror);
 
     let tmp_root = std::env::temp_dir().join(format!(
         "halcyon_update_{}_{}",
@@ -528,14 +541,14 @@ fn update_from_7z_release(
             "300",
             "-o",
             &archive_path.to_string_lossy(),
-            download_url,
+            &download_url,
         ])
         .output()
         .map_err(|e| format!("Failed to download {bot_name} update: {e}"))?;
 
     if !dl.status.success() {
         let _ = fs::remove_dir_all(&tmp_root);
-        return Err(format!("Failed to download {asset_name} from GitHub."));
+        return Err(format!("Failed to download {asset_name} from release mirror."));
     }
 
     // Ensure the bot executable isn't locking files
@@ -575,18 +588,29 @@ fn update_from_7z_release(
     Ok(format!("Updated {bot_name} silently to {tag}"))
 }
 
-fn update_bot_silent_sync(game: String) -> Result<String, String> {
+fn update_bot_silent_sync(game: String, mirror: Option<String>) -> Result<String, String> {
+    let mirror_ref = mirror.as_deref();
     match game.as_str() {
         "ZenlessZoneZero" => {
             let dir = find_onedragon_dir()
                 .ok_or_else(|| "OneDragon folder not found.".to_string())?;
             let dir_str = dir.to_string_lossy().to_string();
 
-            // Fetch latest tags/branches silently
-            let fetch = hidden_cmd("git")
-                .args(["-C", &dir_str, "fetch", "--tags", "--force", "origin"])
-                .output()
-                .map_err(|e| format!("Failed to run git fetch for OneDragon: {e}"))?;
+            // Fetch latest tags/branches silently (optionally via mirror URL)
+            let remote_url = apply_mirror_url(
+                "https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon.git",
+                mirror_ref,
+            );
+            let fetch = if mirror_ref.is_some() && mirror_ref != Some("github") {
+                hidden_cmd("git")
+                    .args(["-C", &dir_str, "fetch", "--tags", "--force", &remote_url])
+                    .output()
+            } else {
+                hidden_cmd("git")
+                    .args(["-C", &dir_str, "fetch", "--tags", "--force", "origin"])
+                    .output()
+            }
+            .map_err(|e| format!("Failed to run git fetch for OneDragon: {e}"))?;
             if !fetch.status.success() {
                 let err = String::from_utf8_lossy(&fetch.stderr).trim().to_string();
                 return Err(format!("OneDragon git fetch failed: {err}"));
@@ -634,6 +658,7 @@ fn update_bot_silent_sync(game: String) -> Result<String, String> {
                 "March7th Assistant.exe",
                 |name| name.eq_ignore_ascii_case("update.7z"),
                 &["config.yaml", "logs"],
+                mirror_ref,
             )
         }
         "GenshinImpact" => {
@@ -648,6 +673,7 @@ fn update_bot_silent_sync(game: String) -> Result<String, String> {
                 "BetterGI.exe",
                 |name| name.to_lowercase().ends_with(".7z"),
                 &["User", "log"],
+                mirror_ref,
             )
         }
         _ => Err(format!("Unknown game: {game}")),
@@ -695,17 +721,35 @@ fn launch_bot_updater_gui_sync(game: String) -> Result<String, String> {
 pub async fn launch_bot_updater(
     game: String,
     method: Option<String>,
+    mirror: Option<String>,
 ) -> Result<String, String> {
     let use_launcher = method.as_deref() == Some("launcher");
     tauri::async_runtime::spawn_blocking(move || {
         if use_launcher {
             launch_bot_updater_gui_sync(game)
         } else {
-            update_bot_silent_sync(game)
+            update_bot_silent_sync(game, mirror)
         }
     })
     .await
     .map_err(|e| format!("Update task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn set_process_low_priority(low: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let pid = std::process::id();
+        let prio = if low { "BelowNormal" } else { "Normal" };
+        let cmd = format!(
+            "try {{ (Get-Process -Id {pid}).PriorityClass = '{prio}' }} catch {{}}"
+        );
+        let _ = hidden_cmd("powershell.exe")
+            .args(["-NoProfile", "-Command", &cmd])
+            .output();
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 fn format_shot_stamp(stem: &str, prefix: &str) -> String {
@@ -1393,7 +1437,7 @@ pub async fn cleanup_processes() -> Result<String, String> {
         .map_err(|e| format!("Task failed: {e}"))?
 }
 
-fn cleanup_processes_sync() -> Result<String, String> {
+pub(crate) fn cleanup_processes_sync() -> Result<String, String> {
     if !Path::new(RUNNER_SCRIPT).exists() {
         return Err(format!("Runner script not found at {RUNNER_SCRIPT}"));
     }

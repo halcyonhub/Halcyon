@@ -1,16 +1,31 @@
 import { createContext, useContext } from "react";
 
 export type BotUpdateMethod = "silent" | "launcher";
+export type WindowSizePreset = "default" | "small";
+export type BotUpdateMirror = "github" | "ghproxy" | "custom";
+export type NotificationDelivery = "tray" | "toast";
 
 export interface AppPreferences {
   // Behavior
   checkUpdatesOnLaunch: boolean;
   autoTranslateNotes: boolean;
   notifyOnFinish: boolean;
+  notificationDelivery: NotificationDelivery;
   minimizeToTrayOnClose: boolean;
+  lowerResourceUsageDuringRun: boolean;
   botUpdateMethod: BotUpdateMethod;
+  botUpdateMirror: BotUpdateMirror;
+  customMirrorUrl: string;
+  shortcutsEnabled: boolean;
 
-  // Appearance
+  // Discord Rich Presence
+  discordRpcEnabled: boolean;
+  discordRpcShowGame: boolean;
+  discordRpcShowIdle: boolean;
+  discordRpcClientId: string;
+
+  // Appearance & Window
+  windowSize: WindowSizePreset;
   showThemeToggleInTitlebar: boolean;
 
   // Performance & Visual Effects
@@ -27,9 +42,20 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   checkUpdatesOnLaunch: true,
   autoTranslateNotes: true,
   notifyOnFinish: true,
+  notificationDelivery: "tray",
   minimizeToTrayOnClose: true,
+  lowerResourceUsageDuringRun: true,
   botUpdateMethod: "silent",
+  botUpdateMirror: "github",
+  customMirrorUrl: "",
+  shortcutsEnabled: true,
 
+  discordRpcEnabled: false,
+  discordRpcShowGame: true,
+  discordRpcShowIdle: false,
+  discordRpcClientId: "",
+
+  windowSize: "default",
   showThemeToggleInTitlebar: false,
 
   lowPerformanceMode: false,
@@ -51,13 +77,16 @@ export interface EffectiveVisualPrefs {
   highDpiCanvas: boolean;
 }
 
-export function resolveVisualPrefs(prefs: AppPreferences): EffectiveVisualPrefs {
-  if (prefs.lowPerformanceMode) {
+export function resolveVisualPrefs(
+  prefs: AppPreferences,
+  isRunningGame = false
+): EffectiveVisualPrefs {
+  if (prefs.lowPerformanceMode || (prefs.lowerResourceUsageDuringRun && isRunningGame)) {
     return {
       lowPerformanceMode: true,
       shimmerAsciiArt: false,
-      showBrailleArt: false,
-      showDitherTextures: false,
+      showBrailleArt: !prefs.lowPerformanceMode && prefs.showBrailleArt,
+      showDitherTextures: !prefs.lowPerformanceMode && prefs.showDitherTextures,
       enableBackdropBlur: false,
       enableAnimations: false,
       highDpiCanvas: false,

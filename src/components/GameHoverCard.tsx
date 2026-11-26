@@ -6,7 +6,6 @@ import {
   Cpu,
   Layers,
   Monitor,
-  Pin,
   XCircle,
 } from "lucide-react";
 import inteyvatImg from "../assets/inteyvat.png";
@@ -70,7 +69,6 @@ interface GameHoverCardProps {
   updateInfo?: BotUpdateInfo;
   hoyolabNotes?: HoyolabNotesResponse | null;
   isRunning: boolean;
-  isPinned: boolean;
   todayStatus?: "success" | "failed";
 }
 
@@ -82,7 +80,6 @@ export function GameHoverCard({
   updateInfo,
   hoyolabNotes,
   isRunning,
-  isPinned,
   todayStatus,
 }: GameHoverCardProps) {
   // Clamp vertically so the card never clips past the bottom of the window
@@ -300,11 +297,6 @@ export function GameHoverCard({
                 </span>
               </div>
             )}
-
-            <div className="flex items-center gap-2 min-w-0 text-[var(--text-subtle)]">
-              <Pin className="h-3.5 w-3.5 shrink-0" />
-              <span>{isPinned ? "Pinned to Overview" : "Not pinned to Overview"}</span>
-            </div>
 
             {hoyolabNotes?.connected && (
               <div className="pt-1">

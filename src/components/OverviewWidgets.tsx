@@ -1,0 +1,1086 @@
+import { useEffect, useState } from "react";
+import {
+  Gamepad2,
+  Sparkles,
+  Workflow,
+  Timer,
+  CheckCircle2,
+  ShieldCheck,
+  Image as ImageIcon,
+  History,
+  StickyNote,
+  Plus,
+  Check,
+  X,
+  Play,
+  Star,
+  RefreshCw,
+  ArrowUpRight,
+  RotateCcw,
+  Trash2,
+} from "lucide-react";
+import { DitherTexture } from "./DitherTexture";
+import { SegmentedControl } from "./SegmentedControl";
+import { ThinkingOrb } from "./ThinkingOrb";
+import { getRoutineColor, getRoutineIconComponent } from "../lib/routineIcons";
+import type { GridWidgetItem } from "../lib/overviewGrid";
+import type {
+  BotUpdateInfo,
+  EnvironmentScan,
+  HoyolabNotesResponse,
+  RoutineDocument,
+  RunHistoryResponse,
+} from "../lib/tauri";
+import { GAMES, GAME_LIST, cn, formatDuration, type GameId } from "../lib/utils";
+
+export type OverviewWidgetId =
+  | "game_genshin"
+  | "game_hsr"
+  | "game_zzz"
+  | "stamina_tracker"
+  | "quick_routines"
+  | "reset_countdowns"
+  | "today_progress"
+  | "bot_health"
+  | "captures"
+  | "recent_runs"
+  | "quick_notes";
+
+export type OverviewWidgetInstance = GridWidgetItem;
+
+export interface WidgetCatalogEntry {
+  id: OverviewWidgetId;
+  title: string;
+  description: string;
+  category: "Games & Stats" | "Automation" | "Utilities";
+  defaultW: number;
+  defaultH: number;
+  minW: number;
+  maxW: number;
+  minH: number;
+  maxH: number;
+  accent: string;
+}
+
+export const GAME_WIDGET_TO_ID: Partial<Record<OverviewWidgetId, GameId>> = {
+  game_genshin: "GenshinImpact",
+  game_hsr: "StarRail",
+  game_zzz: "ZenlessZoneZero",
+};
+
+export function gameIdToWidgetId(gameId: GameId): OverviewWidgetId {
+  if (gameId === "GenshinImpact") return "game_genshin";
+  if (gameId === "StarRail") return "game_hsr";
+  return "game_zzz";
+}
+
+export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
+  {
+    id: "game_genshin",
+    title: "Genshin Impact",
+    description: "BetterGI game widget with Braille art, HoYoLAB resin, last run status, and quick launch.",
+    category: "Games & Stats",
+    defaultW: 2,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#e5b84b",
+  },
+  {
+    id: "game_hsr",
+    title: "Honkai: Star Rail",
+    description: "March7thAssistant game widget with Braille art, Trailblaze Power, status, and quick launch.",
+    category: "Games & Stats",
+    defaultW: 2,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#a78bfa",
+  },
+  {
+    id: "game_zzz",
+    title: "Zenless Zone Zero",
+    description: "OneDragon game widget with Braille art, Battery Charge, status, and quick launch.",
+    category: "Games & Stats",
+    defaultW: 2,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#74d680",
+  },
+  {
+    id: "stamina_tracker",
+    title: "HoYoLAB Stamina & Resin",
+    description: "Live Resin, Trailblaze Power, and Battery Charge progress bars with recovery timers.",
+    category: "Games & Stats",
+    defaultW: 3,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#60a5fa",
+  },
+  {
+    id: "quick_routines",
+    title: "Quick Routines",
+    description: "One-click launch cards for your saved Visual Routines and weekly presets.",
+    category: "Automation",
+    defaultW: 3,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#a78bfa",
+  },
+  {
+    id: "reset_countdowns",
+    title: "Server Reset Countdowns",
+    description: "Live countdowns to daily & weekly resets across Asia, America, and Europe servers.",
+    category: "Utilities",
+    defaultW: 3,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#2dd4bf",
+  },
+  {
+    id: "today_progress",
+    title: "Today's Completion",
+    description: "At-a-glance daily completion ring, total automation time today, and per-game badges.",
+    category: "Games & Stats",
+    defaultW: 3,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#10b981",
+  },
+  {
+    id: "bot_health",
+    title: "Bot Health & Updates",
+    description: "Checks installed bots, runner script availability, and pending bot updates.",
+    category: "Automation",
+    defaultW: 3,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#f59e0b",
+  },
+  {
+    id: "captures",
+    title: "Latest Completion Captures",
+    description: "Most recent completion screenshots from Genshin, Star Rail, and ZZZ.",
+    category: "Games & Stats",
+    defaultW: 6,
+    defaultH: 1,
+    minW: 3,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#74d680",
+  },
+  {
+    id: "recent_runs",
+    title: "Recent Runs",
+    description: "History feed of your latest daily & routine executions with instant log access.",
+    category: "Automation",
+    defaultW: 6,
+    defaultH: 2,
+    minW: 3,
+    maxW: 6,
+    minH: 1,
+    maxH: 3,
+    accent: "#94a3b8",
+  },
+  {
+    id: "quick_notes",
+    title: "Farming Checklist & Notes",
+    description: "Quick persistent checklist for domains, weekly bosses, and banner pull goals.",
+    category: "Utilities",
+    defaultW: 3,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#f472b6",
+  },
+];
+
+export const DEFAULT_OVERVIEW_WIDGETS: OverviewWidgetInstance[] = [
+  { id: "game_genshin", x: 0, y: 0, w: 2, h: 1 },
+  { id: "game_hsr", x: 2, y: 0, w: 2, h: 1 },
+  { id: "game_zzz", x: 4, y: 0, w: 2, h: 1 },
+  { id: "quick_routines", x: 0, y: 1, w: 3, h: 1 },
+  { id: "reset_countdowns", x: 3, y: 1, w: 3, h: 1 },
+  { id: "captures", x: 0, y: 2, w: 6, h: 1 },
+  { id: "recent_runs", x: 0, y: 3, w: 6, h: 2 },
+];
+
+export function widgetIcon(id: OverviewWidgetId) {
+  switch (id) {
+    case "game_genshin":
+    case "game_hsr":
+    case "game_zzz":
+      return Gamepad2;
+    case "stamina_tracker":
+      return Sparkles;
+    case "quick_routines":
+      return Workflow;
+    case "reset_countdowns":
+      return Timer;
+    case "today_progress":
+      return CheckCircle2;
+    case "bot_health":
+      return ShieldCheck;
+    case "captures":
+      return ImageIcon;
+    case "recent_runs":
+      return History;
+    case "quick_notes":
+      return StickyNote;
+  }
+}
+
+/* ===========================
+   INTUITIVE ADD WIDGET GALLERY MODAL
+=========================== */
+
+interface AddWidgetModalProps {
+  open: boolean;
+  activeWidgets: OverviewWidgetInstance[];
+  onAdd: (id: OverviewWidgetId) => void;
+  onRemove: (id: OverviewWidgetId) => void;
+  onResetDefaults: () => void;
+  onClose: () => void;
+}
+
+export function AddWidgetModal({
+  open,
+  activeWidgets,
+  onAdd,
+  onRemove,
+  onResetDefaults,
+  onClose,
+}: AddWidgetModalProps) {
+  const [cat, setCat] = useState<"All" | "Games & Stats" | "Automation" | "Utilities">("All");
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const activeSet = new Set(activeWidgets.map((w) => w.id));
+  const filtered = WIDGET_CATALOG.filter(
+    (w) => cat === "All" || w.category === cat
+  );
+
+  return (
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-[65] flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="animate-modal-enter relative flex max-h-[82vh] w-full max-w-[680px] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-sidebar)] shadow-2xl"
+      >
+        <DitherTexture
+          variant="sidebar"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-32 w-full opacity-70"
+        />
+        {/* Header */}
+        <div className="relative z-10 flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-3.5">
+          <div>
+            <h2 className="text-[14.5px] font-medium text-[var(--text-primary)]">
+              Add widgets to Overview
+            </h2>
+            <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+              Click any widget to add or remove it from your dashboard grid.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close widget gallery"
+            className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Category Filter */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/55 px-5 py-2.5">
+          <SegmentedControl
+            value={cat}
+            onChange={setCat}
+            variant="primary"
+            options={[
+              { id: "All", label: "All" },
+              { id: "Games & Stats", label: "Games & Stats" },
+              { id: "Automation", label: "Automation" },
+              { id: "Utilities", label: "Utilities" },
+            ]}
+          />
+          <button
+            type="button"
+            onClick={onResetDefaults}
+            className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span>Reset default layout</span>
+          </button>
+        </div>
+
+        {/* Visual 2-Column Widget Picker Grid */}
+        <div className="flex-1 overflow-y-auto p-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {filtered.map((item) => {
+              const Icon = widgetIcon(item.id);
+              const isAdded = activeSet.has(item.id);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => (isAdded ? onRemove(item.id) : onAdd(item.id))}
+                  className={cn(
+                    "btn-press card-interactive group flex flex-col justify-between rounded-xl border p-3.5 text-left transition-colors",
+                    isAdded
+                      ? "border-[var(--border-strong)] bg-[var(--bg-elevated)]/80"
+                      : "border-[var(--border-hairline)] bg-[var(--bg-canvas)]/65 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]/60"
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)]"
+                        style={{ color: item.accent }}
+                      >
+                        <Icon className="h-4 w-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+                          {item.title}
+                        </div>
+                        <div className="text-[10.5px] text-[var(--text-subtle)]">
+                          {item.category} ·{" "}
+                          <span className="font-mono-tech">
+                            {item.defaultW}×{item.defaultH}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <span
+                      className={cn(
+                        "inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium border",
+                        isAdded
+                          ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-500"
+                          : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] group-hover:border-[var(--border-strong)] group-hover:text-[var(--text-primary)]"
+                      )}
+                    >
+                      {isAdded ? (
+                        <>
+                          <Check className="h-3 w-3" />
+                          <span>Added</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="h-3 w-3" />
+                          <span>Add</span>
+                        </>
+                      )}
+                    </span>
+                  </div>
+
+                  <p className="mt-2.5 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+                    {item.description}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ===========================
+   INDIVIDUAL NEW WIDGETS
+=========================== */
+
+function formatRecoveryEta(sec: number): string {
+  if (sec <= 0) return "Full";
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return h > 0 ? `${h}h ${m}m to full` : `${m}m to full`;
+}
+
+export function StaminaTrackerWidget({
+  notes,
+  syncing,
+  onRefresh,
+  onOpenSettings,
+}: {
+  notes: HoyolabNotesResponse | null;
+  syncing: boolean;
+  onRefresh: () => void;
+  onOpenSettings: () => void;
+}) {
+  if (!notes?.connected) {
+    return (
+      <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 flex flex-col justify-between h-full">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-3.5 w-3.5 text-sky-400" />
+            <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
+              HoYoLAB Stamina &amp; Resin
+            </h3>
+          </div>
+        </div>
+        <div className="my-4 text-center">
+          <p className="text-[12px] text-[var(--text-muted)]">
+            Connect HoYoLAB in Settings to see live Resin, Trailblaze Power, and Battery Charge here.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="btn-press mt-2.5 inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 text-[11.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <span>Connect HoYoLAB</span>
+            <ArrowUpRight className="h-3 w-3" />
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const rows = [
+    notes.genshin && {
+      id: "GenshinImpact" as GameId,
+      label: "Original Resin",
+      cur: notes.genshin.current_resin,
+      max: notes.genshin.max_resin,
+      eta: formatRecoveryEta(notes.genshin.resin_recovery_time),
+      extra: `${notes.genshin.finished_task_num}/${notes.genshin.total_task_num} comm.`,
+    },
+    notes.star_rail && {
+      id: "StarRail" as GameId,
+      label: "Trailblaze Power",
+      cur: notes.star_rail.current_stamina,
+      max: notes.star_rail.max_stamina,
+      eta: formatRecoveryEta(notes.star_rail.stamina_recover_time),
+      extra: `${notes.star_rail.current_train_score}/${notes.star_rail.max_train_score} train`,
+    },
+    notes.zzz && {
+      id: "ZenlessZoneZero" as GameId,
+      label: "Battery Charge",
+      cur: notes.zzz.energy_current,
+      max: notes.zzz.energy_max,
+      eta: formatRecoveryEta(notes.zzz.energy_restore_sec),
+      extra: `${notes.zzz.vitality_current}/${notes.zzz.vitality_max} eng.`,
+    },
+  ].filter(Boolean) as Array<{
+    id: GameId;
+    label: string;
+    cur: number;
+    max: number;
+    eta: string;
+    extra: string;
+  }>;
+
+  return (
+    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 h-full flex flex-col overflow-hidden">
+      <div className="flex items-center justify-between mb-3 shrink-0">
+        <div className="flex items-center gap-2">
+          <Sparkles className="h-3.5 w-3.5 text-sky-400" />
+          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
+            Stamina &amp; Resin
+          </h3>
+        </div>
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={syncing}
+          title="Refresh HoYoLAB notes"
+          className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+        >
+          <RefreshCw className={cn("h-3 w-3", syncing ? "animate-spin" : "")} />
+        </button>
+      </div>
+
+      <div className="space-y-3 flex-1 overflow-y-auto pr-0.5">
+        {rows.map((r) => {
+          const meta = GAMES[r.id];
+          const pct = Math.min(100, Math.round((r.cur / Math.max(1, r.max)) * 100));
+          return (
+            <div key={r.id}>
+              <div className="flex items-center justify-between text-[11.5px]">
+                <span className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                  <span
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{ backgroundColor: meta.accent }}
+                  />
+                  <span>{meta.shortName}</span>
+                  <span className="text-[10.5px] font-normal text-[var(--text-subtle)]">
+                    · {r.extra}
+                  </span>
+                </span>
+                <span className="font-mono-tech text-[11.5px] text-[var(--text-secondary)]">
+                  {r.cur}/{r.max}
+                </span>
+              </div>
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+                <div
+                  className="h-full rounded-full transition-[width] duration-300"
+                  style={{ width: `${pct}%`, backgroundColor: meta.accent }}
+                />
+              </div>
+              <div className="mt-0.5 text-right font-mono-tech text-[10px] text-[var(--text-subtle)]">
+                {r.eta}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function QuickRoutinesWidget({
+  routines,
+  isRunning,
+  onRunRoutine,
+  onOpenRoutines,
+}: {
+  routines: RoutineDocument[];
+  isRunning: boolean;
+  onRunRoutine: (id: string) => void;
+  onOpenRoutines: () => void;
+}) {
+  return (
+    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 h-full flex flex-col">
+      <div className="flex items-center justify-between mb-3">
+        <div className="flex items-center gap-2">
+          <Workflow className="h-3.5 w-3.5 text-violet-400" />
+          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
+            Quick Routines
+          </h3>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenRoutines}
+          className="btn-press inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+        >
+          <span>Open builder</span>
+          <ArrowUpRight className="h-3 w-3" />
+        </button>
+      </div>
+
+      <div className="space-y-2 flex-1 overflow-y-auto pr-0.5">
+        {routines.slice(0, 4).map((r) => {
+          const trig = r.nodes.find((n) => n.type === "trigger");
+          const mode = (trig?.data?.mode as string) || "manual";
+          const time = (trig?.data?.time as string) || "04:00";
+          const gameCount = r.nodes.filter((n) => n.type === "game").length;
+          const RIcon = getRoutineIconComponent(r.icon);
+          const rColor = getRoutineColor(r.color);
+          return (
+            <div
+              key={r.id}
+              className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 px-3 py-2"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border"
+                  style={{
+                    borderColor: `${rColor}44`,
+                    backgroundColor: `${rColor}18`,
+                    color: rColor,
+                  }}
+                >
+                  <RIcon className="h-3.5 w-3.5" />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                      {r.name}
+                    </span>
+                    {r.isDefault && (
+                      <Star className="h-3 w-3 shrink-0 text-amber-400 fill-amber-400" />
+                    )}
+                  </div>
+                  <div className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
+                    {gameCount} game{gameCount === 1 ? "" : "s"} ·{" "}
+                    {mode === "manual"
+                      ? "Manual"
+                      : mode === "logon"
+                      ? "At sign-in"
+                      : `Sched ${time}`}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() => onRunRoutine(r.id)}
+                className="btn-press inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <Play className="h-2.5 w-2.5 fill-current" />
+                <span>Run</span>
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+const SERVER_OFFSETS: Record<string, { label: string; utcOffsetHours: number }> = {
+  asia: { label: "Asia / SAR", utcOffsetHours: 8 },
+  america: { label: "America", utcOffsetHours: -5 },
+  europe: { label: "Europe", utcOffsetHours: 1 },
+};
+
+function computeResetRemaining(utcOffsetHours: number) {
+  // HoYo daily reset is 04:00 server time; weekly reset is Monday 04:00 server time
+  const nowMs = Date.now();
+  const offsetMs = utcOffsetHours * 3600 * 1000;
+  const serverNow = new Date(nowMs + offsetMs);
+
+  const nextDaily = new Date(serverNow);
+  nextDaily.setUTCHours(4, 0, 0, 0);
+  if (nextDaily.getTime() <= serverNow.getTime()) {
+    nextDaily.setUTCDate(nextDaily.getUTCDate() + 1);
+  }
+  const dailyDiffSec = Math.max(
+    0,
+    Math.floor((nextDaily.getTime() - serverNow.getTime()) / 1000)
+  );
+
+  // Weekly: Monday (1) 04:00 server time
+  const nextWeekly = new Date(nextDaily);
+  const dow = nextWeekly.getUTCDay(); // 0=Sun, 1=Mon
+  const daysToMon = (8 - dow) % 7;
+  if (daysToMon > 0) {
+    nextWeekly.setUTCDate(nextWeekly.getUTCDate() + daysToMon);
+  }
+  const weeklyDiffSec = Math.max(
+    0,
+    Math.floor((nextWeekly.getTime() - serverNow.getTime()) / 1000)
+  );
+
+  const fmtHms = (s: number) => {
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+  };
+  const wDays = Math.floor(weeklyDiffSec / 86400);
+  const wHours = Math.floor((weeklyDiffSec % 86400) / 3600);
+
+  return {
+    daily: fmtHms(dailyDiffSec),
+    weekly: `${wDays}d ${wHours}h`,
+  };
+}
+
+export function ResetCountdownsWidget() {
+  const [region, setRegion] = useState<"asia" | "america" | "europe">(() => {
+    const saved = localStorage.getItem("halcyon.widget.serverRegion");
+    if (saved === "asia" || saved === "america" || saved === "europe") return saved;
+    return "asia";
+  });
+  const [tick, setTick] = useState(0);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setTick((t) => t + 1), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  void tick;
+  const info = SERVER_OFFSETS[region];
+  const { daily, weekly } = computeResetRemaining(info.utcOffsetHours);
+
+  return (
+    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 h-full flex flex-col justify-between">
+      <div className="flex items-center justify-between gap-2 mb-3">
+        <div className="flex items-center gap-2">
+          <Timer className="h-3.5 w-3.5 text-teal-400" />
+          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
+            Server Resets
+          </h3>
+        </div>
+        <div className="flex items-center gap-1">
+          {(["asia", "america", "europe"] as const).map((r) => (
+            <button
+              key={r}
+              type="button"
+              onClick={() => {
+                setRegion(r);
+                localStorage.setItem("halcyon.widget.serverRegion", r);
+              }}
+              className={cn(
+                "btn-press rounded-md px-2 py-0.5 text-[10.5px] font-medium uppercase",
+                region === r
+                  ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                  : "text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
+              )}
+            >
+              {r === "asia" ? "Asia" : r === "america" ? "NA" : "EU"}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2.5">
+        <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-3">
+          <div className="text-[10.5px] uppercase tracking-[0.05em] text-[var(--text-subtle)]">
+            Daily Reset (04:00)
+          </div>
+          <div className="font-mono-tech mt-1 text-[18px] font-semibold tracking-tight text-[var(--text-primary)]">
+            {daily}
+          </div>
+        </div>
+        <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-3">
+          <div className="text-[10.5px] uppercase tracking-[0.05em] text-[var(--text-subtle)]">
+            Weekly Reset (Mon)
+          </div>
+          <div className="font-mono-tech mt-1 text-[18px] font-semibold tracking-tight text-[var(--text-primary)]">
+            {weekly}
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-2.5 text-[11px] text-[var(--text-subtle)]">
+        Applies to Genshin Impact, Honkai: Star Rail &amp; ZZZ ({info.label}).
+      </div>
+    </div>
+  );
+}
+
+export function TodayProgressWidget({
+  enabledGames,
+  history,
+}: {
+  enabledGames: GameId[];
+  history: RunHistoryResponse;
+}) {
+  const now = new Date();
+  const isToday = (iso?: string | null) => {
+    if (!iso) return false;
+    const d = new Date(iso);
+    return (
+      !Number.isNaN(d.getTime()) &&
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate()
+    );
+  };
+
+  const todayMap: Partial<Record<GameId, { ok: boolean; sec: number }>> = {};
+  const allRuns = [...(history.latest ? [history.latest] : []), ...history.runs];
+  for (const run of allRuns) {
+    if (!isToday(run.timestamp)) continue;
+    for (const r of run.results) {
+      const id = r.game as GameId;
+      if (!(id in GAMES) || todayMap[id]) continue;
+      todayMap[id] = { ok: r.status === "success", sec: r.duration_sec ?? 0 };
+    }
+  }
+
+  const activeList = GAME_LIST.filter((g) => enabledGames.includes(g.id));
+  const doneCount = activeList.filter((g) => todayMap[g.id]?.ok).length;
+  const totalSec = Object.values(todayMap).reduce((s, x) => s + (x?.sec ?? 0), 0);
+  const pct =
+    activeList.length > 0 ? Math.round((doneCount / activeList.length) * 100) : 0;
+
+  return (
+    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 h-full flex flex-col justify-between">
+      <div className="flex items-center justify-between mb-3">
+        <div className="flex items-center gap-2">
+          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
+            Today&apos;s Completion
+          </h3>
+        </div>
+        <span className="font-mono-tech text-[11.5px] text-[var(--text-muted)]">
+          {totalSec > 0 ? formatDuration(totalSec) : "0s"}
+        </span>
+      </div>
+
+      <div className="flex items-center gap-4">
+        <div className="relative flex h-14 w-14 shrink-0 items-center justify-center">
+          <svg className="h-14 w-14 -rotate-90" viewBox="0 0 48 48">
+            <circle
+              cx="24"
+              cy="24"
+              r="20"
+              fill="none"
+              stroke="var(--bg-elevated)"
+              strokeWidth="4"
+            />
+            <circle
+              cx="24"
+              cy="24"
+              r="20"
+              fill="none"
+              stroke="#10b981"
+              strokeWidth="4"
+              strokeLinecap="round"
+              strokeDasharray={`${(pct / 100) * 125.6} 125.6`}
+            />
+          </svg>
+          <span className="font-mono-tech absolute text-[12px] font-semibold text-[var(--text-primary)]">
+            {pct}%
+          </span>
+        </div>
+
+        <div className="min-w-0 flex-1 space-y-1.5">
+          {activeList.map((g) => {
+            const st = todayMap[g.id];
+            return (
+              <div
+                key={g.id}
+                className="flex items-center justify-between text-[11.5px]"
+              >
+                <span className="flex items-center gap-1.5 text-[var(--text-secondary)] truncate">
+                  <span
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{ backgroundColor: g.accent }}
+                  />
+                  <span>{g.shortName}</span>
+                </span>
+                <span
+                  className={cn(
+                    "font-mono-tech text-[10.5px]",
+                    st?.ok
+                      ? "text-emerald-500"
+                      : st
+                      ? "text-amber-500"
+                      : "text-[var(--text-subtle)]"
+                  )}
+                >
+                  {st?.ok ? "Done" : st ? "Check" : "Pending"}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function BotHealthWidget({
+  scan,
+  updates,
+  onOpenUpdates,
+}: {
+  scan: EnvironmentScan | null;
+  updates: BotUpdateInfo[] | null;
+  onOpenUpdates: () => void;
+}) {
+  const availUpdates = updates?.filter((u) => u.update_available).length ?? 0;
+
+  return (
+    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 h-full flex flex-col justify-between">
+      <div className="flex items-center justify-between mb-3">
+        <div className="flex items-center gap-2">
+          <ShieldCheck className="h-3.5 w-3.5 text-amber-400" />
+          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
+            Bot Health &amp; Updates
+          </h3>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenUpdates}
+          className="btn-press inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+        >
+          <span>{availUpdates > 0 ? `${availUpdates} update${availUpdates === 1 ? "" : "s"}` : "Updates"}</span>
+          <ArrowUpRight className="h-3 w-3" />
+        </button>
+      </div>
+
+      <div className="space-y-1.5">
+        {GAME_LIST.map((g) => {
+          const probe = scan?.games.find((p) => p.id === g.id);
+          const upd = updates?.find((u) => u.id === g.id);
+          return (
+            <div
+              key={g.id}
+              className="flex items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/65 px-3 py-1.5 text-[11.5px]"
+            >
+              <span className="flex items-center gap-2 text-[var(--text-primary)]">
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: g.accent }}
+                />
+                <span>{g.botName}</span>
+              </span>
+              <span
+                className={cn(
+                  "font-mono-tech text-[10.5px]",
+                  !probe?.bot_detected
+                    ? "text-rose-400"
+                    : upd?.update_available
+                    ? "text-amber-400"
+                    : "text-emerald-500"
+                )}
+              >
+                {!probe
+                  ? "Scanning..."
+                  : !probe.bot_detected
+                  ? "Missing"
+                  : upd?.update_available
+                  ? `Update ${upd.latest_version ?? ""}`
+                  : "Ready"}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+interface ChecklistItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+const STORAGE_NOTES = "halcyon.widget.checklist.v1";
+
+export function QuickNotesWidget() {
+  const [items, setItems] = useState<ChecklistItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_NOTES);
+      if (raw) return JSON.parse(raw) as ChecklistItem[];
+    } catch {
+      // ignore
+    }
+    return [
+      { id: "1", text: "Check weekly bosses before Monday reset", done: false },
+      { id: "2", text: "Spend HoYoLAB overflow resin / battery", done: false },
+    ];
+  });
+  const [draft, setDraft] = useState("");
+
+  const persist = (next: ChecklistItem[]) => {
+    setItems(next);
+    localStorage.setItem(STORAGE_NOTES, JSON.stringify(next));
+  };
+
+  const addItem = () => {
+    const t = draft.trim();
+    if (!t) return;
+    persist([...items, { id: String(Date.now()), text: t, done: false }]);
+    setDraft("");
+  };
+
+  return (
+    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 h-full flex flex-col">
+      <div className="flex items-center justify-between mb-2.5">
+        <div className="flex items-center gap-2">
+          <StickyNote className="h-3.5 w-3.5 text-pink-400" />
+          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
+            Farming Checklist
+          </h3>
+        </div>
+        <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
+          {items.filter((i) => i.done).length}/{items.length}
+        </span>
+      </div>
+
+      <div className="flex-1 space-y-1.5 max-h-[126px] overflow-y-auto pr-0.5">
+        {items.map((item) => (
+          <div
+            key={item.id}
+            className="group flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 px-2.5 py-1.5 text-[11.5px]"
+          >
+            <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={item.done}
+                onChange={() =>
+                  persist(
+                    items.map((x) =>
+                      x.id === item.id ? { ...x, done: !x.done } : x
+                    )
+                  )
+                }
+                className="h-3.5 w-3.5 shrink-0 accent-emerald-500"
+              />
+              <span
+                className={cn(
+                  "truncate",
+                  item.done
+                    ? "line-through text-[var(--text-subtle)]"
+                    : "text-[var(--text-secondary)]"
+                )}
+              >
+                {item.text}
+              </span>
+            </label>
+            <button
+              type="button"
+              onClick={() => persist(items.filter((x) => x.id !== item.id))}
+              aria-label="Remove item"
+              className="opacity-0 group-hover:opacity-100 text-[var(--text-subtle)] hover:text-rose-400"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          </div>
+        ))}
+      </div>
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          addItem();
+        }}
+        className="mt-2.5 flex items-center gap-1.5"
+      >
+        <input
+          type="text"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder="Add farming goal..."
+          className="h-7 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+        />
+        <button
+          type="submit"
+          aria-label="Add checklist item"
+          className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+      </form>
+    </div>
+  );
+}
+
+export function LiveRunPillOrb({ color }: { color: string }) {
+  return <ThinkingOrb variant="braille" color={color} />;
+}

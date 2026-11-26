@@ -1,0 +1,234 @@
+import type { DomainOption, SelectOption } from "../components/HalcyonSelect";
+
+/* ===========================
+   GENSHIN IMPACT DOMAINS (BetterGI — exact names from tp.json)
+=========================== */
+
+export const GENSHIN_DOMAINS: DomainOption[] = [
+  // Artifact Domains (BlessDomain) — newest first
+  { value: "逆悬的冰河", label: "Inverted Glacier", drops: "Snezhnaya Artifact Domain (逆悬的冰河)", category: "Artifacts" },
+  { value: "山风的荆冕", label: "Crown of Mountain Winds", drops: "Mondstadt Artifact Domain (山风的荆冕)", category: "Artifacts" },
+  { value: "月童的库藏", label: "Moonchild's Treasury", drops: "Nod-Krai Artifact Domain (月童的库藏)", category: "Artifacts" },
+  { value: "霜凝的机枢", label: "Frost-Forged Machinery", drops: "Nod-Krai Artifact Domain (霜凝的机枢)", category: "Artifacts" },
+  { value: "荒废砌造坞", label: "Derelict Masonry Dock", drops: "Long Night's Oath · Finale of the Deep Galleries", category: "Artifacts" },
+  { value: "虹灵的净土", label: "Sanctum of Rainbow Spirits", drops: "Obsidian Codex · Scroll of the Hero of Cinder City", category: "Artifacts" },
+  { value: "褪色的剧场", label: "Faded Theater", drops: "Fragment of Harmonic Whimsy · Unfinished Reverie", category: "Artifacts" },
+  { value: "临瀑之城", label: "Waterfall Wen", drops: "Song of Days Past · Nighttime Whispers", category: "Artifacts" },
+  { value: "罪祸的终末", label: "Denouement of Sin", drops: "Marechaussee Hunter · Golden Troupe", category: "Artifacts" },
+  { value: "熔铁的孤塞", label: "Molten Iron Fortress", drops: "Nymph's Dream · Vourukasha's Glow", category: "Artifacts" },
+  { value: "赤金的城墟", label: "City of Gold", drops: "Desert Pavilion Chronicle · Flower of Paradise Lost", category: "Artifacts" },
+  { value: "缘觉塔", label: "Spire of Solitary Enlightenment", drops: "Deepwood Memories · Gilded Dreams", category: "Artifacts" },
+  { value: "岩中幽谷", label: "The Lost Valley", drops: "Vermillion Hereafter · Echoes of an Offering", category: "Artifacts" },
+  { value: "沉眠之庭", label: "Slumbering Court", drops: "Husk of Opulent Dreams · Ocean-Hued Clam", category: "Artifacts" },
+  { value: "椛染之庭", label: "Momiji-Dyed Court", drops: "Emblem of Severed Fate · Shimenawa's Reminiscence", category: "Artifacts" },
+  { value: "山脊守望", label: "Ridge Watch", drops: "Tenacity of the Millelith · Pale Flame", category: "Artifacts" },
+  { value: "芬德尼尔之顶", label: "Peak of Vindagnyr", drops: "Blizzard Strayer · Heart of Depth", category: "Artifacts" },
+  { value: "华池岩岫", label: "Clear Pool and Mountain Cavern", drops: "Bloodstained Chivalry · Noblesse Oblige", category: "Artifacts" },
+  { value: "无妄引咎密宫", label: "Hidden Palace of Zhou Formula", drops: "Crimson Witch of Flames · Lavawalker", category: "Artifacts" },
+  { value: "孤云凌霄之处", label: "Domain of Guyun", drops: "Archaic Petra · Retracing Bolide", category: "Artifacts" },
+  { value: "铭记之谷", label: "Valley of Remembrance", drops: "Viridescent Venerer · Maiden Beloved", category: "Artifacts" },
+  { value: "仲夏庭园", label: "Midsummer Courtyard", drops: "Thundering Fury · Thundersoother", category: "Artifacts" },
+
+  // Talent Domains (MasteryDomain) — newest first
+  { value: "荒坠的圣迹", label: "Fallen Sanctum", drops: "Snezhnaya Talent Books (荒坠的圣迹)", category: "Talents" },
+  { value: "无光的深都", label: "Lightless Capital", drops: "Nod-Krai Talent Books (无光的深都)", category: "Talents" },
+  { value: "蕴火的幽墟", label: "Blazing Ruins", drops: "Contention · Kindling · Conflict (Natlan Talents)", category: "Talents" },
+  { value: "苍白的遗荣", label: "Pale Forgotten Glory", drops: "Equity · Justice · Order (Fontaine Talents)", category: "Talents" },
+  { value: "昏识塔", label: "Steeple of Ignorance", drops: "Admonition · Ingenuity · Praxis (Sumeru Talents)", category: "Talents" },
+  { value: "菫色之庭", label: "Violet Court", drops: "Transience · Elegance · Light (Inazuma Talents)", category: "Talents" },
+  { value: "太山府", label: "Taishan Mansion", drops: "Prosperity · Diligence · Gold (Liyue Talents)", category: "Talents" },
+  { value: "忘却之峡", label: "Forsaken Rift", drops: "Freedom · Resistance · Ballad (Mondstadt Talents)", category: "Talents" },
+
+  // Weapon Ascension Domains (ForgeryDomain) — newest first
+  { value: "妄念的创痕", label: "Scar of Delusion", drops: "Snezhnaya Weapon Materials (妄念的创痕)", category: "Weapons" },
+  { value: "失落的月庭", label: "Lost Mooncourt", drops: "Nod-Krai Weapon Materials (失落的月庭)", category: "Weapons" },
+  { value: "深古瞭望所", label: "Ancient Watchtower", drops: "Natlan Weapon Ascension Materials", category: "Weapons" },
+  { value: "深潮的余响", label: "Echoes of the Deep Tides", drops: "Fontaine Weapon Ascension Materials", category: "Weapons" },
+  { value: "有顶塔", label: "Tower of Abject Pride", drops: "Sumeru Weapon Ascension Materials", category: "Weapons" },
+  { value: "砂流之庭", label: "Court of Flowing Sand", drops: "Inazuma Weapon Ascension Materials", category: "Weapons" },
+  { value: "震雷连山密宫", label: "Hidden Palace of Lianshan Formula", drops: "Liyue Weapon Ascension Materials", category: "Weapons" },
+  { value: "塞西莉亚苗圃", label: "Cecilia Garden", drops: "Mondstadt Weapon Ascension Materials", category: "Weapons" },
+];
+
+/* ===========================
+   HONKAI: STAR RAIL DOMAINS (March7thAssistant — exact names from instance_names.json)
+=========================== */
+
+export const HSR_INSTANCE_TYPES: SelectOption[] = [
+  { value: "拟造花萼（金）", label: "Golden Calyx", sublabel: "Credits, Character EXP, Light Cone EXP" },
+  { value: "拟造花萼（赤）", label: "Crimson Calyx", sublabel: "Path Trace & Light Cone materials" },
+  { value: "凝滞虚影", label: "Stagnant Shadow", sublabel: "Character Ascension materials" },
+  { value: "侵蚀隧洞", label: "Cavern of Corrosion", sublabel: "4-piece Relic sets" },
+  { value: "饰品提取", label: "Planar Ornament Extraction", sublabel: "2-piece Planar Ornaments" },
+  { value: "历战余响", label: "Echo of War", sublabel: "Weekly Boss advanced trace materials" },
+];
+
+export const HSR_STAGES_BY_TYPE: Record<string, DomainOption[]> = {
+  "拟造花萼（金）": [
+    { value: "回忆之蕾", label: "Bud of Memories", drops: "Character EXP (Traveler's Guide)", category: "Golden Calyx" },
+    { value: "以太之蕾", label: "Bud of Aether", drops: "Light Cone EXP (Refined Aether)", category: "Golden Calyx" },
+    { value: "藏珍之蕾", label: "Bud of Treasures", drops: "Credits", category: "Golden Calyx" },
+  ],
+  "拟造花萼（赤）": [
+    { value: "渡画泉隐", label: "Duhua Spring", drops: "Destruction (渡画泉隐)", category: "Crimson Calyx" },
+    { value: "海原电视塔", label: "Seabed Broadcast Tower", drops: "Erudition (海原电视塔)", category: "Crimson Calyx" },
+    { value: "「辉痕圣林」神悟树庭", label: "Grove of Epiphany", drops: "Nihility (Amphoreus)", category: "Crimson Calyx" },
+    { value: "「葬忆彼岸」时光归墟", label: "Memory's Shore / Timeless Ruins", drops: "The Hunt (Amphoreus)", category: "Crimson Calyx" },
+    { value: "「世界尽头」酒馆", label: "World's End Tavern", drops: "Elation (「世界尽头」酒馆)", category: "Crimson Calyx" },
+    { value: "「纷争荒墟」悬锋城", label: "Strife Ruins Castrum Kremnos", drops: "Remembrance (Bīja of Consciousness)", category: "Crimson Calyx" },
+    { value: "匹诺康尼大剧院", label: "Penacony Grand Theater", drops: "Erudition (Rough Sketch)", category: "Crimson Calyx" },
+    { value: "苏乐达™热砂海选会场", label: "Scorchsand Audition Venue", drops: "The Hunt (Meteoric Bullet)", category: "Crimson Calyx" },
+    { value: "克劳克影视乐园", label: "Clock Studios Theme Park", drops: "Preservation (Scattered Stardust)", category: "Crimson Calyx" },
+    { value: "绥园", label: "Fyxestroll Garden", drops: "Abundance (Alien Tree Seed)", category: "Crimson Calyx" },
+    { value: "「白日梦」酒店-梦境", label: "The Reverie (Dreamscape)", drops: "Harmony (Firmament Note)", category: "Crimson Calyx" },
+    { value: "丹鼎司", label: "Alchemy Commission", drops: "Nihility (Fiery Spirit)", category: "Crimson Calyx" },
+    { value: "鳞渊境", label: "Scalegorge Waterscape", drops: "Destruction (Borisin Teeth)", category: "Crimson Calyx" },
+    { value: "大矿区", label: "Great Mine", drops: "Nihility (Obsidian of Dread)", category: "Crimson Calyx" },
+    { value: "机械聚落", label: "Robot Settlement", drops: "Harmony (Harmonic Tune)", category: "Crimson Calyx" },
+    { value: "铆钉镇", label: "Rivet Town", drops: "Erudition (Key of Inspiration)", category: "Crimson Calyx" },
+    { value: "边缘通路", label: "Backwater Pass", drops: "Abundance (Seed of Abundance)", category: "Crimson Calyx" },
+    { value: "城郊雪原", label: "Outlying Snow Plains", drops: "The Hunt (Arrow of the Beast Hunter)", category: "Crimson Calyx" },
+    { value: "支援舱段", label: "Supply Zone", drops: "Preservation (Endurance of Bronze)", category: "Crimson Calyx" },
+    { value: "收容舱段", label: "Storage Zone", drops: "Destruction (Shattered Blade)", category: "Crimson Calyx" },
+  ],
+  "侵蚀隧洞": [
+    { value: "密伶之径", label: "Path of the Actor", drops: "戏梦点星的伶人 · 贪噬禁果的异端", category: "Relics" },
+    { value: "观火之径", label: "Path of Firegaze", drops: "星如我见的领航员 · 叩问天工的名冶", category: "Relics" },
+    { value: "魔占之径", label: "Path of Divination", drops: "闪耀功勋的魔法少女 · 应天涉远的卜者", category: "Relics" },
+    { value: "隐救之径", label: "Path of Deliverance", drops: "World-Remaking Deliverer · Self-Enshrouded Recluse", category: "Relics" },
+    { value: "雳涌之径", label: "Path of Thunder", drops: "Warrior Goddess · Wavestrider Captain", category: "Relics" },
+    { value: "弦歌之径", label: "Path of Aria", drops: "Hero of Triumphant Song · Poet of Mourning Collapse", category: "Relics" },
+    { value: "迷识之径", label: "Path of Uncertainty", drops: "Sacerdos' Relived Ordeal · Scholar Lost in Erudition", category: "Relics" },
+    { value: "勇骑之径", label: "Path of Cavalier", drops: "Iron Cavalry Against the Scourge · The Wind-Soaring Valorous", category: "Relics" },
+    { value: "梦潜之径", label: "Path of Dreamdive", drops: "Pioneer Diver of Dead Waters · Watchmaker", category: "Relics" },
+    { value: "幽冥之径", label: "Path of Darkness", drops: "Ashblazing Grand Duke · Prisoner in Deep Confinement", category: "Relics" },
+    { value: "药使之径", label: "Path of Elixir Seekers", drops: "Longevous Disciple · Messenger Traversing Hackerspace", category: "Relics" },
+    { value: "野焰之径", label: "Path of Conflagration", drops: "Firesmith of Lava-Forging · Wastelander of Banditry Desert", category: "Relics" },
+    { value: "圣颂之径", label: "Path of Holy Hymn", drops: "Knight of Purity Palace · Band of Sizzling Thunder", category: "Relics" },
+    { value: "睿治之径", label: "Path of Providence", drops: "Guard of Wuthering Snow · Genius of Brilliant Stars", category: "Relics" },
+    { value: "漂泊之径", label: "Path of Drifting", drops: "Passerby of Wandering Cloud · Musketeer of Wild Wheat", category: "Relics" },
+    { value: "迅拳之径", label: "Path of Jabbing Punch", drops: "Champion of Streetwise Boxing · Thief of Shooting Meteor", category: "Relics" },
+    { value: "霜风之径", label: "Path of Gelid Wind", drops: "Hunter of Glacial Forest · Eagle of Twilight Line", category: "Relics" },
+  ],
+  "饰品提取": [
+    { value: "戏剧中人", label: "Players in the Drama", drops: "神的瞬息欢愉 · 亚空异容所", category: "Planar" },
+    { value: "虫虫来袭", label: "Swarm Assault", drops: "坠星启航地 · 寰宇生研院", category: "Planar" },
+    { value: "鎏金追忆", label: "Gilded Memories", drops: "零号关卡朋克洛德 · 千星荟萃之城", category: "Planar" },
+    { value: "西风丛中", label: "Amid the West Wind", drops: "Amphoreus, The Eternal Land · Tengoku@Livestream", category: "Planar" },
+    { value: "月下朱殷", label: "Crimson Under the Moon", drops: "Arcadia of Woven Dreams · Revelry by the Sea", category: "Planar" },
+    { value: "纷争不休", label: "Strife Unending", drops: "Bone Collection's Serene Demesne · Giant Tree of Rapt Brooding", category: "Planar" },
+    { value: "蠹役饥肠", label: "Famished Worker", drops: "Lushaka, the Sunken Seas · The Wondrous BananAmusement Park", category: "Planar" },
+    { value: "永恒笑剧", label: "Eternal Comedy", drops: "Duran, Dynasty of Running Wolves · Forge of the Kalpagni Lantern", category: "Planar" },
+    { value: "伴你入眠", label: "Beside You in Slumber", drops: "Sigonia, the Unclaimed Desolation · Izumo Gensei and Takama Divine Realm", category: "Planar" },
+    { value: "天剑如雨", label: "Swords of Heaven", drops: "Firmament Frontline: Glamoth · Penacony, Land of the Dreams", category: "Planar" },
+    { value: "孽果盘生", label: "Bountiful Calamity", drops: "Rutilant Arena · Broken Keel", category: "Planar" },
+    { value: "百年冻土", label: "Centuries of Permafrost", drops: "Belobog of the Architects · Inert Salsotto", category: "Planar" },
+    { value: "温柔话语", label: "Gentle Words", drops: "Pan-Cosmic Commercial Enterprise · Celestial Differentiator", category: "Planar" },
+    { value: "浴火钢心", label: "Heart of Steel", drops: "Talia: Kingdom of Banditry · Sprightly Vonwacq", category: "Planar" },
+    { value: "坚城不倒", label: "Unbreakable Fortress", drops: "Space Sealing Station · Fleet of the Ageless", category: "Planar" },
+  ],
+  "凝滞虚影": [
+    { value: "吞噬之形", label: "Shape of Devouring", drops: "Rin Tohsaka · Aventurine (Wave)", category: "Stagnant Shadow" },
+    { value: "音爆之形", label: "Shape of Sonic Boom", drops: "Undying Path · Gilgamesh", category: "Stagnant Shadow" },
+    { value: "残灰之形", label: "Shape of Embers", drops: "Dahlia · Sparkle SP · Blade SP · Himeko SP", category: "Stagnant Shadow" },
+    { value: "塞壬之形", label: "Shape of Siren", drops: "Evernight · Cyrene · Pearl", category: "Stagnant Shadow" },
+    { value: "烬日之形", label: "Shape of Cindered Sun", drops: "Cerydra · Robin SP", category: "Stagnant Shadow" },
+    { value: "溟簇之形", label: "Shape of Abyssal Cluster", drops: "Phainon · Hysilens · Dan Heng SP · Yaoguang", category: "Stagnant Shadow" },
+    { value: "役轮之形", label: "Shape of Wheel", drops: "Mydei · Silver Wolf LV.999", category: "Stagnant Shadow" },
+    { value: "凛月之形", label: "Shape of Gelid Moon", drops: "Tribbie · Castorice · Cipher · Archer", category: "Stagnant Shadow" },
+    { value: "弦音之形", label: "Shape of Timbre", drops: "Rappa · Sunday", category: "Stagnant Shadow" },
+    { value: "今宵之形", label: "Shape of Gloam", drops: "Feixiao · Anaxa · Hyacine · Saber", category: "Stagnant Shadow" },
+    { value: "机狼之形", label: "Shape of Mechwolf", drops: "Moze · Aglaea", category: "Stagnant Shadow" },
+    { value: "职司之形", label: "Shape of Duty", drops: "Robin · Boothill · Yunli", category: "Stagnant Shadow" },
+    { value: "嗔怒之形", label: "Shape of Ire", drops: "Gallagher · Firefly · Jiaoqiu · Lingsha", category: "Stagnant Shadow" },
+    { value: "焦炙之形", label: "Shape of Roast", drops: "Sparkle · Jade", category: "Stagnant Shadow" },
+    { value: "冰酿之形", label: "Shape of Nectar", drops: "Misha · The Herta", category: "Stagnant Shadow" },
+    { value: "燔灼之形", label: "Shape of Scorch", drops: "Topaz & Numby · Guinaifen · Fugue", category: "Stagnant Shadow" },
+    { value: "幽府之形", label: "Shape of Perdition", drops: "Argenti · Hanya", category: "Stagnant Shadow" },
+    { value: "天人之形", label: "Shape of Celestial", drops: "Blade · Huohuo · Black Swan", category: "Stagnant Shadow" },
+    { value: "孽兽之形", label: "Shape of Abomination", drops: "Fu Xuan · Lynx · Xueyi", category: "Stagnant Shadow" },
+    { value: "偃偶之形", label: "Shape of Puppetry", drops: "Imbibitor Lunae · Dr. Ratio · Aventurine", category: "Stagnant Shadow" },
+    { value: "震厄之形", label: "Shape of Doom", drops: "Jing Yuan · Kafka · Acheron", category: "Stagnant Shadow" },
+    { value: "冰棱之形", label: "Shape of Icicle", drops: "Jingliu · Yanqing · Ruan Mei", category: "Stagnant Shadow" },
+    { value: "幻光之形", label: "Shape of Mirage", drops: "Luocha · Welt · Yukong", category: "Stagnant Shadow" },
+    { value: "霜晶之形", label: "Shape of Rime", drops: "Gepard · March 7th · Pela · Herta", category: "Stagnant Shadow" },
+    { value: "锋芒之形", label: "Shape of Spike", drops: "Clara · Sushang · Natasha · Luka", category: "Stagnant Shadow" },
+    { value: "炎华之形", label: "Shape of Blaze", drops: "Himeko · Asta · Hook", category: "Stagnant Shadow" },
+    { value: "鸣雷之形", label: "Shape of Fulmination", drops: "Bailu · Tingyun · Serval · Arlan", category: "Stagnant Shadow" },
+    { value: "巽风之形", label: "Shape of Storm", drops: "Bronya · Dan Heng · Sampo", category: "Stagnant Shadow" },
+    { value: "空海之形", label: "Shape of Quanta", drops: "Seele · Silver Wolf · Qingque", category: "Stagnant Shadow" },
+  ],
+  "历战余响": [
+    { value: "贪欢的月亮", label: "Moon of Indulgence", drops: "贪欢的神颅 (Weekly Boss)", category: "Echo of War" },
+    { value: "坏灭的喜剧", label: "Comedy of Ruin", drops: "万色返空主 (Weekly Boss)", category: "Echo of War" },
+    { value: "铁骸的锈冢", label: "Rusty Tomb of Iron", drops: "反造物主，流溢之恨 (Weekly Boss)", category: "Echo of War" },
+    { value: "晨昏的回眸", label: "Glance of Twilight", drops: "Sublime, Radiant, Avatar of the Sky", category: "Echo of War" },
+    { value: "心兽的战场", label: "Inner Beast's Battlefield", drops: "Shadow of Feixiao", category: "Echo of War" },
+    { value: "尘梦的赞礼", label: "Salutations of Ashen Dreams", drops: "The Great Septimus (Sunday)", category: "Echo of War" },
+    { value: "蛀星的旧靥", label: "Borehole Planet's Old Crater", drops: "Starcrusher Swarm King: Skaracabaz", category: "Echo of War" },
+    { value: "不死的神实", label: "Divine Seed", drops: "Phantylia the Undying", category: "Echo of War" },
+    { value: "寒潮的落幕", label: "End of the Eternal Freeze", drops: "Cocolia, Mother of Deception", category: "Echo of War" },
+    { value: "毁灭的开端", label: "Destruction's Beginning", drops: "Doomsday Beast", category: "Echo of War" },
+  ],
+};
+
+export const HSR_CALYX_REGIONS: SelectOption[] = [
+  { value: "Jarilo-VI", label: "Jarilo-VI" },
+  { value: "XianzhouLuofu", label: "Xianzhou Luofu" },
+  { value: "Penacony", label: "Penacony" },
+  { value: "Amphoreus", label: "Amphoreus" },
+];
+
+export const HSR_AFTER_FINISH: SelectOption[] = [
+  { value: "None", label: "Do nothing", sublabel: "Leave game open after bot finishes" },
+  { value: "Exit", label: "Exit game & bot", sublabel: "Close Star Rail cleanly" },
+  { value: "Shutdown", label: "Shut down PC" },
+  { value: "Sleep", label: "Sleep PC" },
+  { value: "Hibernate", label: "Hibernate PC" },
+  { value: "TurnOffDisplay", label: "Turn off display" },
+];
+
+export const ZZZ_RESTORE_OPTIONS: SelectOption[] = [
+  { value: "不使用", label: "Do not restore", sublabel: "Only spend natural Battery Charge" },
+  { value: "以太电池", label: "Use Ether Battery", sublabel: "Consume Ether Batteries from inventory" },
+  { value: "储备电量", label: "Use Backup Battery", sublabel: "Withdraw overflow Backup Battery" },
+];
+
+export const ZZZ_APP_LABELS: Record<string, { title: string; info: string }> = {
+  daily_signin: {
+    title: "Daily sign-in",
+    info: "Claims the daily login check-in event rewards automatically when the game opens.",
+  },
+  coffee: {
+    title: "Coffee shop",
+    info: "Visits Coff Cafe to order daily coffee for +60 bonus Battery Charge.",
+  },
+  scratch_card: {
+    title: "Newsstand scratch card",
+    info: "Teleports to Howl's Newsstand and scratches your daily ticket for Polychromes or Dennies.",
+  },
+  email: {
+    title: "Claim mail",
+    info: "Opens the in-game mailbox and collects all unclaimed attachments.",
+  },
+  charge_plan: {
+    title: "Battery charge farming",
+    info: "Spends your available Battery Charge running the stages configured in OneDragon's charge plan.",
+  },
+  commission_assistant: {
+    title: "Commission assistant",
+    info: "Runs OneDragon's automated commission helper routines when active.",
+  },
+  city_fund: {
+    title: "New Eridu City Fund",
+    info: "Claims completed daily/weekly Battle Pass XP and unlocked reward tiers.",
+  },
+  ridu_weekly: {
+    title: "Ridu Weekly",
+    info: "Claims weekly Ridu errands & milestone rewards automatically.",
+  },
+  engagement_reward: {
+    title: "Daily engagement rewards",
+    info: "Collects all four daily Polychrome chests once 400 Engagement is reached.",
+  },
+};

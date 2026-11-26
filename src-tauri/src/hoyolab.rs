@@ -483,6 +483,36 @@ pub async fn disconnect_hoyolab() -> Result<(), String> {
     .map_err(|e| format!("Task failed: {e}"))?
 }
 
+pub(crate) fn fetch_stamina_for_game_sync(game: &str) -> Result<(i32, i32, String), String> {
+    let stored = load_stored().ok_or_else(|| "HoYoLAB is not connected".to_string())?;
+    let acc = resolve_account(&stored, game)
+        .ok_or_else(|| format!("No HoYoLAB account linked for {game}"))?;
+
+    match game {
+        "GenshinImpact" => {
+            let note = fetch_genshin_note(&stored.cookie, acc)?;
+            Ok((note.current_resin, note.max_resin, "Resin".to_string()))
+        }
+        "StarRail" => {
+            let note = fetch_hsr_note(&stored.cookie, acc)?;
+            Ok((
+                note.current_stamina,
+                note.max_stamina,
+                "Trailblaze Power".to_string(),
+            ))
+        }
+        "ZenlessZoneZero" => {
+            let note = fetch_zzz_note(&stored.cookie, acc)?;
+            Ok((
+                note.energy_current,
+                note.energy_max,
+                "Battery Charge".to_string(),
+            ))
+        }
+        _ => Err(format!("Unsupported HoYoLAB game: {game}")),
+    }
+}
+
 #[tauri::command]
 pub async fn fetch_hoyolab_notes() -> Result<HoyolabNotesResponse, String> {
     tauri::async_runtime::spawn_blocking(|| {

@@ -6,8 +6,8 @@ import {
   Trash2,
   FolderOpen,
   LayoutGrid,
+  Workflow,
   History,
-  Clock,
   ArrowDownCircle,
   Settings,
   Sun,
@@ -25,10 +25,10 @@ import {
 
 export type CommandPage =
   | "overview"
+  | "routines"
   | GameId
   | ComingSoonGameId
   | "history"
-  | "schedule"
   | "updates"
   | "settings";
 
@@ -202,6 +202,17 @@ export function CommandPalette({
                 </span>
               </Command.Item>
 
+              <Command.Item
+                value="go to routines schedule reset countdown task visual graph builder nodes workflow"
+                onSelect={() => runAndClose(() => onNavigate("routines"))}
+                className={itemClass}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Workflow className="h-3.5 w-3.5" />
+                  <span>Routines &amp; Schedule</span>
+                </span>
+              </Command.Item>
+
               {visibleGames.map((game) => (
                 <Command.Item
                   key={`nav-${game.id}`}
@@ -247,17 +258,6 @@ export function CommandPalette({
                 <span className="flex items-center gap-2.5">
                   <History className="h-3.5 w-3.5" />
                   <span>History</span>
-                </span>
-              </Command.Item>
-
-              <Command.Item
-                value="go to schedule reset countdown task"
-                onSelect={() => runAndClose(() => onNavigate("schedule"))}
-                className={itemClass}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Clock className="h-3.5 w-3.5" />
-                  <span>Schedule</span>
                 </span>
               </Command.Item>
 

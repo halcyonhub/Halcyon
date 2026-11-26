@@ -10,8 +10,8 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-const BETTERGI_CONFIG_PATH: &str = r"C:\Automation\bots\BetterGI\BetterGI\User\config.json";
-const MARCH7TH_CONFIG_PATH: &str =
+pub(crate) const BETTERGI_CONFIG_PATH: &str = r"C:\Automation\bots\BetterGI\BetterGI\User\config.json";
+pub(crate) const MARCH7TH_CONFIG_PATH: &str =
     r"C:\Automation\bots\March7thAssistant\March7thAssistant_full\config.yaml";
 const ONEDRAGON_ENV_ROOT: &str = r"C:\Automation\bots\OneDragon-Env";
 const ONEDRAGON_FALLBACK_DIR: &str =
@@ -27,7 +27,7 @@ fn hidden_cmd(program: &str) -> Command {
     cmd
 }
 
-fn resolve_onedragon_config_dir() -> PathBuf {
+pub(crate) fn resolve_onedragon_config_dir() -> PathBuf {
     if let Ok(entries) = fs::read_dir(ONEDRAGON_ENV_ROOT) {
         for entry in entries.flatten() {
             let p = entry.path();
@@ -114,7 +114,7 @@ fn j_i64(root: &Value, path: &[&str], default: i64) -> i64 {
     cur.as_i64().unwrap_or(default)
 }
 
-fn j_set(root: &mut Value, path: &[&str], val: Value) {
+pub(crate) fn j_set(root: &mut Value, path: &[&str], val: Value) {
     if path.is_empty() {
         return;
     }
@@ -284,7 +284,7 @@ fn yaml_get_str(content: &str, key: &str, default: &str) -> String {
     yaml_get_raw(content, key).unwrap_or_else(|| default.to_string())
 }
 
-fn format_yaml_scalar(val: &str, quote_if_needed: bool) -> String {
+pub(crate) fn format_yaml_scalar(val: &str, quote_if_needed: bool) -> String {
     if !quote_if_needed {
         return val.to_string();
     }
@@ -295,7 +295,7 @@ fn format_yaml_scalar(val: &str, quote_if_needed: bool) -> String {
     }
 }
 
-fn yaml_set_keys(content: &str, updates: &[(&str, String)]) -> String {
+pub(crate) fn yaml_set_keys(content: &str, updates: &[(&str, String)]) -> String {
     let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
     let mut seen = vec![false; updates.len()];
     let mut lines: Vec<String> = content
@@ -393,7 +393,7 @@ fn yaml_get_nested_map_val(content: &str, parent: &str, child_key: &str) -> Opti
     None
 }
 
-fn yaml_set_nested_map_val(content: &str, parent: &str, child_key: &str, new_val: &str) -> String {
+pub(crate) fn yaml_set_nested_map_val(content: &str, parent: &str, child_key: &str, new_val: &str) -> String {
     let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
     let parent_prefix = format!("{parent}:");
     let child_prefix = format!("{child_key}:");
@@ -565,7 +565,7 @@ pub struct OneDragonSettings {
     pub apps: Vec<OneDragonAppToggle>,
 }
 
-fn parse_onedragon_group_apps(content: &str) -> Vec<OneDragonAppToggle> {
+pub(crate) fn parse_onedragon_group_apps(content: &str) -> Vec<OneDragonAppToggle> {
     let mut apps = Vec::new();
     let mut current_id: Option<String> = None;
     for line in content.lines() {
@@ -768,6 +768,71 @@ $enabled = ($t.State -ne 'Disabled')
     }
 }
 
+pub(crate) fn run_elevated_powershell(
+    script: &str,
+    tmp_prefix: &str,
+    cancel_msg: &str,
+) -> Result<(), String> {
+    // 1. Try directly first (instant & silent if Halcyon is already running elevated)
+    let out = hidden_cmd("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .output()
+        .map_err(|e| format!("Failed to update Windows Task Scheduler: {e}"))?;
+
+    if out.status.success() {
+        return Ok(());
+    }
+
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let needs_uac = stderr.contains("Access is denied")
+        || stderr.contains("PermissionDenied")
+        || stderr.contains("0x80070005");
+
+    if !needs_uac {
+        let first_line = stderr
+            .lines()
+            .next()
+            .unwrap_or("Failed to update Windows Task Scheduler.")
+            .trim();
+        return Err(first_line.to_string());
+    }
+
+    // 2. Not elevated yet -> write temp script and request one-time UAC elevation
+    let tmp_path = std::env::temp_dir().join(format!("{tmp_prefix}_{}.ps1", std::process::id()));
+    fs::write(&tmp_path, script)
+        .map_err(|e| format!("Failed to prepare elevated script: {e}"))?;
+
+    let tmp_escaped = tmp_path.to_string_lossy().replace('\'', "''");
+    let elevate_cmd = format!(
+        r#"$ErrorActionPreference = 'Stop'
+$p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '{tmp_escaped}')
+exit $p.ExitCode
+"#
+    );
+
+    let elev_out = hidden_cmd("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &elevate_cmd])
+        .output();
+
+    let _ = fs::remove_file(&tmp_path);
+
+    let elev_out = elev_out
+        .map_err(|e| format!("Failed to request administrator permission: {e}"))?;
+
+    if !elev_out.status.success() {
+        let elev_err = String::from_utf8_lossy(&elev_out.stderr).trim().to_string();
+        if elev_err.contains("canceled by the user") || elev_err.contains("cancelled by the user") {
+            return Err(cancel_msg.to_string());
+        }
+        return Err(
+            "Could not update Windows Task Scheduler. Try running Halcyon as administrator."
+                .to_string(),
+        );
+    }
+
+    Ok(())
+}
+
 fn set_autostart_sync(enabled: bool) -> Result<AutostartStatus, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("Could not resolve Halcyon executable path: {e}"))?
@@ -797,68 +862,11 @@ if ($t) {{
         )
     };
 
-    // 1. Try directly first (instant & silent if Halcyon is already running elevated)
-    let out = hidden_cmd("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
-        .output()
-        .map_err(|e| format!("Failed to update Windows Task Scheduler: {e}"))?;
-
-    if out.status.success() {
-        return Ok(get_autostart_sync());
-    }
-
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    let needs_uac = stderr.contains("Access is denied")
-        || stderr.contains("PermissionDenied")
-        || stderr.contains("0x80070005");
-
-    if !needs_uac {
-        let first_line = stderr
-            .lines()
-            .next()
-            .unwrap_or("Failed to update Windows Task Scheduler.")
-            .trim();
-        return Err(first_line.to_string());
-    }
-
-    // 2. Not elevated yet -> write temp script and request one-time UAC elevation
-    let tmp_path = std::env::temp_dir().join(format!(
-        "halcyon_autostart_{}.ps1",
-        std::process::id()
-    ));
-    fs::write(&tmp_path, &script)
-        .map_err(|e| format!("Failed to prepare elevated autostart script: {e}"))?;
-
-    let tmp_escaped = tmp_path.to_string_lossy().replace('\'', "''");
-    let elevate_cmd = format!(
-        r#"$ErrorActionPreference = 'Stop'
-$p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '{tmp_escaped}')
-exit $p.ExitCode
-"#
-    );
-
-    let elev_out = hidden_cmd("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &elevate_cmd])
-        .output();
-
-    let _ = fs::remove_file(&tmp_path);
-
-    let elev_out = elev_out
-        .map_err(|e| format!("Failed to request administrator permission: {e}"))?;
-
-    if !elev_out.status.success() {
-        let elev_err = String::from_utf8_lossy(&elev_out.stderr).trim().to_string();
-        if elev_err.contains("canceled by the user") || elev_err.contains("cancelled by the user") {
-            return Err(
-                "Administrator approval was cancelled. Approve the UAC prompt to change elevated autostart."
-                    .to_string(),
-            );
-        }
-        return Err(
-            "Could not update elevated autostart. Try running Halcyon as administrator."
-                .to_string(),
-        );
-    }
+    run_elevated_powershell(
+        &script,
+        "halcyon_autostart",
+        "Administrator approval was cancelled. Approve the UAC prompt to change elevated autostart.",
+    )?;
 
     Ok(get_autostart_sync())
 }

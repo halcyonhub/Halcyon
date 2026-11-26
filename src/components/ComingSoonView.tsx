@@ -1,11 +1,12 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ExternalLink, Check, Sparkles, Monitor, Layers } from "lucide-react";
+import { ExternalLink, Check, Sparkles, Monitor, Layers, Cpu } from "lucide-react";
 import arknightsImg from "../assets/arknights.png";
 import endfieldImg from "../assets/endfield.png";
 import fgoImg from "../assets/fgo.png";
 import wuwaImg from "../assets/wuwa.png";
 import nikkeImg from "../assets/nikke.png";
 import { BrailleArtCanvas, type BrailleMotif } from "./BrailleArtCanvas";
+import { DitherTexture } from "./DitherTexture";
 import { isTauriEnv } from "../lib/tauri";
 import { COMING_SOON_GAMES, type ComingSoonGameId } from "../lib/utils";
 
@@ -86,22 +87,26 @@ export function ComingSoonView({ gameId }: ComingSoonViewProps) {
         </div>
 
         <div className="relative z-10 p-6 max-w-[460px]">
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Split hardware-telemetry chip matching active GameDetailView */}
+          <div className="inline-flex items-stretch overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)]/88 shadow-md backdrop-blur-md">
             <span
-              className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] text-[var(--text-primary)] backdrop-blur-sm"
-              style={{
-                borderColor: `${meta.accent}44`,
-                backgroundColor: `${meta.accent}14`,
-              }}
-            >
-              <span
-                className="h-1.5 w-1.5 rounded-full"
-                style={{ backgroundColor: meta.accent }}
-              />
+              aria-hidden="true"
+              className="w-[3px] shrink-0"
+              style={{ backgroundColor: meta.accent }}
+            />
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-medium tracking-[-0.01em] text-[var(--text-primary)]">
+              <Cpu className="h-3 w-3 shrink-0" style={{ color: meta.accent }} />
               <span>{meta.botName}</span>
             </span>
-            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)]/85 px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">
-              <Sparkles className="h-3 w-3" style={{ color: meta.accent }} />
+            <span className="w-px self-stretch bg-[var(--border-hairline)]" />
+            <span
+              className="font-mono-tech inline-flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.07em]"
+              style={{
+                backgroundColor: `${meta.accent}16`,
+                color: meta.accent,
+              }}
+            >
+              <Sparkles className="h-2.5 w-2.5 shrink-0" />
               <span>Coming soon</span>
             </span>
           </div>
@@ -209,15 +214,28 @@ export function ComingSoonView({ gameId }: ComingSoonViewProps) {
             </div>
           </div>
 
-          {/* Placeholder preview skeleton */}
+          {/* Stylized ASCII telemetry standby preview */}
           <div className="pt-2">
-            <div className="text-[11px] text-[var(--text-subtle)] mb-2">
-              Upcoming run telemetry & captures
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-subtle)] mb-2">
+              <span>Upcoming run telemetry &amp; captures</span>
+              <span className="font-mono-tech text-[10px] uppercase tracking-[0.06em]">
+                Standby
+              </span>
             </div>
-            <div className="rounded-lg border border-dashed border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 space-y-2">
-              <div className="h-2.5 w-2/3 rounded bg-[var(--bg-elevated)]" />
-              <div className="h-2 w-1/2 rounded bg-[var(--bg-elevated)]/70" />
-              <div className="mt-2 h-16 w-full rounded-md bg-[var(--bg-elevated)]/60" />
+            <div className="relative overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-3.5 py-4 text-center">
+              <DitherTexture
+                variant="sidebar"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-20 w-full opacity-75"
+              />
+              <pre
+                aria-hidden="true"
+                className="font-mono-tech relative z-10 m-0 select-none text-[10px] leading-[1.35] text-[var(--text-subtle)] opacity-80"
+              >
+{`  ┌──────── ✦ TELEMETRY ────────┐
+  │  ·  ∘  awaiting adapter  ∘  │
+  │  ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄  │
+  └─────────────────────────────┘`}
+              </pre>
             </div>
           </div>
         </section>
