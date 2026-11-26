@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown, Search, X, Sparkles } from "lucide-react";
 import { cn } from "../lib/utils";
 
@@ -272,126 +273,128 @@ export function DomainPickerField({
         <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)] group-hover:text-[var(--text-secondary)]" />
       </button>
 
-      {open && (
-        <div
-          onClick={() => setOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
-        >
+      {open &&
+        createPortal(
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="animate-modal-enter flex max-h-[78vh] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl"
+            onClick={() => setOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
           >
-            {/* Header */}
-            <div className="flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-4 py-3">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-3.5 w-3.5" style={{ color: accent }} />
-                <span className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                  {title}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                aria-label="Close picker"
-                className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Search + Category Pills */}
-            <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 px-4 py-3 space-y-2.5">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-subtle)]" />
-                <input
-                  ref={inputRef}
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search by domain name, artifact/relic set, or character..."
-                  className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] pl-8 pr-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
-                />
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="animate-modal-enter flex max-h-[78vh] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl"
+            >
+              {/* Header */}
+              <div className="flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="h-3.5 w-3.5" style={{ color: accent }} />
+                  <span className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                    {title}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  aria-label="Close picker"
+                  className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
 
-              {allCategories.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {allCategories.map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setActiveCat(cat)}
-                      className={cn(
-                        "btn-press rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors duration-150",
-                        activeCat === cat
-                          ? "bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]"
-                          : "border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                      )}
-                    >
-                      {cat}
-                    </button>
-                  ))}
+              {/* Search + Category Pills */}
+              <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 px-4 py-3 space-y-2.5">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-subtle)]" />
+                  <input
+                    ref={inputRef}
+                    type="text"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Search by domain name, artifact/relic set, or character..."
+                    className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] pl-8 pr-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+                  />
                 </div>
-              )}
-            </div>
 
-            {/* 2-Column Stage Grid */}
-            <div className="flex-1 overflow-y-auto p-3">
-              {filtered.length === 0 ? (
-                <div className="py-10 text-center text-[12.5px] text-[var(--text-subtle)]">
-                  No matching stages found.
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {filtered.map((opt) => {
-                    const isSelected = opt.value === value;
-                    return (
+                {allCategories.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {allCategories.map((cat) => (
                       <button
-                        key={opt.value}
+                        key={cat}
                         type="button"
-                        onClick={() => {
-                          onChange(opt.value);
-                          setOpen(false);
-                        }}
-                        style={
-                          isSelected
-                            ? { borderColor: `${accent}88` }
-                            : undefined
-                        }
+                        onClick={() => setActiveCat(cat)}
                         className={cn(
-                          "btn-press group flex items-start justify-between gap-2.5 rounded-xl border p-3 text-left transition-colors duration-140",
-                          isSelected
-                            ? "bg-[var(--bg-hover)]"
-                            : "border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
+                          "btn-press rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors duration-150",
+                          activeCat === cat
+                            ? "bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]"
+                            : "border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                         )}
                       >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
-                              {opt.label}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)] line-clamp-2">
-                            {opt.drops}
-                          </div>
-                          <div className="mt-1 text-[10px] text-[var(--text-subtle)]">
-                            {opt.category}
-                          </div>
-                        </div>
-                        {isSelected && (
-                          <Check
-                            className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                            style={{ color: accent }}
-                          />
-                        )}
+                        {cat}
                       </button>
-                    );
-                  })}
-                </div>
-              )}
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* 2-Column Stage Grid */}
+              <div className="flex-1 overflow-y-auto p-3">
+                {filtered.length === 0 ? (
+                  <div className="py-10 text-center text-[12.5px] text-[var(--text-subtle)]">
+                    No matching stages found.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {filtered.map((opt) => {
+                      const isSelected = opt.value === value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => {
+                            onChange(opt.value);
+                            setOpen(false);
+                          }}
+                          style={
+                            isSelected
+                              ? { borderColor: `${accent}88` }
+                              : undefined
+                          }
+                          className={cn(
+                            "btn-press group flex items-start justify-between gap-2.5 rounded-xl border p-3 text-left transition-colors duration-140",
+                            isSelected
+                              ? "bg-[var(--bg-hover)]"
+                              : "border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
+                          )}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                                {opt.label}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)] line-clamp-2">
+                              {opt.drops}
+                            </div>
+                            <div className="mt-1 text-[10px] text-[var(--text-subtle)]">
+                              {opt.category}
+                            </div>
+                          </div>
+                          {isSelected && (
+                            <Check
+                              className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                              style={{ color: accent }}
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </>
   );
 }
