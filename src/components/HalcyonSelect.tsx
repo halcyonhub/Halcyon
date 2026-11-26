@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, Search, X, Sparkles } from "lucide-react";
+import { SegmentedControl } from "./SegmentedControl";
 import { cn } from "../lib/utils";
 
 export interface SelectOption {
@@ -316,23 +317,12 @@ export function DomainPickerField({
                 </div>
 
                 {allCategories.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {allCategories.map((cat) => (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => setActiveCat(cat)}
-                        className={cn(
-                          "btn-press rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors duration-150",
-                          activeCat === cat
-                            ? "bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]"
-                            : "border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                        )}
-                      >
-                        {cat}
-                      </button>
-                    ))}
-                  </div>
+                  <SegmentedControl
+                    value={activeCat}
+                    onChange={setActiveCat}
+                    variant="primary"
+                    options={allCategories.map((cat) => ({ id: cat, label: cat }))}
+                  />
                 )}
               </div>
 

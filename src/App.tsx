@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   LayoutGrid,
   Settings as SettingsIcon,
@@ -315,6 +315,13 @@ export default function App() {
   const [hoveredGame, setHoveredGame] = useState<HoveredSidebarGame | null>(null);
   const hoverOpenTimerRef = useRef<number | null>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
+  const sidebarNavRef = useRef<HTMLElement | null>(null);
+  const sidebarItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [sidebarPill, setSidebarPill] = useState<{
+    top: number;
+    height: number;
+    visible: boolean;
+  }>({ top: 0, height: 0, visible: false });
 
   const clearHoverTimers = () => {
     if (hoverOpenTimerRef.current !== null) {
@@ -355,13 +362,70 @@ export default function App() {
 
   useEffect(() => clearHoverTimers, []);
 
+  useLayoutEffect(() => {
+    const updatePill = () => {
+      const nav = sidebarNavRef.current;
+      const btn = sidebarItemRefs.current[page];
+      if (!nav || !btn || !sidebarOpen) {
+        setSidebarPill((p) => (p.visible ? { ...p, visible: false } : p));
+        return;
+      }
+      const btnRect = btn.getBoundingClientRect();
+      if (btnRect.height < 4) {
+        setSidebarPill((p) => (p.visible ? { ...p, visible: false } : p));
+        return;
+      }
+      const navRect = nav.getBoundingClientRect();
+      setSidebarPill({
+        top: btnRect.top - navRect.top,
+        height: btnRect.height,
+        visible: true,
+      });
+    };
+
+    updatePill();
+    // Re-measure after collapsible-grid transition settles if a group was toggled
+    const t = window.setTimeout(updatePill, 240);
+    return () => window.clearTimeout(t);
+  }, [page, sidebarOpen, collapsedGroups, enabledGames, onboarded]);
+
+  const hasMountedThemeRef = useRef(false);
+
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const apply = () => {
       const next: "dark" | "light" =
         theme === "system" ? (mq.matches ? "dark" : "light") : theme;
-      setResolvedTheme(next);
-      document.documentElement.dataset.theme = next;
+      const root = document.documentElement;
+      const prev = root.dataset.theme;
+      const shouldAnimateTheme =
+        hasMountedThemeRef.current &&
+        prev !== next &&
+        root.dataset.reduceMotion !== "true" &&
+        !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      const commit = () => {
+        setResolvedTheme(next);
+        root.dataset.theme = next;
+      };
+
+      if (shouldAnimateTheme) {
+        const docWithVT = document as Document & {
+          startViewTransition?: (cb: () => void) => unknown;
+        };
+        if (typeof docWithVT.startViewTransition === "function") {
+          docWithVT.startViewTransition(commit);
+        } else {
+          root.dataset.themeTransitioning = "true";
+          commit();
+          window.setTimeout(() => {
+            delete root.dataset.themeTransitioning;
+          }, 290);
+        }
+      } else {
+        commit();
+      }
+      hasMountedThemeRef.current = true;
     };
     apply();
     localStorage.setItem(STORAGE_THEME, theme);
@@ -1024,9 +1088,22 @@ export default function App() {
                 </kbd>
               </button>
 
-              <nav className="space-y-3.5">
+              <nav ref={sidebarNavRef} className="relative space-y-3.5">
+                {/* Gliding active selection highlight pill */}
+                <span
+                  aria-hidden="true"
+                  style={{
+                    transform: `translate3d(0, ${sidebarPill.top}px, 0)`,
+                    height: `${sidebarPill.height}px`,
+                    opacity: sidebarPill.visible ? 1 : 0,
+                    transition:
+                      "transform 230ms var(--ease-drawer), height 230ms var(--ease-drawer), opacity 160ms var(--ease-out)",
+                  }}
+                  className="pointer-events-none absolute inset-x-0 top-0 z-0 rounded-lg bg-[var(--bg-hover)]"
+                />
+
                 {/* HUB (Overview, History, Schedule) */}
-                <div>
+                <div className="relative z-10">
                   <button
                     type="button"
                     onClick={() => toggleGroup("hub")}
@@ -1043,13 +1120,16 @@ export default function App() {
                   <div className="collapsible-grid" data-open={!collapsedGroups.hub}>
                     <div className="space-y-0.5">
                       <button
+                        ref={(el) => {
+                          sidebarItemRefs.current["overview"] = el;
+                        }}
                         type="button"
                         onClick={() => setPage("overview")}
                         className={cn(
                           "btn-press group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px]",
                           page === "overview"
-                            ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
-                            : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                            ? "text-[var(--text-primary)] font-medium"
+                            : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
                         )}
                       >
                         <LayoutGrid className="h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110" />
@@ -1057,13 +1137,16 @@ export default function App() {
                       </button>
 
                       <button
+                        ref={(el) => {
+                          sidebarItemRefs.current["history"] = el;
+                        }}
                         type="button"
                         onClick={() => setPage("history")}
                         className={cn(
                           "btn-press group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px]",
                           page === "history"
-                            ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
-                            : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                            ? "text-[var(--text-primary)] font-medium"
+                            : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
                         )}
                       >
                         <History className="h-3.5 w-3.5 transition-transform duration-250 ease-[var(--ease-out)] group-hover:-rotate-45" />
@@ -1071,13 +1154,16 @@ export default function App() {
                       </button>
 
                       <button
+                        ref={(el) => {
+                          sidebarItemRefs.current["schedule"] = el;
+                        }}
                         type="button"
                         onClick={() => setPage("schedule")}
                         className={cn(
                           "btn-press group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px]",
                           page === "schedule"
-                            ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
-                            : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                            ? "text-[var(--text-primary)] font-medium"
+                            : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
                         )}
                       >
                         <Clock className="h-3.5 w-3.5 transition-transform duration-250 ease-[var(--ease-out)] group-hover:rotate-12" />
@@ -1088,7 +1174,7 @@ export default function App() {
                 </div>
 
                 {/* GAMES */}
-                <div>
+                <div className="relative z-10">
                   <button
                     type="button"
                     onClick={() => toggleGroup("games")}
@@ -1113,6 +1199,9 @@ export default function App() {
                         return (
                           <button
                             key={game.id}
+                            ref={(el) => {
+                              sidebarItemRefs.current[game.id] = el;
+                            }}
                             type="button"
                             onClick={() => {
                               clearHoverTimers();
@@ -1129,8 +1218,8 @@ export default function App() {
                             className={cn(
                               "btn-press relative overflow-hidden flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px]",
                               active
-                                ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
-                                : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                                ? "text-[var(--text-primary)] font-medium"
+                                : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
                             )}
                           >
                             {active && (
@@ -1177,7 +1266,7 @@ export default function App() {
                 </div>
 
                 {/* COMING SOON */}
-                <div>
+                <div className="relative z-10">
                   <button
                     type="button"
                     onClick={() => toggleGroup("comingSoon")}
@@ -1198,6 +1287,9 @@ export default function App() {
                         return (
                           <button
                             key={game.id}
+                            ref={(el) => {
+                              sidebarItemRefs.current[game.id] = el;
+                            }}
                             type="button"
                             onClick={() => {
                               clearHoverTimers();
@@ -1214,8 +1306,8 @@ export default function App() {
                             className={cn(
                               "btn-press relative overflow-hidden flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px]",
                               active
-                                ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
-                                : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                                ? "text-[var(--text-primary)] font-medium"
+                                : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
                             )}
                           >
                             {active && (

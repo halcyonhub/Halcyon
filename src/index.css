@@ -362,6 +362,28 @@ body,
   box-shadow: none !important;
 }
 
+:root[data-theme-transitioning="true"] *,
+:root[data-theme-transitioning="true"] *::before,
+:root[data-theme-transitioning="true"] *::after {
+  transition:
+    background-color 260ms var(--ease-out),
+    border-color 260ms var(--ease-out),
+    color 220ms var(--ease-out),
+    fill 220ms var(--ease-out),
+    stroke 220ms var(--ease-out) !important;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 280ms;
+  animation-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+:root[data-reduce-motion="true"]::view-transition-old(root),
+:root[data-reduce-motion="true"]::view-transition-new(root) {
+  animation-duration: 0ms;
+}
+
 :root[data-no-blur="true"] [class*="backdrop-blur"] {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
