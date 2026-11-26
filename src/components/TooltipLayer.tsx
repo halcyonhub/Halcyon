@@ -5,6 +5,7 @@ interface ActiveTooltip {
   x: number;
   y: number;
   placement: "bottom" | "top";
+  instant: boolean;
 }
 
 function findTooltipHost(start: EventTarget | null): HTMLElement | null {
@@ -45,7 +46,7 @@ export function TooltipLayer() {
       }
     };
 
-    const showForHost = (host: HTMLElement) => {
+    const showForHost = (host: HTMLElement, instant: boolean) => {
       const text = host.getAttribute("data-tooltip")?.trim();
       if (!text) return;
       const rect = host.getBoundingClientRect();
@@ -59,6 +60,7 @@ export function TooltipLayer() {
         x: clampedX,
         y: preferTop ? rect.top - 7 : rect.bottom + 7,
         placement: preferTop ? "top" : "bottom",
+        instant,
       });
     };
 
@@ -83,14 +85,14 @@ export function TooltipLayer() {
       currentHostRef.current = host;
 
       if (wasRecentlyOpen) {
-        showForHost(host);
+        showForHost(host, true);
       } else {
         openTimerRef.current = window.setTimeout(() => {
           openTimerRef.current = null;
           if (currentHostRef.current === host) {
-            showForHost(host);
+            showForHost(host, false);
           }
-        }, 300);
+        }, 280);
       }
     };
 
@@ -134,12 +136,15 @@ export function TooltipLayer() {
       style={{
         left: tip.x,
         top: tip.y,
+        transformOrigin: tip.placement === "top" ? "bottom center" : "top center",
         transform:
           tip.placement === "top"
             ? "translate(-50%, -100%)"
             : "translate(-50%, 0)",
       }}
-      className="pointer-events-none fixed z-[100] max-w-[260px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)]/96 px-2.5 py-1 text-[11.5px] font-medium leading-snug text-[var(--text-primary)] shadow-xl backdrop-blur-md whitespace-nowrap animate-modal-enter"
+      className={`pointer-events-none fixed z-[100] max-w-[260px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)]/96 px-2.5 py-1 text-[11.5px] font-medium leading-snug text-[var(--text-primary)] shadow-xl backdrop-blur-md whitespace-nowrap ${
+        tip.instant ? "" : "animate-modal-enter"
+      }`}
     >
       {tip.text}
     </div>

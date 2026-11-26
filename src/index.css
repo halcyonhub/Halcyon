@@ -28,6 +28,8 @@
   --scrollbar-thumb-hover: #3d3d38;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-spring: cubic-bezier(0.22, 1.12, 0.36, 1);
   color-scheme: dark;
 }
 
@@ -257,7 +259,52 @@ body,
 }
 
 .animate-modal-enter {
-  animation: modalEnter 200ms var(--ease-out) both;
+  animation: modalEnter 180ms var(--ease-out) both;
+}
+
+@keyframes popoverEnter {
+  from {
+    opacity: 0;
+    transform: translateX(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+.animate-popover-enter {
+  transform-origin: left center;
+  animation: popoverEnter 170ms var(--ease-out) both;
+}
+
+/* Smooth interruptible grid-row accordion for drawers & collapsible groups */
+.collapsible-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 220ms var(--ease-drawer),
+    opacity 180ms var(--ease-out);
+}
+
+.collapsible-grid[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.collapsible-grid > div {
+  overflow: hidden;
+}
+
+.sidebar-shell {
+  transition:
+    width 240ms var(--ease-drawer),
+    border-color 180ms ease;
+}
+
+.switch-thumb {
+  transition: transform 200ms var(--ease-spring);
 }
 
 ::-webkit-scrollbar {
@@ -281,6 +328,7 @@ body,
 @media (prefers-reduced-motion: reduce) {
   .animate-panel-enter,
   .animate-modal-enter,
+  .animate-popover-enter,
   .glow-cta-wrap,
   .glow-cta-wrap::before,
   .skeleton-box {
@@ -295,6 +343,7 @@ body,
 /* App-controlled animation & blur overrides (Settings -> Performance & Visual Effects) */
 :root[data-reduce-motion="true"] .animate-panel-enter,
 :root[data-reduce-motion="true"] .animate-modal-enter,
+:root[data-reduce-motion="true"] .animate-popover-enter,
 :root[data-reduce-motion="true"] .glow-cta-wrap,
 :root[data-reduce-motion="true"] .glow-cta-wrap::before,
 :root[data-reduce-motion="true"] .skeleton-box {

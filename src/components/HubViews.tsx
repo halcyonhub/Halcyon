@@ -994,7 +994,7 @@ export function GameDetailView({
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             )}
           >
-            {meta.botName} Settings
+            Config
           </button>
         </div>
       </div>
@@ -1243,19 +1243,19 @@ function SettingSwitchRow({
         disabled={disabled}
         onClick={onToggle}
         className={cn(
-          "btn-press relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150",
+          "btn-press group/sw relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150",
           disabled ? "cursor-not-allowed" : "cursor-pointer",
           checked
-            ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)]"
-            : "border-[var(--border-strong)] bg-[var(--bg-elevated)]"
+            ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] hover:brightness-110"
+            : "border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:border-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
         )}
       >
         <span
           className={cn(
-            "inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150",
+            "switch-thumb inline-block h-3.5 w-3.5 rounded-full group-hover/sw:scale-105",
             checked
               ? "translate-x-[18px] bg-[var(--btn-primary-text)]"
-              : "translate-x-[2px] bg-[var(--text-subtle)]"
+              : "translate-x-[2px] bg-[var(--text-subtle)] group-hover/sw:bg-[var(--text-secondary)]"
           )}
         />
       </button>
@@ -1726,7 +1726,7 @@ export function SettingsView({
                   </span>
                 </button>
 
-                {effectiveSubmenuOpen && (
+                <div className="collapsible-grid" data-open={effectiveSubmenuOpen}>
                   <div className="border-t border-[var(--border-hairline)] divide-y divide-[var(--border-hairline)] bg-[var(--bg-canvas)]/25">
                     {prefs.lowPerformanceMode && (
                       <div className="px-5 py-2.5 text-[11.5px] text-[var(--text-muted)] bg-[var(--bg-elevated)]/45">
@@ -1752,7 +1752,7 @@ export function SettingsView({
                       />
                     ))}
                   </div>
-                )}
+                </div>
               </div>
             )}
           </section>

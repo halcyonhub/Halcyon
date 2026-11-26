@@ -820,32 +820,203 @@ export default function App() {
         <Onboarding onComplete={handleCompleteOnboarding} />
       ) : (
         <div className="flex flex-1 min-h-0">
-          {/* Linear-style Left Sidebar with smooth collapse transition */}
+          {/* Linear-style Left Sidebar: smoothly morphs between 232px full sidebar and 56px icon rail */}
           <aside
-            aria-hidden={!sidebarOpen}
             className={cn(
-              "relative shrink-0 overflow-hidden bg-[var(--bg-sidebar)] transition-[width,opacity,border-color] duration-220 ease-[cubic-bezier(0.23,1,0.32,1)]",
-              sidebarOpen
-                ? "w-[232px] border-r border-[var(--border-hairline)] opacity-100"
-                : "w-0 border-r border-transparent opacity-0 pointer-events-none"
+              "sidebar-shell relative shrink-0 overflow-hidden border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]",
+              sidebarOpen ? "w-[232px]" : "w-[56px]"
             )}
           >
-            <div className="relative flex h-full w-[232px] flex-col justify-between px-2.5 py-2.5 overflow-hidden">
             {/* Organic Ask-style dithered texture at the bottom of the sidebar */}
             <DitherTexture
               variant="sidebar"
               className="pointer-events-none absolute inset-x-0 bottom-0 h-32 w-full"
             />
 
+            {!sidebarOpen ? (
+              /* Collapsed 56px Icon Rail */
+              <div className="relative z-10 flex h-full w-[56px] flex-col items-center justify-between py-2.5">
+                <div className="flex flex-col items-center gap-1.5 overflow-y-auto px-1">
+                  <button
+                    type="button"
+                    onClick={() => setCmdOpen(true)}
+                    title="Quick actions (Ctrl+K)"
+                    aria-label="Quick actions"
+                    className="btn-press group mb-1 inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  >
+                    <Search className="h-4 w-4 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPage("overview")}
+                    title="Overview"
+                    aria-label="Overview"
+                    className={cn(
+                      "btn-press group inline-flex h-9 w-9 items-center justify-center rounded-xl",
+                      page === "overview"
+                        ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                        : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                    )}
+                  >
+                    <LayoutGrid className="h-4 w-4 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPage("history")}
+                    title="History"
+                    aria-label="History"
+                    className={cn(
+                      "btn-press group inline-flex h-9 w-9 items-center justify-center rounded-xl",
+                      page === "history"
+                        ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                        : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                    )}
+                  >
+                    <History className="h-4 w-4 transition-transform duration-250 ease-[var(--ease-out)] group-hover:-rotate-45" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPage("schedule")}
+                    title="Schedule"
+                    aria-label="Schedule"
+                    className={cn(
+                      "btn-press group inline-flex h-9 w-9 items-center justify-center rounded-xl",
+                      page === "schedule"
+                        ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                        : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                    )}
+                  >
+                    <Clock className="h-4 w-4 transition-transform duration-250 ease-[var(--ease-out)] group-hover:rotate-12" />
+                  </button>
+
+                  <div className="my-1 h-px w-6 bg-[var(--border-hairline)]" />
+
+                  {/* Active game monogram tiles */}
+                  {sidebarGames.map((game) => {
+                    const active = page === game.id;
+                    const isRunningThis =
+                      activeRunGame === game.id || activeRunGame === "All";
+                    const todayStatus = todayStatusByGame[game.id];
+                    const mono =
+                      game.id === "GenshinImpact"
+                        ? "GI"
+                        : game.id === "StarRail"
+                        ? "SR"
+                        : "ZZ";
+
+                    return (
+                      <button
+                        key={game.id}
+                        type="button"
+                        onClick={() => {
+                          clearHoverTimers();
+                          setHoveredGame(null);
+                          setPage(game.id);
+                        }}
+                        onMouseEnter={(e) =>
+                          handleSidebarGameEnter(
+                            { kind: "active", id: game.id },
+                            e.currentTarget
+                          )
+                        }
+                        onMouseLeave={handleSidebarGameLeave}
+                        aria-label={game.name}
+                        className={cn(
+                          "btn-press group relative inline-flex h-9 w-9 items-center justify-center rounded-xl border text-[11px] font-semibold tracking-[-0.02em]",
+                          active
+                            ? "border-[var(--border-strong)] bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                            : "border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                        )}
+                      >
+                        <span
+                          className="font-mono-tech transition-transform duration-180 ease-[var(--ease-out)] group-hover:scale-105"
+                          style={{ color: active || isRunningThis ? game.accent : undefined }}
+                        >
+                          {mono}
+                        </span>
+                        <span
+                          className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full"
+                          style={{
+                            backgroundColor: isRunningThis
+                              ? game.accent
+                              : todayStatus === "success"
+                              ? "#10b981"
+                              : todayStatus === "failed"
+                              ? "#f59e0b"
+                              : game.accent,
+                            opacity: active || isRunningThis || todayStatus ? 1 : 0.45,
+                          }}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Bottom utility rail icons */}
+                <div className="flex flex-col items-center gap-1 border-t border-[var(--border-subtle)] pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setPage("settings")}
+                    title="Settings"
+                    aria-label="Settings"
+                    className={cn(
+                      "btn-press group inline-flex h-9 w-9 items-center justify-center rounded-xl",
+                      page === "settings"
+                        ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                        : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                    )}
+                  >
+                    <SettingsIcon className="h-4 w-4 transition-transform duration-300 ease-[var(--ease-out)] group-hover:rotate-45" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPage("updates")}
+                    title={
+                      updatesCount > 0
+                        ? `Updates (${updatesCount} available)`
+                        : "Updates"
+                    }
+                    aria-label="Updates"
+                    className={cn(
+                      "btn-press group relative inline-flex h-9 w-9 items-center justify-center rounded-xl",
+                      page === "updates"
+                        ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                        : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                    )}
+                  >
+                    <ArrowDownCircle className="h-4 w-4 transition-transform duration-200 ease-[var(--ease-out)] group-hover:translate-y-[1.5px]" />
+                    {updatesCount > 0 && (
+                      <span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-amber-500" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleOpenFolder}
+                    title="Open C:\Automation folder"
+                    aria-label="Open C:\Automation folder"
+                    className="btn-press group inline-flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  >
+                    <FolderOpen className="h-4 w-4 transition-transform duration-200 ease-[var(--ease-out)] group-hover:-rotate-6 group-hover:scale-105" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+            <div className="relative flex h-full w-[232px] flex-col justify-between px-2.5 py-2.5 overflow-hidden">
+
             <div className="relative z-10 flex flex-col min-h-0 overflow-y-auto pr-0.5">
               {/* Top Quick Action: Ctrl+K Command Palette trigger */}
               <button
                 type="button"
                 onClick={() => setCmdOpen(true)}
-                className="btn-press mb-3 flex h-8 w-full shrink-0 items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[12px] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                className="btn-press group mb-3 flex h-8 w-full shrink-0 items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[12px] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
               >
                 <span className="flex items-center gap-2">
-                  <Search className="h-3.5 w-3.5" />
+                  <Search className="h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110" />
                   <span>Quick actions...</span>
                 </span>
                 <kbd className="font-mono-tech rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] text-[var(--text-subtle)]">
@@ -864,24 +1035,24 @@ export default function App() {
                     <span>Hub</span>
                     <ChevronDown
                       className={cn(
-                        "h-3 w-3 transition-transform duration-150",
+                        "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
                         collapsedGroups.hub ? "-rotate-90" : ""
                       )}
                     />
                   </button>
-                  {!collapsedGroups.hub && (
+                  <div className="collapsible-grid" data-open={!collapsedGroups.hub}>
                     <div className="space-y-0.5">
                       <button
                         type="button"
                         onClick={() => setPage("overview")}
                         className={cn(
-                          "btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px]",
+                          "btn-press group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px]",
                           page === "overview"
                             ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
                             : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                         )}
                       >
-                        <LayoutGrid className="h-3.5 w-3.5" />
+                        <LayoutGrid className="h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110" />
                         <span>Overview</span>
                       </button>
 
@@ -889,13 +1060,13 @@ export default function App() {
                         type="button"
                         onClick={() => setPage("history")}
                         className={cn(
-                          "btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px]",
+                          "btn-press group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px]",
                           page === "history"
                             ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
                             : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                         )}
                       >
-                        <History className="h-3.5 w-3.5" />
+                        <History className="h-3.5 w-3.5 transition-transform duration-250 ease-[var(--ease-out)] group-hover:-rotate-45" />
                         <span>History</span>
                       </button>
 
@@ -903,17 +1074,17 @@ export default function App() {
                         type="button"
                         onClick={() => setPage("schedule")}
                         className={cn(
-                          "btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px]",
+                          "btn-press group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px]",
                           page === "schedule"
                             ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
                             : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                         )}
                       >
-                        <Clock className="h-3.5 w-3.5" />
+                        <Clock className="h-3.5 w-3.5 transition-transform duration-250 ease-[var(--ease-out)] group-hover:rotate-12" />
                         <span>Schedule</span>
                       </button>
                     </div>
-                  )}
+                  </div>
                 </div>
 
                 {/* GAMES */}
@@ -926,12 +1097,12 @@ export default function App() {
                     <span>Games</span>
                     <ChevronDown
                       className={cn(
-                        "h-3 w-3 transition-transform duration-150",
+                        "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
                         collapsedGroups.games ? "-rotate-90" : ""
                       )}
                     />
                   </button>
-                  {!collapsedGroups.games && (
+                  <div className="collapsible-grid" data-open={!collapsedGroups.games}>
                     <div className="space-y-0.5">
                       {sidebarGames.map((game) => {
                         const active = page === game.id;
@@ -1002,7 +1173,7 @@ export default function App() {
                         );
                       })}
                     </div>
-                  )}
+                  </div>
                 </div>
 
                 {/* COMING SOON */}
@@ -1015,12 +1186,12 @@ export default function App() {
                     <span>Coming soon</span>
                     <ChevronDown
                       className={cn(
-                        "h-3 w-3 transition-transform duration-150",
+                        "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
                         collapsedGroups.comingSoon ? "-rotate-90" : ""
                       )}
                     />
                   </button>
-                  {!collapsedGroups.comingSoon && (
+                  <div className="collapsible-grid" data-open={!collapsedGroups.comingSoon}>
                     <div className="space-y-0.5">
                       {COMING_SOON_LIST.map((game) => {
                         const active = page === game.id;
@@ -1073,7 +1244,7 @@ export default function App() {
                         );
                       })}
                     </div>
-                  )}
+                  </div>
                 </div>
 
               </nav>
@@ -1090,33 +1261,35 @@ export default function App() {
                   <span>Today</span>
                   <ChevronDown
                     className={cn(
-                      "h-3 w-3 transition-transform duration-150",
+                      "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
                       statusCollapsed ? "-rotate-90" : ""
                     )}
                   />
                 </button>
 
-                {!statusCollapsed && (
-                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/92 p-2.5 transition-colors duration-150 hover:border-[var(--border-strong)]">
-                    <div className="flex items-center justify-between text-[11.5px]">
-                      <span className="font-medium text-[var(--text-primary)]">
-                        {completedTodayCount}/{sidebarGames.length} completed today
-                      </span>
-                      <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
-                        {progressPct}%
-                      </span>
-                    </div>
-                    <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                      <div
-                        className="h-full rounded-full bg-emerald-500/85 transition-[width] duration-300"
-                        style={{ width: `${progressPct}%` }}
-                      />
-                    </div>
-                    <div className="mt-2 text-[11px] text-[var(--text-muted)] truncate">
-                      {computeNextScheduleLabel(schedule)}
+                <div className="collapsible-grid" data-open={!statusCollapsed}>
+                  <div>
+                    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/92 p-2.5 transition-colors duration-150 hover:border-[var(--border-strong)]">
+                      <div className="flex items-center justify-between text-[11.5px]">
+                        <span className="font-medium text-[var(--text-primary)]">
+                          {completedTodayCount}/{sidebarGames.length} completed today
+                        </span>
+                        <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
+                          {progressPct}%
+                        </span>
+                      </div>
+                      <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+                        <div
+                          className="h-full rounded-full bg-emerald-500/85 transition-[width] duration-300 ease-[var(--ease-out)]"
+                          style={{ width: `${progressPct}%` }}
+                        />
+                      </div>
+                      <div className="mt-2 text-[11px] text-[var(--text-muted)] truncate">
+                        {computeNextScheduleLabel(schedule)}
+                      </div>
                     </div>
                   </div>
-                )}
+                </div>
               </div>
 
               <div className="flex items-center gap-1 border-t border-[var(--border-subtle)] pt-2">
@@ -1124,13 +1297,13 @@ export default function App() {
                   type="button"
                   onClick={() => setPage("settings")}
                   className={cn(
-                    "btn-press flex flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px]",
+                    "btn-press group flex flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px]",
                     page === "settings"
                       ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
                       : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                   )}
                 >
-                  <SettingsIcon className="h-3.5 w-3.5" />
+                  <SettingsIcon className="h-3.5 w-3.5 transition-transform duration-300 ease-[var(--ease-out)] group-hover:rotate-45" />
                   <span>Settings</span>
                 </button>
 
@@ -1144,13 +1317,13 @@ export default function App() {
                   }
                   aria-label="Updates"
                   className={cn(
-                    "btn-press relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg",
+                    "btn-press group relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg",
                     page === "updates"
                       ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
                       : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                   )}
                 >
-                  <ArrowDownCircle className="h-3.5 w-3.5" />
+                  <ArrowDownCircle className="h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-hover:translate-y-[1.5px]" />
                   {updatesCount > 0 && (
                     <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-amber-500" />
                   )}
@@ -1161,13 +1334,14 @@ export default function App() {
                   onClick={handleOpenFolder}
                   title="Open C:\Automation folder"
                   aria-label="Open C:\Automation folder"
-                  className="btn-press inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  className="btn-press group inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                 >
-                  <FolderOpen className="h-3.5 w-3.5" />
+                  <FolderOpen className="h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-hover:-rotate-6 group-hover:scale-105" />
                 </button>
               </div>
             </div>
             </div>
+            )}
           </aside>
 
           {/* Main Content */}
@@ -1290,6 +1464,7 @@ export default function App() {
       {onboarded && hoveredGame && (
         <GameHoverCard
           hovered={hoveredGame}
+          sidebarOpen={sidebarOpen}
           probe={
             hoveredGame.kind === "active"
               ? scan?.games.find((g) => g.id === hoveredGame.id)

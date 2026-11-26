@@ -64,6 +64,7 @@ export type HoveredSidebarGame =
 
 interface GameHoverCardProps {
   hovered: HoveredSidebarGame;
+  sidebarOpen?: boolean;
   probe?: GameProbe;
   latestRun?: { timestamp: string | null; result: GameRunResult };
   updateInfo?: BotUpdateInfo;
@@ -75,6 +76,7 @@ interface GameHoverCardProps {
 
 export function GameHoverCard({
   hovered,
+  sidebarOpen = true,
   probe,
   latestRun,
   updateInfo,
@@ -87,6 +89,7 @@ export function GameHoverCard({
   const maxTop =
     typeof window !== "undefined" ? Math.max(48, window.innerHeight - 230) : 500;
   const clampedTop = Math.max(48, Math.min(hovered.top - 4, maxTop));
+  const cardLeft = sidebarOpen ? 240 : 66;
 
   const art = HOVER_ART[hovered.id];
 
@@ -95,8 +98,8 @@ export function GameHoverCard({
     return (
       <div
         role="tooltip"
-        style={{ top: clampedTop, left: 240 }}
-        className="pointer-events-none fixed z-50 w-[296px] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/96 shadow-2xl backdrop-blur-md animate-modal-enter"
+        style={{ top: clampedTop, left: cardLeft }}
+        className="pointer-events-none fixed z-50 w-[296px] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/96 shadow-2xl backdrop-blur-md animate-popover-enter"
       >
         {/* Subtle dithered accent header strip */}
         <div className="relative overflow-hidden border-b border-[var(--border-subtle)] px-3.5 py-2.5">
@@ -177,8 +180,8 @@ export function GameHoverCard({
   return (
     <div
       role="tooltip"
-      style={{ top: clampedTop, left: 240 }}
-      className="pointer-events-none fixed z-50 w-[300px] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/96 shadow-2xl backdrop-blur-md animate-modal-enter"
+      style={{ top: clampedTop, left: cardLeft }}
+      className="pointer-events-none fixed z-50 w-[300px] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/96 shadow-2xl backdrop-blur-md animate-popover-enter"
     >
       {/* Title + live/today status with subtle game dither strip */}
       <div className="relative overflow-hidden border-b border-[var(--border-subtle)] px-3.5 py-2.5">

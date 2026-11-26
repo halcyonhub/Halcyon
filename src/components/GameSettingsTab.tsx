@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
-import { RotateCcw, Save, AlertCircle, FileCode2 } from "lucide-react";
+import { RotateCcw, Save, AlertCircle, FileCode2, Info } from "lucide-react";
 import { toast } from "sonner";
+import {
+  DomainPickerField,
+  HalcyonSelect,
+  type DomainOption,
+  type SelectOption,
+} from "./HalcyonSelect";
 import {
   getBotConfig,
   saveBotConfig,
@@ -10,115 +16,279 @@ import {
 } from "../lib/tauri";
 import { GAMES, cn, type GameId } from "../lib/utils";
 
-const HSR_INSTANCE_TYPES = [
-  { value: "拟造花萼（金）", label: "Golden Calyx (Credits / EXP)" },
-  { value: "拟造花萼（赤）", label: "Crimson Calyx (Trace Materials)" },
-  { value: "凝滞虚影", label: "Stagnant Shadow (Ascension)" },
-  { value: "侵蚀隧洞", label: "Cavern of Corrosion (Relics)" },
-  { value: "饰品提取", label: "Planar Ornament Extraction" },
+/* ===========================
+   GENSHIN IMPACT DOMAINS (BetterGI)
+=========================== */
+
+const GENSHIN_DOMAINS: DomainOption[] = [
+  // Artifact Domains
+  { value: "虹灵的净土", label: "Sanctum of Rainbow Spirits", drops: "Obsidian Codex · Scroll of the Hero of Cinder City", category: "Artifacts" },
+  { value: "山风的荆冕", label: "Derelict Masonry Dock", drops: "Long Night's Oath · Finale of the Deep Galleries", category: "Artifacts" },
+  { value: "褪色的剧场", label: "Faded Theater", drops: "Fragment of Harmonic Whimsy · Unfinished Reverie", category: "Artifacts" },
+  { value: "临瀑之城", label: "Waterfall Wen", drops: "Song of Days Past · Nighttime Whispers", category: "Artifacts" },
+  { value: "罪祸的终末", label: "Denouement of Sin", drops: "Marechaussee Hunter · Golden Troupe", category: "Artifacts" },
+  { value: "熔铁的孤塞", label: "Molten Iron Fortress", drops: "Nymph's Dream · Vourukasha's Glow", category: "Artifacts" },
+  { value: "赤金的城墟", label: "City of Gold", drops: "Desert Pavilion Chronicle · Flower of Paradise Lost", category: "Artifacts" },
+  { value: "缘觉塔", label: "Spire of Solitary Enlightenment", drops: "Deepwood Memories · Gilded Dreams", category: "Artifacts" },
+  { value: "岩中幽谷", label: "The Lost Valley", drops: "Vermillion Hereafter · Echoes of an Offering", category: "Artifacts" },
+  { value: "沉眠之庭", label: "Slumbering Court", drops: "Husk of Opulent Dreams · Ocean-Hued Clam", category: "Artifacts" },
+  { value: "椛染之庭", label: "Momiji-Dyed Court", drops: "Emblem of Severed Fate · Shimenawa's Reminiscence", category: "Artifacts" },
+  { value: "山脊守望", label: "Ridge Watch", drops: "Tenacity of the Millelith · Pale Flame", category: "Artifacts" },
+  { value: "芬德尼尔之顶", label: "Peak of Vindagnyr", drops: "Blizzard Strayer · Heart of Depth", category: "Artifacts" },
+  { value: "华池岩岫", label: "Clear Pool and Mountain Cavern", drops: "Bloodstained Chivalry · Noblesse Oblige", category: "Artifacts" },
+  { value: "无妄引咎密宫", label: "Hidden Palace of Zhou Formula", drops: "Crimson Witch of Flames · Lavawalker", category: "Artifacts" },
+  { value: "孤云凌霄之处", label: "Domain of Guyun", drops: "Archaic Petra · Retracing Bolide", category: "Artifacts" },
+  { value: "铭记之谷", label: "Valley of Remembrance", drops: "Viridescent Venerer · Maiden Beloved", category: "Artifacts" },
+  { value: "仲夏庭园", label: "Midsummer Courtyard", drops: "Thundering Fury · Thundersoother", category: "Artifacts" },
+  // Talent Domains
+  { value: "蕴火的幽墟", label: "Blazing Ruins", drops: "Contention · Kindling · Conflict (Natlan Talents)", category: "Talents" },
+  { value: "苍白的遗荣", label: "Pale Forgotten Glory", drops: "Equity · Justice · Order (Fontaine Talents)", category: "Talents" },
+  { value: "昏识塔", label: "Steeple of Ignorance", drops: "Admonition · Ingenuity · Praxis (Sumeru Talents)", category: "Talents" },
+  { value: "堇色之庭", label: "Violet Court", drops: "Transience · Elegance · Light (Inazuma Talents)", category: "Talents" },
+  { value: "太山府", label: "Taishan Mansion", drops: "Prosperity · Diligence · Gold (Liyue Talents)", category: "Talents" },
+  { value: "忘却之峡", label: "Forsaken Rift", drops: "Freedom · Resistance · Ballad (Mondstadt Talents)", category: "Talents" },
+  // Weapon Domains
+  { value: "深古瞭望所", label: "Ancient Watchtower", drops: "Natlan Weapon Ascension Materials", category: "Weapons" },
+  { value: "深潮的余响", label: "Echoes of the Deep Tides", drops: "Fontaine Weapon Ascension Materials", category: "Weapons" },
+  { value: "有顶塔", label: "Tower of Abject Pride", drops: "Sumeru Weapon Ascension Materials", category: "Weapons" },
+  { value: "砂流之庭", label: "Court of Flowing Sand", drops: "Inazuma Weapon Ascension Materials", category: "Weapons" },
+  { value: "震雷连山密宫", label: "Hidden Palace of Lianshan Formula", drops: "Liyue Weapon Ascension Materials", category: "Weapons" },
+  { value: "塞西莉亚苗圃", label: "Cecilia Garden", drops: "Mondstadt Weapon Ascension Materials", category: "Weapons" },
 ];
 
-const HSR_CALYX_REGIONS = [
+/* ===========================
+   HONKAI: STAR RAIL DOMAINS (March7thAssistant)
+=========================== */
+
+const HSR_INSTANCE_TYPES: SelectOption[] = [
+  { value: "拟造花萼（金）", label: "Golden Calyx", sublabel: "Credits, Character EXP, Light Cone EXP" },
+  { value: "拟造花萼（赤）", label: "Crimson Calyx", sublabel: "Path Trace & Light Cone materials" },
+  { value: "凝滞虚影", label: "Stagnant Shadow", sublabel: "Character Ascension materials" },
+  { value: "侵蚀隧洞", label: "Cavern of Corrosion", sublabel: "4-piece Relic sets" },
+  { value: "饰品提取", label: "Planar Ornament Extraction", sublabel: "2-piece Planar Ornaments" },
+];
+
+const HSR_STAGES_BY_TYPE: Record<string, DomainOption[]> = {
+  "拟造花萼（金）": [
+    { value: "回忆之蕾", label: "Bud of Memories", drops: "Character EXP (Traveler's Guide)", category: "Golden Calyx" },
+    { value: "以太之蕾", label: "Bud of Aether", drops: "Light Cone EXP (Refined Aether)", category: "Golden Calyx" },
+    { value: "藏珍之蕾", label: "Bud of Treasures", drops: "Credits", category: "Golden Calyx" },
+  ],
+  "拟造花萼（赤）": [
+    { value: "收容舱段", label: "Storage Zone", drops: "Destruction (Shattered Blade)", category: "Crimson Calyx" },
+    { value: "鳞渊境", label: "Scalegorge Waterscape", drops: "Destruction (Borisin Teeth)", category: "Crimson Calyx" },
+    { value: "支援舱段", label: "Supply Zone", drops: "Preservation (Endurance of Bronze)", category: "Crimson Calyx" },
+    { value: "克劳克影视乐园", label: "Clock Studios Theme Park", drops: "Preservation (Scattered Stardust)", category: "Crimson Calyx" },
+    { value: "城郊雪原", label: "Outlying Snow Plains", drops: "The Hunt (Arrow of the Beast Hunter)", category: "Crimson Calyx" },
+    { value: "苏乐达™热砂海选会场", label: "Scorchsand Audition Venue", drops: "The Hunt (Meteoric Bullet)", category: "Crimson Calyx" },
+    { value: "边缘通路", label: "Backwater Pass", drops: "Abundance (Seed of Abundance)", category: "Crimson Calyx" },
+    { value: "绥园", label: "Fyxestroll Garden", drops: "Abundance (Alien Tree Seed)", category: "Crimson Calyx" },
+    { value: "铆钉镇", label: "Rivet Town", drops: "Erudition (Key of Inspiration)", category: "Crimson Calyx" },
+    { value: "匹诺康尼大剧院", label: "Penacony Grand Theater", drops: "Erudition (Rough Sketch)", category: "Crimson Calyx" },
+    { value: "机械聚落", label: "Robot Settlement", drops: "Harmony (Harmonic Tune)", category: "Crimson Calyx" },
+    { value: "「白日梦」酒店-梦境", label: "The Reverie (Dreamscape)", drops: "Harmony (Firmament Note)", category: "Crimson Calyx" },
+    { value: "大矿区", label: "Great Mine", drops: "Nihility (Obsidian of Dread)", category: "Crimson Calyx" },
+    { value: "丹鼎司", label: "Alchemy Commission", drops: "Nihility (Fiery Spirit)", category: "Crimson Calyx" },
+    { value: "「纷争荒墟」悬锋城", label: "Strife Ruins Castrum Kremnos", drops: "Remembrance (Bīja of Consciousness)", category: "Crimson Calyx" },
+    { value: "「辉痕圣林」神悟树庭", label: "Grove of Epiphany", drops: "Nihility (Amphoreus)", category: "Crimson Calyx" },
+  ],
+  "侵蚀隧洞": [
+    { value: "弦歌之径", label: "Path of Aria", drops: "Hero of Triumphant Song · Poet of Mourning Collapse", category: "Relics" },
+    { value: "迷识之径", label: "Path of Uncertainty", drops: "Sacerdos' Relived Ordeal · Scholar Lost in Erudition", category: "Relics" },
+    { value: "勇骑之径", label: "Path of Cavalier", drops: "Iron Cavalry Against the Scourge · The Wind-Soaring Valorous", category: "Relics" },
+    { value: "梦潜之径", label: "Path of Dreamdive", drops: "Pioneer Diver of Dead Waters · Watchmaker", category: "Relics" },
+    { value: "幽冥之径", label: "Path of Darkness", drops: "Ashblazing Grand Duke · Prisoner in Deep Confinement", category: "Relics" },
+    { value: "药使之径", label: "Path of Elixir Seekers", drops: "Longevous Disciple · Messenger Traversing Hackerspace", category: "Relics" },
+    { value: "睿治之径", label: "Path of Providence", drops: "Guard of Wuthering Snow · Genius of Brilliant Stars", category: "Relics" },
+    { value: "漂泊之径", label: "Path of Drifting", drops: "Passerby of Wandering Cloud · Musketeer of Wild Wheat", category: "Relics" },
+    { value: "圣颂之径", label: "Path of Holy Hymn", drops: "Knight of Purity Palace · Band of Sizzling Thunder", category: "Relics" },
+    { value: "野焰之径", label: "Path of Conflagration", drops: "Firesmith of Lava-Forging · Wastelander of Banditry Desert", category: "Relics" },
+    { value: "霜风之径", label: "Path of Gelid Wind", drops: "Hunter of Glacial Forest · Eagle of Twilight Line", category: "Relics" },
+    { value: "迅拳之径", label: "Path of Jabbing Punch", drops: "Champion of Streetwise Boxing · Thief of Shooting Meteor", category: "Relics" },
+    { value: "雳涌之径", label: "Path of Thunder", drops: "Warrior Goddess · Wavestrider Captain", category: "Relics" },
+    { value: "隐救之径", label: "Path of Deliverance", drops: "World-Remaking Deliverer · Self-Enshrouded Recluse", category: "Relics" },
+  ],
+  "饰品提取": [
+    { value: "纷争不休", label: "Strife Unending", drops: "Bone Collection's Serene Demesne · Giant Tree of Rapt Brooding", category: "Planar" },
+    { value: "蠹役饥肠", label: "Famished Worker", drops: "Lushaka, the Sunken Seas · The Wondrous BananAmusement Park", category: "Planar" },
+    { value: "永恒笑剧", label: "Eternal Comedy", drops: "Duran, Dynasty of Running Wolves · Forge of the Kalpagni Lantern", category: "Planar" },
+    { value: "伴你入眠", label: "Beside You in Slumber", drops: "Sigonia, the Unclaimed Desolation · Izumo Gensei and Takama Divine Realm", category: "Planar" },
+    { value: "天剑如雨", label: "Swords of Heaven", drops: "Firmament Frontline: Glamoth · Penacony, Land of the Dreams", category: "Planar" },
+    { value: "孽果盘生", label: "Bountiful Calamity", drops: "Rutilant Arena · Broken Keel", category: "Planar" },
+    { value: "百年冻土", label: "Centuries of Permafrost", drops: "Belobog of the Architects · Inert Salsotto", category: "Planar" },
+    { value: "温柔话语", label: "Gentle Words", drops: "Pan-Cosmic Commercial Enterprise · Celestial Differentiator", category: "Planar" },
+    { value: "浴火钢心", label: "Heart of Steel", drops: "Talia: Kingdom of Banditry · Sprightly Vonwacq", category: "Planar" },
+    { value: "坚城不倒", label: "Unbreakable Fortress", drops: "Space Sealing Station · Fleet of the Ageless", category: "Planar" },
+  ],
+  "凝滞虚影": [
+    { value: "今宵之形", label: "Shape of Gloam", drops: "Feixiao · Anaxa · Hyacine · Saber", category: "Stagnant Shadow" },
+    { value: "凛月之形", label: "Shape of Gelid Moon", drops: "Tribbie · Castorice · Cipher · Archer", category: "Stagnant Shadow" },
+    { value: "役轮之形", label: "Shape of Mechwolf / Wheel", drops: "Mydei · Silver Wolf", category: "Stagnant Shadow" },
+    { value: "弦音之形", label: "Shape of Timbre", drops: "Rappa · Sunday", category: "Stagnant Shadow" },
+    { value: "机狼之形", label: "Shape of Mechwolf", drops: "Moze · Aglaea", category: "Stagnant Shadow" },
+    { value: "职司之形", label: "Shape of Duty", drops: "Robin · Boothill · Yunli", category: "Stagnant Shadow" },
+    { value: "嗔怒之形", label: "Shape of Ire", drops: "Gallagher · Firefly · Jiaoqiu · Lingsha", category: "Stagnant Shadow" },
+    { value: "焦炙之形", label: "Shape of Roast", drops: "Sparkle · Jade", category: "Stagnant Shadow" },
+    { value: "冰酿之形", label: "Shape of Nectar", drops: "Misha · The Herta", category: "Stagnant Shadow" },
+    { value: "燔灼之形", label: "Shape of Scorch", drops: "Topaz & Numby · Guinaifen · Fugue", category: "Stagnant Shadow" },
+    { value: "震厄之形", label: "Shape of Doom", drops: "Jing Yuan · Kafka · Acheron", category: "Stagnant Shadow" },
+    { value: "偃偶之形", label: "Shape of Puppetry", drops: "Imbibitor Lunae · Dr. Ratio · Aventurine", category: "Stagnant Shadow" },
+    { value: "冰棱之形", label: "Shape of Icicle", drops: "Jingliu · Yanqing · Ruan Mei", category: "Stagnant Shadow" },
+    { value: "天人之形", label: "Shape of Celestial", drops: "Blade · Huohuo · Black Swan", category: "Stagnant Shadow" },
+    { value: "孽兽之形", label: "Shape of Abomination", drops: "Fu Xuan · Lynx · Xueyi", category: "Stagnant Shadow" },
+  ],
+};
+
+const HSR_CALYX_REGIONS: SelectOption[] = [
   { value: "Jarilo-VI", label: "Jarilo-VI" },
   { value: "XianzhouLuofu", label: "Xianzhou Luofu" },
   { value: "Penacony", label: "Penacony" },
 ];
 
-const HSR_AFTER_FINISH = [
-  { value: "None", label: "Do nothing" },
-  { value: "Exit", label: "Exit game & bot" },
+const HSR_AFTER_FINISH: SelectOption[] = [
+  { value: "None", label: "Do nothing", sublabel: "Leave game open after bot finishes" },
+  { value: "Exit", label: "Exit game & bot", sublabel: "Close Star Rail cleanly" },
   { value: "Shutdown", label: "Shut down PC" },
   { value: "Sleep", label: "Sleep PC" },
   { value: "Hibernate", label: "Hibernate PC" },
   { value: "TurnOffDisplay", label: "Turn off display" },
 ];
 
-const ZZZ_RESTORE_OPTIONS = [
-  { value: "不使用", label: "Do not restore" },
-  { value: "以太电池", label: "Use Ether Battery" },
-  { value: "储备电量", label: "Use Backup Battery" },
+const ZZZ_RESTORE_OPTIONS: SelectOption[] = [
+  { value: "不使用", label: "Do not restore", sublabel: "Only spend natural Battery Charge" },
+  { value: "以太电池", label: "Use Ether Battery", sublabel: "Consume Ether Batteries from inventory" },
+  { value: "储备电量", label: "Use Backup Battery", sublabel: "Withdraw overflow Backup Battery" },
 ];
 
-const ZZZ_APP_LABELS: Record<string, { title: string; desc: string }> = {
+const ZZZ_APP_LABELS: Record<string, { title: string; info: string }> = {
   daily_signin: {
     title: "Daily sign-in",
-    desc: "Claim daily login check-in rewards",
+    info: "Claims the daily login check-in event rewards automatically when the game opens.",
   },
   coffee: {
     title: "Coffee shop",
-    desc: "Order daily coffee for bonus Battery Charge",
+    info: "Visits Coff Cafe to order daily coffee for +60 bonus Battery Charge.",
   },
   scratch_card: {
     title: "Newsstand scratch card",
-    desc: "Scratch Howl's daily ticket in Lumina Square / Sixth Street",
+    info: "Teleports to Howl's Newsstand and scratches your daily ticket for Polychromes or Dennies.",
   },
   email: {
     title: "Claim mail",
-    desc: "Collect unread inbox rewards automatically",
+    info: "Opens the in-game mailbox and collects all unclaimed attachments.",
   },
   charge_plan: {
     title: "Battery charge farming",
-    desc: "Spend Battery Charge on your configured combat/routine plan",
+    info: "Spends your available Battery Charge running the stages configured in OneDragon's charge plan.",
   },
   commission_assistant: {
     title: "Commission assistant",
-    desc: "Run automated daily commission helper tasks",
+    info: "Runs OneDragon's automated commission helper routines when active.",
   },
   city_fund: {
     title: "New Eridu City Fund",
-    desc: "Claim completed Battle Pass XP and rewards",
+    info: "Claims completed daily/weekly Battle Pass XP and unlocked reward tiers.",
   },
   ridu_weekly: {
     title: "Ridu Weekly",
-    desc: "Claim weekly Ridu errands & milestone rewards",
+    info: "Claims weekly Ridu errands & milestone rewards automatically.",
   },
   engagement_reward: {
     title: "Daily engagement rewards",
-    desc: "Claim Polychrome milestones once 400 Engagement is reached",
+    info: "Collects all four daily Polychrome chests once 400 Engagement is reached.",
   },
 };
 
+/* ===========================
+   SHARED SETTING ROW PRIMITIVES WITH (i) COLLAPSIBLE HELP
+=========================== */
+
+function LabelWithInfo({
+  title,
+  info,
+  expanded,
+  onToggleInfo,
+}: {
+  title: string;
+  info?: string;
+  expanded: boolean;
+  onToggleInfo: () => void;
+}) {
+  return (
+    <div className="min-w-0 flex-1">
+      <div className="flex items-center gap-1.5">
+        <span className="text-[13px] font-medium text-[var(--text-primary)]">
+          {title}
+        </span>
+        {info && (
+          <button
+            type="button"
+            onClick={onToggleInfo}
+            title={info}
+            aria-label={`About ${title}`}
+            aria-expanded={expanded}
+            className={cn(
+              "btn-press inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors duration-150",
+              expanded
+                ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                : "text-[var(--text-subtle)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-secondary)]"
+            )}
+          >
+            <Info className="h-3 w-3" />
+          </button>
+        )}
+      </div>
+      {info && (
+        <div className="collapsible-grid" data-open={expanded}>
+          <div>
+            <p className="m-0 pt-1 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+              {info}
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ToggleRow({
   title,
-  desc,
+  info,
   checked,
   onToggle,
 }: {
   title: string;
-  desc?: string;
+  info?: string;
   checked: boolean;
   onToggle: () => void;
 }) {
+  const [infoOpen, setInfoOpen] = useState(false);
   return (
-    <div className="flex items-center justify-between gap-4 px-4 py-3">
-      <div className="min-w-0">
-        <div className="text-[13px] font-medium text-[var(--text-primary)]">
-          {title}
-        </div>
-        {desc && (
-          <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
-            {desc}
-          </div>
-        )}
-      </div>
+    <div className="row-interactive flex items-center justify-between gap-4 px-4 py-3">
+      <LabelWithInfo
+        title={title}
+        info={info}
+        expanded={infoOpen}
+        onToggleInfo={() => setInfoOpen((o) => !o)}
+      />
       <button
         type="button"
         role="switch"
         aria-checked={checked}
         onClick={onToggle}
         className={cn(
-          "btn-press relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150",
+          "btn-press group/sw relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150",
           checked
-            ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)]"
-            : "border-[var(--border-strong)] bg-[var(--bg-elevated)]"
+            ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] hover:brightness-110"
+            : "border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:border-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
         )}
       >
         <span
           className={cn(
-            "inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150",
+            "switch-thumb inline-block h-3.5 w-3.5 rounded-full group-hover/sw:scale-105",
             checked
               ? "translate-x-[18px] bg-[var(--btn-primary-text)]"
-              : "translate-x-[2px] bg-[var(--text-subtle)]"
+              : "translate-x-[2px] bg-[var(--text-subtle)] group-hover/sw:bg-[var(--text-secondary)]"
           )}
         />
       </button>
@@ -128,7 +298,7 @@ function ToggleRow({
 
 function InputRow({
   title,
-  desc,
+  info,
   value,
   type = "text",
   placeholder,
@@ -136,32 +306,29 @@ function InputRow({
   onChange,
 }: {
   title: string;
-  desc?: string;
+  info?: string;
   value: string | number;
   type?: "text" | "number";
   placeholder?: string;
   mono?: boolean;
   onChange: (val: string) => void;
 }) {
+  const [infoOpen, setInfoOpen] = useState(false);
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-      <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-medium text-[var(--text-primary)]">
-          {title}
-        </div>
-        {desc && (
-          <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
-            {desc}
-          </div>
-        )}
-      </div>
+    <div className="row-interactive flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+      <LabelWithInfo
+        title={title}
+        info={info}
+        expanded={infoOpen}
+        onToggleInfo={() => setInfoOpen((o) => !o)}
+      />
       <input
         type={type}
         value={value}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
         className={cn(
-          "h-8 w-full sm:w-[250px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]",
+          "h-8 w-full sm:w-[268px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none transition-colors duration-150 hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]",
           mono ? "font-mono-tech" : ""
         )}
       />
@@ -171,42 +338,64 @@ function InputRow({
 
 function SelectRow({
   title,
-  desc,
+  info,
   value,
   options,
   onChange,
 }: {
   title: string;
-  desc?: string;
+  info?: string;
   value: string;
-  options: Array<{ value: string; label: string }>;
+  options: SelectOption[];
   onChange: (val: string) => void;
 }) {
-  const hasMatch = options.some((o) => o.value === value);
+  const [infoOpen, setInfoOpen] = useState(false);
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-      <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-medium text-[var(--text-primary)]">
-          {title}
-        </div>
-        {desc && (
-          <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
-            {desc}
-          </div>
-        )}
-      </div>
-      <select
+    <div className="row-interactive flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+      <LabelWithInfo
+        title={title}
+        info={info}
+        expanded={infoOpen}
+        onToggleInfo={() => setInfoOpen((o) => !o)}
+      />
+      <HalcyonSelect value={value} options={options} onChange={onChange} />
+    </div>
+  );
+}
+
+function DomainRow({
+  title,
+  info,
+  accent,
+  pickerTitle,
+  value,
+  options,
+  onChange,
+}: {
+  title: string;
+  info?: string;
+  accent: string;
+  pickerTitle: string;
+  value: string;
+  options: DomainOption[];
+  onChange: (val: string) => void;
+}) {
+  const [infoOpen, setInfoOpen] = useState(false);
+  return (
+    <div className="row-interactive flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+      <LabelWithInfo
+        title={title}
+        info={info}
+        expanded={infoOpen}
+        onToggleInfo={() => setInfoOpen((o) => !o)}
+      />
+      <DomainPickerField
         value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="h-8 w-full sm:w-[250px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
-      >
-        {!hasMatch && value && <option value={value}>{value}</option>}
-        {options.map((opt) => (
-          <option key={opt.value} value={opt.value}>
-            {opt.label}
-          </option>
-        ))}
-      </select>
+        accent={accent}
+        title={pickerTitle}
+        options={options}
+        onChange={onChange}
+      />
     </div>
   );
 }
@@ -221,7 +410,7 @@ function SectionCard({
   children: React.ReactNode;
 }) {
   return (
-    <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
+    <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
       <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-4 py-3">
         <span
           className="h-3 w-[2.5px] rounded-full"
@@ -371,66 +560,26 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
         const patch = (p: Partial<BetterGiSettings>) => setDraft({ ...s, ...p });
         return (
           <div className="space-y-4">
-            <SectionCard title="Daily tasks & dialogue" accent={meta.accent}>
-              <ToggleRow
-                title="Auto-skip dialogue"
-                desc="Automatically advance conversations during commissions and quests."
-                checked={s.auto_skip_enabled}
-                onToggle={() => patch({ auto_skip_enabled: !s.auto_skip_enabled })}
-              />
-              <ToggleRow
-                title="Auto-claim Katheryne daily rewards"
-                desc="Automatically claim commission bonus rewards at the Adventurers' Guild."
-                checked={s.auto_claim_daily_rewards}
-                onToggle={() =>
-                  patch({ auto_claim_daily_rewards: !s.auto_claim_daily_rewards })
-                }
-              />
-              <ToggleRow
-                title="Auto re-dispatch expeditions"
-                desc="Collect completed expeditions and immediately re-dispatch characters."
-                checked={s.auto_re_explore}
-                onToggle={() => patch({ auto_re_explore: !s.auto_re_explore })}
-              />
-              <ToggleRow
-                title="Quick skip conversations"
-                desc="Skip dialogue lines faster without waiting for animations."
-                checked={s.quick_skip_dialogue}
-                onToggle={() =>
-                  patch({ quick_skip_dialogue: !s.quick_skip_dialogue })
-                }
-              />
-              <ToggleRow
-                title="Auto-submit quest items"
-                desc="Automatically submit requested items in dialogue prompts."
-                checked={s.submit_goods}
-                onToggle={() => patch({ submit_goods: !s.submit_goods })}
-              />
-              <ToggleRow
-                title="Auto-close popup pages"
-                desc="Dismiss tutorial and event popups during automation."
-                checked={s.close_popups}
-                onToggle={() => patch({ close_popups: !s.close_popups })}
-              />
-            </SectionCard>
-
             <SectionCard title="Domains & resin" accent={meta.accent}>
-              <InputRow
+              <DomainRow
                 title="Target domain"
-                desc="BetterGI domain name (supports Chinese or localized name)."
+                info="Choose which Artifact, Talent, or Weapon domain BetterGI farms when spending your daily resin."
+                accent={meta.accent}
+                pickerTitle="Choose Genshin Impact Domain"
                 value={s.domain_name}
+                options={GENSHIN_DOMAINS}
                 onChange={(v) => patch({ domain_name: v })}
               />
               <InputRow
                 title="Domain party name"
-                desc="Leave empty to use your currently active party."
+                info="Optional in-game party preset name to switch to before entering the domain. Leave blank to keep your active party."
                 value={s.party_name}
-                placeholder="Default active party"
+                placeholder="Use currently active party"
                 onChange={(v) => patch({ party_name: v })}
               />
               <ToggleRow
                 title="Calculate runs via Training Guide"
-                desc="Automatically calculate domain runs needed for Encounter Points."
+                info="Automatically calculates how many domain runs are needed to fill Encounter Points and stops once Resin or targets are met."
                 checked={s.training_guide_calc_runs}
                 onToggle={() =>
                   patch({ training_guide_calc_runs: !s.training_guide_calc_runs })
@@ -438,13 +587,13 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Specify custom resin usage"
-                desc="Use explicit resin counts instead of exhausting all available resin."
+                info="Use explicit resin counts configured in BetterGI instead of spending all available Original/Condensed Resin."
                 checked={s.specify_resin_use}
                 onToggle={() => patch({ specify_resin_use: !s.specify_resin_use })}
               />
               <ToggleRow
                 title="Auto-salvage artifacts"
-                desc="Salvage low-rarity artifacts when inventory fills up."
+                info="Automatically salvages 1–4★ artifacts when your artifact inventory fills up during domain farming."
                 checked={s.auto_artifact_salvage}
                 onToggle={() =>
                   patch({ auto_artifact_salvage: !s.auto_artifact_salvage })
@@ -452,22 +601,65 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Auto-eat healing food"
-                desc="Consume NRE food if party HP drops low during domain combat."
+                info="Triggers your NRE gadget to eat healing food if a party member's HP drops low during combat."
                 checked={s.auto_eat}
                 onToggle={() => patch({ auto_eat: !s.auto_eat })}
+              />
+            </SectionCard>
+
+            <SectionCard title="Daily tasks & dialogue" accent={meta.accent}>
+              <ToggleRow
+                title="Auto-skip dialogue"
+                info="Automatically clicks through NPC conversations during daily commissions and Katheryne turn-ins."
+                checked={s.auto_skip_enabled}
+                onToggle={() => patch({ auto_skip_enabled: !s.auto_skip_enabled })}
+              />
+              <ToggleRow
+                title="Auto-claim Katheryne daily rewards"
+                info="Talks to Katheryne to claim the 20 Primogem daily commission bonus automatically."
+                checked={s.auto_claim_daily_rewards}
+                onToggle={() =>
+                  patch({ auto_claim_daily_rewards: !s.auto_claim_daily_rewards })
+                }
+              />
+              <ToggleRow
+                title="Auto re-dispatch expeditions"
+                info="Claims completed expeditions at Katheryne and immediately sends the same characters back out."
+                checked={s.auto_re_explore}
+                onToggle={() => patch({ auto_re_explore: !s.auto_re_explore })}
+              />
+              <ToggleRow
+                title="Quick skip conversations"
+                info="Advances dialogue lines at maximum speed without waiting for voice lines or text animations."
+                checked={s.quick_skip_dialogue}
+                onToggle={() =>
+                  patch({ quick_skip_dialogue: !s.quick_skip_dialogue })
+                }
+              />
+              <ToggleRow
+                title="Auto-submit quest items"
+                info="Automatically confirms item submission prompts when an NPC asks for materials."
+                checked={s.submit_goods}
+                onToggle={() => patch({ submit_goods: !s.submit_goods })}
+              />
+              <ToggleRow
+                title="Auto-close popup pages"
+                info="Dismisses event notices, tutorials, and modal popups that could block automation."
+                checked={s.close_popups}
+                onToggle={() => patch({ close_popups: !s.close_popups })}
               />
             </SectionCard>
 
             <SectionCard title="Auto-pick & combat" accent={meta.accent}>
               <ToggleRow
                 title="Auto-pick drops & interactables"
-                desc="Automatically press interact key to pick up loot."
+                info="Automatically presses F to pick up nearby drops, flowers, and interactables."
                 checked={s.auto_pick_enabled}
                 onToggle={() => patch({ auto_pick_enabled: !s.auto_pick_enabled })}
               />
               <ToggleRow
                 title="Fast pick mode"
-                desc="Pick up items faster with lower recognition delay."
+                info="Skips item-name OCR verification to pick up loot faster (may pick up unwanted items like cooking pots)."
                 checked={s.auto_pick_fast_mode}
                 onToggle={() =>
                   patch({ auto_pick_fast_mode: !s.auto_pick_fast_mode })
@@ -475,7 +667,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Pick drops after combat"
-                desc="Sweep the area for enemy drops after a fight finishes."
+                info="Briefly sweeps around the arena after enemies are defeated to collect all dropped materials."
                 checked={s.pick_drops_after_fight}
                 onToggle={() =>
                   patch({ pick_drops_after_fight: !s.pick_drops_after_fight })
@@ -483,13 +675,13 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Use Kazuha skill to group drops"
-                desc="Trigger Kazuha's elemental skill to pull nearby loot together."
+                info="If Kazuha is in your party, casts his Elemental Skill after combat to pull scattered loot together."
                 checked={s.kazuha_pickup}
                 onToggle={() => patch({ kazuha_pickup: !s.kazuha_pickup })}
               />
               <InputRow
                 title="Combat timeout (seconds)"
-                desc="Maximum seconds before aborting a stalled fight."
+                info="Maximum duration a single fight can run before BetterGI aborts and recovers."
                 type="number"
                 mono
                 value={s.fight_timeout}
@@ -500,37 +692,37 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
             <SectionCard title="Launch, overlay & capture" accent={meta.accent}>
               <ToggleRow
                 title="Auto-enter game at title screen"
-                desc="Automatically click through the login door into Teyvat."
+                info="Clicks through the Celestia login door automatically after Genshin launches."
                 checked={s.auto_enter_game}
                 onToggle={() => patch({ auto_enter_game: !s.auto_enter_game })}
               />
               <ToggleRow
                 title="Linked game launch"
-                desc="Allow BetterGI to launch Genshin Impact automatically."
+                info="Allows BetterGI to launch Genshin Impact automatically when starting a daily run."
                 checked={s.linked_start}
                 onToggle={() => patch({ linked_start: !s.linked_start })}
               />
               <ToggleRow
                 title="Auto-disable Windows HDR"
-                desc="Temporarily disable HDR so color/template recognition stays accurate."
+                info="Temporarily turns off Windows HDR during runs because HDR washes out computer-vision templates."
                 checked={s.auto_disable_hdr}
                 onToggle={() => patch({ auto_disable_hdr: !s.auto_disable_hdr })}
               />
               <ToggleRow
                 title="Enable overlay mask"
-                desc="Show BetterGI's transparent overlay while running."
+                info="Displays BetterGI's transparent HUD overlay on top of the game window."
                 checked={s.mask_enabled}
                 onToggle={() => patch({ mask_enabled: !s.mask_enabled })}
               />
               <ToggleRow
                 title="Show overlay log box"
-                desc="Display live bot log messages on the overlay."
+                info="Shows real-time BetterGI action logs in the corner of the game screen."
                 checked={s.show_log_box}
                 onToggle={() => patch({ show_log_box: !s.show_log_box })}
               />
               <ToggleRow
                 title="Hide UID on overlay"
-                desc="Cover your in-game UID during runs and screenshots."
+                info="Masks your bottom-right UID during runs and completion screenshots."
                 checked={s.uid_cover_enabled}
                 onToggle={() =>
                   patch({ uid_cover_enabled: !s.uid_cover_enabled })
@@ -538,17 +730,17 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <SelectRow
                 title="Screen capture mode"
-                desc="BitBlt is fastest on most setups; WGC works better with some overlays."
+                info="BitBlt is lightest and most reliable on Windows; Windows Graphics Capture (WGC) can help if BitBlt captures black frames."
                 value={s.capture_mode}
                 options={[
-                  { value: "BitBlt", label: "BitBlt (Recommended)" },
-                  { value: "WindowsGraphicsCapture", label: "Windows Graphics Capture" },
+                  { value: "BitBlt", label: "BitBlt", sublabel: "Recommended · lowest overhead" },
+                  { value: "WindowsGraphicsCapture", label: "Windows Graphics Capture", sublabel: "WGC · fallback for black frames" },
                 ]}
                 onChange={(v) => patch({ capture_mode: v })}
               />
               <ToggleRow
                 title="Auto-fix Windows 11 BitBlt"
-                desc="Applies Windows 11 compatibility fix for BitBlt capture."
+                info="Automatically applies the Windows 11 windowed-optimization fix so BitBlt capture works reliably."
                 checked={s.auto_fix_win11_bitblt}
                 onToggle={() =>
                   patch({ auto_fix_win11_bitblt: !s.auto_fix_win11_bitblt })
@@ -556,6 +748,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <InputRow
                 title="Game executable path"
+                info="Full path to GenshinImpact.exe used when launching the game."
                 mono
                 value={s.install_path}
                 onChange={(v) => patch({ install_path: v })}
@@ -569,31 +762,51 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
       {gameId === "StarRail" && (() => {
         const s = draft as March7thSettings;
         const patch = (p: Partial<March7thSettings>) => setDraft({ ...s, ...p });
+        const stageOptions = HSR_STAGES_BY_TYPE[s.instance_type] ?? [];
+
         return (
           <div className="space-y-4">
             <SectionCard title="Trailblaze Power & domains" accent={meta.accent}>
               <ToggleRow
                 title="Spend Trailblaze Power"
-                desc="Master switch for automated calyx/cavern/ornament farming."
+                info="Master switch for automated farming. When off, March7th skips all stamina-spending domains during daily runs."
                 checked={s.power_enable}
                 onToggle={() => patch({ power_enable: !s.power_enable })}
               />
               <SelectRow
-                title="Default domain type"
-                desc="Which farming activity to run with remaining Trailblaze Power."
+                title="Farming category"
+                info="Choose the type of stamina activity to run with your daily Trailblaze Power."
                 value={s.instance_type}
                 options={HSR_INSTANCE_TYPES}
-                onChange={(v) => patch({ instance_type: v })}
+                onChange={(v) => {
+                  const first = HSR_STAGES_BY_TYPE[v]?.[0]?.value ?? "";
+                  patch({ instance_type: v, instance_name: first });
+                }}
               />
+              {stageOptions.length > 0 && (
+                <DomainRow
+                  title="Target stage"
+                  info="Pick the exact Calyx, Cavern of Corrosion, Stagnant Shadow, or Planar Ornament stage to farm."
+                  accent={meta.accent}
+                  pickerTitle={`Choose ${
+                    HSR_INSTANCE_TYPES.find((t) => t.value === s.instance_type)
+                      ?.label ?? "Stage"
+                  }`}
+                  value={s.instance_name}
+                  options={stageOptions}
+                  onChange={(v) => patch({ instance_name: v })}
+                />
+              )}
               <SelectRow
                 title="Golden Calyx preferred world"
+                info="Which planet's Golden Calyx to teleport to when farming Credits or EXP."
                 value={s.calyx_golden_preference}
                 options={HSR_CALYX_REGIONS}
                 onChange={(v) => patch({ calyx_golden_preference: v })}
               />
               <ToggleRow
                 title="Use Reserved Trailblaze Power"
-                desc="Withdraw overflow Reserved Power when regular power runs out."
+                info="Automatically withdraws overflow Reserved Trailblaze Power when your regular stamina runs out."
                 checked={s.use_reserved_trailblaze_power}
                 onToggle={() =>
                   patch({
@@ -603,13 +816,13 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Use Fuel items"
-                desc="Consume Fuel from inventory to keep farming."
+                info="Consumes Fuel items from your inventory to keep farming after stamina is empty."
                 checked={s.use_fuel}
                 onToggle={() => patch({ use_fuel: !s.use_fuel })}
               />
               <ToggleRow
                 title="Weekly Echo of War (3×)"
-                desc="Prioritize completing 3 weekly Echo of War boss runs."
+                info="Prioritizes spending stamina on your 3 weekly Echo of War boss runs before normal farming."
                 checked={s.echo_of_war_enable}
                 onToggle={() =>
                   patch({ echo_of_war_enable: !s.echo_of_war_enable })
@@ -617,7 +830,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Borrow support character"
-                desc="Use a friend's support character during calyx & cavern runs."
+                info="Selects a friend's support character automatically to clear calyxes and caverns faster."
                 checked={s.borrow_enable}
                 onToggle={() => patch({ borrow_enable: !s.borrow_enable })}
               />
@@ -626,12 +839,13 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
             <SectionCard title="Daily training & rewards" accent={meta.accent}>
               <ToggleRow
                 title="Run daily training tasks"
+                info="Completes daily activities to reach 500/500 Daily Training points for 60 Stellar Jades."
                 checked={s.daily_enable}
                 onToggle={() => patch({ daily_enable: !s.daily_enable })}
               />
               <ToggleRow
                 title="Synthesize material for daily task"
-                desc="Use Omni-Synthesizer to quickly complete daily training points."
+                info="Crafts one cheap item in the Omni-Synthesizer whenever that daily objective appears."
                 checked={s.daily_material_enable}
                 onToggle={() =>
                   patch({ daily_material_enable: !s.daily_material_enable })
@@ -639,12 +853,13 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Claim rewards (master toggle)"
+                info="Master switch controlling whether March7th collects any of the reward categories below."
                 checked={s.reward_enable}
                 onToggle={() => patch({ reward_enable: !s.reward_enable })}
               />
               <ToggleRow
                 title="Assignments"
-                desc="Claim and re-dispatch daily Assignments."
+                info="Collects completed Assignments and immediately re-dispatches them."
                 checked={s.reward_dispatch_enable}
                 onToggle={() =>
                   patch({ reward_dispatch_enable: !s.reward_dispatch_enable })
@@ -652,6 +867,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Mail rewards"
+                info="Opens your mailbox and claims all unread attachments."
                 checked={s.reward_mail_enable}
                 onToggle={() =>
                   patch({ reward_mail_enable: !s.reward_mail_enable })
@@ -659,6 +875,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Support credit rewards"
+                info="Claims Credits earned when friends borrowed your support characters."
                 checked={s.reward_assist_enable}
                 onToggle={() =>
                   patch({ reward_assist_enable: !s.reward_assist_enable })
@@ -666,6 +883,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Daily Training milestones"
+                info="Claims the 500-point Daily Training reward chests automatically."
                 checked={s.reward_quest_enable}
                 onToggle={() =>
                   patch({ reward_quest_enable: !s.reward_quest_enable })
@@ -673,6 +891,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Nameless Honor (Battle Pass)"
+                info="Claims daily/weekly Nameless Honor EXP and unlocked Battle Pass rewards."
                 checked={s.reward_srpass_enable}
                 onToggle={() =>
                   patch({ reward_srpass_enable: !s.reward_srpass_enable })
@@ -680,6 +899,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Auto-redeem active promo codes"
+                info="Checks March7th's active redemption code list and redeems any unclaimed codes for your account."
                 checked={s.reward_redemption_code_enable}
                 onToggle={() =>
                   patch({
@@ -689,6 +909,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Daily event check-in"
+                info="Claims 7-day / Gift of Odyssey login event passes when active."
                 checked={s.activity_dailycheckin_enable}
                 onToggle={() =>
                   patch({
@@ -701,6 +922,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
             <SectionCard title="Weekly modes & relic cleanup" accent={meta.accent}>
               <ToggleRow
                 title="Divergent Universe weekly points"
+                info="Automatically runs Divergent Universe once per week until your weekly point cap is maxed out for Stellar Jades and Herta Bonds."
                 checked={s.weekly_divergent_enable}
                 onToggle={() =>
                   patch({ weekly_divergent_enable: !s.weekly_divergent_enable })
@@ -708,6 +930,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Currency Wars weekly points"
+                info="Automates the Currency Wars seasonal mode to farm weekly point milestones automatically."
                 checked={s.currencywars_enable}
                 onToggle={() =>
                   patch({ currencywars_enable: !s.currencywars_enable })
@@ -715,6 +938,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Memory of Chaos"
+                info="Attempts your configured Memory of Chaos endgame floors automatically when a new cycle resets."
                 checked={s.forgottenhall_enable}
                 onToggle={() =>
                   patch({ forgottenhall_enable: !s.forgottenhall_enable })
@@ -722,6 +946,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Pure Fiction"
+                info="Attempts Pure Fiction wave-clear endgame stages automatically on cycle reset."
                 checked={s.purefiction_enable}
                 onToggle={() =>
                   patch({ purefiction_enable: !s.purefiction_enable })
@@ -729,6 +954,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Apocalyptic Shadow"
+                info="Attempts Apocalyptic Shadow boss-rush endgame stages automatically on cycle reset."
                 checked={s.apocalyptic_enable}
                 onToggle={() =>
                   patch({ apocalyptic_enable: !s.apocalyptic_enable })
@@ -736,6 +962,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Auto-salvage when relic bag is full"
+                info="If your relic inventory hits the cap mid-farm, automatically salvages 1–4★ relics so farming can continue."
                 checked={s.relic_bag_cleanup_enable}
                 onToggle={() =>
                   patch({ relic_bag_cleanup_enable: !s.relic_bag_cleanup_enable })
@@ -743,6 +970,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Weekly 4-star relic salvage"
+                info="Once a week, salvages all 4★ and lower relics into Relic EXP materials."
                 checked={s.break_down_level_four_relicset}
                 onToggle={() =>
                   patch({
@@ -756,12 +984,14 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
             <SectionCard title="General & launch" accent={meta.accent}>
               <SelectRow
                 title="Action after run finishes"
+                info="What March7thAssistant should do once all Star Rail tasks complete."
                 value={s.after_finish}
                 options={HSR_AFTER_FINISH}
                 onChange={(v) => patch({ after_finish: v })}
               />
               <ToggleRow
                 title="In-game live log overlay"
+                info="Displays a small floating log window over Star Rail showing what the bot is doing."
                 checked={s.log_overlay_enable}
                 onToggle={() =>
                   patch({ log_overlay_enable: !s.log_overlay_enable })
@@ -769,6 +999,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Exit immediately on failure"
+                info="Closes the bot immediately if an error occurs instead of pausing and waiting for input (recommended for unattended dailies)."
                 checked={s.exit_after_failure}
                 onToggle={() =>
                   patch({ exit_after_failure: !s.exit_after_failure })
@@ -776,11 +1007,13 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <ToggleRow
                 title="Check for March7th updates"
+                info="Checks GitHub for newer March7thAssistant releases when the bot starts."
                 checked={s.check_update}
                 onToggle={() => patch({ check_update: !s.check_update })}
               />
               <InputRow
                 title="Game executable path"
+                info="Full path to StarRail.exe used when launching the game."
                 mono
                 value={s.game_path}
                 onChange={(v) => patch({ game_path: v })}
@@ -807,13 +1040,13 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               {s.apps.map((app) => {
                 const info = ZZZ_APP_LABELS[app.app_id] ?? {
                   title: app.app_id.replace(/_/g, " "),
-                  desc: "OneDragon automation module",
+                  info: "OneDragon automated daily module.",
                 };
                 return (
                   <ToggleRow
                     key={app.app_id}
                     title={info.title}
-                    desc={info.desc}
+                    info={info.info}
                     checked={app.enabled}
                     onToggle={() => toggleApp(app.app_id)}
                   />
@@ -824,7 +1057,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
             <SectionCard title="Battery & charge plan" accent={meta.accent}>
               <ToggleRow
                 title="Loop charge plan"
-                desc="Repeat the configured farming list until Battery Charge is spent."
+                info="Repeats your configured OneDragon farming stages until all available Battery Charge is spent."
                 checked={s.charge_plan_loop}
                 onToggle={() =>
                   patch({ charge_plan_loop: !s.charge_plan_loop })
@@ -832,7 +1065,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <SelectRow
                 title="Auto-restore Battery Charge"
-                desc="Whether to consume batteries when regular charge runs out."
+                info="Choose whether OneDragon should consume Ether Batteries or overflow Backup Battery when regular charge runs out."
                 value={s.restore_charge}
                 options={ZZZ_RESTORE_OPTIONS}
                 onChange={(v) => patch({ restore_charge: v })}
@@ -842,6 +1075,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
             <SectionCard title="Game & region" accent={meta.accent}>
               <SelectRow
                 title="Game language"
+                info="Must match the UI text language configured inside Zenless Zone Zero so OCR recognition works."
                 value={s.game_language}
                 options={[
                   { value: "en", label: "English (en)" },
@@ -851,6 +1085,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <SelectRow
                 title="Server region"
+                info="Your Zenless Zone Zero account server region."
                 value={s.game_region}
                 options={[
                   { value: "asia", label: "Asia" },
@@ -862,6 +1097,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
               />
               <InputRow
                 title="Game executable path"
+                info="Full path to ZenlessZoneZero.exe used when launching the game."
                 mono
                 value={s.game_path}
                 onChange={(v) => patch({ game_path: v })}

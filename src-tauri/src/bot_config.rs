@@ -339,6 +339,7 @@ fn yaml_set_keys(content: &str, updates: &[(&str, String)]) -> String {
 pub struct March7thSettings {
     pub power_enable: bool,
     pub instance_type: String,
+    pub instance_name: String,
     pub calyx_golden_preference: String,
     pub use_reserved_trailblaze_power: bool,
     pub use_fuel: bool,
@@ -369,6 +370,69 @@ pub struct March7thSettings {
     pub game_path: String,
 }
 
+fn yaml_get_nested_map_val(content: &str, parent: &str, child_key: &str) -> Option<String> {
+    let parent_prefix = format!("{parent}:");
+    let child_prefix = format!("{child_key}:");
+    let mut in_parent = false;
+    for line in content.lines() {
+        if !in_parent {
+            if line.starts_with(&parent_prefix) {
+                in_parent = true;
+            }
+            continue;
+        }
+        if !line.is_empty() && !line.starts_with(' ') && !line.starts_with('\t') && !line.starts_with('#') {
+            break;
+        }
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix(&child_prefix) {
+            let (val, _) = split_yaml_value_and_comment(rest);
+            return Some(unquote_yaml(val));
+        }
+    }
+    None
+}
+
+fn yaml_set_nested_map_val(content: &str, parent: &str, child_key: &str, new_val: &str) -> String {
+    let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let parent_prefix = format!("{parent}:");
+    let child_prefix = format!("{child_key}:");
+    let mut in_parent = false;
+    let lines: Vec<String> = content
+        .lines()
+        .map(|line| {
+            if !in_parent {
+                if line.starts_with(&parent_prefix) {
+                    in_parent = true;
+                }
+                return line.to_string();
+            }
+            if !line.is_empty() && !line.starts_with(' ') && !line.starts_with('\t') && !line.starts_with('#') {
+                in_parent = false;
+                return line.to_string();
+            }
+            let indent_len = line.len() - line.trim_start().len();
+            let indent = &line[..indent_len];
+            let trimmed = &line[indent_len..];
+            if let Some(rest) = trimmed.strip_prefix(&child_prefix) {
+                let (_, comment) = split_yaml_value_and_comment(rest);
+                if comment.is_empty() {
+                    return format!("{indent}{child_key}: {new_val}");
+                } else {
+                    return format!("{indent}{child_key}: {new_val} {comment}");
+                }
+            }
+            line.to_string()
+        })
+        .collect();
+
+    let mut out = lines.join(line_ending);
+    if content.ends_with('\n') {
+        out.push_str(line_ending);
+    }
+    out
+}
+
 fn read_march7th_sync() -> Result<Value, String> {
     let path = Path::new(MARCH7TH_CONFIG_PATH);
     if !path.exists() {
@@ -381,9 +445,14 @@ fn read_march7th_sync() -> Result<Value, String> {
     let raw = fs::read_to_string(path)
         .map_err(|e| format!("Failed to read March7thAssistant config.yaml: {e}"))?;
 
+    let instance_type = yaml_get_str(&raw, "instance_type", "拟造花萼（赤）");
+    let instance_name =
+        yaml_get_nested_map_val(&raw, "instance_names", &instance_type).unwrap_or_default();
+
     let s = March7thSettings {
         power_enable: yaml_get_bool(&raw, "power_enable", true),
-        instance_type: yaml_get_str(&raw, "instance_type", "拟造花萼（赤）"),
+        instance_type,
+        instance_name,
         calyx_golden_preference: yaml_get_str(&raw, "calyx_golden_preference", "Jarilo-VI"),
         use_reserved_trailblaze_power: yaml_get_bool(&raw, "use_reserved_trailblaze_power", false),
         use_fuel: yaml_get_bool(&raw, "use_fuel", false),
@@ -462,7 +531,15 @@ fn save_march7th_sync(settings_val: Value) -> Result<(), String> {
         ("game_path", format_yaml_scalar(&s.game_path, false)),
     ];
 
-    let updated = yaml_set_keys(&raw, &updates);
+    let mut updated = yaml_set_keys(&raw, &updates);
+    if !s.instance_name.trim().is_empty() {
+        updated = yaml_set_nested_map_val(
+            &updated,
+            "instance_names",
+            &s.instance_type,
+            &format_yaml_scalar(&s.instance_name, false),
+        );
+    }
     fs::write(path, updated)
         .map_err(|e| format!("Failed to write March7thAssistant config.yaml: {e}"))?;
     Ok(())

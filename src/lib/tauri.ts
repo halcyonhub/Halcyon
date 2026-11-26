@@ -129,6 +129,7 @@ export interface BetterGiSettings {
 export interface March7thSettings {
   power_enable: boolean;
   instance_type: string;
+  instance_name: string;
   calyx_golden_preference: string;
   use_reserved_trailblaze_power: boolean;
   use_fuel: boolean;
