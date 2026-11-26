@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { useVisualPrefs } from "../lib/preferences";
 
 interface AsciiHorizonProps {
   className?: string;
@@ -7,7 +8,14 @@ interface AsciiHorizonProps {
 const TERRAIN_CHARS = " .·:;-=+*#%@";
 const STAR_CHARS = ["·", "•", "+", "✧"];
 
-export function AsciiHorizon({ className }: AsciiHorizonProps) {
+export function AsciiHorizon(props: AsciiHorizonProps) {
+  const { showBrailleArt } = useVisualPrefs();
+  if (!showBrailleArt) return null;
+  return <AsciiHorizonInner {...props} />;
+}
+
+function AsciiHorizonInner({ className }: AsciiHorizonProps) {
+  const { enableAnimations, highDpiCanvas } = useVisualPrefs();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mouseRef = useRef({ x: -1000, y: -1000, active: false });
 
@@ -17,7 +25,9 @@ export function AsciiHorizon({ className }: AsciiHorizonProps) {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reducedMotion =
+      !enableAnimations ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let rafId = 0;
     let width = 0;
     let height = 0;
@@ -25,17 +35,16 @@ export function AsciiHorizon({ className }: AsciiHorizonProps) {
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      dpr = highDpiCanvas ? Math.min(window.devicePixelRatio || 1, 2) : 1;
       width = rect.width;
       height = rect.height;
       canvas.width = Math.max(1, Math.floor(width * dpr));
       canvas.height = Math.max(1, Math.floor(height * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (reducedMotion && width > 0 && height > 0) {
+        render(0);
+      }
     };
-
-    resize();
-    const ro = new ResizeObserver(resize);
-    ro.observe(canvas);
 
     const onMove = (e: PointerEvent) => {
       const rect = canvas.getBoundingClientRect();
@@ -50,8 +59,10 @@ export function AsciiHorizon({ className }: AsciiHorizonProps) {
       mouseRef.current.active = false;
     };
 
-    window.addEventListener("pointermove", onMove, { passive: true });
-    window.addEventListener("pointerleave", onLeave);
+    if (!reducedMotion) {
+      window.addEventListener("pointermove", onMove, { passive: true });
+      window.addEventListener("pointerleave", onLeave);
+    }
 
     const cellW = 10.5;
     const cellH = 14.5;
@@ -206,6 +217,18 @@ export function AsciiHorizon({ className }: AsciiHorizonProps) {
       }
     };
 
+    resize();
+    const ro = new ResizeObserver(resize);
+    ro.observe(canvas);
+
+    const mo = new MutationObserver(() => {
+      if (reducedMotion && width > 0 && height > 0) render(0);
+    });
+    mo.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+
     const onVisibility = () => {
       if (!document.hidden && !reducedMotion && rafId === 0) {
         lastFrameTime = 0;
@@ -214,16 +237,23 @@ export function AsciiHorizon({ className }: AsciiHorizonProps) {
     };
     document.addEventListener("visibilitychange", onVisibility);
 
-    rafId = window.requestAnimationFrame(render);
+    if (!reducedMotion) {
+      rafId = window.requestAnimationFrame(render);
+    } else {
+      render(0);
+    }
 
     return () => {
       window.cancelAnimationFrame(rafId);
       ro.disconnect();
+      mo.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerleave", onLeave);
+      if (!reducedMotion) {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerleave", onLeave);
+      }
     };
-  }, []);
+  }, [enableAnimations, highDpiCanvas]);
 
   return <canvas ref={canvasRef} className={className} aria-hidden="true" />;
 }

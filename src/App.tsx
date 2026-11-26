@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   LayoutGrid,
   Settings as SettingsIcon,
@@ -21,10 +21,15 @@ import {
   GameDetailView,
   OverviewView,
   SettingsView,
-  type AppPreferences,
   type OverviewSectionConfig,
   type ThemePreference,
 } from "./components/HubViews";
+import {
+  DEFAULT_APP_PREFERENCES,
+  VisualPrefsContext,
+  resolveVisualPrefs,
+  type AppPreferences,
+} from "./lib/preferences";
 import {
   HistoryView,
   ScheduleView,
@@ -35,6 +40,7 @@ import { CommandPalette, type CommandPage } from "./components/CommandPalette";
 import { ImageLightbox } from "./components/ImageLightbox";
 import { ThinkingOrb } from "./components/ThinkingOrb";
 import { DitherTexture, SidebarPillDither } from "./components/DitherTexture";
+import { GameHoverCard, type HoveredSidebarGame } from "./components/GameHoverCard";
 import {
   checkBotUpdates,
   cleanupProcesses,
@@ -49,6 +55,7 @@ import {
   readRunLog,
   runDailies,
   scanEnvironment,
+  setMinimizeToTray,
   stopDailies,
   type BotUpdateInfo,
   type EnvironmentScan,
@@ -82,20 +89,14 @@ function loadPrefs(): AppPreferences {
     const raw = localStorage.getItem(STORAGE_PREFS);
     if (raw) {
       return {
-        checkUpdatesOnLaunch: true,
-        autoTranslateNotes: true,
-        notifyOnFinish: true,
+        ...DEFAULT_APP_PREFERENCES,
         ...(JSON.parse(raw) as Partial<AppPreferences>),
       };
     }
   } catch {
     // ignore
   }
-  return {
-    checkUpdatesOnLaunch: true,
-    autoTranslateNotes: true,
-    notifyOnFinish: true,
-  };
+  return { ...DEFAULT_APP_PREFERENCES };
 }
 
 function loadEnabledGames(): GameId[] {
@@ -205,6 +206,9 @@ export default function App() {
     () => localStorage.getItem(STORAGE_STATUS_COLLAPSED) === "true"
   );
   const [prefs, setPrefs] = useState<AppPreferences>(loadPrefs);
+  const effectiveVisualPrefs = useMemo(() => resolveVisualPrefs(prefs), [prefs]);
+  const notifyOnFinishRef = useRef(prefs.notifyOnFinish);
+  notifyOnFinishRef.current = prefs.notifyOnFinish;
 
   const [page, setPage] = useState<CommandPage>("overview");
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -234,6 +238,48 @@ export default function App() {
     loading: boolean;
   } | null>(null);
   const [copiedLog, setCopiedLog] = useState(false);
+  const [hoveredGame, setHoveredGame] = useState<HoveredSidebarGame | null>(null);
+  const hoverOpenTimerRef = useRef<number | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+
+  const clearHoverTimers = () => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  };
+
+  const handleSidebarGameEnter = (
+    target: Omit<HoveredSidebarGame, "top">,
+    el: HTMLElement
+  ) => {
+    clearHoverTimers();
+    const rect = el.getBoundingClientRect();
+    const next = { ...target, top: rect.top } as HoveredSidebarGame;
+    // Instant switch when gliding between games; gentle 240ms delay on initial hover
+    if (hoveredGame) {
+      setHoveredGame(next);
+    } else {
+      hoverOpenTimerRef.current = window.setTimeout(() => {
+        setHoveredGame(next);
+        hoverOpenTimerRef.current = null;
+      }, 240);
+    }
+  };
+
+  const handleSidebarGameLeave = () => {
+    clearHoverTimers();
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      setHoveredGame(null);
+      hoverCloseTimerRef.current = null;
+    }, 80);
+  };
+
+  useEffect(() => clearHoverTimers, []);
 
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -248,6 +294,24 @@ export default function App() {
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
   }, [theme]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (!effectiveVisualPrefs.enableAnimations) {
+      root.dataset.reduceMotion = "true";
+    } else {
+      delete root.dataset.reduceMotion;
+    }
+    if (!effectiveVisualPrefs.enableBackdropBlur) {
+      root.dataset.noBlur = "true";
+    } else {
+      delete root.dataset.noBlur;
+    }
+  }, [effectiveVisualPrefs.enableAnimations, effectiveVisualPrefs.enableBackdropBlur]);
+
+  useEffect(() => {
+    setMinimizeToTray(prefs.minimizeToTrayOnClose).catch(() => {});
+  }, [prefs.minimizeToTrayOnClose]);
 
   const handleToggleTheme = () => {
     setTheme(resolvedTheme === "dark" ? "light" : "dark");
@@ -334,7 +398,7 @@ export default function App() {
         setActiveRunGame(ev.game ?? "All");
       } else {
         setActiveRunGame(null);
-        if (ev.message) {
+        if (ev.message && notifyOnFinishRef.current) {
           if (ev.exit_code === 0) {
             toast.success(ev.message);
           } else {
@@ -526,6 +590,24 @@ export default function App() {
     return map;
   }, [history]);
 
+  const latestRunByGame = useMemo(() => {
+    const map: Partial<
+      Record<GameId, { timestamp: string | null; result: RunRecord["results"][number] }>
+    > = {};
+    const allRuns = [
+      ...(history.latest ? [history.latest] : []),
+      ...history.runs,
+    ];
+    for (const run of allRuns) {
+      for (const res of run.results) {
+        const id = res.game as GameId;
+        if (!(id in GAMES) || map[id]) continue;
+        map[id] = { timestamp: run.timestamp, result: res };
+      }
+    }
+    return map;
+  }, [history]);
+
   const sidebarGames = GAME_LIST.filter((g) => enabledGames.includes(g.id));
   const completedTodayCount = sidebarGames.filter(
     (g) => todayStatusByGame[g.id] === "success"
@@ -537,6 +619,7 @@ export default function App() {
   const updatesCount = updates?.filter((u) => u.update_available).length ?? 0;
 
   return (
+    <VisualPrefsContext.Provider value={effectiveVisualPrefs}>
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <Toaster
         theme={resolvedTheme}
@@ -553,6 +636,8 @@ export default function App() {
       <Titlebar
         activeRunGame={activeRunGame}
         resolvedTheme={resolvedTheme}
+        showThemeToggle={prefs.showThemeToggleInTitlebar}
+        minimizeToTrayOnClose={prefs.minimizeToTrayOnClose}
         onToggleTheme={handleToggleTheme}
         onClickBrand={() => {
           if (onboarded) setPage("overview");
@@ -685,7 +770,18 @@ export default function App() {
                           <button
                             key={game.id}
                             type="button"
-                            onClick={() => setPage(game.id)}
+                            onClick={() => {
+                              clearHoverTimers();
+                              setHoveredGame(null);
+                              setPage(game.id);
+                            }}
+                            onMouseEnter={(e) =>
+                              handleSidebarGameEnter(
+                                { kind: "active", id: game.id },
+                                e.currentTarget
+                              )
+                            }
+                            onMouseLeave={handleSidebarGameLeave}
                             className={cn(
                               "btn-press relative overflow-hidden flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px]",
                               active
@@ -759,7 +855,18 @@ export default function App() {
                           <button
                             key={game.id}
                             type="button"
-                            onClick={() => setPage(game.id)}
+                            onClick={() => {
+                              clearHoverTimers();
+                              setHoveredGame(null);
+                              setPage(game.id);
+                            }}
+                            onMouseEnter={(e) =>
+                              handleSidebarGameEnter(
+                                { kind: "comingSoon", id: game.id },
+                                e.currentTarget
+                              )
+                            }
+                            onMouseLeave={handleSidebarGameLeave}
                             className={cn(
                               "btn-press relative overflow-hidden flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px]",
                               active
@@ -972,6 +1079,7 @@ export default function App() {
             {page === "settings" && (
               <SettingsView
                 theme={theme}
+                resolvedTheme={resolvedTheme}
                 onChangeTheme={setTheme}
                 prefs={prefs}
                 onChangePrefs={handleChangePrefs}
@@ -991,6 +1099,41 @@ export default function App() {
             )}
           </main>
         </div>
+      )}
+
+      {/* Sidebar Game Hover Card */}
+      {onboarded && hoveredGame && (
+        <GameHoverCard
+          hovered={hoveredGame}
+          probe={
+            hoveredGame.kind === "active"
+              ? scan?.games.find((g) => g.id === hoveredGame.id)
+              : undefined
+          }
+          latestRun={
+            hoveredGame.kind === "active"
+              ? latestRunByGame[hoveredGame.id]
+              : undefined
+          }
+          updateInfo={
+            hoveredGame.kind === "active"
+              ? updates?.find((u) => u.id === hoveredGame.id)
+              : undefined
+          }
+          isRunning={
+            hoveredGame.kind === "active" &&
+            (activeRunGame === hoveredGame.id || activeRunGame === "All")
+          }
+          isPinned={
+            hoveredGame.kind === "active" &&
+            pinnedGames.includes(hoveredGame.id)
+          }
+          todayStatus={
+            hoveredGame.kind === "active"
+              ? todayStatusByGame[hoveredGame.id]
+              : undefined
+          }
+        />
       )}
 
       {/* Ctrl+K Command Palette */}
@@ -1088,5 +1231,6 @@ export default function App() {
         />
       )}
     </div>
+    </VisualPrefsContext.Provider>
   );
 }

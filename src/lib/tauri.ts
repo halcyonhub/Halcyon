@@ -237,6 +237,11 @@ export async function setSchedule(
   return invoke<ScheduleInfo>("set_schedule", { mode, time });
 }
 
+export async function setMinimizeToTray(enabled: boolean): Promise<void> {
+  if (!isTauriEnv()) return;
+  return invoke<void>("set_minimize_to_tray", { enabled });
+}
+
 export async function onRunnerLog(
   cb: (event: RunnerLogEvent) => void
 ): Promise<UnlistenFn> {

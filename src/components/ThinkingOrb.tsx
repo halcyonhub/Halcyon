@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { cn } from "../lib/utils";
+import { useVisualPrefs } from "../lib/preferences";
 
 const BRAILLE_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -28,9 +29,11 @@ export function ThinkingOrb({
   size = "sm",
   className,
 }: ThinkingOrbProps) {
+  const { enableAnimations } = useVisualPrefs();
   const [frame, setFrame] = useState(0);
 
   useEffect(() => {
+    if (!enableAnimations) return;
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     if (mq.matches) return;
 
@@ -40,7 +43,7 @@ export function ThinkingOrb({
     }, variant === "matrix" ? 85 : 75);
 
     return () => window.clearInterval(interval);
-  }, [variant]);
+  }, [variant, enableAnimations]);
 
   if (variant === "braille") {
     return (

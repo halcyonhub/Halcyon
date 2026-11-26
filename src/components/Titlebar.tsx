@@ -10,6 +10,8 @@ import { GAMES, type GameId } from "../lib/utils";
 interface TitlebarProps {
   activeRunGame: string | null;
   resolvedTheme: "dark" | "light";
+  showThemeToggle: boolean;
+  minimizeToTrayOnClose: boolean;
   onToggleTheme: () => void;
   onClickBrand?: () => void;
   onClickActivePill?: () => void;
@@ -18,6 +20,8 @@ interface TitlebarProps {
 export function Titlebar({
   activeRunGame,
   resolvedTheme,
+  showThemeToggle,
+  minimizeToTrayOnClose,
   onToggleTheme,
   onClickBrand,
   onClickActivePill,
@@ -103,21 +107,27 @@ export function Titlebar({
         )}
       </div>
 
-      {/* Right: Theme toggle + Window controls */}
+      {/* Right: Optional theme toggle + Window controls */}
       <div className="relative z-10 flex items-center gap-0.5">
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          aria-label="Toggle theme"
-          title={resolvedTheme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-          className="btn-press mr-1 inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          {resolvedTheme === "dark" ? (
-            <Sun className="h-3.5 w-3.5" />
-          ) : (
-            <Moon className="h-3.5 w-3.5" />
-          )}
-        </button>
+        {showThemeToggle && (
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label="Toggle theme"
+            title={
+              resolvedTheme === "dark"
+                ? "Switch to light theme (Alpha)"
+                : "Switch to dark theme"
+            }
+            className="btn-press mr-1 inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            {resolvedTheme === "dark" ? (
+              <Sun className="h-3.5 w-3.5" />
+            ) : (
+              <Moon className="h-3.5 w-3.5" />
+            )}
+          </button>
+        )}
 
         <button
           type="button"
@@ -142,8 +152,8 @@ export function Titlebar({
         <button
           type="button"
           onClick={handleCloseToTray}
-          aria-label="Hide to tray"
-          title="Hide to system tray"
+          aria-label={minimizeToTrayOnClose ? "Hide to tray" : "Close Halcyon"}
+          title={minimizeToTrayOnClose ? "Hide to system tray" : "Quit Halcyon"}
           className="btn-press inline-flex h-7 w-8 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger-text)]"
         >
           <X className="h-3.5 w-3.5" />

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { useVisualPrefs } from "../lib/preferences";
 
 export type BrailleMotif =
   | "genshin"
@@ -41,7 +42,9 @@ const BAYER_4X4 = [
 interface SampledCell {
   x: number;
   y: number;
-  ch: string;
+  cellX: number;
+  cellY: number;
+  mask: number;
   r: number;
   g: number;
   b: number;
@@ -50,7 +53,13 @@ interface SampledCell {
   sparkleSeed: number;
 }
 
-export function BrailleArtCanvas({
+export function BrailleArtCanvas(props: BrailleArtCanvasProps) {
+  const { showBrailleArt } = useVisualPrefs();
+  if (!showBrailleArt) return null;
+  return <BrailleArtCanvasInner {...props} />;
+}
+
+function BrailleArtCanvasInner({
   imageSrc,
   motif,
   anchor = "center",
@@ -59,6 +68,7 @@ export function BrailleArtCanvas({
   surface = "auto",
   className,
 }: BrailleArtCanvasProps) {
+  const { shimmerAsciiArt, highDpiCanvas } = useVisualPrefs();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pointerRef = useRef({ x: -1000, y: -1000, inside: false });
   const activeRef = useRef(active);
@@ -71,6 +81,7 @@ export function BrailleArtCanvas({
     if (!ctx) return;
 
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const shouldAnimate = shimmerAsciiArt && !reducedMotion;
     let rafId = 0;
     let cancelled = false;
     let width = 0;
@@ -82,16 +93,38 @@ export function BrailleArtCanvas({
     let baseCanvas: HTMLCanvasElement | null = null;
     let baseTheme = "";
 
-    const cellW = density === "banner" ? 4.3 : 4.2;
-    const cellH = density === "banner" ? 7.9 : 7.8;
-    const fontSize = density === "banner" ? 8.0 : 7.8;
+    // Uniform subpixel dot pitch eliminates character-box horizontal/vertical grid seams
+    // ~32% dot fill ratio keeps stippling crisp and lets the dark surface breathe for rich contrast
+    const dotPitch = density === "banner" ? 2.2 : 2.15;
+    const dotSize = density === "banner" ? 1.25 : 1.2;
+    const dotInset = (dotPitch - dotSize) * 0.5;
+    const cellW = dotPitch * 2;
+    const cellH = dotPitch * 4;
+
+    const drawBrailleMask = (
+      targetCtx: CanvasRenderingContext2D,
+      mask: number,
+      cellX: number,
+      cellY: number
+    ) => {
+      for (let dy = 0; dy < 4; dy++) {
+        const py = cellY + dy * dotPitch + dotInset;
+        const rowBits = DOT_BITS[dy];
+        if (mask & rowBits[0]) {
+          targetCtx.fillRect(cellX + dotInset, py, dotSize, dotSize);
+        }
+        if (mask & rowBits[1]) {
+          targetCtx.fillRect(cellX + dotPitch + dotInset, py, dotSize, dotSize);
+        }
+      }
+    };
 
     const colorForCell = (cell: SampledCell, lift: number, isLightSurface: boolean) => {
       const clampedLift = Math.min(0.45, lift);
       let r: number;
       let g: number;
       let b: number;
-      let alpha = 0.74 + cell.lum * 0.26;
+      let alpha = 0.42 + Math.pow(cell.lum, 1.15) * 0.48;
 
       if (isLightSurface) {
         // True high-contrast print ink on warm paper:
@@ -105,7 +138,7 @@ export function BrailleArtCanvas({
         r = Math.min(255, Math.round(cell.r + (255 - cell.r) * clampedLift));
         g = Math.min(255, Math.round(cell.g + (255 - cell.g) * clampedLift));
         b = Math.min(255, Math.round(cell.b + (255 - cell.b) * clampedLift));
-        alpha = Math.max(0.24, Math.min(1, alpha + clampedLift * 0.24));
+        alpha = Math.max(0.18, Math.min(0.92, alpha + clampedLift * 0.24));
       }
       return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
     };
@@ -123,14 +156,11 @@ export function BrailleArtCanvas({
       if (!octx) return;
 
       octx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      octx.font = `${fontSize}px "JetBrains Mono", "Cascadia Mono", Consolas, monospace`;
-      octx.textBaseline = "middle";
-      octx.textAlign = "center";
 
       for (let i = 0; i < sampledCells.length; i++) {
         const cell = sampledCells[i];
         octx.fillStyle = colorForCell(cell, 0, isLightSurface);
-        octx.fillText(cell.ch, cell.x, cell.y);
+        drawBrailleMask(octx, cell.mask, cell.cellX, cell.cellY);
       }
       baseCanvas = off;
     };
@@ -152,24 +182,30 @@ export function BrailleArtCanvas({
       const octx = off.getContext("2d", { willReadFrequently: true });
       if (!octx) return;
 
-      // Cover-fit image anchored toward bottom-right so the Inteyvat flowers sit cleanly in frame
+      // Smart crop-safe framing:
+      // Cap the effective cover aspect ratio to the default window's proportion so every image
+      // (including 1:1 art like WuWa and 2.1:1 banners) keeps identical default-window framing
+      // when maximized/widened, pinned right with a soft left feather.
       const imgAspect = loadedImg.width / Math.max(1, loadedImg.height);
       const boxAspect = sampleW / Math.max(1, sampleH);
+      const maxCoverAspect = density === "banner" ? 2.95 : 1.85;
+      const effectiveBoxAspect = Math.min(boxAspect, maxCoverAspect);
       let drawW = sampleW;
       let drawH = sampleH;
       let offsetX = 0;
       let offsetY = 0;
 
-      if (imgAspect > boxAspect) {
+      if (imgAspect > effectiveBoxAspect) {
         drawH = sampleH;
         drawW = sampleH * imgAspect;
         offsetX =
-          anchor === "bottom-right" || anchor === "top-right"
+          anchor === "bottom-right" || anchor === "top-right" || boxAspect > maxCoverAspect
             ? sampleW - drawW
             : (sampleW - drawW) * 0.5;
       } else {
-        drawW = sampleW;
-        drawH = sampleW / imgAspect;
+        drawW = sampleH * effectiveBoxAspect;
+        drawH = drawW / imgAspect;
+        offsetX = sampleW - drawW;
         offsetY =
           anchor === "bottom-right"
             ? sampleH - drawH
@@ -179,6 +215,25 @@ export function BrailleArtCanvas({
       }
 
       octx.drawImage(loadedImg, offsetX, offsetY, drawW, drawH);
+
+      // Softly feather the left edge of the artwork when pinned right inside a wider banner
+      if (offsetX > 0.5) {
+        octx.save();
+        octx.globalCompositeOperation = "destination-in";
+        const featherW = Math.min(drawW * 0.28, sampleW * 0.25);
+        const grad = octx.createLinearGradient(0, 0, sampleW, 0);
+        grad.addColorStop(0, "rgba(0, 0, 0, 0)");
+        grad.addColorStop(Math.min(1, offsetX / sampleW), "rgba(0, 0, 0, 0)");
+        grad.addColorStop(
+          Math.min(1, (offsetX + featherW) / sampleW),
+          "rgba(0, 0, 0, 1)"
+        );
+        grad.addColorStop(1, "rgba(0, 0, 0, 1)");
+        octx.fillStyle = grad;
+        octx.fillRect(0, 0, sampleW, sampleH);
+        octx.restore();
+      }
+
       const data = octx.getImageData(0, 0, sampleW, sampleH).data;
 
       const cells: SampledCell[] = [];
@@ -220,10 +275,10 @@ export function BrailleArtCanvas({
                   count++;
                 }
               } else {
-                // Dark-mode luminous stippling: BRIGHT & midtone pixels get glowing Braille dots
-                const liftedLum = pa > 0.05 ? Math.pow(lum / 255, 0.72) * 255 : 0;
+                // Dark-mode luminous stippling: preserve shadow depth & midtone detail without blowing out highlights
+                const liftedLum = pa > 0.05 ? Math.pow(lum / 255, 0.88) * 255 : 0;
                 if (liftedLum > maxLum) maxLum = liftedLum;
-                const threshold = 18 + (BAYER_4X4[py & 3][px & 3] / 16) * 185;
+                const threshold = 22 + (BAYER_4X4[py & 3][px & 3] / 16) * 195;
                 if (liftedLum > threshold) {
                   mask |= DOT_BITS[dy][dx];
                   rSum += pr;
@@ -241,19 +296,21 @@ export function BrailleArtCanvas({
             const avgB = bSum / count;
             const cr = isLightSurface
               ? Math.max(18, Math.min(210, Math.round(avgR * 0.85)))
-              : Math.min(255, Math.round(avgR * 1.28 + 26));
+              : Math.min(255, Math.round(avgR * 1.05));
             const cg = isLightSurface
               ? Math.max(18, Math.min(210, Math.round(avgG * 0.85)))
-              : Math.min(255, Math.round(avgG * 1.28 + 28));
+              : Math.min(255, Math.round(avgG * 1.05));
             const cb = isLightSurface
               ? Math.max(22, Math.min(220, Math.round(avgB * 0.88)))
-              : Math.min(255, Math.round(avgB * 1.3 + 32));
+              : Math.min(255, Math.round(avgB * 1.08));
             const hash = Math.sin(c * 127.1 + r * 311.7) * 43758.5453;
             const sparkleSeed = hash - Math.floor(hash);
             cells.push({
               x: c * cellW + cellW * 0.5,
               y: r * cellH + cellH * 0.5,
-              ch: String.fromCharCode(0x2800 + mask),
+              cellX: c * cellW,
+              cellY: r * cellH,
+              mask,
               r: cr,
               g: cg,
               b: cb,
@@ -271,29 +328,17 @@ export function BrailleArtCanvas({
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      dpr = highDpiCanvas ? Math.min(window.devicePixelRatio || 1, 2) : 1;
       width = rect.width;
       height = rect.height;
       canvas.width = Math.max(1, Math.floor(width * dpr));
       canvas.height = Math.max(1, Math.floor(height * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (loadedImg) sampleImage();
+      if (!shouldAnimate && width > 0 && height > 0) {
+        render(0);
+      }
     };
-
-    resize();
-    const ro = new ResizeObserver(resize);
-    ro.observe(canvas);
-
-    if (imageSrc) {
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.onload = () => {
-        if (cancelled) return;
-        loadedImg = img;
-        sampleImage();
-      };
-      img.src = imageSrc;
-    }
 
     const onMove = (e: PointerEvent) => {
       const rect = canvas.getBoundingClientRect();
@@ -307,8 +352,10 @@ export function BrailleArtCanvas({
       pointerRef.current.inside = false;
     };
 
-    canvas.addEventListener("pointermove", onMove, { passive: true });
-    canvas.addEventListener("pointerleave", onLeave);
+    if (shouldAnimate) {
+      canvas.addEventListener("pointermove", onMove, { passive: true });
+      canvas.addEventListener("pointerleave", onLeave);
+    }
 
     const renderProcedural = (t: number) => {
       const cols = Math.max(1, Math.ceil(width / cellW));
@@ -435,11 +482,11 @@ export function BrailleArtCanvas({
 
           // Subtle same-hue starlight sparkle
           let lift = 0;
-          if (!reducedMotion && seed > 0.58) {
+          if (shouldAnimate && seed > 0.58) {
             const pulse = Math.pow(0.5 + 0.5 * Math.sin(t * (0.9 + seed * 1.4) * speed + seed * 24), 5);
             lift += pulse * 0.38;
           }
-          if (inside) {
+          if (shouldAnimate && inside) {
             const d = Math.hypot(x - px, y - py);
             if (d < 105) {
               lift += (1 - d / 105) * 0.36;
@@ -453,7 +500,7 @@ export function BrailleArtCanvas({
           const alpha = Math.min(0.95, intensity * (isLightSurface ? 0.82 : 0.88) + clampedLift * 0.25);
 
           ctx.fillStyle = `rgba(${rOut}, ${gOut}, ${bOut}, ${alpha.toFixed(3)})`;
-          ctx.fillText(String.fromCharCode(0x2800 + mask), x, y);
+          drawBrailleMask(ctx, mask, c * cellW, r * cellH);
         }
       }
     };
@@ -461,20 +508,20 @@ export function BrailleArtCanvas({
     let lastFrameTime = 0;
     const render = (now: number) => {
       if (cancelled) return;
-      if (document.hidden) {
+      if (shouldAnimate && document.hidden) {
         rafId = 0;
         return;
       }
 
       // Cap to ~20fps when idle (or ~30fps when pointer is hovering) — huge CPU savings on 120/144Hz monitors
       const frameBudget = pointerRef.current.inside ? 33 : 50;
-      if (!reducedMotion && lastFrameTime > 0 && now - lastFrameTime < frameBudget) {
+      if (shouldAnimate && lastFrameTime > 0 && now - lastFrameTime < frameBudget) {
         rafId = window.requestAnimationFrame(render);
         return;
       }
       lastFrameTime = now;
 
-      const t = reducedMotion ? 0 : now * 0.001;
+      const t = shouldAnimate ? now * 0.001 : 0;
       ctx.clearRect(0, 0, width, height);
 
       if (imageSrc && sampledCells.length > 0) {
@@ -491,31 +538,25 @@ export function BrailleArtCanvas({
           ctx.drawImage(baseCanvas, 0, 0, width, height);
         }
 
-        const isActive = activeRef.current;
-        const speed = isActive ? 1.6 : 1.0;
-        const px = pointerRef.current.x;
-        const py = pointerRef.current.y;
-        const inside = pointerRef.current.inside;
-
-        if (!reducedMotion || inside) {
-          ctx.font = `${fontSize}px "JetBrains Mono", "Cascadia Mono", Consolas, monospace`;
-          ctx.textBaseline = "middle";
-          ctx.textAlign = "center";
+        if (shouldAnimate) {
+          const isActive = activeRef.current;
+          const speed = isActive ? 1.6 : 1.0;
+          const px = pointerRef.current.x;
+          const py = pointerRef.current.y;
+          const inside = pointerRef.current.inside;
 
           // 2. Only redraw the small subset of actively sparkling cells (clear cell first to avoid double-compositing)
-          if (!reducedMotion) {
-            for (let i = 0; i < sparkleCells.length; i++) {
-              const cell = sparkleCells[i];
-              const rate = (0.9 + cell.sparkleSeed * 1.5) * speed;
-              const pulse = Math.pow(
-                0.5 + 0.5 * Math.sin(t * rate + cell.phase * 2.9),
-                5
-              );
-              if (pulse < 0.08) continue;
-              ctx.clearRect(cell.x - cellW * 0.52, cell.y - cellH * 0.52, cellW * 1.04, cellH * 1.04);
-              ctx.fillStyle = colorForCell(cell, pulse * 0.36, isLightSurface);
-              ctx.fillText(cell.ch, cell.x, cell.y);
-            }
+          for (let i = 0; i < sparkleCells.length; i++) {
+            const cell = sparkleCells[i];
+            const rate = (0.9 + cell.sparkleSeed * 1.5) * speed;
+            const pulse = Math.pow(
+              0.5 + 0.5 * Math.sin(t * rate + cell.phase * 2.9),
+              5
+            );
+            if (pulse < 0.08) continue;
+            ctx.clearRect(cell.cellX, cell.cellY, cellW, cellH);
+            ctx.fillStyle = colorForCell(cell, pulse * 0.36, isLightSurface);
+            drawBrailleMask(ctx, cell.mask, cell.cellX, cell.cellY);
           }
 
           // 3. Only redraw cells within the cursor radius when hovering (clear first so glow stays subtle)
@@ -529,43 +570,83 @@ export function BrailleArtCanvas({
               const d = Math.hypot(dx, dy);
               if (d >= 105) continue;
               const falloff = 1 - d / 105;
-              ctx.clearRect(cell.x - cellW * 0.52, cell.y - cellH * 0.52, cellW * 1.04, cellH * 1.04);
+              ctx.clearRect(cell.cellX, cell.cellY, cellW, cellH);
               ctx.fillStyle = colorForCell(cell, falloff * 0.32, isLightSurface);
-              ctx.fillText(cell.ch, cell.x, cell.y);
+              drawBrailleMask(ctx, cell.mask, cell.cellX, cell.cellY);
             }
           }
         }
       } else {
-        ctx.font = `${fontSize}px "JetBrains Mono", "Cascadia Mono", Consolas, monospace`;
-        ctx.textBaseline = "middle";
-        ctx.textAlign = "center";
         renderProcedural(t);
       }
 
-      if (!reducedMotion) {
+      if (shouldAnimate) {
         rafId = window.requestAnimationFrame(render);
       }
     };
 
+    resize();
+    let resizeRaf = 0;
+    const ro = new ResizeObserver(() => {
+      if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
+      resizeRaf = window.requestAnimationFrame(() => {
+        resizeRaf = 0;
+        if (!cancelled) resize();
+      });
+    });
+    ro.observe(canvas);
+
+    if (imageSrc) {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        if (cancelled) return;
+        loadedImg = img;
+        sampleImage();
+        if (!shouldAnimate) {
+          render(0);
+        }
+      };
+      img.src = imageSrc;
+    }
+
+    const mo = new MutationObserver(() => {
+      if (cancelled) return;
+      if (loadedImg) sampleImage();
+      if (!shouldAnimate) render(0);
+    });
+    mo.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+
     const onVisibility = () => {
-      if (!document.hidden && !cancelled && !reducedMotion && rafId === 0) {
+      if (!document.hidden && !cancelled && shouldAnimate && rafId === 0) {
         lastFrameTime = 0;
         rafId = window.requestAnimationFrame(render);
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
 
-    rafId = window.requestAnimationFrame(render);
+    if (shouldAnimate) {
+      rafId = window.requestAnimationFrame(render);
+    } else {
+      render(0);
+    }
 
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(rafId);
+      if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
       ro.disconnect();
+      mo.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
-      canvas.removeEventListener("pointermove", onMove);
-      canvas.removeEventListener("pointerleave", onLeave);
+      if (shouldAnimate) {
+        canvas.removeEventListener("pointermove", onMove);
+        canvas.removeEventListener("pointerleave", onLeave);
+      }
     };
-  }, [imageSrc, motif, anchor, density, surface]);
+  }, [imageSrc, motif, anchor, density, surface, shimmerAsciiArt, highDpiCanvas]);
 
   return <canvas ref={canvasRef} className={className} aria-hidden="true" />;
 }

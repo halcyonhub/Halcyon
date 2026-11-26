@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   Play,
   Square,
-  Sparkles,
   CheckCircle2,
   XCircle,
   Clock,
@@ -18,7 +17,13 @@ import {
   Eye,
   EyeOff,
   FolderOpen,
+  Search,
+  X,
+  Zap,
+  ChevronDown,
+  AlertTriangle,
 } from "lucide-react";
+import type { AppPreferences } from "../lib/preferences";
 import inteyvatImg from "../assets/inteyvat.png";
 import astralExpressImg from "../assets/astral-express.png";
 import bangbooImg from "../assets/bangboo.png";
@@ -1084,14 +1089,110 @@ export function GameDetailView({
    SETTINGS VIEW
 =========================== */
 
-export interface AppPreferences {
-  checkUpdatesOnLaunch: boolean;
-  autoTranslateNotes: boolean;
-  notifyOnFinish: boolean;
+interface PerfImpactMeta {
+  direction: "up" | "down";
+  level: "boost" | "low" | "med" | "high";
+  label: string;
+}
+
+function PerfImpactTag({ impact }: { impact: PerfImpactMeta }) {
+  const tone =
+    impact.level === "boost"
+      ? "text-emerald-500"
+      : impact.level === "high"
+      ? "text-amber-500"
+      : impact.level === "med"
+      ? "text-amber-500/75"
+      : "text-[var(--text-subtle)]";
+
+  return (
+    <span
+      title={
+        impact.direction === "up"
+          ? "Increases performance when enabled"
+          : `Lowers performance when enabled (${impact.label})`
+      }
+      className={cn(
+        "font-mono-tech inline-flex items-center gap-0.5 text-[11px] leading-none",
+        tone
+      )}
+    >
+      <span>{impact.direction === "up" ? "↑" : "↓"}</span>
+      <span>{impact.label}</span>
+    </span>
+  );
+}
+
+function SettingSwitchRow({
+  title,
+  desc,
+  checked,
+  impact,
+  disabled = false,
+  overriddenLabel,
+  onToggle,
+}: {
+  title: string;
+  desc: string;
+  checked: boolean;
+  impact?: PerfImpactMeta;
+  disabled?: boolean;
+  overriddenLabel?: string;
+  onToggle: () => void;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex items-center justify-between gap-4 px-5 py-3.5 transition-opacity duration-150",
+        disabled ? "opacity-45" : ""
+      )}
+    >
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[13.5px] font-medium text-[var(--text-primary)]">
+            {title}
+          </span>
+          {impact && <PerfImpactTag impact={impact} />}
+          {disabled && overriddenLabel && (
+            <span className="inline-flex items-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-subtle)] leading-none">
+              {overriddenLabel}
+            </span>
+          )}
+        </div>
+        <div className="mt-0.5 text-[12px] text-[var(--text-muted)] leading-relaxed">
+          {desc}
+        </div>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        disabled={disabled}
+        onClick={onToggle}
+        className={cn(
+          "btn-press relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150",
+          disabled ? "cursor-not-allowed" : "cursor-pointer",
+          checked
+            ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)]"
+            : "border-[var(--border-strong)] bg-[var(--bg-elevated)]"
+        )}
+      >
+        <span
+          className={cn(
+            "inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150",
+            checked
+              ? "translate-x-[18px] bg-[var(--btn-primary-text)]"
+              : "translate-x-[2px] bg-[var(--text-subtle)]"
+          )}
+        />
+      </button>
+    </div>
+  );
 }
 
 interface SettingsViewProps {
   theme: ThemePreference;
+  resolvedTheme: "dark" | "light";
   onChangeTheme: (next: ThemePreference) => void;
   prefs: AppPreferences;
   onChangePrefs: (patch: Partial<AppPreferences>) => void;
@@ -1108,6 +1209,7 @@ interface SettingsViewProps {
 
 export function SettingsView({
   theme,
+  resolvedTheme,
   onChangeTheme,
   prefs,
   onChangePrefs,
@@ -1126,6 +1228,8 @@ export function SettingsView({
   );
   const [time, setTime] = useState(schedule?.time ?? "04:00");
   const [saving, setSaving] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [effectsSubmenuOpen, setEffectsSubmenuOpen] = useState(true);
 
   useEffect(() => {
     if (schedule) {
@@ -1151,334 +1255,657 @@ export function SettingsView({
     }
   };
 
+  const q = searchQuery.trim().toLowerCase();
+  const matches = (...fields: string[]) => {
+    if (!q) return true;
+    return fields.join(" ").toLowerCase().includes(q);
+  };
+
+  const visualEffectItems: Array<{
+    key:
+      | "shimmerAsciiArt"
+      | "showBrailleArt"
+      | "showDitherTextures"
+      | "enableBackdropBlur"
+      | "enableAnimations"
+      | "highDpiCanvas";
+    title: string;
+    desc: string;
+    keywords: string;
+    impact: PerfImpactMeta;
+    value: boolean;
+  }> = [
+    {
+      key: "shimmerAsciiArt",
+      title: "Shimmering ASCII art",
+      desc: "Animates twinkling Braille dots and cursor glow on game cards and hero banners. Off by default to keep idle CPU usage at zero.",
+      keywords: "shimmer sparkle ascii braille art animation fps cpu",
+      impact: { direction: "down", level: "high", label: "High CPU" },
+      value: prefs.shimmerAsciiArt,
+    },
+    {
+      key: "showBrailleArt",
+      title: "Braille ASCII artwork",
+      desc: "Renders stippled Unicode Braille art on game cards, banners, and onboarding tiles. Turning off shows clean lightweight surfaces.",
+      keywords: "braille ascii art artwork banner card canvas ram cpu",
+      impact: { direction: "down", level: "med", label: "Med CPU/RAM" },
+      value: prefs.showBrailleArt,
+    },
+    {
+      key: "showDitherTextures",
+      title: "Dithered chrome textures",
+      desc: "Draws generative halftone pixel clouds in the titlebar, sidebar footer, and active game pills.",
+      keywords: "dither texture halftone titlebar sidebar chrome canvas",
+      impact: { direction: "down", level: "low", label: "Low CPU" },
+      value: prefs.showDitherTextures,
+    },
+    {
+      key: "enableBackdropBlur",
+      title: "Glassmorphism & backdrop blur",
+      desc: "Applies frosted-glass backdrop blur to modals, lightbox controls, and floating card buttons.",
+      keywords: "blur glassmorphism backdrop filter gpu transparency",
+      impact: { direction: "down", level: "med", label: "Med GPU" },
+      value: prefs.enableBackdropBlur,
+    },
+    {
+      key: "enableAnimations",
+      title: "UI animations & transitions",
+      desc: "Enables page entrance transitions, hover lifts, loading shimmers, orbiting glows, and spinner animations.",
+      keywords: "animation motion transition hover lift reduce motion gpu",
+      impact: { direction: "down", level: "low", label: "Low GPU" },
+      value: prefs.enableAnimations,
+    },
+    {
+      key: "highDpiCanvas",
+      title: "HiDPI (2×) canvas rendering",
+      desc: "Renders artwork canvases at up to 2× pixel density on sharp displays. Turning off uses 1× scaling for faster redraws.",
+      keywords: "hidpi retina dpr resolution 2x canvas gpu memory",
+      impact: { direction: "down", level: "med", label: "Med GPU/RAM" },
+      value: prefs.highDpiCanvas,
+    },
+  ];
+
+  const behaviorItems: Array<{
+    key:
+      | "minimizeToTrayOnClose"
+      | "checkUpdatesOnLaunch"
+      | "autoTranslateNotes"
+      | "notifyOnFinish";
+    title: string;
+    desc: string;
+    keywords: string;
+    value: boolean;
+  }> = [
+    {
+      key: "minimizeToTrayOnClose",
+      title: "Minimize to system tray when closed",
+      desc: "Hides Halcyon to the system tray instead of exiting when you click Close.",
+      keywords: "minimize close tray exit quit window background",
+      value: prefs.minimizeToTrayOnClose,
+    },
+    {
+      key: "checkUpdatesOnLaunch",
+      title: "Check for bot updates on launch",
+      desc: "Quietly checks GitHub Releases in the background on startup and highlights the Updates icon when a new bot release is ready.",
+      keywords: "updates launch startup github check network background",
+      value: prefs.checkUpdatesOnLaunch,
+    },
+    {
+      key: "autoTranslateNotes",
+      title: "Auto-translate Chinese patch notes",
+      desc: "Show English translations by default on the Updates page (you can still toggle original notes per bot).",
+      keywords: "translate chinese english patch notes release updates",
+      value: prefs.autoTranslateNotes,
+    },
+    {
+      key: "notifyOnFinish",
+      title: "Toast notifications when runs finish",
+      desc: "Display a status toast when daily automation runs complete or need attention.",
+      keywords: "toast notifications alerts finish complete",
+      value: prefs.notifyOnFinish,
+    },
+  ];
+
+  const showThemeCard = matches(
+    "appearance theme dark light system alpha color mode"
+  );
+  const showTitlebarThemeToggle = matches(
+    "appearance show theme toggle top bar titlebar sun moon no perf impact"
+  );
+  const showAppearanceSection = showThemeCard || showTitlebarThemeToggle;
+
+  const showLowPerfMaster = matches(
+    "performance low performance mode fast boost potato optimize fps lag cpu gpu increases performance"
+  );
+  const matchedVisualEffects = visualEffectItems.filter((item) =>
+    matches(
+      "performance visual effects optimizations lowers performance",
+      item.title,
+      item.desc,
+      item.keywords
+    )
+  );
+  const showPerformanceSection =
+    showLowPerfMaster || matchedVisualEffects.length > 0;
+  const effectiveSubmenuOpen = q
+    ? matchedVisualEffects.length > 0
+    : effectsSubmenuOpen;
+
+  const matchedBehaviorItems = behaviorItems.filter((item) =>
+    matches("behavior preferences", item.title, item.desc, item.keywords)
+  );
+  const showBehaviorSection = matchedBehaviorItems.length > 0;
+
+  const showScheduleSection = matches(
+    "daily schedule windows task scheduler hermesgachadailies time logon manual"
+  );
+
+  const matchedGames = GAME_LIST.filter((g) =>
+    matches("games sidebar overview", g.name, g.shortName, g.botName)
+  );
+  const showGamesSection = matchedGames.length > 0;
+
+  const showFolderRow = matches(
+    "maintenance automation folder c:\\automation open explorer"
+  );
+  const showCleanupRow = matches(
+    "maintenance process cleanup terminate kill leftover bot"
+  );
+  const showOnboardingRow = matches(
+    "maintenance setup wizard replay onboarding welcome"
+  );
+  const showMaintenanceSection =
+    showFolderRow || showCleanupRow || showOnboardingRow;
+
+  const hasAnyMatch =
+    showAppearanceSection ||
+    showPerformanceSection ||
+    showBehaviorSection ||
+    showScheduleSection ||
+    showGamesSection ||
+    showMaintenanceSection;
+
+  const enabledEffectsCount = visualEffectItems.filter((i) => i.value).length;
+
   return (
     <div className="flex-1 overflow-y-auto px-7 py-6 animate-panel-enter">
-      <div className="max-w-[680px]">
-        <h1 className="text-[22px] font-medium tracking-[-0.025em] text-[var(--text-primary)]">
-          Settings
-        </h1>
-        <p className="mt-1 text-[13px] text-[var(--text-muted)]">
-          Manage appearance, schedule, active games, and automation setup.
-        </p>
+      <div className="max-w-[700px]">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h1 className="text-[22px] font-medium tracking-[-0.025em] text-[var(--text-primary)]">
+              Settings
+            </h1>
+            <p className="mt-1 text-[13px] text-[var(--text-muted)]">
+              Manage appearance, performance optimizations, behavior, schedule, and active games.
+            </p>
+          </div>
+        </div>
+
+        {/* Settings Search Bar */}
+        <div className="mt-5 relative">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-subtle)]" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search settings, performance toggles, or visual effects..."
+            className="h-9 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] pl-9 pr-9 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              aria-label="Clear settings search"
+              className="btn-press absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        {!hasAnyMatch && (
+          <div className="mt-6 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-5 py-10 text-center">
+            <p className="text-[13px] text-[var(--text-muted)]">
+              No settings match <span className="text-[var(--text-primary)]">&ldquo;{searchQuery}&rdquo;</span>.
+            </p>
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              className="btn-press mt-3 inline-flex h-8 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            >
+              Clear search
+            </button>
+          </div>
+        )}
 
         {/* Appearance */}
-        <section className="mt-6 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
-          <div>
-            <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
-              Appearance
-            </h2>
-            <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-              Choose dark, light, or follow your Windows theme.
-            </p>
-          </div>
-          <div className="mt-4 grid grid-cols-3 gap-2">
-            {(
-              [
-                { id: "dark", label: "Dark" },
-                { id: "light", label: "Light" },
-                { id: "system", label: "System" },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => onChangeTheme(opt.id)}
-                className={cn(
-                  "btn-press h-9 rounded-lg border text-[12.5px] font-medium transition-colors duration-150",
-                  theme === opt.id
-                    ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]"
-                    : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+        {showAppearanceSection && (
+          <section className="mt-5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden divide-y divide-[var(--border-hairline)]">
+            {showThemeCard && (
+              <div className="p-5">
+                <div>
+                  <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                    Appearance
+                  </h2>
+                  <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                    Choose dark, light, or follow your Windows theme.
+                  </p>
+                </div>
+                <div className="mt-4 grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: "dark", label: "Dark" },
+                      { id: "light", label: "Light", badge: "Alpha" },
+                      { id: "system", label: "System" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onChangeTheme(opt.id)}
+                      className={cn(
+                        "btn-press inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border text-[12.5px] font-medium transition-colors duration-150",
+                        theme === opt.id
+                          ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]"
+                          : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      )}
+                    >
+                      <span>{opt.label}</span>
+                      {"badge" in opt && (
+                        <span
+                          className={cn(
+                            "rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.04em] leading-none",
+                            theme === opt.id
+                              ? "bg-amber-500/25 text-amber-300"
+                              : "border border-amber-500/30 bg-amber-500/10 text-amber-500"
+                          )}
+                        >
+                          {opt.badge}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Light mode alpha warning */}
+                <div
+                  className={cn(
+                    "mt-3 flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-[12px] leading-relaxed",
+                    theme === "light" || resolvedTheme === "light"
+                      ? "border-amber-500/35 bg-amber-500/10 text-amber-500"
+                      : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-muted)]"
+                  )}
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+                  <span>
+                    <strong className="font-medium text-[var(--text-primary)]">
+                      Light mode is in alpha
+                    </strong>{" "}
+                    and currently looks rough in places. Dark mode is recommended for the best visual quality.
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {showTitlebarThemeToggle && (
+              <SettingSwitchRow
+                title="Show theme toggle in top bar"
+                desc="Adds a quick sun/moon theme button to the titlebar next to the window controls."
+                checked={prefs.showThemeToggleInTitlebar}
+                onToggle={() =>
+                  onChangePrefs({
+                    showThemeToggleInTitlebar: !prefs.showThemeToggleInTitlebar,
+                  })
+                }
+              />
+            )}
+          </section>
+        )}
+
+        {/* Performance & Visual Effects */}
+        {showPerformanceSection && (
+          <section className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
+            <div className="px-5 py-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
+              <div>
+                <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
+                  <Zap className="h-3.5 w-3.5 text-emerald-500" />
+                  <span>Performance &amp; visual effects</span>
+                </h2>
+                <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                  Tune animations, artwork canvases, and GPU effects for responsiveness.
+                </p>
+              </div>
+            </div>
+
+            {showLowPerfMaster && (
+              <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/45">
+                <SettingSwitchRow
+                  title="Low performance mode"
+                  desc="Automatically disables all heavy visual effects, ASCII artwork, blur, animations, and HiDPI rendering for the fastest possible performance."
+                  checked={prefs.lowPerformanceMode}
+                  impact={{
+                    direction: "up",
+                    level: "boost",
+                    label: "Boosts performance",
+                  }}
+                  onToggle={() =>
+                    onChangePrefs({
+                      lowPerformanceMode: !prefs.lowPerformanceMode,
+                    })
+                  }
+                />
+              </div>
+            )}
+
+            {/* Collapsible Submenu for individual visual optimizations */}
+            {matchedVisualEffects.length > 0 && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setEffectsSubmenuOpen((o) => !o)}
+                  className="row-interactive flex w-full items-center justify-between gap-3 px-5 py-3 text-left"
+                >
+                  <div className="flex items-center gap-2">
+                    <ChevronDown
+                      className={cn(
+                        "h-3.5 w-3.5 text-[var(--text-subtle)] transition-transform duration-150",
+                        effectiveSubmenuOpen ? "" : "-rotate-90"
+                      )}
+                    />
+                    <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">
+                      Visual effects &amp; optimizations
+                    </span>
+                  </div>
+                  <span
+                    className={cn(
+                      "rounded-full border px-2 py-0.5 text-[11px]",
+                      prefs.lowPerformanceMode
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+                    )}
+                  >
+                    {prefs.lowPerformanceMode
+                      ? "All off (Low performance mode)"
+                      : `${enabledEffectsCount} of ${visualEffectItems.length} enabled`}
+                  </span>
+                </button>
+
+                {effectiveSubmenuOpen && (
+                  <div className="border-t border-[var(--border-hairline)] divide-y divide-[var(--border-hairline)] bg-[var(--bg-canvas)]/25">
+                    {prefs.lowPerformanceMode && (
+                      <div className="px-5 py-2.5 text-[11.5px] text-[var(--text-muted)] bg-[var(--bg-elevated)]/45">
+                        These options are automatically switched off while{" "}
+                        <span className="font-medium text-[var(--text-primary)]">
+                          Low performance mode
+                        </span>{" "}
+                        is enabled. Turn it off above to customize them individually.
+                      </div>
+                    )}
+                    {matchedVisualEffects.map((item) => (
+                      <SettingSwitchRow
+                        key={item.key}
+                        title={item.title}
+                        desc={item.desc}
+                        checked={prefs.lowPerformanceMode ? false : item.value}
+                        impact={item.impact}
+                        disabled={prefs.lowPerformanceMode}
+                        overriddenLabel="Auto off"
+                        onToggle={() =>
+                          onChangePrefs({ [item.key]: !item.value })
+                        }
+                      />
+                    ))}
+                  </div>
                 )}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </section>
+              </div>
+            )}
+          </section>
+        )}
 
         {/* Behavior & Preferences */}
-        <section className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
-          <div className="px-5 py-4 border-b border-[var(--border-hairline)]">
-            <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
-              Behavior
-            </h2>
-            <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-              Control background update checks, patch note translation, and notifications.
-            </p>
-          </div>
-          <div className="divide-y divide-[var(--border-hairline)]">
-            {[
-              {
-                key: "checkUpdatesOnLaunch" as const,
-                title: "Check for bot updates on launch",
-                desc: "Quietly checks GitHub Releases in the background and shows a pill in the titlebar when an update is ready.",
-                value: prefs.checkUpdatesOnLaunch,
-              },
-              {
-                key: "autoTranslateNotes" as const,
-                title: "Auto-translate Chinese patch notes",
-                desc: "Show English translations by default on the Updates page (you can still toggle original notes per bot).",
-                value: prefs.autoTranslateNotes,
-              },
-              {
-                key: "notifyOnFinish" as const,
-                title: "Toast notifications when runs finish",
-                desc: "Display a status toast when daily automation runs complete or need attention.",
-                value: prefs.notifyOnFinish,
-              },
-            ].map((item) => (
-              <div
-                key={item.key}
-                className="flex items-center justify-between gap-4 px-5 py-3.5"
+        {showBehaviorSection && (
+          <section className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
+            <div className="px-5 py-4 border-b border-[var(--border-hairline)]">
+              <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                Behavior
+              </h2>
+              <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                Control tray behavior, background update checks, patch note translation, and notifications.
+              </p>
+            </div>
+            <div className="divide-y divide-[var(--border-hairline)]">
+              {matchedBehaviorItems.map((item) => (
+                <SettingSwitchRow
+                  key={item.key}
+                  title={item.title}
+                  desc={item.desc}
+                  checked={item.value}
+                  onToggle={() => onChangePrefs({ [item.key]: !item.value })}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Windows Task Scheduler */}
+        {showScheduleSection && (
+          <section className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                  Daily schedule
+                </h2>
+                <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                  Windows Task Scheduler job{" "}
+                  <span className="font-mono-tech text-[var(--text-secondary)]">
+                    HermesGachaDailies
+                  </span>
+                </p>
+              </div>
+              {schedule?.state && (
+                <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11.5px] text-[var(--text-secondary)]">
+                  {schedule.state}
+                </span>
+              )}
+            </div>
+
+            <div className="mt-4 grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: "daily", label: "Every day" },
+                  { id: "logon", label: "At sign-in" },
+                  { id: "manual", label: "Manual only" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setMode(opt.id)}
+                  className={cn(
+                    "btn-press h-9 rounded-lg border text-[12.5px] font-medium transition-colors duration-150",
+                    mode === opt.id
+                      ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]"
+                      : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {mode === "daily" && (
+              <div className="mt-3 flex items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
+                <span className="text-[12.5px] text-[var(--text-secondary)]">
+                  Run time
+                </span>
+                <input
+                  type="time"
+                  value={time}
+                  onChange={(e) => setTime(e.target.value)}
+                  className="font-mono-tech rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12.5px] text-[var(--text-primary)] outline-none"
+                />
+              </div>
+            )}
+
+            <div className="mt-4 flex justify-end">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleSaveSchedule}
+                className="btn-press inline-flex h-8 items-center rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
               >
-                <div>
-                  <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                    {item.title}
+                {saving ? "Saving..." : "Save schedule"}
+              </button>
+            </div>
+          </section>
+        )}
+
+        {/* Enabled Games */}
+        {showGamesSection && (
+          <section className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-hairline)]">
+              <div>
+                <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                  Games
+                </h2>
+                <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                  Choose which games appear in your sidebar and overview.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onRefreshScan}
+                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>Rescan</span>
+              </button>
+            </div>
+
+            <div className="divide-y divide-[var(--border-hairline)]">
+              {matchedGames.map((game) => {
+                const probe = scan?.games.find((g) => g.id === game.id);
+                const enabled = enabledGames.includes(game.id);
+                return (
+                  <div
+                    key={game.id}
+                    className="flex items-center justify-between px-5 py-3.5"
+                  >
+                    <div className="min-w-0 pr-4">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: game.accent }}
+                        />
+                        <span className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                          {game.name}
+                        </span>
+                        <span className="text-[12px] text-[var(--text-subtle)]">
+                          {game.botName}
+                        </span>
+                      </div>
+                      {probe && (
+                        <div className="font-mono-tech mt-1 text-[11px] text-[var(--text-subtle)] truncate">
+                          {probe.bot_exe}
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={enabled}
+                      onClick={() => onToggleGame(game.id)}
+                      className={cn(
+                        "btn-press relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150",
+                        enabled
+                          ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)]"
+                          : "border-[var(--border-strong)] bg-[var(--bg-elevated)]"
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150",
+                          enabled
+                            ? "translate-x-[18px] bg-[var(--btn-primary-text)]"
+                            : "translate-x-[2px] bg-[var(--text-subtle)]"
+                        )}
+                      />
+                    </button>
                   </div>
-                  <div className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-                    {item.desc}
-                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* Maintenance & Setup */}
+        {showMaintenanceSection && (
+          <section className="mt-4 mb-6 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden divide-y divide-[var(--border-hairline)]">
+            {showFolderRow && (
+              <div className="p-5 flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                    Automation folder
+                  </h2>
+                  <p className="font-mono-tech mt-0.5 text-[12px] text-[var(--text-muted)] truncate">
+                    {scan?.automation_root ?? "C:\\Automation"}
+                  </p>
                 </div>
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={item.value}
-                  onClick={() => onChangePrefs({ [item.key]: !item.value })}
-                  className={cn(
-                    "btn-press relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150",
-                    item.value
-                      ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)]"
-                      : "border-[var(--border-strong)] bg-[var(--bg-elevated)]"
-                  )}
+                  onClick={onOpenFolder}
+                  className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
                 >
-                  <span
-                    className={cn(
-                      "inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150",
-                      item.value
-                        ? "translate-x-[18px] bg-[var(--btn-primary-text)]"
-                        : "translate-x-[2px] bg-[var(--text-subtle)]"
-                    )}
-                  />
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  <span>Open folder</span>
                 </button>
               </div>
-            ))}
-          </div>
-        </section>
-
-        {/* Windows Task Scheduler */}
-        <section className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
-                Daily schedule
-              </h2>
-              <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                Windows Task Scheduler job{" "}
-                <span className="font-mono-tech text-[var(--text-secondary)]">
-                  HermesGachaDailies
-                </span>
-              </p>
-            </div>
-            {schedule?.state && (
-              <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11.5px] text-[var(--text-secondary)]">
-                {schedule.state}
-              </span>
             )}
-          </div>
 
-          <div className="mt-4 grid grid-cols-3 gap-2">
-            {(
-              [
-                { id: "daily", label: "Every day" },
-                { id: "logon", label: "At sign-in" },
-                { id: "manual", label: "Manual only" },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setMode(opt.id)}
-                className={cn(
-                  "btn-press h-9 rounded-lg border text-[12.5px] font-medium transition-colors duration-150",
-                  mode === opt.id
-                    ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]"
-                    : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                )}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          {mode === "daily" && (
-            <div className="mt-3 flex items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
-              <span className="text-[12.5px] text-[var(--text-secondary)]">
-                Run time
-              </span>
-              <input
-                type="time"
-                value={time}
-                onChange={(e) => setTime(e.target.value)}
-                className="font-mono-tech rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12.5px] text-[var(--text-primary)] outline-none"
-              />
-            </div>
-          )}
-
-          <div className="mt-4 flex justify-end">
-            <button
-              type="button"
-              disabled={saving}
-              onClick={handleSaveSchedule}
-              className="btn-press inline-flex h-8 items-center rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
-            >
-              {saving ? "Saving..." : "Save schedule"}
-            </button>
-          </div>
-        </section>
-
-        {/* Enabled Games */}
-        <section className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
-          <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-hairline)]">
-            <div>
-              <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
-                Games
-              </h2>
-              <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                Choose which games appear in your sidebar and overview.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onRefreshScan}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-            >
-              <RefreshCw className="h-3 w-3" />
-              <span>Rescan</span>
-            </button>
-          </div>
-
-          <div className="divide-y divide-[var(--border-hairline)]">
-            {GAME_LIST.map((game) => {
-              const probe = scan?.games.find((g) => g.id === game.id);
-              const enabled = enabledGames.includes(game.id);
-              return (
-                <div
-                  key={game.id}
-                  className="flex items-center justify-between px-5 py-3.5"
-                >
-                  <div className="min-w-0 pr-4">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: game.accent }}
-                      />
-                      <span className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                        {game.name}
-                      </span>
-                      <span className="text-[12px] text-[var(--text-subtle)]">
-                        {game.botName}
-                      </span>
-                    </div>
-                    {probe && (
-                      <div className="font-mono-tech mt-1 text-[11px] text-[var(--text-subtle)] truncate">
-                        {probe.bot_exe}
-                      </div>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={enabled}
-                    onClick={() => onToggleGame(game.id)}
-                    className={cn(
-                      "btn-press relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150",
-                      enabled
-                        ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)]"
-                        : "border-[var(--border-strong)] bg-[var(--bg-elevated)]"
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        "inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150",
-                        enabled
-                          ? "translate-x-[18px] bg-[var(--btn-primary-text)]"
-                          : "translate-x-[2px] bg-[var(--text-subtle)]"
-                      )}
-                    />
-                  </button>
+            {showCleanupRow && (
+              <div className="p-5 flex items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                    Process cleanup
+                  </h2>
+                  <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                    Terminate leftover game or bot processes if a run stalled.
+                  </p>
                 </div>
-              );
-            })}
-          </div>
-        </section>
+                <button
+                  type="button"
+                  onClick={onCleanup}
+                  className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Clean up</span>
+                </button>
+              </div>
+            )}
 
-        {/* Maintenance & Setup */}
-        <section className="mt-4 mb-6 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden divide-y divide-[var(--border-hairline)]">
-          <div className="p-5 flex items-center justify-between gap-4">
-            <div className="min-w-0">
-              <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
-                Automation folder
-              </h2>
-              <p className="font-mono-tech mt-0.5 text-[12px] text-[var(--text-muted)] truncate">
-                {scan?.automation_root ?? "C:\\Automation"}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenFolder}
-              className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
-            >
-              <FolderOpen className="h-3.5 w-3.5" />
-              <span>Open folder</span>
-            </button>
-          </div>
-
-          <div className="p-5 flex items-center justify-between gap-4">
-            <div>
-              <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
-                Process cleanup
-              </h2>
-              <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                Terminate leftover game or bot processes if a run stalled.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onCleanup}
-              className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>Clean up</span>
-            </button>
-          </div>
-
-          <div className="p-5 flex items-center justify-between gap-4">
-            <div>
-              <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
-                Setup wizard
-              </h2>
-              <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                Re-run the welcome screen, game detection, and bot verification.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onReplayOnboarding}
-              className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Replay onboarding</span>
-            </button>
-          </div>
-        </section>
-
-        <div className="flex items-center gap-2 text-[11.5px] text-[var(--text-subtle)] pb-4">
-          <Sparkles className="h-3 w-3" />
-          <span>
-            Closing the window minimizes Halcyon to the system tray. Right-click the tray icon to quit.
-          </span>
-        </div>
+            {showOnboardingRow && (
+              <div className="p-5 flex items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                    Setup wizard
+                  </h2>
+                  <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                    Re-run the welcome screen, game detection, and bot verification.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onReplayOnboarding}
+                  className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Replay onboarding</span>
+                </button>
+              </div>
+            )}
+          </section>
+        )}
       </div>
     </div>
   );

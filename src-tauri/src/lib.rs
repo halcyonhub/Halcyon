@@ -6,18 +6,39 @@ use runner::{
     read_screenshot_base64, run_dailies, scan_environment, set_schedule, start_run_internal,
     stop_dailies, RunnerState,
 };
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Manager, WindowEvent,
 };
 
+struct WindowBehaviorState {
+    minimize_to_tray: AtomicBool,
+}
+
+impl Default for WindowBehaviorState {
+    fn default() -> Self {
+        Self {
+            minimize_to_tray: AtomicBool::new(true),
+        }
+    }
+}
+
+#[tauri::command]
+fn set_minimize_to_tray(state: tauri::State<'_, WindowBehaviorState>, enabled: bool) {
+    state.minimize_to_tray.store(enabled, Ordering::Relaxed);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(RunnerState::default())
+        .manage(WindowBehaviorState::default())
         .setup(|app| {
             let show_i = MenuItem::with_id(app, "show", "Open Halcyon", true, None::<&str>)?;
             let run_all_i =
@@ -75,12 +96,16 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                // Hide to system tray instead of closing
-                let _ = window.hide();
-                api.prevent_close();
+                let behavior = window.state::<WindowBehaviorState>();
+                if behavior.minimize_to_tray.load(Ordering::Relaxed) {
+                    // Hide to system tray instead of closing
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
+            set_minimize_to_tray,
             scan_environment,
             get_run_history,
             read_run_log,

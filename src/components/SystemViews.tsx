@@ -608,6 +608,150 @@ export function ScheduleView({
    UPDATES VIEW
 =========================== */
 
+const HALCYON_GITHUB_URL = "https://github.com/zequen/Halcyon";
+
+function renderInlineMarkdown(
+  text: string,
+  onOpenUrl: (url: string) => void
+) {
+  // Tokenize [label](url), **bold**, and `code`
+  const tokenRegex = /(\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*]+\*\*|`[^`]+`)/g;
+  const parts = text.split(tokenRegex);
+  return parts.map((part, idx) => {
+    const linkMatch = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+    if (linkMatch) {
+      return (
+        <button
+          key={idx}
+          type="button"
+          onClick={() => onOpenUrl(linkMatch[2])}
+          className="text-[var(--text-primary)] underline decoration-[var(--border-strong)] underline-offset-2 hover:decoration-[var(--text-primary)]"
+        >
+          {linkMatch[1]}
+        </button>
+      );
+    }
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} className="font-medium text-[var(--text-primary)]">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="font-mono-tech rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[11px] text-[var(--text-primary)]"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function ReleaseNotesBody({
+  text,
+  accent,
+  onOpenUrl,
+}: {
+  text: string;
+  accent: string;
+  onOpenUrl: (url: string) => void;
+}) {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const blocks: Array<
+    | { kind: "heading"; text: string }
+    | { kind: "bullet"; text: string }
+    | { kind: "ordered"; num: string; text: string }
+    | { kind: "para"; text: string }
+  > = [];
+
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+
+    const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
+    if (headingMatch) {
+      blocks.push({ kind: "heading", text: headingMatch[1].trim() });
+      continue;
+    }
+
+    const bulletMatch = line.match(/^[-*•·]\s+(.+)$/);
+    if (bulletMatch) {
+      blocks.push({ kind: "bullet", text: bulletMatch[1].trim() });
+      continue;
+    }
+
+    const orderedMatch = line.match(/^(\d+)[.)]\s+(.+)$/);
+    if (orderedMatch) {
+      blocks.push({
+        kind: "ordered",
+        num: orderedMatch[1],
+        text: orderedMatch[2].trim(),
+      });
+      continue;
+    }
+
+    // Merge continuation lines into the previous bullet/paragraph if appropriate
+    const prev = blocks[blocks.length - 1];
+    if (prev && (prev.kind === "bullet" || prev.kind === "ordered")) {
+      prev.text = `${prev.text} ${line}`;
+    } else {
+      blocks.push({ kind: "para", text: line });
+    }
+  }
+
+  return (
+    <div className="max-h-[260px] overflow-y-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-3 text-[12.5px] leading-[1.6] text-[var(--text-secondary)] select-text space-y-2">
+      {blocks.map((block, i) => {
+        if (block.kind === "heading") {
+          return (
+            <div
+              key={i}
+              className="pt-1 first:pt-0 text-[12px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]"
+            >
+              {renderInlineMarkdown(block.text, onOpenUrl)}
+            </div>
+          );
+        }
+        if (block.kind === "bullet") {
+          return (
+            <div key={i} className="flex items-start gap-2.5">
+              <span
+                className="mt-[8px] h-1.5 w-1.5 shrink-0 rounded-full opacity-80"
+                style={{ backgroundColor: accent }}
+              />
+              <span className="min-w-0 break-words">
+                {renderInlineMarkdown(block.text, onOpenUrl)}
+              </span>
+            </div>
+          );
+        }
+        if (block.kind === "ordered") {
+          return (
+            <div key={i} className="flex items-start gap-2">
+              <span className="font-mono-tech mt-[1px] text-[11px] text-[var(--text-subtle)] shrink-0">
+                {block.num}.
+              </span>
+              <span className="min-w-0 break-words">
+                {renderInlineMarkdown(block.text, onOpenUrl)}
+              </span>
+            </div>
+          );
+        }
+        return (
+          <p key={i} className="m-0 break-words">
+            {renderInlineMarkdown(block.text, onOpenUrl)}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
 interface UpdatesViewProps {
   updates: BotUpdateInfo[] | null;
   checking: boolean;
@@ -787,9 +931,11 @@ export function UpdatesView({
                     </button>
                   </div>
                 )}
-                <pre className="font-mono-tech max-h-[140px] overflow-y-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-2.5 text-[11px] leading-relaxed text-[var(--text-muted)] whitespace-pre-wrap break-words m-0">
-                  {useOriginal ? bot.notes : bot.notes_en ?? bot.notes}
-                </pre>
+                <ReleaseNotesBody
+                  text={(useOriginal ? bot.notes : bot.notes_en ?? bot.notes) ?? ""}
+                  accent={accent}
+                  onOpenUrl={handleOpenRelease}
+                />
               </div>
             )}
           </div>
@@ -850,10 +996,20 @@ export function UpdatesView({
             </div>
           </div>
 
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11.5px] text-emerald-500">
-            <CheckCircle2 className="h-3 w-3" />
-            Up to date
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11.5px] text-emerald-500">
+              <CheckCircle2 className="h-3 w-3" />
+              Up to date
+            </span>
+            <button
+              type="button"
+              onClick={() => handleOpenRelease(HALCYON_GITHUB_URL)}
+              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            >
+              <span>GitHub</span>
+              <ExternalLink className="h-3 w-3" />
+            </button>
+          </div>
         </section>
 
         {/* Bot Releases */}

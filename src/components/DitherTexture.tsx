@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { useVisualPrefs } from "../lib/preferences";
 
 interface DitherTextureProps {
   variant: "titlebar" | "sidebar";
@@ -42,7 +43,14 @@ const BAYER4 = [
   [15, 7, 13, 5],
 ];
 
-export function DitherTexture({ variant, className }: DitherTextureProps) {
+export function DitherTexture(props: DitherTextureProps) {
+  const { showDitherTextures } = useVisualPrefs();
+  if (!showDitherTextures) return null;
+  return <DitherTextureInner {...props} />;
+}
+
+function DitherTextureInner({ variant, className }: DitherTextureProps) {
+  const { highDpiCanvas } = useVisualPrefs();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -53,7 +61,7 @@ export function DitherTexture({ variant, className }: DitherTextureProps) {
 
     const draw = () => {
       const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = highDpiCanvas ? Math.min(window.devicePixelRatio || 1, 2) : 1;
       const w = rect.width;
       const h = rect.height;
       if (w <= 0 || h <= 0) return;
@@ -129,7 +137,7 @@ export function DitherTexture({ variant, className }: DitherTextureProps) {
       ro.disconnect();
       mo.disconnect();
     };
-  }, [variant]);
+  }, [variant, highDpiCanvas]);
 
   return (
     <canvas
@@ -157,7 +165,17 @@ function hexToRgb(hex: string): [number, number, number] {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-export function SidebarPillDither({
+export function SidebarPillDither(props: {
+  gameId: PillPatternId;
+  accent: string;
+  className?: string;
+}) {
+  const { showDitherTextures } = useVisualPrefs();
+  if (!showDitherTextures) return null;
+  return <SidebarPillDitherInner {...props} />;
+}
+
+function SidebarPillDitherInner({
   gameId,
   accent,
   className,
@@ -166,6 +184,7 @@ export function SidebarPillDither({
   accent: string;
   className?: string;
 }) {
+  const { highDpiCanvas } = useVisualPrefs();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -176,7 +195,7 @@ export function SidebarPillDither({
 
     const draw = () => {
       const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = highDpiCanvas ? Math.min(window.devicePixelRatio || 1, 2) : 1;
       const w = rect.width;
       const h = rect.height;
       if (w <= 0 || h <= 0) return;
@@ -278,7 +297,7 @@ export function SidebarPillDither({
       ro.disconnect();
       mo.disconnect();
     };
-  }, [gameId, accent]);
+  }, [gameId, accent, highDpiCanvas]);
 
   return <canvas ref={canvasRef} aria-hidden="true" className={className} />;
 }

@@ -1,0 +1,310 @@
+import {
+  AlertCircle,
+  ArrowDownCircle,
+  CheckCircle2,
+  Clock,
+  Cpu,
+  Layers,
+  Monitor,
+  Pin,
+  XCircle,
+} from "lucide-react";
+import inteyvatImg from "../assets/inteyvat.png";
+import astralExpressImg from "../assets/astral-express.png";
+import bangbooImg from "../assets/bangboo.png";
+import arknightsImg from "../assets/arknights.png";
+import endfieldImg from "../assets/endfield.png";
+import fgoImg from "../assets/fgo.png";
+import wuwaImg from "../assets/wuwa.png";
+import nikkeImg from "../assets/nikke.png";
+import { BrailleArtCanvas, type BrailleMotif } from "./BrailleArtCanvas";
+import { ThinkingOrb } from "./ThinkingOrb";
+import { SidebarPillDither } from "./DitherTexture";
+import type {
+  BotUpdateInfo,
+  GameProbe,
+  GameRunResult,
+} from "../lib/tauri";
+import {
+  COMING_SOON_GAMES,
+  GAMES,
+  formatDuration,
+  formatRelativeTimestamp,
+  type ComingSoonGameId,
+  type GameId,
+} from "../lib/utils";
+
+const HOVER_ART: Record<
+  GameId | ComingSoonGameId,
+  { src: string; motif: BrailleMotif; anchor: "bottom-right" | "center" }
+> = {
+  GenshinImpact: { src: inteyvatImg, motif: "genshin", anchor: "bottom-right" },
+  StarRail: { src: astralExpressImg, motif: "hsr", anchor: "center" },
+  ZenlessZoneZero: { src: bangbooImg, motif: "zzz", anchor: "center" },
+  Arknights: { src: arknightsImg, motif: "arknights", anchor: "center" },
+  Endfield: { src: endfieldImg, motif: "endfield", anchor: "center" },
+  FateGrandOrder: { src: fgoImg, motif: "fgo", anchor: "center" },
+  WutheringWaves: { src: wuwaImg, motif: "wuwa", anchor: "center" },
+  Nikke: { src: nikkeImg, motif: "nikke", anchor: "center" },
+};
+
+export type HoveredSidebarGame =
+  | {
+      kind: "active";
+      id: GameId;
+      top: number;
+    }
+  | {
+      kind: "comingSoon";
+      id: ComingSoonGameId;
+      top: number;
+    };
+
+interface GameHoverCardProps {
+  hovered: HoveredSidebarGame;
+  probe?: GameProbe;
+  latestRun?: { timestamp: string | null; result: GameRunResult };
+  updateInfo?: BotUpdateInfo;
+  isRunning: boolean;
+  isPinned: boolean;
+  todayStatus?: "success" | "failed";
+}
+
+export function GameHoverCard({
+  hovered,
+  probe,
+  latestRun,
+  updateInfo,
+  isRunning,
+  isPinned,
+  todayStatus,
+}: GameHoverCardProps) {
+  // Clamp vertically so the card never clips past the bottom of the window
+  const maxTop =
+    typeof window !== "undefined" ? Math.max(48, window.innerHeight - 230) : 500;
+  const clampedTop = Math.max(48, Math.min(hovered.top - 4, maxTop));
+
+  const art = HOVER_ART[hovered.id];
+
+  if (hovered.kind === "comingSoon") {
+    const meta = COMING_SOON_GAMES[hovered.id];
+    return (
+      <div
+        role="tooltip"
+        style={{ top: clampedTop, left: 240 }}
+        className="pointer-events-none fixed z-50 w-[296px] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/96 shadow-2xl backdrop-blur-md animate-modal-enter"
+      >
+        {/* Subtle dithered accent header strip */}
+        <div className="relative overflow-hidden border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+          <SidebarPillDither
+            gameId={hovered.id}
+            accent={meta.accent}
+            className="pointer-events-none absolute inset-0 h-full w-full opacity-90"
+          />
+          <div className="relative z-10 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ backgroundColor: meta.accent }}
+              />
+              <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
+                {meta.name}
+              </span>
+            </div>
+            <span className="shrink-0 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/85 px-2 py-0.5 text-[10px] font-medium text-[var(--text-subtle)]">
+              Coming soon
+            </span>
+          </div>
+        </div>
+
+        <div className="relative overflow-hidden p-3.5 pt-2.5">
+          <div
+            className="pointer-events-none absolute inset-y-0 right-0 w-[62%] opacity-40"
+            style={{
+              maskImage:
+                "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.4) 38%, black 85%)",
+              WebkitMaskImage:
+                "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.4) 38%, black 85%)",
+            }}
+          >
+            <BrailleArtCanvas
+              imageSrc={art.src}
+              motif={art.motif}
+              anchor={art.anchor}
+              density="card"
+              className="h-full w-full"
+            />
+          </div>
+
+          <div className="relative z-10">
+            <div className="space-y-1.5 text-[12px] text-[var(--text-secondary)]">
+              <div className="flex items-center gap-2 min-w-0">
+                <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
+                <span className="truncate">{meta.botName}</span>
+              </div>
+              <div className="flex items-center gap-2 min-w-0">
+                <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
+                <span className="font-mono-tech text-[11.5px] text-[var(--text-muted)] truncate">
+                  {meta.framework}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 min-w-0">
+                <Monitor className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
+                <span className="text-[var(--text-muted)] truncate">
+                  {meta.platforms}
+                </span>
+              </div>
+            </div>
+
+            <div className="mt-2.5 border-t border-[var(--border-subtle)] pt-2 text-[11.5px] leading-snug text-[var(--text-muted)]">
+              {meta.tagline}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const meta = GAMES[hovered.id];
+  const lastResult = latestRun?.result;
+  const botMissing = probe ? !probe.bot_detected : false;
+  const gameMissing = probe ? !probe.game_detected : false;
+
+  return (
+    <div
+      role="tooltip"
+      style={{ top: clampedTop, left: 240 }}
+      className="pointer-events-none fixed z-50 w-[300px] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/96 shadow-2xl backdrop-blur-md animate-modal-enter"
+    >
+      {/* Title + live/today status with subtle game dither strip */}
+      <div className="relative overflow-hidden border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+        <SidebarPillDither
+          gameId={hovered.id}
+          accent={meta.accent}
+          className="pointer-events-none absolute inset-0 h-full w-full opacity-90"
+        />
+        <div className="relative z-10 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className="h-2 w-2 shrink-0 rounded-full"
+              style={{ backgroundColor: meta.accent }}
+            />
+            <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
+              {meta.name}
+            </span>
+          </div>
+
+          {isRunning ? (
+            <span
+              className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium"
+              style={{ color: meta.accent }}
+            >
+              <ThinkingOrb variant="braille" color={meta.accent} />
+              Running
+            </span>
+          ) : todayStatus === "success" ? (
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-emerald-500">
+              <CheckCircle2 className="h-3 w-3" />
+              Done today
+            </span>
+          ) : todayStatus === "failed" ? (
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-amber-500">
+              <XCircle className="h-3 w-3" />
+              Needs attention
+            </span>
+          ) : (
+            <span className="shrink-0 text-[11px] text-[var(--text-subtle)]">
+              Idle
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Metadata rows + subtle right-aligned Braille art watermark */}
+      <div className="relative overflow-hidden p-3.5 pt-2.5">
+        <div
+          className="pointer-events-none absolute inset-y-0 right-0 w-[62%] opacity-40"
+          style={{
+            maskImage:
+              "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.4) 38%, black 85%)",
+            WebkitMaskImage:
+              "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.4) 38%, black 85%)",
+          }}
+        >
+          <BrailleArtCanvas
+            imageSrc={art.src}
+            motif={art.motif}
+            anchor={art.anchor}
+            active={isRunning}
+            density="card"
+            className="h-full w-full"
+          />
+        </div>
+
+        <div className="relative z-10">
+          <div className="space-y-1.5 text-[12px] text-[var(--text-secondary)]">
+            <div className="flex items-center gap-2 min-w-0">
+              <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
+              <span className="truncate">{meta.botName}</span>
+              {updateInfo?.installed_version && (
+                <span className="font-mono-tech shrink-0 text-[11px] text-[var(--text-subtle)]">
+                  {updateInfo.installed_version}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 min-w-0">
+              <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
+              {lastResult ? (
+                <span className="truncate text-[var(--text-muted)]">
+                  Last run{" "}
+                  <span className="text-[var(--text-secondary)]">
+                    {formatRelativeTimestamp(latestRun?.timestamp)}
+                  </span>
+                  {lastResult.duration_sec ? (
+                    <span className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
+                      {" "}
+                      · {formatDuration(lastResult.duration_sec)}
+                    </span>
+                  ) : null}
+                </span>
+              ) : (
+                <span className="text-[var(--text-subtle)]">No runs recorded yet</span>
+              )}
+            </div>
+
+            {updateInfo?.update_available && (
+              <div className="flex items-center gap-2 text-amber-500">
+                <ArrowDownCircle className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  Update available
+                  {updateInfo.latest_version ? ` (${updateInfo.latest_version})` : ""}
+                </span>
+              </div>
+            )}
+
+            {(botMissing || gameMissing) && (
+              <div className="flex items-center gap-2 text-amber-500">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  {botMissing
+                    ? `${meta.botName} executable not found`
+                    : "Game installation not detected"}
+                </span>
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 min-w-0 text-[var(--text-subtle)]">
+              <Pin className="h-3.5 w-3.5 shrink-0" />
+              <span>{isPinned ? "Pinned to Overview" : "Not pinned to Overview"}</span>
+            </div>
+          </div>
+
+          <div className="mt-2.5 border-t border-[var(--border-subtle)] pt-2 text-[11.5px] leading-snug text-[var(--text-muted)]">
+            {meta.tagline}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

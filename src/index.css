@@ -282,11 +282,38 @@ body,
   .animate-panel-enter,
   .animate-modal-enter,
   .glow-cta-wrap,
-  .glow-cta-wrap::before {
+  .glow-cta-wrap::before,
+  .skeleton-box {
     animation: none;
   }
   .btn-press:active:not(:disabled),
   .card-interactive:hover {
     transform: none;
   }
+}
+
+/* App-controlled animation & blur overrides (Settings -> Performance & Visual Effects) */
+:root[data-reduce-motion="true"] .animate-panel-enter,
+:root[data-reduce-motion="true"] .animate-modal-enter,
+:root[data-reduce-motion="true"] .glow-cta-wrap,
+:root[data-reduce-motion="true"] .glow-cta-wrap::before,
+:root[data-reduce-motion="true"] .skeleton-box {
+  animation: none !important;
+}
+
+:root[data-reduce-motion="true"] *,
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  transition-duration: 0ms !important;
+}
+
+:root[data-reduce-motion="true"] .btn-press:active:not(:disabled),
+:root[data-reduce-motion="true"] .card-interactive:hover {
+  transform: none !important;
+  box-shadow: none !important;
+}
+
+:root[data-no-blur="true"] [class*="backdrop-blur"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }

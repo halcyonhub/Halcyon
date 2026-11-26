@@ -139,7 +139,13 @@ fn now_iso_like() -> String {
 }
 
 #[tauri::command]
-pub fn scan_environment() -> EnvironmentScan {
+pub async fn scan_environment() -> Result<EnvironmentScan, String> {
+    tauri::async_runtime::spawn_blocking(scan_environment_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+fn scan_environment_sync() -> EnvironmentScan {
     let defs = [
         (
             "GenshinImpact",
@@ -203,7 +209,13 @@ fn parse_run_file(path: &Path) -> Option<RunRecord> {
 }
 
 #[tauri::command]
-pub fn get_run_history() -> RunHistoryResponse {
+pub async fn get_run_history() -> Result<RunHistoryResponse, String> {
+    tauri::async_runtime::spawn_blocking(get_run_history_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+fn get_run_history_sync() -> RunHistoryResponse {
     let latest_path = Path::new(LOGS_DIR).join("latest.json");
     let latest = parse_run_file(&latest_path);
 
@@ -249,7 +261,13 @@ fn read_tail_lines(path: &Path, max_lines: usize) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn read_run_log(path: String) -> Result<LogFileContent, String> {
+pub async fn read_run_log(path: String) -> Result<LogFileContent, String> {
+    tauri::async_runtime::spawn_blocking(move || read_run_log_sync(path))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+fn read_run_log_sync(path: String) -> Result<LogFileContent, String> {
     let target = PathBuf::from(&path);
     if !target.exists() {
         return Err("Log file not found".to_string());
@@ -266,7 +284,13 @@ pub fn read_run_log(path: String) -> Result<LogFileContent, String> {
 }
 
 #[tauri::command]
-pub fn read_bot_log(game: String) -> Result<LogFileContent, String> {
+pub async fn read_bot_log(game: String) -> Result<LogFileContent, String> {
+    tauri::async_runtime::spawn_blocking(move || read_bot_log_sync(game))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+fn read_bot_log_sync(game: String) -> Result<LogFileContent, String> {
     let target: PathBuf = match game.as_str() {
         "GenshinImpact" => {
             let dir = Path::new(r"C:\Automation\bots\BetterGI\BetterGI\log");
@@ -417,7 +441,13 @@ fn format_shot_stamp(stem: &str, prefix: &str) -> String {
 }
 
 #[tauri::command]
-pub fn list_screenshots() -> Vec<ScreenshotEntry> {
+pub async fn list_screenshots() -> Result<Vec<ScreenshotEntry>, String> {
+    tauri::async_runtime::spawn_blocking(list_screenshots_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+fn list_screenshots_sync() -> Vec<ScreenshotEntry> {
     let prefixes = [
         ("GenshinImpact_", "GenshinImpact"),
         ("StarRail_", "StarRail"),
@@ -649,7 +679,13 @@ fn translate_notes_to_en(notes: &str) -> Option<String> {
 }
 
 #[tauri::command]
-pub fn check_bot_updates() -> Vec<BotUpdateInfo> {
+pub async fn check_bot_updates() -> Result<Vec<BotUpdateInfo>, String> {
+    tauri::async_runtime::spawn_blocking(check_bot_updates_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+fn check_bot_updates_sync() -> Vec<BotUpdateInfo> {
     let bots = [
         (
             "GenshinImpact",
@@ -792,7 +828,13 @@ pub fn check_bot_updates() -> Vec<BotUpdateInfo> {
 }
 
 #[tauri::command]
-pub fn read_screenshot_base64(path: String) -> Result<String, String> {
+pub async fn read_screenshot_base64(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || read_screenshot_base64_sync(path))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+fn read_screenshot_base64_sync(path: String) -> Result<String, String> {
     let target = PathBuf::from(&path);
     if !target.exists() {
         return Err("Screenshot file not found".to_string());
@@ -975,7 +1017,13 @@ pub fn stop_dailies(app: AppHandle, state: State<'_, RunnerState>) -> Result<(),
 }
 
 #[tauri::command]
-pub fn cleanup_processes() -> Result<String, String> {
+pub async fn cleanup_processes() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(cleanup_processes_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+fn cleanup_processes_sync() -> Result<String, String> {
     if !Path::new(RUNNER_SCRIPT).exists() {
         return Err(format!("Runner script not found at {RUNNER_SCRIPT}"));
     }
@@ -1001,7 +1049,13 @@ pub fn cleanup_processes() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn get_schedule() -> ScheduleInfo {
+pub async fn get_schedule() -> Result<ScheduleInfo, String> {
+    tauri::async_runtime::spawn_blocking(get_schedule_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+fn get_schedule_sync() -> ScheduleInfo {
     let script = format!(
         r#"
 $t = Get-ScheduledTask -TaskName '{TASK_NAME}' -ErrorAction SilentlyContinue
@@ -1059,7 +1113,13 @@ if ($info -and $info.NextRunTime -and $info.NextRunTime.Year -gt 2000) {{
 }
 
 #[tauri::command]
-pub fn set_schedule(mode: String, time: String) -> Result<ScheduleInfo, String> {
+pub async fn set_schedule(mode: String, time: String) -> Result<ScheduleInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || set_schedule_sync(mode, time))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+fn set_schedule_sync(mode: String, time: String) -> Result<ScheduleInfo, String> {
     let clean_mode = match mode.as_str() {
         "daily" | "logon" | "manual" => mode.as_str(),
         _ => return Err(format!("Invalid schedule mode: {mode}")),
@@ -1109,5 +1169,5 @@ Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $action -Trigger $trigger
         });
     }
 
-    Ok(get_schedule())
+    Ok(get_schedule_sync())
 }
