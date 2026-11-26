@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "halcyon",
+  "productName": "Halcyon",
   "version": "0.1.0",
   "identifier": "com.halcyon.app",
   "build": {
@@ -12,9 +12,15 @@
   "app": {
     "windows": [
       {
-        "title": "halcyon",
-        "width": 800,
-        "height": 600
+        "label": "main",
+        "title": "Halcyon",
+        "width": 1180,
+        "height": 760,
+        "minWidth": 940,
+        "minHeight": 620,
+        "center": true,
+        "decorations": false,
+        "backgroundColor": "#141413"
       }
     ],
     "security": {
