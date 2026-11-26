@@ -1,11 +1,14 @@
 import { createContext, useContext } from "react";
 
+export type BotUpdateMethod = "silent" | "launcher";
+
 export interface AppPreferences {
   // Behavior
   checkUpdatesOnLaunch: boolean;
   autoTranslateNotes: boolean;
   notifyOnFinish: boolean;
   minimizeToTrayOnClose: boolean;
+  botUpdateMethod: BotUpdateMethod;
 
   // Appearance
   showThemeToggleInTitlebar: boolean;
@@ -25,6 +28,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   autoTranslateNotes: true,
   notifyOnFinish: true,
   minimizeToTrayOnClose: true,
+  botUpdateMethod: "silent",
 
   showThemeToggleInTitlebar: false,
 

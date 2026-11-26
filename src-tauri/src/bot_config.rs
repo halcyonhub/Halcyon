@@ -777,8 +777,7 @@ fn set_autostart_sync(enabled: bool) -> Result<AutostartStatus, String> {
     let script = if enabled {
         let escaped = exe.replace('\'', "''");
         format!(
-            r#"
-$ErrorActionPreference = 'Stop'
+            r#"$ErrorActionPreference = 'Stop'
 $user = "$env:USERDOMAIN\$env:USERNAME"
 $action = New-ScheduledTaskAction -Execute '{escaped}'
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
@@ -789,8 +788,7 @@ Register-ScheduledTask -TaskName '{AUTOSTART_TASK_NAME}' -Action $action -Trigge
         )
     } else {
         format!(
-            r#"
-$ErrorActionPreference = 'Stop'
+            r#"$ErrorActionPreference = 'Stop'
 $t = Get-ScheduledTask -TaskName '{AUTOSTART_TASK_NAME}' -ErrorAction SilentlyContinue
 if ($t) {{
     Unregister-ScheduledTask -TaskName '{AUTOSTART_TASK_NAME}' -Confirm:$false
@@ -799,18 +797,67 @@ if ($t) {{
         )
     };
 
+    // 1. Try directly first (instant & silent if Halcyon is already running elevated)
     let out = hidden_cmd("powershell.exe")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
         .output()
         .map_err(|e| format!("Failed to update Windows Task Scheduler: {e}"))?;
 
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            "Elevated autostart requires running Halcyon as administrator".to_string()
-        } else {
-            err
-        });
+    if out.status.success() {
+        return Ok(get_autostart_sync());
+    }
+
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let needs_uac = stderr.contains("Access is denied")
+        || stderr.contains("PermissionDenied")
+        || stderr.contains("0x80070005");
+
+    if !needs_uac {
+        let first_line = stderr
+            .lines()
+            .next()
+            .unwrap_or("Failed to update Windows Task Scheduler.")
+            .trim();
+        return Err(first_line.to_string());
+    }
+
+    // 2. Not elevated yet -> write temp script and request one-time UAC elevation
+    let tmp_path = std::env::temp_dir().join(format!(
+        "halcyon_autostart_{}.ps1",
+        std::process::id()
+    ));
+    fs::write(&tmp_path, &script)
+        .map_err(|e| format!("Failed to prepare elevated autostart script: {e}"))?;
+
+    let tmp_escaped = tmp_path.to_string_lossy().replace('\'', "''");
+    let elevate_cmd = format!(
+        r#"$ErrorActionPreference = 'Stop'
+$p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '{tmp_escaped}')
+exit $p.ExitCode
+"#
+    );
+
+    let elev_out = hidden_cmd("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &elevate_cmd])
+        .output();
+
+    let _ = fs::remove_file(&tmp_path);
+
+    let elev_out = elev_out
+        .map_err(|e| format!("Failed to request administrator permission: {e}"))?;
+
+    if !elev_out.status.success() {
+        let elev_err = String::from_utf8_lossy(&elev_out.stderr).trim().to_string();
+        if elev_err.contains("canceled by the user") || elev_err.contains("cancelled by the user") {
+            return Err(
+                "Administrator approval was cancelled. Approve the UAC prompt to change elevated autostart."
+                    .to_string(),
+            );
+        }
+        return Err(
+            "Could not update elevated autostart. Try running Halcyon as administrator."
+                .to_string(),
+        );
     }
 
     Ok(get_autostart_sync())

@@ -322,9 +322,12 @@ export async function openAutomationFolder(): Promise<void> {
   return invoke<void>("open_automation_folder");
 }
 
-export async function launchBotUpdater(game: string): Promise<string> {
+export async function launchBotUpdater(
+  game: string,
+  method: "silent" | "launcher" = "silent"
+): Promise<string> {
   if (!isTauriEnv()) return "Updater launched";
-  return invoke<string>("launch_bot_updater", { game });
+  return invoke<string>("launch_bot_updater", { game, method });
 }
 
 export async function listScreenshots(): Promise<ScreenshotEntry[]> {

@@ -712,6 +712,7 @@ interface UpdatesViewProps {
   updates: BotUpdateInfo[] | null;
   checking: boolean;
   autoTranslate: boolean;
+  botUpdateMethod: "silent" | "launcher";
   onCheckUpdates: () => void;
 }
 
@@ -719,10 +720,12 @@ export function UpdatesView({
   updates,
   checking,
   autoTranslate,
+  botUpdateMethod,
   onCheckUpdates,
 }: UpdatesViewProps) {
   const [showOriginal, setShowOriginal] = useState<Record<string, boolean>>({});
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
+  const [updatingBot, setUpdatingBot] = useState<Record<string, boolean>>({});
 
   const toggleOriginal = (id: string) => {
     setShowOriginal((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -752,11 +755,26 @@ export function UpdatesView({
   };
 
   const handleRunUpdater = async (bot: BotUpdateInfo) => {
+    if (updatingBot[bot.id]) return;
+    setUpdatingBot((prev) => ({ ...prev, [bot.id]: true }));
+    const toastId = toast.loading(
+      botUpdateMethod === "launcher"
+        ? `Launching ${bot.bot_name} updater...`
+        : `Updating ${bot.bot_name} silently via Git / GitHub...`
+    );
     try {
-      const msg = await launchBotUpdater(bot.id);
-      toast.success(msg);
+      const msg = await launchBotUpdater(bot.id, botUpdateMethod);
+      toast.success(msg, { id: toastId });
+      if (botUpdateMethod === "silent") {
+        onCheckUpdates();
+      }
     } catch (err) {
-      toast.error(typeof err === "string" ? err : `Could not launch ${bot.bot_name} updater`);
+      toast.error(
+        typeof err === "string" ? err : `Could not update ${bot.bot_name}`,
+        { id: toastId }
+      );
+    } finally {
+      setUpdatingBot((prev) => ({ ...prev, [bot.id]: false }));
     }
   };
 
@@ -841,11 +859,21 @@ export function UpdatesView({
             {bot.update_available && (
               <button
                 type="button"
+                disabled={Boolean(updatingBot[bot.id])}
                 onClick={() => handleRunUpdater(bot)}
-                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
+                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-60"
               >
-                <Download className="h-3 w-3" />
-                <span>Update</span>
+                {updatingBot[bot.id] ? (
+                  <>
+                    <ThinkingOrb variant="braille" color="currentColor" />
+                    <span>Updating...</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="h-3 w-3" />
+                    <span>Update</span>
+                  </>
+                )}
               </button>
             )}
 

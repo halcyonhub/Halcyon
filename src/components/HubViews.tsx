@@ -1502,11 +1502,14 @@ export function SettingsView({
   const showAutostartRow = matches(
     "behavior autostart startup windows sign-in logon elevated admin task scheduler launch halcyon"
   );
+  const showUpdateSourceRow = matches(
+    "behavior bot update source download method git github silent launcher updater"
+  );
   const showHoyolabSection = matches(
     "hoyolab real-time notes resin trailblaze power battery commissions cookie account sync"
   );
   const showBehaviorSection =
-    matchedBehaviorItems.length > 0 || showAutostartRow;
+    matchedBehaviorItems.length > 0 || showAutostartRow || showUpdateSourceRow;
 
   const showScheduleSection = matches(
     "daily schedule windows task scheduler hermesgachadailies time logon manual"
@@ -1803,6 +1806,30 @@ export function SettingsView({
                   onToggle={() => onChangePrefs({ [item.key]: !item.value })}
                 />
               ))}
+              {showUpdateSourceRow && (
+                <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                      Bot update source
+                    </div>
+                    <div className="mt-0.5 text-[12px] leading-relaxed text-[var(--text-muted)]">
+                      {prefs.botUpdateMethod === "silent"
+                        ? "Updates OneDragon via git and BetterGI / March7thAssistant directly from GitHub Releases in the background without opening their apps."
+                        : "Launches each bot's built-in updater or launcher window instead."}
+                    </div>
+                  </div>
+                  <SegmentedControl
+                    size="sm"
+                    variant="primary"
+                    value={prefs.botUpdateMethod}
+                    onChange={(v) => onChangePrefs({ botUpdateMethod: v })}
+                    options={[
+                      { id: "silent", label: "Git / GitHub (Silent)" },
+                      { id: "launcher", label: "Bot updater" },
+                    ]}
+                  />
+                </div>
+              )}
             </div>
           </section>
         )}

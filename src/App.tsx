@@ -1530,6 +1530,7 @@ export default function App() {
                 updates={updates}
                 checking={checkingUpdates}
                 autoTranslate={prefs.autoTranslateNotes}
+                botUpdateMethod={prefs.botUpdateMethod}
                 onCheckUpdates={handleCheckUpdates}
               />
             )}

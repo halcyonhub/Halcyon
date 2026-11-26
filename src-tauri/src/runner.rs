@@ -383,8 +383,278 @@ pub fn open_automation_folder() -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub fn launch_bot_updater(game: String) -> Result<String, String> {
+fn find_seven_zip() -> Option<String> {
+    let candidates = [
+        r"C:\Program Files\7-Zip\7z.exe",
+        r"C:\Program Files (x86)\7-Zip\7z.exe",
+        r"C:\Automation\bots\March7thAssistant\March7thAssistant_full\assets\binary\7za.exe",
+    ];
+    for c in candidates {
+        if Path::new(c).exists() {
+            return Some(c.to_string());
+        }
+    }
+    None
+}
+
+fn find_onedragon_dir() -> Option<PathBuf> {
+    let root = Path::new(r"C:\Automation\bots\OneDragon-Env");
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() && p.join(".git").exists() {
+                return Some(p);
+            }
+        }
+    }
+    let fallback = PathBuf::from(
+        r"C:\Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment",
+    );
+    if fallback.exists() {
+        Some(fallback)
+    } else {
+        None
+    }
+}
+
+fn fetch_latest_release_json(repo: &str) -> Result<serde_json::Value, String> {
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let out = hidden_cmd("curl.exe")
+        .args([
+            "-sSL",
+            "--fail",
+            "--max-time",
+            "15",
+            "-H",
+            "User-Agent: Halcyon-App",
+            "-H",
+            "Accept: application/vnd.github+json",
+            &url,
+        ])
+        .output()
+        .map_err(|e| format!("Failed to reach GitHub: {e}"))?;
+    if !out.status.success() {
+        return Err("Failed to fetch latest release from GitHub.".to_string());
+    }
+    serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("Invalid GitHub release response: {e}"))
+}
+
+fn copy_dir_overlay(src: &Path, dst: &Path, skip_rel_prefixes: &[&str], root: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("Failed to create {}: {e}", dst.display()))?;
+    for entry in fs::read_dir(src).map_err(|e| format!("Failed to read {}: {e}", src.display()))? {
+        let entry = entry.map_err(|e| format!("Failed to read entry: {e}"))?;
+        let path = entry.path();
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let rel_lower = rel.to_lowercase();
+        if skip_rel_prefixes.iter().any(|p| {
+            let pl = p.to_lowercase();
+            rel_lower == pl || rel_lower.starts_with(&format!("{pl}/"))
+        }) {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir_overlay(&path, &target, skip_rel_prefixes, root)?;
+        } else {
+            let _ = fs::copy(&path, &target);
+        }
+    }
+    Ok(())
+}
+
+fn update_from_7z_release(
+    bot_name: &str,
+    repo: &str,
+    target_dir: &Path,
+    process_name: &str,
+    asset_matcher: impl Fn(&str) -> bool,
+    skip_rel_prefixes: &[&str],
+) -> Result<String, String> {
+    let seven_zip = find_seven_zip()
+        .ok_or_else(|| "7-Zip not found. Install 7-Zip to enable silent updates.".to_string())?;
+    let rel = fetch_latest_release_json(repo)?;
+    let tag = rel
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("latest")
+        .to_string();
+
+    let assets = rel
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| format!("No downloadable release assets found for {bot_name}."))?;
+
+    let asset = assets
+        .iter()
+        .find(|a| {
+            a.get("name")
+                .and_then(|n| n.as_str())
+                .map(&asset_matcher)
+                .unwrap_or(false)
+        })
+        .ok_or_else(|| format!("No compatible archive found in {bot_name} {tag} release."))?;
+
+    let asset_name = asset
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("update.7z");
+    let download_url = asset
+        .get("browser_download_url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| format!("Missing download URL for {asset_name}."))?;
+
+    let tmp_root = std::env::temp_dir().join(format!(
+        "halcyon_update_{}_{}",
+        bot_name.to_lowercase(),
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp_root);
+    fs::create_dir_all(&tmp_root)
+        .map_err(|e| format!("Failed to create temp update folder: {e}"))?;
+
+    let archive_path = tmp_root.join(asset_name);
+    let stage_dir = tmp_root.join("stage");
+
+    let dl = hidden_cmd("curl.exe")
+        .args([
+            "-sSL",
+            "--fail",
+            "--max-time",
+            "300",
+            "-o",
+            &archive_path.to_string_lossy(),
+            download_url,
+        ])
+        .output()
+        .map_err(|e| format!("Failed to download {bot_name} update: {e}"))?;
+
+    if !dl.status.success() {
+        let _ = fs::remove_dir_all(&tmp_root);
+        return Err(format!("Failed to download {asset_name} from GitHub."));
+    }
+
+    // Ensure the bot executable isn't locking files
+    let _ = hidden_cmd("taskkill.exe")
+        .args(["/IM", process_name, "/F"])
+        .output();
+
+    let extract = hidden_cmd(&seven_zip)
+        .args([
+            "x",
+            "-y",
+            &format!("-o{}", stage_dir.to_string_lossy()),
+            &archive_path.to_string_lossy(),
+        ])
+        .output()
+        .map_err(|e| format!("Failed to extract {asset_name}: {e}"))?;
+
+    if !extract.status.success() {
+        let _ = fs::remove_dir_all(&tmp_root);
+        return Err(format!("Failed to extract {asset_name}."));
+    }
+
+    // Unwrap single top-level folder if archive contains one (e.g. BetterGI/ or March7thAssistant_full/)
+    let mut copy_root = stage_dir.clone();
+    if let Ok(mut entries) = fs::read_dir(&stage_dir) {
+        if let Some(Ok(first)) = entries.next() {
+            if entries.next().is_none() && first.path().is_dir() {
+                copy_root = first.path();
+            }
+        }
+    }
+
+    let copy_res = copy_dir_overlay(&copy_root, target_dir, skip_rel_prefixes, &copy_root);
+    let _ = fs::remove_dir_all(&tmp_root);
+    copy_res?;
+
+    Ok(format!("Updated {bot_name} silently to {tag}"))
+}
+
+fn update_bot_silent_sync(game: String) -> Result<String, String> {
+    match game.as_str() {
+        "ZenlessZoneZero" => {
+            let dir = find_onedragon_dir()
+                .ok_or_else(|| "OneDragon folder not found.".to_string())?;
+            let dir_str = dir.to_string_lossy().to_string();
+
+            // Fetch latest tags/branches silently
+            let fetch = hidden_cmd("git")
+                .args(["-C", &dir_str, "fetch", "--tags", "--force", "origin"])
+                .output()
+                .map_err(|e| format!("Failed to run git fetch for OneDragon: {e}"))?;
+            if !fetch.status.success() {
+                let err = String::from_utf8_lossy(&fetch.stderr).trim().to_string();
+                return Err(format!("OneDragon git fetch failed: {err}"));
+            }
+
+            // Get latest release tag from GitHub (or fall back to latest git tag)
+            let target_tag = fetch_latest_release_json("OneDragon-Anything/ZenlessZoneZero-OneDragon")
+                .ok()
+                .and_then(|v| v.get("tag_name").and_then(|t| t.as_str()).map(|s| s.to_string()))
+                .or_else(|| {
+                    let out = hidden_cmd("git")
+                        .args(["-C", &dir_str, "describe", "--tags", "--abbrev=0", "origin/main"])
+                        .output()
+                        .ok()?;
+                    if out.status.success() {
+                        let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if !t.is_empty() {
+                            return Some(t);
+                        }
+                    }
+                    None
+                })
+                .unwrap_or_else(|| "origin/main".to_string());
+
+            let checkout = hidden_cmd("git")
+                .args(["-C", &dir_str, "checkout", "-f", &target_tag])
+                .output()
+                .map_err(|e| format!("Failed to checkout {target_tag}: {e}"))?;
+            if !checkout.status.success() {
+                let err = String::from_utf8_lossy(&checkout.stderr).trim().to_string();
+                return Err(format!("OneDragon git checkout failed: {err}"));
+            }
+
+            Ok(format!("Updated OneDragon silently via git to {target_tag}"))
+        }
+        "StarRail" => {
+            let target = Path::new(r"C:\Automation\bots\March7thAssistant\March7thAssistant_full");
+            if !target.exists() {
+                return Err("March7thAssistant folder not found.".to_string());
+            }
+            update_from_7z_release(
+                "March7thAssistant",
+                "moesnow/March7thAssistant",
+                target,
+                "March7th Assistant.exe",
+                |name| name.eq_ignore_ascii_case("update.7z"),
+                &["config.yaml", "logs"],
+            )
+        }
+        "GenshinImpact" => {
+            let target = Path::new(r"C:\Automation\bots\BetterGI\BetterGI");
+            if !target.exists() {
+                return Err("BetterGI folder not found.".to_string());
+            }
+            update_from_7z_release(
+                "BetterGI",
+                "babalae/better-genshin-impact",
+                target,
+                "BetterGI.exe",
+                |name| name.to_lowercase().ends_with(".7z"),
+                &["User", "log"],
+            )
+        }
+        _ => Err(format!("Unknown game: {game}")),
+    }
+}
+
+fn launch_bot_updater_gui_sync(game: String) -> Result<String, String> {
     let (exe, workdir, label) = match game.as_str() {
         "GenshinImpact" => (
             r"C:\Automation\bots\BetterGI\BetterGI\BetterGI.update.exe",
@@ -408,9 +678,6 @@ pub fn launch_bot_updater(game: String) -> Result<String, String> {
         return Err(format!("{label} not found at {exe}"));
     }
 
-    // Use ShellExecute ("RunAs") via Start-Process so updaters with requireAdministrator
-    // manifests (like March7th Updater.exe) prompt cleanly via UAC instead of failing with os error 740.
-    // When Halcyon is already running elevated, this launches with no extra prompt.
     let ps = format!(
         "Start-Process -FilePath '{}' -WorkingDirectory '{}' -Verb RunAs",
         exe.replace('\'', "''"),
@@ -422,6 +689,23 @@ pub fn launch_bot_updater(game: String) -> Result<String, String> {
         .map_err(|e| format!("Failed to launch {label}: {e}"))?;
 
     Ok(format!("Launched {label}"))
+}
+
+#[tauri::command]
+pub async fn launch_bot_updater(
+    game: String,
+    method: Option<String>,
+) -> Result<String, String> {
+    let use_launcher = method.as_deref() == Some("launcher");
+    tauri::async_runtime::spawn_blocking(move || {
+        if use_launcher {
+            launch_bot_updater_gui_sync(game)
+        } else {
+            update_bot_silent_sync(game)
+        }
+    })
+    .await
+    .map_err(|e| format!("Update task failed: {e}"))?
 }
 
 fn format_shot_stamp(stem: &str, prefix: &str) -> String {
@@ -528,6 +812,25 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
             )
         }
         "ZenlessZoneZero" => {
+            if let Some(dir) = find_onedragon_dir() {
+                if let Ok(out) = hidden_cmd("git")
+                    .args([
+                        "-C",
+                        &dir.to_string_lossy(),
+                        "describe",
+                        "--tags",
+                        "--abbrev=0",
+                    ])
+                    .output()
+                {
+                    if out.status.success() {
+                        let tag = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if !tag.is_empty() {
+                            return Some(tag);
+                        }
+                    }
+                }
+            }
             let root = Path::new(r"C:\Automation\bots\OneDragon-Env");
             if let Ok(entries) = fs::read_dir(root) {
                 for entry in entries.flatten() {
@@ -573,20 +876,76 @@ fn has_cjk(text: &str) -> bool {
     text.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
 }
 
-fn translate_chunk_zh_en(chunk: &str) -> Option<String> {
+fn cjk_count(text: &str) -> usize {
+    text.chars()
+        .filter(|c| ('\u{4E00}'..='\u{9FFF}').contains(c))
+        .count()
+}
+
+fn percent_encode_utf8(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 3);
+    for &b in input.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                out.push_str(&format!("%{:02X}", b));
+            }
+        }
+    }
+    out
+}
+
+fn translate_chunk_google_zh_en(chunk: &str) -> Option<String> {
+    let encoded = percent_encode_utf8(chunk);
+    let url = format!(
+        "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=zh-CN&tl=en&q={encoded}"
+    );
     let out = hidden_cmd("curl.exe")
         .args([
             "-sSL",
             "--fail",
             "--max-time",
-            "6",
-            "-G",
-            "https://api.mymemory.translated.net/get",
-            "--data-urlencode",
-            &format!("q={chunk}"),
-            "--data-urlencode",
-            "langpair=zh-CN|en",
+            "8",
+            "-A",
+            "Mozilla/5.0",
+            &url,
         ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let parsed = serde_json::from_str::<serde_json::Value>(text.trim()).ok()?;
+    let arr = parsed.as_array()?;
+    let mut joined = String::new();
+    for item in arr {
+        if let Some(s) = item.as_str() {
+            joined.push_str(s);
+        } else if let Some(s) = item.get(0).and_then(|v| v.as_str()) {
+            joined.push_str(s);
+        }
+    }
+    let trimmed = joined.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn translate_chunk_mymemory_zh_en(chunk: &str) -> Option<String> {
+    // MyMemory caps queries at 500 bytes
+    if chunk.len() > 450 {
+        return None;
+    }
+    let encoded = percent_encode_utf8(chunk);
+    let url = format!(
+        "https://api.mymemory.translated.net/get?q={encoded}&langpair=zh-CN%7Cen"
+    );
+    let out = hidden_cmd("curl.exe")
+        .args(["-sSL", "--fail", "--max-time", "6", &url])
         .output()
         .ok()?;
     if !out.status.success() {
@@ -609,11 +968,17 @@ fn translate_chunk_zh_en(chunk: &str) -> Option<String> {
     Some(translated)
 }
 
+fn translate_chunk_zh_en(chunk: &str) -> Option<String> {
+    translate_chunk_google_zh_en(chunk).or_else(|| translate_chunk_mymemory_zh_en(chunk))
+}
+
 fn translate_notes_to_en(notes: &str) -> Option<String> {
-    if !has_cjk(notes) {
+    let orig_cjk = cjk_count(notes);
+    if orig_cjk == 0 {
         return None;
     }
-    // Group lines into <= 420-byte chunks (MyMemory free API limit is 500 bytes per query)
+
+    // Group lines into <= 1200-char chunks (safe for Google Translate GET URL length)
     let mut chunks: Vec<String> = Vec::new();
     let mut current = String::new();
     for line in notes.lines() {
@@ -624,18 +989,8 @@ fn translate_notes_to_en(notes: &str) -> Option<String> {
             }
             continue;
         }
-        // Keep each individual line under 400 bytes
-        let safe_line: String = {
-            let mut s = String::new();
-            for ch in trimmed.chars() {
-                if s.len() + ch.len_utf8() > 380 {
-                    break;
-                }
-                s.push(ch);
-            }
-            s
-        };
-        if !current.is_empty() && current.len() + safe_line.len() + 1 > 420 {
+        let safe_line: String = trimmed.chars().take(600).collect();
+        if !current.is_empty() && current.chars().count() + safe_line.chars().count() + 1 > 1000 {
             chunks.push(current);
             current = safe_line;
         } else {
@@ -644,38 +999,53 @@ fn translate_notes_to_en(notes: &str) -> Option<String> {
             }
             current.push_str(&safe_line);
         }
-        if chunks.len() >= 2 {
+        if chunks.len() >= 4 {
             break;
         }
     }
-    if !current.is_empty() && chunks.len() < 2 {
+    if !current.is_empty() && chunks.len() < 4 {
         chunks.push(current);
     }
 
-    // Translate all chunks in parallel
+    // Translate all chunks in parallel, tracking whether translation actually succeeded
     let handles: Vec<_> = chunks
         .into_iter()
         .map(|chunk| {
             thread::spawn(move || {
                 if has_cjk(&chunk) {
-                    translate_chunk_zh_en(&chunk).unwrap_or(chunk)
+                    match translate_chunk_zh_en(&chunk) {
+                        Some(t) => (t, true),
+                        None => (chunk, false),
+                    }
                 } else {
-                    chunk
+                    (chunk, false)
                 }
             })
         })
         .collect();
 
-    let translated_parts: Vec<String> = handles
-        .into_iter()
-        .filter_map(|h| h.join().ok())
-        .collect();
-
-    if translated_parts.is_empty() {
-        None
-    } else {
-        Some(translated_parts.join("\n"))
+    let mut translated_parts: Vec<String> = Vec::new();
+    let mut any_translated = false;
+    for h in handles {
+        if let Ok((text, ok)) = h.join() {
+            if ok {
+                any_translated = true;
+            }
+            translated_parts.push(text);
+        }
     }
+
+    if !any_translated || translated_parts.is_empty() {
+        return None;
+    }
+
+    let joined = translated_parts.join("\n");
+    // Only claim it was translated if Chinese character count actually dropped
+    if cjk_count(&joined) >= orig_cjk {
+        return None;
+    }
+
+    Some(joined)
 }
 
 #[tauri::command]
