@@ -1,0 +1,292 @@
+@import "tailwindcss";
+
+:root,
+:root[data-theme="dark"] {
+  --bg-canvas: #141413;
+  --bg-sidebar: #111110;
+  --bg-surface: #1a1a18;
+  --bg-elevated: #222220;
+  --bg-hover: #282825;
+  --bg-banner: #171715;
+  --border-hairline: #272724;
+  --border-subtle: #20201e;
+  --border-strong: #363632;
+  --text-primary: #e7e5e0;
+  --text-secondary: #b5b2aa;
+  --text-muted: #8a877f;
+  --text-subtle: #66635c;
+  --btn-primary-bg: #e7e5e0;
+  --btn-primary-text: #141413;
+  --btn-primary-hover: #f3f1ec;
+  --danger-bg: #2a191b;
+  --danger-border: #4c272b;
+  --danger-text: #f3a6ae;
+  --danger-hover: #361f22;
+  --dither-dot: rgba(231, 229, 224, 0.09);
+  --dither-dot-soft: rgba(231, 229, 224, 0.045);
+  --scrollbar-thumb: #2d2d29;
+  --scrollbar-thumb-hover: #3d3d38;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --bg-canvas: #f6f5f2;
+  --bg-sidebar: #efede8;
+  --bg-surface: #fcfbf9;
+  --bg-elevated: #eceae4;
+  --bg-hover: #e4e1da;
+  --bg-banner: #f1efe9;
+  --border-hairline: #e2dfd7;
+  --border-subtle: #e9e6df;
+  --border-strong: #ccc8be;
+  --text-primary: #22211e;
+  --text-secondary: #4e4c46;
+  --text-muted: #726f67;
+  --text-subtle: #949087;
+  --btn-primary-bg: #242320;
+  --btn-primary-text: #f6f5f2;
+  --btn-primary-hover: #383632;
+  --danger-bg: #fdf2f2;
+  --danger-border: #f5cdd0;
+  --danger-text: #b42336;
+  --danger-hover: #fae4e6;
+  --dither-dot: rgba(34, 33, 30, 0.09);
+  --dither-dot-soft: rgba(34, 33, 30, 0.045);
+  --scrollbar-thumb: #d5d2c9;
+  --scrollbar-thumb-hover: #bdb9ae;
+  color-scheme: light;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: "Geist", "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  overflow: hidden;
+  user-select: none;
+}
+
+.font-mono-tech {
+  font-family: "JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace;
+}
+
+.font-brand {
+  font-family: "Syne", "Segoe UI Variable Display", "Geist", system-ui, sans-serif;
+}
+
+/* YouTube-style skeleton loading shimmer */
+@keyframes skeletonShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.skeleton-box {
+  background: linear-gradient(
+    90deg,
+    var(--bg-elevated) 25%,
+    var(--bg-hover) 50%,
+    var(--bg-elevated) 75%
+  );
+  background-size: 200% 100%;
+  animation: skeletonShimmer 1.5s ease-in-out infinite;
+}
+
+/* Subtle Ask-style woven ASCII / dithered matrix chrome texture */
+.chrome-dither {
+  background-image:
+    radial-gradient(var(--dither-dot) 0.9px, transparent 0.9px),
+    radial-gradient(var(--dither-dot-soft) 0.85px, transparent 0.85px);
+  background-size: 6px 6px, 12px 12px;
+  background-position: 0 0, 3px 3px;
+}
+
+.btn-press {
+  transition:
+    transform 150ms var(--ease-out),
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 160ms var(--ease-out),
+    opacity 140ms ease;
+}
+
+.btn-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Tactile hover polish for cards & rows */
+.card-interactive {
+  transition:
+    transform 180ms var(--ease-out),
+    border-color 150ms ease,
+    background-color 150ms ease,
+    box-shadow 180ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .card-interactive:hover {
+    border-color: var(--border-strong);
+    transform: translateY(-1px);
+    box-shadow: 0 8px 24px -14px rgba(0, 0, 0, 0.45);
+  }
+  :root[data-theme="light"] .card-interactive:hover {
+    box-shadow: 0 8px 22px -14px rgba(34, 33, 30, 0.2);
+  }
+}
+
+.row-interactive {
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .row-interactive:hover {
+    background-color: var(--bg-elevated);
+  }
+}
+
+/* Orbiting glow border for Onboarding "Get started" CTA */
+@property --glow-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes orbitGlow {
+  to {
+    --glow-angle: 360deg;
+  }
+}
+
+.glow-cta-wrap {
+  position: relative;
+  display: inline-flex;
+  border-radius: 11px;
+  padding: 1.5px;
+  background: conic-gradient(
+    from var(--glow-angle),
+    transparent 0deg,
+    transparent 235deg,
+    rgba(147, 197, 253, 0.55) 285deg,
+    rgba(244, 244, 246, 0.95) 325deg,
+    rgba(196, 181, 253, 0.55) 350deg,
+    transparent 360deg
+  );
+  animation: orbitGlow 3.2s linear infinite;
+}
+
+.glow-cta-wrap::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 14px;
+  background: conic-gradient(
+    from var(--glow-angle),
+    transparent 0deg,
+    transparent 245deg,
+    rgba(147, 197, 253, 0.35) 300deg,
+    rgba(231, 229, 224, 0.5) 330deg,
+    transparent 360deg
+  );
+  filter: blur(10px);
+  opacity: 0.7;
+  z-index: -1;
+  pointer-events: none;
+  animation: orbitGlow 3.2s linear infinite;
+  transition: opacity 180ms ease;
+}
+
+.glow-cta-wrap:hover::before {
+  opacity: 1;
+}
+
+:root[data-theme="light"] .glow-cta-wrap {
+  background: conic-gradient(
+    from var(--glow-angle),
+    transparent 0deg,
+    transparent 235deg,
+    rgba(59, 130, 246, 0.45) 290deg,
+    rgba(34, 33, 30, 0.85) 330deg,
+    transparent 360deg
+  );
+}
+
+:root[data-theme="light"] .glow-cta-wrap::before {
+  background: conic-gradient(
+    from var(--glow-angle),
+    transparent 0deg,
+    transparent 245deg,
+    rgba(59, 130, 246, 0.28) 310deg,
+    transparent 360deg
+  );
+}
+
+@keyframes panelEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-panel-enter {
+  animation: panelEnter 240ms var(--ease-out) both;
+}
+
+@keyframes modalEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-modal-enter {
+  animation: modalEnter 200ms var(--ease-out) both;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-panel-enter,
+  .animate-modal-enter,
+  .glow-cta-wrap,
+  .glow-cta-wrap::before {
+    animation: none;
+  }
+  .btn-press:active:not(:disabled),
+  .card-interactive:hover {
+    transform: none;
+  }
+}
