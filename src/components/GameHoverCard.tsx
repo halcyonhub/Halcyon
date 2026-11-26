@@ -18,12 +18,14 @@ import fgoImg from "../assets/fgo.png";
 import wuwaImg from "../assets/wuwa.png";
 import nikkeImg from "../assets/nikke.png";
 import { BrailleArtCanvas, type BrailleMotif } from "./BrailleArtCanvas";
+import { HoyolabCompactStats } from "./HoyolabWidgets";
 import { ThinkingOrb } from "./ThinkingOrb";
 import { SidebarPillDither } from "./DitherTexture";
 import type {
   BotUpdateInfo,
   GameProbe,
   GameRunResult,
+  HoyolabNotesResponse,
 } from "../lib/tauri";
 import {
   COMING_SOON_GAMES,
@@ -65,6 +67,7 @@ interface GameHoverCardProps {
   probe?: GameProbe;
   latestRun?: { timestamp: string | null; result: GameRunResult };
   updateInfo?: BotUpdateInfo;
+  hoyolabNotes?: HoyolabNotesResponse | null;
   isRunning: boolean;
   isPinned: boolean;
   todayStatus?: "success" | "failed";
@@ -75,6 +78,7 @@ export function GameHoverCard({
   probe,
   latestRun,
   updateInfo,
+  hoyolabNotes,
   isRunning,
   isPinned,
   todayStatus,
@@ -298,6 +302,12 @@ export function GameHoverCard({
               <Pin className="h-3.5 w-3.5 shrink-0" />
               <span>{isPinned ? "Pinned to Overview" : "Not pinned to Overview"}</span>
             </div>
+
+            {hoyolabNotes?.connected && (
+              <div className="pt-1">
+                <HoyolabCompactStats gameId={hovered.id} notes={hoyolabNotes} />
+              </div>
+            )}
           </div>
 
           <div className="mt-2.5 border-t border-[var(--border-subtle)] pt-2 text-[11.5px] leading-snug text-[var(--text-muted)]">

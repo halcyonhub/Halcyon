@@ -1,5 +1,11 @@
+mod bot_config;
+mod hoyolab;
 mod runner;
 
+use bot_config::{get_autostart_status, get_bot_config, save_bot_config, set_autostart};
+use hoyolab::{
+    disconnect_hoyolab, fetch_hoyolab_notes, get_hoyolab_status, save_hoyolab_cookie,
+};
 use runner::{
     check_bot_updates, cleanup_processes, get_run_history, get_runner_status, get_schedule,
     launch_bot_updater, list_screenshots, open_automation_folder, read_bot_log, read_run_log,
@@ -121,6 +127,14 @@ pub fn run() {
             cleanup_processes,
             get_schedule,
             set_schedule,
+            get_bot_config,
+            save_bot_config,
+            get_autostart_status,
+            set_autostart,
+            get_hoyolab_status,
+            save_hoyolab_cookie,
+            disconnect_hoyolab,
+            fetch_hoyolab_notes,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

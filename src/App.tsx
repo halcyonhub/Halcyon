@@ -41,9 +41,14 @@ import { ImageLightbox } from "./components/ImageLightbox";
 import { ThinkingOrb } from "./components/ThinkingOrb";
 import { DitherTexture, SidebarPillDither } from "./components/DitherTexture";
 import { GameHoverCard, type HoveredSidebarGame } from "./components/GameHoverCard";
+import { TooltipLayer } from "./components/TooltipLayer";
 import {
   checkBotUpdates,
   cleanupProcesses,
+  disconnectHoyolab,
+  fetchHoyolabNotes,
+  getAutostartStatus,
+  getHoyolabStatus,
   getRunHistory,
   getRunnerStatus,
   getSchedule,
@@ -54,11 +59,16 @@ import {
   readBotLog,
   readRunLog,
   runDailies,
+  saveHoyolabCookie,
   scanEnvironment,
+  setAutostart,
   setMinimizeToTray,
   stopDailies,
+  type AutostartStatus,
   type BotUpdateInfo,
   type EnvironmentScan,
+  type HoyolabNotesResponse,
+  type HoyolabStatus,
   type RunHistoryResponse,
   type RunRecord,
   type RunnerLogEvent,
@@ -81,6 +91,7 @@ const STORAGE_PINNED = "halcyon.pinned.v1";
 const STORAGE_SECTIONS = "halcyon.overview.sections.v1";
 const STORAGE_THEME = "halcyon.theme.v1";
 const STORAGE_COLLAPSED = "halcyon.sidebar.collapsed.v1";
+const STORAGE_SIDEBAR_OPEN = "halcyon.sidebar.open.v1";
 const STORAGE_STATUS_COLLAPSED = "halcyon.statusCard.collapsed.v1";
 const STORAGE_PREFS = "halcyon.prefs.v1";
 
@@ -210,7 +221,66 @@ export default function App() {
   const notifyOnFinishRef = useRef(prefs.notifyOnFinish);
   notifyOnFinishRef.current = prefs.notifyOnFinish;
 
-  const [page, setPage] = useState<CommandPage>("overview");
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(
+    () => localStorage.getItem(STORAGE_SIDEBAR_OPEN) !== "false"
+  );
+  const [navState, setNavState] = useState<{
+    stack: CommandPage[];
+    index: number;
+  }>({ stack: ["overview"], index: 0 });
+  const page = navState.stack[navState.index] ?? "overview";
+  const canGoBack = navState.index > 0;
+  const canGoForward = navState.index < navState.stack.length - 1;
+
+  const setPage = useCallback((next: CommandPage) => {
+    setNavState((prev) => {
+      const current = prev.stack[prev.index];
+      if (current === next) return prev;
+      const trimmed = prev.stack.slice(0, prev.index + 1);
+      const updated = [...trimmed, next].slice(-40);
+      return { stack: updated, index: updated.length - 1 };
+    });
+  }, []);
+
+  const handleGoBack = useCallback(() => {
+    setNavState((prev) =>
+      prev.index > 0 ? { ...prev, index: prev.index - 1 } : prev
+    );
+  }, []);
+
+  const handleGoForward = useCallback(() => {
+    setNavState((prev) =>
+      prev.index < prev.stack.length - 1
+        ? { ...prev, index: prev.index + 1 }
+        : prev
+    );
+  }, []);
+
+  const handleToggleSidebar = useCallback(() => {
+    setSidebarOpen((prev) => {
+      const next = !prev;
+      localStorage.setItem(STORAGE_SIDEBAR_OPEN, String(next));
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        handleToggleSidebar();
+      } else if (e.altKey && e.key === "ArrowLeft") {
+        e.preventDefault();
+        handleGoBack();
+      } else if (e.altKey && e.key === "ArrowRight") {
+        e.preventDefault();
+        handleGoForward();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleToggleSidebar, handleGoBack, handleGoForward]);
+
   const [cmdOpen, setCmdOpen] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
 
@@ -221,6 +291,10 @@ export default function App() {
   });
   const [screenshots, setScreenshots] = useState<ScreenshotEntry[]>([]);
   const [schedule, setSchedule] = useState<ScheduleInfo | null>(null);
+  const [autostart, setAutostartState] = useState<AutostartStatus | null>(null);
+  const [hoyolabStatus, setHoyolabStatus] = useState<HoyolabStatus | null>(null);
+  const [hoyolabNotes, setHoyolabNotes] = useState<HoyolabNotesResponse | null>(null);
+  const [hoyolabSyncing, setHoyolabSyncing] = useState(false);
   const [updates, setUpdates] = useState<BotUpdateInfo[] | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
 
@@ -360,24 +434,103 @@ export default function App() {
     localStorage.setItem(STORAGE_SECTIONS, JSON.stringify(next));
   };
 
+  const refreshHoyolabNotes = useCallback(async (silent = true) => {
+    setHoyolabSyncing(true);
+    try {
+      const res = await fetchHoyolabNotes();
+      setHoyolabNotes(res);
+      if (res.error && !silent) {
+        toast.error(res.error);
+      } else if (!silent && res.connected) {
+        toast.success("Synced HoYoLAB Real-Time Notes");
+      }
+    } catch (err) {
+      if (!silent) {
+        toast.error(typeof err === "string" ? err : "Could not sync HoYoLAB notes");
+      }
+    } finally {
+      setHoyolabSyncing(false);
+    }
+  }, []);
+
   const refreshData = useCallback(async () => {
     try {
-      const [env, hist, shots, sched, status] = await Promise.all([
-        scanEnvironment(),
-        getRunHistory(),
-        listScreenshots(),
-        getSchedule(),
-        getRunnerStatus(),
-      ]);
+      const [env, hist, shots, sched, status, autoStatus, hoyoStatus] =
+        await Promise.all([
+          scanEnvironment(),
+          getRunHistory(),
+          listScreenshots(),
+          getSchedule(),
+          getRunnerStatus(),
+          getAutostartStatus(),
+          getHoyolabStatus(),
+        ]);
       setScan(env);
       setHistory(hist);
       setScreenshots(shots);
       setSchedule(sched);
       setActiveRunGame(status?.game ?? null);
+      setAutostartState(autoStatus);
+      setHoyolabStatus(hoyoStatus);
+      if (hoyoStatus.connected) {
+        refreshHoyolabNotes(true);
+      }
     } finally {
       setInitialLoading(false);
     }
-  }, []);
+  }, [refreshHoyolabNotes]);
+
+  const handleToggleAutostart = async (enabled: boolean) => {
+    try {
+      const updated = await setAutostart(enabled);
+      setAutostartState(updated);
+      toast.success(
+        updated.enabled
+          ? "Enabled elevated autostart at Windows sign-in"
+          : "Disabled Windows autostart"
+      );
+    } catch (err) {
+      toast.error(
+        typeof err === "string"
+          ? err
+          : "Run Halcyon as administrator to change elevated autostart"
+      );
+    }
+  };
+
+  const handleConnectHoyolab = async (cookie: string) => {
+    try {
+      const st = await saveHoyolabCookie(cookie);
+      setHoyolabStatus(st);
+      toast.success(`Connected HoYoLAB (${st.accounts.length} game account${st.accounts.length === 1 ? "" : "s"})`);
+      refreshHoyolabNotes(true);
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : "Could not connect HoYoLAB");
+      throw err;
+    }
+  };
+
+  const handleDisconnectHoyolab = async () => {
+    try {
+      await disconnectHoyolab();
+      setHoyolabStatus({ connected: false, accounts: [] });
+      setHoyolabNotes(null);
+      toast.message("Disconnected HoYoLAB");
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : "Could not disconnect HoYoLAB");
+    }
+  };
+
+  // Periodic gentle HoYoLAB sync every 15 minutes when connected
+  useEffect(() => {
+    if (!hoyolabStatus?.connected) return;
+    const id = window.setInterval(() => {
+      if (!document.hidden) {
+        refreshHoyolabNotes(true);
+      }
+    }, 15 * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [hoyolabStatus?.connected, refreshHoyolabNotes]);
 
   useEffect(() => {
     refreshData();
@@ -638,6 +791,17 @@ export default function App() {
         resolvedTheme={resolvedTheme}
         showThemeToggle={prefs.showThemeToggleInTitlebar}
         minimizeToTrayOnClose={prefs.minimizeToTrayOnClose}
+        showNavControls={onboarded}
+        sidebarOpen={sidebarOpen}
+        canGoBack={canGoBack}
+        canGoForward={canGoForward}
+        onToggleSidebar={() => {
+          clearHoverTimers();
+          setHoveredGame(null);
+          handleToggleSidebar();
+        }}
+        onGoBack={handleGoBack}
+        onGoForward={handleGoForward}
         onToggleTheme={handleToggleTheme}
         onClickBrand={() => {
           if (onboarded) setPage("overview");
@@ -656,8 +820,17 @@ export default function App() {
         <Onboarding onComplete={handleCompleteOnboarding} />
       ) : (
         <div className="flex flex-1 min-h-0">
-          {/* Linear-style Left Sidebar */}
-          <aside className="relative w-[232px] shrink-0 flex flex-col justify-between border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-2.5 py-2.5 overflow-hidden">
+          {/* Linear-style Left Sidebar with smooth collapse transition */}
+          <aside
+            aria-hidden={!sidebarOpen}
+            className={cn(
+              "relative shrink-0 overflow-hidden bg-[var(--bg-sidebar)] transition-[width,opacity,border-color] duration-220 ease-[cubic-bezier(0.23,1,0.32,1)]",
+              sidebarOpen
+                ? "w-[232px] border-r border-[var(--border-hairline)] opacity-100"
+                : "w-0 border-r border-transparent opacity-0 pointer-events-none"
+            )}
+          >
+            <div className="relative flex h-full w-[232px] flex-col justify-between px-2.5 py-2.5 overflow-hidden">
             {/* Organic Ask-style dithered texture at the bottom of the sidebar */}
             <DitherTexture
               variant="sidebar"
@@ -994,6 +1167,7 @@ export default function App() {
                 </button>
               </div>
             </div>
+            </div>
           </aside>
 
           {/* Main Content */}
@@ -1009,6 +1183,7 @@ export default function App() {
                 scan={scan}
                 history={history}
                 schedule={schedule}
+                hoyolabNotes={hoyolabNotes}
                 activeRunGame={activeRunGame}
                 logs={logs}
                 onRun={handleRun}
@@ -1031,6 +1206,9 @@ export default function App() {
                 onTogglePin={handleTogglePin}
                 scan={scan}
                 history={history}
+                hoyolabNotes={hoyolabNotes}
+                hoyolabSyncing={hoyolabSyncing}
+                onRefreshHoyolab={() => refreshHoyolabNotes(false)}
                 activeRunGame={activeRunGame}
                 logs={logs}
                 onRun={handleRun}
@@ -1087,6 +1265,13 @@ export default function App() {
                 onToggleGame={handleToggleGame}
                 scan={scan}
                 schedule={schedule}
+                autostart={autostart}
+                onToggleAutostart={handleToggleAutostart}
+                hoyolabStatus={hoyolabStatus}
+                hoyolabSyncing={hoyolabSyncing}
+                onConnectHoyolab={handleConnectHoyolab}
+                onDisconnectHoyolab={handleDisconnectHoyolab}
+                onRefreshHoyolab={() => refreshHoyolabNotes(false)}
                 onScheduleUpdated={setSchedule}
                 onRefreshScan={() => {
                   refreshData();
@@ -1120,6 +1305,7 @@ export default function App() {
               ? updates?.find((u) => u.id === hoveredGame.id)
               : undefined
           }
+          hoyolabNotes={hoyolabNotes}
           isRunning={
             hoveredGame.kind === "active" &&
             (activeRunGame === hoveredGame.id || activeRunGame === "All")
@@ -1220,6 +1406,9 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Global In-House Tooltip Layer */}
+      <TooltipLayer />
 
       {/* Screenshot Lightbox Modal */}
       {lightbox && (

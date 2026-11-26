@@ -1,0 +1,482 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+const HOYOLAB_OS_SALT: &str = "6s25p5ox5y14umn1p61aqyyvbvvl3lrt";
+const USER_AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+
+fn hidden_cmd(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn storage_path() -> PathBuf {
+    let base = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"));
+    base.join("Halcyon").join("hoyolab.json")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoyolabAccount {
+    pub game: String,
+    pub uid: String,
+    pub nickname: String,
+    pub region: String,
+    pub region_name: String,
+    pub level: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredHoyolab {
+    cookie: String,
+    accounts: Vec<HoyolabAccount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoyolabStatus {
+    pub connected: bool,
+    pub accounts: Vec<HoyolabAccount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GenshinNote {
+    pub current_resin: i32,
+    pub max_resin: i32,
+    pub resin_recovery_time: i64,
+    pub finished_task_num: i32,
+    pub total_task_num: i32,
+    pub is_extra_task_reward_received: bool,
+    pub current_home_coin: i32,
+    pub max_home_coin: i32,
+    pub current_expedition_num: i32,
+    pub max_expedition_num: i32,
+    pub transformer_ready: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StarRailNote {
+    pub current_stamina: i32,
+    pub max_stamina: i32,
+    pub stamina_recover_time: i64,
+    pub current_reserve_stamina: i32,
+    pub current_train_score: i32,
+    pub max_train_score: i32,
+    pub accepted_epedition_num: i32,
+    pub total_expedition_num: i32,
+    pub current_rogue_score: i32,
+    pub max_rogue_score: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ZzzNote {
+    pub energy_current: i32,
+    pub energy_max: i32,
+    pub energy_restore_sec: i64,
+    pub vitality_current: i32,
+    pub vitality_max: i32,
+    pub card_sign: String,
+    pub vhs_sale_state: String,
+    pub bounty_num: i32,
+    pub bounty_total: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoyolabNotesResponse {
+    pub connected: bool,
+    pub fetched_at: String,
+    pub genshin: Option<GenshinNote>,
+    pub star_rail: Option<StarRailNote>,
+    pub zzz: Option<ZzzNote>,
+    pub error: Option<String>,
+}
+
+fn generate_ds() -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let t = now.as_secs();
+    // Deterministic-free 6-char lowercase alphanumeric salt
+    let mut seed = now.as_nanos() as u64 ^ (t.wrapping_mul(6364136223846793005));
+    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut r = String::with_capacity(6);
+    for _ in 0..6 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let idx = ((seed >> 33) as usize) % CHARS.len();
+        r.push(CHARS[idx] as char);
+    }
+    let digest = format!(
+        "{:x}",
+        md5::compute(format!("salt={HOYOLAB_OS_SALT}&t={t}&r={r}"))
+    );
+    format!("{t},{r},{digest}")
+}
+
+fn hoyo_get(url: &str, cookie: &str) -> Result<Value, String> {
+    let ds = generate_ds();
+    let out = hidden_cmd("curl.exe")
+        .args([
+            "-sSL",
+            "--max-time",
+            "8",
+            "-H",
+            &format!("Cookie: {cookie}"),
+            "-H",
+            &format!("DS: {ds}"),
+            "-H",
+            "x-rpc-app_version: 1.5.0",
+            "-H",
+            "x-rpc-client_type: 5",
+            "-H",
+            "x-rpc-language: en-us",
+            "-H",
+            &format!("User-Agent: {USER_AGENT}"),
+            "-H",
+            "Referer: https://act.hoyolab.com/",
+            "-H",
+            "Origin: https://act.hoyolab.com",
+            url,
+        ])
+        .output()
+        .map_err(|e| format!("Failed to reach HoYoLAB: {e}"))?;
+
+    if !out.status.success() {
+        return Err("HoYoLAB request failed".to_string());
+    }
+
+    let text = String::from_utf8_lossy(&out.stdout);
+    let parsed: Value = serde_json::from_str(text.trim())
+        .map_err(|e| format!("Invalid response from HoYoLAB: {e}"))?;
+
+    let retcode = parsed.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-1);
+    if retcode != 0 {
+        let msg = parsed
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("HoYoLAB API error");
+        if retcode == 1034 {
+            return Err("HoYoLAB triggered a CAPTCHA verification check — try again later.".to_string());
+        }
+        if retcode == 10001 || retcode == -100 {
+            return Err("HoYoLAB cookie expired or invalid. Please reconnect in Settings.".to_string());
+        }
+        return Err(format!("HoYoLAB error ({retcode}): {msg}"));
+    }
+
+    Ok(parsed.get("data").cloned().unwrap_or(Value::Null))
+}
+
+fn load_stored() -> Option<StoredHoyolab> {
+    let raw = fs::read_to_string(storage_path()).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn fetch_roles(cookie: &str) -> Result<Vec<HoyolabAccount>, String> {
+    let data = hoyo_get(
+        "https://api-account-os.hoyolab.com/binding/api/getUserGameRolesByCookie",
+        cookie,
+    )?;
+    let list = data
+        .get("list")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "No game accounts found for this HoYoLAB cookie".to_string())?;
+
+    let mut accounts = Vec::new();
+    for item in list {
+        let biz = item.get("game_biz").and_then(|v| v.as_str()).unwrap_or("");
+        let game = match biz {
+            "hk4e_global" => "GenshinImpact",
+            "hkrpg_global" => "StarRail",
+            "nap_global" => "ZenlessZoneZero",
+            _ => continue,
+        };
+        let uid = item
+            .get("game_uid")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if uid.is_empty() {
+            continue;
+        }
+        accounts.push(HoyolabAccount {
+            game: game.to_string(),
+            uid,
+            nickname: item
+                .get("nickname")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            region: item
+                .get("region")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            region_name: item
+                .get("region_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            level: item.get("level").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+        });
+    }
+
+    if accounts.is_empty() {
+        return Err("No Genshin, Star Rail, or ZZZ accounts found on this HoYoLAB login.".to_string());
+    }
+    Ok(accounts)
+}
+
+fn parse_i32(v: &Value, key: &str) -> i32 {
+    v.get(key)
+        .and_then(|x| x.as_i64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
+        .unwrap_or(0) as i32
+}
+
+fn parse_i64(v: &Value, key: &str) -> i64 {
+    v.get(key)
+        .and_then(|x| x.as_i64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
+        .unwrap_or(0)
+}
+
+fn fetch_genshin_note(cookie: &str, acc: &HoyolabAccount) -> Result<GenshinNote, String> {
+    let url = format!(
+        "https://bbs-api-os.hoyolab.com/game_record/genshin/api/dailyNote?server={}&role_id={}",
+        acc.region, acc.uid
+    );
+    let d = hoyo_get(&url, cookie)?;
+    let transformer_ready = d
+        .get("transformer")
+        .and_then(|t| t.get("recovery_time"))
+        .and_then(|r| r.get("reached"))
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false);
+
+    Ok(GenshinNote {
+        current_resin: parse_i32(&d, "current_resin"),
+        max_resin: parse_i32(&d, "max_resin").max(200),
+        resin_recovery_time: parse_i64(&d, "resin_recovery_time"),
+        finished_task_num: parse_i32(&d, "finished_task_num"),
+        total_task_num: parse_i32(&d, "total_task_num").max(4),
+        is_extra_task_reward_received: d
+            .get("is_extra_task_reward_received")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false),
+        current_home_coin: parse_i32(&d, "current_home_coin"),
+        max_home_coin: parse_i32(&d, "max_home_coin"),
+        current_expedition_num: parse_i32(&d, "current_expedition_num"),
+        max_expedition_num: parse_i32(&d, "max_expedition_num"),
+        transformer_ready,
+    })
+}
+
+fn fetch_hsr_note(cookie: &str, acc: &HoyolabAccount) -> Result<StarRailNote, String> {
+    let url = format!(
+        "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/note?server={}&role_id={}",
+        acc.region, acc.uid
+    );
+    let d = hoyo_get(&url, cookie)?;
+    Ok(StarRailNote {
+        current_stamina: parse_i32(&d, "current_stamina"),
+        max_stamina: parse_i32(&d, "max_stamina").max(300),
+        stamina_recover_time: parse_i64(&d, "stamina_recover_time"),
+        current_reserve_stamina: parse_i32(&d, "current_reserve_stamina"),
+        current_train_score: parse_i32(&d, "current_train_score"),
+        max_train_score: parse_i32(&d, "max_train_score").max(500),
+        accepted_epedition_num: parse_i32(&d, "accepted_epedition_num"),
+        total_expedition_num: parse_i32(&d, "total_expedition_num"),
+        current_rogue_score: parse_i32(&d, "current_rogue_score"),
+        max_rogue_score: parse_i32(&d, "max_rogue_score"),
+    })
+}
+
+fn fetch_zzz_note(cookie: &str, acc: &HoyolabAccount) -> Result<ZzzNote, String> {
+    let url = format!(
+        "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/note?server={}&role_id={}",
+        acc.region, acc.uid
+    );
+    let d = hoyo_get(&url, cookie)?;
+    let energy = d.get("energy").unwrap_or(&Value::Null);
+    let energy_prog = energy.get("progress").unwrap_or(&Value::Null);
+    let vitality = d.get("vitality").unwrap_or(&Value::Null);
+    let vhs = d.get("vhs_sale").unwrap_or(&Value::Null);
+    let bounty = d.get("bounty_commission").unwrap_or(&Value::Null);
+
+    Ok(ZzzNote {
+        energy_current: parse_i32(energy_prog, "current"),
+        energy_max: parse_i32(energy_prog, "max").max(240),
+        energy_restore_sec: parse_i64(energy, "restore"),
+        vitality_current: parse_i32(vitality, "current"),
+        vitality_max: parse_i32(vitality, "max").max(400),
+        card_sign: d
+            .get("card_sign")
+            .and_then(|v| v.as_str())
+            .unwrap_or("CardSignNo")
+            .to_string(),
+        vhs_sale_state: vhs
+            .get("sale_state")
+            .and_then(|v| v.as_str())
+            .unwrap_or("SaleStateNo")
+            .to_string(),
+        bounty_num: parse_i32(bounty, "num"),
+        bounty_total: parse_i32(bounty, "total"),
+    })
+}
+
+#[tauri::command]
+pub async fn get_hoyolab_status() -> Result<HoyolabStatus, String> {
+    tauri::async_runtime::spawn_blocking(|| match load_stored() {
+        Some(stored) => HoyolabStatus {
+            connected: !stored.cookie.trim().is_empty(),
+            accounts: stored.accounts,
+        },
+        None => HoyolabStatus {
+            connected: false,
+            accounts: Vec::new(),
+        },
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn save_hoyolab_cookie(cookie: String) -> Result<HoyolabStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cleaned = cookie.trim().trim_matches('"').to_string();
+        if cleaned.is_empty() {
+            return Err("Please paste a valid HoYoLAB cookie string.".to_string());
+        }
+        let accounts = fetch_roles(&cleaned)?;
+        let stored = StoredHoyolab {
+            cookie: cleaned,
+            accounts: accounts.clone(),
+        };
+        let path = storage_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create config directory: {e}"))?;
+        }
+        let json_str = serde_json::to_string_pretty(&stored)
+            .map_err(|e| format!("Failed to serialize HoYoLAB config: {e}"))?;
+        fs::write(&path, json_str)
+            .map_err(|e| format!("Failed to save HoYoLAB credentials: {e}"))?;
+
+        Ok(HoyolabStatus {
+            connected: true,
+            accounts,
+        })
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn disconnect_hoyolab() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let path = storage_path();
+        if path.exists() {
+            fs::remove_file(&path)
+                .map_err(|e| format!("Failed to remove HoYoLAB credentials: {e}"))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn fetch_hoyolab_notes() -> Result<HoyolabNotesResponse, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let Some(stored) = load_stored() else {
+            return HoyolabNotesResponse {
+                connected: false,
+                fetched_at: String::new(),
+                genshin: None,
+                star_rail: None,
+                zzz: None,
+                error: None,
+            };
+        };
+
+        let gi_acc = stored
+            .accounts
+            .iter()
+            .find(|a| a.game == "GenshinImpact")
+            .cloned();
+        let hsr_acc = stored
+            .accounts
+            .iter()
+            .find(|a| a.game == "StarRail")
+            .cloned();
+        let zzz_acc = stored
+            .accounts
+            .iter()
+            .find(|a| a.game == "ZenlessZoneZero")
+            .cloned();
+
+        let c1 = stored.cookie.clone();
+        let c2 = stored.cookie.clone();
+        let c3 = stored.cookie.clone();
+
+        let h_gi = thread::spawn(move || gi_acc.map(|a| fetch_genshin_note(&c1, &a)));
+        let h_hsr = thread::spawn(move || hsr_acc.map(|a| fetch_hsr_note(&c2, &a)));
+        let h_zzz = thread::spawn(move || zzz_acc.map(|a| fetch_zzz_note(&c3, &a)));
+
+        let mut first_err: Option<String> = None;
+
+        let genshin = match h_gi.join().ok().flatten() {
+            Some(Ok(n)) => Some(n),
+            Some(Err(e)) => {
+                first_err.get_or_insert(e);
+                None
+            }
+            None => None,
+        };
+        let star_rail = match h_hsr.join().ok().flatten() {
+            Some(Ok(n)) => Some(n),
+            Some(Err(e)) => {
+                first_err.get_or_insert(e);
+                None
+            }
+            None => None,
+        };
+        let zzz = match h_zzz.join().ok().flatten() {
+            Some(Ok(n)) => Some(n),
+            Some(Err(e)) => {
+                first_err.get_or_insert(e);
+                None
+            }
+            None => None,
+        };
+
+        let fetched_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs().to_string())
+            .unwrap_or_default();
+
+        HoyolabNotesResponse {
+            connected: true,
+            fetched_at,
+            genshin,
+            star_rail,
+            zzz,
+            error: first_err,
+        }
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))
+}

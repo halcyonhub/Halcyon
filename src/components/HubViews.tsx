@@ -28,12 +28,21 @@ import inteyvatImg from "../assets/inteyvat.png";
 import astralExpressImg from "../assets/astral-express.png";
 import bangbooImg from "../assets/bangboo.png";
 import { BrailleArtCanvas } from "./BrailleArtCanvas";
+import { GameSettingsTab } from "./GameSettingsTab";
+import {
+  HoyolabCompactStats,
+  HoyolabConnectCard,
+  HoyolabGameBannerStats,
+} from "./HoyolabWidgets";
 import { ThinkingOrb } from "./ThinkingOrb";
 import {
   readScreenshotBase64,
   setSchedule,
+  type AutostartStatus,
   type EnvironmentScan,
   type GameRunResult,
+  type HoyolabNotesResponse,
+  type HoyolabStatus,
   type RunHistoryResponse,
   type RunRecord,
   type RunnerLogEvent,
@@ -178,6 +187,7 @@ interface OverviewViewProps {
   scan: EnvironmentScan | null;
   history: RunHistoryResponse;
   schedule: ScheduleInfo | null;
+  hoyolabNotes: HoyolabNotesResponse | null;
   activeRunGame: string | null;
   logs: RunnerLogEvent[];
   onRun: (target: "All" | GameId) => void;
@@ -198,6 +208,7 @@ export function OverviewView({
   scan,
   history,
   schedule,
+  hoyolabNotes,
   activeRunGame,
   logs,
   onRun,
@@ -309,22 +320,22 @@ export function OverviewView({
                     {/* Right-aligned Braille/ASCII art accent */}
                     <div
                       className={cn(
-                        "pointer-events-none absolute inset-y-0 right-0 w-[68%] transition-opacity duration-200",
+                        "pointer-events-none absolute inset-y-0 right-0 w-[82%] transition-opacity duration-200",
                         isThisRunning
                           ? "opacity-100"
                           : "opacity-80 group-hover:opacity-100"
                       )}
                       style={{
                         maskImage:
-                          "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.4) 32%, black 72%)",
+                          "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.25) 28%, rgba(0,0,0,0.75) 56%, black 85%)",
                         WebkitMaskImage:
-                          "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.4) 32%, black 72%)",
+                          "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.25) 28%, rgba(0,0,0,0.75) 56%, black 85%)",
                       }}
                     >
                       <BrailleArtCanvas
                         imageSrc={imageFor(game.id)}
                         motif={motifFor(game.id)}
-                        anchor={anchorFor(game.id)}
+                        anchor="center"
                         active={isThisRunning}
                         density="card"
                         className="h-full w-full"
@@ -416,6 +427,14 @@ export function OverviewView({
                               ? formatDuration(last.duration_sec)
                               : "No runs yet"}
                           </div>
+                          {hoyolabNotes?.connected && (
+                            <div className="mt-1.5">
+                              <HoyolabCompactStats
+                                gameId={game.id}
+                                notes={hoyolabNotes}
+                              />
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -770,6 +789,9 @@ interface GameDetailViewProps {
   onTogglePin: (id: GameId) => void;
   scan: EnvironmentScan | null;
   history: RunHistoryResponse;
+  hoyolabNotes: HoyolabNotesResponse | null;
+  hoyolabSyncing: boolean;
+  onRefreshHoyolab: () => void;
   activeRunGame: string | null;
   logs: RunnerLogEvent[];
   onRun: (target: GameId) => void;
@@ -785,6 +807,9 @@ export function GameDetailView({
   onTogglePin,
   scan,
   history,
+  hoyolabNotes,
+  hoyolabSyncing,
+  onRefreshHoyolab,
   activeRunGame,
   logs,
   onRun,
@@ -793,7 +818,12 @@ export function GameDetailView({
   onViewRunLog,
   onViewBotLog,
 }: GameDetailViewProps) {
+  const [activeTab, setActiveTab] = useState<"overview" | "settings">("overview");
   const meta = GAMES[gameId];
+
+  useEffect(() => {
+    setActiveTab("overview");
+  }, [gameId]);
   const probe = scan?.games.find((g) => g.id === gameId);
   const isRunningAny = activeRunGame !== null;
   const isThisRunning = activeRunGame === gameId || activeRunGame === "All";
@@ -939,7 +969,48 @@ export function GameDetailView({
         </div>
       </div>
 
-      {/* Live console when running or logs present */}
+      {/* Per-game sub-tabs: Overview vs English Bot Settings */}
+      <div className="mt-5 flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
+        <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
+          <button
+            type="button"
+            onClick={() => setActiveTab("overview")}
+            className={cn(
+              "btn-press rounded-md px-3 py-1.5 text-[12px] transition-colors duration-150",
+              activeTab === "overview"
+                ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            )}
+          >
+            Overview
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("settings")}
+            className={cn(
+              "btn-press rounded-md px-3 py-1.5 text-[12px] transition-colors duration-150",
+              activeTab === "settings"
+                ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            )}
+          >
+            {meta.botName} Settings
+          </button>
+        </div>
+      </div>
+
+      {activeTab === "settings" ? (
+        <GameSettingsTab gameId={gameId} />
+      ) : (
+        <>
+          <HoyolabGameBannerStats
+            gameId={gameId}
+            notes={hoyolabNotes}
+            loading={hoyolabSyncing}
+            onRefresh={onRefreshHoyolab}
+          />
+
+          {/* Live console when running or logs present */}
       {(isThisRunning || gameLogs.length > 0) && (
         <section className="mt-5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
           <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-2.5">
@@ -1081,6 +1152,8 @@ export function GameDetailView({
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }
@@ -1200,6 +1273,13 @@ interface SettingsViewProps {
   onToggleGame: (id: GameId) => void;
   scan: EnvironmentScan | null;
   schedule: ScheduleInfo | null;
+  autostart: AutostartStatus | null;
+  onToggleAutostart: (enabled: boolean) => Promise<void>;
+  hoyolabStatus: HoyolabStatus | null;
+  hoyolabSyncing: boolean;
+  onConnectHoyolab: (cookie: string) => Promise<void>;
+  onDisconnectHoyolab: () => Promise<void>;
+  onRefreshHoyolab: () => void;
   onScheduleUpdated: (next: ScheduleInfo) => void;
   onRefreshScan: () => void;
   onOpenFolder: () => void;
@@ -1217,6 +1297,13 @@ export function SettingsView({
   onToggleGame,
   scan,
   schedule,
+  autostart,
+  onToggleAutostart,
+  hoyolabStatus,
+  hoyolabSyncing,
+  onConnectHoyolab,
+  onDisconnectHoyolab,
+  onRefreshHoyolab,
   onScheduleUpdated,
   onRefreshScan,
   onOpenFolder,
@@ -1228,6 +1315,7 @@ export function SettingsView({
   );
   const [time, setTime] = useState(schedule?.time ?? "04:00");
   const [saving, setSaving] = useState(false);
+  const [savingAutostart, setSavingAutostart] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [effectsSubmenuOpen, setEffectsSubmenuOpen] = useState(true);
 
@@ -1394,7 +1482,14 @@ export function SettingsView({
   const matchedBehaviorItems = behaviorItems.filter((item) =>
     matches("behavior preferences", item.title, item.desc, item.keywords)
   );
-  const showBehaviorSection = matchedBehaviorItems.length > 0;
+  const showAutostartRow = matches(
+    "behavior autostart startup windows sign-in logon elevated admin task scheduler launch halcyon"
+  );
+  const showHoyolabSection = matches(
+    "hoyolab real-time notes resin trailblaze power battery commissions cookie account sync"
+  );
+  const showBehaviorSection =
+    matchedBehaviorItems.length > 0 || showAutostartRow;
 
   const showScheduleSection = matches(
     "daily schedule windows task scheduler hermesgachadailies time logon manual"
@@ -1420,6 +1515,7 @@ export function SettingsView({
   const hasAnyMatch =
     showAppearanceSection ||
     showPerformanceSection ||
+    showHoyolabSection ||
     showBehaviorSection ||
     showScheduleSection ||
     showGamesSection ||
@@ -1662,6 +1758,17 @@ export function SettingsView({
           </section>
         )}
 
+        {/* HoYoLAB Real-Time Notes */}
+        {showHoyolabSection && (
+          <HoyolabConnectCard
+            status={hoyolabStatus}
+            syncing={hoyolabSyncing}
+            onConnect={onConnectHoyolab}
+            onDisconnect={onDisconnectHoyolab}
+            onRefreshNotes={onRefreshHoyolab}
+          />
+        )}
+
         {/* Behavior & Preferences */}
         {showBehaviorSection && (
           <section className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
@@ -1670,10 +1777,26 @@ export function SettingsView({
                 Behavior
               </h2>
               <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                Control tray behavior, background update checks, patch note translation, and notifications.
+                Control autostart, tray behavior, background update checks, patch note translation, and notifications.
               </p>
             </div>
             <div className="divide-y divide-[var(--border-hairline)]">
+              {showAutostartRow && (
+                <SettingSwitchRow
+                  title="Start Halcyon with Windows (elevated)"
+                  desc="Registers the HalcyonAutostart Task Scheduler entry so Halcyon launches automatically at sign-in with administrator privileges and no UAC prompt."
+                  checked={autostart?.enabled ?? false}
+                  disabled={savingAutostart}
+                  onToggle={async () => {
+                    setSavingAutostart(true);
+                    try {
+                      await onToggleAutostart(!(autostart?.enabled ?? false));
+                    } finally {
+                      setSavingAutostart(false);
+                    }
+                  }}
+                />
+              )}
               {matchedBehaviorItems.map((item) => (
                 <SettingSwitchRow
                   key={item.key}

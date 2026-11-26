@@ -1,0 +1,754 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+const BETTERGI_CONFIG_PATH: &str = r"C:\Automation\bots\BetterGI\BetterGI\User\config.json";
+const MARCH7TH_CONFIG_PATH: &str =
+    r"C:\Automation\bots\March7thAssistant\March7thAssistant_full\config.yaml";
+const ONEDRAGON_ENV_ROOT: &str = r"C:\Automation\bots\OneDragon-Env";
+const ONEDRAGON_FALLBACK_DIR: &str =
+    r"C:\Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment";
+const AUTOSTART_TASK_NAME: &str = "HalcyonAutostart";
+
+fn hidden_cmd(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn resolve_onedragon_config_dir() -> PathBuf {
+    if let Ok(entries) = fs::read_dir(ONEDRAGON_ENV_ROOT) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with("ZenlessZoneZero-OneDragon") {
+                    let cfg = p.join("config").join("01");
+                    if cfg.exists() {
+                        return cfg;
+                    }
+                }
+            }
+        }
+    }
+    PathBuf::from(ONEDRAGON_FALLBACK_DIR)
+        .join("config")
+        .join("01")
+}
+
+/* ===========================
+   BETTERGI (JSON)
+=========================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BetterGiSettings {
+    pub auto_enter_game: bool,
+    pub linked_start: bool,
+    pub auto_disable_hdr: bool,
+    pub install_path: String,
+    pub auto_skip_enabled: bool,
+    pub auto_claim_daily_rewards: bool,
+    pub auto_re_explore: bool,
+    pub quick_skip_dialogue: bool,
+    pub submit_goods: bool,
+    pub close_popups: bool,
+    pub auto_pick_enabled: bool,
+    pub auto_pick_fast_mode: bool,
+    pub pick_drops_after_fight: bool,
+    pub kazuha_pickup: bool,
+    pub fight_timeout: i64,
+    pub domain_name: String,
+    pub party_name: String,
+    pub auto_artifact_salvage: bool,
+    pub auto_eat: bool,
+    pub specify_resin_use: bool,
+    pub training_guide_calc_runs: bool,
+    pub mask_enabled: bool,
+    pub show_log_box: bool,
+    pub uid_cover_enabled: bool,
+    pub capture_mode: String,
+    pub auto_fix_win11_bitblt: bool,
+}
+
+fn j_bool(root: &Value, path: &[&str], default: bool) -> bool {
+    let mut cur = root;
+    for k in path {
+        match cur.get(*k) {
+            Some(v) => cur = v,
+            None => return default,
+        }
+    }
+    cur.as_bool().unwrap_or(default)
+}
+
+fn j_str(root: &Value, path: &[&str], default: &str) -> String {
+    let mut cur = root;
+    for k in path {
+        match cur.get(*k) {
+            Some(v) => cur = v,
+            None => return default.to_string(),
+        }
+    }
+    cur.as_str().unwrap_or(default).to_string()
+}
+
+fn j_i64(root: &Value, path: &[&str], default: i64) -> i64 {
+    let mut cur = root;
+    for k in path {
+        match cur.get(*k) {
+            Some(v) => cur = v,
+            None => return default,
+        }
+    }
+    cur.as_i64().unwrap_or(default)
+}
+
+fn j_set(root: &mut Value, path: &[&str], val: Value) {
+    if path.is_empty() {
+        return;
+    }
+    let mut cur = root;
+    for k in &path[..path.len() - 1] {
+        if !cur.is_object() {
+            *cur = json!({});
+        }
+        let map = cur.as_object_mut().unwrap();
+        cur = map.entry((*k).to_string()).or_insert_with(|| json!({}));
+    }
+    if let Some(map) = cur.as_object_mut() {
+        map.insert(path[path.len() - 1].to_string(), val);
+    }
+}
+
+fn read_bettergi_sync() -> Result<Value, String> {
+    let path = Path::new(BETTERGI_CONFIG_PATH);
+    if !path.exists() {
+        return Ok(json!({
+            "exists": false,
+            "path": BETTERGI_CONFIG_PATH,
+            "settings": null
+        }));
+    }
+    let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read BetterGI config: {e}"))?;
+    let v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("Failed to parse BetterGI config.json: {e}"))?;
+
+    let settings = BetterGiSettings {
+        auto_enter_game: j_bool(&v, &["genshinStartConfig", "autoEnterGameEnabled"], true),
+        linked_start: j_bool(&v, &["genshinStartConfig", "linkedStartEnabled"], true),
+        auto_disable_hdr: j_bool(&v, &["genshinStartConfig", "autoDisableGenshinHdrEnabled"], true),
+        install_path: j_str(&v, &["genshinStartConfig", "installPath"], ""),
+        auto_skip_enabled: j_bool(&v, &["autoSkipConfig", "enabled"], true),
+        auto_claim_daily_rewards: j_bool(&v, &["autoSkipConfig", "autoGetDailyRewardsEnabled"], true),
+        auto_re_explore: j_bool(&v, &["autoSkipConfig", "autoReExploreEnabled"], true),
+        quick_skip_dialogue: j_bool(&v, &["autoSkipConfig", "quicklySkipConversationsEnabled"], true),
+        submit_goods: j_bool(&v, &["autoSkipConfig", "submitGoodsEnabled"], true),
+        close_popups: j_bool(&v, &["autoSkipConfig", "closePopupPagedEnabled"], true),
+        auto_pick_enabled: j_bool(&v, &["autoPickConfig", "enabled"], true),
+        auto_pick_fast_mode: j_bool(&v, &["autoPickConfig", "fastModeEnabled"], false),
+        pick_drops_after_fight: j_bool(&v, &["autoFightConfig", "pickDropsAfterFightEnabled"], true),
+        kazuha_pickup: j_bool(&v, &["autoFightConfig", "kazuhaPickupEnabled"], true),
+        fight_timeout: j_i64(&v, &["autoFightConfig", "timeout"], 120),
+        domain_name: j_str(&v, &["autoDomainConfig", "domainName"], ""),
+        party_name: j_str(&v, &["autoDomainConfig", "partyName"], ""),
+        auto_artifact_salvage: j_bool(&v, &["autoDomainConfig", "autoArtifactSalvage"], false),
+        auto_eat: j_bool(&v, &["autoDomainConfig", "autoEat"], false),
+        specify_resin_use: j_bool(&v, &["autoDomainConfig", "specifyResinUse"], false),
+        training_guide_calc_runs: j_bool(
+            &v,
+            &["autoDomainConfig", "trainingGuideCalculateRunsEnabled"],
+            true,
+        ),
+        mask_enabled: j_bool(&v, &["maskWindowConfig", "maskEnabled"], true),
+        show_log_box: j_bool(&v, &["maskWindowConfig", "showLogBox"], true),
+        uid_cover_enabled: j_bool(&v, &["maskWindowConfig", "uidCoverEnabled"], false),
+        capture_mode: j_str(&v, &["captureMode"], "BitBlt"),
+        auto_fix_win11_bitblt: j_bool(&v, &["autoFixWin11BitBlt"], true),
+    };
+
+    Ok(json!({
+        "exists": true,
+        "path": BETTERGI_CONFIG_PATH,
+        "settings": settings
+    }))
+}
+
+fn save_bettergi_sync(settings_val: Value) -> Result<(), String> {
+    let s: BetterGiSettings = serde_json::from_value(settings_val)
+        .map_err(|e| format!("Invalid BetterGI settings payload: {e}"))?;
+    let path = Path::new(BETTERGI_CONFIG_PATH);
+    let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read BetterGI config: {e}"))?;
+    let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("Failed to parse BetterGI config.json: {e}"))?;
+
+    j_set(&mut v, &["genshinStartConfig", "autoEnterGameEnabled"], json!(s.auto_enter_game));
+    j_set(&mut v, &["genshinStartConfig", "linkedStartEnabled"], json!(s.linked_start));
+    j_set(&mut v, &["genshinStartConfig", "autoDisableGenshinHdrEnabled"], json!(s.auto_disable_hdr));
+    j_set(&mut v, &["genshinStartConfig", "installPath"], json!(s.install_path));
+    j_set(&mut v, &["autoSkipConfig", "enabled"], json!(s.auto_skip_enabled));
+    j_set(&mut v, &["autoSkipConfig", "autoGetDailyRewardsEnabled"], json!(s.auto_claim_daily_rewards));
+    j_set(&mut v, &["autoSkipConfig", "autoReExploreEnabled"], json!(s.auto_re_explore));
+    j_set(&mut v, &["autoSkipConfig", "quicklySkipConversationsEnabled"], json!(s.quick_skip_dialogue));
+    j_set(&mut v, &["autoSkipConfig", "submitGoodsEnabled"], json!(s.submit_goods));
+    j_set(&mut v, &["autoSkipConfig", "closePopupPagedEnabled"], json!(s.close_popups));
+    j_set(&mut v, &["autoPickConfig", "enabled"], json!(s.auto_pick_enabled));
+    j_set(&mut v, &["autoPickConfig", "fastModeEnabled"], json!(s.auto_pick_fast_mode));
+    j_set(&mut v, &["autoFightConfig", "pickDropsAfterFightEnabled"], json!(s.pick_drops_after_fight));
+    j_set(&mut v, &["autoFightConfig", "kazuhaPickupEnabled"], json!(s.kazuha_pickup));
+    j_set(&mut v, &["autoFightConfig", "timeout"], json!(s.fight_timeout));
+    j_set(&mut v, &["autoDomainConfig", "domainName"], json!(s.domain_name));
+    j_set(&mut v, &["autoDomainConfig", "partyName"], json!(s.party_name));
+    j_set(&mut v, &["autoDomainConfig", "autoArtifactSalvage"], json!(s.auto_artifact_salvage));
+    j_set(&mut v, &["autoDomainConfig", "autoEat"], json!(s.auto_eat));
+    j_set(&mut v, &["autoDomainConfig", "specifyResinUse"], json!(s.specify_resin_use));
+    j_set(&mut v, &["autoDomainConfig", "trainingGuideCalculateRunsEnabled"], json!(s.training_guide_calc_runs));
+    j_set(&mut v, &["maskWindowConfig", "maskEnabled"], json!(s.mask_enabled));
+    j_set(&mut v, &["maskWindowConfig", "showLogBox"], json!(s.show_log_box));
+    j_set(&mut v, &["maskWindowConfig", "uidCoverEnabled"], json!(s.uid_cover_enabled));
+    j_set(&mut v, &["captureMode"], json!(s.capture_mode));
+    j_set(&mut v, &["autoFixWin11BitBlt"], json!(s.auto_fix_win11_bitblt));
+
+    let out = serde_json::to_string_pretty(&v)
+        .map_err(|e| format!("Failed to serialize BetterGI config: {e}"))?;
+    fs::write(path, out).map_err(|e| format!("Failed to write BetterGI config: {e}"))?;
+    Ok(())
+}
+
+/* ===========================
+   LINE-PRESERVING YAML HELPERS
+=========================== */
+
+fn split_yaml_value_and_comment(rest: &str) -> (&str, &str) {
+    let bytes = rest.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    for i in 0..bytes.len() {
+        match bytes[i] {
+            b'\'' if !in_double => in_single = !in_single,
+            b'"' if !in_single => in_double = !in_double,
+            b'#' if !in_single && !in_double => {
+                if i == 0 || bytes[i - 1].is_ascii_whitespace() {
+                    return (rest[..i].trim(), &rest[i..]);
+                }
+            }
+            _ => {}
+        }
+    }
+    (rest.trim(), "")
+}
+
+fn unquote_yaml(s: &str) -> String {
+    let trimmed = s.trim();
+    if trimmed.len() >= 2 {
+        if (trimmed.starts_with('\'') && trimmed.ends_with('\''))
+            || (trimmed.starts_with('"') && trimmed.ends_with('"'))
+        {
+            return trimmed[1..trimmed.len() - 1].to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn yaml_get_raw(content: &str, key: &str) -> Option<String> {
+    let prefix = format!("{key}:");
+    for line in content.lines() {
+        if line.starts_with(&prefix) {
+            let rest = &line[prefix.len()..];
+            let (val, _) = split_yaml_value_and_comment(rest);
+            return Some(unquote_yaml(val));
+        }
+    }
+    None
+}
+
+fn yaml_get_bool(content: &str, key: &str, default: bool) -> bool {
+    match yaml_get_raw(content, key).as_deref() {
+        Some("true") | Some("True") | Some("TRUE") => true,
+        Some("false") | Some("False") | Some("FALSE") => false,
+        _ => default,
+    }
+}
+
+fn yaml_get_str(content: &str, key: &str, default: &str) -> String {
+    yaml_get_raw(content, key).unwrap_or_else(|| default.to_string())
+}
+
+fn format_yaml_scalar(val: &str, quote_if_needed: bool) -> String {
+    if !quote_if_needed {
+        return val.to_string();
+    }
+    if val.is_empty() || val.contains(':') || val.contains('#') || val.contains('\\') {
+        format!("'{}'", val.replace('\'', "''"))
+    } else {
+        val.to_string()
+    }
+}
+
+fn yaml_set_keys(content: &str, updates: &[(&str, String)]) -> String {
+    let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut seen = vec![false; updates.len()];
+    let mut lines: Vec<String> = content
+        .lines()
+        .map(|line| {
+            for (idx, (key, new_val)) in updates.iter().enumerate() {
+                let prefix = format!("{key}:");
+                if line.starts_with(&prefix) {
+                    seen[idx] = true;
+                    let rest = &line[prefix.len()..];
+                    let (_, comment) = split_yaml_value_and_comment(rest);
+                    if comment.is_empty() {
+                        return format!("{key}: {new_val}");
+                    } else {
+                        return format!("{key}: {new_val} {comment}");
+                    }
+                }
+            }
+            line.to_string()
+        })
+        .collect();
+
+    for (idx, (key, new_val)) in updates.iter().enumerate() {
+        if !seen[idx] {
+            lines.push(format!("{key}: {new_val}"));
+        }
+    }
+
+    let mut out = lines.join(line_ending);
+    if content.ends_with('\n') {
+        out.push_str(line_ending);
+    }
+    out
+}
+
+/* ===========================
+   MARCH7THASSISTANT (YAML)
+=========================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct March7thSettings {
+    pub power_enable: bool,
+    pub instance_type: String,
+    pub calyx_golden_preference: String,
+    pub use_reserved_trailblaze_power: bool,
+    pub use_fuel: bool,
+    pub echo_of_war_enable: bool,
+    pub borrow_enable: bool,
+    pub daily_enable: bool,
+    pub daily_material_enable: bool,
+    pub reward_enable: bool,
+    pub reward_dispatch_enable: bool,
+    pub reward_mail_enable: bool,
+    pub reward_assist_enable: bool,
+    pub reward_quest_enable: bool,
+    pub reward_srpass_enable: bool,
+    pub reward_redemption_code_enable: bool,
+    pub activity_enable: bool,
+    pub activity_dailycheckin_enable: bool,
+    pub weekly_divergent_enable: bool,
+    pub currencywars_enable: bool,
+    pub forgottenhall_enable: bool,
+    pub purefiction_enable: bool,
+    pub apocalyptic_enable: bool,
+    pub relic_bag_cleanup_enable: bool,
+    pub break_down_level_four_relicset: bool,
+    pub after_finish: String,
+    pub log_overlay_enable: bool,
+    pub exit_after_failure: bool,
+    pub check_update: bool,
+    pub game_path: String,
+}
+
+fn read_march7th_sync() -> Result<Value, String> {
+    let path = Path::new(MARCH7TH_CONFIG_PATH);
+    if !path.exists() {
+        return Ok(json!({
+            "exists": false,
+            "path": MARCH7TH_CONFIG_PATH,
+            "settings": null
+        }));
+    }
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read March7thAssistant config.yaml: {e}"))?;
+
+    let s = March7thSettings {
+        power_enable: yaml_get_bool(&raw, "power_enable", true),
+        instance_type: yaml_get_str(&raw, "instance_type", "拟造花萼（赤）"),
+        calyx_golden_preference: yaml_get_str(&raw, "calyx_golden_preference", "Jarilo-VI"),
+        use_reserved_trailblaze_power: yaml_get_bool(&raw, "use_reserved_trailblaze_power", false),
+        use_fuel: yaml_get_bool(&raw, "use_fuel", false),
+        echo_of_war_enable: yaml_get_bool(&raw, "echo_of_war_enable", false),
+        borrow_enable: yaml_get_bool(&raw, "borrow_enable", true),
+        daily_enable: yaml_get_bool(&raw, "daily_enable", true),
+        daily_material_enable: yaml_get_bool(&raw, "daily_material_enable", true),
+        reward_enable: yaml_get_bool(&raw, "reward_enable", true),
+        reward_dispatch_enable: yaml_get_bool(&raw, "reward_dispatch_enable", true),
+        reward_mail_enable: yaml_get_bool(&raw, "reward_mail_enable", true),
+        reward_assist_enable: yaml_get_bool(&raw, "reward_assist_enable", true),
+        reward_quest_enable: yaml_get_bool(&raw, "reward_quest_enable", true),
+        reward_srpass_enable: yaml_get_bool(&raw, "reward_srpass_enable", true),
+        reward_redemption_code_enable: yaml_get_bool(&raw, "reward_redemption_code_enable", true),
+        activity_enable: yaml_get_bool(&raw, "activity_enable", true),
+        activity_dailycheckin_enable: yaml_get_bool(&raw, "activity_dailycheckin_enable", true),
+        weekly_divergent_enable: yaml_get_bool(&raw, "weekly_divergent_enable", false),
+        currencywars_enable: yaml_get_bool(&raw, "currencywars_enable", false),
+        forgottenhall_enable: yaml_get_bool(&raw, "forgottenhall_enable", false),
+        purefiction_enable: yaml_get_bool(&raw, "purefiction_enable", false),
+        apocalyptic_enable: yaml_get_bool(&raw, "apocalyptic_enable", false),
+        relic_bag_cleanup_enable: yaml_get_bool(&raw, "relic_bag_cleanup_enable", false),
+        break_down_level_four_relicset: yaml_get_bool(&raw, "break_down_level_four_relicset", false),
+        after_finish: yaml_get_str(&raw, "after_finish", "None"),
+        log_overlay_enable: yaml_get_bool(&raw, "log_overlay_enable", true),
+        exit_after_failure: yaml_get_bool(&raw, "exit_after_failure", true),
+        check_update: yaml_get_bool(&raw, "check_update", true),
+        game_path: yaml_get_str(&raw, "game_path", ""),
+    };
+
+    Ok(json!({
+        "exists": true,
+        "path": MARCH7TH_CONFIG_PATH,
+        "settings": s
+    }))
+}
+
+fn save_march7th_sync(settings_val: Value) -> Result<(), String> {
+    let s: March7thSettings = serde_json::from_value(settings_val)
+        .map_err(|e| format!("Invalid March7thAssistant settings payload: {e}"))?;
+    let path = Path::new(MARCH7TH_CONFIG_PATH);
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read March7thAssistant config.yaml: {e}"))?;
+
+    let b = |v: bool| if v { "true".to_string() } else { "false".to_string() };
+    let updates: Vec<(&str, String)> = vec![
+        ("power_enable", b(s.power_enable)),
+        ("instance_type", format_yaml_scalar(&s.instance_type, false)),
+        ("calyx_golden_preference", format_yaml_scalar(&s.calyx_golden_preference, false)),
+        ("use_reserved_trailblaze_power", b(s.use_reserved_trailblaze_power)),
+        ("use_fuel", b(s.use_fuel)),
+        ("echo_of_war_enable", b(s.echo_of_war_enable)),
+        ("borrow_enable", b(s.borrow_enable)),
+        ("daily_enable", b(s.daily_enable)),
+        ("daily_material_enable", b(s.daily_material_enable)),
+        ("reward_enable", b(s.reward_enable)),
+        ("reward_dispatch_enable", b(s.reward_dispatch_enable)),
+        ("reward_mail_enable", b(s.reward_mail_enable)),
+        ("reward_assist_enable", b(s.reward_assist_enable)),
+        ("reward_quest_enable", b(s.reward_quest_enable)),
+        ("reward_srpass_enable", b(s.reward_srpass_enable)),
+        ("reward_redemption_code_enable", b(s.reward_redemption_code_enable)),
+        ("activity_enable", b(s.activity_enable)),
+        ("activity_dailycheckin_enable", b(s.activity_dailycheckin_enable)),
+        ("weekly_divergent_enable", b(s.weekly_divergent_enable)),
+        ("currencywars_enable", b(s.currencywars_enable)),
+        ("forgottenhall_enable", b(s.forgottenhall_enable)),
+        ("purefiction_enable", b(s.purefiction_enable)),
+        ("apocalyptic_enable", b(s.apocalyptic_enable)),
+        ("relic_bag_cleanup_enable", b(s.relic_bag_cleanup_enable)),
+        ("break_down_level_four_relicset", b(s.break_down_level_four_relicset)),
+        ("after_finish", format_yaml_scalar(&s.after_finish, false)),
+        ("log_overlay_enable", b(s.log_overlay_enable)),
+        ("exit_after_failure", b(s.exit_after_failure)),
+        ("check_update", b(s.check_update)),
+        ("game_path", format_yaml_scalar(&s.game_path, false)),
+    ];
+
+    let updated = yaml_set_keys(&raw, &updates);
+    fs::write(path, updated)
+        .map_err(|e| format!("Failed to write March7thAssistant config.yaml: {e}"))?;
+    Ok(())
+}
+
+/* ===========================
+   ONEDRAGON ZZZ (YAML)
+=========================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OneDragonAppToggle {
+    pub app_id: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OneDragonSettings {
+    pub game_language: String,
+    pub game_region: String,
+    pub game_path: String,
+    pub charge_plan_loop: bool,
+    pub restore_charge: String,
+    pub apps: Vec<OneDragonAppToggle>,
+}
+
+fn parse_onedragon_group_apps(content: &str) -> Vec<OneDragonAppToggle> {
+    let mut apps = Vec::new();
+    let mut current_id: Option<String> = None;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("- app_id:") {
+            if let Some(prev_id) = current_id.take() {
+                apps.push(OneDragonAppToggle {
+                    app_id: prev_id,
+                    enabled: true,
+                });
+            }
+            current_id = Some(unquote_yaml(rest));
+        } else if let Some(rest) = trimmed.strip_prefix("enabled:") {
+            if let Some(id) = current_id.take() {
+                let enabled = rest.trim().eq_ignore_ascii_case("true");
+                apps.push(OneDragonAppToggle { app_id: id, enabled });
+            }
+        }
+    }
+    if let Some(prev_id) = current_id {
+        apps.push(OneDragonAppToggle {
+            app_id: prev_id,
+            enabled: true,
+        });
+    }
+    apps
+}
+
+fn read_onedragon_sync() -> Result<Value, String> {
+    let cfg_dir = resolve_onedragon_config_dir();
+    if !cfg_dir.exists() {
+        return Ok(json!({
+            "exists": false,
+            "path": cfg_dir.to_string_lossy(),
+            "settings": null
+        }));
+    }
+
+    let game_yml = fs::read_to_string(cfg_dir.join("game.yml")).unwrap_or_default();
+    let charge_yml =
+        fs::read_to_string(cfg_dir.join("one_dragon").join("charge_plan.yml")).unwrap_or_default();
+    let group_yml =
+        fs::read_to_string(cfg_dir.join("one_dragon").join("_group.yml")).unwrap_or_default();
+
+    let s = OneDragonSettings {
+        game_language: yaml_get_str(&game_yml, "game_language", "en"),
+        game_region: yaml_get_str(&game_yml, "game_region", "asia"),
+        game_path: yaml_get_str(&game_yml, "game_path", ""),
+        charge_plan_loop: yaml_get_bool(&charge_yml, "loop", true),
+        restore_charge: yaml_get_str(&charge_yml, "restore_charge", "不使用"),
+        apps: parse_onedragon_group_apps(&group_yml),
+    };
+
+    Ok(json!({
+        "exists": true,
+        "path": cfg_dir.to_string_lossy(),
+        "settings": s
+    }))
+}
+
+fn save_onedragon_sync(settings_val: Value) -> Result<(), String> {
+    let s: OneDragonSettings = serde_json::from_value(settings_val)
+        .map_err(|e| format!("Invalid OneDragon settings payload: {e}"))?;
+    let cfg_dir = resolve_onedragon_config_dir();
+    if !cfg_dir.exists() {
+        return Err(format!("OneDragon config folder not found: {}", cfg_dir.display()));
+    }
+
+    // 1. game.yml
+    let game_path_file = cfg_dir.join("game.yml");
+    let game_raw = fs::read_to_string(&game_path_file).unwrap_or_default();
+    let game_updated = yaml_set_keys(
+        &game_raw,
+        &[
+            ("game_language", format_yaml_scalar(&s.game_language, false)),
+            ("game_region", format_yaml_scalar(&s.game_region, false)),
+            ("game_path", format_yaml_scalar(&s.game_path, true)),
+        ],
+    );
+    fs::write(&game_path_file, game_updated)
+        .map_err(|e| format!("Failed to write game.yml: {e}"))?;
+
+    // 2. one_dragon/charge_plan.yml
+    let charge_file = cfg_dir.join("one_dragon").join("charge_plan.yml");
+    if charge_file.exists() {
+        let charge_raw = fs::read_to_string(&charge_file).unwrap_or_default();
+        let charge_updated = yaml_set_keys(
+            &charge_raw,
+            &[
+                (
+                    "loop",
+                    if s.charge_plan_loop { "true" } else { "false" }.to_string(),
+                ),
+                ("restore_charge", format_yaml_scalar(&s.restore_charge, false)),
+            ],
+        );
+        fs::write(&charge_file, charge_updated)
+            .map_err(|e| format!("Failed to write charge_plan.yml: {e}"))?;
+    }
+
+    // 3. one_dragon/_group.yml
+    let group_file = cfg_dir.join("one_dragon").join("_group.yml");
+    let mut group_out = String::from("app_list:\n");
+    for app in &s.apps {
+        group_out.push_str(&format!(
+            "  - app_id: {}\n    enabled: {}\n",
+            app.app_id,
+            if app.enabled { "true" } else { "false" }
+        ));
+    }
+    if let Some(parent) = group_file.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::write(&group_file, group_out)
+        .map_err(|e| format!("Failed to write _group.yml: {e}"))?;
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_bot_config(game: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || match game.as_str() {
+        "GenshinImpact" => read_bettergi_sync(),
+        "StarRail" => read_march7th_sync(),
+        "ZenlessZoneZero" => read_onedragon_sync(),
+        _ => Err(format!("Unsupported game: {game}")),
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn save_bot_config(game: String, settings: Value) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || match game.as_str() {
+        "GenshinImpact" => save_bettergi_sync(settings),
+        "StarRail" => save_march7th_sync(settings),
+        "ZenlessZoneZero" => save_onedragon_sync(settings),
+        _ => Err(format!("Unsupported game: {game}")),
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+/* ===========================
+   HALCYON ELEVATED AUTOSTART
+=========================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutostartStatus {
+    pub enabled: bool,
+    pub task_name: String,
+    pub exe_path: String,
+    pub state: String,
+}
+
+fn get_autostart_sync() -> AutostartStatus {
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    let script = format!(
+        r#"
+$t = Get-ScheduledTask -TaskName '{AUTOSTART_TASK_NAME}' -ErrorAction SilentlyContinue
+if (-not $t) {{
+    [ordered]@{{ enabled = $false; state = 'Disabled' }} | ConvertTo-Json -Compress
+    exit 0
+}}
+$enabled = ($t.State -ne 'Disabled')
+[ordered]@{{ enabled = $enabled; state = [string]$t.State }} | ConvertTo-Json -Compress
+"#
+    );
+
+    let out = hidden_cmd("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .output();
+
+    if let Ok(o) = out {
+        if o.status.success() {
+            let text = String::from_utf8_lossy(&o.stdout);
+            if let Ok(v) = serde_json::from_str::<Value>(text.trim()) {
+                return AutostartStatus {
+                    enabled: v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false),
+                    task_name: AUTOSTART_TASK_NAME.to_string(),
+                    exe_path: exe,
+                    state: v
+                        .get("state")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("Unknown")
+                        .to_string(),
+                };
+            }
+        }
+    }
+
+    AutostartStatus {
+        enabled: false,
+        task_name: AUTOSTART_TASK_NAME.to_string(),
+        exe_path: exe,
+        state: "Disabled".to_string(),
+    }
+}
+
+fn set_autostart_sync(enabled: bool) -> Result<AutostartStatus, String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("Could not resolve Halcyon executable path: {e}"))?
+        .to_string_lossy()
+        .to_string();
+
+    let script = if enabled {
+        let escaped = exe.replace('\'', "''");
+        format!(
+            r#"
+$ErrorActionPreference = 'Stop'
+$user = "$env:USERDOMAIN\$env:USERNAME"
+$action = New-ScheduledTaskAction -Execute '{escaped}'
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Days 0)
+Register-ScheduledTask -TaskName '{AUTOSTART_TASK_NAME}' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -Description 'Launches Halcyon elevated at Windows sign-in.' | Out-Null
+"#
+        )
+    } else {
+        format!(
+            r#"
+$ErrorActionPreference = 'Stop'
+$t = Get-ScheduledTask -TaskName '{AUTOSTART_TASK_NAME}' -ErrorAction SilentlyContinue
+if ($t) {{
+    Unregister-ScheduledTask -TaskName '{AUTOSTART_TASK_NAME}' -Confirm:$false
+}}
+"#
+        )
+    };
+
+    let out = hidden_cmd("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .output()
+        .map_err(|e| format!("Failed to update Windows Task Scheduler: {e}"))?;
+
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "Elevated autostart requires running Halcyon as administrator".to_string()
+        } else {
+            err
+        });
+    }
+
+    Ok(get_autostart_sync())
+}
+
+#[tauri::command]
+pub async fn get_autostart_status() -> Result<AutostartStatus, String> {
+    tauri::async_runtime::spawn_blocking(get_autostart_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn set_autostart(enabled: bool) -> Result<AutostartStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || set_autostart_sync(enabled))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}

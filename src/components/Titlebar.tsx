@@ -1,6 +1,17 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Minus, Square, Copy, X, Sun, Moon } from "lucide-react";
+import {
+  Minus,
+  Square,
+  Copy,
+  X,
+  Sun,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  ArrowLeft,
+  ArrowRight,
+} from "lucide-react";
 import { isTauriEnv } from "../lib/tauri";
 import { ThinkingOrb } from "./ThinkingOrb";
 import { HalcyonLogo } from "./HalcyonLogo";
@@ -12,6 +23,13 @@ interface TitlebarProps {
   resolvedTheme: "dark" | "light";
   showThemeToggle: boolean;
   minimizeToTrayOnClose: boolean;
+  showNavControls?: boolean;
+  sidebarOpen?: boolean;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  onToggleSidebar?: () => void;
+  onGoBack?: () => void;
+  onGoForward?: () => void;
   onToggleTheme: () => void;
   onClickBrand?: () => void;
   onClickActivePill?: () => void;
@@ -22,6 +40,13 @@ export function Titlebar({
   resolvedTheme,
   showThemeToggle,
   minimizeToTrayOnClose,
+  showNavControls = false,
+  sidebarOpen = true,
+  canGoBack = false,
+  canGoForward = false,
+  onToggleSidebar,
+  onGoBack,
+  onGoForward,
   onToggleTheme,
   onClickBrand,
   onClickActivePill,
@@ -76,13 +101,29 @@ export function Titlebar({
         className="pointer-events-none absolute inset-0 h-full w-full"
       />
 
-      {/* Left: Clickable Brand mark -> Overview, optically centered with hover spin */}
-      <div className="relative z-10 flex items-center">
+      {/* Left: Sidebar toggle + Clickable Brand mark + Back/Forward navigation */}
+      <div className="relative z-10 flex items-center gap-1">
+        {showNavControls && (
+          <button
+            type="button"
+            onClick={onToggleSidebar}
+            aria-label={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
+            title={sidebarOpen ? "Hide sidebar (Ctrl+B)" : "Show sidebar (Ctrl+B)"}
+            className="btn-press inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            {sidebarOpen ? (
+              <PanelLeftClose className="h-3.5 w-3.5" />
+            ) : (
+              <PanelLeftOpen className="h-3.5 w-3.5" />
+            )}
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onClickBrand}
           title="Go to Overview"
-          className="btn-press group inline-flex items-center gap-2 rounded-md px-1.5 py-1 -ml-1.5 hover:bg-[var(--bg-hover)]/80"
+          className="btn-press group inline-flex items-center gap-2 rounded-md px-1.5 py-1 hover:bg-[var(--bg-hover)]/80"
         >
           <span className="inline-flex items-center justify-center transition-transform duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] group-hover:rotate-45 group-hover:scale-105">
             <HalcyonLogo size={18} className="shrink-0" />
@@ -91,6 +132,31 @@ export function Titlebar({
             Halcyon
           </span>
         </button>
+
+        {showNavControls && (
+          <div className="ml-1 flex items-center gap-0.5">
+            <button
+              type="button"
+              disabled={!canGoBack}
+              onClick={onGoBack}
+              aria-label="Back"
+              title="Back (Alt+Left)"
+              className="btn-press inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30 disabled:pointer-events-none"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={!canGoForward}
+              onClick={onGoForward}
+              aria-label="Forward"
+              title="Forward (Alt+Right)"
+              className="btn-press inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30 disabled:pointer-events-none"
+            >
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Center: Active run pill */}
@@ -133,6 +199,8 @@ export function Titlebar({
           type="button"
           onClick={handleMinimize}
           aria-label="Minimize"
+          title="Minimize"
+          data-native-tooltip="true"
           className="btn-press inline-flex h-7 w-8 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <Minus className="h-3.5 w-3.5" />
@@ -141,6 +209,8 @@ export function Titlebar({
           type="button"
           onClick={handleToggleMax}
           aria-label={maximized ? "Restore" : "Maximize"}
+          title={maximized ? "Restore" : "Maximize"}
+          data-native-tooltip="true"
           className="btn-press inline-flex h-7 w-8 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           {maximized ? (
@@ -154,6 +224,7 @@ export function Titlebar({
           onClick={handleCloseToTray}
           aria-label={minimizeToTrayOnClose ? "Hide to tray" : "Close Halcyon"}
           title={minimizeToTrayOnClose ? "Hide to system tray" : "Quit Halcyon"}
+          data-native-tooltip="true"
           className="btn-press inline-flex h-7 w-8 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger-text)]"
         >
           <X className="h-3.5 w-3.5" />

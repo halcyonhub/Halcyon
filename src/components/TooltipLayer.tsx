@@ -1,0 +1,147 @@
+import { useEffect, useRef, useState } from "react";
+
+interface ActiveTooltip {
+  text: string;
+  x: number;
+  y: number;
+  placement: "bottom" | "top";
+}
+
+function findTooltipHost(start: EventTarget | null): HTMLElement | null {
+  let el = start instanceof HTMLElement ? start : null;
+  while (el && el !== document.body) {
+    if (el.hasAttribute("data-native-tooltip")) return null;
+    if (el.hasAttribute("title")) {
+      const text = el.getAttribute("title")?.trim();
+      if (text) {
+        el.setAttribute("data-tooltip", text);
+        el.removeAttribute("title");
+        return el;
+      }
+      el.removeAttribute("title");
+    }
+    if (el.hasAttribute("data-tooltip")) return el;
+    el = el.parentElement;
+  }
+  return null;
+}
+
+export function TooltipLayer() {
+  const [tip, setTip] = useState<ActiveTooltip | null>(null);
+  const currentHostRef = useRef<HTMLElement | null>(null);
+  const openTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const lastClosedAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    const clearTimers = () => {
+      if (openTimerRef.current !== null) {
+        window.clearTimeout(openTimerRef.current);
+        openTimerRef.current = null;
+      }
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    };
+
+    const showForHost = (host: HTMLElement) => {
+      const text = host.getAttribute("data-tooltip")?.trim();
+      if (!text) return;
+      const rect = host.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const preferTop = rect.bottom + 38 > vh;
+      const centerX = rect.left + rect.width / 2;
+      const clampedX = Math.max(12, Math.min(vw - 12, centerX));
+      setTip({
+        text,
+        x: clampedX,
+        y: preferTop ? rect.top - 7 : rect.bottom + 7,
+        placement: preferTop ? "top" : "bottom",
+      });
+    };
+
+    const hideNow = () => {
+      clearTimers();
+      if (currentHostRef.current) {
+        lastClosedAtRef.current = Date.now();
+      }
+      currentHostRef.current = null;
+      setTip(null);
+    };
+
+    const onPointerOver = (e: PointerEvent) => {
+      const host = findTooltipHost(e.target);
+      if (!host) return;
+      if (host === currentHostRef.current) return;
+
+      clearTimers();
+      const wasRecentlyOpen =
+        currentHostRef.current !== null ||
+        Date.now() - lastClosedAtRef.current < 320;
+      currentHostRef.current = host;
+
+      if (wasRecentlyOpen) {
+        showForHost(host);
+      } else {
+        openTimerRef.current = window.setTimeout(() => {
+          openTimerRef.current = null;
+          if (currentHostRef.current === host) {
+            showForHost(host);
+          }
+        }, 300);
+      }
+    };
+
+    const onPointerOut = (e: PointerEvent) => {
+      const host = currentHostRef.current;
+      if (!host) return;
+      const related = e.relatedTarget as Node | null;
+      if (related && host.contains(related)) return;
+      clearTimers();
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
+        if (currentHostRef.current === host) {
+          lastClosedAtRef.current = Date.now();
+          currentHostRef.current = null;
+          setTip(null);
+        }
+      }, 80);
+    };
+
+    document.addEventListener("pointerover", onPointerOver, true);
+    document.addEventListener("pointerout", onPointerOut, true);
+    document.addEventListener("pointerdown", hideNow, true);
+    window.addEventListener("scroll", hideNow, true);
+    window.addEventListener("blur", hideNow);
+
+    return () => {
+      clearTimers();
+      document.removeEventListener("pointerover", onPointerOver, true);
+      document.removeEventListener("pointerout", onPointerOut, true);
+      document.removeEventListener("pointerdown", hideNow, true);
+      window.removeEventListener("scroll", hideNow, true);
+      window.removeEventListener("blur", hideNow);
+    };
+  }, []);
+
+  if (!tip) return null;
+
+  return (
+    <div
+      role="tooltip"
+      style={{
+        left: tip.x,
+        top: tip.y,
+        transform:
+          tip.placement === "top"
+            ? "translate(-50%, -100%)"
+            : "translate(-50%, 0)",
+      }}
+      className="pointer-events-none fixed z-[100] max-w-[260px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)]/96 px-2.5 py-1 text-[11.5px] font-medium leading-snug text-[var(--text-primary)] shadow-xl backdrop-blur-md whitespace-nowrap animate-modal-enter"
+    >
+      {tip.text}
+    </div>
+  );
+}

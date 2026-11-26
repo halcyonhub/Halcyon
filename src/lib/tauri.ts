@@ -97,6 +97,157 @@ export interface ScheduleInfo {
   next_run: string | null;
 }
 
+export interface BetterGiSettings {
+  auto_enter_game: boolean;
+  linked_start: boolean;
+  auto_disable_hdr: boolean;
+  install_path: string;
+  auto_skip_enabled: boolean;
+  auto_claim_daily_rewards: boolean;
+  auto_re_explore: boolean;
+  quick_skip_dialogue: boolean;
+  submit_goods: boolean;
+  close_popups: boolean;
+  auto_pick_enabled: boolean;
+  auto_pick_fast_mode: boolean;
+  pick_drops_after_fight: boolean;
+  kazuha_pickup: boolean;
+  fight_timeout: number;
+  domain_name: string;
+  party_name: string;
+  auto_artifact_salvage: boolean;
+  auto_eat: boolean;
+  specify_resin_use: boolean;
+  training_guide_calc_runs: boolean;
+  mask_enabled: boolean;
+  show_log_box: boolean;
+  uid_cover_enabled: boolean;
+  capture_mode: string;
+  auto_fix_win11_bitblt: boolean;
+}
+
+export interface March7thSettings {
+  power_enable: boolean;
+  instance_type: string;
+  calyx_golden_preference: string;
+  use_reserved_trailblaze_power: boolean;
+  use_fuel: boolean;
+  echo_of_war_enable: boolean;
+  borrow_enable: boolean;
+  daily_enable: boolean;
+  daily_material_enable: boolean;
+  reward_enable: boolean;
+  reward_dispatch_enable: boolean;
+  reward_mail_enable: boolean;
+  reward_assist_enable: boolean;
+  reward_quest_enable: boolean;
+  reward_srpass_enable: boolean;
+  reward_redemption_code_enable: boolean;
+  activity_enable: boolean;
+  activity_dailycheckin_enable: boolean;
+  weekly_divergent_enable: boolean;
+  currencywars_enable: boolean;
+  forgottenhall_enable: boolean;
+  purefiction_enable: boolean;
+  apocalyptic_enable: boolean;
+  relic_bag_cleanup_enable: boolean;
+  break_down_level_four_relicset: boolean;
+  after_finish: string;
+  log_overlay_enable: boolean;
+  exit_after_failure: boolean;
+  check_update: boolean;
+  game_path: string;
+}
+
+export interface OneDragonAppToggle {
+  app_id: string;
+  enabled: boolean;
+}
+
+export interface OneDragonSettings {
+  game_language: string;
+  game_region: string;
+  game_path: string;
+  charge_plan_loop: boolean;
+  restore_charge: string;
+  apps: OneDragonAppToggle[];
+}
+
+export interface BotConfigResponse<T> {
+  exists: boolean;
+  path: string;
+  settings: T | null;
+}
+
+export interface AutostartStatus {
+  enabled: boolean;
+  task_name: string;
+  exe_path: string;
+  state: string;
+}
+
+export interface HoyolabAccount {
+  game: string;
+  uid: string;
+  nickname: string;
+  region: string;
+  region_name: string;
+  level: number;
+}
+
+export interface HoyolabStatus {
+  connected: boolean;
+  accounts: HoyolabAccount[];
+}
+
+export interface GenshinNote {
+  current_resin: number;
+  max_resin: number;
+  resin_recovery_time: number;
+  finished_task_num: number;
+  total_task_num: number;
+  is_extra_task_reward_received: boolean;
+  current_home_coin: number;
+  max_home_coin: number;
+  current_expedition_num: number;
+  max_expedition_num: number;
+  transformer_ready: boolean;
+}
+
+export interface StarRailNote {
+  current_stamina: number;
+  max_stamina: number;
+  stamina_recover_time: number;
+  current_reserve_stamina: number;
+  current_train_score: number;
+  max_train_score: number;
+  accepted_epedition_num: number;
+  total_expedition_num: number;
+  current_rogue_score: number;
+  max_rogue_score: number;
+}
+
+export interface ZzzNote {
+  energy_current: number;
+  energy_max: number;
+  energy_restore_sec: number;
+  vitality_current: number;
+  vitality_max: number;
+  card_sign: string;
+  vhs_sale_state: string;
+  bounty_num: number;
+  bounty_total: number;
+}
+
+export interface HoyolabNotesResponse {
+  connected: boolean;
+  fetched_at: string;
+  genshin: GenshinNote | null;
+  star_rail: StarRailNote | null;
+  zzz: ZzzNote | null;
+  error: string | null;
+}
+
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -240,6 +391,80 @@ export async function setSchedule(
 export async function setMinimizeToTray(enabled: boolean): Promise<void> {
   if (!isTauriEnv()) return;
   return invoke<void>("set_minimize_to_tray", { enabled });
+}
+
+export async function getBotConfig<T>(
+  game: GameId
+): Promise<BotConfigResponse<T>> {
+  if (!isTauriEnv()) {
+    return { exists: false, path: "Native app required", settings: null };
+  }
+  return invoke<BotConfigResponse<T>>("get_bot_config", { game });
+}
+
+export async function saveBotConfig(
+  game: GameId,
+  settings: unknown
+): Promise<void> {
+  if (!isTauriEnv()) return;
+  return invoke<void>("save_bot_config", { game, settings });
+}
+
+export async function getAutostartStatus(): Promise<AutostartStatus> {
+  if (!isTauriEnv()) {
+    return {
+      enabled: false,
+      task_name: "HalcyonAutostart",
+      exe_path: "",
+      state: "Disabled",
+    };
+  }
+  return invoke<AutostartStatus>("get_autostart_status");
+}
+
+export async function setAutostart(enabled: boolean): Promise<AutostartStatus> {
+  if (!isTauriEnv()) {
+    return {
+      enabled,
+      task_name: "HalcyonAutostart",
+      exe_path: "",
+      state: enabled ? "Ready" : "Disabled",
+    };
+  }
+  return invoke<AutostartStatus>("set_autostart", { enabled });
+}
+
+export async function getHoyolabStatus(): Promise<HoyolabStatus> {
+  if (!isTauriEnv()) {
+    return { connected: false, accounts: [] };
+  }
+  return invoke<HoyolabStatus>("get_hoyolab_status");
+}
+
+export async function saveHoyolabCookie(cookie: string): Promise<HoyolabStatus> {
+  if (!isTauriEnv()) {
+    throw new Error("HoYoLAB connection requires the desktop app.");
+  }
+  return invoke<HoyolabStatus>("save_hoyolab_cookie", { cookie });
+}
+
+export async function disconnectHoyolab(): Promise<void> {
+  if (!isTauriEnv()) return;
+  return invoke<void>("disconnect_hoyolab");
+}
+
+export async function fetchHoyolabNotes(): Promise<HoyolabNotesResponse> {
+  if (!isTauriEnv()) {
+    return {
+      connected: false,
+      fetched_at: "",
+      genshin: null,
+      star_rail: null,
+      zzz: null,
+      error: null,
+    };
+  }
+  return invoke<HoyolabNotesResponse>("fetch_hoyolab_notes");
 }
 
 export async function onRunnerLog(
