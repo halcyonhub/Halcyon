@@ -148,6 +148,119 @@
   }
 
   /* ========================================================================
+     3B. NON-UNIFORM ORGANIC BAYER 8x8 DITHERED PAGE ATMOSPHERE
+     ======================================================================== */
+  const pageDitherEl = document.getElementById("page-dither-canvas");
+  if (pageDitherEl) {
+    const pctx = pageDitherEl.getContext("2d", { alpha: true });
+    const pbuf = document.createElement("canvas");
+    const pbctx = pbuf.getContext("2d", { alpha: true });
+    const CELL = 3;
+    let pw = 0, ph = 0, pgw = 1, pgh = 1;
+    let pImg = null, pData = null;
+    let pendingScrollDraw = false;
+
+    function resizePageDither() {
+      pw = Math.max(1, window.innerWidth);
+      ph = Math.max(1, window.innerHeight);
+      pageDitherEl.width = pw;
+      pageDitherEl.height = ph;
+      pgw = Math.max(1, Math.ceil(pw / CELL));
+      pgh = Math.max(1, Math.ceil(ph / CELL));
+      pbuf.width = pgw;
+      pbuf.height = pgh;
+      pImg = pbctx.createImageData(pgw, pgh);
+      pData = pImg.data;
+      drawPageDither(prefersReducedMotion ? 0 : window.scrollY);
+    }
+
+    function drawPageDither(scrollY) {
+      if (!pImg || !pData || !pctx || !pbctx) return;
+      const sy = scrollY * 0.00055;
+      let idx = 0;
+
+      for (let gy = 0; gy < pgh; gy++) {
+        const ny = gy / Math.max(1, pgh - 1);
+        const wy = ny * 2.25 + sy;
+        const bRow = (gy & 7) << 3;
+        // Fade gently near very top so the Hero starfield leads cleanly
+        const topFade = Math.min(1, Math.max(0.28, ny * 1.45 + Math.min(0.72, scrollY / 420)));
+
+        for (let gx = 0; gx < pgw; gx++, idx += 4) {
+          const nx = gx / Math.max(1, pgw - 1);
+          const wx = nx * 2.6;
+          const bayer = (BAYER8[bRow + (gx & 7)] + 0.5) / 64;
+
+          // Domain-warped organic drift (non-uniform flowing wisps, large quiet dark voids)
+          const warpX = Math.sin(wy * 1.7 + wx * 0.9) * 0.55 + Math.cos(wy * 2.9 - wx * 1.4) * 0.25;
+          const warpY = Math.cos(wx * 1.5 - wy * 1.2) * 0.5 + Math.sin(wx * 2.6 + wy * 1.8) * 0.22;
+          const u = wx + warpX;
+          const v = wy + warpY;
+
+          // Asymmetric flowing ridge + secondary whisper pocket
+          const ridgeA = Math.sin(u * 1.65 - v * 1.35) * Math.cos(v * 1.25 + u * 0.75);
+          const ridgeB = Math.sin(u * 3.1 + v * 2.4 + 1.1) * 0.38;
+          const cloud = ridgeA * 0.72 + ridgeB;
+
+          // Subtle curved orbital contour sweeping along page flanks
+          const ox = nx - 0.88;
+          const oy = (ny + sy * 0.45) - 0.52;
+          const oDist = Math.hypot(ox * 1.25, oy * 0.85);
+          const orbitalArc = Math.exp(-Math.pow((oDist - 0.64) / 0.14, 2)) * 0.32;
+
+          // Keep center reading lane calmer than outer flanks
+          const centerCalm = 0.62 + 0.38 * Math.min(1, Math.abs(nx - 0.5) * 1.9);
+
+          // Smooth non-uniform density — Bayer 8x8 matrix handles all feathering with zero hard contour edges
+          const raw = (cloud * 0.48 + orbitalArc - 0.16) * centerCalm * topFade;
+          const density = Math.max(0, Math.min(0.68, raw));
+
+          if (density > bayer * 0.85) {
+            const warmMix = Math.max(0, Math.min(1, (cloud - 0.1) * 1.15)) * (nx < 0.56 ? 0.85 : 0.45);
+            const tLum = Math.min(1, density / 0.55);
+            pData[idx] = Math.round(142 + warmMix * 74 + tLum * 20);
+            pData[idx + 1] = Math.round(138 + warmMix * 58 + tLum * 16);
+            pData[idx + 2] = Math.round(166 - warmMix * 10 + tLum * 18);
+            pData[idx + 3] = Math.round(16 + tLum * 26);
+          } else {
+            pData[idx] = 0;
+            pData[idx + 1] = 0;
+            pData[idx + 2] = 0;
+            pData[idx + 3] = 0;
+          }
+        }
+      }
+
+      pbctx.putImageData(pImg, 0, 0);
+      pctx.clearRect(0, 0, pw, ph);
+      pctx.imageSmoothingEnabled = false;
+      pctx.drawImage(pbuf, 0, 0, pgw, pgh, 0, 0, pgw * CELL, pgh * CELL);
+    }
+
+    let pdResizeTimer = null;
+    window.addEventListener("resize", () => {
+      window.clearTimeout(pdResizeTimer);
+      pdResizeTimer = window.setTimeout(resizePageDither, 90);
+    });
+
+    if (!prefersReducedMotion) {
+      window.addEventListener(
+        "scroll",
+        () => {
+          if (pendingScrollDraw) return;
+          pendingScrollDraw = true;
+          requestAnimationFrame(() => {
+            pendingScrollDraw = false;
+            drawPageDither(window.scrollY);
+          });
+        },
+        { passive: true }
+      );
+    }
+    resizePageDither();
+  }
+
+  /* ========================================================================
      4. PROCEDURAL HERO STARFIELD + BAYER 8x8 FALLOFF CANVAS
      ======================================================================== */
   if (heroCanvasEl) {
