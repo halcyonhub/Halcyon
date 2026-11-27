@@ -7,8 +7,72 @@
    ========================================================================== */
 
 (() => {
+  /* ========================================================================
+     0. RELEASE MODE SWITCH (Flip "unreleased" -> "released" on launch day!)
+     ======================================================================== */
+  const RELEASE_MODE = "unreleased"; // "unreleased" | "released"
+
   const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   document.documentElement.classList.add("has-reveal");
+
+  /* Cozy Dark Toast Helper */
+  const toastEl = document.getElementById("site-toast");
+  let toastTimer = null;
+  function showToast(message) {
+    if (!toastEl) return;
+    toastEl.innerHTML = `<span class="site-toast-dot" aria-hidden="true"></span><span>${message}</span>`;
+    toastEl.classList.add("is-visible");
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      toastEl.classList.remove("is-visible");
+    }, 3400);
+  }
+
+  /* Apply Release Mode to Install Buttons & Halcyon Repo Links */
+  const DL_ICON_SVG = `<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>`;
+  const CLOCK_ICON_SVG = `<circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15 14"></polyline>`;
+
+  function applyReleaseMode() {
+    const isReleased = RELEASE_MODE === "released";
+    document.querySelectorAll("[data-release-role]").forEach((el) => {
+      const role = el.getAttribute("data-release-role");
+      const releasedHref = el.getAttribute("data-released-href") || "#";
+      const releasedLabel = el.getAttribute("data-released-label");
+      const unreleasedLabel = el.getAttribute("data-unreleased-label");
+      const labelTarget = el.querySelector(".btn-label") || el;
+      const iconTarget = el.querySelector(".btn-icon-dl");
+
+      if (isReleased) {
+        el.setAttribute("href", releasedHref);
+        el.setAttribute("target", "_blank");
+        el.setAttribute("rel", "noopener noreferrer");
+        if (releasedLabel) labelTarget.textContent = releasedLabel;
+        if (iconTarget) iconTarget.innerHTML = DL_ICON_SVG;
+      } else {
+        el.setAttribute("href", "#download");
+        el.removeAttribute("target");
+        el.removeAttribute("rel");
+        if (unreleasedLabel) labelTarget.textContent = unreleasedLabel;
+        if (iconTarget) iconTarget.innerHTML = CLOCK_ICON_SVG;
+        el.addEventListener("click", (e) => {
+          e.preventDefault();
+          if (role === "install") {
+            showToast("Halcyon isn't released yet — Windows installer coming soon.");
+          } else if (role === "releases") {
+            showToast("Public releases & MSI builds will appear here at launch.");
+          } else {
+            showToast("Halcyon's GitHub repository is private until public release.");
+          }
+        });
+      }
+    });
+
+    document.querySelectorAll("[data-release-meta]").forEach((el) => {
+      const text = isReleased ? el.getAttribute("data-released-text") : el.getAttribute("data-unreleased-text");
+      if (text) el.textContent = text;
+    });
+  }
+  applyReleaseMode();
 
   const BAYER8 = [
     0, 32, 8, 40, 2, 34, 10, 42,
@@ -421,6 +485,11 @@
       });
       positionSegThumb(seg, false);
       tickClock();
+      if (clockEl && !prefersReducedMotion) {
+        clockEl.classList.remove("is-tick");
+        void clockEl.offsetWidth;
+        clockEl.classList.add("is-tick");
+      }
     });
   });
   tickClock();
@@ -780,7 +849,7 @@
             <h4 class="spot-checklist-title">What Halcyon handles for you</h4>
             <ul class="spot-checklist">
               ${g.tasks
-                .map((t) => `<li><span class="spot-check" aria-hidden="true">✓</span><span>${t}</span></li>`)
+                .map((t, idx) => `<li style="--idx: ${idx}"><span class="spot-check" aria-hidden="true">✓</span><span>${t}</span></li>`)
                 .join("")}
             </ul>
           </div>
@@ -896,9 +965,15 @@
 
     if (wbDryRun) {
       const endShort = wbState.endAction.includes("sleep") ? "Sleep" : wbState.endAction.split(" ")[0];
-      wbDryRun.textContent = willRunGi
+      const nextText = willRunGi
         ? `Dry-run: Genshin → Star Rail → ${endShort}`
         : `Dry-run: Skip Genshin → Star Rail → ${endShort}`;
+      if (wbDryRun.textContent !== nextText && !prefersReducedMotion) {
+        wbDryRun.classList.remove("is-pop");
+        void wbDryRun.offsetWidth;
+        wbDryRun.classList.add("is-pop");
+      }
+      wbDryRun.textContent = nextText;
       wbDryRun.classList.toggle("is-branch", !willRunGi);
     }
 
@@ -912,7 +987,7 @@
     const node = wbState.selectedNode;
 
     if (node === "trigger") {
-      wbInspector.innerHTML = `
+      wbInspector.innerHTML = `<div class="wb-inspector-inner">
         <div>
           <div class="wbi-head">
             <div class="wbi-title-wrap">
@@ -941,7 +1016,7 @@
           </div>
         </div>
         <div class="wbi-foot">Halcyon registers native Windows Task Scheduler jobs — zero always-on background process required.</div>
-      `;
+      </div>`;
       document.getElementById("wbi-trig-sel")?.addEventListener("change", (e) => {
         wbState.triggerMode = e.target.value;
         syncWorkbenchVisuals();
@@ -952,7 +1027,7 @@
         renderWorkbenchInspector();
       });
     } else if (node === "condition") {
-      wbInspector.innerHTML = `
+      wbInspector.innerHTML = `<div class="wb-inspector-inner">
         <div>
           <div class="wbi-head">
             <div class="wbi-title-wrap">
@@ -980,7 +1055,7 @@
           </div>
         </div>
         <div class="wbi-foot">Checks official live notes before launching any game — skips low-stamina titles automatically.</div>
-      `;
+      </div>`;
       wbInspector.querySelectorAll("[data-sim-resin]").forEach((b) => {
         b.addEventListener("click", () => {
           wbState.resin = Number(b.getAttribute("data-sim-resin"));
@@ -990,7 +1065,7 @@
       });
     } else if (node === "genshin") {
       const isCustom = wbState.giDomain !== "Faded Theater (Whimsy)" || !wbState.giCondense;
-      wbInspector.innerHTML = `
+      wbInspector.innerHTML = `<div class="wb-inspector-inner">
         <div>
           <div class="wbi-head">
             <div class="wbi-title-wrap">
@@ -1025,7 +1100,7 @@
           </div>
         </div>
         <div class="wbi-foot">Original BetterGI config is backed up before the run and restored automatically on exit.</div>
-      `;
+      </div>`;
       document.getElementById("wbi-gi-sel")?.addEventListener("change", (e) => {
         wbState.giDomain = e.target.value;
         syncWorkbenchVisuals();
@@ -1044,7 +1119,7 @@
       });
     } else if (node === "hsr") {
       const isCustom = wbState.hsrWeeklyDU || wbState.hsrStage !== "Path of Dreamdive";
-      wbInspector.innerHTML = `
+      wbInspector.innerHTML = `<div class="wb-inspector-inner">
         <div>
           <div class="wbi-head">
             <div class="wbi-title-wrap">
@@ -1079,7 +1154,7 @@
           </div>
         </div>
         <div class="wbi-foot">Per-routine overrides let you enable weekly clears on Sundays without changing your weekday config.</div>
-      `;
+      </div>`;
       document.getElementById("wbi-hsr-sel")?.addEventListener("change", (e) => {
         wbState.hsrStage = e.target.value;
         syncWorkbenchVisuals();
@@ -1097,7 +1172,7 @@
         renderWorkbenchInspector();
       });
     } else {
-      wbInspector.innerHTML = `
+      wbInspector.innerHTML = `<div class="wb-inspector-inner">
         <div>
           <div class="wbi-head">
             <div class="wbi-title-wrap">
@@ -1127,7 +1202,7 @@
           </div>
         </div>
         <div class="wbi-foot">Always sends your Discord summary &amp; saves completion captures before sleeping or shutting down.</div>
-      `;
+      </div>`;
       document.getElementById("wbi-end-sel")?.addEventListener("change", (e) => {
         wbState.endAction = e.target.value;
         syncWorkbenchVisuals();
@@ -1238,9 +1313,10 @@
   };
 
   let activePityGame = "genshin";
+  let lastPityVal = 64;
   const pityPanelEl = document.getElementById("pity-panel");
 
-  function renderPityPanel() {
+  function renderPityPanel(animate = false) {
     if (!pityPanelEl) return;
     const d = PITY_DATA[activePityGame] || PITY_DATA.genshin;
     const pct = Math.round((d.pity / d.max) * 100);
@@ -1256,19 +1332,19 @@
       </div>
       <div>
         <div class="pity-counter-row">
-          <span class="pity-big mono tabular">${d.pity} <span style="font-size: 16px; color: var(--text-muted)">/ ${d.max}</span></span>
+          <span class="pity-big mono tabular"><span id="pity-num-val">${animate && !prefersReducedMotion ? lastPityVal : d.pity}</span> <span style="font-size: 16px; color: var(--text-muted)">/ ${d.max}</span></span>
           <span class="pity-soft-note">${d.softNote}</span>
         </div>
         <div class="pity-track" style="margin-top: 8px">
-          <div class="pity-fill" style="width: ${pct}%; background: ${d.accent}"></div>
+          <div class="pity-fill" id="pity-fill-bar" style="width: ${animate && !prefersReducedMotion ? Math.round((lastPityVal / d.max) * 100) : pct}%; background: ${d.accent}"></div>
           <div class="pity-soft-mark" style="left: ${softPct}%" title="Soft pity starts at 74"></div>
         </div>
       </div>
       <div class="endgame-strip">
         ${d.endgame
           .map(
-            (e) => `
-            <div class="eg-cell">
+            (e, idx) => `
+            <div class="eg-cell" style="animation: listItemIn 260ms var(--ease-out) ${idx * 35}ms both">
               <div class="eg-name">${e.name}</div>
               <div class="eg-score mono tabular">${e.score}</div>
               <div class="eg-time">${e.time}</div>
@@ -1278,11 +1354,33 @@
           .join("")}
       </div>
     `;
+
+    if (animate && !prefersReducedMotion) {
+      const from = lastPityVal;
+      const to = d.pity;
+      const start = performance.now();
+      const dur = 280;
+      const numEl = document.getElementById("pity-num-val");
+      const fillEl = document.getElementById("pity-fill-bar");
+      requestAnimationFrame(() => {
+        if (fillEl) fillEl.style.width = `${pct}%`;
+      });
+      function step(now) {
+        const p = Math.min(1, (now - start) / dur);
+        const eased = 1 - Math.pow(1 - p, 3);
+        if (numEl) numEl.textContent = String(Math.round(from + (to - from) * eased));
+        if (p < 1) requestAnimationFrame(step);
+      }
+      requestAnimationFrame(step);
+    }
+    lastPityVal = d.pity;
   }
 
   document.querySelectorAll("[data-pity-game]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      activePityGame = btn.getAttribute("data-pity-game") || "genshin";
+      const next = btn.getAttribute("data-pity-game") || "genshin";
+      if (next === activePityGame) return;
+      activePityGame = next;
       const seg = btn.closest(".seg-control");
       seg?.querySelectorAll("button").forEach((b) => {
         const on = b === btn;
@@ -1290,10 +1388,10 @@
         b.setAttribute("aria-selected", String(on));
       });
       positionSegThumb(seg, false);
-      renderPityPanel();
+      renderPityPanel(true);
     });
   });
-  renderPityPanel();
+  renderPityPanel(false);
 
   /* Dedicated Web Check-ins & 1-Click Redeem Codes Showcase */
   const CHECKINS = [
@@ -1317,10 +1415,10 @@
   const codeForm = document.getElementById("code-form");
   const codeInput = document.getElementById("custom-code-input");
 
-  function renderCheckins() {
+  function renderCheckins(justClaimedId = null) {
     if (!checkinListEl) return;
     checkinListEl.innerHTML = CHECKINS.map((c) => `
-      <div class="rw-row ${c.claimed ? "is-claimed" : ""}">
+      <div class="rw-row ${c.claimed ? "is-claimed" : ""} ${c.id === justClaimedId ? "is-just-claimed" : ""}">
         <div class="rw-left">
           <img src="${c.icon}" alt="" class="rw-icon" />
           <div>
@@ -1344,10 +1442,10 @@
     }
   }
 
-  function renderCodes() {
+  function renderCodes(justRedeemedCode = null) {
     if (!codesListEl) return;
     codesListEl.innerHTML = CODES.map((c) => `
-      <div class="rw-row ${c.redeemed ? "is-claimed" : ""}">
+      <div class="rw-row ${c.redeemed ? "is-claimed" : ""} ${c.code === justRedeemedCode ? "is-just-claimed" : ""}">
         <div class="rw-left">
           <img src="${c.icon}" alt="" class="rw-icon" />
           <div>
@@ -1376,8 +1474,8 @@
       CHECKINS.forEach((c, i) => {
         window.setTimeout(() => {
           c.claimed = true;
-          renderCheckins();
-        }, prefersReducedMotion ? 0 : i * 160);
+          renderCheckins(c.id);
+        }, prefersReducedMotion ? 0 : i * 150);
       });
     });
   }
@@ -1393,8 +1491,8 @@
       CODES.forEach((c, i) => {
         window.setTimeout(() => {
           c.redeemed = true;
-          renderCodes();
-        }, prefersReducedMotion ? 0 : i * 200);
+          renderCodes(c.code);
+        }, prefersReducedMotion ? 0 : i * 180);
       });
     });
   }
@@ -1403,7 +1501,13 @@
     codeForm.addEventListener("submit", (e) => {
       e.preventDefault();
       const val = codeInput.value.trim().toUpperCase();
-      if (!val) return;
+      if (!val) {
+        codeInput.classList.remove("is-shake");
+        void codeInput.offsetWidth;
+        codeInput.classList.add("is-shake");
+        codeInput.focus();
+        return;
+      }
       const existing = CODES.find((c) => c.code === val);
       if (existing) {
         existing.redeemed = true;
@@ -1417,7 +1521,7 @@
         if (CODES.length > 4) CODES.pop();
       }
       codeInput.value = "";
-      renderCodes();
+      renderCodes(val);
     });
   }
 

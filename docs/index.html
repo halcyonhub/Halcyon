@@ -6,8 +6,34 @@
     <title>Halcyon — Wake up to finished gacha dailies</title>
     <meta
       name="description"
-      content="Halcyon is a cozy, lightweight Windows companion hub that runs your gacha bots, lets you build visual routines without scripting, tracks stamina & 5★ pity, auto-claims web check-ins and redeem codes, and pings your Discord when done."
+      content="A cozy, lightweight Windows hub for Genshin, Star Rail, ZZZ, Endfield, Arknights & NIKKE — visual routines, live stamina & 5★ pity, daily web check-ins, and 1-click redeem codes."
     />
+    <meta name="theme-color" content="#d6b46a" />
+
+    <!-- Open Graph / Discord Rich Embed -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Halcyon" />
+    <meta property="og:url" content="https://zequen.github.io/Halcyon/" />
+    <meta property="og:title" content="Halcyon — Wake up to finished dailies" />
+    <meta
+      property="og:description"
+      content="A cozy, lightweight Windows hub for 6 gacha games — visual routines, live stamina & 5★ pity, auto web check-ins, 1-click redeem codes, and Discord summaries."
+    />
+    <meta property="og:image" content="https://zequen.github.io/Halcyon/assets/og-card.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Halcyon — Wake up to finished dailies. Cozy dark Windows hub for 6 gacha games." />
+
+    <!-- Twitter / X Large Image Card (also enables large banner embed in Discord) -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Halcyon — Wake up to finished dailies" />
+    <meta
+      name="twitter:description"
+      content="Visual routines, live stamina & 5★ pity, daily web check-ins, and 1-click redeem codes — in one lightweight Windows hub."
+    />
+    <meta name="twitter:image" content="https://zequen.github.io/Halcyon/assets/og-card.png" />
+
     <link rel="icon" type="image/svg+xml" href="./halcyon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -88,14 +114,27 @@
         </nav>
 
         <div class="topbar-actions">
-          <a class="nav-github" href="https://github.com/zequen/Halcyon" target="_blank" rel="noopener noreferrer">GitHub</a>
-          <a class="btn btn-primary btn-sm nav-dl" href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.1.5.1_x64-setup.exe" target="_blank" rel="noopener noreferrer">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-              <polyline points="7 10 12 15 17 10"></polyline>
-              <line x1="12" y1="15" x2="12" y2="3"></line>
+          <a
+            class="nav-github"
+            href="#download"
+            data-release-role="repo"
+            data-released-href="https://github.com/zequen/Halcyon"
+            data-released-label="GitHub"
+            data-unreleased-label="GitHub (Soon)"
+          >GitHub (Soon)</a>
+          <a
+            class="btn btn-primary btn-sm nav-dl"
+            href="#download"
+            data-release-role="install"
+            data-released-href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.1.5.1_x64-setup.exe"
+            data-released-label="Download"
+            data-unreleased-label="Coming soon"
+          >
+            <svg class="btn-icon-dl" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"></circle>
+              <polyline points="12 7 12 12 15 14"></polyline>
             </svg>
-            <span>Download</span>
+            <span class="btn-label">Coming soon</span>
           </a>
           <button type="button" class="burger-btn" id="burger-btn" aria-label="Open menu" aria-expanded="false" aria-controls="mobile-menu">
             <span class="burger-lines" aria-hidden="true">
@@ -117,8 +156,22 @@
             <a href="#performance" style="--i: 3">Performance</a>
             <a href="#faq" style="--i: 4">FAQ</a>
             <div class="mobile-menu-cta" style="--i: 5">
-              <a class="btn btn-primary" href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.1.5.1_x64-setup.exe" target="_blank" rel="noopener noreferrer">Download for Windows</a>
-              <a class="btn btn-secondary" href="https://github.com/zequen/Halcyon" target="_blank" rel="noopener noreferrer">GitHub</a>
+              <a
+                class="btn btn-primary"
+                href="#download"
+                data-release-role="install"
+                data-released-href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.1.5.1_x64-setup.exe"
+                data-released-label="Download for Windows"
+                data-unreleased-label="Coming soon"
+              ><span class="btn-label">Coming soon</span></a>
+              <a
+                class="btn btn-secondary"
+                href="#download"
+                data-release-role="repo"
+                data-released-href="https://github.com/zequen/Halcyon"
+                data-released-label="GitHub"
+                data-unreleased-label="GitHub (Soon)"
+              >GitHub (Soon)</a>
             </div>
           </div>
         </div>
@@ -146,13 +199,19 @@
             </p>
 
             <div class="hero-actions hero-stagger" style="--d: 105ms">
-              <a class="btn btn-primary btn-lg" href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.1.5.1_x64-setup.exe" target="_blank" rel="noopener noreferrer">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                  <polyline points="7 10 12 15 17 10"></polyline>
-                  <line x1="12" y1="15" x2="12" y2="3"></line>
+              <a
+                class="btn btn-primary btn-lg"
+                href="#download"
+                data-release-role="install"
+                data-released-href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.1.5.1_x64-setup.exe"
+                data-released-label="Download for Windows"
+                data-unreleased-label="Coming soon for Windows"
+              >
+                <svg class="btn-icon-dl" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"></circle>
+                  <polyline points="12 7 12 12 15 14"></polyline>
                 </svg>
-                <span>Download for Windows</span>
+                <span class="btn-label">Coming soon for Windows</span>
               </a>
               <a class="btn btn-secondary btn-lg" href="#games">
                 <span>See supported games</span>
@@ -629,7 +688,13 @@
 
           <p class="perf-footnote">
             * Halcyon is a 9.5 MB native hub (Tauri v2 + Rust + Windows WebView2) that orchestrates whichever community bots you enable sequentially rather than replacing their disk space.
-            <a href="https://github.com/zequen/Halcyon/blob/main/docs/PERFORMANCE.md" target="_blank" rel="noopener noreferrer">Read the full benchmark table &amp; methodology →</a>
+            <a
+              href="#performance"
+              data-release-role="repo"
+              data-released-href="https://github.com/zequen/Halcyon/blob/main/docs/PERFORMANCE.md"
+              data-released-label="Read the full benchmark table &amp; methodology →"
+              data-unreleased-label="Full benchmark study publishes at launch →"
+            >Full benchmark study publishes at launch →</a>
           </p>
         </div>
       </section>
@@ -786,30 +851,38 @@
             <span class="glow-cta-wrap">
               <a
                 class="horizon-btn"
-                href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.1.5.1_x64-setup.exe"
-                target="_blank"
-                rel="noopener noreferrer"
+                href="#download"
+                data-release-role="install"
+                data-released-href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.1.5.1_x64-setup.exe"
+                data-released-label="Download Setup (.exe)"
+                data-unreleased-label="Coming soon for Windows"
               >
-                <span>Download Setup (.exe)</span>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                  <polyline points="7 10 12 15 17 10"></polyline>
-                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                <span class="btn-label">Coming soon for Windows</span>
+                <svg class="btn-icon-dl" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"></circle>
+                  <polyline points="12 7 12 12 15 14"></polyline>
                 </svg>
               </a>
             </span>
             <a
               class="horizon-btn is-ghost"
-              href="https://github.com/zequen/Halcyon/releases/latest"
-              target="_blank"
-              rel="noopener noreferrer"
+              href="#download"
+              data-release-role="releases"
+              data-released-href="https://github.com/zequen/Halcyon/releases/latest"
+              data-released-label="All releases &amp; MSI"
+              data-unreleased-label="GitHub repo · Soon"
             >
-              <span>All releases &amp; MSI</span>
+              <span class="btn-label">GitHub repo · Soon</span>
             </a>
           </div>
 
-          <div class="download-meta mono">
-            Halcyon v0.1.5.1 · 9.5 MB NSIS Installer · Windows 10 / 11 (x64) · AGPL-3.0
+          <div
+            class="download-meta mono"
+            data-release-meta
+            data-released-text="Halcyon v0.1.5.1 · 9.5 MB NSIS Installer · Windows 10 / 11 (x64) · AGPL-3.0"
+            data-unreleased-text="Unreleased preview · 9.5 MB NSIS Installer · Windows 10 / 11 (x64) · AGPL-3.0"
+          >
+            Unreleased preview · 9.5 MB NSIS Installer · Windows 10 / 11 (x64) · AGPL-3.0
           </div>
         </div>
       </section>
@@ -853,11 +926,11 @@
             <div>
               <h4>Project</h4>
               <ul>
-                <li><a href="https://github.com/zequen/Halcyon" target="_blank" rel="noopener noreferrer">GitHub</a></li>
-                <li><a href="https://github.com/zequen/Halcyon/releases" target="_blank" rel="noopener noreferrer">Releases</a></li>
-                <li><a href="https://github.com/zequen/Halcyon/blob/main/docs/PERFORMANCE.md" target="_blank" rel="noopener noreferrer">Performance study</a></li>
-                <li><a href="https://github.com/zequen/Halcyon/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0 License</a></li>
-                <li><a href="https://github.com/zequen/Halcyon/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">Third-party notices</a></li>
+                <li><a href="#download" data-release-role="repo" data-released-href="https://github.com/zequen/Halcyon" data-released-label="GitHub" data-unreleased-label="GitHub (Private until launch)">GitHub (Private until launch)</a></li>
+                <li><a href="#download" data-release-role="releases" data-released-href="https://github.com/zequen/Halcyon/releases" data-released-label="Releases" data-unreleased-label="Releases (Coming soon)">Releases (Coming soon)</a></li>
+                <li><a href="#performance" data-release-role="repo" data-released-href="https://github.com/zequen/Halcyon/blob/main/docs/PERFORMANCE.md" data-released-label="Performance study" data-unreleased-label="Performance study (Soon)">Performance study (Soon)</a></li>
+                <li><a href="#download" data-release-role="repo" data-released-href="https://github.com/zequen/Halcyon/blob/main/LICENSE" data-released-label="AGPL-3.0 License" data-unreleased-label="AGPL-3.0 License">AGPL-3.0 License</a></li>
+                <li><a href="#download" data-release-role="repo" data-released-href="https://github.com/zequen/Halcyon/blob/main/THIRD_PARTY_NOTICES.md" data-released-label="Third-party notices" data-unreleased-label="Third-party notices">Third-party notices</a></li>
               </ul>
             </div>
           </div>
@@ -881,6 +954,9 @@
         </div>
       </div>
     </footer>
+
+    <!-- Cozy Dark Toast Notification -->
+    <div class="site-toast" id="site-toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
     <script src="./app.js" defer></script>
   </body>
