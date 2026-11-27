@@ -1,8 +1,9 @@
 [package]
 name = "halcyon"
 version = "0.1.4"
-description = "A Tauri App"
-authors = ["you"]
+description = "Unified Windows gacha launcher and automation hub"
+authors = ["zequen"]
+license = "MIT"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
