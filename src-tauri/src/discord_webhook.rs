@@ -344,3 +344,48 @@ pub async fn test_discord_webhook(url: Option<String>) -> Result<String, String>
     .await
     .map_err(|e| format!("Task failed: {e}"))?
 }
+
+#[tauri::command]
+pub async fn send_stamina_alert(
+    game: String,
+    resource_name: String,
+    current: i32,
+    max: i32,
+    recovery_sec: i64,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = load_config_sync();
+        if !cfg.enabled || cfg.url.trim().is_empty() {
+            return Ok(false);
+        }
+        let eta = if recovery_sec <= 0 || current >= max {
+            "Capped now".to_string()
+        } else {
+            let h = recovery_sec / 3600;
+            let m = (recovery_sec % 3600) / 60;
+            if h > 0 {
+                format!("Full in {h}h {m}m")
+            } else {
+                format!("Full in {m}m")
+            }
+        };
+        let pct = if max > 0 {
+            ((current as f64 / max as f64) * 100.0).round() as i32
+        } else {
+            100
+        };
+        let payload = json!({
+            "username": "Halcyon",
+            "embeds": [{
+                "title": format!("{game} · {resource_name} near cap"),
+                "description": format!("**{current} / {max}** ({pct}%) — {eta}"),
+                "color": 0xD6B46A,
+                "footer": { "text": "Halcyon Stamina Alert" }
+            }]
+        });
+        post_webhook_payload(&cfg.url, &payload, None)?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}

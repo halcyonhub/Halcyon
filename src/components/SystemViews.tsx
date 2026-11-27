@@ -24,6 +24,7 @@ import {
   readScreenshotBase64,
   setSchedule,
   type BotUpdateInfo,
+  type HalcyonUpdateInfo,
   type RunHistoryResponse,
   type RunRecord,
   type ScheduleInfo,
@@ -244,6 +245,74 @@ export function HistoryView({
     [filteredShots]
   );
 
+  const stats = useMemo(() => {
+    const runs = history.runs;
+    const now = new Date();
+    const sevenDaysAgo = now.getTime() - 7 * 86400_000;
+
+    // Consecutive local days with at least one successful run
+    const successDays = new Set<string>();
+    let recentTotal = 0;
+    let recentPassed = 0;
+    let durSum = 0;
+    let durCount = 0;
+
+    for (const run of runs) {
+      const ts = run.timestamp ? new Date(run.timestamp) : null;
+      const hasSuccess =
+        run.exit_code === 0 &&
+        (run.results.length === 0 ||
+          run.results.some((r) => r.status === "success"));
+
+      if (ts && !Number.isNaN(ts.getTime())) {
+        if (hasSuccess) {
+          const key = `${ts.getFullYear()}-${String(ts.getMonth() + 1).padStart(
+            2,
+            "0"
+          )}-${String(ts.getDate()).padStart(2, "0")}`;
+          successDays.add(key);
+        }
+        if (ts.getTime() >= sevenDaysAgo) {
+          recentTotal += 1;
+          if (hasSuccess) recentPassed += 1;
+        }
+      }
+
+      const runSec = run.results.reduce((acc, r) => acc + (r.duration_sec ?? 0), 0);
+      if (runSec > 0) {
+        durSum += runSec;
+        durCount += 1;
+      }
+    }
+
+    let streak = 0;
+    const cursor = new Date(now);
+    const fmt = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+        d.getDate()
+      ).padStart(2, "0")}`;
+    // Allow streak to start from today OR yesterday (if today's run hasn't happened yet)
+    if (!successDays.has(fmt(cursor))) {
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    while (successDays.has(fmt(cursor))) {
+      streak += 1;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+
+    const passRate =
+      recentTotal > 0 ? Math.round((recentPassed / recentTotal) * 100) : null;
+    const avgDuration = durCount > 0 ? durSum / durCount : 0;
+
+    return {
+      streak,
+      passRate,
+      recentTotal,
+      avgDuration,
+      totalRuns: runs.length,
+    };
+  }, [history.runs]);
+
   return (
     <div className="flex-1 overflow-y-auto px-7 py-6 animate-panel-enter">
       {/* Header row with Runs | Captures view switcher separated from filters below */}
@@ -277,6 +346,45 @@ export function HistoryView({
           </button>
         </div>
       </div>
+
+      {/* Compact History Summary Strip */}
+      {history.runs.length > 0 && (
+        <div className="mt-4 surface-card rounded-xl grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-subtle)] overflow-hidden">
+          <div className="px-4 py-3">
+            <div className="text-[11px] text-[var(--text-subtle)]">Daily streak</div>
+            <div className="tabular-nums-ui mt-0.5 text-[16px] font-semibold text-[var(--text-primary)]">
+              {stats.streak} {stats.streak === 1 ? "day" : "days"}
+            </div>
+          </div>
+          <div className="px-4 py-3">
+            <div className="text-[11px] text-[var(--text-subtle)]">7-day pass rate</div>
+            <div
+              className={cn(
+                "tabular-nums-ui mt-0.5 text-[16px] font-semibold",
+                stats.passRate === null
+                  ? "text-[var(--text-muted)]"
+                  : stats.passRate >= 85
+                  ? "text-[#82be90]"
+                  : "text-[#d6b46a]"
+              )}
+            >
+              {stats.passRate !== null ? `${stats.passRate}%` : "—"}
+            </div>
+          </div>
+          <div className="px-4 py-3">
+            <div className="text-[11px] text-[var(--text-subtle)]">Avg run duration</div>
+            <div className="tabular-nums-ui mt-0.5 text-[16px] font-semibold text-[var(--text-primary)]">
+              {stats.avgDuration > 0 ? formatDuration(stats.avgDuration) : "—"}
+            </div>
+          </div>
+          <div className="px-4 py-3">
+            <div className="text-[11px] text-[var(--text-subtle)]">Logged runs</div>
+            <div className="tabular-nums-ui mt-0.5 text-[16px] font-semibold text-[var(--text-primary)]">
+              {stats.totalRuns}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Dedicated filter bar: search + game filter pills */}
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
@@ -878,6 +986,7 @@ function ReleaseNotesBody({
 
 interface UpdatesViewProps {
   updates: BotUpdateInfo[] | null;
+  halcyonUpdate?: HalcyonUpdateInfo | null;
   checking: boolean;
   autoTranslate: boolean;
   botUpdateMethod: "silent" | "launcher";
@@ -887,6 +996,7 @@ interface UpdatesViewProps {
 
 export function UpdatesView({
   updates,
+  halcyonUpdate,
   checking,
   autoTranslate,
   botUpdateMethod,
@@ -1137,38 +1247,63 @@ export function UpdatesView({
         </div>
 
         {/* Halcyon App status card */}
-        <section className="surface-card mt-5 rounded-xl px-4 py-3.5 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <HalcyonLogo size={32} />
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-brand text-[14.5px] font-semibold text-[var(--text-primary)]">
-                  Halcyon
-                </span>
-                <span className="font-mono-tech text-[11.5px] text-[var(--text-muted)]">
-                  v0.1.0
-                </span>
+        <section className="surface-card mt-5 rounded-xl overflow-hidden">
+          <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <HalcyonLogo size={32} />
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-brand text-[14.5px] font-semibold text-[var(--text-primary)]">
+                    Halcyon
+                  </span>
+                  <span className="font-mono-tech text-[11.5px] text-[var(--text-muted)]">
+                    v{halcyonUpdate?.current_version ?? "0.1.4"}
+                  </span>
+                </div>
+                <div className="text-[12px] text-[var(--text-subtle)]">
+                  {halcyonUpdate?.update_available && halcyonUpdate.latest_version
+                    ? `v${halcyonUpdate.latest_version} available on GitHub Releases`
+                    : halcyonUpdate?.error
+                    ? halcyonUpdate.error
+                    : "Desktop hub · GitHub Releases"}
+                </div>
               </div>
-              <div className="text-[12px] text-[var(--text-subtle)]">
-                Desktop hub · Local development build
-              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {halcyonUpdate?.update_available ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#d6b46a]/30 bg-[#d6b46a]/12 px-2.5 py-0.5 text-[11.5px] text-[#d6b46a]">
+                  <Download className="h-3 w-3" />
+                  v{halcyonUpdate.latest_version} ready
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#82be90]/25 bg-[#82be90]/10 px-2.5 py-0.5 text-[11.5px] text-[#82be90]">
+                  <CheckCircle2 className="h-3 w-3" />
+                  Up to date
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  handleOpenRelease(halcyonUpdate?.release_url ?? HALCYON_GITHUB_URL)
+                }
+                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              >
+                <span>{halcyonUpdate?.update_available ? "Download" : "GitHub"}</span>
+                <ExternalLink className="h-3 w-3" />
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#82be90]/25 bg-[#82be90]/10 px-2.5 py-0.5 text-[11.5px] text-[#82be90]">
-              <CheckCircle2 className="h-3 w-3" />
-              Up to date
-            </span>
-            <button
-              type="button"
-              onClick={() => handleOpenRelease(HALCYON_GITHUB_URL)}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-            >
-              <span>GitHub</span>
-              <ExternalLink className="h-3 w-3" />
-            </button>
-          </div>
+          {halcyonUpdate?.update_available && halcyonUpdate.release_notes && (
+            <div className="border-t border-[var(--border-subtle)] px-4 pb-4 pt-3">
+              <ReleaseNotesBody
+                text={halcyonUpdate.release_notes}
+                accent="#d6b46a"
+                onOpenUrl={handleOpenRelease}
+              />
+            </div>
+          )}
         </section>
 
         {/* Bot Releases */}

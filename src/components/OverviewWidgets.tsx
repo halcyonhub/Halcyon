@@ -19,6 +19,7 @@ import {
   RotateCcw,
   Trash2,
   CalendarCheck,
+  Trophy,
 } from "lucide-react";
 import { DitherTexture } from "./DitherTexture";
 import { SegmentedControl } from "./SegmentedControl";
@@ -29,6 +30,7 @@ import type {
   ArknightsNotesResponse,
   BotUpdateInfo,
   EndfieldNotesResponse,
+  EndgameSummaryResponse,
   EnvironmentScan,
   HoyolabCheckinStatus,
   HoyolabNotesResponse,
@@ -45,6 +47,7 @@ export type OverviewWidgetId =
   | "game_arknights"
   | "game_nikke"
   | "stamina_tracker"
+  | "endgame_tracker"
   | "daily_checkins"
   | "quick_routines"
   | "reset_countdowns"
@@ -170,15 +173,28 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   {
     id: "stamina_tracker",
     title: "Stamina, Resin & Sanity",
-    description: "Live Resin, Trailblaze Power, Battery Charge, and Endfield Sanity progress bars with recovery timers.",
+    description: "Live Resin, Trailblaze Power, Battery Charge, and Endfield/Arknights Sanity progress bars with recovery timers.",
     category: "Games & Stats",
     defaultW: 3,
-    defaultH: 1,
+    defaultH: 2,
     minW: 2,
     maxW: 6,
     minH: 1,
-    maxH: 2,
+    maxH: 3,
     accent: "#75a3cf",
+  },
+  {
+    id: "endgame_tracker",
+    title: "Endgame & Resets",
+    description: "Live Spiral Abyss, Imaginarium Theater, MoC, Pure Fiction, Apocalyptic Shadow, Shiyu, Deadly Assault & Annihilation clear progress and reset timers.",
+    category: "Games & Stats",
+    defaultW: 3,
+    defaultH: 2,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 3,
+    accent: "#d6b46a",
   },
   {
     id: "daily_checkins",
@@ -307,6 +323,8 @@ export function widgetIcon(id: OverviewWidgetId) {
       return Gamepad2;
     case "stamina_tracker":
       return Sparkles;
+    case "endgame_tracker":
+      return Trophy;
     case "daily_checkins":
       return CalendarCheck;
     case "quick_routines":
@@ -619,35 +637,35 @@ export function StaminaTrackerWidget({
         </button>
       </div>
 
-      <div className="space-y-2.5 flex-1 overflow-y-auto pr-0.5">
+      <div className="space-y-2 flex-1 overflow-y-auto pr-0.5">
         {rows.map((r) => {
           const meta = GAMES[r.id];
           const pct = Math.min(100, Math.round((r.cur / Math.max(1, r.max)) * 100));
           return (
             <div key={r.id}>
-              <div className="flex items-center justify-between text-[11.5px]">
-                <span className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+              <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                <span className="flex items-center gap-1.5 font-medium text-[var(--text-primary)] min-w-0">
                   <span
-                    className="h-1.5 w-1.5 rounded-full"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
                     style={{ backgroundColor: meta.accent }}
                   />
-                  <span>{meta.shortName}</span>
-                  <span className="tabular-nums-ui text-[10.5px] font-normal text-[var(--text-subtle)]">
+                  <span className="truncate">{meta.shortName}</span>
+                  <span className="tabular-nums-ui text-[10.5px] font-normal text-[var(--text-subtle)] truncate">
                     · {r.extra}
                   </span>
                 </span>
-                <span className="tabular-nums-ui text-[11.5px] font-medium text-[var(--text-secondary)]">
-                  {r.cur}/{r.max}
+                <span className="tabular-nums-ui shrink-0 text-[11px] text-[var(--text-secondary)]">
+                  <span className="font-medium">{r.cur}/{r.max}</span>
+                  <span className="ml-1.5 text-[10px] text-[var(--text-subtle)]">
+                    {r.eta}
+                  </span>
                 </span>
               </div>
-              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-sidebar)]">
+              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-sidebar)]">
                 <div
                   className="h-full rounded-full transition-[width] duration-300"
                   style={{ width: `${pct}%`, backgroundColor: meta.accent }}
                 />
-              </div>
-              <div className="tabular-nums-ui mt-0.5 text-right text-[10.5px] text-[var(--text-subtle)]">
-                {r.eta}
               </div>
             </div>
           );
@@ -1393,6 +1411,190 @@ export function DailyCheckinsWidget({
                     {busy ? "Claiming..." : "Claim"}
                   </button>
                 )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function formatEndgameResetCountdown(endTimeSec: number): {
+  label: string;
+  urgent: boolean;
+} {
+  if (!endTimeSec || endTimeSec <= 0) {
+    return { label: "—", urgent: false };
+  }
+  const diffSec = endTimeSec - Math.floor(Date.now() / 1000);
+  if (diffSec <= 0) {
+    return { label: "Resetting", urgent: true };
+  }
+  const days = Math.floor(diffSec / 86400);
+  const hours = Math.floor((diffSec % 86400) / 3600);
+  const mins = Math.floor((diffSec % 3600) / 60);
+  if (days > 0) {
+    return { label: `${days}d ${hours}h left`, urgent: days < 2 };
+  }
+  if (hours > 0) {
+    return { label: `${hours}h ${mins}m left`, urgent: true };
+  }
+  return { label: `${mins}m left`, urgent: true };
+}
+
+function nextMondayResetUnixSec(utcOffsetHours: number): number {
+  const nowMs = Date.now();
+  const offsetMs = utcOffsetHours * 3600_000;
+  const serverNow = new Date(nowMs + offsetMs);
+  const day = serverNow.getUTCDay(); // 0=Sun, 1=Mon
+  const daysUntilMon = (8 - day) % 7;
+  const target = new Date(
+    Date.UTC(
+      serverNow.getUTCFullYear(),
+      serverNow.getUTCMonth(),
+      serverNow.getUTCDate() + daysUntilMon,
+      4,
+      0,
+      0
+    )
+  );
+  if (target.getTime() <= serverNow.getTime()) {
+    target.setUTCDate(target.getUTCDate() + 7);
+  }
+  return Math.floor((target.getTime() - offsetMs) / 1000);
+}
+
+export function EndgameTrackerWidget({
+  endgame,
+  arknightsNotes,
+  syncing,
+  onRefresh,
+  onOpenSettings,
+}: {
+  endgame?: EndgameSummaryResponse | null;
+  arknightsNotes?: ArknightsNotesResponse | null;
+  syncing?: boolean;
+  onRefresh?: () => void;
+  onOpenSettings: () => void;
+}) {
+  const combinedModes = [...(endgame?.modes ?? [])];
+  if (
+    arknightsNotes?.connected &&
+    arknightsNotes.note &&
+    (arknightsNotes.note.weekly_orundum_max ?? 0) > 0
+  ) {
+    const cur = arknightsNotes.note.weekly_orundum_current ?? 0;
+    const max = arknightsNotes.note.weekly_orundum_max ?? 1800;
+    combinedModes.push({
+      id: "ak_annihilation",
+      game: "Arknights",
+      name: "Weekly Annihilation",
+      progress: cur,
+      max_progress: max,
+      progress_label: `${cur} / ${max}`,
+      detail: "Orundum weekly cap",
+      end_time: nextMondayResetUnixSec(-7),
+      cleared: cur >= max,
+    });
+  }
+
+  return (
+    <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
+      <div className="flex items-center justify-between gap-2 mb-2.5 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <Trophy className="h-3.5 w-3.5 text-[#d6b46a] shrink-0" />
+          <h3 className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+            Endgame &amp; resets
+          </h3>
+        </div>
+        {onRefresh && (
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={onRefresh}
+            title="Refresh endgame status"
+            className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+          >
+            <RefreshCw className={cn("h-3 w-3", syncing ? "animate-spin" : "")} />
+          </button>
+        )}
+      </div>
+
+      {combinedModes.length === 0 ? (
+        <div className="flex flex-1 flex-col items-center justify-center text-center px-2">
+          <p className="text-[12px] text-[var(--text-muted)]">
+            Connect HoYoLAB or Yostar Passport to track Spiral Abyss, MoC, Pure Fiction, Shiyu Defense &amp; reset timers.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="btn-press mt-2.5 inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <span>Open Game Accounts</span>
+            <ArrowUpRight className="h-3 w-3" />
+          </button>
+        </div>
+      ) : (
+        <div className="flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto pr-0.5">
+          {combinedModes.map((mode) => {
+            const meta = GAMES[mode.game];
+            const reset = formatEndgameResetCountdown(mode.end_time);
+            const pct =
+              mode.max_progress > 0
+                ? Math.min(100, Math.round((mode.progress / mode.max_progress) * 100))
+                : 0;
+            return (
+              <div
+                key={mode.id}
+                className="flex items-center justify-between gap-2.5 py-2 text-[11.5px]"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: meta?.accent ?? "#9e9890" }}
+                    />
+                    <span className="font-medium text-[var(--text-primary)] truncate">
+                      {mode.name}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-2 text-[10.5px] text-[var(--text-subtle)]">
+                    <span className="truncate">{mode.detail}</span>
+                    <span
+                      className={cn(
+                        "tabular-nums-ui shrink-0",
+                        !mode.cleared && reset.urgent
+                          ? "text-[#d6b46a]"
+                          : "text-[var(--text-subtle)]"
+                      )}
+                    >
+                      · {reset.label}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="hidden sm:block h-1.5 w-10 overflow-hidden rounded-full bg-[var(--bg-sidebar)]">
+                    <div
+                      className="h-full rounded-full"
+                      style={{
+                        width: `${pct}%`,
+                        backgroundColor: mode.cleared
+                          ? "#82be90"
+                          : meta?.accent ?? "#d6b46a",
+                      }}
+                    />
+                  </div>
+                  <span
+                    className={cn(
+                      "tabular-nums-ui text-[11px] font-medium min-w-[66px] text-right",
+                      mode.cleared ? "text-[#82be90]" : "text-[var(--text-secondary)]"
+                    )}
+                  >
+                    {mode.progress_label}
+                  </span>
+                </div>
               </div>
             );
           })}

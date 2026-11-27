@@ -180,6 +180,10 @@ pub struct ArknightsNote {
     pub base_drones: i64,
     pub base_drones_max: i64,
     #[serde(default)]
+    pub weekly_orundum_current: i64,
+    #[serde(default)]
+    pub weekly_orundum_max: i64,
+    #[serde(default)]
     pub projected_while_playing: bool,
 }
 
@@ -696,6 +700,10 @@ fn sync_live_account(stored: &StoredArknights) -> Result<(ArknightsAccount, Arkn
     };
     let base_drones = (labor_base + drones_gained).min(labor_max);
 
+    // Weekly Annihilation Orundum cap
+    let weekly_orundum_current = json_i64(user.pointer("/campaignsV2/campaignCurrentFee"));
+    let weekly_orundum_max = json_i64(user.pointer("/campaignsV2/campaignTotalFee")).max(1800);
+
     let account = ArknightsAccount {
         uid: ak_uid.clone(),
         channel_uid: stored.channel_uid.clone(),
@@ -724,6 +732,8 @@ fn sync_live_account(stored: &StoredArknights) -> Result<(ArknightsAccount, Arkn
         operator_count,
         base_drones,
         base_drones_max: labor_max,
+        weekly_orundum_current,
+        weekly_orundum_max,
         projected_while_playing: false,
     };
 

@@ -322,6 +322,34 @@ export interface HoyolabCheckinResult {
   message: string;
 }
 
+export interface EndgameModeEntry {
+  id: string;
+  game: GameId;
+  name: string;
+  progress: number;
+  max_progress: number;
+  progress_label: string;
+  detail: string;
+  end_time: number;
+  cleared: boolean;
+}
+
+export interface EndgameSummaryResponse {
+  connected: boolean;
+  fetched_at: string;
+  modes: EndgameModeEntry[];
+}
+
+export interface HalcyonUpdateInfo {
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  release_url: string;
+  release_notes: string | null;
+  published_at: string | null;
+  error: string | null;
+}
+
 export interface GamePathOverride {
   game_exe: string;
   bot_exe: string;
@@ -464,6 +492,8 @@ export interface ArknightsNote {
   operator_count: number;
   base_drones: number;
   base_drones_max: number;
+  weekly_orundum_current?: number;
+  weekly_orundum_max?: number;
   projected_while_playing: boolean;
 }
 
@@ -1065,6 +1095,32 @@ export async function disconnectHoyolab(): Promise<void> {
 
 export async function fetchHoyolabNotes(): Promise<HoyolabNotesResponse> {
   return callBackend<HoyolabNotesResponse>("fetch_hoyolab_notes");
+}
+
+export async function fetchHoyolabEndgame(): Promise<EndgameSummaryResponse> {
+  return callBackend<EndgameSummaryResponse>("fetch_hoyolab_endgame");
+}
+
+export async function checkHalcyonUpdate(): Promise<HalcyonUpdateInfo> {
+  return callBackend<HalcyonUpdateInfo>("check_halcyon_update");
+}
+
+export async function exportHalcyonBackup(): Promise<string> {
+  return callBackend<string>("export_halcyon_backup");
+}
+
+export async function importHalcyonBackup(jsonStr: string): Promise<string> {
+  return callBackend<string>("import_halcyon_backup", { jsonStr });
+}
+
+export async function sendStaminaAlert(params: {
+  game: string;
+  resourceName: string;
+  current: number;
+  max: number;
+  recoverySec: number;
+}): Promise<boolean> {
+  return callBackend<boolean>("send_stamina_alert", params);
 }
 
 export async function getHoyolabCheckinStatus(): Promise<HoyolabCheckinStatus> {

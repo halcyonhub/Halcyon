@@ -801,3 +801,402 @@ pub async fn claim_hoyolab_checkin(game: String) -> Result<HoyolabCheckinResult,
     .await
     .map_err(|e| format!("Task failed: {e}"))?
 }
+
+/* ===========================
+   ENDGAME PROGRESS & RESETS
+=========================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EndgameModeEntry {
+    pub id: String,
+    pub game: String,
+    pub name: String,
+    pub progress: i32,
+    pub max_progress: i32,
+    pub progress_label: String,
+    pub detail: String,
+    pub end_time: i64,
+    pub cleared: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EndgameSummaryResponse {
+    pub connected: bool,
+    pub fetched_at: String,
+    pub modes: Vec<EndgameModeEntry>,
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn parse_hoyo_timestamp(val: Option<&Value>, utc_offset_hours: i64) -> i64 {
+    let Some(v) = val else { return 0 };
+    if let Some(n) = v.as_i64() {
+        return n;
+    }
+    if let Some(s) = v.as_str() {
+        if let Ok(n) = s.trim().parse::<i64>() {
+            return n;
+        }
+    }
+    if let Some(obj) = v.as_object() {
+        let year = obj.get("year").and_then(|x| x.as_i64()).unwrap_or(0);
+        let month = obj.get("month").and_then(|x| x.as_i64()).unwrap_or(0);
+        let day = obj.get("day").and_then(|x| x.as_i64()).unwrap_or(0);
+        if year >= 2020 && (1..=12).contains(&month) && (1..=31).contains(&day) {
+            let hour = obj.get("hour").and_then(|x| x.as_i64()).unwrap_or(4);
+            let minute = obj.get("minute").and_then(|x| x.as_i64()).unwrap_or(0);
+            let second = obj.get("second").and_then(|x| x.as_i64()).unwrap_or(0);
+            let days = days_from_civil(year, month, day);
+            return days * 86400 + (hour - utc_offset_hours) * 3600 + minute * 60 + second;
+        }
+    }
+    0
+}
+
+fn region_utc_offset(region: &str) -> i64 {
+    if region.contains("usa") || region.contains("america") {
+        -5
+    } else if region.contains("euro") || region.contains("eu") {
+        1
+    } else {
+        8
+    }
+}
+
+fn fetch_genshin_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeEntry> {
+    let mut modes = Vec::new();
+    let tz = region_utc_offset(&acc.region);
+
+    // 1. Spiral Abyss
+    let abyss_url = format!(
+        "https://bbs-api-os.hoyolab.com/game_record/genshin/api/spiralAbyss?schedule_type=1&server={}&role_id={}",
+        acc.region, acc.uid
+    );
+    if let Ok(d) = hoyo_get(&abyss_url, cookie) {
+        let stars = parse_i32(&d, "total_star");
+        let max_floor = d
+            .get("max_floor")
+            .and_then(|v| v.as_str())
+            .unwrap_or("0-0")
+            .to_string();
+        let end_time = parse_hoyo_timestamp(d.get("end_time"), tz);
+        modes.push(EndgameModeEntry {
+            id: "gi_abyss".to_string(),
+            game: "GenshinImpact".to_string(),
+            name: "Spiral Abyss".to_string(),
+            progress: stars,
+            max_progress: 36,
+            progress_label: format!("{stars} / 36 ★"),
+            detail: if max_floor == "0-0" || max_floor.is_empty() {
+                "Not started".to_string()
+            } else {
+                format!("Floor {max_floor}")
+            },
+            end_time,
+            cleared: stars >= 36,
+        });
+    }
+
+    // 2. Imaginarium Theater
+    let theater_url = format!(
+        "https://bbs-api-os.hoyolab.com/game_record/genshin/api/role_combat?server={}&role_id={}&need_detail=false",
+        acc.region, acc.uid
+    );
+    if let Ok(d) = hoyo_get(&theater_url, cookie) {
+        if let Some(cur) = d.get("data").and_then(|v| v.as_array()).and_then(|a| a.first()) {
+            let stat = cur.get("stat").unwrap_or(&Value::Null);
+            let sched = cur.get("schedule").unwrap_or(&Value::Null);
+            let act = parse_i32(stat, "max_round_id");
+            let stella = parse_i32(stat, "medal_num");
+            let diff = parse_i32(stat, "difficulty_id");
+            let max_acts = match diff {
+                1 => 3,
+                2 => 6,
+                3 => 8,
+                5 => 12,
+                _ => 10,
+            };
+            let end_time = parse_hoyo_timestamp(
+                sched.get("end_time").or_else(|| sched.get("end_date_time")),
+                tz,
+            );
+            modes.push(EndgameModeEntry {
+                id: "gi_theater".to_string(),
+                game: "GenshinImpact".to_string(),
+                name: "Imaginarium Theater".to_string(),
+                progress: act,
+                max_progress: max_acts,
+                progress_label: format!("Act {act} / {max_acts}"),
+                detail: if stella > 0 {
+                    format!("{stella} Stella earned")
+                } else if act > 0 {
+                    "In progress".to_string()
+                } else {
+                    "Not started".to_string()
+                },
+                end_time,
+                cleared: act >= max_acts,
+            });
+        }
+    }
+
+    // 3. Stygian Onslaught (hard_challenge)
+    let hard_url = format!(
+        "https://bbs-api-os.hoyolab.com/game_record/genshin/api/hard_challenge?server={}&role_id={}&need_detail=false",
+        acc.region, acc.uid
+    );
+    if let Ok(d) = hoyo_get(&hard_url, cookie) {
+        if let Some(cur) = d.get("data").and_then(|v| v.as_array()).and_then(|a| a.first()) {
+            let sched = cur.get("schedule").unwrap_or(&Value::Null);
+            let end_time = parse_hoyo_timestamp(
+                sched.get("end_time").or_else(|| sched.get("end_date_time")),
+                tz,
+            );
+            let best_diff = cur
+                .pointer("/single/best/difficulty")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0) as i32;
+            if end_time > 0 || best_diff > 0 {
+                modes.push(EndgameModeEntry {
+                    id: "gi_stygian".to_string(),
+                    game: "GenshinImpact".to_string(),
+                    name: "Stygian Onslaught".to_string(),
+                    progress: best_diff,
+                    max_progress: 6,
+                    progress_label: if best_diff > 0 {
+                        format!("Diff {best_diff} / 6")
+                    } else {
+                        "Not cleared".to_string()
+                    },
+                    detail: if best_diff >= 5 {
+                        "Fearless / Dire cleared".to_string()
+                    } else if best_diff >= 3 {
+                        "Primogems claimed".to_string()
+                    } else {
+                        "Event endgame".to_string()
+                    },
+                    end_time,
+                    cleared: best_diff >= 3,
+                });
+            }
+        }
+    }
+
+    modes
+}
+
+fn fetch_hsr_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeEntry> {
+    let mut modes = Vec::new();
+    let tz = region_utc_offset(&acc.region);
+
+    let endpoints = [
+        (
+            "hsr_moc",
+            "Memory of Chaos",
+            "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/challenge",
+            36,
+        ),
+        (
+            "hsr_pf",
+            "Pure Fiction",
+            "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/challenge_story",
+            12,
+        ),
+        (
+            "hsr_as",
+            "Apocalyptic Shadow",
+            "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/challenge_boss",
+            12,
+        ),
+    ];
+
+    for (id, name, base, max_stars) in endpoints {
+        let url = format!(
+            "{base}?schedule_type=1&server={}&role_id={}&need_all=true",
+            acc.region, acc.uid
+        );
+        if let Ok(d) = hoyo_get(&url, cookie) {
+            let stars = parse_i32(&d, "star_num");
+            let max_floor = d
+                .get("max_floor")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let end_time = parse_hoyo_timestamp(
+                d.get("end_time")
+                    .or_else(|| d.pointer("/groups/0/end_time")),
+                tz,
+            );
+            modes.push(EndgameModeEntry {
+                id: id.to_string(),
+                game: "StarRail".to_string(),
+                name: name.to_string(),
+                progress: stars,
+                max_progress: max_stars,
+                progress_label: format!("{stars} / {max_stars} ★"),
+                detail: if max_floor.is_empty() {
+                    if stars > 0 {
+                        "In progress".to_string()
+                    } else {
+                        "Not started".to_string()
+                    }
+                } else {
+                    max_floor
+                },
+                end_time,
+                cleared: stars >= max_stars,
+            });
+        }
+    }
+
+    modes
+}
+
+fn fetch_zzz_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeEntry> {
+    let mut modes = Vec::new();
+    let tz = region_utc_offset(&acc.region);
+
+    // 1. Shiyu Defense (uses server + role_id)
+    let shiyu_v2 = format!(
+        "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/hadal_info_v2?schedule_type=1&server={}&role_id={}",
+        acc.region, acc.uid
+    );
+    let shiyu_v1 = format!(
+        "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/challenge?schedule_type=1&server={}&role_id={}",
+        acc.region, acc.uid
+    );
+    let shiyu_data = hoyo_get(&shiyu_v2, cookie).or_else(|_| hoyo_get(&shiyu_v1, cookie));
+    if let Ok(d) = shiyu_data {
+        let end_time = parse_hoyo_timestamp(
+            d.get("hadal_end_time")
+                .or_else(|| d.get("end_time"))
+                .or_else(|| d.pointer("/hadal_info_v2/hadal_end_time")),
+            tz,
+        );
+        // Count S-rank stages across either v1 all_floor_detail or v2 rating_list/fifth_layer_detail
+        let mut s_count = 0i32;
+        let mut total_floors = 0i32;
+        if let Some(floors) = d.get("all_floor_detail").and_then(|v| v.as_array()) {
+            total_floors = floors.len() as i32;
+            for f in floors {
+                if f.get("rating").and_then(|v| v.as_str()) == Some("S") {
+                    s_count += 1;
+                }
+            }
+        } else if let Some(ratings) = d
+            .get("rating_list")
+            .or_else(|| d.pointer("/hadal_info_v2/rating_list"))
+            .and_then(|v| v.as_array())
+        {
+            for r in ratings {
+                let rating = r.get("rating").and_then(|v| v.as_str()).unwrap_or("");
+                let times = parse_i32(r, "times");
+                total_floors += times;
+                if rating == "S" {
+                    s_count += times;
+                }
+            }
+        }
+        let max_nodes = total_floors.max(7);
+        modes.push(EndgameModeEntry {
+            id: "zzz_shiyu".to_string(),
+            game: "ZenlessZoneZero".to_string(),
+            name: "Shiyu Defense".to_string(),
+            progress: s_count,
+            max_progress: max_nodes,
+            progress_label: format!("{s_count} / {max_nodes} S"),
+            detail: if s_count >= max_nodes {
+                "All frontiers S-rank".to_string()
+            } else if total_floors > 0 {
+                format!("{total_floors} frontiers cleared")
+            } else {
+                "Not started".to_string()
+            },
+            end_time,
+            cleared: s_count >= max_nodes,
+        });
+    }
+
+    // 2. Deadly Assault (uses uid + region)
+    let da_url = format!(
+        "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/mem_detail?schedule_type=1&uid={}&region={}",
+        acc.uid, acc.region
+    );
+    if let Ok(d) = hoyo_get(&da_url, cookie) {
+        let total_star = parse_i32(&d, "total_star");
+        let total_score = parse_i64(&d, "total_score");
+        let end_time = parse_hoyo_timestamp(
+            d.get("end_time").or_else(|| d.pointer("/end_date_time")),
+            tz,
+        );
+        modes.push(EndgameModeEntry {
+            id: "zzz_deadly_assault".to_string(),
+            game: "ZenlessZoneZero".to_string(),
+            name: "Deadly Assault".to_string(),
+            progress: total_star,
+            max_progress: 9,
+            progress_label: format!("{total_star} / 9 ★"),
+            detail: if total_score > 0 {
+                format!("Score {}", total_score)
+            } else {
+                "Not started".to_string()
+            },
+            end_time,
+            cleared: total_star >= 6,
+        });
+    }
+
+    modes
+}
+
+#[tauri::command]
+pub async fn fetch_hoyolab_endgame() -> Result<EndgameSummaryResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(stored) = load_stored() else {
+            return EndgameSummaryResponse {
+                connected: false,
+                fetched_at: crate::runner::now_iso_like(),
+                modes: Vec::new(),
+            };
+        };
+
+        let cookie = stored.cookie.clone();
+        let gi = resolve_account(&stored, "GenshinImpact").cloned();
+        let hsr = resolve_account(&stored, "StarRail").cloned();
+        let zzz = resolve_account(&stored, "ZenlessZoneZero").cloned();
+
+        let c1 = cookie.clone();
+        let h1 = thread::spawn(move || {
+            gi.map(|a| fetch_genshin_endgame(&c1, &a))
+                .unwrap_or_default()
+        });
+        let c2 = cookie.clone();
+        let h2 = thread::spawn(move || {
+            hsr.map(|a| fetch_hsr_endgame(&c2, &a)).unwrap_or_default()
+        });
+        let c3 = cookie;
+        let h3 = thread::spawn(move || {
+            zzz.map(|a| fetch_zzz_endgame(&c3, &a)).unwrap_or_default()
+        });
+
+        let mut modes = Vec::new();
+        modes.extend(h1.join().unwrap_or_default());
+        modes.extend(h2.join().unwrap_or_default());
+        modes.extend(h3.join().unwrap_or_default());
+
+        EndgameSummaryResponse {
+            connected: true,
+            fetched_at: crate::runner::now_iso_like(),
+            modes,
+        }
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))
+}

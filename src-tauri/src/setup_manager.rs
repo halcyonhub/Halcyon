@@ -498,3 +498,97 @@ pub async fn install_dependency(id: String) -> Result<String, String> {
     .await
     .map_err(|e| format!("Task failed: {e}"))?
 }
+
+/* ===========================
+   BACKUP EXPORT & IMPORT (NO SECRETS)
+=========================== */
+
+#[tauri::command]
+pub async fn export_halcyon_backup() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = std::env::var("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"))
+            .join("Halcyon");
+
+        let paths_config = load_paths_config_sync();
+        let ui_state: serde_json::Value = fs::read_to_string(base.join("ui_state.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let routines: serde_json::Value = fs::read_to_string(base.join("routines.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+
+        let bundle = serde_json::json!({
+            "schema": "halcyon-backup-v1",
+            "version": env!("CARGO_PKG_VERSION"),
+            "exported_at": crate::runner::now_iso_like(),
+            "paths_config": paths_config,
+            "ui_state": ui_state,
+            "routines": routines,
+        });
+
+        serde_json::to_string_pretty(&bundle)
+            .map_err(|e| format!("Failed to serialize backup: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn import_halcyon_backup(json_str: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let parsed: serde_json::Value = serde_json::from_str(json_str.trim())
+            .map_err(|e| format!("Invalid backup JSON: {e}"))?;
+        let obj = parsed
+            .as_object()
+            .ok_or_else(|| "Backup file must be a JSON object.".to_string())?;
+        if obj.get("schema").and_then(|v| v.as_str()) != Some("halcyon-backup-v1") {
+            return Err("Unrecognized backup file format (expected halcyon-backup-v1).".to_string());
+        }
+
+        let base = std::env::var("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"))
+            .join("Halcyon");
+        fs::create_dir_all(&base)
+            .map_err(|e| format!("Could not prepare Halcyon config folder: {e}"))?;
+
+        let mut restored: Vec<String> = Vec::new();
+
+        if let Some(pc) = obj.get("paths_config") {
+            if let Ok(cfg) = serde_json::from_value::<PathsConfig>(pc.clone()) {
+                save_paths_config_sync(&cfg)?;
+                restored.push("paths".to_string());
+            }
+        }
+        if let Some(ui) = obj.get("ui_state") {
+            if ui.is_object() {
+                let text = serde_json::to_string_pretty(ui)
+                    .map_err(|e| format!("Failed to serialize UI state: {e}"))?;
+                fs::write(base.join("ui_state.json"), text)
+                    .map_err(|e| format!("Failed to write ui_state.json: {e}"))?;
+                restored.push("preferences & layout".to_string());
+            }
+        }
+        if let Some(rt) = obj.get("routines") {
+            if let Some(arr) = rt.as_array() {
+                let text = serde_json::to_string_pretty(rt)
+                    .map_err(|e| format!("Failed to serialize routines: {e}"))?;
+                fs::write(base.join("routines.json"), text)
+                    .map_err(|e| format!("Failed to write routines.json: {e}"))?;
+                restored.push(format!("{} routine{}", arr.len(), if arr.len() == 1 { "" } else { "s" }));
+            }
+        }
+
+        if restored.is_empty() {
+            return Err("Backup file did not contain any restorable sections.".to_string());
+        }
+
+        Ok(format!("Restored {}.", restored.join(", ")))
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}

@@ -2107,3 +2107,133 @@ if ($legacy) {{
 
     Ok(get_schedule_sync())
 }
+
+/* ===========================
+   HALCYON SELF-UPDATE CHECK
+=========================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HalcyonUpdateInfo {
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub update_available: bool,
+    pub release_url: String,
+    pub release_notes: Option<String>,
+    pub published_at: Option<String>,
+    pub error: Option<String>,
+}
+
+fn parse_semver_tuple(v: &str) -> (u64, u64, u64) {
+    let clean = v.trim().trim_start_matches(['v', 'V']);
+    let mut parts = clean.split('.');
+    let major = parts
+        .next()
+        .and_then(|s| s.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok())
+        .unwrap_or(0);
+    let minor = parts
+        .next()
+        .and_then(|s| s.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok())
+        .unwrap_or(0);
+    let patch = parts
+        .next()
+        .and_then(|s| s.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok())
+        .unwrap_or(0);
+    (major, minor, patch)
+}
+
+#[tauri::command]
+pub async fn check_halcyon_update() -> HalcyonUpdateInfo {
+    tauri::async_runtime::spawn_blocking(move || {
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        let fallback_url = "https://github.com/zequen/Halcyon/releases".to_string();
+        let out = hidden_cmd("curl.exe")
+            .args([
+                "-sSL",
+                "--max-time",
+                "10",
+                "-H",
+                "Accept: application/vnd.github+json",
+                "-H",
+                "User-Agent: Halcyon-Hub",
+                "https://api.github.com/repos/zequen/Halcyon/releases/latest",
+            ])
+            .output();
+
+        let Ok(o) = out else {
+            return HalcyonUpdateInfo {
+                current_version: current,
+                latest_version: None,
+                update_available: false,
+                release_url: fallback_url,
+                release_notes: None,
+                published_at: None,
+                error: Some("Could not reach GitHub Releases.".to_string()),
+            };
+        };
+
+        let raw = String::from_utf8_lossy(&o.stdout);
+        let parsed = serde_json::from_str::<serde_json::Value>(raw.trim()).ok();
+        let Some(json) = parsed else {
+            return HalcyonUpdateInfo {
+                current_version: current,
+                latest_version: None,
+                update_available: false,
+                release_url: fallback_url,
+                release_notes: None,
+                published_at: None,
+                error: Some("Unexpected response from GitHub.".to_string()),
+            };
+        };
+
+        let Some(tag) = json.get("tag_name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+            // Repo exists but no GitHub Release published yet
+            return HalcyonUpdateInfo {
+                current_version: current,
+                latest_version: None,
+                update_available: false,
+                release_url: fallback_url,
+                release_notes: None,
+                published_at: None,
+                error: None,
+            };
+        };
+
+        let latest = tag.trim_start_matches(['v', 'V']).to_string();
+        let update_available = parse_semver_tuple(&latest) > parse_semver_tuple(&current);
+        let release_url = json
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or(fallback_url);
+        let release_notes = json
+            .get("body")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let published_at = json
+            .get("published_at")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+
+        HalcyonUpdateInfo {
+            current_version: current,
+            latest_version: Some(latest),
+            update_available,
+            release_url,
+            release_notes,
+            published_at,
+            error: None,
+        }
+    })
+    .await
+    .unwrap_or_else(|_| HalcyonUpdateInfo {
+        current_version: env!("CARGO_PKG_VERSION").to_string(),
+        latest_version: None,
+        update_available: false,
+        release_url: "https://github.com/zequen/Halcyon/releases".to_string(),
+        release_notes: None,
+        published_at: None,
+        error: Some("Update check failed".to_string()),
+    })
+}

@@ -13,6 +13,7 @@ import type {
   ArknightsNotesResponse,
   EndfieldNotesResponse,
   EndfieldStatus,
+  EndgameModeEntry,
   HoyolabCheckinStatus,
   HoyolabNotesResponse,
   HoyolabStatus,
@@ -309,6 +310,18 @@ export function HoyolabGameBannerStats({
         status: a.orundum >= 6000 ? "done" : "partial",
       }
     );
+
+    if ((a.weekly_orundum_max ?? 0) > 0) {
+      const cur = a.weekly_orundum_current ?? 0;
+      const max = a.weekly_orundum_max ?? 1800;
+      secondary.push({
+        label: "Weekly Annihilation",
+        value: `${cur} / ${max}`,
+        sub: cur >= max ? "Weekly Orundum capped" : "Orundum remaining this week",
+        pct: Math.min(100, Math.round((cur / max) * 100)),
+        status: cur >= max ? "done" : cur > 0 ? "partial" : "idle",
+      });
+    }
   } else if (gameId === "Nikke" && nikkeNotes?.note) {
     const n = nikkeNotes.note;
     const nextTier = Math.max(100, Math.ceil((n.outpost_level + 1) / 50) * 50);
@@ -831,6 +844,96 @@ export function HoyolabGameBannerStats({
         </div>
       </div>
     </section>
+  );
+}
+
+/* ===========================
+   PER-GAME ENDGAME & RESETS STRIP
+=========================== */
+
+function formatEndgameCountdown(endTimeSec: number): {
+  label: string;
+  urgent: boolean;
+} {
+  if (!endTimeSec || endTimeSec <= 0) return { label: "—", urgent: false };
+  const diff = endTimeSec - Math.floor(Date.now() / 1000);
+  if (diff <= 0) return { label: "Resetting", urgent: true };
+  const d = Math.floor(diff / 86400);
+  const h = Math.floor((diff % 86400) / 3600);
+  const m = Math.floor((diff % 3600) / 60);
+  if (d > 0) return { label: `Resets in ${d}d ${h}h`, urgent: d < 2 };
+  if (h > 0) return { label: `Resets in ${h}h ${m}m`, urgent: true };
+  return { label: `Resets in ${m}m`, urgent: true };
+}
+
+export function GameEndgameStrip({
+  gameId,
+  modes,
+}: {
+  gameId: GameId;
+  modes: EndgameModeEntry[];
+}) {
+  const filtered = modes.filter((m) => m.game === gameId);
+  if (filtered.length === 0) return null;
+  const accent = GAMES[gameId].accent;
+
+  return (
+    <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+      {filtered.map((mode) => {
+        const pct =
+          mode.max_progress > 0
+            ? Math.min(100, Math.round((mode.progress / mode.max_progress) * 100))
+            : 0;
+        const reset = formatEndgameCountdown(mode.end_time);
+        return (
+          <div
+            key={mode.id}
+            className="surface-card rounded-xl px-3.5 py-2.5 flex flex-col justify-between gap-2"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[12px] font-medium text-[var(--text-primary)] truncate">
+                  {mode.name}
+                </div>
+                <div className="text-[10.5px] text-[var(--text-subtle)] truncate">
+                  {mode.detail}
+                </div>
+              </div>
+              <span
+                className={cn(
+                  "tabular-nums-ui shrink-0 text-[12px] font-semibold",
+                  mode.cleared ? "text-[#82be90]" : "text-[var(--text-primary)]"
+                )}
+              >
+                {mode.progress_label}
+              </span>
+            </div>
+
+            <div className="space-y-1">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-canvas)]/80">
+                <div
+                  className="h-full rounded-full transition-[width] duration-300"
+                  style={{
+                    width: `${pct}%`,
+                    backgroundColor: mode.cleared ? "#82be90" : accent,
+                  }}
+                />
+              </div>
+              <div
+                className={cn(
+                  "tabular-nums-ui text-[10.5px]",
+                  !mode.cleared && reset.urgent
+                    ? "text-[#d6b46a]"
+                    : "text-[var(--text-subtle)]"
+                )}
+              >
+                {reset.label}
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 

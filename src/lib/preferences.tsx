@@ -19,12 +19,15 @@ export interface AppPreferences {
   customMirrorUrl: string;
   shortcutsEnabled: boolean;
 
-  // Discord Rich Presence
+  // Discord Rich Presence & Stamina Alerts
   discordRpcEnabled: boolean;
   discordRpcShowGame: boolean;
   discordRpcShowIdle: boolean;
   discordRpcClientId: string;
   discordRpcGameClientIds?: Partial<Record<string, string>>;
+  staminaAlertsEnabled: boolean;
+  staminaAlertThresholdPct: number;
+  staminaAlertDiscord: boolean;
 
   // Appearance & Window
   windowSize: WindowSizePreset;
@@ -57,6 +60,9 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   discordRpcShowGame: true,
   discordRpcShowIdle: true,
   discordRpcClientId: "",
+  staminaAlertsEnabled: false,
+  staminaAlertThresholdPct: 90,
+  staminaAlertDiscord: true,
 
   windowSize: "default",
   showThemeToggleInTitlebar: false,

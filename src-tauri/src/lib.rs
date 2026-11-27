@@ -18,7 +18,9 @@ use arknights_api::{
 };
 use bot_config::{get_autostart_status, get_bot_config, save_bot_config, set_autostart};
 use discord_rpc::{clear_discord_rpc, set_discord_rpc, DiscordRpcState};
-use discord_webhook::{get_webhook_config, save_webhook_config, test_discord_webhook};
+use discord_webhook::{
+    get_webhook_config, save_webhook_config, send_stamina_alert, test_discord_webhook,
+};
 use endfield_api::{
     claim_endfield_attendance, disconnect_endfield, fetch_endfield_notes, get_endfield_status,
     save_endfield_token, set_endfield_account,
@@ -27,8 +29,8 @@ use game_registry::{
     get_full_game_settings, get_game_display_lang, save_full_game_settings, save_game_display_lang,
 };
 use hoyolab::{
-    claim_hoyolab_checkin, disconnect_hoyolab, fetch_hoyolab_notes, get_hoyolab_checkin_status,
-    get_hoyolab_status, save_hoyolab_cookie, set_hoyolab_account,
+    claim_hoyolab_checkin, disconnect_hoyolab, fetch_hoyolab_endgame, fetch_hoyolab_notes,
+    get_hoyolab_checkin_status, get_hoyolab_status, save_hoyolab_cookie, set_hoyolab_account,
 };
 use nikke_api::{disconnect_nikke, fetch_nikke_notes, get_nikke_status, save_nikke_cookie};
 use routines::{
@@ -38,15 +40,15 @@ use routines::{
     RoutineState,
 };
 use runner::{
-    capture_desktop_screen_base64, check_bot_updates, cleanup_processes, get_run_history,
-    get_runner_status, get_schedule, launch_bot_updater, launch_game, list_screenshots,
-    open_automation_folder, read_bot_log, read_run_log, read_screenshot_base64, run_dailies,
-    scan_environment, set_process_low_priority, set_schedule, start_run_internal, stop_dailies,
-    RunnerState,
+    capture_desktop_screen_base64, check_bot_updates, check_halcyon_update, cleanup_processes,
+    get_run_history, get_runner_status, get_schedule, launch_bot_updater, launch_game,
+    list_screenshots, open_automation_folder, read_bot_log, read_run_log, read_screenshot_base64,
+    run_dailies, scan_environment, set_process_low_priority, set_schedule, start_run_internal,
+    stop_dailies, RunnerState,
 };
 use setup_manager::{
-    auto_detect_paths, check_system_dependencies, get_paths_config, install_dependency,
-    save_paths_config,
+    auto_detect_paths, check_system_dependencies, export_halcyon_backup, get_paths_config,
+    import_halcyon_backup, install_dependency, save_paths_config,
 };
 use ui_state::{
     get_remote_access_status, get_ui_state, save_ui_state, set_tailscale_serve,
@@ -250,6 +252,7 @@ pub fn run() {
             launch_bot_updater,
             launch_game,
             check_bot_updates,
+            check_halcyon_update,
             get_runner_status,
             run_dailies,
             stop_dailies,
@@ -265,6 +268,7 @@ pub fn run() {
             set_hoyolab_account,
             disconnect_hoyolab,
             fetch_hoyolab_notes,
+            fetch_hoyolab_endgame,
             get_hoyolab_checkin_status,
             claim_hoyolab_checkin,
             get_paths_config,
@@ -272,6 +276,8 @@ pub fn run() {
             auto_detect_paths,
             check_system_dependencies,
             install_dependency,
+            export_halcyon_backup,
+            import_halcyon_backup,
             get_endfield_status,
             save_endfield_token,
             set_endfield_account,
@@ -291,6 +297,7 @@ pub fn run() {
             get_webhook_config,
             save_webhook_config,
             test_discord_webhook,
+            send_stamina_alert,
             get_ui_state,
             save_ui_state,
             get_remote_access_status,

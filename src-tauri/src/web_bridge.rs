@@ -16,7 +16,9 @@ use crate::arknights_api::{
 };
 use crate::bot_config::{get_autostart_status, get_bot_config, save_bot_config, set_autostart};
 use crate::discord_rpc::{clear_discord_rpc_internal, set_discord_rpc_internal, DiscordRpcState};
-use crate::discord_webhook::{get_webhook_config, save_webhook_config, test_discord_webhook};
+use crate::discord_webhook::{
+    get_webhook_config, save_webhook_config, send_stamina_alert, test_discord_webhook,
+};
 use crate::endfield_api::{
     claim_endfield_attendance, disconnect_endfield, fetch_endfield_notes, get_endfield_status,
     save_endfield_token, set_endfield_account,
@@ -25,8 +27,8 @@ use crate::game_registry::{
     get_full_game_settings, get_game_display_lang, save_full_game_settings, save_game_display_lang,
 };
 use crate::hoyolab::{
-    claim_hoyolab_checkin, disconnect_hoyolab, fetch_hoyolab_notes, get_hoyolab_checkin_status,
-    get_hoyolab_status, save_hoyolab_cookie, set_hoyolab_account,
+    claim_hoyolab_checkin, disconnect_hoyolab, fetch_hoyolab_endgame, fetch_hoyolab_notes,
+    get_hoyolab_checkin_status, get_hoyolab_status, save_hoyolab_cookie, set_hoyolab_account,
 };
 use crate::nikke_api::{disconnect_nikke, fetch_nikke_notes, get_nikke_status, save_nikke_cookie};
 use crate::routines::{
@@ -36,14 +38,14 @@ use crate::routines::{
     RoutineDocument, RoutineState,
 };
 use crate::runner::{
-    capture_desktop_screen_base64, check_bot_updates, cleanup_processes, get_run_history,
-    get_schedule, launch_bot_updater, launch_game, list_screenshots, open_automation_folder,
-    read_bot_log, read_run_log, read_screenshot_base64, scan_environment, set_schedule,
-    start_run_internal, stop_dailies_internal, RunnerState,
+    capture_desktop_screen_base64, check_bot_updates, check_halcyon_update, cleanup_processes,
+    get_run_history, get_schedule, launch_bot_updater, launch_game, list_screenshots,
+    open_automation_folder, read_bot_log, read_run_log, read_screenshot_base64, scan_environment,
+    set_schedule, start_run_internal, stop_dailies_internal, RunnerState,
 };
 use crate::setup_manager::{
-    auto_detect_paths, check_system_dependencies, get_paths_config, install_dependency,
-    save_paths_config,
+    auto_detect_paths, check_system_dependencies, export_halcyon_backup, get_paths_config,
+    import_halcyon_backup, install_dependency, save_paths_config,
 };
 use crate::ui_state::{
     get_remote_access_status, get_ui_state, save_ui_state, set_tailscale_serve,
@@ -416,6 +418,10 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
             to_json(tauri::async_runtime::block_on(launch_game(game)))
         }
         "check_bot_updates" => to_json(tauri::async_runtime::block_on(check_bot_updates())),
+        "check_halcyon_update" => {
+            let info = tauri::async_runtime::block_on(check_halcyon_update());
+            serde_json::to_value(info).map_err(|e| format!("Serialization failed: {e}"))
+        }
         "get_runner_status" => {
             let active = ctx.runner.active.lock().ok().and_then(|g| g.clone());
             serde_json::to_value(active).map_err(|e| format!("Serialization failed: {e}"))
@@ -610,6 +616,32 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         "test_discord_webhook" => {
             let url = opt_str(&args, &["url"]);
             to_json(tauri::async_runtime::block_on(test_discord_webhook(url)))
+        }
+        "send_stamina_alert" => {
+            let game = req_str(&args, &["game"])?;
+            let resource_name = req_str(&args, &["resourceName", "resource_name"])?;
+            let current = args.get("current").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let max = args.get("max").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let recovery_sec = args
+                .get("recoverySec")
+                .or_else(|| args.get("recovery_sec"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            to_json(tauri::async_runtime::block_on(send_stamina_alert(
+                game,
+                resource_name,
+                current,
+                max,
+                recovery_sec,
+            )))
+        }
+        "fetch_hoyolab_endgame" => to_json(tauri::async_runtime::block_on(fetch_hoyolab_endgame())),
+        "export_halcyon_backup" => to_json(tauri::async_runtime::block_on(export_halcyon_backup())),
+        "import_halcyon_backup" => {
+            let json_str = req_str(&args, &["jsonStr", "json_str"])?;
+            to_json(tauri::async_runtime::block_on(import_halcyon_backup(
+                json_str,
+            )))
         }
         "get_ui_state" => tauri::async_runtime::block_on(get_ui_state()),
         "save_ui_state" => {

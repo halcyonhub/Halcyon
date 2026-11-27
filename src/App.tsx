@@ -66,6 +66,7 @@ import {
 import { ComingSoonView } from "./components/ComingSoonView";
 import { CommandPalette, type CommandPage } from "./components/CommandPalette";
 import { ImageLightbox, type LightboxItem } from "./components/ImageLightbox";
+import { LiveRunDrawer } from "./components/LiveRunDrawer";
 import { LogViewerModal } from "./components/LogViewerModal";
 import { ThinkingOrb } from "./components/ThinkingOrb";
 import { DitherTexture, SidebarPillDither } from "./components/DitherTexture";
@@ -74,6 +75,7 @@ import { TooltipLayer } from "./components/TooltipLayer";
 import {
   captureDesktopScreenBase64,
   checkBotUpdates,
+  checkHalcyonUpdate,
   claimEndfieldAttendance,
   claimHoyolabCheckin,
   cleanupProcesses,
@@ -86,6 +88,7 @@ import {
   disconnectNikke,
   fetchArknightsNotes,
   fetchEndfieldNotes,
+  fetchHoyolabEndgame,
   fetchHoyolabNotes,
   fetchNikkeNotes,
   getActiveRoutine,
@@ -121,6 +124,7 @@ import {
   saveUiState,
   scanEnvironment,
   sendArknightsEmailCode,
+  sendStaminaAlert,
   setAutostart,
   setDiscordRpc,
   setEndfieldAccount,
@@ -137,7 +141,9 @@ import {
   type BotUpdateInfo,
   type EndfieldNotesResponse,
   type EndfieldStatus,
+  type EndgameSummaryResponse,
   type EnvironmentScan,
+  type HalcyonUpdateInfo,
   type HoyolabCheckinStatus,
   type HoyolabNotesResponse,
   type HoyolabStatus,
@@ -494,10 +500,14 @@ export default function App() {
   const [autostart, setAutostartState] = useState<AutostartStatus | null>(null);
   const [hoyolabStatus, setHoyolabStatus] = useState<HoyolabStatus | null>(null);
   const [hoyolabNotes, setHoyolabNotes] = useState<HoyolabNotesResponse | null>(null);
+  const [endgameSummary, setEndgameSummary] = useState<EndgameSummaryResponse | null>(null);
+  const [endgameSyncing, setEndgameSyncing] = useState(false);
   const [hoyolabCheckin, setHoyolabCheckin] = useState<HoyolabCheckinStatus | null>(null);
   const [claimingCheckinGame, setClaimingCheckinGame] = useState<string | null>(null);
   const [hoyolabSyncing, setHoyolabSyncing] = useState(false);
   const [peekingScreen, setPeekingScreen] = useState(false);
+  const [liveRunDrawerOpen, setLiveRunDrawerOpen] = useState(false);
+  const [halcyonUpdate, setHalcyonUpdate] = useState<HalcyonUpdateInfo | null>(null);
   const [endfieldStatus, setEndfieldStatus] = useState<EndfieldStatus | null>(null);
   const [endfieldNotes, setEndfieldNotes] = useState<EndfieldNotesResponse | null>(null);
   const [endfieldSyncing, setEndfieldSyncing] = useState(false);
@@ -860,6 +870,18 @@ export default function App() {
     localStorage.setItem(STORAGE_WIDGETS, JSON.stringify(clean));
   };
 
+  const refreshEndgameSummary = useCallback(async () => {
+    setEndgameSyncing(true);
+    try {
+      const eg = await fetchHoyolabEndgame();
+      setEndgameSummary(eg);
+    } catch {
+      // ignore endgame fetch errors
+    } finally {
+      setEndgameSyncing(false);
+    }
+  }, []);
+
   const refreshHoyolabCheckin = useCallback(async () => {
     try {
       const ci = await getHoyolabCheckinStatus();
@@ -872,12 +894,14 @@ export default function App() {
   const refreshHoyolabNotes = useCallback(async (silent = true) => {
     setHoyolabSyncing(true);
     try {
-      const [res, ci] = await Promise.all([
+      const [res, ci, eg] = await Promise.all([
         fetchHoyolabNotes(),
         getHoyolabCheckinStatus().catch(() => null),
+        fetchHoyolabEndgame().catch(() => null),
       ]);
       setHoyolabNotes(res);
       if (ci) setHoyolabCheckin(ci);
+      if (eg) setEndgameSummary(eg);
       if (res.error && !silent) {
         toast.error(res.error);
       } else if (!silent && res.connected) {
@@ -1357,6 +1381,106 @@ export default function App() {
     refreshEndfieldNotes,
   ]);
 
+  // Stamina / Sanity Overcap Alert watcher (throttled once per cap cycle per game)
+  const alertedCapMapRef = useRef<Record<string, boolean>>({});
+  useEffect(() => {
+    if (!prefs.staminaAlertsEnabled) return;
+    const threshold = Math.max(50, Math.min(100, prefs.staminaAlertThresholdPct ?? 90));
+    const resetBelow = Math.max(20, threshold - 10);
+
+    const checks: Array<{
+      id: GameId;
+      resource: string;
+      cur: number;
+      max: number;
+      recSec: number;
+    }> = [];
+
+    if (hoyolabNotes?.connected) {
+      if (hoyolabNotes.genshin) {
+        checks.push({
+          id: "GenshinImpact",
+          resource: "Original Resin",
+          cur: hoyolabNotes.genshin.current_resin,
+          max: hoyolabNotes.genshin.max_resin,
+          recSec: hoyolabNotes.genshin.resin_recovery_time,
+        });
+      }
+      if (hoyolabNotes.star_rail) {
+        checks.push({
+          id: "StarRail",
+          resource: "Trailblaze Power",
+          cur: hoyolabNotes.star_rail.current_stamina,
+          max: hoyolabNotes.star_rail.max_stamina,
+          recSec: hoyolabNotes.star_rail.stamina_recover_time,
+        });
+      }
+      if (hoyolabNotes.zzz) {
+        checks.push({
+          id: "ZenlessZoneZero",
+          resource: "Battery Charge",
+          cur: hoyolabNotes.zzz.energy_current,
+          max: hoyolabNotes.zzz.energy_max,
+          recSec: hoyolabNotes.zzz.energy_restore_sec,
+        });
+      }
+    }
+    if (endfieldNotes?.connected && endfieldNotes.note) {
+      checks.push({
+        id: "Endfield",
+        resource: "Sanity",
+        cur: endfieldNotes.note.current_sanity,
+        max: endfieldNotes.note.max_sanity,
+        recSec: endfieldNotes.note.sanity_recovery_sec,
+      });
+    }
+    if (arknightsNotes?.connected && arknightsNotes.note) {
+      checks.push({
+        id: "Arknights",
+        resource: "Sanity",
+        cur: arknightsNotes.note.current_ap,
+        max: arknightsNotes.note.max_ap,
+        recSec: arknightsNotes.note.ap_recovery_sec,
+      });
+    }
+
+    for (const c of checks) {
+      if (c.max <= 0) continue;
+      const pct = (c.cur / c.max) * 100;
+      if (pct < resetBelow) {
+        alertedCapMapRef.current[c.id] = false;
+        continue;
+      }
+      if (pct >= threshold && !alertedCapMapRef.current[c.id]) {
+        alertedCapMapRef.current[c.id] = true;
+        const name = GAMES[c.id].shortName;
+        pushNotification(
+          `${name} ${c.resource} near cap (${c.cur}/${c.max})`,
+          "warning",
+          c.cur >= c.max ? "Stamina is full." : undefined,
+          false
+        );
+        if (prefs.staminaAlertDiscord) {
+          sendStaminaAlert({
+            game: GAMES[c.id].name,
+            resourceName: c.resource,
+            current: c.cur,
+            max: c.max,
+            recoverySec: c.recSec,
+          }).catch(() => {});
+        }
+      }
+    }
+  }, [
+    prefs.staminaAlertsEnabled,
+    prefs.staminaAlertThresholdPct,
+    prefs.staminaAlertDiscord,
+    hoyolabNotes,
+    endfieldNotes,
+    arknightsNotes,
+    pushNotification,
+  ]);
+
   const handlePeekScreen = useCallback(async () => {
     if (peekingScreen) return;
     setPeekingScreen(true);
@@ -1600,8 +1724,12 @@ export default function App() {
   const handleCheckUpdates = useCallback(async () => {
     setCheckingUpdates(true);
     try {
-      const res = await checkBotUpdates();
+      const [res, appUpd] = await Promise.all([
+        checkBotUpdates(),
+        checkHalcyonUpdate().catch(() => null),
+      ]);
       setUpdates(res);
+      if (appUpd) setHalcyonUpdate(appUpd);
     } catch (err) {
       toast.error(typeof err === "string" ? err : "Could not check for updates");
     } finally {
@@ -2014,13 +2142,7 @@ export default function App() {
         }}
         onClickActivePill={() => {
           if (!onboarded) return;
-          if (activeRoutineId) {
-            setPage("routines");
-          } else if (activeRunGame && activeRunGame in GAMES) {
-            setPage(activeRunGame as GameId);
-          } else {
-            setPage("overview");
-          }
+          setLiveRunDrawerOpen(true);
         }}
       />
 
@@ -2641,6 +2763,9 @@ export default function App() {
                 onClaimAllCheckins={handleClaimAllCheckins}
                 hoyolabSyncing={hoyolabSyncing}
                 onRefreshHoyolab={() => refreshHoyolabNotes(false)}
+                endgameSummary={endgameSummary}
+                endgameSyncing={endgameSyncing}
+                onRefreshEndgame={refreshEndgameSummary}
                 endfieldNotes={endfieldNotes}
                 endfieldSyncing={endfieldSyncing}
                 onRefreshEndfield={() => refreshEndfieldNotes(false)}
@@ -2703,6 +2828,9 @@ export default function App() {
                 onClaimHoyolabCheckin={handleClaimHoyolabCheckin}
                 hoyolabSyncing={hoyolabSyncing}
                 onRefreshHoyolab={() => refreshHoyolabNotes(false)}
+                endgameSummary={endgameSummary}
+                endgameSyncing={endgameSyncing}
+                onRefreshEndgame={refreshEndgameSummary}
                 endfieldNotes={endfieldNotes}
                 endfieldSyncing={endfieldSyncing}
                 onRefreshEndfield={() => refreshEndfieldNotes(false)}
@@ -2758,6 +2886,7 @@ export default function App() {
             {page === "updates" && (
               <UpdatesView
                 updates={updates}
+                halcyonUpdate={halcyonUpdate}
                 checking={checkingUpdates}
                 autoTranslate={prefs.autoTranslateNotes}
                 botUpdateMethod={prefs.botUpdateMethod}
@@ -2928,6 +3057,23 @@ export default function App() {
           onOpenFolder={handleOpenFolder}
         />
       )}
+
+      {/* Live Run Console Slide-over Drawer (Titlebar running pill) */}
+      <LiveRunDrawer
+        open={liveRunDrawerOpen}
+        activeRunGame={activeRunGame}
+        activeRoutine={
+          activeRoutineId
+            ? routines.find((r) => r.id === activeRoutineId) ?? null
+            : null
+        }
+        liveNodeStates={liveNodeStates}
+        logs={logs}
+        peekingScreen={peekingScreen}
+        onPeekScreen={handlePeekScreen}
+        onStop={handleStop}
+        onClose={() => setLiveRunDrawerOpen(false)}
+      />
 
       {/* Slide-over Notification Tray */}
       <NotificationTray

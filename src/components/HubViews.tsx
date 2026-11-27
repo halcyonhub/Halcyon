@@ -34,6 +34,8 @@ import {
   Link2,
   Wifi,
   Wrench,
+  Download,
+  Upload,
 } from "lucide-react";
 import {
   GRID_COLS,
@@ -66,6 +68,7 @@ import {
   BotHealthWidget,
   DEFAULT_OVERVIEW_WIDGETS,
   DailyCheckinsWidget,
+  EndgameTrackerWidget,
   GAME_WIDGET_TO_ID,
   QuickNotesWidget,
   QuickRoutinesWidget,
@@ -79,6 +82,7 @@ import {
 import { PathsAndSetupCard } from "./PathsSetupCard";
 import {
   BlablalinkConnectCard,
+  GameEndgameStrip,
   HoyolabCompactStats,
   HoyolabConnectCard,
   HoyolabGameBannerStats,
@@ -91,7 +95,9 @@ import {
 } from "./IntegrationsCards";
 import { ThinkingOrb } from "./ThinkingOrb";
 import {
+  exportHalcyonBackup,
   getBotConfig,
+  importHalcyonBackup,
   readScreenshotBase64,
   setSchedule,
   type ArknightsNotesResponse,
@@ -101,6 +107,7 @@ import {
   type BotUpdateInfo,
   type EndfieldNotesResponse,
   type EndfieldStatus,
+  type EndgameSummaryResponse,
   type EnvironmentScan,
   type GameRunResult,
   type HoyolabCheckinStatus,
@@ -289,6 +296,9 @@ interface OverviewViewProps {
   onClaimAllCheckins?: () => Promise<void>;
   hoyolabSyncing: boolean;
   onRefreshHoyolab: () => void;
+  endgameSummary?: EndgameSummaryResponse | null;
+  endgameSyncing?: boolean;
+  onRefreshEndgame?: () => void;
   endfieldNotes?: EndfieldNotesResponse | null;
   endfieldSyncing?: boolean;
   onRefreshEndfield?: () => void;
@@ -334,6 +344,9 @@ export function OverviewView({
   onClaimAllCheckins,
   hoyolabSyncing,
   onRefreshHoyolab,
+  endgameSummary,
+  endgameSyncing: _endgameSyncing,
+  onRefreshEndgame,
   endfieldNotes,
   endfieldSyncing,
   onRefreshEndfield,
@@ -834,6 +847,21 @@ export function OverviewView({
           onRefresh={() => {
             if (hoyolabNotes?.connected) onRefreshHoyolab();
             if (endfieldNotes?.connected) onRefreshEndfield?.();
+            if (arknightsNotes?.connected) onRefreshArknights?.();
+          }}
+          onOpenSettings={onOpenSettings}
+        />
+      );
+    }
+
+    if (id === "endgame_tracker") {
+      return (
+        <EndgameTrackerWidget
+          endgame={endgameSummary}
+          arknightsNotes={arknightsNotes}
+          syncing={_endgameSyncing || Boolean(arknightsSyncing)}
+          onRefresh={() => {
+            onRefreshEndgame?.();
             if (arknightsNotes?.connected) onRefreshArknights?.();
           }}
           onOpenSettings={onOpenSettings}
@@ -1533,6 +1561,9 @@ interface GameDetailViewProps {
   ) => Promise<void>;
   hoyolabSyncing: boolean;
   onRefreshHoyolab: () => void;
+  endgameSummary?: EndgameSummaryResponse | null;
+  endgameSyncing?: boolean;
+  onRefreshEndgame?: () => void;
   endfieldNotes?: EndfieldNotesResponse | null;
   endfieldSyncing?: boolean;
   onRefreshEndfield?: () => void;
@@ -1567,6 +1598,9 @@ export function GameDetailView({
   onClaimHoyolabCheckin,
   hoyolabSyncing,
   onRefreshHoyolab,
+  endgameSummary,
+  endgameSyncing: _endgameSyncing,
+  onRefreshEndgame,
   endfieldNotes,
   endfieldSyncing,
   onRefreshEndfield,
@@ -1713,7 +1747,10 @@ export function GameDetailView({
       ? () => onRefreshNikke?.()
       : gameId === "Arknights"
       ? () => onRefreshArknights?.()
-      : onRefreshHoyolab;
+      : () => {
+          onRefreshHoyolab();
+          onRefreshEndgame?.();
+        };
 
   const syncedLabel = useMemo(() => {
     const raw =
@@ -1955,6 +1992,11 @@ export function GameDetailView({
             activeTarget={activeTarget}
             onOpenConfig={() => setActiveTab("settings")}
             hideHeader
+          />
+
+          <GameEndgameStrip
+            gameId={gameId}
+            modes={endgameSummary?.modes ?? []}
           />
 
           {/* Live console when running or logs present */}
@@ -2809,7 +2851,7 @@ export function SettingsView({
 
         <div className="border-t border-[var(--border-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-2">
           <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
-            Halcyon v0.1.0
+            Halcyon v0.1.4
           </span>
           <button
             type="button"
@@ -3139,6 +3181,77 @@ export function SettingsView({
 
           {/* Discord & Alerts */}
           {visible("discord", showWebhookSection) && <DiscordWebhookCard />}
+          {visible(
+            "discord",
+            matches(
+              "stamina sanity overcap alerts resin trailblaze battery discord threshold notify"
+            )
+          ) && (
+            <section className="surface-card rounded-xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-[var(--border-hairline)]">
+                <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
+                  <Bell className="h-3.5 w-3.5 text-[#d6b46a]" />
+                  <span>Stamina &amp; Sanity overcap alerts</span>
+                </h2>
+                <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                  Notify you once per cap cycle when Resin, Trailblaze Power, Battery Charge, or Sanity approaches full.
+                </p>
+              </div>
+              <div className="divide-y divide-[var(--border-subtle)]">
+                <SettingSwitchRow
+                  title="Enable overcap alerts"
+                  desc="Logs an alert into Halcyon's Notification Tray whenever any connected game reaches your threshold."
+                  checked={prefs.staminaAlertsEnabled}
+                  onToggle={() =>
+                    onChangePrefs({
+                      staminaAlertsEnabled: !prefs.staminaAlertsEnabled,
+                    })
+                  }
+                />
+                <div
+                  className={cn(
+                    "flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 transition-opacity",
+                    !prefs.staminaAlertsEnabled && "opacity-45 pointer-events-none"
+                  )}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                      Alert threshold
+                    </div>
+                    <div className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                      Trigger once stamina/sanity reaches this percentage of cap.
+                    </div>
+                  </div>
+                  <SegmentedControl
+                    size="sm"
+                    variant="primary"
+                    value={String(prefs.staminaAlertThresholdPct ?? 90)}
+                    onChange={(v) =>
+                      onChangePrefs({ staminaAlertThresholdPct: Number(v) })
+                    }
+                    options={[
+                      { id: "80", label: "80%" },
+                      { id: "85", label: "85%" },
+                      { id: "90", label: "90%" },
+                      { id: "95", label: "95%" },
+                      { id: "100", label: "Full" },
+                    ]}
+                  />
+                </div>
+                <SettingSwitchRow
+                  title="Also forward alerts to Discord webhook"
+                  desc="Sends a warm-gold stamina embed to your configured Discord webhook channel."
+                  checked={prefs.staminaAlertDiscord}
+                  disabled={!prefs.staminaAlertsEnabled}
+                  onToggle={() =>
+                    onChangePrefs({
+                      staminaAlertDiscord: !prefs.staminaAlertDiscord,
+                    })
+                  }
+                />
+              </div>
+            </section>
+          )}
           {visible("discord", showDiscordRpcSection) && (
             <section className="surface-card rounded-xl overflow-hidden">
               <div className="px-5 py-4 border-b border-[var(--border-hairline)]">
@@ -3427,6 +3540,77 @@ export function SettingsView({
                   </button>
                 </div>
               )}
+
+              {(!isSearching ||
+                matches("backup export import restore json routines settings migrate")) && (
+                <div className="p-5 flex flex-wrap items-center justify-between gap-4">
+                  <div className="min-w-0 flex-1">
+                    <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                      Backup &amp; restore
+                    </h2>
+                    <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                      Export or restore routines, custom paths, widget layout, and preferences as JSON (excludes login tokens and webhooks).
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const text = await exportHalcyonBackup();
+                          const blob = new Blob([text], {
+                            type: "application/json",
+                          });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement("a");
+                          const dateStr = new Date().toISOString().slice(0, 10);
+                          a.href = url;
+                          a.download = `halcyon-backup-${dateStr}.json`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                          toast.success("Exported Halcyon backup JSON");
+                        } catch (err) {
+                          toast.error(
+                            typeof err === "string"
+                              ? err
+                              : "Could not export backup"
+                          );
+                        }
+                      }}
+                      className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Export</span>
+                    </button>
+                    <label className="btn-press inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)]">
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>Import</span>
+                      <input
+                        type="file"
+                        accept=".json,application/json"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!file) return;
+                          try {
+                            const text = await file.text();
+                            const msg = await importHalcyonBackup(text);
+                            toast.success(`${msg} Reloading...`);
+                            window.setTimeout(() => window.location.reload(), 650);
+                          } catch (err) {
+                            toast.error(
+                              typeof err === "string"
+                                ? err
+                                : "Could not import backup"
+                            );
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
             </section>
           )}
 
@@ -3543,7 +3727,7 @@ export function SettingsView({
                         Halcyon
                       </div>
                       <div className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
-                        v0.1.0
+                        v0.1.4
                       </div>
                     </div>
                   </div>
