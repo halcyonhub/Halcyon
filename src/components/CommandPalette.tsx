@@ -178,8 +178,16 @@ export function CommandPalette({
           </div>
 
           <Command.List className="max-h-[330px] overflow-y-auto p-2 space-y-2">
-            <Command.Empty className="py-8 text-center text-[13px] text-[var(--text-subtle)]">
-              No matching commands.
+            <Command.Empty className="flex flex-col items-center justify-center py-9 text-center">
+              <span
+                aria-hidden="true"
+                className="font-mono-tech text-[10px] text-[var(--text-subtle)] opacity-60"
+              >
+                ·  ∘  ┄┄┄┄┄┄┄  ∘  ·
+              </span>
+              <span className="mt-2 text-[12.5px] text-[var(--text-subtle)]">
+                Nothing matched that query
+              </span>
             </Command.Empty>
 
             <Command.Group heading="Actions" className={groupHeadingClass}>
@@ -189,8 +197,10 @@ export function CommandPalette({
                   onSelect={() => runAndClose(onStop)}
                   className={itemClass}
                 >
-                  <span className="flex items-center gap-2.5">
-                    <Square className="h-3.5 w-3.5 text-[#eba5ad] fill-current" />
+                  <span className="flex items-center gap-2">
+                    <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                      <Square className="h-3.5 w-3.5 text-[#eba5ad] fill-current" />
+                    </span>
                     <span>Stop active run</span>
                   </span>
                   <EnterHint />
@@ -206,11 +216,13 @@ export function CommandPalette({
                       onSelect={() => runAndClose(() => onRunRoutine(routine.id))}
                       className={itemClass}
                     >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <RIcon
-                          className="h-3.5 w-3.5 shrink-0"
-                          style={{ color: rColor }}
-                        />
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                          <RIcon
+                            className="h-3.5 w-3.5"
+                            style={{ color: rColor }}
+                          />
+                        </span>
                         <span className="truncate">Run {routine.name}</span>
                       </span>
                       <span className="flex items-center gap-2 shrink-0">
@@ -230,8 +242,10 @@ export function CommandPalette({
                   onSelect={() => runAndClose(() => onRun("All"))}
                   className={itemClass}
                 >
-                  <span className="flex items-center gap-2.5">
-                    <Play className="h-3.5 w-3.5 fill-current" />
+                  <span className="flex items-center gap-2">
+                    <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                      <Play className="h-3.5 w-3.5 translate-x-[0.5px] fill-current" />
+                    </span>
                     <span>Run all dailies</span>
                   </span>
                   <EnterHint />
@@ -246,11 +260,13 @@ export function CommandPalette({
                     onSelect={() => runAndClose(() => onRun(game.id))}
                     className={itemClass}
                   >
-                    <span className="flex items-center gap-2.5">
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: game.accent }}
-                      />
+                    <span className="flex items-center gap-2">
+                      <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: game.accent }}
+                        />
+                      </span>
                       <span>Run {game.name}</span>
                     </span>
                     <span className="flex items-center gap-2 shrink-0">
@@ -267,8 +283,10 @@ export function CommandPalette({
                 onSelect={() => runAndClose(onCleanup)}
                 className={itemClass}
               >
-                <span className="flex items-center gap-2.5">
-                  <Trash2 className="h-3.5 w-3.5" />
+                <span className="flex items-center gap-2">
+                  <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </span>
                   <span>Clean up leftover processes</span>
                 </span>
                 <EnterHint />
@@ -279,8 +297,10 @@ export function CommandPalette({
                 onSelect={() => runAndClose(onOpenFolder)}
                 className={itemClass}
               >
-                <span className="flex items-center gap-2.5">
-                  <FolderOpen className="h-3.5 w-3.5" />
+                <span className="flex items-center gap-2">
+                  <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                    <FolderOpen className="h-3.5 w-3.5" />
+                  </span>
                   <span>Open C:\Automation folder</span>
                 </span>
                 <EnterHint />
@@ -293,8 +313,10 @@ export function CommandPalette({
                 onSelect={() => runAndClose(() => onNavigate("overview"))}
                 className={itemClass}
               >
-                <span className="flex items-center gap-2.5">
-                  <LayoutGrid className="h-3.5 w-3.5" />
+                <span className="flex items-center gap-2">
+                  <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                  </span>
                   <span>Overview</span>
                 </span>
                 <EnterHint />
@@ -305,8 +327,10 @@ export function CommandPalette({
                 onSelect={() => runAndClose(() => onNavigate("routines"))}
                 className={itemClass}
               >
-                <span className="flex items-center gap-2.5">
-                  <Workflow className="h-3.5 w-3.5" />
+                <span className="flex items-center gap-2">
+                  <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                    <Workflow className="h-3.5 w-3.5" />
+                  </span>
                   <span>Routines &amp; Schedule</span>
                 </span>
                 <EnterHint />
@@ -319,11 +343,13 @@ export function CommandPalette({
                   onSelect={() => runAndClose(() => onNavigate(game.id))}
                   className={itemClass}
                 >
-                  <span className="flex items-center gap-2.5">
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{ backgroundColor: GAMES[game.id].accent }}
-                    />
+                  <span className="flex items-center gap-2">
+                    <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: GAMES[game.id].accent }}
+                      />
+                    </span>
                     <span>{game.name}</span>
                   </span>
                   <EnterHint />
@@ -337,11 +363,13 @@ export function CommandPalette({
                   onSelect={() => runAndClose(() => onNavigate(game.id))}
                   className={itemClass}
                 >
-                  <span className="flex items-center gap-2.5">
-                    <span
-                      className="h-2 w-2 rounded-full opacity-75"
-                      style={{ backgroundColor: game.accent }}
-                    />
+                  <span className="flex items-center gap-2">
+                    <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                      <span
+                        className="h-2 w-2 rounded-full opacity-75"
+                        style={{ backgroundColor: game.accent }}
+                      />
+                    </span>
                     <span>{game.name}</span>
                   </span>
                   <span className="flex items-center gap-2 shrink-0">
@@ -358,8 +386,10 @@ export function CommandPalette({
                 onSelect={() => runAndClose(() => onNavigate("history"))}
                 className={itemClass}
               >
-                <span className="flex items-center gap-2.5">
-                  <History className="h-3.5 w-3.5" />
+                <span className="flex items-center gap-2">
+                  <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                    <History className="h-3.5 w-3.5" />
+                  </span>
                   <span>History</span>
                 </span>
                 <EnterHint />
@@ -370,8 +400,10 @@ export function CommandPalette({
                 onSelect={() => runAndClose(() => onNavigate("updates"))}
                 className={itemClass}
               >
-                <span className="flex items-center gap-2.5">
-                  <ArrowDownCircle className="h-3.5 w-3.5" />
+                <span className="flex items-center gap-2">
+                  <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                    <ArrowDownCircle className="h-3.5 w-3.5" />
+                  </span>
                   <span>Updates</span>
                 </span>
                 <EnterHint />
@@ -382,8 +414,10 @@ export function CommandPalette({
                 onSelect={() => runAndClose(() => onNavigate("settings"))}
                 className={itemClass}
               >
-                <span className="flex items-center gap-2.5">
-                  <Settings className="h-3.5 w-3.5" />
+                <span className="flex items-center gap-2">
+                  <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                    <Settings className="h-3.5 w-3.5" />
+                  </span>
                   <span>Settings</span>
                 </span>
                 <EnterHint />
@@ -396,12 +430,14 @@ export function CommandPalette({
                 onSelect={() => runAndClose(onToggleTheme)}
                 className={itemClass}
               >
-                <span className="flex items-center gap-2.5">
-                  {resolvedTheme === "dark" ? (
-                    <Sun className="h-3.5 w-3.5" />
-                  ) : (
-                    <Moon className="h-3.5 w-3.5" />
-                  )}
+                <span className="flex items-center gap-2">
+                  <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                    {resolvedTheme === "dark" ? (
+                      <Sun className="h-3.5 w-3.5" />
+                    ) : (
+                      <Moon className="h-3.5 w-3.5" />
+                    )}
+                  </span>
                   <span>
                     Switch to {resolvedTheme === "dark" ? "light" : "dark"} theme
                   </span>
@@ -414,8 +450,10 @@ export function CommandPalette({
                 onSelect={() => runAndClose(onReplayOnboarding)}
                 className={itemClass}
               >
-                <span className="flex items-center gap-2.5">
-                  <RotateCcw className="h-3.5 w-3.5" />
+                <span className="flex items-center gap-2">
+                  <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  </span>
                   <span>Replay onboarding</span>
                 </span>
                 <EnterHint />

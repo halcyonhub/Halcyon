@@ -82,7 +82,7 @@ export function ShortcutsModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="animate-modal-enter relative flex max-h-[82vh] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-sidebar)] shadow-2xl"
+        className="animate-modal-enter surface-card relative flex max-h-[82vh] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl bg-[var(--bg-sidebar)] shadow-[0_24px_60px_rgba(0,0,0,0.62)]"
       >
         <DitherTexture
           variant="sidebar"
@@ -93,7 +93,7 @@ export function ShortcutsModal({
           <div className="flex items-center gap-2">
             <Keyboard className="h-4 w-4 text-[var(--text-secondary)]" />
             <span className="text-[14px] font-medium text-[var(--text-primary)]">
-              Keyboard Shortcuts
+              Keyboard shortcuts
             </span>
           </div>
           <button
@@ -107,12 +107,12 @@ export function ShortcutsModal({
         </div>
 
         {/* Category title + List */}
-        <div className="flex-1 overflow-y-auto px-5 py-4">
-          <div className="text-[13px] font-medium text-[var(--text-primary)] mb-3">
+        <div className="relative z-10 flex-1 overflow-y-auto px-5 py-4">
+          <div className="text-[12.5px] font-medium text-[var(--text-secondary)] mb-2.5">
             {category}
           </div>
 
-          <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/55">
+          <div className="divide-y divide-[var(--border-subtle)] rounded-xl bg-[var(--bg-canvas)]/45">
             {items.map((item) => {
               const binding = shortcuts[item.id];
               const isRecording = recordingId === item.id;
@@ -145,7 +145,7 @@ export function ShortcutsModal({
                       className={cn(
                         "btn-press inline-flex h-7 w-7 items-center justify-center rounded-md border transition-colors",
                         isRecording
-                          ? "border-amber-500/60 bg-amber-500/15 text-amber-400"
+                          ? "border-[#d6b46a]/60 bg-[#d6b46a]/15 text-[#d6b46a]"
                           : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                       )}
                     >
@@ -153,7 +153,7 @@ export function ShortcutsModal({
                     </button>
 
                     {isRecording ? (
-                      <span className="font-mono-tech rounded-lg border border-amber-500/50 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-400 animate-pulse">
+                      <span className="font-mono-tech rounded-lg border border-[#d6b46a]/50 bg-[#d6b46a]/10 px-2.5 py-1 text-[11px] font-medium text-[#d6b46a] animate-pulse">
                         Press keys…
                       </span>
                     ) : (
@@ -163,7 +163,7 @@ export function ShortcutsModal({
                             {i > 0 && (
                               <span className="text-[11px] text-[var(--text-subtle)]">+</span>
                             )}
-                            <kbd className="font-mono-tech inline-flex min-w-[28px] items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] shadow-sm">
+                            <kbd className="font-mono-tech inline-flex min-w-[28px] items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)]">
                               {tok}
                             </kbd>
                           </span>
@@ -177,8 +177,8 @@ export function ShortcutsModal({
           </div>
         </div>
 
-        {/* Footer with category pills + Reset + Close (Collapse-style) */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 px-5 py-3">
+        {/* Footer with category pills + Reset + Close */}
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 px-5 py-3">
           <SegmentedControl
             value={category}
             onChange={setCategory}
@@ -198,7 +198,7 @@ export function ShortcutsModal({
             <button
               type="button"
               onClick={onClose}
-              className="btn-press inline-flex h-8 items-center rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
+              className="btn-press btn-tactile inline-flex h-8 items-center rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
             >
               Close
             </button>

@@ -572,15 +572,15 @@ function StatusBadge({
   if (!status || status === "pending") return null;
   if (status === "running") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-400">
-        <ThinkingOrb variant="braille" color={accent ?? "#60a5fa"} />
+      <span className="inline-flex items-center gap-1 rounded-full border border-[#7E97B8]/40 bg-[#7E97B8]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#7E97B8]">
+        <ThinkingOrb variant="braille" color={accent ?? "#7E97B8"} />
         <span>Running</span>
       </span>
     );
   }
   if (status === "success") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500">
+      <span className="inline-flex items-center gap-1 rounded-full border border-[#82be90]/35 bg-[#82be90]/12 px-1.5 py-0.5 text-[10px] font-medium text-[#82be90]">
         <CheckCircle2 className="h-2.5 w-2.5" />
         <span>Done</span>
       </span>
@@ -588,7 +588,7 @@ function StatusBadge({
   }
   if (status === "failed") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/12 px-1.5 py-0.5 text-[10px] font-medium text-rose-400">
+      <span className="inline-flex items-center gap-1 rounded-full border border-[#eba5ad]/35 bg-[#eba5ad]/12 px-1.5 py-0.5 text-[10px] font-medium text-[#eba5ad]">
         <XCircle className="h-2.5 w-2.5" />
         <span>Failed</span>
       </span>
@@ -604,13 +604,13 @@ function StatusBadge({
 
 function nodeRingClass(selected: boolean, status?: RoutineNodeStatus): string {
   if (status === "running") {
-    return "routine-node-running border-sky-400/80 ring-1 ring-sky-400/40";
+    return "routine-node-running border-[#7E97B8]/80 ring-1 ring-[#7E97B8]/40";
   }
   if (status === "success") {
-    return "border-emerald-500/60";
+    return "border-[#82be90]/60";
   }
   if (status === "failed") {
-    return "border-rose-500/70";
+    return "border-[#eba5ad]/70";
   }
   if (status === "skipped") {
     return "border-[var(--border-hairline)] opacity-60";
@@ -643,13 +643,13 @@ function TriggerNodeCard({ data, selected }: NodeProps) {
   return (
     <div
       className={cn(
-        "w-[214px] rounded-xl border bg-[var(--bg-surface)] shadow-lg transition-all duration-150",
+        "surface-card w-[214px] rounded-xl shadow-[0_12px_28px_-14px_rgba(0,0,0,0.6)] transition-all duration-150",
         nodeRingClass(selected, liveStatus)
       )}
     >
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 py-2">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-sky-500/15 text-sky-400">
+          <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#7E97B8]/15 text-[#7E97B8]">
             <Zap className="h-3 w-3" />
           </span>
           <span className="text-[12px] font-medium text-[var(--text-primary)] truncate">
@@ -661,10 +661,10 @@ function TriggerNodeCard({ data, selected }: NodeProps) {
       <div className="px-3 py-2.5">
         <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">
           {mode === "manual"
-            ? "Manual Launch"
+            ? "Manual launch"
             : mode === "logon"
-            ? "At Windows Sign-in"
-            : "Scheduled Task"}
+            ? "At Windows sign-in"
+            : "Scheduled task"}
         </div>
         <div className="font-mono-tech mt-0.5 text-[10.5px] text-[var(--text-muted)] truncate">
           {liveDetail || scheduleSummary}
@@ -675,7 +675,7 @@ function TriggerNodeCard({ data, selected }: NodeProps) {
         type="source"
         position={Position.Right}
         id="out"
-        style={{ background: "#38bdf8" }}
+        style={{ background: "#7E97B8" }}
       />
     </div>
   );
@@ -711,7 +711,7 @@ function ConditionNodeCard({ data, selected }: NodeProps) {
   return (
     <div
       className={cn(
-        "w-[228px] rounded-xl border bg-[var(--bg-surface)] shadow-lg transition-all duration-150",
+        "surface-card w-[228px] rounded-xl shadow-[0_12px_28px_-14px_rgba(0,0,0,0.6)] transition-all duration-150",
         nodeRingClass(selected, liveStatus)
       )}
     >
@@ -723,7 +723,7 @@ function ConditionNodeCard({ data, selected }: NodeProps) {
 
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 py-2">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-amber-500/15 text-amber-400">
+          <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#d6b46a]/15 text-[#d6b46a]">
             <GitBranch className="h-3 w-3" />
           </span>
           <span className="text-[12px] font-medium text-[var(--text-primary)] truncate">
@@ -745,8 +745,8 @@ function ConditionNodeCard({ data, selected }: NodeProps) {
           {liveDetail || summary}
         </div>
         <div className="flex items-center justify-end gap-2 pt-1 text-[9.5px] font-medium">
-          <span className="text-emerald-500">True ▸</span>
-          <span className="text-amber-500">False ▸</span>
+          <span className="text-[#82be90]">True ▸</span>
+          <span className="text-[#d6b46a]">False ▸</span>
         </div>
       </div>
 
@@ -754,13 +754,13 @@ function ConditionNodeCard({ data, selected }: NodeProps) {
         type="source"
         position={Position.Right}
         id="true"
-        style={{ top: "36%", background: "#10b981" }}
+        style={{ top: "36%", background: "#82be90" }}
       />
       <Handle
         type="source"
         position={Position.Right}
         id="false"
-        style={{ top: "74%", background: "#f59e0b" }}
+        style={{ top: "74%", background: "#d6b46a" }}
       />
     </div>
   );
@@ -786,7 +786,7 @@ function GameNodeCard({ data, selected }: NodeProps) {
   return (
     <div
       className={cn(
-        "w-[258px] rounded-xl border bg-[var(--bg-surface)] shadow-lg transition-all duration-150",
+        "surface-card w-[258px] rounded-xl shadow-[0_12px_28px_-14px_rgba(0,0,0,0.6)] transition-all duration-150",
         nodeRingClass(selected, liveStatus)
       )}
     >
@@ -833,7 +833,7 @@ function GameNodeCard({ data, selected }: NodeProps) {
       {/* Body: What & where it farms */}
       <div className="px-3 py-2.5 space-y-2">
         {liveDetail ? (
-          <div className="font-mono-tech text-[10.5px] text-sky-400 truncate">
+          <div className="font-mono-tech text-[10.5px] text-[#7E97B8] truncate">
             {liveDetail}
           </div>
         ) : (
@@ -908,7 +908,7 @@ function GameNodeCard({ data, selected }: NodeProps) {
         {/* Footer: Auto-screenshot + Cleanup */}
         <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-1.5 text-[9.5px] text-[var(--text-subtle)]">
           <span className="inline-flex items-center gap-1">
-            <Camera className="h-2.5 w-2.5 text-emerald-500/80" />
+            <Camera className="h-2.5 w-2.5 text-[#82be90]/80" />
             <span>Auto-capture &amp; logs</span>
           </span>
           <span>{cleanup === "leave_open" ? "Leave open" : "Close after"}</span>
@@ -927,7 +927,7 @@ function GameNodeCard({ data, selected }: NodeProps) {
         position={Position.Right}
         id="failure"
         title="On Failure (optional)"
-        style={{ top: "74%", background: "#f43f5e" }}
+        style={{ top: "74%", background: "#eba5ad" }}
       />
     </div>
   );
@@ -953,7 +953,7 @@ function ActionNodeCard({ data, selected }: NodeProps) {
   return (
     <div
       className={cn(
-        "w-[218px] rounded-xl border bg-[var(--bg-surface)] shadow-lg transition-all duration-150",
+        "surface-card w-[218px] rounded-xl shadow-[0_12px_28px_-14px_rgba(0,0,0,0.6)] transition-all duration-150",
         nodeRingClass(selected, liveStatus)
       )}
     >
@@ -965,11 +965,11 @@ function ActionNodeCard({ data, selected }: NodeProps) {
 
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 py-2">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-violet-500/15 text-violet-400">
+          <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#a696d6]/15 text-[#a696d6]">
             <Icon className="h-3 w-3" />
           </span>
           <span className="text-[12px] font-medium text-[var(--text-primary)] truncate">
-            End Action
+            End action
           </span>
         </div>
         <StatusBadge status={liveStatus} />
@@ -983,7 +983,7 @@ function ActionNodeCard({ data, selected }: NodeProps) {
           {liveDetail || info.label}
         </div>
         {isPower && skipOnFailure && (
-          <div className="inline-flex items-center gap-1 text-[10px] text-emerald-500">
+          <div className="inline-flex items-center gap-1 text-[10px] text-[#82be90]">
             <ShieldCheck className="h-3 w-3" />
             <span>Safe: skips on failure</span>
           </div>
@@ -1191,7 +1191,7 @@ function RoutinesEditorInner({
   const [routineName, setRoutineName] = useState("");
   const [routineDesc, setRoutineDesc] = useState("");
   const [routineIcon, setRoutineIcon] = useState<RoutineIconId>("workflow");
-  const [routineColor, setRoutineColor] = useState<string>("#60a5fa");
+  const [routineColor, setRoutineColor] = useState<string>("#7E97B8");
   const [isDefault, setIsDefault] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -1378,13 +1378,13 @@ function RoutinesEditorInner({
         animated: activeEdge,
         style: {
           stroke: activeEdge
-            ? "#60a5fa"
+            ? "#7E97B8"
             : isFailureWire
-            ? "#f43f5e"
+            ? "#eba5ad"
             : isTrueWire
-            ? "#10b981"
+            ? "#82be90"
             : isFalseWire
-            ? "#f59e0b"
+            ? "#d6b46a"
             : "var(--border-strong)",
           strokeWidth: activeEdge ? 2.4 : 1.75,
         },
@@ -1561,7 +1561,7 @@ function RoutinesEditorInner({
         name: "Sunday Weeklies (Copy)",
         description: "Sunday weeklies with Divergent Universe, Echo of War & Hollow Zero.",
         icon: "calendar",
-        color: "#e5b84b",
+        color: "#d6b46a",
         isDefault: false,
         updatedAt: now,
         nodes: [
@@ -1584,7 +1584,7 @@ function RoutinesEditorInner({
         name: "Fast Dailies (Copy)",
         description: "Quick Genshin → HSR → ZZZ sweep.",
         icon: "zap",
-        color: "#60a5fa",
+        color: "#7E97B8",
         isDefault: false,
         updatedAt: now,
         nodes: [
@@ -2019,10 +2019,10 @@ function RoutinesEditorInner({
 
             {/* Anchored left-0 on the outer pill so it opens into the canvas and never clips under the sidebar */}
             {switcherOpen && (
-              <div className="animate-modal-enter absolute left-0 top-[calc(100%+8px)] z-50 w-[300px] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-2 shadow-2xl">
+              <div className="animate-modal-enter surface-card absolute left-0 top-[calc(100%+8px)] z-50 w-[300px] overflow-hidden rounded-xl p-2 shadow-[0_22px_54px_rgba(0,0,0,0.6)]">
                   <div className="flex items-center justify-between px-2 py-1">
-                    <span className="text-[10.5px] font-medium uppercase tracking-[0.06em] text-[var(--text-subtle)]">
-                      Saved Routines
+                    <span className="text-[11px] font-medium text-[var(--text-subtle)]">
+                      Saved routines
                     </span>
                     <button
                       type="button"
@@ -2079,7 +2079,7 @@ function RoutinesEditorInner({
                                   {r.name}
                                 </span>
                                 {r.isDefault && (
-                                  <Star className="h-3 w-3 shrink-0 text-amber-400 fill-amber-400" />
+                                  <Star className="h-3 w-3 shrink-0 text-[#d6b46a] fill-[#d6b46a]" />
                                 )}
                               </div>
                               <div className="font-mono-tech mt-0.5 text-[10px] text-[var(--text-subtle)]">
@@ -2124,8 +2124,8 @@ function RoutinesEditorInner({
                   </div>
 
                   <div className="mt-2 border-t border-[var(--border-hairline)] pt-2">
-                    <div className="px-2 pb-1 text-[10px] font-medium uppercase tracking-[0.06em] text-[var(--text-subtle)]">
-                      Quick Templates
+                    <div className="px-2 pb-1 text-[11px] font-medium text-[var(--text-subtle)]">
+                      Quick templates
                     </div>
                     <div className="grid grid-cols-2 gap-1.5">
                       <button
@@ -2133,7 +2133,7 @@ function RoutinesEditorInner({
                         onClick={() => handleCreateRoutine("fast")}
                         className="btn-press flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-1.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                       >
-                        <Zap className="h-3 w-3 text-sky-400" />
+                        <Zap className="h-3 w-3 text-[#7E97B8]" />
                         <span>Fast Dailies</span>
                       </button>
                       <button
@@ -2141,7 +2141,7 @@ function RoutinesEditorInner({
                         onClick={() => handleCreateRoutine("sunday")}
                         className="btn-press flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-1.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                       >
-                        <CalendarClock className="h-3 w-3 text-amber-400" />
+                        <CalendarClock className="h-3 w-3 text-[#d6b46a]" />
                         <span>Weeklies</span>
                       </button>
                     </div>
@@ -2151,7 +2151,7 @@ function RoutinesEditorInner({
           </div>
 
           {dirty && (
-            <span className="rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10.5px] font-medium text-amber-400">
+            <span className="rounded-full border border-[#d6b46a]/35 bg-[#d6b46a]/10 px-2 py-0.5 text-[10.5px] font-medium text-[#d6b46a]">
               Unsaved
             </span>
           )}
@@ -2230,10 +2230,10 @@ function RoutinesEditorInner({
               type="button"
               onClick={handleRunClick}
               disabled={!selectedRoutine}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+              className="btn-press btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] pl-3 pr-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
             >
-              <Play className="h-3 w-3 fill-current" />
-              <span>Run Routine</span>
+              <Play className="h-3 w-3 translate-x-[0.5px] fill-current" />
+              <span>Run routine</span>
             </button>
           )}
         </div>
@@ -2559,7 +2559,7 @@ function RoutinesEditorInner({
                                 className={cn(
                                   "btn-press h-7 rounded-md border text-[10.5px] font-medium",
                                   on
-                                    ? "border-emerald-500/60 bg-emerald-500/20 text-emerald-400"
+                                    ? "border-[#82be90]/55 bg-[#82be90]/16 text-[#82be90]"
                                     : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-muted)]"
                                 )}
                               >
@@ -3633,24 +3633,41 @@ function RoutinesEditorInner({
                     </div>
 
                     {isPower && (
-                      <label className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-3 text-[11.5px] text-[var(--text-secondary)] cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={skipOnFailure}
-                          onChange={(e) =>
+                      <div className="flex items-start justify-between gap-3 rounded-xl border border-[#82be90]/25 bg-[#82be90]/8 p-3">
+                        <div className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                          <div className="font-medium text-[var(--text-primary)]">
+                            Skip power action if any game fails
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                            Keeps your PC awake so you can review errors instead of waking to a powered-off machine.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={skipOnFailure}
+                          onClick={() =>
                             updateNodeData(selectedNode.id, {
-                              skipOnFailure: e.target.checked,
+                              skipOnFailure: !skipOnFailure,
                             })
                           }
-                          className="mt-0.5 h-3.5 w-3.5 accent-emerald-500"
-                        />
-                        <span>
-                          <strong className="font-medium text-[var(--text-primary)]">
-                            Skip Sleep/Shutdown if any game failed
-                          </strong>{" "}
-                          so you can inspect errors instead of waking to a powered-off PC.
-                        </span>
-                      </label>
+                          className={cn(
+                            "btn-press mt-0.5 relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150",
+                            skipOnFailure
+                              ? "border-[var(--switch-on-bg)] bg-[var(--switch-on-bg)]"
+                              : "border-[var(--border-strong)] bg-[var(--bg-sidebar)]"
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              "switch-thumb inline-block h-3.5 w-3.5 rounded-full",
+                              skipOnFailure
+                                ? "translate-x-[18px] bg-[var(--switch-thumb-on)]"
+                                : "translate-x-[2px] bg-[var(--text-subtle)]"
+                            )}
+                          />
+                        </button>
+                      </div>
                     )}
                   </>
                 );
@@ -3658,7 +3675,7 @@ function RoutinesEditorInner({
             </div>
 
             {selectedNode.type !== "trigger" && (
-              <div className="border-t border-[var(--border-hairline)] p-3">
+              <div className="border-t border-[var(--border-hairline)] px-4 py-3">
                 <button
                   type="button"
                   onClick={handleDeleteSelectedNode}

@@ -2112,6 +2112,14 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
+pub const HALCYON_DISPLAY_VERSION: &str = "0.1.5.1";
+
+const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
+- **Halcyon Patch Notes in Updates** — Click the Halcyon card in the Updates tab anytime to view full release notes, with automatic GitHub Releases sync (including private-repo `gh` fallback) and bundled offline notes.
+- **Full-App Cozy Dark Visual Craft Audit** — Replaced all generic Tailwind palette accents (`sky`, `emerald`, `amber`, `rose`, `indigo`, `violet`) across every screen, modal, widget, and Visual Routines node/edge with Halcyon's muted mineral tones (`#82be90`, `#d6b46a`, `#eba5ad`, `#7E97B8`, `#a696d6`).
+- **Unified Controls & Browser Surfaces** — Replaced remaining raw `<select>` and `<input type="checkbox">` inputs with `HalcyonSelect`, Halcyon pill switches, and custom check controls; added warm selection, caret, and `:focus-visible` styling plus keycap-formatted shortcut tooltips.
+- **Optical Alignment & Restraint** — Aligned all sidebar and Command Palette icons/dots onto a single vertical axis, optically centered Play icons and icon+label CTAs, removed one-sided accent bars, and upgraded empty states with Halcyon's quiet ASCII horizon motif."#;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HalcyonUpdateInfo {
     pub current_version: String,
@@ -2123,76 +2131,97 @@ pub struct HalcyonUpdateInfo {
     pub error: Option<String>,
 }
 
-fn parse_semver_tuple(v: &str) -> (u64, u64, u64) {
+fn parse_semver_tuple(v: &str) -> (u64, u64, u64, u64) {
     let clean = v.trim().trim_start_matches(['v', 'V']);
     let mut parts = clean.split('.');
-    let major = parts
-        .next()
-        .and_then(|s| s.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok())
-        .unwrap_or(0);
-    let minor = parts
-        .next()
-        .and_then(|s| s.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok())
-        .unwrap_or(0);
-    let patch = parts
-        .next()
-        .and_then(|s| s.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok())
-        .unwrap_or(0);
-    (major, minor, patch)
+    let parse_part = |p: Option<&str>| {
+        p.and_then(|s| {
+            s.chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse()
+                .ok()
+        })
+        .unwrap_or(0)
+    };
+    (
+        parse_part(parts.next()),
+        parse_part(parts.next()),
+        parse_part(parts.next()),
+        parse_part(parts.next()),
+    )
+}
+
+fn fetch_halcyon_release_json() -> Option<serde_json::Value> {
+    if let Ok(o) = hidden_cmd("curl.exe")
+        .args([
+            "-sSL",
+            "--max-time",
+            "10",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "User-Agent: Halcyon-Hub",
+            "https://api.github.com/repos/zequen/Halcyon/releases/latest",
+        ])
+        .output()
+    {
+        let raw = String::from_utf8_lossy(&o.stdout);
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
+            if json.get("tag_name").and_then(|v| v.as_str()).is_some() {
+                return Some(json);
+            }
+        }
+    }
+
+    // Fallback for private repositories when GitHub CLI is authenticated locally
+    if let Ok(o) = hidden_cmd("gh")
+        .args(["api", "repos/zequen/Halcyon/releases/latest"])
+        .output()
+    {
+        if o.status.success() {
+            let raw = String::from_utf8_lossy(&o.stdout);
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
+                if json.get("tag_name").and_then(|v| v.as_str()).is_some() {
+                    return Some(json);
+                }
+            }
+        }
+    }
+
+    None
 }
 
 #[tauri::command]
 pub async fn check_halcyon_update() -> HalcyonUpdateInfo {
     tauri::async_runtime::spawn_blocking(move || {
-        let current = env!("CARGO_PKG_VERSION").to_string();
+        let current = HALCYON_DISPLAY_VERSION.to_string();
         let fallback_url = "https://github.com/zequen/Halcyon/releases".to_string();
-        let out = hidden_cmd("curl.exe")
-            .args([
-                "-sSL",
-                "--max-time",
-                "10",
-                "-H",
-                "Accept: application/vnd.github+json",
-                "-H",
-                "User-Agent: Halcyon-Hub",
-                "https://api.github.com/repos/zequen/Halcyon/releases/latest",
-            ])
-            .output();
+        let bundled_notes = Some(HALCYON_BUNDLED_NOTES.to_string());
 
-        let Ok(o) = out else {
+        let Some(json) = fetch_halcyon_release_json() else {
             return HalcyonUpdateInfo {
-                current_version: current,
-                latest_version: None,
+                current_version: current.clone(),
+                latest_version: Some(current),
                 update_available: false,
                 release_url: fallback_url,
-                release_notes: None,
+                release_notes: bundled_notes,
                 published_at: None,
-                error: Some("Could not reach GitHub Releases.".to_string()),
+                error: None,
             };
         };
 
-        let raw = String::from_utf8_lossy(&o.stdout);
-        let parsed = serde_json::from_str::<serde_json::Value>(raw.trim()).ok();
-        let Some(json) = parsed else {
+        let Some(tag) = json
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        else {
             return HalcyonUpdateInfo {
-                current_version: current,
-                latest_version: None,
+                current_version: current.clone(),
+                latest_version: Some(current),
                 update_available: false,
                 release_url: fallback_url,
-                release_notes: None,
-                published_at: None,
-                error: Some("Unexpected response from GitHub.".to_string()),
-            };
-        };
-
-        let Some(tag) = json.get("tag_name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
-            // Repo exists but no GitHub Release published yet
-            return HalcyonUpdateInfo {
-                current_version: current,
-                latest_version: None,
-                update_available: false,
-                release_url: fallback_url,
-                release_notes: None,
+                release_notes: bundled_notes,
                 published_at: None,
                 error: None,
             };
@@ -2210,7 +2239,8 @@ pub async fn check_halcyon_update() -> HalcyonUpdateInfo {
             .get("body")
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.is_empty())
+            .or(bundled_notes);
         let published_at = json
             .get("published_at")
             .and_then(|v| v.as_str())
@@ -2228,11 +2258,11 @@ pub async fn check_halcyon_update() -> HalcyonUpdateInfo {
     })
     .await
     .unwrap_or_else(|_| HalcyonUpdateInfo {
-        current_version: env!("CARGO_PKG_VERSION").to_string(),
-        latest_version: None,
+        current_version: HALCYON_DISPLAY_VERSION.to_string(),
+        latest_version: Some(HALCYON_DISPLAY_VERSION.to_string()),
         update_available: false,
         release_url: "https://github.com/zequen/Halcyon/releases".to_string(),
-        release_notes: None,
+        release_notes: Some(HALCYON_BUNDLED_NOTES.to_string()),
         published_at: None,
         error: Some("Update check failed".to_string()),
     })

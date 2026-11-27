@@ -36,13 +36,13 @@ export function PowerCountdownModal({ event, onDismiss }: PowerCountdownModalPro
 
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-      <div className="animate-modal-enter w-full max-w-[440px] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
+      <div className="animate-modal-enter surface-card w-full max-w-[440px] overflow-hidden rounded-2xl shadow-[0_24px_60px_rgba(0,0,0,0.62)]">
         <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-3.5">
           <div className="flex items-center gap-2.5">
             {isShutdown ? (
-              <Power className="h-4 w-4 text-rose-500" />
+              <Power className="h-4 w-4 text-[#eba5ad]" />
             ) : (
-              <Moon className="h-4 w-4 text-sky-400" />
+              <Moon className="h-4 w-4 text-[#7E97B8]" />
             )}
             <span className="text-[14px] font-medium text-[var(--text-primary)]">
               {isShutdown ? "Shutting down PC" : "Putting PC to sleep"}
@@ -60,7 +60,7 @@ export function PowerCountdownModal({ event, onDismiss }: PowerCountdownModalPro
 
         <div className="p-5">
           <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] font-mono-tech text-[15px] font-semibold text-[var(--text-primary)]">
+            <div className="tabular-nums-ui flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] font-mono-tech text-[14.5px] font-semibold text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)]">
               {remaining}s
             </div>
             <div className="min-w-0">
@@ -76,19 +76,19 @@ export function PowerCountdownModal({ event, onDismiss }: PowerCountdownModalPro
           </div>
 
           {/* Live progress bar */}
-          <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+          <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-canvas)]">
             <div
               className={
                 isShutdown
-                  ? "h-full rounded-full bg-rose-500 transition-[width] duration-1000 linear"
-                  : "h-full rounded-full bg-sky-400 transition-[width] duration-1000 linear"
+                  ? "h-full rounded-full bg-[#eba5ad] transition-[width] duration-1000 linear"
+                  : "h-full rounded-full bg-[#7E97B8] transition-[width] duration-1000 linear"
               }
               style={{ width: `${pct}%` }}
             />
           </div>
 
-          <div className="mt-4 flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[11.5px] text-[var(--text-subtle)]">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+          <div className="mt-4 flex items-center gap-2 rounded-lg border border-[#d6b46a]/20 bg-[#d6b46a]/8 px-3 py-2 text-[11.5px] text-[var(--text-secondary)]">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#d6b46a]" />
             <span>Save any open work or cancel if you are still using this PC.</span>
           </div>
 
@@ -103,7 +103,7 @@ export function PowerCountdownModal({ event, onDismiss }: PowerCountdownModalPro
             <button
               type="button"
               onClick={handleCancel}
-              className="btn-press inline-flex h-8 items-center rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[12.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
+              className="btn-press btn-tactile inline-flex h-8 items-center rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[12.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
             >
               Cancel
             </button>

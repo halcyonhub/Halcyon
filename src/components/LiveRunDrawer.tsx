@@ -174,21 +174,38 @@ export function LiveRunDrawer({
         )}
 
         {/* Log toolbar */}
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2 text-[11px]">
-          <label className="inline-flex items-center gap-1.5 text-[var(--text-muted)] cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={autoScroll}
-              onChange={(e) => setAutoScroll(e.target.checked)}
-              className="h-3 w-3 accent-[#82be90]"
-            />
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2 text-[11.5px]">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoScroll}
+            onClick={() => setAutoScroll((v) => !v)}
+            className="inline-flex items-center gap-2 text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
+          >
+            <span
+              className={cn(
+                "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors duration-150",
+                autoScroll
+                  ? "border-[var(--switch-on-bg)] bg-[var(--switch-on-bg)]"
+                  : "border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              )}
+            >
+              <span
+                className={cn(
+                  "switch-thumb inline-block h-2.5 w-2.5 rounded-full",
+                  autoScroll
+                    ? "translate-x-[14px] bg-[var(--switch-thumb-on)]"
+                    : "translate-x-[2px] bg-[var(--text-subtle)]"
+                )}
+              />
+            </span>
             <span>Auto-scroll</span>
-          </label>
+          </button>
           <button
             type="button"
             disabled={logs.length === 0}
             onClick={handleCopy}
-            className="btn-press inline-flex items-center gap-1 rounded px-2 py-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+            className="btn-press inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
           >
             {copied ? (
               <>
@@ -207,8 +224,16 @@ export function LiveRunDrawer({
         {/* Monospace live log stream */}
         <div className="font-mono-tech flex-1 overflow-y-auto bg-[var(--bg-canvas)] px-4 py-3 text-[11.5px] leading-relaxed text-[var(--text-secondary)] select-text">
           {logs.length === 0 ? (
-            <div className="py-10 text-center text-[var(--text-subtle)]">
-              Waiting for bot output...
+            <div className="flex h-full flex-col items-center justify-center py-10 text-center">
+              <pre
+                aria-hidden="true"
+                className="font-mono-tech m-0 select-none text-[10px] leading-[1.35] text-[var(--text-subtle)] opacity-60"
+              >
+{`  ·  ∘  ┄┄┄┄┄┄┄┄┄┄┄  ∘  ·`}
+              </pre>
+              <span className="mt-2.5 font-sans text-[12px] text-[var(--text-subtle)]">
+                Listening for bot output...
+              </span>
             </div>
           ) : (
             logs.slice(-250).map((entry, idx) => (

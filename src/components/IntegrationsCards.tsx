@@ -320,14 +320,18 @@ function InlineSwitch({
       disabled={disabled}
       onClick={onToggle}
       className={cn(
-        "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-150 disabled:opacity-40",
-        checked ? "bg-[var(--switch-on-bg)]" : "bg-[var(--bg-elevated)] ring-1 ring-inset ring-[var(--border-strong)]"
+        "btn-press group/sw relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150 disabled:opacity-40",
+        checked
+          ? "border-[var(--switch-on-bg)] bg-[var(--switch-on-bg)] hover:brightness-105"
+          : "border-[var(--border-strong)] bg-[var(--bg-sidebar)] hover:border-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
       )}
     >
       <span
         className={cn(
-          "inline-block h-3.5 w-3.5 rounded-full bg-[var(--text-primary)] shadow transition-transform duration-150",
-          checked ? "translate-x-[18px]" : "translate-x-[3px]"
+          "switch-thumb inline-block h-3.5 w-3.5 rounded-full group-hover/sw:scale-105",
+          checked
+            ? "translate-x-[18px] bg-[var(--switch-thumb-on)]"
+            : "translate-x-[2px] bg-[var(--text-subtle)] group-hover/sw:bg-[var(--text-secondary)]"
         )}
       />
     </button>
@@ -395,7 +399,7 @@ export function DiscordWebhookCard() {
         <div>
           <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
             <BellRing className="h-3.5 w-3.5 text-[#a696d6]" />
-            <span>Discord Webhook Notifications</span>
+            <span>Discord webhook notifications</span>
           </h2>
           <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
             Send rich run summaries, routine results, failure alerts, and completion captures straight to a Discord channel.
@@ -475,7 +479,7 @@ export function DiscordWebhookCard() {
             value={cfg.mention_on_failure}
             onChange={(e) => update({ mention_on_failure: e.target.value })}
             placeholder="Optional ping on failures, e.g. <@123456789012345678>"
-            className="font-mono-tech h-8.5 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+            className="font-mono-tech h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
           />
         </div>
 
@@ -561,7 +565,7 @@ export function RemoteAccessCard() {
         <div>
           <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
             <Globe className="h-3.5 w-3.5 text-[#7E97B8]" />
-            <span>Remote Access (Tailscale)</span>
+            <span>Remote access (Tailscale)</span>
           </h2>
           <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
             Control Halcyon privately from your phone or tablet over Tailscale — never exposed to the public internet.

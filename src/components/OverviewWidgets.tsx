@@ -515,7 +515,7 @@ export function AddWidgetModal({
                       className={cn(
                         "inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium border",
                         isAdded
-                          ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-500"
+                          ? "border-[#82be90]/35 bg-[#82be90]/12 text-[#82be90]"
                           : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] group-hover:border-[var(--border-strong)] group-hover:text-[var(--text-primary)]"
                       )}
                     >
@@ -785,9 +785,9 @@ export function QuickRoutinesWidget({
                 type="button"
                 disabled={isRunning}
                 onClick={() => onRunRoutine(r.id)}
-                className="btn-press inline-flex h-7 items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                className="btn-press inline-flex h-7 items-center gap-1 rounded-md bg-[var(--bg-elevated)] pl-2 pr-2.5 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
               >
-                <Play className="h-2.5 w-2.5 fill-current" />
+                <Play className="h-2.5 w-2.5 translate-x-[0.5px] fill-current" />
                 <span>Run</span>
               </button>
             </div>
@@ -1207,7 +1207,7 @@ export function QuickNotesWidget() {
         <div className="flex items-center gap-2">
           <StickyNote className="h-3.5 w-3.5 text-[var(--text-muted)]" />
           <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-            Farming Checklist
+            Farming checklist
           </h3>
         </div>
         <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
@@ -1221,19 +1221,29 @@ export function QuickNotesWidget() {
             key={item.id}
             className="group flex items-center justify-between gap-2 py-1.5 text-[12px]"
           >
-            <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={item.done}
-                onChange={() =>
-                  persist(
-                    items.map((x) =>
-                      x.id === item.id ? { ...x, done: !x.done } : x
-                    )
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={item.done}
+              onClick={() =>
+                persist(
+                  items.map((x) =>
+                    x.id === item.id ? { ...x, done: !x.done } : x
                   )
-                }
-                className="h-3.5 w-3.5 shrink-0 accent-[#82be90]"
-              />
+                )
+              }
+              className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+            >
+              <span
+                className={cn(
+                  "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors duration-140",
+                  item.done
+                    ? "border-[#82be90] bg-[#82be90] text-[#131215]"
+                    : "border-[var(--border-strong)] bg-[var(--bg-sidebar)] group-hover:border-[var(--text-muted)]"
+                )}
+              >
+                {item.done && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+              </span>
               <span
                 className={cn(
                   "truncate",
@@ -1244,7 +1254,7 @@ export function QuickNotesWidget() {
               >
                 {item.text}
               </span>
-            </label>
+            </button>
             <button
               type="button"
               onClick={() => persist(items.filter((x) => x.id !== item.id))}

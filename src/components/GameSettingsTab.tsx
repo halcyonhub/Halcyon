@@ -353,8 +353,8 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
 
   if (error || !exists || !draft) {
     return (
-      <div className="mt-5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-center">
-        <AlertCircle className="mx-auto h-5 w-5 text-amber-500" />
+      <div className="mt-5 surface-card rounded-xl p-6 text-center">
+        <AlertCircle className="mx-auto h-5 w-5 text-[#d6b46a]" />
         <div className="mt-2 text-[13.5px] font-medium text-[var(--text-primary)]">
           {error ? "Could not load bot settings" : `${meta.botName} config not found`}
         </div>
@@ -933,15 +933,11 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
                 }}
               />
               {(ZZZ_STAGES_BY_CATEGORY[s.charge_category || "区域巡防"] ?? []).length > 0 && (
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-5 py-2.5">
-                  <div className="min-w-0 pr-3">
-                    <div className="text-[13px] font-medium text-[var(--text-primary)]">
-                      Target stage
-                    </div>
-                    <div className="mt-0.5 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-                      Exact stage written to OneDragon's Charge Plan (first priority slot).
-                    </div>
-                  </div>
+                <div className="row-interactive flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+                  <LabelWithInfo
+                    title="Target stage"
+                    info="Exact stage written to OneDragon's Charge Plan (first priority slot)."
+                  />
                   <DomainPickerField
                     value={encodeZzzStageValue(
                       s.charge_category || "区域巡防",

@@ -2351,7 +2351,7 @@ export default function App() {
                   >
                     <Workflow className="h-4 w-4 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110" />
                     {activeRoutineId && (
-                      <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-sky-400" />
+                      <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[#7E97B8]" />
                     )}
                   </button>
 
@@ -2427,9 +2427,9 @@ export default function App() {
                             backgroundColor: isRunningThis
                               ? game.accent
                               : todayStatus === "success"
-                              ? "#10b981"
+                              ? "#82be90"
                               : todayStatus === "failed"
-                              ? "#f59e0b"
+                              ? "#d6b46a"
                               : game.accent,
                             opacity: active || isRunningThis || todayStatus ? 1 : 0.45,
                           }}
@@ -2474,7 +2474,7 @@ export default function App() {
                   >
                     <ArrowDownCircle className="h-4 w-4 transition-transform duration-200 ease-[var(--ease-out)] group-hover:translate-y-[1.5px]" />
                     {updatesCount > 0 && (
-                      <span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-amber-500" />
+                      <span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-[#d6b46a]" />
                     )}
                   </button>
 
@@ -2558,13 +2558,15 @@ export default function App() {
                         type="button"
                         onClick={() => setPage("overview")}
                         className={cn(
-                          "btn-press group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px]",
+                          "btn-press group flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px]",
                           page === "overview"
                             ? "text-[var(--text-primary)] font-medium"
                             : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
                         )}
                       >
-                        <LayoutGrid className="h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110" />
+                        <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                          <LayoutGrid className="h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110" />
+                        </span>
                         <span>Overview</span>
                       </button>
 
@@ -2581,12 +2583,14 @@ export default function App() {
                             : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
                         )}
                       >
-                        <span className="flex items-center gap-2.5">
-                          <Workflow className="h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110" />
+                        <span className="flex items-center gap-2">
+                          <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                            <Workflow className="h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110" />
+                          </span>
                           <span>Routines</span>
                         </span>
                         {activeRoutineId && (
-                          <ThinkingOrb variant="braille" color="#60a5fa" />
+                          <ThinkingOrb variant="braille" color="#7E97B8" />
                         )}
                       </button>
 
@@ -2597,13 +2601,15 @@ export default function App() {
                         type="button"
                         onClick={() => setPage("history")}
                         className={cn(
-                          "btn-press group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px]",
+                          "btn-press group flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px]",
                           page === "history"
                             ? "text-[var(--text-primary)] font-medium"
                             : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
                         )}
                       >
-                        <History className="h-3.5 w-3.5 transition-transform duration-250 ease-[var(--ease-out)] group-hover:-rotate-45" />
+                        <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                          <History className="h-3.5 w-3.5 transition-transform duration-250 ease-[var(--ease-out)] group-hover:-rotate-45" />
+                        </span>
                         <span>History</span>
                       </button>
                     </div>
@@ -2667,16 +2673,18 @@ export default function App() {
                               />
                             )}
 
-                            <span className="relative z-10 flex items-center gap-2.5 truncate">
-                              <span
-                                className="h-2 w-2 shrink-0 rounded-full"
-                                style={{
-                                  backgroundColor:
-                                    active || isRunningThis
-                                      ? game.accent
-                                      : "var(--border-strong)",
-                                }}
-                              />
+                            <span className="relative z-10 flex items-center gap-2 truncate">
+                              <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                                <span
+                                  className="h-2 w-2 rounded-full"
+                                  style={{
+                                    backgroundColor:
+                                      active || isRunningThis
+                                        ? game.accent
+                                        : "var(--border-strong)",
+                                  }}
+                                />
+                              </span>
                               <span className="truncate">{game.name}</span>
                             </span>
 
@@ -2685,12 +2693,12 @@ export default function App() {
                                 <ThinkingOrb variant="braille" color={game.accent} />
                               ) : todayStatus === "success" ? (
                                 <Check
-                                  className="h-3.5 w-3.5 text-emerald-500"
+                                  className="h-3.5 w-3.5 text-[#82be90]"
                                   aria-label="Completed today"
                                 />
                               ) : todayStatus === "failed" ? (
                                 <AlertCircle
-                                  className="h-3.5 w-3.5 text-amber-500"
+                                  className="h-3.5 w-3.5 text-[#d6b46a]"
                                   aria-label="Needs attention"
                                 />
                               ) : null}
@@ -2755,15 +2763,17 @@ export default function App() {
                               />
                             )}
 
-                            <span className="relative z-10 flex items-center gap-2.5 truncate">
-                              <span
-                                className="h-1.5 w-1.5 shrink-0 rounded-full opacity-80"
-                                style={{
-                                  backgroundColor: active
-                                    ? game.accent
-                                    : "var(--border-strong)",
-                                }}
-                              />
+                            <span className="relative z-10 flex items-center gap-2 truncate">
+                              <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                                <span
+                                  className="h-1.5 w-1.5 rounded-full opacity-80"
+                                  style={{
+                                    backgroundColor: active
+                                      ? game.accent
+                                      : "var(--border-strong)",
+                                  }}
+                                />
+                              </span>
                               <span className="truncate">{game.name}</span>
                             </span>
                           </button>
@@ -2829,7 +2839,9 @@ export default function App() {
                       : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                   )}
                 >
-                  <SettingsIcon className="h-3.5 w-3.5 transition-transform duration-300 ease-[var(--ease-out)] group-hover:rotate-45" />
+                  <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                    <SettingsIcon className="h-3.5 w-3.5 transition-transform duration-300 ease-[var(--ease-out)] group-hover:rotate-45" />
+                  </span>
                   <span>Settings</span>
                 </button>
 
@@ -2851,7 +2863,7 @@ export default function App() {
                 >
                   <ArrowDownCircle className="h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-hover:translate-y-[1.5px]" />
                   {updatesCount > 0 && (
-                    <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-amber-500" />
+                    <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[#d6b46a]" />
                   )}
                 </button>
 

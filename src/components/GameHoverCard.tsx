@@ -105,7 +105,7 @@ export function GameHoverCard({
       <div
         role="tooltip"
         style={{ top: clampedTop, left: cardLeft }}
-        className="pointer-events-none fixed z-50 w-[296px] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/96 shadow-2xl backdrop-blur-md animate-popover-enter"
+        className="surface-card pointer-events-none fixed z-50 w-[296px] overflow-hidden rounded-xl bg-[var(--bg-surface)]/96 shadow-[0_22px_54px_rgba(0,0,0,0.6)] backdrop-blur-md animate-popover-enter"
       >
         {/* Subtle dithered accent header strip */}
         <div className="relative overflow-hidden border-b border-[var(--border-subtle)] px-3.5 py-2.5">
@@ -187,7 +187,7 @@ export function GameHoverCard({
     <div
       role="tooltip"
       style={{ top: clampedTop, left: cardLeft }}
-      className="pointer-events-none fixed z-50 w-[300px] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/96 shadow-2xl backdrop-blur-md animate-popover-enter"
+      className="surface-card pointer-events-none fixed z-50 w-[300px] overflow-hidden rounded-xl bg-[var(--bg-surface)]/96 shadow-[0_22px_54px_rgba(0,0,0,0.6)] backdrop-blur-md animate-popover-enter"
     >
       {/* Title + live/today status with subtle game dither strip */}
       <div className="relative overflow-hidden border-b border-[var(--border-subtle)] px-3.5 py-2.5">
@@ -216,12 +216,12 @@ export function GameHoverCard({
               Running
             </span>
           ) : todayStatus === "success" ? (
-            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-emerald-500">
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[#82be90]">
               <CheckCircle2 className="h-3 w-3" />
               Done today
             </span>
           ) : todayStatus === "failed" ? (
-            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-amber-500">
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[#d6b46a]">
               <XCircle className="h-3 w-3" />
               Needs attention
             </span>
@@ -287,7 +287,7 @@ export function GameHoverCard({
             </div>
 
             {updateInfo?.update_available && (
-              <div className="flex items-center gap-2 text-amber-500">
+              <div className="flex items-center gap-2 text-[#d6b46a]">
                 <ArrowDownCircle className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">
                   Update available
@@ -297,7 +297,7 @@ export function GameHoverCard({
             )}
 
             {(botMissing || gameMissing) && (
-              <div className="flex items-center gap-2 text-amber-500">
+              <div className="flex items-center gap-2 text-[#d6b46a]">
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">
                   {botMissing

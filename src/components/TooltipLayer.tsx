@@ -144,6 +144,11 @@ export function TooltipLayer() {
 
   if (!tip) return null;
 
+  // Render trailing parenthesized shortcut hints like "(Ctrl+K)" or "(Alt+Left)" as crisp keycaps
+  const shortcutMatch = tip.text.match(
+    /^(.*?)\s*\(((?:(?:Ctrl|Alt|Shift)\+[\w←→↑↓]+)|Esc|F\d+|←|→|\+|-|0)\)$/
+  );
+
   return (
     <div
       ref={tipRef}
@@ -156,11 +161,20 @@ export function TooltipLayer() {
         transform:
           tip.placement === "top" ? "translateY(-100%)" : "translateY(0)",
       }}
-      className={`pointer-events-none fixed z-[100] max-w-[260px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)]/96 px-2.5 py-1 text-[11.5px] font-medium leading-snug text-[var(--text-primary)] shadow-xl backdrop-blur-md whitespace-nowrap ${
+      className={`surface-card pointer-events-none fixed z-[100] inline-flex items-center gap-1.5 max-w-[280px] rounded-lg bg-[var(--bg-surface)]/96 px-2.5 py-1 text-[11.5px] font-medium leading-snug text-[var(--text-primary)] shadow-[0_12px_30px_rgba(0,0,0,0.55)] backdrop-blur-md whitespace-nowrap ${
         tip.instant ? "" : "animate-modal-enter"
       }`}
     >
-      {tip.text}
+      {shortcutMatch ? (
+        <>
+          <span>{shortcutMatch[1]}</span>
+          <kbd className="font-mono-tech rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1 py-[1px] text-[9.5px] font-normal leading-none text-[var(--text-muted)] shadow-[inset_0_1px_0_var(--surface-highlight)]">
+            {shortcutMatch[2]}
+          </kbd>
+        </>
+      ) : (
+        tip.text
+      )}
     </div>
   );
 }

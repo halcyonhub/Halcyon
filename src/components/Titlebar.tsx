@@ -86,7 +86,7 @@ export function Titlebar({
   const runColor =
     activeRunGame && activeRunGame in GAMES
       ? GAMES[activeRunGame as GameId].accent
-      : "#60a5fa";
+      : "#7E97B8";
 
   if (minimalOverlay) {
     return (
@@ -198,7 +198,7 @@ export function Titlebar({
           <button
             type="button"
             onClick={onClickActivePill}
-            className="btn-press inline-flex items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1 text-[11.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="btn-press surface-card inline-flex h-7 items-center gap-2 rounded-full pl-2.5 pr-3 text-[11.5px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
           >
             <ThinkingOrb variant="matrix" color={runColor} size="sm" />
             <span>{runLabel}</span>
@@ -260,7 +260,7 @@ export function Titlebar({
           >
             <Bell className="h-3.5 w-3.5" />
             {unreadNotifications > 0 && (
-              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-sky-400 ring-2 ring-[var(--bg-sidebar)]" />
+              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[#d6b46a] ring-2 ring-[var(--bg-sidebar)]" />
             )}
           </button>
         )}

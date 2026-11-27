@@ -714,8 +714,8 @@ export function ScheduleView({
                 <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
                   Daily server resets
                 </h2>
-                <span className="font-mono-tech rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] uppercase tracking-[0.06em] text-[var(--text-subtle)]">
-                  04:00 Server
+                <span className="font-mono-tech rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-subtle)]">
+                  04:00 server
                 </span>
               </div>
               <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
@@ -740,14 +740,9 @@ export function ScheduleView({
               return (
                 <div
                   key={game.id}
-                  className="relative overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/92 p-3.5"
+                  className="surface-card rounded-xl p-3.5"
                 >
-                  <span
-                    aria-hidden="true"
-                    className="absolute inset-y-0 left-0 w-[2.5px]"
-                    style={{ backgroundColor: game.accent }}
-                  />
-                  <div className="flex items-center justify-between gap-2 pl-1">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <span
                         className="h-2 w-2 shrink-0 rounded-full"
@@ -761,10 +756,10 @@ export function ScheduleView({
                       {info.serverClock}
                     </span>
                   </div>
-                  <div className="mt-2.5 pl-1 text-[18px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                  <div className="mt-2.5 text-[18px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
                     <RollingCounter value={info.countdown} />
                   </div>
-                  <div className="mt-1 flex items-center gap-1.5 pl-1 text-[11px] text-[var(--text-subtle)]">
+                  <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--text-subtle)]">
                     <Clock className="h-3 w-3" />
                     <span>Next reset · {info.localTime}</span>
                   </div>
@@ -1176,7 +1171,7 @@ export function UpdatesView({
         {expanded && (bot.error || bot.notes_en || bot.notes) && (
           <div className="border-t border-[var(--border-subtle)] px-4 pb-4 pt-3">
             {bot.error && (
-              <div className="text-[12px] text-amber-500/90">{bot.error}</div>
+              <div className="text-[12px] text-[#d6b46a]">{bot.error}</div>
             )}
 
             {(bot.notes_en || bot.notes) && (
@@ -1246,65 +1241,111 @@ export function UpdatesView({
           </button>
         </div>
 
-        {/* Halcyon App status card */}
-        <section className="surface-card mt-5 rounded-xl overflow-hidden">
-          <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <HalcyonLogo size={32} />
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-brand text-[14.5px] font-semibold text-[var(--text-primary)]">
-                    Halcyon
-                  </span>
-                  <span className="font-mono-tech text-[11.5px] text-[var(--text-muted)]">
-                    v{halcyonUpdate?.current_version ?? "0.1.4"}
-                  </span>
-                </div>
-                <div className="text-[12px] text-[var(--text-subtle)]">
-                  {halcyonUpdate?.update_available && halcyonUpdate.latest_version
-                    ? `v${halcyonUpdate.latest_version} available on GitHub Releases`
-                    : halcyonUpdate?.error
-                    ? halcyonUpdate.error
-                    : "Desktop hub · GitHub Releases"}
+        {/* Halcyon App status card (expandable patch notes just like bot cards) */}
+        {(() => {
+          const halcyonVersion = halcyonUpdate?.current_version ?? "0.1.5.1";
+          const halcyonLatest = halcyonUpdate?.latest_version ?? halcyonVersion;
+          const halcyonNotes =
+            halcyonUpdate?.release_notes ||
+            "### Highlights\n- **Halcyon Patch Notes in Updates** — Expand the Halcyon card anytime to read release notes.\n- **Full-App Cozy Dark Visual Craft Audit** — Unified mineral accents, optical icon alignment, custom switches/selects, and warm focus surfaces across the entire app.";
+          const halcyonExpanded =
+            "__halcyon__" in expandedCards
+              ? expandedCards["__halcyon__"]
+              : Boolean(halcyonUpdate?.update_available);
+          const toggleHalcyonExpand = () =>
+            setExpandedCards((prev) => ({
+              ...prev,
+              __halcyon__: !halcyonExpanded,
+            }));
+
+          return (
+            <section className="surface-card card-interactive mt-5 rounded-xl overflow-hidden">
+              <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+                <button
+                  type="button"
+                  onClick={toggleHalcyonExpand}
+                  className="flex flex-1 items-start gap-3 text-left min-w-0"
+                >
+                  <ChevronDown
+                    className={cn(
+                      "mt-2 h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)] transition-transform duration-150",
+                      halcyonExpanded ? "" : "-rotate-90"
+                    )}
+                  />
+                  <HalcyonLogo size={32} className="shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-brand text-[14.5px] font-semibold text-[var(--text-primary)]">
+                        Halcyon
+                      </span>
+                      <span className="text-[12px] text-[var(--text-subtle)]">
+                        Desktop hub
+                      </span>
+                    </div>
+                    <div className="font-mono-tech mt-1 flex flex-wrap items-center gap-3 text-[12px]">
+                      <span className="text-[var(--text-muted)]">
+                        Installed:{" "}
+                        <span className="text-[var(--text-primary)]">
+                          v{halcyonVersion}
+                        </span>
+                      </span>
+                      <span className="text-[var(--text-muted)]">
+                        Latest:{" "}
+                        <span className="text-[var(--text-primary)]">
+                          v{halcyonLatest}
+                        </span>
+                      </span>
+                      {halcyonUpdate?.published_at && (
+                        <span className="text-[var(--text-subtle)]">
+                          {formatClockTime(halcyonUpdate.published_at)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </button>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {halcyonUpdate?.update_available ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#d6b46a]/30 bg-[#d6b46a]/12 px-2.5 py-0.5 text-[11.5px] text-[#d6b46a]">
+                      <Download className="h-3 w-3" />
+                      v{halcyonUpdate.latest_version} ready
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#82be90]/25 bg-[#82be90]/10 px-2.5 py-0.5 text-[11.5px] text-[#82be90]">
+                      <CheckCircle2 className="h-3 w-3" />
+                      Up to date
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleOpenRelease(halcyonUpdate?.release_url ?? HALCYON_GITHUB_URL)
+                    }
+                    className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  >
+                    <span>{halcyonUpdate?.update_available ? "Download" : "Release"}</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </button>
                 </div>
               </div>
-            </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              {halcyonUpdate?.update_available ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#d6b46a]/30 bg-[#d6b46a]/12 px-2.5 py-0.5 text-[11.5px] text-[#d6b46a]">
-                  <Download className="h-3 w-3" />
-                  v{halcyonUpdate.latest_version} ready
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#82be90]/25 bg-[#82be90]/10 px-2.5 py-0.5 text-[11.5px] text-[#82be90]">
-                  <CheckCircle2 className="h-3 w-3" />
-                  Up to date
-                </span>
+              {halcyonExpanded && (
+                <div className="border-t border-[var(--border-subtle)] px-4 pb-4 pt-3">
+                  {halcyonUpdate?.error && (
+                    <div className="mb-2 text-[12px] text-[#d6b46a]">
+                      {halcyonUpdate.error}
+                    </div>
+                  )}
+                  <ReleaseNotesBody
+                    text={halcyonNotes}
+                    accent="#d6b46a"
+                    onOpenUrl={handleOpenRelease}
+                  />
+                </div>
               )}
-              <button
-                type="button"
-                onClick={() =>
-                  handleOpenRelease(halcyonUpdate?.release_url ?? HALCYON_GITHUB_URL)
-                }
-                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-              >
-                <span>{halcyonUpdate?.update_available ? "Download" : "GitHub"}</span>
-                <ExternalLink className="h-3 w-3" />
-              </button>
-            </div>
-          </div>
-
-          {halcyonUpdate?.update_available && halcyonUpdate.release_notes && (
-            <div className="border-t border-[var(--border-subtle)] px-4 pb-4 pt-3">
-              <ReleaseNotesBody
-                text={halcyonUpdate.release_notes}
-                accent="#d6b46a"
-                onOpenUrl={handleOpenRelease}
-              />
-            </div>
-          )}
-        </section>
+            </section>
+          );
+        })()}
 
         {/* Bot Releases */}
         <div className="mt-6 space-y-5 pb-6">

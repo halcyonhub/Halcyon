@@ -174,7 +174,7 @@ export function GlobalContextMenu(props: ContextMenuProps) {
       ref={panelRef}
       style={{ left: pos.left, top: pos.top }}
       onContextMenu={(e) => e.preventDefault()}
-      className="animate-modal-enter fixed z-[80] w-[238px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/96 p-1.5 shadow-2xl backdrop-blur-md select-none"
+      className="animate-modal-enter surface-card fixed z-[80] w-[238px] rounded-xl bg-[var(--bg-surface)]/96 p-1.5 shadow-[0_22px_54px_rgba(0,0,0,0.6)] backdrop-blur-md select-none"
     >
       {/* Text editing group if inside an input or text is selected */}
       {(menu.isEditable || menu.selectedText.length > 0) && (
@@ -261,7 +261,10 @@ export function GlobalContextMenu(props: ContextMenuProps) {
         <button
           type="button"
           onClick={() => act(props.onStop)}
-          className={cn(itemCls, "text-rose-400 hover:text-rose-300")}
+          className={cn(
+            itemCls,
+            "text-[#eba5ad] hover:bg-[var(--danger-bg)] hover:text-[#f2bfc5]"
+          )}
         >
           <span className="flex items-center gap-2.5">
             <Square className="h-3.5 w-3.5 fill-current" />
@@ -271,7 +274,7 @@ export function GlobalContextMenu(props: ContextMenuProps) {
       ) : (
         <button type="button" onClick={() => act(props.onRunDefault)} className={itemCls}>
           <span className="flex items-center gap-2.5">
-            <Play className="h-3.5 w-3.5 fill-current text-[var(--text-muted)]" />
+            <Play className="h-3.5 w-3.5 translate-x-[0.5px] fill-current text-[var(--text-muted)]" />
             <span>Run default routine</span>
           </span>
         </button>
@@ -300,7 +303,7 @@ export function GlobalContextMenu(props: ContextMenuProps) {
           <PanelLeft className="h-3.5 w-3.5 text-[var(--text-muted)]" />
           <span>Expanded sidebar</span>
         </span>
-        {props.sidebarOpen && <Check className="h-3.5 w-3.5 text-emerald-500" />}
+        {props.sidebarOpen && <Check className="h-3.5 w-3.5 text-[#82be90]" />}
       </button>
 
       <button type="button" onClick={() => act(props.onToggleLowPerf)} className={itemCls}>
@@ -308,7 +311,7 @@ export function GlobalContextMenu(props: ContextMenuProps) {
           <Zap className="h-3.5 w-3.5 text-[var(--text-muted)]" />
           <span>Low performance mode</span>
         </span>
-        {props.lowPerfMode && <Check className="h-3.5 w-3.5 text-emerald-500" />}
+        {props.lowPerfMode && <Check className="h-3.5 w-3.5 text-[#82be90]" />}
       </button>
 
       <button type="button" onClick={() => act(props.onToggleTheme)} className={itemCls}>

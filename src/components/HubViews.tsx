@@ -270,7 +270,7 @@ function ScreenshotThumb({
         className="h-full w-full object-cover opacity-95 transition-opacity duration-150 group-hover:opacity-100"
       />
       <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent px-2.5 py-2 text-left">
-        <span className="text-[11px] font-medium text-white">{label}</span>
+        <span className="text-[11px] font-medium text-[#ece7df]">{label}</span>
       </div>
     </button>
   );
@@ -714,7 +714,7 @@ export function OverviewView({
                 {isThisRunning ? (
                   <ThinkingOrb variant="braille" color={game.accent} />
                 ) : (
-                  <Play className="h-3 w-3 fill-current" />
+                  <Play className="h-3 w-3 translate-x-[0.5px] fill-current" />
                 )}
               </button>
             </div>
@@ -1051,9 +1051,9 @@ export function OverviewView({
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     {allOk ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#82be90]" />
                     ) : (
-                      <XCircle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                      <XCircle className="h-3.5 w-3.5 shrink-0 text-[#d6b46a]" />
                     )}
                     <span className="text-[var(--text-primary)] truncate">
                       {run.results.length > 0
@@ -1182,9 +1182,9 @@ export function OverviewView({
                     ? onRunRoutine(defaultRoutine.id)
                     : onRun("All")
                 }
-                className="btn-press btn-tactile inline-flex h-9 items-center gap-2 rounded-l-lg bg-[var(--btn-primary-bg)] pl-3.5 pr-3 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
+                className="btn-press btn-tactile inline-flex h-9 items-center gap-2 rounded-l-lg bg-[var(--btn-primary-bg)] pl-3 pr-3.5 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
               >
-                <Play className="h-3.5 w-3.5 fill-current" />
+                <Play className="h-3.5 w-3.5 translate-x-[0.5px] fill-current" />
                 <span>
                   {defaultRoutine ? `Run ${defaultRoutine.name}` : "Run all dailies"}
                 </span>
@@ -1226,7 +1226,7 @@ export function OverviewView({
                         <RIcon className="h-3.5 w-3.5 shrink-0" style={{ color: rColor }} />
                         <span className="truncate font-medium">{r.name}</span>
                         {r.isDefault && (
-                          <Star className="h-2.5 w-2.5 shrink-0 text-amber-400 fill-amber-400" />
+                          <Star className="h-2.5 w-2.5 shrink-0 text-[#d6b46a] fill-[#d6b46a]" />
                         )}
                       </span>
                       <span className="font-mono-tech text-[10px] text-[var(--text-subtle)] shrink-0">
@@ -1246,7 +1246,7 @@ export function OverviewView({
                     }}
                     className="btn-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
-                    <Play className="h-3 w-3 fill-current" />
+                    <Play className="h-3 w-3 translate-x-[0.5px] fill-current" />
                     <span>Run all dailies (direct)</span>
                   </button>
 
@@ -1299,7 +1299,7 @@ export function OverviewView({
                 color={
                   activeRunGame && activeRunGame in GAMES
                     ? GAMES[activeRunGame as GameId].accent
-                    : "#60a5fa"
+                    : "#7E97B8"
                 }
                 size="md"
               />
@@ -1404,9 +1404,9 @@ export function OverviewView({
                           }px`,
                         }
                   }
-                  className="pointer-events-none absolute z-10 flex items-end justify-end rounded-xl border-2 border-dashed border-sky-400/75 bg-sky-500/10 p-2.5 transition-all duration-120 ease-[var(--ease-out)]"
+                  className="pointer-events-none absolute z-10 flex items-end justify-end rounded-xl border-2 border-dashed border-[#7E97B8]/70 bg-[#7E97B8]/10 p-2.5 transition-all duration-120 ease-[var(--ease-out)]"
                 >
-                  <span className="font-mono-tech rounded-md border border-sky-400/50 bg-[var(--bg-sidebar)]/90 px-2 py-0.5 text-[10.5px] font-medium text-sky-400 shadow-sm">
+                  <span className="font-mono-tech rounded-md border border-[#7E97B8]/45 bg-[var(--bg-sidebar)]/90 px-2 py-0.5 text-[10.5px] font-medium text-[#7E97B8] shadow-sm">
                     {interaction.kind === "drag"
                       ? `Drop (${interaction.targetX + 1}, ${interaction.targetY + 1})`
                       : `${interaction.targetW}×${interaction.targetH}`}
@@ -1469,9 +1469,9 @@ export function OverviewView({
                     className={cn(
                       "absolute rounded-xl",
                       isDragging
-                        ? "z-30 cursor-grabbing shadow-[0_24px_54px_rgba(0,0,0,0.65)] ring-2 ring-sky-400/80"
+                        ? "z-30 cursor-grabbing shadow-[0_24px_54px_rgba(0,0,0,0.65)] ring-2 ring-[#7E97B8]/75"
                         : isResizing
-                        ? "z-30 ring-2 ring-sky-400/80 shadow-2xl"
+                        ? "z-30 ring-2 ring-[#7E97B8]/75 shadow-2xl"
                         : editMode
                         ? "z-20 cursor-grab hover:ring-1 hover:ring-[var(--border-strong)]"
                         : "z-10"
@@ -1487,7 +1487,7 @@ export function OverviewView({
                         }}
                         title="Remove widget"
                         aria-label="Remove widget"
-                        className="btn-press absolute -right-2 -top-2 z-30 inline-flex h-6 w-6 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-sidebar)] text-[var(--text-muted)] shadow-md hover:border-rose-500/60 hover:bg-[var(--danger-bg)] hover:text-[var(--danger-text)]"
+                        className="btn-press absolute -right-2 -top-2 z-30 inline-flex h-6 w-6 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-sidebar)] text-[var(--text-muted)] shadow-md hover:border-[var(--danger-border)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger-text)]"
                       >
                         <X className="h-3 w-3" />
                       </button>
@@ -1527,7 +1527,7 @@ export function OverviewView({
                         }}
                         className="group/rs absolute bottom-0 right-0 z-30 flex h-7 w-7 cursor-nwse-resize items-end justify-end rounded-br-xl p-1.5"
                       >
-                        <span className="h-3 w-3 rounded-br-[5px] border-b-2 border-r-2 border-[var(--text-subtle)] transition-colors group-hover/rs:border-sky-400" />
+                        <span className="h-3 w-3 rounded-br-[5px] border-b-2 border-r-2 border-[var(--text-subtle)] transition-colors group-hover/rs:border-[#7E97B8]" />
                       </div>
                     )}
 
@@ -1883,14 +1883,14 @@ export function GameDetailView({
 
         {/* Left foreground controls */}
         <div className="relative z-10 p-6 max-w-[460px]">
-          {/* Split telemetry chip for bot engine & live status */}
+          {/* Telemetry chip for bot engine & live status */}
           <div className="inline-flex items-stretch overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/90 shadow-sm">
-            <span
-              aria-hidden="true"
-              className="w-[3px] shrink-0"
-              style={{ backgroundColor: meta.accent }}
-            />
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-medium tracking-[-0.01em] text-[var(--text-primary)]">
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: meta.accent }}
+              />
               <Cpu className="h-3 w-3 shrink-0" style={{ color: meta.accent }} />
               <span>{meta.botName}</span>
             </span>
@@ -1963,9 +1963,9 @@ export function GameDetailView({
                 disabled={isRunningAny}
                 onClick={() => onRun(gameId)}
                 title={`Run ${meta.shortName} automated dailies via ${meta.botName}`}
-                className="btn-press surface-card inline-flex h-9 items-center gap-2 rounded-lg px-3.5 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                className="btn-press surface-card inline-flex h-9 items-center gap-2 rounded-lg pl-3 pr-3.5 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
               >
-                <Play className="h-3.5 w-3.5 fill-current" style={{ color: meta.accent }} />
+                <Play className="h-3.5 w-3.5 translate-x-[0.5px] fill-current" style={{ color: meta.accent }} />
                 <span>Run dailies</span>
               </button>
             )}
@@ -2078,7 +2078,7 @@ export function GameDetailView({
                   key={i}
                   className={cn(
                     "whitespace-pre-wrap break-words",
-                    entry.stream === "stderr" ? "text-rose-500" : ""
+                    entry.stream === "stderr" ? "text-[#eba5ad]" : ""
                   )}
                 >
                   {entry.line}
@@ -2221,11 +2221,11 @@ interface PerfImpactMeta {
 function PerfImpactTag({ impact }: { impact: PerfImpactMeta }) {
   const tone =
     impact.level === "boost"
-      ? "text-emerald-500"
+      ? "text-[#82be90]"
       : impact.level === "high"
-      ? "text-amber-500"
+      ? "text-[#d6b46a]"
       : impact.level === "med"
-      ? "text-amber-500/75"
+      ? "text-[#d6b46a]/80"
       : "text-[var(--text-subtle)]";
 
   return (
@@ -2903,7 +2903,7 @@ export function SettingsView({
 
         <div className="border-t border-[var(--border-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-2">
           <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
-            Halcyon v0.1.4
+            Halcyon v0.1.5.1
           </span>
           <button
             type="button"
@@ -3377,7 +3377,7 @@ export function SettingsView({
             <section className="surface-card rounded-xl overflow-hidden">
               <div className="px-5 py-4 border-b border-[var(--border-hairline)]">
                 <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
-                  <Radio className="h-3.5 w-3.5 text-indigo-400" />
+                  <Radio className="h-3.5 w-3.5 text-[#a696d6]" />
                   <span>Discord Rich Presence</span>
                 </h2>
                 <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
@@ -3848,7 +3848,7 @@ export function SettingsView({
                         Halcyon
                       </div>
                       <div className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
-                        v0.1.4
+                        v0.1.5.1
                       </div>
                     </div>
                   </div>

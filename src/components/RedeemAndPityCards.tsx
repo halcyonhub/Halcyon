@@ -14,6 +14,7 @@ import {
   type RedeemCodeEntry,
 } from "../lib/tauri";
 import { GAMES, cn, formatRelativeTimestamp, type GameId } from "../lib/utils";
+import { HalcyonSelect } from "./HalcyonSelect";
 
 type HoyoGameId = "GenshinImpact" | "StarRail" | "ZenlessZoneZero";
 
@@ -208,8 +209,13 @@ export function RedeemCodesWidget({
         <>
           <div className="flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto pr-0.5">
             {codes.length === 0 ? (
-              <div className="py-6 text-center text-[11.5px] text-[var(--text-subtle)]">
-                {loading ? "Loading active codes..." : "No active codes found right now."}
+              <div className="flex flex-col items-center justify-center py-6 text-center">
+                <span className="font-mono-tech text-[10px] text-[var(--text-subtle)] opacity-60">
+                  ·  ∘  ┄┄┄┄┄  ∘  ·
+                </span>
+                <span className="mt-1.5 text-[11.5px] text-[var(--text-subtle)]">
+                  {loading ? "Checking active codes..." : "No active codes right now."}
+                </span>
               </div>
             ) : (
               codes.map((entry) => {
@@ -273,31 +279,29 @@ export function RedeemCodesWidget({
             }}
             className="mt-2 flex items-center gap-1.5 shrink-0"
           >
-            <select
+            <HalcyonSelect
               value={customGame}
-              onChange={(e) => setCustomGame(e.target.value as HoyoGameId)}
-              aria-label="Game for custom code"
-              className="h-7 rounded-lg bg-[var(--bg-sidebar)] px-1.5 text-[11px] text-[var(--text-secondary)] outline-none border border-[var(--border-hairline)]"
-            >
-              {HOYO_GAMES.map((g) => (
-                <option key={g} value={g}>
-                  {GAMES[g].shortName}
-                </option>
-              ))}
-            </select>
+              searchable={false}
+              onChange={(v) => setCustomGame(v as HoyoGameId)}
+              options={HOYO_GAMES.map((g) => ({
+                value: g,
+                label: GAMES[g].shortName,
+              }))}
+              className="w-[100px] sm:w-[100px] shrink-0"
+            />
             <input
               type="text"
               value={customCode}
               onChange={(e) => setCustomCode(e.target.value.toUpperCase())}
               placeholder="Paste code..."
-              className="font-mono-tech h-7 flex-1 min-w-0 rounded-lg bg-[var(--bg-sidebar)] px-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none border border-[var(--border-hairline)] focus:border-[var(--border-strong)]"
+              className="font-mono-tech h-8 flex-1 min-w-0 rounded-lg bg-[var(--bg-sidebar)] px-2.5 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none border border-[var(--border-hairline)] focus:border-[var(--border-strong)]"
             />
             <button
               type="submit"
               disabled={!customCode.trim() || Boolean(busyKey)}
-              className="btn-press inline-flex h-7 shrink-0 items-center rounded-lg bg-[var(--bg-elevated)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              className="btn-press inline-flex h-8 shrink-0 items-center rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
             >
-              Go
+              Redeem
             </button>
           </form>
         </>

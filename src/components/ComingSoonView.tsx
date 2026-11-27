@@ -72,14 +72,14 @@ export function ComingSoonView({ gameId }: ComingSoonViewProps) {
         </div>
 
         <div className="relative z-10 p-6 max-w-[460px]">
-          {/* Split hardware-telemetry chip matching active GameDetailView */}
+          {/* Telemetry chip matching active GameDetailView */}
           <div className="inline-flex items-stretch overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/90 shadow-sm">
-            <span
-              aria-hidden="true"
-              className="w-[3px] shrink-0"
-              style={{ backgroundColor: meta.accent }}
-            />
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-medium tracking-[-0.01em] text-[var(--text-primary)]">
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: meta.accent }}
+              />
               <Cpu className="h-3 w-3 shrink-0" style={{ color: meta.accent }} />
               <span>{meta.botName}</span>
             </span>
@@ -193,7 +193,7 @@ export function ComingSoonView({ gameId }: ComingSoonViewProps) {
           <div className="pt-2">
             <div className="flex items-center justify-between text-[11px] text-[var(--text-subtle)] mb-2">
               <span>Upcoming run telemetry &amp; captures</span>
-              <span className="font-mono-tech text-[10px] uppercase tracking-[0.06em]">
+              <span className="font-mono-tech text-[10.5px]">
                 Standby
               </span>
             </div>

@@ -48,14 +48,14 @@ export const ROUTINE_ICONS: Array<{ id: RoutineIconId; label: string; Icon: Luci
 ];
 
 export const ROUTINE_PRESET_COLORS: string[] = [
-  "#60a5fa", // Sky
-  "#e5b84b", // Genshin Gold
-  "#a78bfa", // Star Rail Violet
-  "#74d680", // ZZZ Emerald
-  "#2dd4bf", // Teal
-  "#fb923c", // Amber/Orange
-  "#f472b6", // Pink
-  "#f43f5e", // Rose
+  "#7E97B8", // Dusty Periwinkle
+  "#d6b46a", // Genshin Gold
+  "#a696d6", // Star Rail Violet
+  "#82be90", // ZZZ Sage
+  "#6ba8a9", // Mineral Teal
+  "#d49a6a", // Warm Ochre
+  "#d48ca8", // Muted Plum Rose
+  "#eba5ad", // Dusty Rose
 ];
 
 export function getRoutineIconComponent(id?: string | null): LucideIcon {
@@ -64,7 +64,7 @@ export function getRoutineIconComponent(id?: string | null): LucideIcon {
 
 export function getRoutineColor(color?: string | null): string {
   if (color && /^#[0-9a-fA-F]{6}$/.test(color)) return color;
-  return "#60a5fa";
+  return "#7E97B8";
 }
 
 /* ===========================
@@ -180,7 +180,7 @@ export function RoutineAppearancePicker({
     <div className="space-y-3.5">
       {/* Icon Grid */}
       <div>
-        <div className="mb-1.5 text-[10.5px] font-medium uppercase tracking-[0.06em] text-[var(--text-subtle)]">
+        <div className="mb-1.5 text-[11px] font-medium text-[var(--text-subtle)]">
           Icon
         </div>
         <div className="grid grid-cols-6 gap-1.5">
@@ -217,7 +217,7 @@ export function RoutineAppearancePicker({
 
       {/* Color Presets + Custom Color Rectangle Toggle */}
       <div>
-        <div className="mb-1.5 text-[10.5px] font-medium uppercase tracking-[0.06em] text-[var(--text-subtle)]">
+        <div className="mb-1.5 text-[11px] font-medium text-[var(--text-subtle)]">
           Color
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -237,11 +237,11 @@ export function RoutineAppearancePicker({
                 className={cn(
                   "btn-press inline-flex h-6 w-6 items-center justify-center rounded-full border-2 transition-transform",
                   selected
-                    ? "border-white scale-110 shadow-md"
+                    ? "border-[#ece7df] scale-110 shadow-md"
                     : "border-transparent opacity-85 hover:opacity-100"
                 )}
               >
-                {selected && <Check className="h-3 w-3 text-black/80 stroke-[3]" />}
+                {selected && <Check className="h-3 w-3 text-[#131215] stroke-[3]" />}
               </button>
             );
           })}
@@ -289,7 +289,7 @@ export function RoutineAppearancePicker({
                   top: `${(1 - hsv.v) * 100}%`,
                   backgroundColor: safeColor,
                 }}
-                className="pointer-events-none absolute h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-md"
+                className="pointer-events-none absolute h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#ece7df] shadow-md"
               />
             </div>
 
@@ -319,7 +319,7 @@ export function RoutineAppearancePicker({
                 value={hexDraft}
                 onChange={(e) => handleHexInput(e.target.value)}
                 maxLength={7}
-                placeholder="#60a5fa"
+                placeholder="#7E97B8"
                 className="font-mono-tech h-7 flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
               />
             </div>
