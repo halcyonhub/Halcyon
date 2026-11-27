@@ -174,17 +174,26 @@
       drawPageDither(prefersReducedMotion ? 0 : window.scrollY);
     }
 
+    const heroSectionEl = document.querySelector(".hero");
+
     function drawPageDither(scrollY) {
       if (!pImg || !pData || !pctx || !pbctx) return;
       const sy = scrollY * 0.00055;
+      const heroBottom = heroSectionEl ? heroSectionEl.offsetTop + heroSectionEl.offsetHeight : 640;
       let idx = 0;
 
       for (let gy = 0; gy < pgh; gy++) {
+        const docY = gy * CELL + scrollY;
+        const heroClear = Math.max(0, Math.min(1, (docY - heroBottom) / 220));
+        if (heroClear <= 0.001) {
+          for (let gx = 0; gx < pgw; gx++, idx += 4) {
+            pData[idx] = 0; pData[idx + 1] = 0; pData[idx + 2] = 0; pData[idx + 3] = 0;
+          }
+          continue;
+        }
         const ny = gy / Math.max(1, pgh - 1);
         const wy = ny * 2.25 + sy;
         const bRow = (gy & 7) << 3;
-        // Fade gently near very top so the Hero starfield leads cleanly
-        const topFade = Math.min(1, Math.max(0.28, ny * 1.45 + Math.min(0.72, scrollY / 420)));
 
         for (let gx = 0; gx < pgw; gx++, idx += 4) {
           const nx = gx / Math.max(1, pgw - 1);
@@ -211,8 +220,8 @@
           // Keep center reading lane calmer than outer flanks
           const centerCalm = 0.62 + 0.38 * Math.min(1, Math.abs(nx - 0.5) * 1.9);
 
-          // Smooth non-uniform density — Bayer 8x8 matrix handles all feathering with zero hard contour edges
-          const raw = (cloud * 0.48 + orbitalArc - 0.16) * centerCalm * topFade;
+          // Smooth non-uniform density — starts strictly below the hero banner with zero hard contour edges
+          const raw = (cloud * 0.48 + orbitalArc - 0.16) * centerCalm * heroClear;
           const density = Math.max(0, Math.min(0.68, raw));
 
           if (density > bayer * 0.85) {
