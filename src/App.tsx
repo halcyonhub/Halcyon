@@ -419,13 +419,34 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(
     () => localStorage.getItem(STORAGE_SIDEBAR_OPEN) !== "false"
   );
+  const sidebarBeforeSettingsRef = useRef<boolean | null>(null);
   const [navState, setNavState] = useState<{
     stack: CommandPage[];
     index: number;
   }>({ stack: ["overview"], index: 0 });
   const page = navState.stack[navState.index] ?? "overview";
+  const prevPageRef = useRef<CommandPage>(page);
   const canGoBack = navState.index > 0;
   const canGoForward = navState.index < navState.stack.length - 1;
+
+  // Auto-collapse main sidebar when opening Settings so Settings' own category sidebar has full breathing room,
+  // and restore it automatically when navigating away.
+  useEffect(() => {
+    const prev = prevPageRef.current;
+    prevPageRef.current = page;
+    if (page === "settings" && prev !== "settings") {
+      setSidebarOpen((currentlyOpen) => {
+        sidebarBeforeSettingsRef.current = currentlyOpen;
+        return false;
+      });
+    } else if (prev === "settings" && page !== "settings") {
+      const restore = sidebarBeforeSettingsRef.current;
+      sidebarBeforeSettingsRef.current = null;
+      if (restore === true) {
+        setSidebarOpen(true);
+      }
+    }
+  }, [page]);
 
   const setPage = useCallback((next: CommandPage) => {
     setNavState((prev) => {
@@ -452,6 +473,7 @@ export default function App() {
   }, []);
 
   const handleToggleSidebar = useCallback(() => {
+    sidebarBeforeSettingsRef.current = null;
     setSidebarOpen((prev) => {
       const next = !prev;
       localStorage.setItem(STORAGE_SIDEBAR_OPEN, String(next));
