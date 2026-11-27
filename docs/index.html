@@ -3,761 +3,763 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Halcyon — Calm Windows automation for gacha dailies</title>
+    <title>Halcyon — Wake up to finished gacha dailies</title>
     <meta
       name="description"
-      content="Halcyon unites BetterGI, March7thAssistant, OneDragon, MaaEnd, MAA, and NIKKEAutoScript into one cozy-dark Windows hub with visual routines, live stamina telemetry, endgame tracking, and private Tailscale remote control."
+      content="Halcyon is a cozy, lightweight Windows companion hub that runs your gacha bots, lets you build visual routines without scripting, tracks stamina & 5★ pity, auto-claims web check-ins and redeem codes, and pings your Discord when done."
     />
     <link rel="icon" type="image/svg+xml" href="./halcyon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&family=Geist:wght@400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
+    <!-- Inline Halcyon ringed-planet mark -->
     <svg aria-hidden="true" style="position: absolute; width: 0; height: 0; overflow: hidden" shape-rendering="crispEdges">
       <defs>
         <linearGradient id="halcyon-bg" x1="16" y1="1" x2="16" y2="31" gradientUnits="userSpaceOnUse">
-          <stop stop-color="#1d1b23"/>
-          <stop offset="1" stop-color="#100f14"/>
+          <stop stop-color="#1d1b23" />
+          <stop offset="1" stop-color="#100f14" />
         </linearGradient>
         <linearGradient id="halcyon-border" x1="16" y1="1" x2="16" y2="31" gradientUnits="userSpaceOnUse">
-          <stop stop-color="#3c3847"/>
-          <stop offset="1" stop-color="#1d1b23"/>
+          <stop stop-color="#3c3847" />
+          <stop offset="1" stop-color="#1d1b23" />
         </linearGradient>
         <radialGradient id="halcyon-glow" cx="15.5" cy="15.5" r="11.5" gradientUnits="userSpaceOnUse">
-          <stop stop-color="#ece7df" stop-opacity="0.14"/>
-          <stop offset="1" stop-color="#ece7df" stop-opacity="0"/>
+          <stop stop-color="#ece7df" stop-opacity="0.16" />
+          <stop offset="1" stop-color="#ece7df" stop-opacity="0" />
         </radialGradient>
         <symbol id="halcyon-mark" viewBox="0 0 32 32">
-          <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="url(#halcyon-bg)" stroke="url(#halcyon-border)" stroke-width="1.05" shape-rendering="geometricPrecision"/>
-          <circle cx="15.5" cy="15.5" r="11.5" fill="url(#halcyon-glow)" shape-rendering="geometricPrecision"/>
+          <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="url(#halcyon-bg)" stroke="url(#halcyon-border)" stroke-width="1.05" shape-rendering="geometricPrecision" />
+          <circle cx="15.5" cy="15.5" r="11.5" fill="url(#halcyon-glow)" shape-rendering="geometricPrecision" />
           <g fill="#eee9e1" opacity="0.48">
-            <rect x="4.32" y="20.64" width="0.96" height="0.96"/><rect x="4.32" y="19.68" width="0.96" height="0.96"/><rect x="4.32" y="18.72" width="0.96" height="0.96"/><rect x="4.32" y="17.76" width="1.92" height="0.96"/>
-            <rect x="6.24" y="16.80" width="0.96" height="0.96"/><rect x="6.24" y="15.84" width="1.92" height="0.96"/><rect x="8.16" y="14.88" width="0.96" height="0.96"/><rect x="9.12" y="13.92" width="1.92" height="0.96"/>
-            <rect x="11.04" y="12.96" width="1.92" height="0.96"/><rect x="12.96" y="12.00" width="1.92" height="0.96"/><rect x="14.88" y="11.04" width="1.92" height="0.96"/><rect x="16.80" y="10.08" width="3.84" height="0.96"/>
-            <rect x="20.64" y="9.12" width="6.72" height="0.96"/><rect x="26.40" y="10.08" width="1.92" height="0.96"/>
+            <rect x="4.32" y="20.64" width="0.96" height="0.96" /><rect x="4.32" y="19.68" width="0.96" height="0.96" /><rect x="4.32" y="18.72" width="0.96" height="0.96" /><rect x="4.32" y="17.76" width="1.92" height="0.96" />
+            <rect x="6.24" y="16.80" width="0.96" height="0.96" /><rect x="6.24" y="15.84" width="1.92" height="0.96" /><rect x="8.16" y="14.88" width="0.96" height="0.96" /><rect x="9.12" y="13.92" width="1.92" height="0.96" />
+            <rect x="11.04" y="12.96" width="1.92" height="0.96" /><rect x="12.96" y="12.00" width="1.92" height="0.96" /><rect x="14.88" y="11.04" width="1.92" height="0.96" /><rect x="16.80" y="10.08" width="3.84" height="0.96" />
+            <rect x="20.64" y="9.12" width="6.72" height="0.96" /><rect x="26.40" y="10.08" width="1.92" height="0.96" />
           </g>
           <g fill="#eee9e1">
-            <rect x="13.36" y="7.60" width="4.86" height="1.02"/>
-            <rect x="11.44" y="8.56" width="7.74" height="1.02"/><rect x="20.08" y="8.56" width="1.02" height="1.02"/>
-            <rect x="10.48" y="9.52" width="9.66" height="1.02"/>
-            <rect x="9.52" y="10.48" width="11.58" height="1.02"/><rect x="22.00" y="10.48" width="1.02" height="1.02"/>
-            <rect x="8.56" y="11.44" width="11.58" height="1.02"/>
-            <rect x="8.56" y="12.40" width="10.62" height="1.02"/><rect x="20.08" y="12.40" width="1.02" height="1.02"/>
-            <rect x="7.60" y="13.36" width="10.62" height="1.02"/><rect x="19.12" y="13.36" width="1.02" height="1.02"/>
-            <rect x="7.60" y="14.32" width="11.58" height="1.02"/><rect x="20.08" y="14.32" width="1.02" height="1.02"/><rect x="22.00" y="14.32" width="1.02" height="1.02"/>
-            <rect x="7.60" y="15.28" width="10.62" height="1.02"/><rect x="19.12" y="15.28" width="1.02" height="1.02"/>
-            <rect x="7.60" y="16.24" width="9.66" height="1.02"/><rect x="18.16" y="16.24" width="1.02" height="1.02"/><rect x="20.08" y="16.24" width="1.02" height="1.02"/>
-            <rect x="7.60" y="17.20" width="6.78" height="1.02"/><rect x="15.28" y="17.20" width="1.02" height="1.02"/><rect x="17.20" y="17.20" width="1.02" height="1.02"/>
-            <rect x="8.56" y="18.16" width="4.86" height="1.02"/><rect x="14.32" y="18.16" width="2.94" height="1.02"/>
-            <rect x="9.52" y="19.12" width="1.02" height="1.02"/><rect x="11.44" y="19.12" width="1.02" height="1.02"/><rect x="13.36" y="19.12" width="1.02" height="1.02"/>
-            <rect x="8.56" y="20.08" width="1.02" height="1.02"/><rect x="10.48" y="20.08" width="1.02" height="1.02"/><rect x="14.32" y="22.00" width="1.02" height="1.02"/>
-            <rect x="27.36" y="10.08" width="1.02" height="2.94"/><rect x="26.40" y="12.00" width="1.02" height="1.98"/>
-            <rect x="25.44" y="13.92" width="1.02" height="1.02"/><rect x="24.48" y="14.88" width="1.02" height="1.02"/>
-            <rect x="22.56" y="15.84" width="1.98" height="1.02"/><rect x="21.60" y="16.80" width="1.98" height="1.02"/>
-            <rect x="19.68" y="17.76" width="1.98" height="1.02"/><rect x="17.76" y="18.72" width="1.98" height="1.02"/>
-            <rect x="15.84" y="19.68" width="1.98" height="1.02"/><rect x="12.00" y="20.64" width="3.90" height="1.02"/>
-            <rect x="4.32" y="21.60" width="8.70" height="1.02"/><rect x="4.32" y="20.64" width="1.02" height="1.02"/>
+            <rect x="13.36" y="7.60" width="4.86" height="1.02" />
+            <rect x="11.44" y="8.56" width="7.74" height="1.02" /><rect x="20.08" y="8.56" width="1.02" height="1.02" />
+            <rect x="10.48" y="9.52" width="9.66" height="1.02" />
+            <rect x="9.52" y="10.48" width="11.58" height="1.02" /><rect x="22.00" y="10.48" width="1.02" height="1.02" />
+            <rect x="8.56" y="11.44" width="11.58" height="1.02" />
+            <rect x="8.56" y="12.40" width="10.62" height="1.02" /><rect x="20.08" y="12.40" width="1.02" height="1.02" />
+            <rect x="7.60" y="13.36" width="10.62" height="1.02" /><rect x="19.12" y="13.36" width="1.02" height="1.02" />
+            <rect x="7.60" y="14.32" width="11.58" height="1.02" /><rect x="20.08" y="14.32" width="1.02" height="1.02" /><rect x="22.00" y="14.32" width="1.02" height="1.02" />
+            <rect x="7.60" y="15.28" width="10.62" height="1.02" /><rect x="19.12" y="15.28" width="1.02" height="1.02" />
+            <rect x="7.60" y="16.24" width="9.66" height="1.02" /><rect x="18.16" y="16.24" width="1.02" height="1.02" /><rect x="20.08" y="16.24" width="1.02" height="1.02" />
+            <rect x="7.60" y="17.20" width="6.78" height="1.02" /><rect x="15.28" y="17.20" width="1.02" height="1.02" /><rect x="17.20" y="17.20" width="1.02" height="1.02" />
+            <rect x="8.56" y="18.16" width="4.86" height="1.02" /><rect x="14.32" y="18.16" width="2.94" height="1.02" />
+            <rect x="9.52" y="19.12" width="1.02" height="1.02" /><rect x="11.44" y="19.12" width="1.02" height="1.02" /><rect x="13.36" y="19.12" width="1.02" height="1.02" />
+            <rect x="8.56" y="20.08" width="1.02" height="1.02" /><rect x="10.48" y="20.08" width="1.02" height="1.02" /><rect x="14.32" y="22.00" width="1.02" height="1.02" />
+            <rect x="27.36" y="10.08" width="1.02" height="2.94" /><rect x="26.40" y="12.00" width="1.02" height="1.98" />
+            <rect x="25.44" y="13.92" width="1.02" height="1.02" /><rect x="24.48" y="14.88" width="1.02" height="1.02" />
+            <rect x="22.56" y="15.84" width="1.98" height="1.02" /><rect x="21.60" y="16.80" width="1.98" height="1.02" />
+            <rect x="19.68" y="17.76" width="1.98" height="1.02" /><rect x="17.76" y="18.72" width="1.98" height="1.02" />
+            <rect x="15.84" y="19.68" width="1.98" height="1.02" /><rect x="12.00" y="20.64" width="3.90" height="1.02" />
+            <rect x="4.32" y="21.60" width="8.70" height="1.02" /><rect x="4.32" y="20.64" width="1.02" height="1.02" />
           </g>
         </symbol>
       </defs>
     </svg>
-    <main id="top">
-      <!-- STICKY NAVIGATION + MOBILE DRAWER -->
-      <header class="nav is-top" id="site-nav">
-        <div class="nav-inner">
-          <a class="nav-brand" href="#top" aria-label="Halcyon home">
-            <svg class="brand-svg" width="24" height="24" viewBox="0 0 32 32" aria-hidden="true"><use href="#halcyon-mark"/></svg>
-            <span class="nav-wordmark">halcyon.</span>
-            <span class="nav-ver">v0.1.5.1</span>
+
+    <!-- FLOATING TOP BAR -->
+    <header class="topbar is-top" id="topbar">
+      <div class="container topbar-inner">
+        <a class="brand" href="#top" aria-label="Halcyon home">
+          <svg class="brand-icon" width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><use href="#halcyon-mark" /></svg>
+          <span class="brand-name">Halcyon</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Main navigation">
+          <a href="#games">Games</a>
+          <a href="#routines">Routines</a>
+          <a href="#features">Companion</a>
+          <a href="#performance">Performance</a>
+          <a href="#faq">FAQ</a>
+        </nav>
+
+        <div class="topbar-actions">
+          <a class="nav-github" href="https://github.com/zequen/Halcyon" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a class="btn btn-primary btn-sm nav-dl" href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.1.5.1_x64-setup.exe" target="_blank" rel="noopener noreferrer">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            <span>Download</span>
           </a>
-
-          <nav class="nav-links" aria-label="Primary">
-            <a href="#hub" class="is-current">Hub</a>
-            <a href="#games">Games</a>
-            <a href="#routines">Routines</a>
-            <a href="#remote">Remote</a>
-            <a href="#questions">Q&amp;A</a>
-          </nav>
-
-          <div class="nav-actions">
-            <a
-              class="nav-gh"
-              href="https://github.com/zequen/Halcyon"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              GitHub
-            </a>
-            <a
-              class="button is-small nav-dl-desktop"
-              href="https://github.com/zequen/Halcyon/releases/latest"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <span>Download</span>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M5 12h14"></path>
-                <path d="m12 5 7 7-7 7"></path>
-              </svg>
-            </a>
-            <button
-              type="button"
-              class="nav-burger"
-              id="nav-burger"
-              aria-label="Toggle navigation menu"
-              aria-expanded="false"
-            >
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                <line x1="4" y1="7" x2="20" y2="7"></line>
-                <line x1="4" y1="12" x2="20" y2="12"></line>
-                <line x1="4" y1="17" x2="20" y2="17"></line>
-              </svg>
-            </button>
-          </div>
+          <button type="button" class="burger-btn" id="burger-btn" aria-label="Open menu" aria-expanded="false" aria-controls="mobile-menu">
+            <span class="burger-lines" aria-hidden="true">
+              <span class="burger-line burger-line--top"></span>
+              <span class="burger-line burger-line--mid"></span>
+              <span class="burger-line burger-line--bot"></span>
+            </span>
+          </button>
         </div>
+      </div>
 
-        <div class="mobile-drawer" id="mobile-drawer">
-          <div class="mobile-drawer-inner">
-            <div class="mobile-drawer-body">
-              <a class="m-link" href="#hub"><span>Desktop Hub</span><span class="mono">01</span></a>
-              <a class="m-link" href="#games"><span>Six Games</span><span class="mono">02</span></a>
-              <a class="m-link" href="#routines"><span>Visual Routines</span><span class="mono">03</span></a>
-              <a class="m-link" href="#remote"><span>Tailscale Remote</span><span class="mono">04</span></a>
-              <a class="m-link" href="#questions"><span>Common Questions</span><span class="mono">05</span></a>
-              <div class="mobile-drawer-cta">
-                <a
-                  class="button is-small"
-                  href="https://github.com/zequen/Halcyon/releases/latest"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Download v0.1.5.1
-                </a>
-                <a
-                  class="button is-small is-ghost"
-                  href="https://github.com/zequen/Halcyon"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  GitHub
-                </a>
-              </div>
+      <!-- Mobile menu drawer -->
+      <div class="mobile-menu" id="mobile-menu">
+        <div class="mobile-menu-inner">
+          <div class="container mobile-menu-body">
+            <a href="#games" style="--i: 0">Supported games</a>
+            <a href="#routines" style="--i: 1">Visual routine builder</a>
+            <a href="#features" style="--i: 2">Check-ins, codes &amp; pity</a>
+            <a href="#performance" style="--i: 3">Performance</a>
+            <a href="#faq" style="--i: 4">FAQ</a>
+            <div class="mobile-menu-cta" style="--i: 5">
+              <a class="btn btn-primary" href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.1.5.1_x64-setup.exe" target="_blank" rel="noopener noreferrer">Download for Windows</a>
+              <a class="btn btn-secondary" href="https://github.com/zequen/Halcyon" target="_blank" rel="noopener noreferrer">GitHub</a>
             </div>
           </div>
         </div>
-      </header>
+      </div>
+    </header>
 
-      <!-- BAND 1: ARCHITECTURAL HERO + LIVE INTERACTIVE DESKTOP HUB -->
-      <section class="hero" aria-labelledby="hero-title">
-        <div class="container">
-          <div class="hero-grid">
-            <div class="hero-copy">
-              <span class="tac-tag"><i></i>WIN10/11 X64 · TAURI V2 · RUST · AGPL-3.0</span>
-              <h1 id="hero-title" class="hero-title">
-                <span class="line">
-                  <span class="word" style="animation-delay: 0ms">One </span>
-                  <span class="word" style="animation-delay: 25ms">calm </span>
-                  <span class="word" style="animation-delay: 50ms">desk.</span>
-                </span>
-                <span class="line">
-                  <span class="word" style="animation-delay: 75ms">Six </span>
-                  <span class="word" style="animation-delay: 100ms">daily </span>
-                  <span class="word" style="animation-delay: 125ms">resets.</span>
-                </span>
-              </h1>
-              <p class="hero-sub">
-                Halcyon brings BetterGI, March7thAssistant, OneDragon, MaaEnd, MAA, and
-                NIKKEAutoScript into one native Windows hub — with visual routines, live
-                stamina and endgame tracking, local pity counts, and private Tailscale phone control.
+    <main id="top">
+      <!-- BAND 1: COZY DARK HERO WITH PROCEDURAL STARFIELD & BAYER FALLOFF -->
+      <section class="hero" aria-labelledby="hero-heading">
+        <div class="hero-backdrop" aria-hidden="true">
+          <canvas class="hero-sky-canvas" id="hero-sky-canvas"></canvas>
+          <div class="hero-vignette"></div>
+        </div>
+
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <h1 id="hero-heading" class="hero-title hero-stagger" style="--d: 0ms">
+              Wake up to finished dailies.
+            </h1>
+
+            <p class="hero-desc hero-stagger" style="--d: 55ms">
+              Halcyon brings your favorite open-source gacha bots, visual routines, live stamina bars,
+              5★ pity counters, and daily web check-ins into one calm Windows app — so you spend your
+              time on story and events instead of grinding commissions.
+            </p>
+
+            <div class="hero-actions hero-stagger" style="--d: 105ms">
+              <a class="btn btn-primary btn-lg" href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.1.5.1_x64-setup.exe" target="_blank" rel="noopener noreferrer">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                <span>Download for Windows</span>
+              </a>
+              <a class="btn btn-secondary btn-lg" href="#games">
+                <span>See supported games</span>
+              </a>
+            </div>
+
+            <p class="hero-trust hero-stagger" style="--d: 145ms">
+              Windows 10 &amp; 11 · 9.5 MB native installer · Free &amp; open source · Logins stay local
+            </p>
+          </div>
+
+          <!-- Interactive Player Daily Companion Card -->
+          <aside class="companion-card surface-card-lifted hero-stagger" style="--d: 110ms" aria-label="Interactive daily stamina and reset preview">
+            <div class="cc-top">
+              <div>
+                <div class="cc-title">Daily check-in &amp; reset</div>
+                <div class="cc-sub" id="hero-reset-sub">Next server reset · Asia (04:00)</div>
+              </div>
+              <div class="seg-control" data-seg="region" role="tablist" aria-label="Server region">
+                <span class="seg-thumb" aria-hidden="true"></span>
+                <button type="button" class="is-on" role="tab" aria-selected="true" data-region="asia">Asia</button>
+                <button type="button" role="tab" aria-selected="false" data-region="na">NA</button>
+                <button type="button" role="tab" aria-selected="false" data-region="eu">EU</button>
+              </div>
+            </div>
+
+            <div class="cc-clock-row">
+              <span class="cc-clock-val mono tabular" id="hero-reset-clock">--:--:--</span>
+              <span class="cc-badge" id="hero-sweep-badge">Ready for 4:00 AM</span>
+            </div>
+
+            <div class="cc-games" id="hero-stamina-list">
+              <!-- Populated by app.js with official game icons -->
+            </div>
+
+            <div class="cc-footer">
+              <div class="cc-status-text" id="hero-sweep-log">
+                All daily check-ins claimed · 4 of 4
+              </div>
+              <button type="button" class="btn-run" id="hero-run-btn">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
+                <span>Try morning run</span>
+              </button>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- BAND 2: SUPPORTED GAMES (OFFICIAL ICONS & BANNERS + IMMEDIATE RESPONSIVE MASTER-DETAIL) -->
+      <section class="section" id="games" aria-labelledby="games-heading">
+        <div class="container reveal">
+          <div class="section-head">
+            <div>
+              <h2 id="games-heading" class="section-title">All your worlds, one cozy desk.</h2>
+              <p class="section-sub">
+                Pick any game to see what Halcyon automates, tracks, and configures for you — using the
+                open-source community bots you already trust.
               </p>
-              <div class="hero-cta-row">
-                <a
-                  class="button"
-                  href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.1.5.1_x64-setup.exe"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <span>Download for Windows</span>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                    <polyline points="7 10 12 15 17 10"></polyline>
-                    <line x1="12" y1="15" x2="12" y2="3"></line>
-                  </svg>
-                </a>
-                <a
-                  class="button is-ghost"
-                  href="https://github.com/zequen/Halcyon"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <span>View source</span>
-                </a>
+            </div>
+          </div>
+
+          <div class="games-browser">
+            <div class="game-grid-wrap">
+              <div class="game-grid" id="game-grid" role="tablist" aria-label="Supported games">
+                <!-- Rendered by app.js with official icons & official banners -->
               </div>
             </div>
 
-            <!-- Endfield-inspired Live Telemetry Rail -->
-            <div class="hero-telemetry" aria-label="Live server reset telemetry">
-              <div class="ht-head">
-                <span style="display: inline-flex; align-items: center; gap: 6px">
-                  <span class="dot" style="background: var(--sage)"></span>
-                  <span>RESET CLOCK · 04:00</span>
-                </span>
-                <div class="region-seg" role="tablist" aria-label="Server region">
-                  <button type="button" class="is-on" data-region="asia">Asia</button>
-                  <button type="button" data-region="na">NA</button>
-                  <button type="button" data-region="eu">EU</button>
-                </div>
-              </div>
-              <div class="ht-clock-band">
+            <div class="spotlight-card surface-card" id="game-spotlight" role="tabpanel" aria-live="polite">
+              <!-- Rendered interactively by app.js -->
+            </div>
+          </div>
+
+          <div class="soon-row">
+            <span class="soon-label">In the works next</span>
+            <div class="soon-list">
+              <div class="soon-item">
+                <img src="./assets/icon-wuwa.jpg" alt="" class="soon-icon" loading="lazy" />
                 <div>
-                  <div class="ht-clock-label">Next daily reset</div>
-                  <div class="mono" id="ht-region-sub" style="font-size: 11px; color: var(--tertiary); margin-top: 3px">
-                    UTC+8 · Server time
-                  </div>
-                </div>
-                <div class="ht-clock-val tabular" id="ht-reset-clock">--:--:--</div>
-              </div>
-              <div class="ht-metrics">
-                <div class="ht-metric">
-                  <b>6</b>
-                  <span>Bot engines</span>
-                </div>
-                <div class="ht-metric">
-                  <b>9</b>
-                  <span>Endgame timers</span>
-                </div>
-                <div class="ht-metric">
-                  <b>0 B</b>
-                  <span>Cloud telemetry</span>
+                  <div class="soon-name">Wuthering Waves</div>
+                  <div class="soon-note">Waveplate tracking &amp; daily automation</div>
                 </div>
               </div>
-            </div>
-          </div>
-
-          <!-- Interactive Live Desktop Hub Window -->
-          <div class="hub-stage" id="hub">
-            <div class="app-window" aria-label="Interactive Halcyon hub preview">
-              <div class="app-titlebar">
-                <div class="app-tb-left">
-                  <svg class="brand-svg" width="18" height="18" viewBox="0 0 32 32" aria-hidden="true"><use href="#halcyon-mark"/></svg>
-                  <span>Halcyon</span>
-                </div>
-
-                <div class="app-tb-pill" id="hero-status-pill">
-                  <span class="orb-dot" aria-hidden="true"></span>
-                  <span id="hero-status-text">All 6 bots ready · 04:00 armed</span>
-                </div>
-
-                <div class="app-tb-right">
-                  <span>Tailscale · Loopback</span>
-                  <div class="win-dots" aria-hidden="true">
-                    <span></span>
-                    <span></span>
-                  </div>
+              <div class="soon-item">
+                <img src="./assets/icon-fgo.jpg" alt="" class="soon-icon" loading="lazy" />
+                <div>
+                  <div class="soon-name">Fate/Grand Order</div>
+                  <div class="soon-note">AP tracker &amp; farming routines</div>
                 </div>
               </div>
-
-              <!-- Responsive tab bar shown on tablet/mobile when sidebar collapses -->
-              <div class="app-mobile-tabs" role="tablist" aria-label="Preview sections">
-                <button type="button" class="is-active" data-hero-tab="overview">Overview</button>
-                <button type="button" data-hero-tab="routines">Routines</button>
-                <button type="button" data-hero-tab="genshin"><span class="dot" style="background: var(--gold)"></span>Genshin</button>
-                <button type="button" data-hero-tab="hsr"><span class="dot" style="background: var(--violet)"></span>Star Rail</button>
-                <button type="button" data-hero-tab="zzz"><span class="dot" style="background: var(--sage)"></span>ZZZ</button>
-                <button type="button" data-hero-tab="endfield"><span class="dot" style="background: var(--periwinkle)"></span>Endfield</button>
-              </div>
-
-              <div class="app-body">
-                <aside class="app-sidebar" aria-label="Hub sidebar preview">
-                  <div>
-                    <div class="sb-search">
-                      <span>Search...</span>
-                      <kbd>Ctrl+K</kbd>
-                    </div>
-                    <div class="sb-group-title">Hub</div>
-                    <button type="button" class="sb-item is-active" data-hero-tab="overview">
-                      <span class="sb-item-left">
-                        <span class="sb-axis">
-                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
-                        </span>
-                        <span>Overview</span>
-                      </span>
-                    </button>
-                    <button type="button" class="sb-item" data-hero-tab="routines">
-                      <span class="sb-item-left">
-                        <span class="sb-axis">
-                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/><path d="M9 6h4a2 2 0 0 1 2 2v7"/></svg>
-                        </span>
-                        <span>Routines</span>
-                      </span>
-                    </button>
-
-                    <div class="sb-group-title" style="margin-top: 10px">Games</div>
-                    <button type="button" class="sb-item" data-hero-tab="genshin">
-                      <span class="sb-item-left">
-                        <span class="sb-axis"><span class="dot" style="background: var(--gold)"></span></span>
-                        <span>Genshin Impact</span>
-                      </span>
-                      <span style="color: var(--sage); font-size: 11px">✓</span>
-                    </button>
-                    <button type="button" class="sb-item" data-hero-tab="hsr">
-                      <span class="sb-item-left">
-                        <span class="sb-axis"><span class="dot" style="background: var(--violet)"></span></span>
-                        <span>Honkai: Star Rail</span>
-                      </span>
-                      <span style="color: var(--sage); font-size: 11px">✓</span>
-                    </button>
-                    <button type="button" class="sb-item" data-hero-tab="zzz">
-                      <span class="sb-item-left">
-                        <span class="sb-axis"><span class="dot" style="background: var(--sage)"></span></span>
-                        <span>Zenless Zone Zero</span>
-                      </span>
-                      <span style="color: var(--sage); font-size: 11px">✓</span>
-                    </button>
-                    <button type="button" class="sb-item" data-hero-tab="endfield">
-                      <span class="sb-item-left">
-                        <span class="sb-axis"><span class="dot" style="background: var(--periwinkle)"></span></span>
-                        <span>Endfield</span>
-                      </span>
-                    </button>
-                  </div>
-
-                  <div class="sb-today">
-                    <div style="display: flex; justify-content: space-between; font-weight: 500" class="tabular">
-                      <span id="sb-done-count">3/6 completed</span>
-                      <span id="sb-done-pct" style="color: var(--tertiary)">50%</span>
-                    </div>
-                    <div class="sb-bar"><i id="sb-done-bar" style="width: 50%"></i></div>
-                    <div style="margin-top: 7px; color: var(--tertiary); font-size: 10.5px">Daily task · 04:00</div>
-                  </div>
-                </aside>
-
-                <div class="app-main" id="hero-app-pane"></div>
-              </div>
-            </div>
-
-            <div class="hub-falloff" aria-hidden="true">
-              <canvas class="dither-field" data-dither-mode="falloff"></canvas>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- BAND 2: ENDFIELD-STYLE 6-GAME OPERATIONS DOSSIER -->
-      <section class="band" id="games" aria-labelledby="games-title">
-        <div class="container">
-          <div class="band-head">
-            <div class="reveal">
-              <div class="band-index"><span>01</span><span class="bar"></span><span>SUPPORTED ROSTER</span></div>
-              <h2 id="games-title" class="band-title">Six games. Native stage pickers and live telemetry.</h2>
-            </div>
-            <p class="band-desc reveal" style="--i: 1">
-              Keep the open-source bots you already trust. Halcyon reads and writes their real
-              config files, syncs live account stamina and endgame cycles, and checks GitHub Releases silently.
-            </p>
-          </div>
-
-          <div class="arch-frame dossier-shell">
-            <div class="dossier-rail" role="tablist" aria-label="Supported games">
-              <button type="button" class="dossier-tab is-active" data-dossier="genshin" style="--tab-accent: var(--gold)">
-                <span class="dossier-tab-num">01</span>
-                <span class="dossier-tab-name">Genshin Impact</span>
-                <span class="dossier-tab-bot">BetterGI</span>
-              </button>
-              <button type="button" class="dossier-tab" data-dossier="hsr" style="--tab-accent: var(--violet)">
-                <span class="dossier-tab-num">02</span>
-                <span class="dossier-tab-name">Star Rail</span>
-                <span class="dossier-tab-bot">March7th</span>
-              </button>
-              <button type="button" class="dossier-tab" data-dossier="zzz" style="--tab-accent: var(--sage)">
-                <span class="dossier-tab-num">03</span>
-                <span class="dossier-tab-name">Zenless Zone Zero</span>
-                <span class="dossier-tab-bot">OneDragon</span>
-              </button>
-              <button type="button" class="dossier-tab" data-dossier="endfield" style="--tab-accent: var(--periwinkle)">
-                <span class="dossier-tab-num">04</span>
-                <span class="dossier-tab-name">Endfield</span>
-                <span class="dossier-tab-bot">MaaEnd</span>
-              </button>
-              <button type="button" class="dossier-tab" data-dossier="arknights" style="--tab-accent: var(--rose)">
-                <span class="dossier-tab-num">05</span>
-                <span class="dossier-tab-name">Arknights</span>
-                <span class="dossier-tab-bot">MAA</span>
-              </button>
-              <button type="button" class="dossier-tab" data-dossier="nikke" style="--tab-accent: var(--ochre)">
-                <span class="dossier-tab-num">06</span>
-                <span class="dossier-tab-name">NIKKE</span>
-                <span class="dossier-tab-bot">NKAS</span>
-              </button>
-            </div>
-
-            <div class="dossier-stage" id="dossier-stage">
-              <!-- Populated interactively by app.js -->
+      <!-- BAND 3: INTERACTIVE VISUAL ROUTINE & SCRIPT BUILDER SHOWCASE -->
+      <section class="section" id="routines" aria-labelledby="routines-heading">
+        <div class="container reveal">
+          <div class="section-head">
+            <div>
+              <h2 id="routines-heading" class="section-title">Build routines visually. No scripts to write.</h2>
+              <p class="section-sub">
+                Chain triggers, live stamina checks, per-game overrides, and safe PC sleep on an intuitive
+                visual canvas. Click any node below or slide Resin to test your path live — zero PowerShell
+                or YAML editing required.
+              </p>
             </div>
           </div>
-        </div>
-      </section>
 
-      <!-- BAND 3: FULL-WIDTH VISUAL ROUTINES WORKBENCH -->
-      <section class="band" id="routines" aria-labelledby="routines-title">
-        <div class="container">
-          <div class="band-head">
-            <div class="reveal">
-              <div class="band-index"><span>02</span><span class="bar"></span><span>VISUAL WORKFLOWS</span></div>
-              <h2 id="routines-title" class="band-title">Branch on live stamina. Test before running.</h2>
-            </div>
-            <p class="band-desc reveal" style="--i: 1">
-              Drag the simulated Resin slider below to see how Halcyon evaluates live conditions
-              during a dry-run, routing around low-stamina games without launching anything.
-            </p>
-          </div>
-
-          <div class="arch-frame workbench">
-            <div class="wb-bar">
-              <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
-                <span class="dot" style="background: var(--accent)"></span>
-                <strong style="font-size: 13.5px; font-weight: 500">Morning Sweep</strong>
-                <span class="mono" style="font-size: 11px; color: var(--tertiary)">Condition: Genshin Resin ≥ 160</span>
+          <div class="workbench surface-card">
+            <!-- Top Workbench Bar -->
+            <div class="wb-topbar">
+              <div class="wb-topbar-left">
+                <div class="seg-control" data-seg="preset" role="tablist" aria-label="Routine preset">
+                  <span class="seg-thumb" aria-hidden="true"></span>
+                  <button type="button" class="is-on" role="tab" aria-selected="true" data-routine-preset="daily">Morning sweep</button>
+                  <button type="button" role="tab" aria-selected="false" data-routine-preset="sunday">Sunday weekly</button>
+                </div>
+                <span class="wb-dryrun-badge" id="wb-dryrun-badge">Dry-run: 2 games + Sleep</span>
               </div>
 
               <div class="wb-slider-group">
-                <label for="resin-slider">Simulated Resin:</label>
-                <input type="range" id="resin-slider" class="wb-range" min="20" max="200" value="176" />
-                <span class="mono tabular" id="resin-readout" style="font-size: 12.5px; min-width: 64px; text-align: right; color: var(--gold)">176 / 200</span>
+                <label for="wb-resin-slider">Simulate Resin</label>
+                <input type="range" id="wb-resin-slider" min="20" max="200" value="176" />
+                <span class="mono tabular wb-resin-val" id="wb-resin-val">176 / 200</span>
               </div>
             </div>
 
-            <div class="wb-canvas-area">
-              <div class="wb-flow" id="wb-flow">
-                <div class="flow-node is-active" data-wb="trigger">
-                  <div class="fn-top">
-                    <span style="color: var(--periwinkle)">01 · Trigger</span>
-                    <span class="fn-pill">04:00</span>
-                  </div>
-                  <div class="fn-body">Windows Task Scheduler<br />Daily · Elevated UAC</div>
-                  <div class="fn-foot"><span>out ▸</span><span>Active</span></div>
-                </div>
-
-                <div class="flow-wire" aria-hidden="true"></div>
-
-                <div class="flow-node is-active" data-wb="cond">
-                  <div class="fn-top">
-                    <span style="color: var(--gold)">02 · Condition</span>
-                    <span class="fn-pill is-gold" id="wb-cond-pill">True</span>
-                  </div>
-                  <div class="fn-body" id="wb-cond-body">Resin 176 ≥ 160<br />Taking True branch</div>
-                  <div class="fn-foot"><span style="color: var(--sage)">True ▸</span><span style="color: var(--gold)">False ▸</span></div>
-                </div>
-
-                <div class="flow-wire" id="wb-wire-gi" aria-hidden="true"></div>
-
-                <div class="flow-node is-active" data-wb="genshin">
-                  <div class="fn-top">
-                    <span style="display: inline-flex; align-items: center; gap: 6px"><span class="dot" style="background: var(--gold)"></span>Genshin</span>
-                    <span class="fn-pill" id="wb-gi-pill">Runs</span>
-                  </div>
-                  <div class="fn-body">BetterGI · Whimsy Domain<br />Auto-capture &amp; close</div>
-                  <div class="fn-foot"><span>Override: 0</span><span>Clean exit</span></div>
-                </div>
-
-                <div class="flow-wire" id="wb-wire-end" aria-hidden="true"></div>
-
-                <div class="flow-node is-active" data-wb="end">
-                  <div class="fn-top">
-                    <span style="color: var(--violet)">04 · End action</span>
-                    <span class="fn-pill">Safe</span>
-                  </div>
-                  <div class="fn-body">HSR → ZZZ → Sleep PC<br />Skips if any step fails</div>
-                  <div class="fn-foot"><span>30s modal</span><span>Verified</span></div>
-                </div>
-              </div>
-            </div>
-
-            <div class="wb-safeguards">
-              <div class="wb-guard">
-                <h3>
-                  <span>Crash-safe config snapshots</span>
-                  <span class="mono" style="font-size: 11px; color: var(--sage)">Auto-recovery</span>
-                </h3>
-                <p>
-                  Per-node overrides (like enabling Sunday Divergent Universe or swapping a target
-                  stage) snapshot your original bot config first and restore it cleanly on exit — even
-                  after a sudden power cut.
-                </p>
-              </div>
-              <div class="wb-guard">
-                <h3>
-                  <span>Cancelable sleep &amp; shutdown guard</span>
-                  <button
-                    type="button"
-                    id="sleep-toggle-btn"
-                    class="mono"
-                    style="font-size: 11px; color: var(--periwinkle); padding: 3px 8px; border-radius: 5px; border: 1px solid var(--line-2); white-space: nowrap; flex-shrink: 0"
-                  >
-                    <span id="sleep-sec-label">24s · Pause</span>
+            <!-- Interactive Dot-Grid Canvas + Docked Inspector -->
+            <div class="wb-body">
+              <div class="wb-canvas">
+                <div class="wb-flow" id="wb-flow">
+                  <button type="button" class="wf-node is-selected" data-wb-node="trigger">
+                    <div class="wf-node-head">
+                      <span class="wf-kind" style="--k-color: var(--periwinkle)">Trigger</span>
+                      <span class="wf-pill mono" id="wf-trigger-pill">04:00</span>
+                    </div>
+                    <div class="wf-title" id="wf-trigger-title">Daily 4:00 AM</div>
+                    <div class="wf-meta" id="wf-trigger-meta">Windows Task Scheduler</div>
                   </button>
-                </h3>
-                <p>
-                  Every Sleep or Shutdown end action opens a 30-second cancelable countdown and
-                  automatically aborts if any game exited with an error.
-                </p>
-                <div class="sleep-track"><i id="sleep-bar" style="width: 80%"></i></div>
+
+                  <div class="wf-wire is-lit" aria-hidden="true"></div>
+
+                  <button type="button" class="wf-node" data-wb-node="condition">
+                    <div class="wf-node-head">
+                      <span class="wf-kind" style="--k-color: var(--gold)">Condition</span>
+                      <span class="wf-pill is-sage" id="wf-cond-pill">True</span>
+                    </div>
+                    <div class="wf-title">Resin ≥ 160</div>
+                    <div class="wf-meta" id="wf-cond-meta">176 / 200 · Run Genshin</div>
+                  </button>
+
+                  <div class="wf-wire is-lit" id="wf-wire-gi" aria-hidden="true"></div>
+
+                  <button type="button" class="wf-node" data-wb-node="genshin" id="wf-node-gi">
+                    <div class="wf-node-head">
+                      <span class="wf-game-tag"><img src="./assets/icon-genshin.jpg" alt="" />Genshin</span>
+                      <span class="wf-pill is-sage" id="wf-gi-pill">Runs</span>
+                    </div>
+                    <div class="wf-title" id="wf-gi-domain">Faded Theater</div>
+                    <div class="wf-meta" id="wf-gi-meta">Auto-condense · BetterGI</div>
+                  </button>
+
+                  <div class="wf-wire is-lit" id="wf-wire-hsr" aria-hidden="true"></div>
+
+                  <button type="button" class="wf-node" data-wb-node="hsr" id="wf-node-hsr">
+                    <div class="wf-node-head">
+                      <span class="wf-game-tag"><img src="./assets/icon-hsr.jpg" alt="" />Star Rail</span>
+                      <span class="wf-pill" id="wf-hsr-pill">Config</span>
+                    </div>
+                    <div class="wf-title" id="wf-hsr-stage">Path of Dreamdive</div>
+                    <div class="wf-meta" id="wf-hsr-meta">March7thAssistant</div>
+                  </button>
+
+                  <div class="wf-wire is-lit" aria-hidden="true"></div>
+
+                  <button type="button" class="wf-node" data-wb-node="end">
+                    <div class="wf-node-head">
+                      <span class="wf-kind" style="--k-color: var(--violet)">End action</span>
+                      <span class="wf-pill is-sage" id="wf-end-pill">Safe</span>
+                    </div>
+                    <div class="wf-title" id="wf-end-title">Put PC to sleep</div>
+                    <div class="wf-meta" id="wf-end-meta">30s modal · Skips on error</div>
+                  </button>
+                </div>
+
+                <div class="wb-canvas-hint">
+                  <span>Click any block to inspect or override its settings — Halcyon snapshots original bot configs before every run.</span>
+                </div>
               </div>
+
+              <!-- Docked Routine Inspector -->
+              <aside class="wb-inspector" id="wb-inspector" aria-live="polite">
+                <!-- Populated interactively by app.js -->
+              </aside>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- BAND 4: TAILSCALE PRIVATE REMOTE OPS -->
-      <section class="band" id="remote" aria-labelledby="remote-title">
-        <div class="container">
-          <div class="remote-grid">
-            <div class="reveal">
-              <div class="band-index"><span>03</span><span class="bar"></span><span>PRIVATE REMOTE BRIDGE</span></div>
-              <h2 id="remote-title" class="band-title">Check your desk from your phone.</h2>
-              <p class="band-desc" style="margin-top: 14px">
-                Control Halcyon over your private Tailscale tailnet without opening a single router
-                port or sending credentials through a third-party cloud.
+      <!-- BAND 4: EVERYDAY PLAYER COMPANION FEATURES (3-CARD BENTO WITH WEB CHECK-INS & REDEEM CODES) -->
+      <section class="section" id="features" aria-labelledby="features-heading">
+        <div class="container reveal">
+          <div class="section-head">
+            <div>
+              <h2 id="features-heading" class="section-title">Everything you check before logging in.</h2>
+              <p class="section-sub">
+                Banner pity, 9 endgame timers, daily web check-ins, livestream redeem codes, and Discord
+                updates live together in one quiet window.
               </p>
-
-              <div class="pipe-steps">
-                <div class="pipe-step">
-                  <span class="pipe-num">01</span>
-                  <div>
-                    <h3>Loopback-only local bridge</h3>
-                    <p>Binds strictly to <span class="mono" style="font-size: 12px; color: var(--ink)">127.0.0.1:1422</span> and streams real-time bot logs and routine progress over SSE.</p>
-                  </div>
-                </div>
-                <div class="pipe-step">
-                  <span class="pipe-num">02</span>
-                  <div>
-                    <h3>One-click Tailscale HTTPS Serve</h3>
-                    <p>Valid TLS certificates automatically provisioned on your private <span class="mono" style="font-size: 12px; color: var(--ink)">.ts.net</span> hostname.</p>
-                  </div>
-                </div>
-                <div class="pipe-step">
-                  <span class="pipe-num">03</span>
-                  <div>
-                    <h3>Peek PC Screen &amp; Home Screen PWA</h3>
-                    <p>Capture a fresh live screenshot of your desktop monitor on demand, trigger routines, or stop a run from iOS or Android.</p>
-                  </div>
-                </div>
-              </div>
             </div>
+          </div>
 
-            <!-- Interactive Single Phone Console -->
-            <div class="remote-device-stage">
-              <canvas class="dither-field" data-dither-mode="radial"></canvas>
+          <div class="bento">
+            <!-- Card 1 (Wide): 5★ Pity & 9 Endgame Timers -->
+            <article class="feature-card feature-wide surface-card">
+              <div class="feature-copy">
+                <h3>Never lose track of your pulls or endgame resets.</h3>
+                <p>
+                  Watch your 5★ and S-Rank pity climb toward soft pity from local game history, and keep
+                  9 endgame reset timers across 4 games in one glance — with zero third-party cloud uploads.
+                </p>
 
-              <div class="remote-tabs" role="tablist" aria-label="Phone preview mode">
-                <button type="button" class="is-on" data-phone-tab="console">Live console</button>
-                <button type="button" data-phone-tab="peek">Peek screen</button>
-                <button type="button" data-phone-tab="discord">Discord</button>
+                <div class="seg-control seg-control--lg" data-seg="pity" role="tablist" aria-label="Pity preview game">
+                  <span class="seg-thumb" aria-hidden="true"></span>
+                  <button type="button" class="is-on" role="tab" aria-selected="true" data-pity-game="genshin">Genshin</button>
+                  <button type="button" role="tab" aria-selected="false" data-pity-game="hsr">Star Rail</button>
+                  <button type="button" role="tab" aria-selected="false" data-pity-game="zzz">ZZZ</button>
+                </div>
               </div>
 
-              <div class="phone-device">
-                <div class="phone-inner" id="phone-pane">
+              <div class="recessed-stage">
+                <div class="pity-panel" id="pity-panel">
                   <!-- Rendered interactively by app.js -->
                 </div>
               </div>
-            </div>
+            </article>
+
+            <!-- Card 2: Daily Web Check-ins & 1-Click Redeem Codes -->
+            <article class="feature-card surface-card">
+              <div class="feature-copy">
+                <h3>Claim web logins &amp; livestream codes in one click.</h3>
+                <p>
+                  Auto-collect daily HoYoLAB and SKPort check-in rewards in the background, and redeem
+                  active promo codes across Genshin, Star Rail, and ZZZ without hopping between browser tabs.
+                </p>
+
+                <div class="seg-control seg-control--lg" data-seg="rewards" role="tablist" aria-label="Web check-ins or redeem codes">
+                  <span class="seg-thumb" aria-hidden="true"></span>
+                  <button type="button" class="is-on" role="tab" aria-selected="true" data-rewards-tab="checkins">Web check-ins</button>
+                  <button type="button" role="tab" aria-selected="false" data-rewards-tab="codes">Redeem codes</button>
+                </div>
+              </div>
+
+              <div class="recessed-stage">
+                <!-- Daily Web Check-ins Pane -->
+                <div class="rewards-pane" id="pane-checkins">
+                  <div class="rw-list" id="checkin-list">
+                    <!-- Populated by app.js -->
+                  </div>
+                  <div class="rw-footer">
+                    <span class="rw-note" id="checkin-status">Auto-claim daily · HoYoLAB &amp; SKPort</span>
+                    <button type="button" class="btn-soft" id="checkin-btn">Claim all (4)</button>
+                  </div>
+                </div>
+
+                <!-- 1-Click Redeem Codes Pane -->
+                <div class="rewards-pane" id="pane-codes" hidden>
+                  <div class="rw-list" id="codes-list">
+                    <!-- Populated by app.js -->
+                  </div>
+                  <form class="code-form" id="code-form">
+                    <input type="text" id="custom-code-input" class="code-input mono" placeholder="Paste promo code..." maxlength="24" autocomplete="off" aria-label="Custom promo code" />
+                    <button type="submit" class="btn-soft">Redeem</button>
+                    <button type="button" class="btn-soft btn-soft--sage" id="redeem-all-btn">Redeem all</button>
+                  </form>
+                </div>
+              </div>
+            </article>
+
+            <!-- Card 3: Discord Completion Cards & Private Tailscale Phone Peek -->
+            <article class="feature-card surface-card">
+              <div class="feature-copy">
+                <h3>Wake up to a clean summary — or peek from your phone.</h3>
+                <p>
+                  Get a quiet Discord card with run times and completion captures as soon as dailies wrap up,
+                  or check your desktop and trigger runs over private Tailscale without exposing any ports.
+                </p>
+
+                <div class="seg-control seg-control--lg" data-seg="remote" role="tablist" aria-label="Notification or remote view">
+                  <span class="seg-thumb" aria-hidden="true"></span>
+                  <button type="button" class="is-on" role="tab" aria-selected="true" data-remote-tab="discord">Discord card</button>
+                  <button type="button" role="tab" aria-selected="false" data-remote-tab="phone">Phone peek</button>
+                </div>
+              </div>
+
+              <div class="recessed-stage">
+                <div class="remote-pane" id="pane-discord">
+                  <div class="dc-header">
+                    <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true"><use href="#halcyon-mark" /></svg>
+                    <span class="dc-name">Halcyon</span>
+                    <span class="dc-app-tag">APP</span>
+                    <span class="dc-time">Today at 4:14 AM</span>
+                  </div>
+
+                  <div class="dc-embed">
+                    <div class="dc-embed-title">Morning dailies finished · 3 of 3 games</div>
+                    <div class="dc-embed-list">
+                      <div class="dc-row">
+                        <span class="dc-k"><img src="./assets/icon-genshin.jpg" alt="" class="dc-mini-icon" />Genshin Impact</span>
+                        <span class="dc-v mono tabular">3m 42s · 160 Resin</span>
+                      </div>
+                      <div class="dc-row">
+                        <span class="dc-k"><img src="./assets/icon-hsr.jpg" alt="" class="dc-mini-icon" />Honkai: Star Rail</span>
+                        <span class="dc-v mono tabular">4m 18s · 240 Power</span>
+                      </div>
+                      <div class="dc-row">
+                        <span class="dc-k"><img src="./assets/icon-zzz.jpg" alt="" class="dc-mini-icon" />Zenless Zone Zero</span>
+                        <span class="dc-v mono tabular">3m 42s · Coffee + HIA</span>
+                      </div>
+                    </div>
+                    <div class="dc-foot">End action: PC put to sleep safely · 3 captures saved</div>
+                  </div>
+                </div>
+
+                <div class="remote-pane" id="pane-phone" hidden>
+                  <div class="phone-bar">
+                    <span class="mono">https://desktop.tailnet.ts.net</span>
+                    <span class="phone-pill">Tailscale Serve</span>
+                  </div>
+                  <div class="peek-viewport" id="peek-viewport">
+                    <img src="./assets/banner-hsr.jpg" alt="Desktop monitor live peek preview" class="peek-img" />
+                    <div class="peek-overlay">
+                      <span class="mono" id="peek-stamp">Live monitor · 04:08:19 AM</span>
+                      <span class="peek-live-tag">127.0.0.1:1422</span>
+                    </div>
+                  </div>
+                  <div class="phone-actions">
+                    <span class="phone-note" id="peek-note">Zero port forwarding · private WireGuard</span>
+                    <button type="button" class="btn-soft" id="peek-snap-btn">Refresh peek</button>
+                  </div>
+                </div>
+              </div>
+            </article>
           </div>
         </div>
       </section>
 
-      <!-- BAND 5: ARCHITECTURAL SPECS & LIVE COZY DARK SURFACE TUNER -->
-      <section class="band" id="craft" aria-labelledby="craft-title">
-        <div class="container">
-          <div class="band-head">
-            <div class="reveal">
-              <div class="band-index"><span>04</span><span class="bar"></span><span>PRIVACY &amp; CRAFT</span></div>
-              <h2 id="craft-title" class="band-title">Local-first, open source, and tuned for calm.</h2>
-            </div>
-            <p class="band-desc reveal" style="--i: 1">
-              No subscriptions, no accounts, and no harsh glare. Every preference, cookie, and
-              backup stays on your machine — and the interface adapts to how you work.
-            </p>
-          </div>
-
-          <div class="arch-frame specs-trio">
-            <!-- Col 1: Free & Local -->
-            <div class="spec-col">
-              <div>
-                <canvas class="dither-price" id="dither-price-canvas" aria-label="$0 free and open source"></canvas>
-                <h3 style="margin-top: 14px">Free &amp; AGPL-3.0 forever</h3>
-                <p>
-                  Zero accounts, zero analytics, and secret-free JSON backup exports. Tokens live
-                  only in local <span class="mono" style="font-size: 12px; color: var(--ink)">%APPDATA%\Halcyon</span>.
-                </p>
-              </div>
-              <div class="dossier-pills">
-                <span>AGPL-3.0-only</span>
-                <span>No cloud relay</span>
-                <span>Rust + Tauri v2</span>
-              </div>
-            </div>
-
-            <!-- Col 2: Endgame, Pity & Check-ins -->
-            <div class="spec-col">
-              <div>
-                <span class="tac-tag" style="margin-bottom: 14px"><i></i>DAILY COMPANION SUITE</span>
-                <h3>Endgame, pity, and redeem codes</h3>
-                <p>
-                  Track 9 endgame modes across 4 games, sync 5★/S-Rank pity from local Chromium
-                  webCache, auto-claim HoYoLAB &amp; SKPort check-ins, and redeem promo codes in one click.
-                </p>
-              </div>
-              <div class="tuner-box">
-                <div style="display: flex; justify-content: space-between; font-size: 12px">
-                  <span style="color: var(--secondary)">Genshin · Character Event</span>
-                  <span class="mono tabular" style="color: var(--gold)">64/90 · Guaranteed</span>
-                </div>
-                <div style="display: flex; justify-content: space-between; font-size: 12px">
-                  <span style="color: var(--secondary)">Spiral Abyss · Floor 12</span>
-                  <span class="mono tabular" style="color: var(--sage)">36/36★ · 6d left</span>
-                </div>
-                <div style="display: flex; justify-content: space-between; font-size: 12px">
-                  <span style="color: var(--secondary)">Daily web check-ins</span>
-                  <span class="mono tabular" style="color: var(--sage)">4/4 claimed</span>
-                </div>
-              </div>
-            </div>
-
-            <!-- Col 3: Interactive Live Surface Tuner -->
-            <div class="spec-col">
-              <div>
-                <span class="tac-tag" style="margin-bottom: 14px"><i></i>LIVE PREVIEW TUNER</span>
-                <h3>Tune the visual surface</h3>
-                <p>
-                  Try switching Halcyon's mineral accent or toggling the Bayer dither fields across
-                  this page right now.
-                </p>
-              </div>
-              <div class="tuner-box">
-                <div style="display: flex; justify-content: space-between; font-size: 12px">
-                  <span style="color: var(--tertiary)">Active accent</span>
-                  <span class="mono" id="tuner-accent-name" style="color: var(--accent)">Genshin Gold</span>
-                </div>
-                <div class="swatch-row" role="radiogroup" aria-label="Accent color preview">
-                  <button type="button" class="swatch-btn is-on" data-swatch="#d6b46a" data-swatch-name="Genshin Gold" style="background: #d6b46a" aria-label="Genshin Gold"></button>
-                  <button type="button" class="swatch-btn" data-swatch="#a696d6" data-swatch-name="Star Rail Violet" style="background: #a696d6" aria-label="Star Rail Violet"></button>
-                  <button type="button" class="swatch-btn" data-swatch="#82be90" data-swatch-name="ZZZ Sage" style="background: #82be90" aria-label="ZZZ Sage"></button>
-                  <button type="button" class="swatch-btn" data-swatch="#7e97b8" data-swatch-name="Endfield Periwinkle" style="background: #7e97b8" aria-label="Endfield Periwinkle"></button>
-                  <button type="button" class="swatch-btn" data-swatch="#eba5ad" data-swatch-name="Arknights Rose" style="background: #eba5ad" aria-label="Arknights Rose"></button>
-                </div>
-                <div class="toggle-line">
-                  <span>Bayer dither textures</span>
-                  <button type="button" role="switch" aria-checked="true" class="halcyon-switch" id="toggle-dither"></button>
-                </div>
-              </div>
+      <!-- BAND 5: PERFORMANCE & FOOTPRINT COMPARISON (BARS ONLY + HALCYON LOGO + REPO STUDY LINK) -->
+      <section class="section" id="performance" aria-labelledby="perf-heading">
+        <div class="container reveal">
+          <div class="section-head">
+            <div>
+              <h2 id="perf-heading" class="section-title">Lightweight by architecture.</h2>
+              <p class="section-sub">
+                Built natively with Tauri v2 and Rust — zero bundled Chromium browser, zero idle RAM or
+                CPU drain when closed, and only one community bot running at a time.
+              </p>
             </div>
           </div>
+
+          <div class="perf-bars-grid surface-card" id="perf-bars">
+            <!-- Bar 1: Disk Storage -->
+            <div class="perf-bar-block">
+              <div class="perf-bar-head">
+                <div>
+                  <span class="perf-bar-title">Installer &amp; disk storage</span>
+                  <span class="perf-bar-unit">Disk footprint (MB / GB)</span>
+                </div>
+                <span class="perf-bar-badge mono">9.5 MB</span>
+              </div>
+              <div class="perf-track-list">
+                <div class="perf-track-row is-halcyon">
+                  <div class="perf-track-meta">
+                    <span class="perf-brand-label">
+                      <svg width="16" height="16" viewBox="0 0 32 32" aria-hidden="true"><use href="#halcyon-mark" /></svg>
+                      <span>Halcyon</span>
+                    </span>
+                    <span class="mono tabular">9.5 MB .exe · 14.4 MB app</span>
+                  </div>
+                  <div class="perf-track"><i style="--pct: 0.04"></i></div>
+                </div>
+                <div class="perf-track-row">
+                  <div class="perf-track-meta">
+                    <span>HoYoPlay launcher</span>
+                    <span class="mono tabular">~300 MB (1 GB min)</span>
+                  </div>
+                  <div class="perf-track"><i style="--pct: 0.34"></i></div>
+                </div>
+                <div class="perf-track-row">
+                  <div class="perf-track-meta">
+                    <span>6 standalone bots</span>
+                    <span class="mono tabular">~8.6 GB disk*</span>
+                  </div>
+                  <div class="perf-track"><i style="--pct: 1"></i></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Bar 2: Memory (RAM) -->
+            <div class="perf-bar-block">
+              <div class="perf-bar-head">
+                <div>
+                  <span class="perf-bar-title">Idle background memory</span>
+                  <span class="perf-bar-unit">RAM usage when closed (MB)</span>
+                </div>
+                <span class="perf-bar-badge mono">0 MB RAM</span>
+              </div>
+              <div class="perf-track-list">
+                <div class="perf-track-row is-halcyon">
+                  <div class="perf-track-meta">
+                    <span class="perf-brand-label">
+                      <svg width="16" height="16" viewBox="0 0 32 32" aria-hidden="true"><use href="#halcyon-mark" /></svg>
+                      <span>Halcyon</span>
+                    </span>
+                    <span class="mono tabular">0 MB (Task Scheduler)</span>
+                  </div>
+                  <div class="perf-track"><i style="--pct: 0.02"></i></div>
+                </div>
+                <div class="perf-track-row">
+                  <div class="perf-track-meta">
+                    <span>HoYoPlay (tray)</span>
+                    <span class="mono tabular">~60–200+ MB RAM</span>
+                  </div>
+                  <div class="perf-track"><i style="--pct: 0.56"></i></div>
+                </div>
+                <div class="perf-track-row">
+                  <div class="perf-track-meta">
+                    <span>Open bot GUIs</span>
+                    <span class="mono tabular">WPF + Qt + Electron RAM</span>
+                  </div>
+                  <div class="perf-track"><i style="--pct: 0.92"></i></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Bar 3: CPU & Background Services -->
+            <div class="perf-bar-block">
+              <div class="perf-bar-head">
+                <div>
+                  <span class="perf-bar-title">Background CPU &amp; services</span>
+                  <span class="perf-bar-unit">Idle CPU load &amp; daemons</span>
+                </div>
+                <span class="perf-bar-badge mono">0% CPU</span>
+              </div>
+              <div class="perf-track-list">
+                <div class="perf-track-row is-halcyon">
+                  <div class="perf-track-meta">
+                    <span class="perf-brand-label">
+                      <svg width="16" height="16" viewBox="0 0 32 32" aria-hidden="true"><use href="#halcyon-mark" /></svg>
+                      <span>Halcyon</span>
+                    </span>
+                    <span class="mono tabular">0 services · 1 bot at a time</span>
+                  </div>
+                  <div class="perf-track"><i style="--pct: 0.02"></i></div>
+                </div>
+                <div class="perf-track-row">
+                  <div class="perf-track-meta">
+                    <span>HoYoPlay</span>
+                    <span class="mono tabular">HYP.exe tray + banners</span>
+                  </div>
+                  <div class="perf-track"><i style="--pct: 0.65"></i></div>
+                </div>
+                <div class="perf-track-row">
+                  <div class="perf-track-meta">
+                    <span>Manual multi-bot</span>
+                    <span class="mono tabular">Up to 6 updaters</span>
+                  </div>
+                  <div class="perf-track"><i style="--pct: 0.86"></i></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <p class="perf-footnote">
+            * Halcyon is a 9.5 MB native hub (Tauri v2 + Rust + Windows WebView2) that orchestrates whichever community bots you enable sequentially rather than replacing their disk space.
+            <a href="https://github.com/zequen/Halcyon/blob/main/docs/PERFORMANCE.md" target="_blank" rel="noopener noreferrer">Read the full benchmark table &amp; methodology →</a>
+          </p>
         </div>
       </section>
 
-      <!-- BAND 6: RESPONSIVE TECHNICAL Q&A ACCORDION -->
-      <section class="band" id="questions" aria-labelledby="faq-title">
-        <div class="container">
-          <div class="band-head">
-            <div class="reveal">
-              <div class="band-index"><span>05</span><span class="bar"></span><span>QUESTIONS</span></div>
-              <h2 id="faq-title" class="band-title">Straight answers.</h2>
+      <!-- BAND 6: COMPACT 3-STEP HORIZONTAL SETUP STRIP -->
+      <section class="section" id="how" aria-labelledby="how-heading">
+        <div class="container reveal">
+          <div class="section-head">
+            <div>
+              <h2 id="how-heading" class="section-title">Set up once in three minutes.</h2>
+              <p class="section-sub">
+                No hand-editing YAML files — Halcyon walks you through connecting your games on first launch.
+              </p>
             </div>
-            <p class="band-desc reveal" style="--i: 1">
-              How Halcyon handles safety, bot configs, Windows Task Scheduler elevation, and local credentials.
+          </div>
+
+          <ol class="steps-strip surface-card">
+            <li class="step-col">
+              <span class="step-num mono">01</span>
+              <h3>Install &amp; auto-detect</h3>
+              <p>
+                Open Halcyon on Windows. It automatically finds games and bots you already have installed — or
+                downloads missing community bots in one click.
+              </p>
+            </li>
+            <li class="step-col">
+              <span class="step-num mono">02</span>
+              <h3>Pick stages &amp; build a routine</h3>
+              <p>
+                Choose your domains or HIA stages from a searchable picker, wire up any stamina conditions
+                visually, and choose your daily run time.
+              </p>
+            </li>
+            <li class="step-col">
+              <span class="step-num mono">03</span>
+              <h3>Sleep in, play the fun parts</h3>
+              <p>
+                Halcyon clears your dailies sequentially, saves completion screenshots, claims web check-ins,
+                and sends a clean Discord card before morning.
+              </p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <!-- BAND 7: STICKY FAQ ACCORDION -->
+      <section class="section" id="faq" aria-labelledby="faq-heading">
+        <div class="container faq-layout reveal">
+          <div class="faq-head">
+            <h2 id="faq-heading" class="section-title">FAQ</h2>
+            <p class="section-sub">
+              Honest, plain answers about safety, privacy, and how Halcyon works with your games.
             </p>
           </div>
 
           <div class="faq-list" id="faq-list">
             <div class="faq-item" data-open="true">
-              <button type="button" class="faq-trigger" aria-expanded="true">
-                <span class="faq-idx">01</span>
-                <span class="faq-q-text">Does Halcyon modify game files or inject into game memory?</span>
+              <button type="button" class="faq-btn" aria-expanded="true">
+                <span>Will Halcyon modify my game files or trigger anti-cheat?</span>
                 <span class="faq-plus" aria-hidden="true">+</span>
               </button>
               <div class="faq-panel">
                 <div class="faq-panel-inner">
-                  <div class="faq-answer">
-                    <strong>No.</strong> Halcyon is a desktop launcher and orchestrator — it never patches
-                    binaries, injects DLLs, or touches anti-cheat drivers. It invokes your installed open-source
-                    computer-vision bots, edits their plain YAML/JSON config files cleanly, and queries official
-                    account companion APIs for stamina and endgame timers.
-                  </div>
+                  <p>
+                    <strong>No.</strong> Halcyon never patches binaries, injects DLLs into game memory, or touches
+                    anti-cheat drivers. It is a clean Windows launcher that manages trusted open-source computer-vision
+                    bots (BetterGI, March7thAssistant, OneDragon, MAA, MaaEnd, and NIKKEAutoScript) and reads official
+                    companion endpoints for stamina and endgame timers.
+                  </p>
                 </div>
               </div>
             </div>
 
             <div class="faq-item" data-open="false">
-              <button type="button" class="faq-trigger" aria-expanded="false">
-                <span class="faq-idx">02</span>
-                <span class="faq-q-text">How does remote phone access stay private?</span>
+              <button type="button" class="faq-btn" aria-expanded="false">
+                <span>Is Halcyon really free, or is there a subscription later?</span>
                 <span class="faq-plus" aria-hidden="true">+</span>
               </button>
               <div class="faq-panel">
                 <div class="faq-panel-inner">
-                  <div class="faq-answer">
-                    Halcyon's web bridge binds strictly to loopback (<code>127.0.0.1:1422</code>) and uses
-                    <strong>Tailscale Serve</strong> over your private WireGuard tailnet. Nothing is exposed
-                    to the public internet, no port forwarding is needed, and no third-party server sits in between.
-                  </div>
+                  <p>
+                    <strong>100% free and open source forever</strong> under the AGPL-3.0 license. There are no
+                    premium tiers, no paywalled games, no accounts to register, and no cloud servers involved.
+                  </p>
                 </div>
               </div>
             </div>
 
             <div class="faq-item" data-open="false">
-              <button type="button" class="faq-trigger" aria-expanded="false">
-                <span class="faq-idx">03</span>
-                <span class="faq-q-text">What happens if a bot crashes or fails mid-routine?</span>
+              <button type="button" class="faq-btn" aria-expanded="false">
+                <span>Can I use Halcyon if I only play one or two of these games?</span>
                 <span class="faq-plus" aria-hidden="true">+</span>
               </button>
               <div class="faq-panel">
                 <div class="faq-panel-inner">
-                  <div class="faq-answer">
-                    Before applying any temporary routine override, Halcyon writes a crash-safe backup manifest in
-                    <code>%APPDATA%\Halcyon</code>. If a bot crashes or Windows reboots mid-run, Halcyon restores
-                    your original bot config on next launch and automatically skips any Sleep or Shutdown action so
-                    you can inspect the logs.
-                  </div>
+                  <p>
+                    Yes! Pick only the games you play during setup (and hide or add games anytime). Even if you only
+                    play Genshin or Star Rail, you still get the searchable domain picker, visual routine builder,
+                    live stamina &amp; pity tracking, auto check-ins, and 1-click redeem codes.
+                  </p>
                 </div>
               </div>
             </div>
 
             <div class="faq-item" data-open="false">
-              <button type="button" class="faq-trigger" aria-expanded="false">
-                <span class="faq-idx">04</span>
-                <span class="faq-q-text">Where are my HoYoLAB, SKPort, Yostar, and BlaBlaLink tokens stored?</span>
+              <button type="button" class="faq-btn" aria-expanded="false">
+                <span>What happens if a game updates or a bot gets stuck overnight?</span>
                 <span class="faq-plus" aria-hidden="true">+</span>
               </button>
               <div class="faq-panel">
                 <div class="faq-panel-inner">
-                  <div class="faq-answer">
-                    Strictly locally under <code>%APPDATA%\Halcyon</code>. Halcyon has no backend server or user
-                    accounts, and its JSON Backup &amp; Restore export intentionally strips all cookies, tokens,
-                    and Discord webhook URLs so layout backups are safe to share.
-                  </div>
+                  <p>
+                    Halcyon checks for bot updates automatically, snaps a completion screenshot when a run ends, and
+                    writes a crash-safe backup before any routine override so your original bot config restores cleanly
+                    even after a reboot. If any game fails, scheduled PC sleep/shutdown is automatically canceled.
+                  </p>
                 </div>
               </div>
             </div>
 
             <div class="faq-item" data-open="false">
-              <button type="button" class="faq-trigger" aria-expanded="false">
-                <span class="faq-idx">05</span>
-                <span class="faq-q-text">Can I install missing bots or set custom folder paths?</span>
+              <button type="button" class="faq-btn" aria-expanded="false">
+                <span>How does checking or starting runs from my phone work?</span>
                 <span class="faq-plus" aria-hidden="true">+</span>
               </button>
               <div class="faq-panel">
                 <div class="faq-panel-inner">
-                  <div class="faq-answer">
-                    Yes. Halcyon's onboarding wizard and <strong>Paths &amp; setup</strong> settings auto-detect
-                    existing games and bots, let you customize every executable path, and include 1-click installs
-                    for Windows prerequisites (<code>PowerShell 7</code>, <code>7-Zip</code>, <code>Git</code>,
-                    <code>Python</code>) and supported bots on a fresh PC.
-                  </div>
+                  <p>
+                    Halcyon's web bridge binds strictly to loopback (<code class="mono">127.0.0.1:1422</code>) and pairs
+                    with <strong>Tailscale Serve</strong> over your private WireGuard tailnet — no router port forwarding
+                    and no third-party servers. Save it to your phone home screen to peek your monitor, start a routine,
+                    or stop a run.
+                  </p>
                 </div>
               </div>
             </div>
@@ -765,12 +767,12 @@
         </div>
       </section>
 
-      <!-- BAND 7: MONUMENTAL BAYER RISING PLANET DOWNLOAD CTA -->
+      <!-- BAND 8: MONUMENTAL BAYER 8x8 RISING RINGED PLANET DOWNLOAD CTA -->
       <section class="download-horizon" id="download" aria-labelledby="download-title">
         <canvas class="horizon-canvas" id="horizon-canvas" aria-hidden="true"></canvas>
 
         <div class="download-content reveal">
-          <svg class="brand-svg" width="48" height="48" viewBox="0 0 32 32" style="border-radius: 12px" aria-hidden="true"><use href="#halcyon-mark"/></svg>
+          <svg class="download-icon" width="48" height="48" viewBox="0 0 32 32" aria-hidden="true"><use href="#halcyon-mark" /></svg>
           <h2 id="download-title">Calm mornings start here.</h2>
           <p>
             Install Halcyon on Windows, link your existing bots in two minutes, and let daily
@@ -780,7 +782,7 @@
           <div class="download-actions">
             <span class="glow-cta-wrap">
               <a
-                class="button"
+                class="horizon-btn"
                 href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.1.5.1_x64-setup.exe"
                 target="_blank"
                 rel="noopener noreferrer"
@@ -794,7 +796,7 @@
               </a>
             </span>
             <a
-              class="button is-ghost"
+              class="horizon-btn is-ghost"
               href="https://github.com/zequen/Halcyon/releases/latest"
               target="_blank"
               rel="noopener noreferrer"
@@ -803,33 +805,40 @@
             </a>
           </div>
 
-          <div class="download-meta">
+          <div class="download-meta mono">
             Halcyon v0.1.5.1 · 9.5 MB NSIS Installer · Windows 10 / 11 (x64) · AGPL-3.0
           </div>
         </div>
       </section>
     </main>
 
-    <!-- FOOTER WITH AUTO-FIT BAYER-DITHERED WORDMARK -->
-    <footer class="site-footer">
+    <!-- CLEAN GROUNDED FOOTER -->
+    <footer class="footer">
       <div class="container">
         <div class="footer-top">
-          <div class="footer-signoff">
-            One quiet hub for every daily reset.
-            <span>Built natively with Tauri v2, Rust, and React 19.</span>
+          <div class="footer-brand">
+            <a class="brand" href="#top">
+              <svg class="brand-icon" width="24" height="24" viewBox="0 0 32 32" aria-hidden="true"><use href="#halcyon-mark" /></svg>
+              <span class="brand-name">Halcyon</span>
+            </a>
+            <p>
+              A calm, open-source Windows hub for everyday gacha players. Not affiliated with HoYoverse,
+              Hypergryph, Gryphline, or Shift Up.
+            </p>
           </div>
 
-          <div class="footer-columns">
-            <div class="footer-col">
-              <h4>Product</h4>
+          <div class="footer-links">
+            <div>
+              <h4>Explore</h4>
               <ul>
-                <li><a href="#hub">Desktop Hub</a></li>
-                <li><a href="#games">Supported Roster</a></li>
-                <li><a href="#routines">Visual Routines</a></li>
-                <li><a href="#remote">Tailscale Remote</a></li>
+                <li><a href="#games">Supported games</a></li>
+                <li><a href="#routines">Visual routines</a></li>
+                <li><a href="#features">Companion tools</a></li>
+                <li><a href="#performance">Performance</a></li>
+                <li><a href="#faq">FAQ</a></li>
               </ul>
             </div>
-            <div class="footer-col">
+            <div>
               <h4>Community Bots</h4>
               <ul>
                 <li><a href="https://github.com/babalae/better-genshin-impact" target="_blank" rel="noopener noreferrer">BetterGI</a></li>
@@ -838,13 +847,14 @@
                 <li><a href="https://github.com/MaaAssistantArknights/MaaAssistantArknights" target="_blank" rel="noopener noreferrer">MAA &amp; MaaEnd</a></li>
               </ul>
             </div>
-            <div class="footer-col">
+            <div>
               <h4>Project</h4>
               <ul>
-                <li><a href="https://github.com/zequen/Halcyon" target="_blank" rel="noopener noreferrer">GitHub Repository</a></li>
+                <li><a href="https://github.com/zequen/Halcyon" target="_blank" rel="noopener noreferrer">GitHub</a></li>
                 <li><a href="https://github.com/zequen/Halcyon/releases" target="_blank" rel="noopener noreferrer">Releases</a></li>
+                <li><a href="https://github.com/zequen/Halcyon/blob/main/docs/PERFORMANCE.md" target="_blank" rel="noopener noreferrer">Performance study</a></li>
                 <li><a href="https://github.com/zequen/Halcyon/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0 License</a></li>
-                <li><a href="https://github.com/zequen/Halcyon/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">Third-Party Notices</a></li>
+                <li><a href="https://github.com/zequen/Halcyon/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">Third-party notices</a></li>
               </ul>
             </div>
           </div>
@@ -856,10 +866,10 @@
       </div>
 
       <div class="container">
-        <div class="footer-meta">
-          <span>© 2026 HALCYON · AGPL-3.0-ONLY · INDEPENDENT OPEN-SOURCE PROJECT</span>
-          <a href="#top">
-            <span>BACK TO TOP</span>
+        <div class="footer-bottom">
+          <span>© 2026 zenri</span>
+          <a href="#top" class="back-top">
+            <span>Back to top</span>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="m5 12 7-7 7 7"></path>
               <path d="M12 19V5"></path>
