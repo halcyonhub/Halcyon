@@ -20,6 +20,7 @@ import {
   Trash2,
   CalendarCheck,
   Trophy,
+  Gift,
 } from "lucide-react";
 import { DitherTexture } from "./DitherTexture";
 import { SegmentedControl } from "./SegmentedControl";
@@ -49,6 +50,8 @@ export type OverviewWidgetId =
   | "stamina_tracker"
   | "endgame_tracker"
   | "daily_checkins"
+  | "redeem_codes"
+  | "pity_tracker"
   | "quick_routines"
   | "reset_countdowns"
   | "today_progress"
@@ -210,6 +213,32 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     accent: "#82be90",
   },
   {
+    id: "redeem_codes",
+    title: "Redeem Codes",
+    description: "Active livestream & promo codes with 1-click HoYoLAB redemption for Genshin, Star Rail, and ZZZ.",
+    category: "Utilities",
+    defaultW: 3,
+    defaultH: 2,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 3,
+    accent: "#d6b46a",
+  },
+  {
+    id: "pity_tracker",
+    title: "Banner Pity",
+    description: "Live 5★ / S-Rank pity counts and 50/50 status synced from your local PC game webcache.",
+    category: "Games & Stats",
+    defaultW: 3,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#a696d6",
+  },
+  {
     id: "quick_routines",
     title: "Quick Routines",
     description: "One-click launch cards for your saved Visual Routines and weekly presets.",
@@ -327,6 +356,10 @@ export function widgetIcon(id: OverviewWidgetId) {
       return Trophy;
     case "daily_checkins":
       return CalendarCheck;
+    case "redeem_codes":
+      return Gift;
+    case "pity_tracker":
+      return Sparkles;
     case "quick_routines":
       return Workflow;
     case "reset_countdowns":

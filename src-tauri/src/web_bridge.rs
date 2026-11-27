@@ -17,7 +17,8 @@ use crate::arknights_api::{
 use crate::bot_config::{get_autostart_status, get_bot_config, save_bot_config, set_autostart};
 use crate::discord_rpc::{clear_discord_rpc_internal, set_discord_rpc_internal, DiscordRpcState};
 use crate::discord_webhook::{
-    get_webhook_config, save_webhook_config, send_stamina_alert, test_discord_webhook,
+    get_webhook_config, save_webhook_config, send_endgame_alert, send_stamina_alert,
+    test_discord_webhook,
 };
 use crate::endfield_api::{
     claim_endfield_attendance, disconnect_endfield, fetch_endfield_notes, get_endfield_status,
@@ -27,15 +28,18 @@ use crate::game_registry::{
     get_full_game_settings, get_game_display_lang, save_full_game_settings, save_game_display_lang,
 };
 use crate::hoyolab::{
-    claim_hoyolab_checkin, disconnect_hoyolab, fetch_hoyolab_endgame, fetch_hoyolab_notes,
-    get_hoyolab_checkin_status, get_hoyolab_status, save_hoyolab_cookie, set_hoyolab_account,
+    claim_hoyolab_checkin, disconnect_hoyolab, fetch_active_redeem_codes, fetch_hoyolab_endgame,
+    fetch_hoyolab_notes, get_hoyolab_checkin_status, get_hoyolab_status, redeem_hoyolab_code,
+    save_hoyolab_cookie, set_hoyolab_account,
 };
 use crate::nikke_api::{disconnect_nikke, fetch_nikke_notes, get_nikke_status, save_nikke_cookie};
+use crate::pity_tracker::{get_pity_summary, sync_pity_from_webcache};
 use crate::routines::{
-    cancel_power_action_internal, delete_routine, execute_power_action_now_internal,
-    get_routine_schedule, list_routines, recover_interrupted_overrides_internal, recover_on_startup,
-    save_routine, start_routine_internal, stop_routine_internal, sync_routine_schedule,
-    RoutineDocument, RoutineState,
+    cancel_power_action_internal, delete_routine, dry_run_routine,
+    execute_power_action_now_internal, get_routine_schedule, list_routines,
+    recover_interrupted_overrides_internal, recover_on_startup, save_routine,
+    start_routine_internal, stop_routine_internal, sync_routine_schedule, RoutineDocument,
+    RoutineState,
 };
 use crate::runner::{
     capture_desktop_screen_base64, check_bot_updates, check_halcyon_update, cleanup_processes,
@@ -636,6 +640,46 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
             )))
         }
         "fetch_hoyolab_endgame" => to_json(tauri::async_runtime::block_on(fetch_hoyolab_endgame())),
+        "fetch_active_redeem_codes" => {
+            to_json(tauri::async_runtime::block_on(fetch_active_redeem_codes()))
+        }
+        "redeem_hoyolab_code" => {
+            let game = req_str(&args, &["game"])?;
+            let code = req_str(&args, &["code"])?;
+            to_json(tauri::async_runtime::block_on(redeem_hoyolab_code(
+                game, code,
+            )))
+        }
+        "get_pity_summary" => to_json(tauri::async_runtime::block_on(get_pity_summary())),
+        "sync_pity_from_webcache" => {
+            let game = req_str(&args, &["game"])?;
+            to_json(tauri::async_runtime::block_on(sync_pity_from_webcache(game)))
+        }
+        "send_endgame_alert" => {
+            let game = req_str(&args, &["game"])?;
+            let mode_name = req_str(&args, &["modeName", "mode_name"])?;
+            let progress_label = req_str(&args, &["progressLabel", "progress_label"])?;
+            let hours_left = args
+                .get("hoursLeft")
+                .or_else(|| args.get("hours_left"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(24);
+            to_json(tauri::async_runtime::block_on(send_endgame_alert(
+                game,
+                mode_name,
+                progress_label,
+                hours_left,
+            )))
+        }
+        "dry_run_routine" => {
+            let raw = args
+                .get("routine")
+                .cloned()
+                .ok_or_else(|| "Missing required argument: routine".to_string())?;
+            let routine: RoutineDocument =
+                serde_json::from_value(raw).map_err(|e| format!("Invalid routine payload: {e}"))?;
+            to_json(tauri::async_runtime::block_on(dry_run_routine(routine)))
+        }
         "export_halcyon_backup" => to_json(tauri::async_runtime::block_on(export_halcyon_backup())),
         "import_halcyon_backup" => {
             let json_str = req_str(&args, &["jsonStr", "json_str"])?;

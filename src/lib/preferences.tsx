@@ -28,6 +28,9 @@ export interface AppPreferences {
   staminaAlertsEnabled: boolean;
   staminaAlertThresholdPct: number;
   staminaAlertDiscord: boolean;
+  endgameAlertsEnabled: boolean;
+  endgameAlertHours: number;
+  endgameAlertDiscord: boolean;
 
   // Appearance & Window
   windowSize: WindowSizePreset;
@@ -63,6 +66,9 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   staminaAlertsEnabled: false,
   staminaAlertThresholdPct: 90,
   staminaAlertDiscord: true,
+  endgameAlertsEnabled: false,
+  endgameAlertHours: 24,
+  endgameAlertDiscord: true,
 
   windowSize: "default",
   showThemeToggleInTitlebar: false,

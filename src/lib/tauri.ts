@@ -350,6 +350,57 @@ export interface HalcyonUpdateInfo {
   error: string | null;
 }
 
+export interface RedeemCodeEntry {
+  code: string;
+  game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero";
+  rewards: string;
+}
+
+export interface RedeemCodeResult {
+  code: string;
+  game: string;
+  success: boolean;
+  already_claimed: boolean;
+  message: string;
+}
+
+export interface DryRunNodeResult {
+  nodeId: string;
+  status: string;
+  detail: string;
+}
+
+export interface RoutineDryRunResult {
+  nodes: DryRunNodeResult[];
+  summary: string;
+}
+
+export interface FiveStarEntry {
+  name: string;
+  pity: number;
+  time: string;
+  is_standard: boolean;
+}
+
+export interface BannerPitySummary {
+  key: string;
+  label: string;
+  current_pity: number;
+  hard_pity: number;
+  four_star_pity: number;
+  total_pulls: number;
+  avg_pity: number | null;
+  guaranteed: boolean;
+  recent_five_stars: FiveStarEntry[];
+}
+
+export interface GamePitySummary {
+  game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero";
+  synced_at: string | null;
+  total_pulls: number;
+  banners: BannerPitySummary[];
+}
+
 export interface GamePathOverride {
   game_exe: string;
   bot_exe: string;
@@ -1121,6 +1172,42 @@ export async function sendStaminaAlert(params: {
   recoverySec: number;
 }): Promise<boolean> {
   return callBackend<boolean>("send_stamina_alert", params);
+}
+
+export async function sendEndgameAlert(params: {
+  game: string;
+  modeName: string;
+  progressLabel: string;
+  hoursLeft: number;
+}): Promise<boolean> {
+  return callBackend<boolean>("send_endgame_alert", params);
+}
+
+export async function fetchActiveRedeemCodes(): Promise<RedeemCodeEntry[]> {
+  return callBackend<RedeemCodeEntry[]>("fetch_active_redeem_codes");
+}
+
+export async function redeemHoyolabCode(
+  game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero",
+  code: string
+): Promise<RedeemCodeResult> {
+  return callBackend<RedeemCodeResult>("redeem_hoyolab_code", { game, code });
+}
+
+export async function dryRunRoutine(
+  routine: RoutineDocument
+): Promise<RoutineDryRunResult> {
+  return callBackend<RoutineDryRunResult>("dry_run_routine", { routine });
+}
+
+export async function getPitySummary(): Promise<GamePitySummary[]> {
+  return callBackend<GamePitySummary[]>("get_pity_summary");
+}
+
+export async function syncPityFromWebcache(
+  game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero"
+): Promise<GamePitySummary> {
+  return callBackend<GamePitySummary>("sync_pity_from_webcache", { game });
 }
 
 export async function getHoyolabCheckinStatus(): Promise<HoyolabCheckinStatus> {

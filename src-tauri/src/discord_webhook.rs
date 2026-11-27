@@ -389,3 +389,36 @@ pub async fn send_stamina_alert(
     .await
     .map_err(|e| format!("Task failed: {e}"))?
 }
+
+#[tauri::command]
+pub async fn send_endgame_alert(
+    game: String,
+    mode_name: String,
+    progress_label: String,
+    hours_left: i64,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = load_config_sync();
+        if !cfg.enabled || cfg.url.trim().is_empty() {
+            return Ok(false);
+        }
+        let time_text = if hours_left <= 1 {
+            "Less than 1 hour left".to_string()
+        } else {
+            format!("{hours_left}h left before reset")
+        };
+        let payload = json!({
+            "username": "Halcyon",
+            "embeds": [{
+                "title": format!("{game} · {mode_name} resets soon"),
+                "description": format!("Current progress: **{progress_label}** — {time_text}"),
+                "color": 0xD6B46A,
+                "footer": { "text": "Halcyon Endgame Reset Reminder" }
+            }]
+        });
+        post_webhook_payload(&cfg.url, &payload, None)?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}

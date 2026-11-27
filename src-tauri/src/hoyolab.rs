@@ -1200,3 +1200,189 @@ pub async fn fetch_hoyolab_endgame() -> Result<EndgameSummaryResponse, String> {
     .await
     .map_err(|e| format!("Task failed: {e}"))
 }
+
+/* ===========================
+   1-CLICK REDEEM CODES
+=========================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RedeemCodeEntry {
+    pub code: String,
+    pub game: String,
+    pub rewards: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RedeemCodeResult {
+    pub code: String,
+    pub game: String,
+    pub success: bool,
+    pub already_claimed: bool,
+    pub message: String,
+}
+
+fn fetch_codes_for_game(api_slug: &str, game_id: &str) -> Vec<RedeemCodeEntry> {
+    let url = format!("https://hoyo-codes.seria.moe/codes?game={api_slug}");
+    let out = hidden_cmd("curl.exe")
+        .args([
+            "-sSL",
+            "--max-time",
+            "8",
+            "-H",
+            &format!("User-Agent: {USER_AGENT}"),
+            &url,
+        ])
+        .output();
+    let Ok(o) = out else { return Vec::new() };
+    if !o.status.success() {
+        return Vec::new();
+    }
+    let raw = String::from_utf8_lossy(&o.stdout);
+    let Ok(parsed) = serde_json::from_str::<Value>(raw.trim()) else {
+        return Vec::new();
+    };
+    let Some(arr) = parsed.get("codes").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut res = Vec::new();
+    for item in arr {
+        let status = item.get("status").and_then(|v| v.as_str()).unwrap_or("OK");
+        if !status.eq_ignore_ascii_case("OK") {
+            continue;
+        }
+        let code = item
+            .get("code")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if code.is_empty() {
+            continue;
+        }
+        let rewards = item
+            .get("rewards")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .replace(';', " · ")
+            .replace('*', " ×");
+        res.push(RedeemCodeEntry {
+            code,
+            game: game_id.to_string(),
+            rewards,
+        });
+    }
+    res
+}
+
+#[tauri::command]
+pub async fn fetch_active_redeem_codes() -> Result<Vec<RedeemCodeEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let h1 = thread::spawn(|| fetch_codes_for_game("genshin", "GenshinImpact"));
+        let h2 = thread::spawn(|| fetch_codes_for_game("hkrpg", "StarRail"));
+        let h3 = thread::spawn(|| fetch_codes_for_game("nap", "ZenlessZoneZero"));
+        let mut all = Vec::new();
+        all.extend(h1.join().unwrap_or_default());
+        all.extend(h2.join().unwrap_or_default());
+        all.extend(h3.join().unwrap_or_default());
+        all
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn redeem_hoyolab_code(game: String, code: String) -> Result<RedeemCodeResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean_code = code.trim().to_string();
+        if clean_code.is_empty() {
+            return Err("Enter a redemption code.".to_string());
+        }
+        let stored = load_stored().ok_or_else(|| "HoYoLAB is not connected".to_string())?;
+        let acc = resolve_account(&stored, &game)
+            .ok_or_else(|| format!("No {game} account found on your HoYoLAB login."))?;
+
+        let url = match game.as_str() {
+            "GenshinImpact" => format!(
+                "https://sg-hk4e-api.hoyolab.com/common/apicdkey/api/webExchangeCdkey?uid={}&region={}&lang=en&cdkey={}&game_biz=hk4e_global",
+                acc.uid, acc.region, clean_code
+            ),
+            "StarRail" => format!(
+                "https://sg-hkrpg-api.hoyolab.com/common/apicdkey/api/webExchangeCdkeyHyl?uid={}&region={}&lang=en&cdkey={}&game_biz=hkrpg_global",
+                acc.uid, acc.region, clean_code
+            ),
+            "ZenlessZoneZero" => format!(
+                "https://public-operation-nap.hoyolab.com/common/apicdkey/api/webExchangeCdkeyHyl?uid={}&region={}&lang=en&cdkey={}&game_biz=nap_global",
+                acc.uid, acc.region, clean_code
+            ),
+            _ => return Err(format!("Code redemption is not supported for {game}")),
+        };
+
+        let out = hidden_cmd("curl.exe")
+            .args([
+                "-sSL",
+                "--max-time",
+                "10",
+                "-H",
+                &format!("Cookie: {}", stored.cookie),
+                "-H",
+                &format!("User-Agent: {USER_AGENT}"),
+                "-H",
+                "Referer: https://act.hoyolab.com/",
+                "-H",
+                "Origin: https://act.hoyolab.com",
+                &url,
+            ])
+            .output()
+            .map_err(|e| format!("Failed to reach HoYoLAB redeem API: {e}"))?;
+
+        let text = String::from_utf8_lossy(&out.stdout);
+        let parsed: Value = serde_json::from_str(text.trim())
+            .map_err(|e| format!("Unexpected response from HoYoLAB redeem API: {e}"))?;
+
+        let retcode = parsed.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-1);
+        let msg = parsed
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        if retcode == 0 {
+            return Ok(RedeemCodeResult {
+                code: clean_code,
+                game,
+                success: true,
+                already_claimed: false,
+                message: "Redeemed! Rewards sent to in-game mail.".to_string(),
+            });
+        }
+        if retcode == -2017 || retcode == -2018 || msg.to_lowercase().contains("already") {
+            return Ok(RedeemCodeResult {
+                code: clean_code,
+                game,
+                success: true,
+                already_claimed: true,
+                message: "Already redeemed on this account.".to_string(),
+            });
+        }
+        if retcode == -2016 {
+            return Err("Redemption cooldown — wait 5 seconds before redeeming the next code.".to_string());
+        }
+        if retcode == -2001 {
+            return Err("This redemption code has expired.".to_string());
+        }
+        if retcode == -2003 {
+            return Err("Invalid redemption code.".to_string());
+        }
+        if retcode == -100 || retcode == 10001 {
+            return Err("HoYoLAB cookie expired or missing cookie_token_v2 — reconnect HoYoLAB in Settings.".to_string());
+        }
+
+        Err(if msg.is_empty() {
+            format!("Redemption failed (retcode {retcode})")
+        } else {
+            msg
+        })
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}

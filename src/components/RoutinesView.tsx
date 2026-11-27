@@ -46,6 +46,7 @@ import {
   Camera,
   Maximize2,
   Minimize2,
+  FlaskConical,
 } from "lucide-react";
 import { toast } from "sonner";
 import { DomainPickerField, HalcyonSelect } from "./HalcyonSelect";
@@ -74,6 +75,7 @@ import {
 } from "../lib/gameOptions";
 import {
   deleteRoutine,
+  dryRunRoutine,
   getBotConfig,
   getRoutineSchedule,
   saveRoutine,
@@ -1314,11 +1316,21 @@ function RoutinesEditorInner({
 
   const isThisRoutineRunning =
     activeRoutineId !== null && activeRoutineId === selectedRoutine?.id;
+  const [dryRunStates, setDryRunStates] = useState<
+    Record<string, { status: RoutineNodeStatus; detail: string }> | null
+  >(null);
+  const [testingPath, setTestingPath] = useState(false);
+
+  // Clear dry-run highlight when switching routines or starting a real run
+  useEffect(() => {
+    setDryRunStates(null);
+  }, [selectedRoutine?.id, isThisRoutineRunning]);
 
   const displayNodes = useMemo(() => {
     return nodes.map((n) => {
       const live =
         selectedRoutine && liveNodeStates[`${selectedRoutine.id}:${n.id}`];
+      const preview = !isThisRoutineRunning && dryRunStates ? dryRunStates[n.id] : undefined;
       const summary =
         n.type === "game"
           ? computeEffectiveGameSummary(
@@ -1331,13 +1343,13 @@ function RoutinesEditorInner({
         ...n,
         data: {
           ...n.data,
-          _status: live?.status,
-          _detail: live?.detail ?? undefined,
+          _status: live?.status ?? preview?.status,
+          _detail: live?.detail ?? preview?.detail ?? undefined,
           _summary: summary,
         },
       };
     });
-  }, [nodes, liveNodeStates, selectedRoutine, botConfigs]);
+  }, [nodes, liveNodeStates, dryRunStates, isThisRoutineRunning, selectedRoutine, botConfigs]);
 
   const displayEdges = useMemo(() => {
     return edges.map((e) => {
@@ -1345,10 +1357,18 @@ function RoutinesEditorInner({
         selectedRoutine && liveNodeStates[`${selectedRoutine.id}:${e.source}`];
       const tgtLive =
         selectedRoutine && liveNodeStates[`${selectedRoutine.id}:${e.target}`];
+      const srcPrev = !isThisRoutineRunning && dryRunStates ? dryRunStates[e.source] : undefined;
+      const tgtPrev = !isThisRoutineRunning && dryRunStates ? dryRunStates[e.target] : undefined;
       const activeEdge =
-        isThisRoutineRunning &&
-        (srcLive?.status === "running" ||
-          (srcLive?.status === "success" && tgtLive?.status === "running"));
+        (isThisRoutineRunning &&
+          (srcLive?.status === "running" ||
+            (srcLive?.status === "success" && tgtLive?.status === "running"))) ||
+        Boolean(
+          srcPrev &&
+            tgtPrev &&
+            srcPrev.status !== "skipped" &&
+            tgtPrev.status !== "skipped"
+        );
       const isFailureWire = e.sourceHandle === "failure";
       const isTrueWire = e.sourceHandle === "true";
       const isFalseWire = e.sourceHandle === "false";
@@ -1370,7 +1390,7 @@ function RoutinesEditorInner({
         },
       };
     });
-  }, [edges, isThisRoutineRunning, liveNodeStates, selectedRoutine]);
+  }, [edges, isThisRoutineRunning, liveNodeStates, dryRunStates, selectedRoutine]);
 
   const onConnect = useCallback(
     (conn: Connection) => {
@@ -1452,6 +1472,28 @@ function RoutinesEditorInner({
     routineColor,
     isDefault,
   ]);
+
+  const handleDryRun = async () => {
+    const doc = buildDocument();
+    if (!doc) return;
+    setTestingPath(true);
+    try {
+      const res = await dryRunRoutine(doc);
+      const map: Record<string, { status: RoutineNodeStatus; detail: string }> = {};
+      for (const item of res.nodes) {
+        map[item.nodeId] = {
+          status: item.status as RoutineNodeStatus,
+          detail: item.detail,
+        };
+      }
+      setDryRunStates(map);
+      toast.message(res.summary);
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : "Could not test routine path");
+    } finally {
+      setTestingPath(false);
+    }
+  };
 
   const handleSave = async (): Promise<RoutineDocument | null> => {
     const doc = buildDocument();
@@ -2137,6 +2179,29 @@ function RoutinesEditorInner({
                     <span className="hidden sm:inline">Show sidebar</span>
                   </>
                 )}
+              </button>
+
+              {dryRunStates && (
+                <button
+                  type="button"
+                  onClick={() => setDryRunStates(null)}
+                  title="Clear dry-run preview highlights"
+                  className="btn-press inline-flex h-8 items-center gap-1 rounded-lg border border-[#d6b46a]/35 bg-[#d6b46a]/12 px-2.5 text-[11.5px] font-medium text-[#d6b46a] hover:bg-[#d6b46a]/18"
+                >
+                  <span>Dry run</span>
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void handleDryRun()}
+                disabled={testingPath || isAnyRunActive || !selectedRoutine}
+                title="Evaluate conditions live and preview which games would run without launching anything"
+                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              >
+                <FlaskConical className="h-3 w-3 text-[#82be90]" />
+                <span>{testingPath ? "Testing..." : "Test path"}</span>
               </button>
 
               <button

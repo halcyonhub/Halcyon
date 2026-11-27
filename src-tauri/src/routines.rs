@@ -139,6 +139,20 @@ pub struct ActiveRoutineRun {
     pub node_states: HashMap<String, String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DryRunNodeResult {
+    #[serde(rename = "nodeId")]
+    pub node_id: String,
+    pub status: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutineDryRunResult {
+    pub nodes: Vec<DryRunNodeResult>,
+    pub summary: String,
+}
+
 #[derive(Debug, Default)]
 pub struct PowerSignal {
     pub active: bool,
@@ -414,6 +428,116 @@ pub async fn list_routines() -> Result<Vec<RoutineDocument>, String> {
     tauri::async_runtime::spawn_blocking(load_routines_sync)
         .await
         .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn dry_run_routine(routine: RoutineDocument) -> Result<RoutineDryRunResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let trigger = routine
+            .nodes
+            .iter()
+            .find(|n| n.node_type == "trigger")
+            .ok_or_else(|| "Routine is missing a Trigger node.".to_string())?;
+
+        let mut results: Vec<DryRunNodeResult> = Vec::new();
+        let mut visited: HashSet<String> = HashSet::new();
+        let mut planned_games: Vec<String> = Vec::new();
+
+        visited.insert(trigger.id.clone());
+        results.push(DryRunNodeResult {
+            node_id: trigger.id.clone(),
+            status: "success".to_string(),
+            detail: "Trigger matched".to_string(),
+        });
+
+        let mut current_id = find_next_node_id(&routine.edges, &trigger.id, &["out"], true);
+        let mut hops = 0usize;
+        while let Some(nid) = current_id {
+            if hops >= 64 || visited.contains(&nid) {
+                break;
+            }
+            hops += 1;
+            visited.insert(nid.clone());
+
+            let Some(node) = routine.nodes.iter().find(|n| n.id == nid) else {
+                break;
+            };
+
+            match node.node_type.as_str() {
+                "condition" => {
+                    let (passed, detail) = evaluate_condition(node);
+                    results.push(DryRunNodeResult {
+                        node_id: node.id.clone(),
+                        status: "success".to_string(),
+                        detail: format!("{} ({})", if passed { "True" } else { "False" }, detail),
+                    });
+                    current_id = if passed {
+                        find_next_node_id(&routine.edges, &node.id, &["true"], false)
+                    } else {
+                        find_next_node_id(&routine.edges, &node.id, &["false"], false)
+                    };
+                }
+                "game" => {
+                    let gid = node
+                        .data
+                        .get("gameId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("GenshinImpact")
+                        .to_string();
+                    planned_games.push(gid.clone());
+                    results.push(DryRunNodeResult {
+                        node_id: node.id.clone(),
+                        status: "running".to_string(),
+                        detail: format!("Would run {gid}"),
+                    });
+                    current_id =
+                        find_next_node_id(&routine.edges, &node.id, &["success", "out"], true);
+                }
+                "action" => {
+                    let act = node
+                        .data
+                        .get("actionType")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("close_all");
+                    results.push(DryRunNodeResult {
+                        node_id: node.id.clone(),
+                        status: "success".to_string(),
+                        detail: format!("Would run action: {act}"),
+                    });
+                    break;
+                }
+                _ => break,
+            }
+        }
+
+        for node in &routine.nodes {
+            if !visited.contains(&node.id) {
+                results.push(DryRunNodeResult {
+                    node_id: node.id.clone(),
+                    status: "skipped".to_string(),
+                    detail: "Not on active branch".to_string(),
+                });
+            }
+        }
+
+        let summary = if planned_games.is_empty() {
+            "Dry run complete: no games would run right now.".to_string()
+        } else {
+            format!(
+                "Would run {} game{}: {}",
+                planned_games.len(),
+                if planned_games.len() == 1 { "" } else { "s" },
+                planned_games.join(" → ")
+            )
+        };
+
+        Ok(RoutineDryRunResult {
+            nodes: results,
+            summary,
+        })
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]

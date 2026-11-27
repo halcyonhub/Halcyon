@@ -6,6 +6,7 @@ mod endfield_api;
 mod game_registry;
 mod hoyolab;
 mod nikke_api;
+mod pity_tracker;
 mod routines;
 mod runner;
 mod setup_manager;
@@ -19,7 +20,8 @@ use arknights_api::{
 use bot_config::{get_autostart_status, get_bot_config, save_bot_config, set_autostart};
 use discord_rpc::{clear_discord_rpc, set_discord_rpc, DiscordRpcState};
 use discord_webhook::{
-    get_webhook_config, save_webhook_config, send_stamina_alert, test_discord_webhook,
+    get_webhook_config, save_webhook_config, send_endgame_alert, send_stamina_alert,
+    test_discord_webhook,
 };
 use endfield_api::{
     claim_endfield_attendance, disconnect_endfield, fetch_endfield_notes, get_endfield_status,
@@ -29,15 +31,17 @@ use game_registry::{
     get_full_game_settings, get_game_display_lang, save_full_game_settings, save_game_display_lang,
 };
 use hoyolab::{
-    claim_hoyolab_checkin, disconnect_hoyolab, fetch_hoyolab_endgame, fetch_hoyolab_notes,
-    get_hoyolab_checkin_status, get_hoyolab_status, save_hoyolab_cookie, set_hoyolab_account,
+    claim_hoyolab_checkin, disconnect_hoyolab, fetch_active_redeem_codes, fetch_hoyolab_endgame,
+    fetch_hoyolab_notes, get_hoyolab_checkin_status, get_hoyolab_status, redeem_hoyolab_code,
+    save_hoyolab_cookie, set_hoyolab_account,
 };
 use nikke_api::{disconnect_nikke, fetch_nikke_notes, get_nikke_status, save_nikke_cookie};
+use pity_tracker::{get_pity_summary, sync_pity_from_webcache};
 use routines::{
-    cancel_power_action, delete_routine, execute_power_action_now, get_active_routine,
-    get_routine_schedule, list_routines, recover_interrupted_overrides, recover_on_startup,
-    run_routine, save_routine, start_routine_internal, stop_routine, sync_routine_schedule,
-    RoutineState,
+    cancel_power_action, delete_routine, dry_run_routine, execute_power_action_now,
+    get_active_routine, get_routine_schedule, list_routines, recover_interrupted_overrides,
+    recover_on_startup, run_routine, save_routine, start_routine_internal, stop_routine,
+    sync_routine_schedule, RoutineState,
 };
 use runner::{
     capture_desktop_screen_base64, check_bot_updates, check_halcyon_update, cleanup_processes,
@@ -269,6 +273,10 @@ pub fn run() {
             disconnect_hoyolab,
             fetch_hoyolab_notes,
             fetch_hoyolab_endgame,
+            fetch_active_redeem_codes,
+            redeem_hoyolab_code,
+            get_pity_summary,
+            sync_pity_from_webcache,
             get_hoyolab_checkin_status,
             claim_hoyolab_checkin,
             get_paths_config,
@@ -298,11 +306,13 @@ pub fn run() {
             save_webhook_config,
             test_discord_webhook,
             send_stamina_alert,
+            send_endgame_alert,
             get_ui_state,
             save_ui_state,
             get_remote_access_status,
             set_tailscale_serve,
             list_routines,
+            dry_run_routine,
             save_routine,
             delete_routine,
             get_routine_schedule,

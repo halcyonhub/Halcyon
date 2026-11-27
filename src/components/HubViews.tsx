@@ -81,6 +81,11 @@ import {
 } from "./OverviewWidgets";
 import { PathsAndSetupCard } from "./PathsSetupCard";
 import {
+  GamePitySection,
+  PityTrackerWidget,
+  RedeemCodesWidget,
+} from "./RedeemAndPityCards";
+import {
   BlablalinkConnectCard,
   GameEndgameStrip,
   HoyolabCompactStats,
@@ -109,6 +114,7 @@ import {
   type EndfieldStatus,
   type EndgameSummaryResponse,
   type EnvironmentScan,
+  type GamePitySummary,
   type GameRunResult,
   type HoyolabCheckinStatus,
   type HoyolabNotesResponse,
@@ -299,6 +305,11 @@ interface OverviewViewProps {
   endgameSummary?: EndgameSummaryResponse | null;
   endgameSyncing?: boolean;
   onRefreshEndgame?: () => void;
+  pitySummary?: GamePitySummary[];
+  syncingPityGame?: string | null;
+  onSyncPity?: (
+    game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero"
+  ) => Promise<void>;
   endfieldNotes?: EndfieldNotesResponse | null;
   endfieldSyncing?: boolean;
   onRefreshEndfield?: () => void;
@@ -347,6 +358,9 @@ export function OverviewView({
   endgameSummary,
   endgameSyncing: _endgameSyncing,
   onRefreshEndgame,
+  pitySummary,
+  syncingPityGame,
+  onSyncPity,
   endfieldNotes,
   endfieldSyncing,
   onRefreshEndfield,
@@ -879,6 +893,27 @@ export function OverviewView({
           onClaimEndfield={onClaimEndfieldAttendance}
           onClaimAll={onClaimAllCheckins}
           onOpenSettings={onOpenSettings}
+        />
+      );
+    }
+
+    if (id === "redeem_codes") {
+      return (
+        <RedeemCodesWidget
+          connected={Boolean(hoyolabNotes?.connected)}
+          onOpenSettings={onOpenSettings}
+        />
+      );
+    }
+
+    if (id === "pity_tracker") {
+      return (
+        <PityTrackerWidget
+          summaries={pitySummary ?? []}
+          syncingGame={syncingPityGame ?? null}
+          onSync={async (g) => {
+            if (onSyncPity) await onSyncPity(g);
+          }}
         />
       );
     }
@@ -1564,6 +1599,11 @@ interface GameDetailViewProps {
   endgameSummary?: EndgameSummaryResponse | null;
   endgameSyncing?: boolean;
   onRefreshEndgame?: () => void;
+  pitySummary?: GamePitySummary[];
+  syncingPityGame?: string | null;
+  onSyncPity?: (
+    game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero"
+  ) => Promise<void>;
   endfieldNotes?: EndfieldNotesResponse | null;
   endfieldSyncing?: boolean;
   onRefreshEndfield?: () => void;
@@ -1601,6 +1641,9 @@ export function GameDetailView({
   endgameSummary,
   endgameSyncing: _endgameSyncing,
   onRefreshEndgame,
+  pitySummary,
+  syncingPityGame,
+  onSyncPity,
   endfieldNotes,
   endfieldSyncing,
   onRefreshEndfield,
@@ -1997,6 +2040,15 @@ export function GameDetailView({
           <GameEndgameStrip
             gameId={gameId}
             modes={endgameSummary?.modes ?? []}
+          />
+
+          <GamePitySection
+            gameId={gameId}
+            summary={(pitySummary ?? []).find((p) => p.game === gameId) ?? null}
+            syncing={syncingPityGame === gameId}
+            onSync={async (g) => {
+              if (onSyncPity) await onSyncPity(g);
+            }}
           />
 
           {/* Live console when running or logs present */}
@@ -3246,6 +3298,75 @@ export function SettingsView({
                   onToggle={() =>
                     onChangePrefs({
                       staminaAlertDiscord: !prefs.staminaAlertDiscord,
+                    })
+                  }
+                />
+              </div>
+            </section>
+          )}
+          {visible(
+            "discord",
+            matches(
+              "endgame reset reminders abyss moc pure fiction apocalyptic shadow shiyu deadly assault annihilation discord alert"
+            )
+          ) && (
+            <section className="surface-card rounded-xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-[var(--border-hairline)]">
+                <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
+                  <Clock className="h-3.5 w-3.5 text-[#d6b46a]" />
+                  <span>Endgame reset reminders</span>
+                </h2>
+                <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                  Warn you once per cycle when an uncleared endgame mode (Spiral Abyss, Theater, MoC, Pure Fiction, Apocalyptic Shadow, Shiyu, Deadly Assault, or Annihilation) is about to reset.
+                </p>
+              </div>
+              <div className="divide-y divide-[var(--border-subtle)]">
+                <SettingSwitchRow
+                  title="Enable endgame reset reminders"
+                  desc="Checks active endgame reset timers and alerts your Notification Tray when uncleared modes are running out of time."
+                  checked={prefs.endgameAlertsEnabled}
+                  onToggle={() =>
+                    onChangePrefs({
+                      endgameAlertsEnabled: !prefs.endgameAlertsEnabled,
+                    })
+                  }
+                />
+                <div
+                  className={cn(
+                    "flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 transition-opacity",
+                    !prefs.endgameAlertsEnabled && "opacity-45 pointer-events-none"
+                  )}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                      Reminder window
+                    </div>
+                    <div className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                      Notify when an uncleared mode has less than this many hours left.
+                    </div>
+                  </div>
+                  <SegmentedControl
+                    size="sm"
+                    variant="primary"
+                    value={String(prefs.endgameAlertHours ?? 24)}
+                    onChange={(v) =>
+                      onChangePrefs({ endgameAlertHours: Number(v) })
+                    }
+                    options={[
+                      { id: "12", label: "12 hours" },
+                      { id: "24", label: "24 hours" },
+                      { id: "48", label: "48 hours" },
+                    ]}
+                  />
+                </div>
+                <SettingSwitchRow
+                  title="Also forward reminders to Discord webhook"
+                  desc="Sends an endgame reset warning embed to your configured Discord webhook."
+                  checked={prefs.endgameAlertDiscord}
+                  disabled={!prefs.endgameAlertsEnabled}
+                  onToggle={() =>
+                    onChangePrefs({
+                      endgameAlertDiscord: !prefs.endgameAlertDiscord,
                     })
                   }
                 />

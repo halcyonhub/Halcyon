@@ -98,6 +98,7 @@ import {
   getHoyolabCheckinStatus,
   getHoyolabStatus,
   getNikkeStatus,
+  getPitySummary,
   getRunHistory,
   getRunnerStatus,
   getSchedule,
@@ -124,6 +125,7 @@ import {
   saveUiState,
   scanEnvironment,
   sendArknightsEmailCode,
+  sendEndgameAlert,
   sendStaminaAlert,
   setAutostart,
   setDiscordRpc,
@@ -134,6 +136,7 @@ import {
   setWindowSizePreset,
   stopDailies,
   stopRoutine,
+  syncPityFromWebcache,
   verifyArknightsEmailCode,
   type ArknightsNotesResponse,
   type ArknightsStatus,
@@ -143,6 +146,7 @@ import {
   type EndfieldStatus,
   type EndgameSummaryResponse,
   type EnvironmentScan,
+  type GamePitySummary,
   type HalcyonUpdateInfo,
   type HoyolabCheckinStatus,
   type HoyolabNotesResponse,
@@ -508,6 +512,8 @@ export default function App() {
   const [peekingScreen, setPeekingScreen] = useState(false);
   const [liveRunDrawerOpen, setLiveRunDrawerOpen] = useState(false);
   const [halcyonUpdate, setHalcyonUpdate] = useState<HalcyonUpdateInfo | null>(null);
+  const [pitySummary, setPitySummary] = useState<GamePitySummary[]>([]);
+  const [syncingPityGame, setSyncingPityGame] = useState<string | null>(null);
   const [endfieldStatus, setEndfieldStatus] = useState<EndfieldStatus | null>(null);
   const [endfieldNotes, setEndfieldNotes] = useState<EndfieldNotesResponse | null>(null);
   const [endfieldSyncing, setEndfieldSyncing] = useState(false);
@@ -1086,6 +1092,9 @@ export default function App() {
       setArknightsStatus(akStatus);
       setRoutines(routineList);
       setActiveRoutineId(activeRout?.routineId ?? null);
+      getPitySummary()
+        .then(setPitySummary)
+        .catch(() => {});
       if (hoyoStatus.connected) {
         refreshHoyolabNotes(true);
       }
@@ -1477,6 +1486,126 @@ export default function App() {
     prefs.staminaAlertDiscord,
     hoyolabNotes,
     endfieldNotes,
+    arknightsNotes,
+    pushNotification,
+  ]);
+
+  const handleSyncPity = useCallback(
+    async (game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero") => {
+      setSyncingPityGame(game);
+      try {
+        const updated = await syncPityFromWebcache(game);
+        setPitySummary((prev) => {
+          const rest = prev.filter((p) => p.game !== game);
+          return [...rest, updated];
+        });
+        toast.success(
+          `Synced ${GAMES[game].shortName} pulls (${updated.total_pulls} tracked)`
+        );
+      } catch (err) {
+        toast.error(
+          typeof err === "string"
+            ? err
+            : `Could not sync ${GAMES[game].shortName} pity`
+        );
+      } finally {
+        setSyncingPityGame(null);
+      }
+    },
+    []
+  );
+
+  // Endgame Reset Reminder watcher (fires once per cycle per uncleared mode within threshold window)
+  useEffect(() => {
+    if (!prefs.endgameAlertsEnabled) return;
+    const windowHours = Math.max(1, prefs.endgameAlertHours ?? 24);
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    let alerted: Record<string, boolean> = {};
+    try {
+      const raw = localStorage.getItem("halcyon.endgameAlerted.v1");
+      if (raw) alerted = JSON.parse(raw) as Record<string, boolean>;
+    } catch {
+      alerted = {};
+    }
+
+    const candidates = [...(endgameSummary?.modes ?? [])];
+    if (
+      arknightsNotes?.connected &&
+      arknightsNotes.note &&
+      (arknightsNotes.note.weekly_orundum_max ?? 0) > 0
+    ) {
+      const cur = arknightsNotes.note.weekly_orundum_current ?? 0;
+      const max = arknightsNotes.note.weekly_orundum_max ?? 1800;
+      const nowMs = Date.now();
+      const offsetMs = -7 * 3600_000;
+      const sNow = new Date(nowMs + offsetMs);
+      const daysUntilMon = (8 - sNow.getUTCDay()) % 7;
+      const target = new Date(
+        Date.UTC(
+          sNow.getUTCFullYear(),
+          sNow.getUTCMonth(),
+          sNow.getUTCDate() + daysUntilMon,
+          4,
+          0,
+          0
+        )
+      );
+      if (target.getTime() <= sNow.getTime()) {
+        target.setUTCDate(target.getUTCDate() + 7);
+      }
+      candidates.push({
+        id: "ak_annihilation",
+        game: "Arknights",
+        name: "Weekly Annihilation",
+        progress: cur,
+        max_progress: max,
+        progress_label: `${cur} / ${max}`,
+        detail: "Orundum weekly cap",
+        end_time: Math.floor((target.getTime() - offsetMs) / 1000),
+        cleared: cur >= max,
+      });
+    }
+
+    let changed = false;
+    for (const m of candidates) {
+      if (m.cleared || !m.end_time || m.end_time <= nowSec) continue;
+      const hoursLeft = Math.ceil((m.end_time - nowSec) / 3600);
+      if (hoursLeft > windowHours) continue;
+      const cycleKey = `${m.id}:${m.end_time}`;
+      if (alerted[cycleKey]) continue;
+
+      alerted[cycleKey] = true;
+      changed = true;
+      const gameName = GAMES[m.game]?.name ?? m.game;
+      pushNotification(
+        `${m.name} resets in ${hoursLeft}h (${m.progress_label})`,
+        "warning",
+        `${gameName} · ${m.detail}`,
+        false
+      );
+      if (prefs.endgameAlertDiscord) {
+        sendEndgameAlert({
+          game: gameName,
+          modeName: m.name,
+          progressLabel: m.progress_label,
+          hoursLeft,
+        }).catch(() => {});
+      }
+    }
+
+    if (changed) {
+      try {
+        localStorage.setItem("halcyon.endgameAlerted.v1", JSON.stringify(alerted));
+      } catch {
+        // ignore
+      }
+    }
+  }, [
+    prefs.endgameAlertsEnabled,
+    prefs.endgameAlertHours,
+    prefs.endgameAlertDiscord,
+    endgameSummary,
     arknightsNotes,
     pushNotification,
   ]);
@@ -2766,6 +2895,9 @@ export default function App() {
                 endgameSummary={endgameSummary}
                 endgameSyncing={endgameSyncing}
                 onRefreshEndgame={refreshEndgameSummary}
+                pitySummary={pitySummary}
+                syncingPityGame={syncingPityGame}
+                onSyncPity={handleSyncPity}
                 endfieldNotes={endfieldNotes}
                 endfieldSyncing={endfieldSyncing}
                 onRefreshEndfield={() => refreshEndfieldNotes(false)}
@@ -2831,6 +2963,9 @@ export default function App() {
                 endgameSummary={endgameSummary}
                 endgameSyncing={endgameSyncing}
                 onRefreshEndgame={refreshEndgameSummary}
+                pitySummary={pitySummary}
+                syncingPityGame={syncingPityGame}
+                onSyncPity={handleSyncPity}
                 endfieldNotes={endfieldNotes}
                 endfieldSyncing={endfieldSyncing}
                 onRefreshEndfield={() => refreshEndfieldNotes(false)}
