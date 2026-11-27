@@ -1,5 +1,5 @@
 /* ==========================================================================
-   HALCYON WEBSITE — Interactive Shaders, Bayer Dithering & Live Mockups
+   HALCYON WEBSITE — Interactive Shaders, Dossier Deck, Live Workbench & Mobile
    ========================================================================== */
 
 (() => {
@@ -7,7 +7,6 @@
     "(prefers-reduced-motion: reduce)"
   ).matches;
 
-  // 8x8 Bayer ordered dithering matrix (0..63)
   const BAYER8 = [
     0, 32, 8, 40, 2, 34, 10, 42,
     48, 16, 56, 24, 50, 18, 58, 26,
@@ -27,20 +26,43 @@
   }
 
   /* ========================================================================
-     1. STICKY SMART NAVBAR + SCROLL REVEAL
+     1. STICKY SMART NAV + MOBILE DRAWER + SCROLL REVEAL
      ======================================================================== */
   const nav = document.getElementById("site-nav");
-  let lastScrollY = window.scrollY;
+  const burger = document.getElementById("nav-burger");
+  const drawer = document.getElementById("mobile-drawer");
   const navLinks = Array.from(document.querySelectorAll(".nav-links a"));
   const sections = navLinks
     .map((a) => document.querySelector(a.getAttribute("href")))
     .filter(Boolean);
 
+  let lastScrollY = window.scrollY;
+
+  function setMenuOpen(open) {
+    if (!nav || !burger) return;
+    nav.classList.toggle("is-menu-open", open);
+    burger.setAttribute("aria-expanded", String(open));
+  }
+
+  if (burger) {
+    burger.addEventListener("click", () => {
+      setMenuOpen(!nav?.classList.contains("is-menu-open"));
+    });
+  }
+  if (drawer) {
+    drawer.querySelectorAll("a").forEach((a) => {
+      a.addEventListener("click", () => setMenuOpen(false));
+    });
+  }
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") setMenuOpen(false);
+  });
+
   function updateNav() {
     const y = window.scrollY;
     if (nav) {
-      nav.classList.toggle("is-top", y < 28);
-      if (y > 140 && y > lastScrollY + 6) {
+      nav.classList.toggle("is-top", y < 24);
+      if (y > 140 && y > lastScrollY + 6 && !nav.classList.contains("is-menu-open")) {
         nav.classList.add("is-hidden");
       } else if (y < lastScrollY - 4 || y <= 140) {
         nav.classList.remove("is-hidden");
@@ -48,11 +70,9 @@
     }
     lastScrollY = y;
 
-    // Active section highlight
     let currentId = sections[0]?.id || "hub";
     for (const sec of sections) {
-      const rect = sec.getBoundingClientRect();
-      if (rect.top <= window.innerHeight * 0.36) {
+      if (sec.getBoundingClientRect().top <= window.innerHeight * 0.38) {
         currentId = sec.id;
       }
     }
@@ -63,7 +83,7 @@
   window.addEventListener("scroll", updateNav, { passive: true });
   updateNav();
 
-  // Reveal observer
+  // Scroll reveal (generous rootMargin so headings are always crisp before entering center view)
   const revealEls = document.querySelectorAll(".reveal");
   if (!prefersReducedMotion && "IntersectionObserver" in window) {
     const io = new IntersectionObserver(
@@ -75,7 +95,7 @@
           }
         }
       },
-      { threshold: 0.12, rootMargin: "0px 0px -40px 0px" }
+      { threshold: 0.01, rootMargin: "120px 0px 80px 0px" }
     );
     revealEls.forEach((el) => io.observe(el));
   } else {
@@ -83,8 +103,57 @@
   }
 
   /* ========================================================================
-     2. BAYER 8x8 ORDERED DITHER BACKDROP FIELDS
+     2. LIVE SERVER RESET CLOCK (HERO TELEMETRY RAIL)
      ======================================================================== */
+  const REGIONS = {
+    asia: { offset: 8, sub: "UTC+8 · Asia / SAR server" },
+    na: { offset: -5, sub: "UTC-5 · America server" },
+    eu: { offset: 1, sub: "UTC+1 · Europe server" },
+  };
+  let activeRegion = "asia";
+
+  function computeResetClock(offsetHours) {
+    const serverNow = new Date(Date.now() + offsetHours * 3600 * 1000);
+    const next = new Date(serverNow);
+    next.setUTCHours(4, 0, 0, 0);
+    if (next.getTime() <= serverNow.getTime()) {
+      next.setUTCDate(next.getUTCDate() + 1);
+    }
+    const diff = Math.max(0, Math.floor((next.getTime() - serverNow.getTime()) / 1000));
+    const h = String(Math.floor(diff / 3600)).padStart(2, "0");
+    const m = String(Math.floor((diff % 3600) / 60)).padStart(2, "0");
+    const s = String(diff % 60).padStart(2, "0");
+    return `${h}:${m}:${s}`;
+  }
+
+  function updateResetClocks() {
+    const meta = REGIONS[activeRegion] || REGIONS.asia;
+    const str = computeResetClock(meta.offset);
+    const htClock = document.getElementById("ht-reset-clock");
+    const htSub = document.getElementById("ht-region-sub");
+    if (htClock) htClock.textContent = str;
+    if (htSub) htSub.textContent = meta.sub;
+    const heroClock = document.getElementById("hero-reset-clock");
+    if (heroClock) heroClock.textContent = computeResetClock(8);
+  }
+
+  document.querySelectorAll("[data-region]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeRegion = btn.dataset.region;
+      document
+        .querySelectorAll("[data-region]")
+        .forEach((b) => b.classList.toggle("is-on", b === btn));
+      updateResetClocks();
+    });
+  });
+  updateResetClocks();
+  window.setInterval(updateResetClocks, 1000);
+
+  /* ========================================================================
+     3. BAYER 8x8 DITHER FIELDS + AUTO-FIT WORDMARKS
+     ======================================================================== */
+  let ditherEnabled = true;
+
   function renderDitherField(canvas) {
     const rect = canvas.getBoundingClientRect();
     const width = Math.max(1, Math.floor(rect.width));
@@ -118,12 +187,10 @@
 
         let lum = 0;
         if (mode === "falloff") {
-          const edge = 1 - Math.abs(nx - 0.5) * 1.15;
+          const edge = 1 - Math.abs(nx - 0.5) * 1.1;
           lum = Math.max(0, (1 - ny) * 0.42 * edge);
         } else {
-          const dx = (nx - 0.5) * 1.3;
-          const dy = (ny - 0.46) * 1.3;
-          const d = Math.hypot(dx, dy);
+          const d = Math.hypot((nx - 0.5) * 1.28, (ny - 0.46) * 1.28);
           lum = Math.max(0, 0.24 - d * 0.22) + (1 - ny) * 0.04;
         }
 
@@ -132,9 +199,7 @@
           data[p] = 236;
           data[p + 1] = 231;
           data[p + 2] = 223;
-          data[p + 3] = mode === "falloff" ? 42 : 28;
-        } else {
-          data[p + 3] = 0;
+          data[p + 3] = mode === "falloff" ? 40 : 28;
         }
       }
     }
@@ -143,16 +208,14 @@
     ctx.clearRect(0, 0, width, height);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(buf, 0, 0, gw, gh, 0, 0, gw * cell, gh * cell);
+    canvas.style.opacity = ditherEnabled ? "" : "0";
   }
 
   function renderAllDitherFields() {
     document.querySelectorAll("canvas.dither-field").forEach(renderDitherField);
   }
 
-  /* ========================================================================
-     3. BAYER-DITHERED DISPLAY TEXT ($0 & GIANT FOOTER "halcyon.")
-     ======================================================================== */
-  function renderDitheredWordmark(canvas, text, opts = {}) {
+  function renderDitheredText(canvas, text, opts = {}) {
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     const width = Math.max(1, Math.floor(rect.width));
@@ -167,24 +230,30 @@
     const gw = Math.max(1, Math.ceil(width / cell));
     const gh = Math.max(1, Math.ceil(height / cell));
 
-    // Rasterize sharp mask onto small offscreen buffer
     const mask = document.createElement("canvas");
     mask.width = gw;
     mask.height = gh;
     const mctx = mask.getContext("2d");
     if (!mctx) return;
 
-    const fontSize = Math.floor(gh * (opts.scale || 0.86));
-    mctx.fillStyle = "#fff";
+    // Auto-fit font size so wordmark NEVER clips horizontally or vertically at any screen width
+    let fontSize = Math.floor(gh * 0.88);
     mctx.font = `600 ${fontSize}px "Geist", -apple-system, sans-serif`;
-    mctx.textAlign = opts.align || "center";
+    const measured = mctx.measureText(text).width;
+    const maxW = gw * (opts.maxWidthRatio || 0.94);
+    if (measured > maxW && measured > 0) {
+      fontSize = Math.max(10, Math.floor(fontSize * (maxW / measured)));
+      mctx.font = `600 ${fontSize}px "Geist", -apple-system, sans-serif`;
+    }
+
+    mctx.fillStyle = "#fff";
+    mctx.textAlign = "center";
     mctx.textBaseline = "middle";
-    const xPos = opts.align === "left" ? 2 : gw / 2;
-    mctx.fillText(text, xPos, gh * (opts.yBias || 0.54));
+    mctx.fillText(text, gw / 2, gh * 0.54);
 
     const src = mctx.getImageData(0, 0, gw, gh).data;
-    const outImg = mctx.createImageData(gw, gh);
-    const dst = outImg.data;
+    const out = mctx.createImageData(gw, gh);
+    const dst = out.data;
 
     for (let gy = 0; gy < gh; gy++) {
       const ny = gy / Math.max(1, gh - 1);
@@ -196,38 +265,34 @@
 
         const bayer = (BAYER8[bRow + (gx & 7)] + 0.5) / 64;
         const grad = opts.fadeBottom
-          ? Math.max(0.08, 1 - ny * 0.86)
-          : Math.max(0.22, 1 - ny * 0.55);
-        const density = alpha * grad;
-
-        if (density > bayer) {
+          ? Math.max(0.1, 1 - ny * 0.84)
+          : Math.max(0.28, 1 - ny * 0.48);
+        if (alpha * grad > bayer) {
           dst[p] = 236;
           dst[p + 1] = 231;
           dst[p + 2] = 223;
-          dst[p + 3] = opts.fadeBottom ? 235 : 245;
+          dst[p + 3] = 240;
         }
       }
     }
 
-    mctx.putImageData(outImg, 0, 0);
+    mctx.putImageData(out, 0, 0);
     ctx.clearRect(0, 0, width, height);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(mask, 0, 0, gw, gh, 0, 0, gw * cell, gh * cell);
   }
 
   function renderAllWordmarks() {
-    renderDitheredWordmark(document.getElementById("dither-price-canvas"), "$0", {
+    renderDitheredText(document.getElementById("dither-price-canvas"), "$0", {
       cell: 3,
-      scale: 0.94,
-      yBias: 0.55,
+      maxWidthRatio: 0.9,
     });
-    renderDitheredWordmark(
+    renderDitheredText(
       document.getElementById("footer-wordmark-canvas"),
       "halcyon.",
       {
-        cell: window.innerWidth < 768 ? 3 : 5,
-        scale: window.innerWidth < 768 ? 0.68 : 0.96,
-        yBias: 0.56,
+        cell: window.innerWidth < 640 ? 3 : 5,
+        maxWidthRatio: 0.94,
         fadeBottom: true,
       }
     );
@@ -248,36 +313,20 @@
   let simTimer = null;
   let simStep = 0;
 
-  function formatResetClock() {
-    const now = new Date();
-    // Next 04:00 UTC+8 (Asia server reset)
-    const asiaNow = new Date(now.getTime() + 8 * 3600 * 1000);
-    const nextDaily = new Date(asiaNow);
-    nextDaily.setUTCHours(4, 0, 0, 0);
-    if (nextDaily.getTime() <= asiaNow.getTime()) {
-      nextDaily.setUTCDate(nextDaily.getUTCDate() + 1);
-    }
-    const diff = Math.max(0, Math.floor((nextDaily.getTime() - asiaNow.getTime()) / 1000));
-    const h = String(Math.floor(diff / 3600)).padStart(2, "0");
-    const m = String(Math.floor((diff % 3600) / 60)).padStart(2, "0");
-    const s = String(diff % 60).padStart(2, "0");
-    return `${h}:${m}:${s}`;
-  }
-
   const SIM_LOGS = [
-    '<span class="act">▸ Starting Morning Sweep (Genshin → HSR → ZZZ)</span>',
-    '<span class="act">▸ BetterGI:</span> Farming Whimsy domain · 4× Condensed Resin',
-    '<span class="ok">✓ Genshin Impact completed (3m 42s)</span> · Starting March7th',
-    '<span class="act">▸ March7th:</span> Cavern of Corrosion · 240/300 TB Power',
-    '<span class="ok">✓ Star Rail completed (2m 58s)</span> · Starting OneDragon',
-    '<span class="ok">✓ All dailies finished</span> · Discord summary &amp; captures saved',
+    '<span style="color:var(--gold)">▸ Ready:</span> Click Run Morning Sweep to preview a live multi-game queue',
+    '<span style="color:var(--gold)">▸ BetterGI:</span> Farming Faded Theater · 4× Condensed Resin',
+    '<span style="color:var(--sage)">✓ Genshin Impact finished (3m 42s)</span> · Launching March7thAssistant',
+    '<span style="color:var(--violet)">▸ March7th:</span> Cavern of Corrosion · 240/300 Trailblaze Power',
+    '<span style="color:var(--sage)">✓ Star Rail finished (2m 58s)</span> · Launching OneDragon',
+    '<span style="color:var(--sage)">✓ Morning Sweep complete</span> · Captures archived &amp; Discord notified',
   ];
 
   function renderHeroPane() {
     if (!heroPane) return;
 
     if (activeHeroTab === "overview") {
-      const giRun = simRunning && simStep <= 1;
+      const giRun = simRunning && simStep === 1;
       const hsrRun = simRunning && (simStep === 2 || simStep === 3);
       const zzzRun = simRunning && simStep === 4;
       const allDone = !simRunning && simStep >= 5;
@@ -287,7 +336,7 @@
           <div class="app-header">
             <div>
               <h2>Overview</h2>
-              <p>6 games configured · live stamina, resets, and daily automation</p>
+              <p>6 games configured · live stamina, resets, and automated queues</p>
             </div>
             <button type="button" class="app-run-btn ${simRunning ? "is-stop" : ""}" id="hero-run-btn">
               ${
@@ -298,102 +347,89 @@
             </button>
           </div>
 
-          <div class="app-kpi-row" style="margin-top: 14px">
+          <div class="app-kpi-row">
             <div class="mini-card ${giRun ? "is-running" : ""}">
               <div class="mini-card-head">
                 <div>
-                  <div class="mini-game-name"><span class="sb-dot" style="background:var(--gold)"></span>Genshin Impact</div>
+                  <div class="mini-game-name"><span class="dot" style="background:var(--gold)"></span>Genshin Impact</div>
                   <div class="mini-bot-tag">BetterGI · Online</div>
                 </div>
-                <span class="mini-status" style="color:${giRun ? "var(--gold)" : "var(--sage)"}">${giRun ? "● Running" : "✓ Done"}</span>
+                <span style="font-size:11px;font-weight:500;color:${giRun ? "var(--gold)" : "var(--sage)"}">${giRun ? "● Running" : "✓ Done"}</span>
               </div>
               <div class="mini-stamina-row tabular">
                 <span class="mini-stamina-val">148<span style="font-size:11.5px;color:var(--tertiary);font-weight:400"> / 200</span></span>
                 <span style="color:var(--tertiary)">Original Resin</span>
               </div>
-              <div class="mini-stamina-bar"><i style="width:74%;background:var(--gold)"></i></div>
+              <div class="mini-bar"><i style="width:74%;background:var(--gold)"></i></div>
             </div>
 
             <div class="mini-card ${hsrRun ? "is-running" : ""}">
               <div class="mini-card-head">
                 <div>
-                  <div class="mini-game-name"><span class="sb-dot" style="background:var(--violet)"></span>Honkai: Star Rail</div>
+                  <div class="mini-game-name"><span class="dot" style="background:var(--violet)"></span>Honkai: Star Rail</div>
                   <div class="mini-bot-tag">March7th · Online</div>
                 </div>
-                <span class="mini-status" style="color:${hsrRun ? "var(--violet)" : "var(--sage)"}">${hsrRun ? "● Running" : "✓ Done"}</span>
+                <span style="font-size:11px;font-weight:500;color:${hsrRun ? "var(--violet)" : "var(--sage)"}">${hsrRun ? "● Running" : "✓ Done"}</span>
               </div>
               <div class="mini-stamina-row tabular">
                 <span class="mini-stamina-val">214<span style="font-size:11.5px;color:var(--tertiary);font-weight:400"> / 300</span></span>
                 <span style="color:var(--tertiary)">Trailblaze Power</span>
               </div>
-              <div class="mini-stamina-bar"><i style="width:71%;background:var(--violet)"></i></div>
+              <div class="mini-bar"><i style="width:71%;background:var(--violet)"></i></div>
             </div>
 
             <div class="mini-card ${zzzRun ? "is-running" : ""}">
               <div class="mini-card-head">
                 <div>
-                  <div class="mini-game-name"><span class="sb-dot" style="background:var(--sage)"></span>Zenless Zone Zero</div>
+                  <div class="mini-game-name"><span class="dot" style="background:var(--sage)"></span>Zenless Zone Zero</div>
                   <div class="mini-bot-tag">OneDragon · Online</div>
                 </div>
-                <span class="mini-status" style="color:${zzzRun ? "var(--sage)" : "var(--sage)"}">${zzzRun ? "● Running" : "✓ Done"}</span>
+                <span style="font-size:11px;font-weight:500;color:var(--sage)">${zzzRun ? "● Running" : "✓ Done"}</span>
               </div>
               <div class="mini-stamina-row tabular">
                 <span class="mini-stamina-val">182<span style="font-size:11.5px;color:var(--tertiary);font-weight:400"> / 240</span></span>
                 <span style="color:var(--tertiary)">Battery Charge</span>
               </div>
-              <div class="mini-stamina-bar"><i style="width:76%;background:var(--sage)"></i></div>
+              <div class="mini-bar"><i style="width:76%;background:var(--sage)"></i></div>
             </div>
           </div>
 
-          <div class="app-bottom-grid" style="margin-top: 12px">
+          <div class="app-bottom-grid">
             <div class="app-panel">
               <div class="app-panel-head">
                 <span>Endgame &amp; Resets</span>
-                <span class="app-panel-sub">9 modes live</span>
+                <span class="mono" style="font-size:11px;color:var(--tertiary)">9 modes</span>
               </div>
-              <div class="endgame-list">
-                <div class="endgame-row">
-                  <span class="endgame-name"><span class="sb-dot" style="background:var(--gold)"></span>Spiral Abyss</span>
-                  <span class="endgame-score">36/36★ · 6d left</span>
-                </div>
-                <div class="endgame-row">
-                  <span class="endgame-name"><span class="sb-dot" style="background:var(--violet)"></span>Memory of Chaos</span>
-                  <span class="endgame-score is-warn">24/36★ · 3d left</span>
-                </div>
-                <div class="endgame-row">
-                  <span class="endgame-name"><span class="sb-dot" style="background:var(--sage)"></span>Shiyu Defense</span>
-                  <span class="endgame-score">7/7 S · 9d left</span>
-                </div>
+              <div class="endgame-row">
+                <span style="display:inline-flex;align-items:center;gap:7px"><span class="dot" style="background:var(--gold)"></span>Spiral Abyss</span>
+                <span class="mono" style="font-size:11.5px;color:var(--sage)">36/36★ · 6d left</span>
+              </div>
+              <div class="endgame-row">
+                <span style="display:inline-flex;align-items:center;gap:7px"><span class="dot" style="background:var(--violet)"></span>Memory of Chaos</span>
+                <span class="mono" style="font-size:11.5px;color:var(--gold)">24/36★ · 3d left</span>
+              </div>
+              <div class="endgame-row">
+                <span style="display:inline-flex;align-items:center;gap:7px"><span class="dot" style="background:var(--sage)"></span>Shiyu Defense</span>
+                <span class="mono" style="font-size:11.5px;color:var(--sage)">7/7 S · 9d left</span>
               </div>
             </div>
 
             <div class="app-panel">
               <div class="app-panel-head">
-                <span>Server resets</span>
-                <span class="app-panel-sub">Asia · 04:00</span>
+                <span>Daily sweep log</span>
+                <span class="mono tabular" id="hero-reset-clock" style="font-size:11px;color:var(--tertiary)">${computeResetClock(8)}</span>
               </div>
-              <div class="reset-box">
-                <div class="reset-tile">
-                  <div class="reset-label">Daily reset</div>
-                  <div class="reset-clock tabular" id="hero-reset-clock">${formatResetClock()}</div>
-                </div>
-                <div class="reset-tile">
-                  <div class="reset-label">Web check-in</div>
-                  <div class="reset-clock" style="font-size:14px;color:var(--sage);padding-top:3px">3/3 Claimed</div>
-                </div>
+              <div class="endgame-row">
+                <span style="color:var(--secondary)">HoYoLAB &amp; SKPort check-in</span>
+                <span class="mono" style="font-size:11.5px;color:var(--sage)">4/4 claimed</span>
               </div>
-              <div class="live-log-strip" id="hero-log-strip">
-                ${SIM_LOGS[Math.min(simStep, SIM_LOGS.length - 1)]}
-              </div>
+              <div class="live-log-strip">${SIM_LOGS[Math.min(simStep, SIM_LOGS.length - 1)]}</div>
             </div>
           </div>
         </div>
       `;
 
-      const runBtn = document.getElementById("hero-run-btn");
-      if (runBtn) {
-        runBtn.addEventListener("click", toggleSimRun);
-      }
+      document.getElementById("hero-run-btn")?.addEventListener("click", toggleSimRun);
       return;
     }
 
@@ -403,42 +439,40 @@
           <div class="app-header">
             <div>
               <h2>Visual Routines</h2>
-              <p>Morning Sweep · runs daily at 04:00 via Windows Task Scheduler</p>
+              <p>Morning Sweep · armed on Windows Task Scheduler (04:00)</p>
             </div>
-            <span class="chip">Dry-run verified</span>
+            <span class="tac-tag"><i></i>Dry-run verified</span>
           </div>
-          <div class="mg-nodes" style="margin-top: 16px">
-            <div class="mg-node is-pass">
-              <div class="mg-node-head"><span style="color:var(--periwinkle)">Trigger</span><span class="mg-badge">04:00</span></div>
-              <div class="mg-node-sub">Daily · Mon–Sun<br/>Task: HalcyonRoutine</div>
+          <div class="app-kpi-row">
+            <div class="mini-card">
+              <div class="mini-card-head"><span style="color:var(--periwinkle);font-size:12.5px;font-weight:500">Trigger</span><span class="fn-pill">04:00</span></div>
+              <div class="mini-bot-tag" style="margin-top:8px">HalcyonRoutine task · Daily</div>
             </div>
-            <div class="mg-node is-pass">
-              <div class="mg-node-head"><span style="color:var(--gold)">Condition</span><span class="mg-badge is-gold">True</span></div>
-              <div class="mg-node-sub">Genshin Resin ≥ 120<br/>Live: 148 / 200</div>
+            <div class="mini-card">
+              <div class="mini-card-head"><span style="color:var(--gold);font-size:12.5px;font-weight:500">Condition</span><span class="fn-pill is-gold">True</span></div>
+              <div class="mini-bot-tag" style="margin-top:8px">Genshin Resin ≥ 120 (148)</div>
             </div>
-            <div class="mg-node is-pass">
-              <div class="mg-node-head"><span>End Action</span><span class="mg-badge">Safe</span></div>
-              <div class="mg-node-sub">Close all &amp; Sleep PC<br/>Skips on failure</div>
+            <div class="mini-card">
+              <div class="mini-card-head"><span style="color:var(--violet);font-size:12.5px;font-weight:500">End Action</span><span class="fn-pill">Safe</span></div>
+              <div class="mini-bot-tag" style="margin-top:8px">Sleep PC · Skips on failure</div>
             </div>
           </div>
-          <div class="app-panel" style="margin-top: 14px">
+          <div class="app-panel" style="margin-top:12px">
             <div class="app-panel-head">
-              <span>Execution queue</span>
-              <span class="app-panel-sub">Crash-safe config snapshots</span>
+              <span>Ordered game steps</span>
+              <span class="mono" style="font-size:11px;color:var(--tertiary)">Crash-safe backups</span>
             </div>
-            <div class="endgame-list">
-              <div class="endgame-row">
-                <span class="endgame-name"><span class="sb-dot" style="background:var(--gold)"></span>1. Genshin Impact · Whimsy Domain</span>
-                <span class="mono" style="font-size:11px;color:var(--tertiary)">BetterGI</span>
-              </div>
-              <div class="endgame-row">
-                <span class="endgame-name"><span class="sb-dot" style="background:var(--violet)"></span>2. Honkai: Star Rail · Divergent Universe</span>
-                <span class="mono" style="font-size:11px;color:var(--violet)">Sunday override</span>
-              </div>
-              <div class="endgame-row">
-                <span class="endgame-name"><span class="sb-dot" style="background:var(--sage)"></span>3. Zenless Zone Zero · Routine Cleanup</span>
-                <span class="mono" style="font-size:11px;color:var(--tertiary)">OneDragon</span>
-              </div>
+            <div class="endgame-row">
+              <span style="display:inline-flex;align-items:center;gap:7px"><span class="dot" style="background:var(--gold)"></span>1. Genshin Impact · Faded Theater</span>
+              <span class="mono" style="font-size:11px;color:var(--tertiary)">BetterGI</span>
+            </div>
+            <div class="endgame-row">
+              <span style="display:inline-flex;align-items:center;gap:7px"><span class="dot" style="background:var(--violet)"></span>2. Star Rail · Divergent Universe</span>
+              <span class="mono" style="font-size:11px;color:var(--violet)">Sunday override</span>
+            </div>
+            <div class="endgame-row">
+              <span style="display:inline-flex;align-items:center;gap:7px"><span class="dot" style="background:var(--sage)"></span>3. Zenless Zone Zero · Routine Cleanup</span>
+              <span class="mono" style="font-size:11px;color:var(--tertiary)">OneDragon</span>
             </div>
           </div>
         </div>
@@ -446,87 +480,40 @@
       return;
     }
 
-    const gameViews = {
-      genshin: {
-        name: "Genshin Impact",
-        bot: "BetterGI",
-        accent: "var(--gold)",
-        staminaName: "Original Resin",
-        staminaVal: "148 / 200",
-        pct: 74,
-        target: "Faded Theater · Fragment of Harmonic Whimsy",
-        pity: "64 / 90 · Guaranteed",
-        extra: "4/4 Commissions · 5/5 Expeditions",
-      },
-      hsr: {
-        name: "Honkai: Star Rail",
-        bot: "March7thAssistant",
-        accent: "var(--violet)",
-        staminaName: "Trailblaze Power",
-        staminaVal: "214 / 300",
-        pct: 71,
-        target: "Cavern of Corrosion · Path of Uncertainty",
-        pity: "41 / 90 · 50/50",
-        extra: "500/500 Daily Training · Divergent 14,000/14,000",
-      },
-      zzz: {
-        name: "Zenless Zone Zero",
-        bot: "OneDragon",
-        accent: "var(--sage)",
-        staminaName: "Battery Charge",
-        staminaVal: "182 / 240",
-        pct: 76,
-        target: "Routine Cleanup · Branch & Blade Song",
-        pity: "72 / 90 · Soft pity",
-        extra: "400/400 Engagement · Video Store Open",
-      },
-      endfield: {
-        name: "Arknights: Endfield",
-        bot: "MaaEnd",
-        accent: "var(--periwinkle)",
-        staminaName: "Sanity",
-        staminaVal: "164 / 200",
-        pct: 82,
-        target: "Protocol Space · Auto Essence",
-        pity: "SKPort Connected",
-        extra: "Dijiang Ship · Credit Store · Daily Pass",
-      },
+    const detailMap = {
+      genshin: { name: "Genshin Impact", bot: "BetterGI", accent: "var(--gold)", res: "Original Resin", val: "148 / 200", pct: 74, target: "Faded Theater · Fragment of Harmonic Whimsy", sub: "4/4 Commissions · 5/5 Expeditions · Pity 64/90 (Guaranteed)" },
+      hsr: { name: "Honkai: Star Rail", bot: "March7thAssistant", accent: "var(--violet)", res: "Trailblaze Power", val: "214 / 300", pct: 71, target: "Cavern of Corrosion · Path of Uncertainty", sub: "500/500 Daily Training · Divergent Universe Weekly Ready" },
+      zzz: { name: "Zenless Zone Zero", bot: "OneDragon", accent: "var(--sage)", res: "Battery Charge", val: "182 / 240", pct: 76, target: "Routine Cleanup · Branch & Blade Song", sub: "400/400 Engagement · Video Store Open · Pity 72/90" },
+      endfield: { name: "Arknights: Endfield", bot: "MaaEnd", accent: "var(--periwinkle)", res: "Sanity", val: "164 / 200", pct: 82, target: "Protocol Space · Auto Essence Farming", sub: "SKPort Connected · Dijiang Ship & Credit Store Automated" },
     };
-
-    const g = gameViews[activeHeroTab] || gameViews.genshin;
+    const d = detailMap[activeHeroTab] || detailMap.genshin;
     heroPane.innerHTML = `
       <div class="app-view-pane">
         <div class="app-header">
           <div>
-            <div style="display:inline-flex;align-items:center;gap:8px;margin-bottom:6px">
-              <span class="chip"><span class="sb-dot" style="background:${g.accent};width:6px;height:6px"></span>${g.bot} · Online</span>
-            </div>
-            <h2>${g.name}</h2>
-            <p>${g.extra}</p>
+            <h2>${d.name}</h2>
+            <p>${d.sub}</p>
           </div>
-          <span class="chip" style="color:${g.accent}">${g.pity}</span>
+          <span class="tac-tag"><i style="background:${d.accent}"></i>${d.bot} · Online</span>
         </div>
-
-        <div class="app-panel" style="margin-top: 16px">
+        <div class="app-panel" style="margin-top:14px">
           <div class="app-panel-head">
-            <span>${g.staminaName}</span>
-            <span class="mono tabular" style="color:var(--ink);font-size:13px">${g.staminaVal}</span>
+            <span>${d.res}</span>
+            <span class="mono tabular" style="font-size:13px">${d.val}</span>
           </div>
-          <div class="mini-stamina-bar" style="height:7px"><i style="width:${g.pct}%;background:${g.accent}"></i></div>
-          <div style="margin-top:12px;display:flex;justify-content:space-between;font-size:12px;color:var(--secondary)">
-            <span>Target: <strong style="color:var(--ink);font-weight:500">${g.target}</strong></span>
-            <span class="mono" style="font-size:11px;color:var(--tertiary)">Config ›</span>
+          <div class="mini-bar" style="height:7px"><i style="width:${d.pct}%;background:${d.accent}"></i></div>
+          <div style="margin-top:12px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--secondary)">
+            <span>Target: <strong style="color:var(--ink);font-weight:500">${d.target}</strong></span>
+            <span class="mono" style="font-size:11px;color:var(--tertiary)">Synced just now</span>
           </div>
         </div>
-
-        <div class="app-panel" style="margin-top: 12px">
+        <div class="app-panel" style="margin-top:12px">
           <div class="app-panel-head">
-            <span>Recent completion</span>
-            <span class="app-panel-sub" style="color:var(--sage)">Completed · Today 04:08</span>
+            <span>Latest completion</span>
+            <span class="mono" style="font-size:11px;color:var(--sage)">Completed · 04:08</span>
           </div>
-          <p style="margin:0;font-size:12.5px;color:var(--secondary);line-height:1.5">
-            Completion capture archived locally and attached to Discord webhook summary.
-            Game process closed cleanly with zero leftover windows.
+          <p style="margin:0;font-size:12.5px;color:var(--secondary)">
+            Completion screenshot saved locally, game exited cleanly, and summary forwarded to Discord webhook.
           </p>
         </div>
       </div>
@@ -538,28 +525,24 @@
       simRunning = false;
       window.clearInterval(simTimer);
       heroStatusPill?.classList.remove("is-running");
-      if (heroStatusText) heroStatusText.textContent = "Run stopped · All 6 bots ready";
+      if (heroStatusText) heroStatusText.textContent = "Sweep stopped · All 6 bots ready";
       renderHeroPane();
       return;
     }
-
     simRunning = true;
-    simStep = 0;
+    simStep = 1;
     heroStatusPill?.classList.add("is-running");
-    if (heroStatusText) heroStatusText.textContent = "Running Morning Sweep · Step 1 of 3";
+    if (heroStatusText) heroStatusText.textContent = "Running Morning Sweep · Genshin Impact";
     renderHeroPane();
 
     simTimer = window.setInterval(() => {
       simStep += 1;
-      if (simStep === 2 && heroStatusText) {
-        heroStatusText.textContent = "Running Morning Sweep · Honkai: Star Rail";
-      } else if (simStep === 4 && heroStatusText) {
-        heroStatusText.textContent = "Running Morning Sweep · Zenless Zone Zero";
-      }
+      if (simStep === 3 && heroStatusText) heroStatusText.textContent = "Running Morning Sweep · Star Rail";
+      if (simStep === 4 && heroStatusText) heroStatusText.textContent = "Running Morning Sweep · ZZZ";
       if (sbDoneCount && sbDonePct && sbDoneBar) {
-        const done = Math.min(6, 3 + Math.floor(simStep / 1.6));
+        const done = Math.min(6, 3 + Math.floor(simStep / 1.5));
         const pct = Math.round((done / 6) * 100);
-        sbDoneCount.textContent = `${done}/6 completed today`;
+        sbDoneCount.textContent = `${done}/6 completed`;
         sbDonePct.textContent = `${pct}%`;
         sbDoneBar.style.width = `${pct}%`;
       }
@@ -567,12 +550,10 @@
         simRunning = false;
         window.clearInterval(simTimer);
         heroStatusPill?.classList.remove("is-running");
-        if (heroStatusText) {
-          heroStatusText.textContent = "Morning Sweep finished · Captures saved";
-        }
+        if (heroStatusText) heroStatusText.textContent = "Morning Sweep finished · Captures saved";
       }
       renderHeroPane();
-    }, 1350);
+    }, 1300);
   }
 
   document.querySelectorAll("[data-hero-tab]").forEach((btn) => {
@@ -580,165 +561,454 @@
       activeHeroTab = btn.dataset.heroTab;
       document
         .querySelectorAll("[data-hero-tab]")
-        .forEach((b) => b.classList.toggle("is-active", b === btn));
+        .forEach((b) => b.classList.toggle("is-active", b.dataset.heroTab === activeHeroTab));
       renderHeroPane();
     });
   });
-
   renderHeroPane();
 
-  // Live 1-second Server Reset clock inside hero mockup
+  /* ========================================================================
+     5. ENDFIELD-INSPIRED 6-GAME DOSSIER DECK
+     ======================================================================== */
+  const DOSSIERS = {
+    genshin: {
+      num: "01",
+      name: "Genshin Impact",
+      bot: "BetterGI",
+      accent: "#d6b46a",
+      tagline: "Domain farming, Katheryne rewards, expeditions, auto-pick, and artifact salvage.",
+      staminaLabel: "Original Resin",
+      staminaVal: "148 / 200",
+      staminaPct: 74,
+      staminaNote: "3× 40-resin runs ready · full in 6h 56m",
+      activeTarget: "Faded Theater · Fragment of Harmonic Whimsy",
+      targetCat: "Artifact Domain",
+      specs: [
+        ["Bot Engine", "BetterGI (C# · Computer Vision)"],
+        ["Live Telemetry", "HoYoLAB Real-Time Notes"],
+        ["Endgame Tracked", "Abyss · Theater · Stygian"],
+        ["Web Check-in & Codes", "Auto / 1-Click + Redeem Codes"],
+        ["Banner Pity", "Local Chromium WebCache"],
+        ["Graphics Editor", "Windows Registry + Unity CLI"],
+      ],
+      pills: ["Searchable Domain Picker", "Kazuha Drop Grouping", "Auto HDR Disable", "UID Mask"],
+    },
+    hsr: {
+      num: "02",
+      name: "Honkai: Star Rail",
+      bot: "March7thAssistant",
+      accent: "#a696d6",
+      tagline: "Calyx, Cavern, Echo of War, Divergent Universe weeklies, and relic auto-salvage.",
+      staminaLabel: "Trailblaze Power",
+      staminaVal: "214 / 300",
+      staminaPct: 71,
+      staminaNote: "+1,240 Reserved Power · 500/500 Daily Training",
+      activeTarget: "Cavern of Corrosion · Path of Uncertainty",
+      targetCat: "Relic Cavern",
+      specs: [
+        ["Bot Engine", "March7thAssistant (Python)"],
+        ["Live Telemetry", "HoYoLAB Real-Time Notes"],
+        ["Endgame Tracked", "MoC · Pure Fiction · Apocalyptic"],
+        ["Web Check-in & Codes", "Auto / 1-Click + Redeem Codes"],
+        ["Banner Pity", "Local Chromium WebCache"],
+        ["Graphics Editor", "GraphicsSettings_Model + DLSS"],
+      ],
+      pills: ["All 6 Stage Categories", "Sunday Weekly Override", "Borrow Support", "Auto Promo Codes"],
+    },
+    zzz: {
+      num: "03",
+      name: "Zenless Zone Zero",
+      bot: "OneDragon",
+      accent: "#82be90",
+      tagline: "Scratch card, coffee, Video Store, Routine Cleanup, Hollow Zero, and Battery Charge plan.",
+      staminaLabel: "Battery Charge",
+      staminaVal: "182 / 240",
+      staminaPct: 76,
+      staminaNote: "76 HIA & Outpost stages mapped natively",
+      activeTarget: "Routine Cleanup · Branch & Blade Song",
+      targetCat: "Charge Plan #1",
+      specs: [
+        ["Bot Engine", "ZenlessZoneZero-OneDragon"],
+        ["Live Telemetry", "HoYoLAB Real-Time Notes"],
+        ["Endgame Tracked", "Shiyu Defense · Deadly Assault"],
+        ["Web Check-in & Codes", "Auto / 1-Click + Redeem Codes"],
+        ["Banner Pity", "Local Chromium WebCache"],
+        ["Graphics Editor", "Resolution · FPS · Model Presets"],
+      ],
+      pills: ["5 Charge Plan Categories", "Exact RestoreChargeEnum", "Hollow Zero", "Ridu Weekly"],
+    },
+    endfield: {
+      num: "04",
+      name: "Arknights: Endfield",
+      bot: "MaaEnd",
+      accent: "#7e97b8",
+      tagline: "Protocol Space Sanity clears, Auto Essence farming, Dijiang ship rewards, and delivery jobs.",
+      staminaLabel: "Sanity",
+      staminaVal: "164 / 200",
+      staminaPct: 82,
+      staminaNote: "SKPort Attendance + Protocol Pass synced",
+      activeTarget: "Protocol Space · Auto Essence Farming",
+      targetCat: "MaaEnd Preset",
+      specs: [
+        ["Bot Engine", "MaaEnd (MaaFramework)"],
+        ["Live Telemetry", "SKPort Live API"],
+        ["Endgame Tracked", "Daily & Protocol Pass"],
+        ["Web Check-in", "Auto / 1-Click SKPort Attendance"],
+        ["Controller Mode", "Win32 Foreground / Background"],
+        ["Graphics Editor", "Quality Preset · Frame Gen"],
+      ],
+      pills: ["Protocol Space Runs", "Auto Essence", "Dijiang Base", "Credit Store"],
+    },
+    arknights: {
+      num: "05",
+      name: "Arknights",
+      bot: "MAA",
+      accent: "#eba5ad",
+      tagline: "Stage farming, RIIC base shift rotation, public recruitment OCR, and Integrated Strategies.",
+      staminaLabel: "Sanity",
+      staminaVal: "112 / 135",
+      staminaPct: 83,
+      staminaNote: "Pauses live sync while Arknights.exe is open",
+      activeTarget: "1-7 · Orirock Cube / Active Event Stage",
+      targetCat: "MAA Auto-Fight",
+      specs: [
+        ["Bot Engine", "MAA (MaaAssistantArknights)"],
+        ["Live Telemetry", "Yostar Passport (Email OTP)"],
+        ["Endgame Tracked", "Weekly Annihilation (1,800)"],
+        ["Base & Recruit", "RIIC Drones · 4 Recruit Slots"],
+        ["Client Safety", "Local Sanity projection in-game"],
+        ["Graphics Editor", "PC Client Performance & FPS"],
+      ],
+      pills: ["Integrated Strategies", "Expedited Plans", "Sanity Potions Cap", "YoStar EN / JP / KR"],
+    },
+    nikke: {
+      num: "06",
+      name: "Goddess of Victory: NIKKE",
+      bot: "NIKKEAutoScript",
+      accent: "#d49a6a",
+      tagline: "Outpost Defense & Wipe Out, Bulletin Board, Arena, Simulation Room, Tribe Tower, and Interception.",
+      staminaLabel: "Outpost Defense",
+      staminaVal: "94%",
+      staminaPct: 94,
+      staminaNote: "BlaBlaLink Outpost & Campaign tracker",
+      activeTarget: "Outpost Wipe Out · Anomaly Interception",
+      targetCat: "NKAS Routine",
+      specs: [
+        ["Bot Engine", "NIKKEAutoScript (NKAS)"],
+        ["Live Telemetry", "BlaBlaLink Companion"],
+        ["Daily Modes", "Sim Room · Tower · Interception"],
+        ["Social & Shops", "Advise · General & Arena Shop"],
+        ["Server Support", "Global · JP · NA · KR · SEA"],
+        ["Launch Controls", "Priority Boost & Unity CLI Flags"],
+      ],
+      pills: ["Wipe Out", "Rookie Arena", "Mission Pass", "Auto Cleanup"],
+    },
+  };
+
+  const dossierStage = document.getElementById("dossier-stage");
+
+  function renderDossier(id) {
+    const d = DOSSIERS[id] || DOSSIERS.genshin;
+    if (!dossierStage) return;
+
+    dossierStage.innerHTML = `
+      <div class="dossier-visual app-view-pane">
+        <canvas class="dither-field" data-dither-mode="radial"></canvas>
+        <span class="dossier-watermark" aria-hidden="true">${d.num}</span>
+
+        <div class="dossier-v-top">
+          <span class="tac-tag"><i style="background:${d.accent}"></i>DOSSIER ${d.num} · ${d.bot.toUpperCase()}</span>
+          <h3 class="dossier-game-title">${d.name}</h3>
+          <p class="dossier-game-sub">${d.tagline}</p>
+        </div>
+
+        <div class="dossier-v-mid">
+          <div class="dossier-target-strip" style="--tab-accent:${d.accent}">
+            <div style="min-width:0">
+              <div class="dossier-target-label">ACTIVE FARMING TARGET // ${d.targetCat.toUpperCase()}</div>
+              <div class="dossier-target-val">${d.activeTarget}</div>
+            </div>
+            <span class="mono" style="font-size:11px;color:${d.accent};flex-shrink:0">Config ›</span>
+          </div>
+        </div>
+
+        <div class="dossier-v-bottom">
+          <div class="dossier-stamina-card">
+            <div class="dossier-stamina-top">
+              <span style="font-size:12.5px;color:var(--secondary)">${d.staminaLabel}</span>
+              <span class="dossier-stamina-big tabular" style="color:${d.accent}">${d.staminaVal}</span>
+            </div>
+            <div class="mini-bar" style="height:6px;margin-top:10px"><i style="width:${d.staminaPct}%;background:${d.accent}"></i></div>
+            <div class="mono" style="margin-top:8px;font-size:11px;color:var(--tertiary)">${d.staminaNote}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="dossier-specs app-view-pane">
+        <dl class="spec-list">
+          ${d.specs
+            .map(
+              ([k, v]) => `
+            <div class="spec-row">
+              <dt>${k}</dt>
+              <dd>${v}</dd>
+            </div>`
+            )
+            .join("")}
+        </dl>
+        <div class="dossier-pills">
+          ${d.pills.map((p) => `<span>${p}</span>`).join("")}
+        </div>
+      </div>
+    `;
+
+    dossierStage.querySelectorAll("canvas.dither-field").forEach(renderDitherField);
+  }
+
+  document.querySelectorAll("[data-dossier]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.dossier;
+      document
+        .querySelectorAll("[data-dossier]")
+        .forEach((b) => b.classList.toggle("is-active", b === btn));
+      renderDossier(id);
+    });
+  });
+  renderDossier("genshin");
+
+  /* ========================================================================
+     6. INTERACTIVE VISUAL ROUTINES RESIN SIMULATOR + SLEEP GUARD DEMO
+     ======================================================================== */
+  const resinSlider = document.getElementById("resin-slider");
+  const resinReadout = document.getElementById("resin-readout");
+  const wbCondPill = document.getElementById("wb-cond-pill");
+  const wbCondBody = document.getElementById("wb-cond-body");
+  const wbGiNode = document.querySelector('[data-wb="genshin"]');
+  const wbGiPill = document.getElementById("wb-gi-pill");
+  const wbWireGi = document.getElementById("wb-wire-gi");
+  const wbWireEnd = document.getElementById("wb-wire-end");
+
+  function updateWorkbench(val) {
+    const passes = val >= 160;
+    if (resinReadout) {
+      resinReadout.textContent = `${val} / 200`;
+      resinReadout.style.color = passes ? "var(--sage)" : "var(--gold)";
+    }
+    if (wbCondPill) {
+      wbCondPill.textContent = passes ? "True" : "False";
+      wbCondPill.className = passes ? "fn-pill" : "fn-pill is-gold";
+    }
+    if (wbCondBody) {
+      wbCondBody.innerHTML = passes
+        ? `Resin ${val} ≥ 160<br/>Taking True branch`
+        : `Resin ${val} &lt; 160<br/>Taking False branch (skip)`;
+    }
+    if (wbGiNode) {
+      wbGiNode.classList.toggle("is-active", passes);
+      wbGiNode.classList.toggle("is-skipped", !passes);
+    }
+    if (wbWireGi) wbWireGi.classList.toggle("is-bypass", !passes);
+    if (wbWireEnd) wbWireEnd.classList.toggle("is-bypass", !passes);
+    if (wbGiPill) {
+      wbGiPill.textContent = passes ? "Runs" : "Skipped";
+      wbGiPill.className = passes ? "fn-pill" : "fn-pill is-muted";
+    }
+  }
+
+  if (resinSlider) {
+    resinSlider.addEventListener("input", () => updateWorkbench(Number(resinSlider.value)));
+    updateWorkbench(Number(resinSlider.value));
+  }
+
+  // Interactive sleep countdown demo
+  let sleepSec = 24;
+  let sleepPaused = false;
+  const sleepLabel = document.getElementById("sleep-sec-label");
+  const sleepBar = document.getElementById("sleep-bar");
+  const sleepToggleBtn = document.getElementById("sleep-toggle-btn");
+
+  function renderSleepDemo() {
+    if (sleepLabel) {
+      sleepLabel.textContent = `${sleepSec}s · ${sleepPaused ? "Resume" : "Pause"}`;
+    }
+    if (sleepBar) {
+      sleepBar.style.width = `${Math.round((sleepSec / 30) * 100)}%`;
+    }
+  }
+  sleepToggleBtn?.addEventListener("click", () => {
+    sleepPaused = !sleepPaused;
+    renderSleepDemo();
+  });
   window.setInterval(() => {
-    const el = document.getElementById("hero-reset-clock");
-    if (el) el.textContent = formatResetClock();
+    if (sleepPaused || prefersReducedMotion) return;
+    sleepSec = sleepSec <= 1 ? 30 : sleepSec - 1;
+    renderSleepDemo();
   }, 1000);
 
   /* ========================================================================
-     5. INTERACTIVE "TEST PATH" DRY-RUN IN ROUTINES CARD
+     7. INTERACTIVE TAILSCALE PHONE CONSOLE
      ======================================================================== */
-  const dryRunBtn = document.getElementById("dry-run-btn");
-  const dryRunLabel = document.getElementById("dry-run-label");
-  let dryActive = false;
+  const phonePane = document.getElementById("phone-pane");
+  let activePhoneTab = "console";
+  let peekStamp = "Just now";
 
-  if (dryRunBtn) {
-    dryRunBtn.addEventListener("click", () => {
-      dryActive = !dryActive;
-      const nodes = document.querySelectorAll("[data-dry-node]");
-      nodes.forEach((n) => n.classList.toggle("is-pass", dryActive));
-      if (dryRunLabel) dryRunLabel.textContent = dryActive ? "Clear preview" : "Test path";
-      const condBadge = document.querySelector('[data-dry-badge="cond"]');
-      if (condBadge) condBadge.textContent = dryActive ? "True · 148/200" : "Resin ≥ 160";
-    });
+  const PHONE_BAR = `
+    <div class="phone-statusbar">
+      <span>9:41</span>
+      <div class="phone-notch" aria-hidden="true"></div>
+      <span style="color:var(--sage)">TS·HTTPS</span>
+    </div>
+  `;
+
+  function renderPhone() {
+    if (!phonePane) return;
+
+    if (activePhoneTab === "console") {
+      phonePane.innerHTML = `
+        <div class="app-view-pane">
+          ${PHONE_BAR}
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:500;padding-bottom:9px;border-bottom:1px solid var(--line-1)">
+            <span>Live run console</span>
+            <span class="mono" style="font-size:10.5px;color:var(--gold)">Running · 2m 14s</span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
+            <span class="fn-pill">✓ Genshin</span>
+            <span class="fn-pill is-gold">● Star Rail</span>
+            <span class="fn-pill is-muted">ZZZ</span>
+          </div>
+          <div class="phone-console" style="margin-top:10px">
+            <div style="color:var(--sage)">[04:01:12] BetterGI done · 3m 42s</div>
+            <div>[04:01:15] Saved Genshin_0401.png</div>
+            <div>[04:01:22] Launching March7th</div>
+            <div style="color:var(--gold)">[04:02:40] Cavern clear (3/6)</div>
+            <div>[04:03:08] Claimed Assignments</div>
+            <div>[04:03:19] Spending TB Power…</div>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:space-between;gap:8px">
+          <button type="button" class="button is-small is-ghost" id="phone-jump-peek" style="flex:1">Peek screen</button>
+          <span class="button is-small is-ghost" style="color:var(--rose);box-shadow:inset 0 0 0 1px rgba(235,165,173,0.3)">Stop</span>
+        </div>
+      `;
+      document.getElementById("phone-jump-peek")?.addEventListener("click", () => setPhoneTab("peek"));
+      return;
+    }
+
+    if (activePhoneTab === "peek") {
+      phonePane.innerHTML = `
+        <div class="app-view-pane">
+          ${PHONE_BAR}
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:500;padding-bottom:9px;border-bottom:1px solid var(--line-1)">
+            <span>Peek PC screen</span>
+            <span class="mono" style="font-size:10.5px;color:var(--sage)" id="peek-stamp">${peekStamp}</span>
+          </div>
+          <div class="peek-screen" id="peek-screen-box" style="margin-top:12px">
+            <div style="display:flex;justify-content:space-between;color:var(--secondary)">
+              <span>StarRail.exe</span>
+              <span style="color:var(--violet)">Auto-battle</span>
+            </div>
+            <div style="text-align:center;color:var(--ink);font-size:11.5px">
+              Cavern of Corrosion · Wave 2 / 2
+            </div>
+            <div style="display:flex;justify-content:space-between;color:var(--tertiary)">
+              <span>2560×1440</span>
+              <span>TB Power: 80/300</span>
+            </div>
+          </div>
+        </div>
+        <button type="button" class="button is-small" id="peek-snap-btn" style="width:100%">Capture fresh frame</button>
+      `;
+      document.getElementById("peek-snap-btn")?.addEventListener("click", () => {
+        const box = document.getElementById("peek-screen-box");
+        const st = document.getElementById("peek-stamp");
+        const now = new Date();
+        peekStamp = now.toTimeString().slice(0, 8);
+        if (st) st.textContent = peekStamp;
+        if (box) {
+          box.classList.remove("is-flash");
+          void box.offsetWidth;
+          box.classList.add("is-flash");
+        }
+      });
+      return;
+    }
+
+    phonePane.innerHTML = `
+      <div class="app-view-pane">
+        ${PHONE_BAR}
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:500;padding-bottom:9px;border-bottom:1px solid var(--line-1)">
+          <span>Discord Webhook</span>
+          <span class="mono" style="font-size:10.5px;color:var(--violet)">#dailies</span>
+        </div>
+        <div style="margin-top:12px;border-radius:10px;background:#191820;border:1px solid var(--line-2);padding:12px;font-size:12px">
+          <div style="font-weight:500;color:var(--ink)">Morning Sweep completed</div>
+          <div style="margin-top:4px;color:var(--secondary);line-height:1.5">
+            Genshin (3m 42s) · Star Rail (2m 58s) · ZZZ (2m 11s)<br/>
+            3/3 succeeded · 0 failures
+          </div>
+          <div class="mono" style="margin-top:8px;font-size:10.5px;color:var(--sage)">+ Completion capture PNG attached</div>
+        </div>
+      </div>
+      <div class="mono" style="font-size:10.5px;color:var(--tertiary);text-align:center">Also sends stamina cap &amp; endgame reminders</div>
+    `;
   }
 
-  /* ========================================================================
-     6. INTERACTIVE TELEMETRY SWITCHER (CARD 4)
-     ======================================================================== */
-  const telemBody = document.getElementById("telem-card-body");
-  const TELEM_HTML = {
-    stamina: `
-      <dl class="pb-rows">
-        <div><dt>Genshin · Original Resin</dt><dd style="color:var(--gold)">148 / 200 · full 09:52</dd></div>
-        <div><dt>Star Rail · Trailblaze Power</dt><dd style="color:var(--violet)">214 / 300 · 1,240 res.</dd></div>
-        <div><dt>ZZZ · Battery Charge</dt><dd style="color:var(--sage)">182 / 240 · full 08:18</dd></div>
-        <div><dt>Arknights · Sanity</dt><dd style="color:var(--rose)">112 / 135 · 2h 18m</dd></div>
-      </dl>
-    `,
-    endgame: `
-      <dl class="pb-rows">
-        <div><dt>Spiral Abyss</dt><dd style="color:var(--sage)">36/36★ · resets in 6d</dd></div>
-        <div><dt>Memory of Chaos</dt><dd style="color:var(--gold)">24/36★ · resets in 3d</dd></div>
-        <div><dt>Shiyu Defense</dt><dd style="color:var(--sage)">7/7 S-Rank · 9d left</dd></div>
-        <div><dt>Arknights Annihilation</dt><dd style="color:var(--sage)">1,800/1,800 · Mon 04:00</dd></div>
-      </dl>
-    `,
-    pity: `
-      <dl class="pb-rows">
-        <div><dt>Genshin Character Event</dt><dd style="color:var(--gold)">64 / 90 · Guaranteed</dd></div>
-        <div><dt>Star Rail Character Warp</dt><dd style="color:var(--violet)">41 / 90 · 50/50</dd></div>
-        <div><dt>ZZZ Exclusive Channel</dt><dd style="color:var(--sage)">72 / 90 · Soft pity</dd></div>
-        <div><dt>Source</dt><dd>Local game webCache</dd></div>
-      </dl>
-    `,
-  };
-
-  function setTelemTab(key) {
-    if (telemBody) telemBody.innerHTML = TELEM_HTML[key] || TELEM_HTML.stamina;
-    document.querySelectorAll("[data-telem-tab]").forEach((b) => {
-      b.classList.toggle("is-on", b.dataset.telemTab === key);
-    });
+  function setPhoneTab(tab) {
+    activePhoneTab = tab;
+    document
+      .querySelectorAll("[data-phone-tab]")
+      .forEach((b) => b.classList.toggle("is-on", b.dataset.phoneTab === tab));
+    renderPhone();
   }
-  document.querySelectorAll("[data-telem-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => setTelemTab(btn.dataset.telemTab));
+  document.querySelectorAll("[data-phone-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => setPhoneTab(btn.dataset.phoneTab));
   });
-  setTelemTab("stamina");
+  renderPhone();
 
   /* ========================================================================
-     7. INTERACTIVE "MAKE IT YOURS" CUSTOMIZER
+     8. LIVE SURFACE TUNER + TECHNICAL ACCORDION
      ======================================================================== */
-  const custDot = document.getElementById("cust-dot");
-  const custLabel = document.getElementById("cust-label");
-  const custBar = document.getElementById("cust-bar");
-  const custDither = document.getElementById("customizer-dither");
-
+  const tunerName = document.getElementById("tuner-accent-name");
   document.querySelectorAll("[data-swatch]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const hex = btn.dataset.swatch;
       const name = btn.dataset.swatchName;
+      document.documentElement.style.setProperty("--accent", hex);
       document
         .querySelectorAll("[data-swatch]")
         .forEach((b) => b.classList.toggle("is-on", b === btn));
-      if (custDot) custDot.style.background = hex;
-      if (custBar) custBar.style.background = hex;
-      if (custLabel) custLabel.textContent = name;
+      if (tunerName) tunerName.textContent = name;
     });
   });
 
   const toggleDither = document.getElementById("toggle-dither");
-  if (toggleDither && custDither) {
+  if (toggleDither) {
     toggleDither.addEventListener("click", () => {
-      const next = toggleDither.getAttribute("aria-checked") !== "true";
-      toggleDither.setAttribute("aria-checked", String(next));
-      custDither.style.opacity = next ? "0.72" : "0";
+      ditherEnabled = toggleDither.getAttribute("aria-checked") !== "true";
+      toggleDither.setAttribute("aria-checked", String(ditherEnabled));
+      document.querySelectorAll("canvas.dither-field").forEach((c) => {
+        c.style.opacity = ditherEnabled ? "" : "0";
+      });
     });
   }
 
-  const toggleLowPerf = document.getElementById("toggle-lowperf");
-  if (toggleLowPerf) {
-    toggleLowPerf.addEventListener("click", () => {
-      const next = toggleLowPerf.getAttribute("aria-checked") !== "true";
-      toggleLowPerf.setAttribute("aria-checked", String(next));
+  // Accordion Q&A
+  document.querySelectorAll(".faq-item .faq-trigger").forEach((trigger) => {
+    trigger.addEventListener("click", () => {
+      const item = trigger.closest(".faq-item");
+      if (!item) return;
+      const next = item.dataset.open !== "true";
+      document.querySelectorAll(".faq-item").forEach((other) => {
+        other.dataset.open = "false";
+        other.querySelector(".faq-trigger")?.setAttribute("aria-expanded", "false");
+      });
+      item.dataset.open = String(next);
+      trigger.setAttribute("aria-expanded", String(next));
     });
-  }
-
-  /* ========================================================================
-     8. INTERACTIVE FAQ CHAT THREAD
-     ======================================================================== */
-  const FAQ_ITEMS = [
-    {
-      q: "Does Halcyon modify game files or inject memory?",
-      a: `<strong>No.</strong> Halcyon is a desktop orchestrator and launcher — it never patches game binaries, injects DLLs, or touches anti-cheat services. It invokes your installed open-source computer-vision bots (BetterGI, March7thAssistant, OneDragon, MaaEnd, MAA, NKAS), manages their configs safely, and reads optional web APIs for stamina and endgame timers.`,
-    },
-    {
-      q: "How does remote phone access stay private?",
-      a: `Halcyon's local web bridge binds strictly to loopback (<code>127.0.0.1:1422</code>) and pairs with <strong>Tailscale Serve</strong> over your private WireGuard tailnet. Nothing is ever exposed to the public internet, no port forwarding is required, and no third-party relay ever sees your traffic.`,
-    },
-    {
-      q: "What happens if a bot crashes during a routine?",
-      a: `Before applying any per-node routine override, Halcyon writes a crash-safe backup manifest in <code>%APPDATA%\\Halcyon</code>. If a bot crashes or Windows restarts mid-run, Halcyon automatically restores your original bot config on next launch — and skips any Sleep or Shutdown end action so you can inspect the failure.`,
-    },
-    {
-      q: "Where are my HoYoLAB, SKPort, and Yostar tokens stored?",
-      a: `Everything stays <strong>100% local on your PC</strong> under <code>%APPDATA%\\Halcyon</code>. Halcyon has no backend server, no user accounts, and no analytics. Even the JSON Backup &amp; Restore export automatically excludes all cookies, tokens, and webhook URLs so exported layouts are safe to share.`,
-    },
-    {
-      q: "Why is Halcyon licensed under AGPL-3.0?",
-      a: `Halcyon is built on open-source work from the gacha automation community (including AGPL-3.0 and GPL-3.0 projects). Licensing Halcyon under <strong>AGPL-3.0-only</strong> keeps the entire hub — including its web bridge — genuinely open source forever, with full attributions in <code>THIRD_PARTY_NOTICES.md</code>.`,
-    },
-  ];
-
-  const faqPane = document.getElementById("faq-answer-pane");
-  function renderFaq(index) {
-    const item = FAQ_ITEMS[index] || FAQ_ITEMS[0];
-    if (!faqPane) return;
-    faqPane.style.animation = "none";
-    void faqPane.offsetWidth;
-    faqPane.style.animation = "";
-    faqPane.innerHTML = `
-      <div class="faq-user-bubble">${item.q}</div>
-      <div class="faq-reply">${item.a}</div>
-    `;
-    document.querySelectorAll("[data-faq]").forEach((b) => {
-      b.classList.toggle("is-on", Number(b.dataset.faq) === index);
-    });
-  }
-  document.querySelectorAll("[data-faq]").forEach((btn) => {
-    btn.addEventListener("click", () => renderFaq(Number(btn.dataset.faq)));
   });
-  renderFaq(0);
 
   /* ========================================================================
-     9. HALCYON BAYER 8x8 RISING RINGED PLANET (Ported from AsciiHorizon.tsx)
+     9. HALCYON BAYER 8x8 RISING RINGED PLANET (AsciiHorizon)
      ======================================================================== */
   const horizonCanvas = document.getElementById("horizon-canvas");
   if (horizonCanvas) {
@@ -754,23 +1024,15 @@
       [236, 231, 223, 255],
     ];
     const PIXEL = 3;
-
-    let width = 0;
-    let height = 0;
-    let gw = 1;
-    let gh = 1;
-    let imgData = null;
-    let data = null;
-    let rafId = 0;
-    let inView = false;
-    let lastFrame = 0;
+    let width = 0, height = 0, gw = 1, gh = 1;
+    let imgData = null, data = null;
+    let rafId = 0, inView = false, lastFrame = 0;
     const mouse = { nx: 0, ny: 0, active: false, sx: 0, sy: 0 };
 
     function cloudField(lon, lat, t) {
       const wx = Math.sin(lat * 4.2 + lon * 2.1 + t * 0.08) * 0.45;
       const wy = Math.cos(lon * 3.1 - lat * 2.6 - t * 0.06) * 0.35;
-      const u = lon + wx;
-      const v = lat + wy;
+      const u = lon + wx, v = lat + wy;
       const n1 = Math.sin(u * 3.4 + v * 2.2) * Math.cos(v * 4.8 - u * 1.9);
       const n2 = Math.sin(u * 7.2 - v * 5.6 + 1.3) * Math.cos(u * 4.1 + v * 8.4);
       const n3 = Math.sin(u * 13.5 + v * 11.2 - t * 0.12) * 0.5 + 0.5;
@@ -808,88 +1070,68 @@
       mouse.sx += ((mouse.active ? mouse.nx : 0) - mouse.sx) * 0.05;
       mouse.sy += ((mouse.active ? mouse.ny : 0) - mouse.sy) * 0.05;
 
-      const orbR = Math.max(gw * 0.38, gh * 0.66);
+      const orbR = Math.max(gw * 0.36, gh * 0.62);
       const invOrbR = 1 / orbR;
       const cx = gw * 0.51 + mouse.sx * 4.5;
-      const cy = gh * 0.62 + orbR + mouse.sy * 3.0;
-
+      const cy = gh * 0.69 + orbR + mouse.sy * 3.0;
       const tiltRad = ((-17.5 + mouse.sx * 1.6) * Math.PI) / 180;
-      const cosT = Math.cos(tiltRad);
-      const sinT = Math.sin(tiltRad);
+      const cosT = Math.cos(tiltRad), sinT = Math.sin(tiltRad);
       const invFlatten = 1 / (0.2 + mouse.sy * 0.01);
-
       const lLen = Math.hypot(-0.34, -0.84, 0.42);
-      const lx0 = -0.34 / lLen;
-      const ly0 = -0.84 / lLen;
-      const lz0 = 0.42 / lLen;
-
+      const lx0 = -0.34 / lLen, ly0 = -0.84 / lLen, lz0 = 0.42 / lLen;
       const maxStop = PALETTE.length - 1;
-      let pIdx = 0;
 
+      let pIdx = 0;
       for (let gy = 0; gy < gh; gy++) {
-        const dy = gy - cy;
-        const ny = gy / gh;
-        const bRow = (gy & 7) << 3;
+        const dy = gy - cy, ny = gy / gh, bRow = (gy & 7) << 3;
         for (let gx = 0; gx < gw; gx++, pIdx += 4) {
           const dx = gx - cx;
           const bayer = (BAYER8[bRow + (gx & 7)] + 0.5) / 64;
           const dist = Math.hypot(dx, dy);
           const rn = dist * invOrbR;
-
           const rlx = dx * cosT + dy * sinT;
           const rly = -dx * sinT + dy * cosT;
           const ringY = rly * invFlatten;
           const ringR = Math.hypot(rlx, ringY) * invOrbR;
           const ringPhi = Math.atan2(ringY, rlx);
-          const isFrontRing = rly <= 0;
+          const isFront = rly <= 0;
 
           let skyLum = 0;
           if (rn > 0.995) {
-            const starSeed = hash2(gx, gy);
-            if (starSeed > 0.9938) {
-              const tw = Math.pow(
-                0.5 + 0.5 * Math.sin(t * (1.0 + (starSeed - 0.99) * 320) + starSeed * 800),
-                2
-              );
+            const s = hash2(gx, gy);
+            if (s > 0.9938) {
+              const tw = Math.pow(0.5 + 0.5 * Math.sin(t * (1 + (s - 0.99) * 320) + s * 800), 2);
               skyLum = 0.34 + tw * 0.64;
-            } else if (starSeed > 0.986 && ny < 0.72) {
+            } else if (s > 0.986 && ny < 0.72) {
               skyLum = 0.14;
             }
           }
 
           let atmoLum = 0;
           if (rn > 0.985 && rn < 1.36) {
-            const sunAlign = Math.max(0, (dx / Math.max(1, dist)) * lx0 + (dy / Math.max(1, dist)) * ly0 + 0.25);
-            atmoLum =
-              (Math.exp(-Math.pow((rn - 1) / 0.042, 2)) * 0.9 +
-                Math.exp(-Math.pow((rn - 1) / 0.15, 2)) * 0.32) *
-              Math.pow(sunAlign, 0.85);
+            const sun = Math.max(0, (dx / Math.max(1, dist)) * lx0 + (dy / Math.max(1, dist)) * ly0 + 0.25);
+            atmoLum = (Math.exp(-Math.pow((rn - 1) / 0.042, 2)) * 0.9 + Math.exp(-Math.pow((rn - 1) / 0.15, 2)) * 0.32) * Math.pow(sun, 0.85);
           }
 
-          let ringLum = 0;
-          let ringMask = 0;
+          let ringLum = 0, ringMask = 0;
           if (ringR > 1.08 && ringR < 2.3) {
             const flow = ringPhi - t * (0.38 / Math.pow(Math.max(1, ringR), 0.72));
             const mainBand = Math.exp(-Math.pow((ringR - 1.38) / 0.14, 2));
             const cassini = 1 - 0.72 * Math.exp(-Math.pow((ringR - 1.56) / 0.045, 2));
             const outer = Math.exp(-Math.pow((ringR - 1.76) / 0.24, 2)) * 0.6;
             const grooves = 0.65 + 0.35 * Math.sin(ringR * 32 - t * 0.4 + Math.sin(flow * 3));
-            ringLum = Math.min(1, (mainBand + outer * grooves) * cassini * (isFrontRing ? 0.92 : 0.52));
+            ringLum = Math.min(1, (mainBand + outer * grooves) * cassini * (isFront ? 0.92 : 0.52));
             ringMask = Math.min(1, mainBand * 1.15 + outer * 0.7);
           }
 
           let lum = Math.max(skyLum, atmoLum);
           let solid = false;
-          if (!isFrontRing) lum = Math.max(lum, ringLum * 0.9);
+          if (!isFront) lum = Math.max(lum, ringLum * 0.9);
 
           if (rn <= 1) {
             solid = true;
-            const nxS = dx * invOrbR;
-            const nyS = dy * invOrbR;
-            const nzS = Math.sqrt(Math.max(0, 1 - rn * rn));
-            const lon = Math.atan2(nxS, nzS) - t * 0.045;
-            const lat = Math.asin(Math.max(-1, Math.min(1, nyS)));
-            const clouds = cloudField(lon, lat, t);
+            const nxS = dx * invOrbR, nyS = dy * invOrbR, nzS = Math.sqrt(Math.max(0, 1 - rn * rn));
+            const clouds = cloudField(Math.atan2(nxS, nzS) - t * 0.045, Math.asin(Math.max(-1, Math.min(1, nyS))), t);
             const ndl = nxS * lx0 + nyS * ly0 + nzS * lz0;
             const crescent = Math.pow(Math.max(0, (ndl - 0.12) / 0.88), 1.35);
             const fresnel = Math.pow(1 - nzS, 2.6) * Math.pow(Math.max(0, (ndl + 0.18) / 1.18), 1.1) * 1.1;
@@ -897,7 +1139,7 @@
             lum = Math.min(1, crescent * (0.28 + 0.9 * Math.pow(clouds, 1.2)) + fresnel + rim);
           }
 
-          if (isFrontRing && ringR > 1.06 && (ringMask > 0.16 || ringLum > 0.12)) {
+          if (isFront && ringR > 1.06 && (ringMask > 0.16 || ringLum > 0.12)) {
             if (solid) {
               lum = Math.max(lum * (1 - Math.min(1, ringMask * 1.35)), ringLum);
               if (ringLum > 0.12) solid = false;
@@ -912,15 +1154,9 @@
           const col = PALETTE[idx];
 
           if (solid && idx === 0) {
-            data[pIdx] = 14;
-            data[pIdx + 1] = 13;
-            data[pIdx + 2] = 16;
-            data[pIdx + 3] = 242;
+            data[pIdx] = 14; data[pIdx + 1] = 13; data[pIdx + 2] = 17; data[pIdx + 3] = 242;
           } else {
-            data[pIdx] = col[0];
-            data[pIdx + 1] = col[1];
-            data[pIdx + 2] = col[2];
-            data[pIdx + 3] = col[3];
+            data[pIdx] = col[0]; data[pIdx + 1] = col[1]; data[pIdx + 2] = col[2]; data[pIdx + 3] = col[3];
           }
         }
       }
@@ -936,7 +1172,7 @@
     }
 
     if ("IntersectionObserver" in window) {
-      const hio = new IntersectionObserver(
+      new IntersectionObserver(
         (entries) => {
           inView = Boolean(entries[0]?.isIntersecting);
           if (inView && !prefersReducedMotion && !rafId) {
@@ -944,8 +1180,7 @@
           }
         },
         { threshold: 0.02 }
-      );
-      hio.observe(horizonCanvas);
+      ).observe(horizonCanvas);
     } else {
       inView = true;
     }
@@ -968,17 +1203,16 @@
     window.addEventListener("resize", resizeHorizon);
   }
 
-  // Initial & resize render for static dither canvases
   let resizeTimer = null;
   function handleResize() {
     window.clearTimeout(resizeTimer);
     resizeTimer = window.setTimeout(() => {
       renderAllDitherFields();
       renderAllWordmarks();
-    }, 90);
+    }, 80);
   }
-
   window.addEventListener("resize", handleResize);
+
   if (document.fonts && document.fonts.ready) {
     document.fonts.ready.then(() => {
       renderAllDitherFields();
