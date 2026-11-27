@@ -5,6 +5,7 @@ import {
   Sun,
   Moon,
   Bell,
+  Monitor,
   PanelLeftClose,
   PanelLeftOpen,
   ArrowLeft,
@@ -22,12 +23,16 @@ interface TitlebarProps {
   showThemeToggle: boolean;
   minimizeToTrayOnClose: boolean;
   showNavControls?: boolean;
+  minimalOverlay?: boolean;
+  animateArrive?: boolean;
   sidebarOpen?: boolean;
   canGoBack?: boolean;
   canGoForward?: boolean;
   unreadNotifications?: number;
   notificationsOpen?: boolean;
   onToggleNotifications?: () => void;
+  onPeekScreen?: () => void;
+  peekingScreen?: boolean;
   onToggleSidebar?: () => void;
   onGoBack?: () => void;
   onGoForward?: () => void;
@@ -42,12 +47,16 @@ export function Titlebar({
   showThemeToggle,
   minimizeToTrayOnClose,
   showNavControls = false,
+  minimalOverlay = false,
+  animateArrive = false,
   sidebarOpen = true,
   canGoBack = false,
   canGoForward = false,
   unreadNotifications = 0,
   notificationsOpen = false,
   onToggleNotifications,
+  onPeekScreen,
+  peekingScreen = false,
   onToggleSidebar,
   onGoBack,
   onGoForward,
@@ -79,10 +88,45 @@ export function Titlebar({
       ? GAMES[activeRunGame as GameId].accent
       : "#60a5fa";
 
+  if (minimalOverlay) {
+    return (
+      <header
+        data-tauri-drag-region
+        className="pointer-events-auto absolute inset-x-0 top-0 z-30 flex h-[38px] items-center justify-end pr-1.5 select-none"
+      >
+        <div className="flex items-center gap-0.5 opacity-45 transition-opacity duration-200 hover:opacity-100">
+          <button
+            type="button"
+            onClick={handleMinimize}
+            aria-label="Minimize"
+            title="Minimize"
+            data-native-tooltip="true"
+            className="btn-press inline-flex h-7 w-8 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]/70 hover:text-[var(--text-primary)]"
+          >
+            <Minus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleCloseToTray}
+            aria-label={minimizeToTrayOnClose ? "Hide to tray" : "Close Halcyon"}
+            title={minimizeToTrayOnClose ? "Hide to system tray" : "Quit Halcyon"}
+            data-native-tooltip="true"
+            className="btn-press inline-flex h-7 w-8 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger-text)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </header>
+    );
+  }
+
   return (
     <header
       data-tauri-drag-region
-      className="relative h-[40px] shrink-0 flex items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] pl-3.5 pr-1.5 select-none overflow-hidden"
+      className={cn(
+        "relative h-[40px] shrink-0 flex items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] pl-3.5 pr-1.5 select-none overflow-hidden",
+        animateArrive ? "animate-titlebar-arrive" : ""
+      )}
     >
       {/* Organic Ask-style dithered pixel cloud in the top chrome */}
       <DitherTexture
@@ -114,8 +158,8 @@ export function Titlebar({
           aria-label="Go to Overview"
           className="btn-press group inline-flex items-center gap-2 rounded-md px-1.5 py-1 hover:bg-[var(--bg-hover)]/80"
         >
-          <span className="inline-flex items-center justify-center transition-transform duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] group-hover:rotate-45 group-hover:scale-105">
-            <HalcyonLogo size={18} className="shrink-0" />
+          <span className="inline-flex items-center justify-center transition-transform duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] group-hover:-rotate-12 group-hover:scale-105 text-[var(--text-primary)]">
+            <HalcyonLogo size={22} framed={false} className="shrink-0" />
           </span>
           <span className="font-brand text-[13.5px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)] -translate-y-[0.5px] transition-opacity duration-150 group-hover:opacity-100">
             Halcyon
@@ -181,6 +225,19 @@ export function Titlebar({
             ) : (
               <Moon className="h-3.5 w-3.5" />
             )}
+          </button>
+        )}
+
+        {showNavControls && onPeekScreen && (
+          <button
+            type="button"
+            disabled={peekingScreen}
+            onClick={onPeekScreen}
+            aria-label="Peek PC screen"
+            title="Peek PC screen (capture live desktop snapshot)"
+            className="btn-press inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+          >
+            <Monitor className={cn("h-3.5 w-3.5", peekingScreen ? "animate-pulse" : "")} />
           </button>
         )}
 

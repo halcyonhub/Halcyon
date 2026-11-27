@@ -1,10 +1,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ExternalLink, Check, Monitor, Layers, Cpu } from "lucide-react";
-import arknightsImg from "../assets/arknights.png";
-import endfieldImg from "../assets/endfield.png";
 import fgoImg from "../assets/fgo.png";
 import wuwaImg from "../assets/wuwa.png";
-import nikkeImg from "../assets/nikke.png";
 import { BrailleArtCanvas, type BrailleMotif } from "./BrailleArtCanvas";
 import { DitherTexture } from "./DitherTexture";
 import { isTauriEnv } from "../lib/tauri";
@@ -12,16 +9,10 @@ import { COMING_SOON_GAMES, type ComingSoonGameId } from "../lib/utils";
 
 function motifForComingSoon(id: ComingSoonGameId): BrailleMotif {
   switch (id) {
-    case "Arknights":
-      return "arknights";
-    case "Endfield":
-      return "endfield";
     case "FateGrandOrder":
       return "fgo";
     case "WutheringWaves":
       return "wuwa";
-    case "Nikke":
-      return "nikke";
   }
 }
 
@@ -67,16 +58,10 @@ export function ComingSoonView({ gameId }: ComingSoonViewProps) {
         >
           <BrailleArtCanvas
             imageSrc={
-              gameId === "Arknights"
-                ? arknightsImg
-                : gameId === "Endfield"
-                ? endfieldImg
-                : gameId === "FateGrandOrder"
+              gameId === "FateGrandOrder"
                 ? fgoImg
                 : gameId === "WutheringWaves"
                 ? wuwaImg
-                : gameId === "Nikke"
-                ? nikkeImg
                 : undefined
             }
             anchor="center"

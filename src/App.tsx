@@ -19,6 +19,8 @@ import {
 import { Toaster, toast } from "sonner";
 import { Titlebar } from "./components/Titlebar";
 import { Onboarding } from "./components/Onboarding";
+import { HalcyonLogo } from "./components/HalcyonLogo";
+import { gameIdToWidgetId } from "./components/OverviewWidgets";
 import {
   DEFAULT_OVERVIEW_WIDGETS,
   GameDetailView,
@@ -70,19 +72,35 @@ import { DitherTexture, SidebarPillDither } from "./components/DitherTexture";
 import { GameHoverCard, type HoveredSidebarGame } from "./components/GameHoverCard";
 import { TooltipLayer } from "./components/TooltipLayer";
 import {
+  captureDesktopScreenBase64,
   checkBotUpdates,
+  claimEndfieldAttendance,
+  claimHoyolabCheckin,
   cleanupProcesses,
   clearDiscordRpc,
   DISCORD_RPC_APPS,
   DISCORD_RPC_GAME_ASSETS,
+  disconnectArknights,
+  disconnectEndfield,
   disconnectHoyolab,
+  disconnectNikke,
+  fetchArknightsNotes,
+  fetchEndfieldNotes,
   fetchHoyolabNotes,
+  fetchNikkeNotes,
   getActiveRoutine,
+  getArknightsStatus,
   getAutostartStatus,
+  getEndfieldStatus,
+  getHoyolabCheckinStatus,
   getHoyolabStatus,
+  getNikkeStatus,
   getRunHistory,
   getRunnerStatus,
   getSchedule,
+  getUiState,
+  isTauriEnv,
+  launchGame,
   listRoutines,
   listScreenshots,
   onPowerCountdown,
@@ -96,21 +114,35 @@ import {
   recoverInterruptedOverrides,
   runDailies,
   runRoutine,
+  saveArknightsToken,
+  saveEndfieldToken,
   saveHoyolabCookie,
+  saveNikkeCookie,
+  saveUiState,
   scanEnvironment,
+  sendArknightsEmailCode,
   setAutostart,
   setDiscordRpc,
+  setEndfieldAccount,
   setHoyolabAccount,
   setMinimizeToTray,
   setProcessLowPriority,
   setWindowSizePreset,
   stopDailies,
   stopRoutine,
+  verifyArknightsEmailCode,
+  type ArknightsNotesResponse,
+  type ArknightsStatus,
   type AutostartStatus,
   type BotUpdateInfo,
+  type EndfieldNotesResponse,
+  type EndfieldStatus,
   type EnvironmentScan,
+  type HoyolabCheckinStatus,
   type HoyolabNotesResponse,
   type HoyolabStatus,
+  type NikkeNotesResponse,
+  type NikkeStatus,
   type NodeStateEvent,
   type PowerCountdownEvent,
   type RoutineDocument,
@@ -132,6 +164,8 @@ import {
 
 const STORAGE_ONBOARDED = "halcyon.onboarded.v1";
 const STORAGE_GAMES = "halcyon.games.v1";
+const STORAGE_ENDFIELD_MIGRATED = "halcyon.endfield.migrated.v1";
+const STORAGE_AK_NIKKE_MIGRATED = "halcyon.ak_nikke.migrated.v1";
 const STORAGE_WIDGETS = "halcyon.overview.grid.v4";
 const STORAGE_THEME = "halcyon.theme.v1";
 const STORAGE_COLLAPSED = "halcyon.sidebar.collapsed.v1";
@@ -159,12 +193,44 @@ function loadEnabledGames(): GameId[] {
     const raw = localStorage.getItem(STORAGE_GAMES);
     if (raw) {
       const parsed = JSON.parse(raw) as GameId[];
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        let next = [...parsed];
+        let changed = false;
+        if (!localStorage.getItem(STORAGE_ENDFIELD_MIGRATED)) {
+          localStorage.setItem(STORAGE_ENDFIELD_MIGRATED, "1");
+          if (!next.includes("Endfield")) {
+            next.push("Endfield");
+            changed = true;
+          }
+        }
+        if (!localStorage.getItem(STORAGE_AK_NIKKE_MIGRATED)) {
+          localStorage.setItem(STORAGE_AK_NIKKE_MIGRATED, "1");
+          if (!next.includes("Arknights")) {
+            next.push("Arknights");
+            changed = true;
+          }
+          if (!next.includes("Nikke")) {
+            next.push("Nikke");
+            changed = true;
+          }
+        }
+        if (changed) {
+          localStorage.setItem(STORAGE_GAMES, JSON.stringify(next));
+        }
+        return next;
+      }
     }
   } catch {
     // ignore
   }
-  return ["GenshinImpact", "StarRail", "ZenlessZoneZero"];
+  return [
+    "GenshinImpact",
+    "StarRail",
+    "ZenlessZoneZero",
+    "Endfield",
+    "Arknights",
+    "Nikke",
+  ];
 }
 
 function normalizeGridWidgets(list: unknown): OverviewWidgetInstance[] {
@@ -253,8 +319,25 @@ export default function App() {
   const [theme, setTheme] = useState<ThemePreference>(loadTheme);
   const [resolvedTheme, setResolvedTheme] = useState<"dark" | "light">("dark");
   const [onboarded, setOnboarded] = useState<boolean>(
-    () => localStorage.getItem(STORAGE_ONBOARDED) === "true"
+    () => !isTauriEnv() || localStorage.getItem(STORAGE_ONBOARDED) === "true"
   );
+  const [dashboardArrive, setDashboardArrive] = useState(false);
+  const [bootVeil, setBootVeil] = useState<"visible" | "fading" | "hidden">(() => {
+    if (!isTauriEnv()) return "hidden";
+    const isOnb = localStorage.getItem(STORAGE_ONBOARDED) === "true";
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const savedPrefs = loadPrefs();
+    return isOnb && !reduced && savedPrefs.enableAnimations && !savedPrefs.lowPerformanceMode
+      ? "visible"
+      : "hidden";
+  });
+  const bootMountedAtRef = useRef<number>(Date.now());
+  const triggerDashboardArrive = useCallback(() => {
+    setDashboardArrive(true);
+    window.setTimeout(() => setDashboardArrive(false), 950);
+  }, []);
   const [enabledGames, setEnabledGames] = useState<GameId[]>(loadEnabledGames);
   const [overviewWidgets, setOverviewWidgets] =
     useState<OverviewWidgetInstance[]>(loadOverviewWidgets);
@@ -389,7 +472,20 @@ export default function App() {
   const [autostart, setAutostartState] = useState<AutostartStatus | null>(null);
   const [hoyolabStatus, setHoyolabStatus] = useState<HoyolabStatus | null>(null);
   const [hoyolabNotes, setHoyolabNotes] = useState<HoyolabNotesResponse | null>(null);
+  const [hoyolabCheckin, setHoyolabCheckin] = useState<HoyolabCheckinStatus | null>(null);
+  const [claimingCheckinGame, setClaimingCheckinGame] = useState<string | null>(null);
   const [hoyolabSyncing, setHoyolabSyncing] = useState(false);
+  const [peekingScreen, setPeekingScreen] = useState(false);
+  const [endfieldStatus, setEndfieldStatus] = useState<EndfieldStatus | null>(null);
+  const [endfieldNotes, setEndfieldNotes] = useState<EndfieldNotesResponse | null>(null);
+  const [endfieldSyncing, setEndfieldSyncing] = useState(false);
+  const [nikkeStatus, setNikkeStatus] = useState<NikkeStatus | null>(null);
+  const [nikkeNotes, setNikkeNotes] = useState<NikkeNotesResponse | null>(null);
+  const [nikkeSyncing, setNikkeSyncing] = useState(false);
+  const [arknightsStatus, setArknightsStatus] = useState<ArknightsStatus | null>(null);
+  const [arknightsNotes, setArknightsNotes] = useState<ArknightsNotesResponse | null>(null);
+  const [arknightsSyncing, setArknightsSyncing] = useState(false);
+  const uiStateHydratedRef = useRef(false);
   const [updates, setUpdates] = useState<BotUpdateInfo[] | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
 
@@ -400,6 +496,7 @@ export default function App() {
     filePath?: string | null;
     items?: LightboxItem[];
     initialIndex?: number;
+    isLiveScreen?: boolean;
   } | null>(null);
   const [logModal, setLogModal] = useState<{
     title: string;
@@ -585,7 +682,7 @@ export default function App() {
         for (const node of routine.nodes) {
           const st = liveNodeStates[`${activeRoutineId}:${node.id}`];
           if (st?.status === "running" && node.type === "game") {
-            const g = node.data?.game;
+            const g = node.data?.gameId ?? node.data?.game;
             if (typeof g === "string" && g in GAMES) {
               return g as GameId;
             }
@@ -596,7 +693,7 @@ export default function App() {
     return null;
   }, [activeRunGame, activeRoutineId, routines, liveNodeStates]);
 
-  // Discord Rich Presence sync (Collapse-style per-game apps + auto-reconnect)
+  // Discord Rich Presence sync (supports all 6 games + per-game custom App IDs + auto-reconnect)
   useEffect(() => {
     if (!prefs.discordRpcEnabled) {
       clearDiscordRpc().catch(() => {});
@@ -610,12 +707,21 @@ export default function App() {
     const syncRpc = () => {
       if (activeRpcGameId && prefs.discordRpcShowGame) {
         const meta = GAMES[activeRpcGameId];
+        const perGameCustom = prefs.discordRpcGameClientIds?.[activeRpcGameId]?.trim() ?? "";
+        const validPerGame = /^\d{17,20}$/.test(perGameCustom) ? perGameCustom : "";
+        const resolvedClientId =
+          validPerGame || customOverride || DISCORD_RPC_APPS[activeRpcGameId];
+        const usesSharedHalcyonApp = resolvedClientId === DISCORD_RPC_APPS.Halcyon;
         setDiscordRpc({
           enabled: true,
-          clientId: customOverride || DISCORD_RPC_APPS[activeRpcGameId],
-          details: "Automating dailies",
+          clientId: resolvedClientId,
+          details: usesSharedHalcyonApp
+            ? `${meta.name} · Automating dailies`
+            : "Automating dailies",
           activityState: `${meta.botName} · Halcyon`,
-          largeImage: DISCORD_RPC_GAME_ASSETS[activeRpcGameId],
+          largeImage: usesSharedHalcyonApp
+            ? "halcyon_logo"
+            : DISCORD_RPC_GAME_ASSETS[activeRpcGameId],
           largeText: meta.name,
           smallImage: "halcyon_logo",
           smallText: "Halcyon Automation Hub",
@@ -661,6 +767,7 @@ export default function App() {
     prefs.discordRpcShowGame,
     prefs.discordRpcShowIdle,
     prefs.discordRpcClientId,
+    prefs.discordRpcGameClientIds,
     activeRunGame,
     activeRoutineId,
     activeRpcGameId,
@@ -731,11 +838,24 @@ export default function App() {
     localStorage.setItem(STORAGE_WIDGETS, JSON.stringify(clean));
   };
 
+  const refreshHoyolabCheckin = useCallback(async () => {
+    try {
+      const ci = await getHoyolabCheckinStatus();
+      setHoyolabCheckin(ci);
+    } catch {
+      // ignore check-in status fetch errors
+    }
+  }, []);
+
   const refreshHoyolabNotes = useCallback(async (silent = true) => {
     setHoyolabSyncing(true);
     try {
-      const res = await fetchHoyolabNotes();
+      const [res, ci] = await Promise.all([
+        fetchHoyolabNotes(),
+        getHoyolabCheckinStatus().catch(() => null),
+      ]);
       setHoyolabNotes(res);
+      if (ci) setHoyolabCheckin(ci);
       if (res.error && !silent) {
         toast.error(res.error);
       } else if (!silent && res.connected) {
@@ -750,6 +870,135 @@ export default function App() {
     }
   }, []);
 
+  const refreshEndfieldNotes = useCallback(async (silent = true) => {
+    setEndfieldSyncing(true);
+    try {
+      const res = await fetchEndfieldNotes();
+      setEndfieldNotes(res);
+      if (res.error && !silent) {
+        toast.error(res.error);
+      } else if (!silent && res.connected) {
+        toast.success("Synced SKPort Endfield Notes");
+      }
+    } catch (err) {
+      if (!silent) {
+        toast.error(typeof err === "string" ? err : "Could not sync Endfield notes");
+      }
+    } finally {
+      setEndfieldSyncing(false);
+    }
+  }, []);
+
+  const refreshNikkeNotes = useCallback(async (silent = true) => {
+    setNikkeSyncing(true);
+    try {
+      const res = await fetchNikkeNotes();
+      setNikkeNotes(res);
+      if (res.error && !silent) {
+        toast.error(res.error);
+      } else if (!silent && res.connected) {
+        toast.success("Synced BlaBlaLink NIKKE profile");
+      }
+    } catch (err) {
+      if (!silent) {
+        toast.error(typeof err === "string" ? err : "Could not sync BlaBlaLink notes");
+      }
+    } finally {
+      setNikkeSyncing(false);
+    }
+  }, []);
+
+  const refreshArknightsNotes = useCallback(async (silent = true) => {
+    setArknightsSyncing(true);
+    try {
+      const res = await fetchArknightsNotes();
+      setArknightsNotes(res);
+      if (res.error && !silent) {
+        toast.error(res.error);
+      } else if (!silent && res.connected) {
+        toast.success("Synced Arknights Sanity & Base profile");
+      }
+    } catch (err) {
+      if (!silent) {
+        toast.error(typeof err === "string" ? err : "Could not sync Arknights notes");
+      }
+    } finally {
+      setArknightsSyncing(false);
+    }
+  }, []);
+
+  // Cross-device UI state sync (Desktop <-> Phone over Tailscale via %APPDATA%\Halcyon\ui_state.json)
+  useEffect(() => {
+    let active = true;
+    getUiState()
+      .then((saved) => {
+        if (!active) return;
+        if (saved && typeof saved === "object") {
+          if (Array.isArray(saved.widgets) && saved.widgets.length > 0) {
+            const norm = normalizeGridWidgets(saved.widgets);
+            setOverviewWidgets(norm);
+            localStorage.setItem(STORAGE_WIDGETS, JSON.stringify(norm));
+          }
+          if (Array.isArray(saved.enabledGames) && saved.enabledGames.length > 0) {
+            const g = saved.enabledGames as GameId[];
+            setEnabledGames(g);
+            localStorage.setItem(STORAGE_GAMES, JSON.stringify(g));
+          }
+          if (
+            saved.theme === "dark" ||
+            saved.theme === "light" ||
+            saved.theme === "system"
+          ) {
+            setTheme(saved.theme);
+            localStorage.setItem(STORAGE_THEME, saved.theme);
+          }
+          if (saved.prefs && typeof saved.prefs === "object") {
+            const merged = {
+              ...DEFAULT_APP_PREFERENCES,
+              ...(saved.prefs as Partial<AppPreferences>),
+            };
+            setPrefs(merged);
+            localStorage.setItem(STORAGE_PREFS, JSON.stringify(merged));
+          }
+          if (saved.collapsedGroups && typeof saved.collapsedGroups === "object") {
+            const cg = saved.collapsedGroups as Record<string, boolean>;
+            setCollapsedGroups(cg);
+            localStorage.setItem(STORAGE_COLLAPSED, JSON.stringify(cg));
+          }
+          if (saved.shortcuts && typeof saved.shortcuts === "object") {
+            const sc = {
+              ...getDefaultShortcuts(),
+              ...(saved.shortcuts as Partial<ShortcutMap>),
+            };
+            setShortcuts(sc);
+            saveShortcuts(sc);
+          }
+        }
+        uiStateHydratedRef.current = true;
+      })
+      .catch(() => {
+        uiStateHydratedRef.current = true;
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!uiStateHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      saveUiState({
+        widgets: overviewWidgets,
+        enabledGames,
+        theme,
+        prefs,
+        collapsedGroups,
+        shortcuts,
+      }).catch(() => {});
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [overviewWidgets, enabledGames, theme, prefs, collapsedGroups, shortcuts]);
+
   const refreshData = useCallback(async () => {
     try {
       const [
@@ -760,6 +1009,9 @@ export default function App() {
         status,
         autoStatus,
         hoyoStatus,
+        efStatus,
+        nkStatus,
+        akStatus,
         routineList,
         activeRout,
       ] = await Promise.all([
@@ -770,6 +1022,9 @@ export default function App() {
         getRunnerStatus(),
         getAutostartStatus(),
         getHoyolabStatus(),
+        getEndfieldStatus(),
+        getNikkeStatus(),
+        getArknightsStatus(),
         listRoutines(),
         getActiveRoutine(),
       ]);
@@ -780,15 +1035,32 @@ export default function App() {
       setActiveRunGame(status?.game ?? null);
       setAutostartState(autoStatus);
       setHoyolabStatus(hoyoStatus);
+      setEndfieldStatus(efStatus);
+      setNikkeStatus(nkStatus);
+      setArknightsStatus(akStatus);
       setRoutines(routineList);
       setActiveRoutineId(activeRout?.routineId ?? null);
       if (hoyoStatus.connected) {
         refreshHoyolabNotes(true);
       }
+      if (efStatus.connected) {
+        refreshEndfieldNotes(true);
+      }
+      if (nkStatus.connected) {
+        refreshNikkeNotes(true);
+      }
+      if (akStatus.connected) {
+        refreshArknightsNotes(true);
+      }
     } finally {
       setInitialLoading(false);
     }
-  }, [refreshHoyolabNotes]);
+  }, [
+    refreshHoyolabNotes,
+    refreshEndfieldNotes,
+    refreshNikkeNotes,
+    refreshArknightsNotes,
+  ]);
 
   const handleToggleAutostart = async (enabled: boolean) => {
     try {
@@ -833,14 +1105,341 @@ export default function App() {
     }
   };
 
+  const handleLaunchGame = async (target: GameId) => {
+    try {
+      const msg = await launchGame(target);
+      toast.success(msg);
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : `Could not launch ${GAMES[target].name}`);
+    }
+  };
+
   const handleDisconnectHoyolab = async () => {
     try {
       await disconnectHoyolab();
       setHoyolabStatus({ connected: false, accounts: [], selected_uids: {} });
       setHoyolabNotes(null);
+      setHoyolabCheckin(null);
       toast.message("Disconnected HoYoLAB");
     } catch (err) {
       toast.error(typeof err === "string" ? err : "Could not disconnect HoYoLAB");
+    }
+  };
+
+  const handleConnectEndfield = async (token: string) => {
+    try {
+      const st = await saveEndfieldToken(token);
+      setEndfieldStatus(st);
+      toast.success(
+        `Connected SKPort (${st.accounts.length} Endfield role${st.accounts.length === 1 ? "" : "s"})`
+      );
+      refreshEndfieldNotes(true);
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : "Could not connect SKPort");
+      throw err;
+    }
+  };
+
+  const handleSelectEndfieldAccount = async (roleId: string) => {
+    try {
+      const st = await setEndfieldAccount(roleId);
+      setEndfieldStatus(st);
+      toast.success(`Switched Endfield role to UID ${roleId}`);
+      refreshEndfieldNotes(true);
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : "Could not switch Endfield role");
+    }
+  };
+
+  const handleDisconnectEndfield = async () => {
+    try {
+      await disconnectEndfield();
+      setEndfieldStatus({ connected: false, accounts: [], selected_role_id: null });
+      setEndfieldNotes(null);
+      toast.message("Disconnected SKPort");
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : "Could not disconnect SKPort");
+    }
+  };
+
+  const handleClaimHoyolabCheckin = async (
+    game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero"
+  ) => {
+    setClaimingCheckinGame(game);
+    try {
+      const res = await claimHoyolabCheckin(game);
+      if (res.already_claimed) {
+        toast.message(`${GAMES[game].shortName}: ${res.message}`);
+      } else {
+        toast.success(`${GAMES[game].shortName}: ${res.message}`);
+      }
+      await refreshHoyolabCheckin();
+    } catch (err) {
+      toast.error(
+        typeof err === "string"
+          ? err
+          : `${GAMES[game].shortName} check-in failed`
+      );
+    } finally {
+      setClaimingCheckinGame(null);
+    }
+  };
+
+  const handleClaimEndfieldAttendance = async () => {
+    setClaimingCheckinGame("Endfield");
+    try {
+      const res = await claimEndfieldAttendance();
+      if (res.already_claimed) {
+        toast.message(res.message);
+      } else {
+        toast.success(res.message);
+      }
+      refreshEndfieldNotes(true);
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : "SKPort daily check-in failed");
+    } finally {
+      setClaimingCheckinGame(null);
+    }
+  };
+
+  const handleClaimAllCheckins = async () => {
+    setClaimingCheckinGame("All");
+    const claimed: string[] = [];
+    const errors: string[] = [];
+    try {
+      const hoyoTargets: Array<{
+        game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero";
+        signed: boolean;
+        present: boolean;
+      }> = [
+        {
+          game: "GenshinImpact",
+          present: Boolean(hoyolabCheckin?.connected && hoyolabCheckin.genshin),
+          signed: Boolean(hoyolabCheckin?.genshin?.signed),
+        },
+        {
+          game: "StarRail",
+          present: Boolean(hoyolabCheckin?.connected && hoyolabCheckin.star_rail),
+          signed: Boolean(hoyolabCheckin?.star_rail?.signed),
+        },
+        {
+          game: "ZenlessZoneZero",
+          present: Boolean(hoyolabCheckin?.connected && hoyolabCheckin.zzz),
+          signed: Boolean(hoyolabCheckin?.zzz?.signed),
+        },
+      ];
+
+      for (const t of hoyoTargets) {
+        if (!t.present || t.signed) continue;
+        try {
+          await claimHoyolabCheckin(t.game);
+          claimed.push(GAMES[t.game].shortName);
+        } catch (err) {
+          errors.push(
+            `${GAMES[t.game].shortName}: ${typeof err === "string" ? err : "failed"}`
+          );
+        }
+      }
+
+      if (endfieldNotes?.connected && endfieldNotes.note && !endfieldNotes.note.attendance_done) {
+        try {
+          await claimEndfieldAttendance();
+          claimed.push("Endfield");
+        } catch (err) {
+          errors.push(`Endfield: ${typeof err === "string" ? err : "failed"}`);
+        }
+      }
+
+      if (claimed.length > 0) {
+        toast.success(`Claimed daily web check-ins: ${claimed.join(", ")}`);
+      } else if (errors.length === 0) {
+        toast.message("All connected daily check-ins are already claimed today");
+      }
+      if (errors.length > 0) {
+        toast.warning(errors[0]);
+      }
+
+      await Promise.all([
+        hoyolabStatus?.connected ? refreshHoyolabCheckin() : Promise.resolve(),
+        endfieldStatus?.connected ? refreshEndfieldNotes(true) : Promise.resolve(),
+      ]);
+    } finally {
+      setClaimingCheckinGame(null);
+    }
+  };
+
+  // Optional once-per-day auto-claim for connected HoYoLAB & SKPort web check-ins
+  const autoClaimingRef = useRef(false);
+  useEffect(() => {
+    if (!prefs.autoClaimDailyCheckins || autoClaimingRef.current) return;
+    const now = new Date();
+    const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+      2,
+      "0"
+    )}-${String(now.getDate()).padStart(2, "0")}`;
+    if (localStorage.getItem("halcyon.autocheckin.date") === todayKey) return;
+
+    const pendingHoyo: Array<"GenshinImpact" | "StarRail" | "ZenlessZoneZero"> = [];
+    if (hoyolabCheckin?.connected) {
+      if (hoyolabCheckin.genshin && !hoyolabCheckin.genshin.signed)
+        pendingHoyo.push("GenshinImpact");
+      if (hoyolabCheckin.star_rail && !hoyolabCheckin.star_rail.signed)
+        pendingHoyo.push("StarRail");
+      if (hoyolabCheckin.zzz && !hoyolabCheckin.zzz.signed)
+        pendingHoyo.push("ZenlessZoneZero");
+    }
+    const pendingEndfield = Boolean(
+      endfieldNotes?.connected &&
+        endfieldNotes.note &&
+        !endfieldNotes.note.attendance_done
+    );
+
+    if (pendingHoyo.length === 0 && !pendingEndfield) return;
+
+    autoClaimingRef.current = true;
+    localStorage.setItem("halcyon.autocheckin.date", todayKey);
+    (async () => {
+      const done: string[] = [];
+      for (const g of pendingHoyo) {
+        try {
+          await claimHoyolabCheckin(g);
+          done.push(GAMES[g].shortName);
+        } catch {
+          // ignore silent background failure
+        }
+      }
+      if (pendingEndfield) {
+        try {
+          await claimEndfieldAttendance();
+          done.push("Endfield");
+        } catch {
+          // ignore
+        }
+      }
+      if (done.length > 0) {
+        pushNotification(
+          `Auto-claimed daily check-ins (${done.join(", ")})`,
+          "success"
+        );
+        if (pendingHoyo.length > 0) await refreshHoyolabCheckin();
+        if (pendingEndfield) refreshEndfieldNotes(true);
+      }
+      autoClaimingRef.current = false;
+    })();
+  }, [
+    prefs.autoClaimDailyCheckins,
+    hoyolabCheckin,
+    endfieldNotes,
+    pushNotification,
+    refreshHoyolabCheckin,
+    refreshEndfieldNotes,
+  ]);
+
+  const handlePeekScreen = useCallback(async () => {
+    if (peekingScreen) return;
+    setPeekingScreen(true);
+    try {
+      const src = await captureDesktopScreenBase64();
+      const nowLabel = new Date().toLocaleTimeString([], {
+        hour: "numeric",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+      setLightbox({
+        src,
+        label: "Live PC Screen",
+        items: [{ src, label: "Live PC Screen", timestamp: `Captured ${nowLabel}` }],
+        initialIndex: 0,
+        isLiveScreen: true,
+      });
+    } catch (err) {
+      toast.error(
+        typeof err === "string" ? err : "Could not capture PC screen"
+      );
+    } finally {
+      setPeekingScreen(false);
+    }
+  }, [peekingScreen]);
+
+  const handleConnectNikke = async (cookie: string) => {
+    try {
+      const st = await saveNikkeCookie(cookie);
+      setNikkeStatus(st);
+      toast.success(
+        `Connected BlaBlaLink${st.account?.nickname ? ` (${st.account.nickname})` : ""}`
+      );
+      refreshNikkeNotes(true);
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : "Could not connect BlaBlaLink");
+      throw err;
+    }
+  };
+
+  const handleDisconnectNikke = async () => {
+    try {
+      await disconnectNikke();
+      setNikkeStatus({ connected: false, account: null });
+      setNikkeNotes(null);
+      toast.message("Disconnected BlaBlaLink");
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : "Could not disconnect BlaBlaLink");
+    }
+  };
+
+  const handleSendArknightsCode = async (email: string, server: string) => {
+    try {
+      await sendArknightsEmailCode(email, server);
+      toast.success(`Verification code sent to ${email}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+  };
+
+  const handleVerifyArknightsCode = async (
+    email: string,
+    code: string,
+    server: string
+  ) => {
+    try {
+      const st = await verifyArknightsEmailCode(email, code, server);
+      setArknightsStatus(st);
+      toast.success(
+        `Connected Arknights${st.account?.nickname ? ` (${st.account.nickname})` : ""}`
+      );
+      refreshArknightsNotes(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+  };
+
+  const handleSaveArknightsToken = async (
+    channelUid: string,
+    token: string,
+    server: string
+  ) => {
+    try {
+      const st = await saveArknightsToken(channelUid, token, server);
+      setArknightsStatus(st);
+      toast.success(
+        `Connected Arknights${st.account?.nickname ? ` (${st.account.nickname})` : ""}`
+      );
+      refreshArknightsNotes(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+  };
+
+  const handleDisconnectArknights = async () => {
+    try {
+      await disconnectArknights();
+      setArknightsStatus({ connected: false, account: null });
+      setArknightsNotes(null);
+      toast.message("Disconnected Arknights");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -854,6 +1453,28 @@ export default function App() {
     }, 15 * 60 * 1000);
     return () => window.clearInterval(id);
   }, [hoyolabStatus?.connected, refreshHoyolabNotes]);
+
+  // Periodic gentle SKPort sync every 15 minutes when connected
+  useEffect(() => {
+    if (!endfieldStatus?.connected) return;
+    const id = window.setInterval(() => {
+      if (!document.hidden) {
+        refreshEndfieldNotes(true);
+      }
+    }, 15 * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [endfieldStatus?.connected, refreshEndfieldNotes]);
+
+  // Periodic gentle BlaBlaLink sync every 15 minutes when connected
+  useEffect(() => {
+    if (!nikkeStatus?.connected) return;
+    const id = window.setInterval(() => {
+      if (!document.hidden) {
+        refreshNikkeNotes(true);
+      }
+    }, 15 * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [nikkeStatus?.connected, refreshNikkeNotes]);
 
   useEffect(() => {
     refreshData();
@@ -982,31 +1603,50 @@ export default function App() {
   const handleCompleteOnboarding = (selected: GameId[]) => {
     localStorage.setItem(STORAGE_ONBOARDED, "true");
     localStorage.setItem(STORAGE_GAMES, JSON.stringify(selected));
-    const perW = selected.length === 1 ? 6 : selected.length === 2 ? 3 : 2;
+    const colsPerRow = selected.length === 1 ? 1 : selected.length === 2 ? 2 : 3;
+    const perW = 6 / colsPerRow;
+    const gameRows = Math.max(1, Math.ceil(selected.length / colsPerRow));
     const seededWidgets: OverviewWidgetInstance[] = [
       ...selected.map((g, i) => ({
-        id: (g === "GenshinImpact"
-          ? "game_genshin"
-          : g === "StarRail"
-          ? "game_hsr"
-          : "game_zzz") as OverviewWidgetInstance["id"],
-        x: i * perW,
-        y: 0,
+        id: gameIdToWidgetId(g),
+        x: (i % colsPerRow) * perW,
+        y: Math.floor(i / colsPerRow),
         w: perW,
         h: 1,
       })),
-      { id: "quick_routines", x: 0, y: 1, w: 3, h: 1 },
-      { id: "reset_countdowns", x: 3, y: 1, w: 3, h: 1 },
-      { id: "captures", x: 0, y: 2, w: 6, h: 1 },
-      { id: "recent_runs", x: 0, y: 3, w: 6, h: 2 },
+      { id: "quick_routines", x: 0, y: gameRows, w: 3, h: 1 },
+      { id: "reset_countdowns", x: 3, y: gameRows, w: 3, h: 1 },
+      { id: "captures", x: 0, y: gameRows + 1, w: 6, h: 1 },
+      { id: "recent_runs", x: 0, y: gameRows + 2, w: 6, h: 2 },
     ];
     localStorage.setItem(STORAGE_WIDGETS, JSON.stringify(seededWidgets));
     setEnabledGames(selected);
     setOverviewWidgets(seededWidgets);
     setOnboarded(true);
     setPage("overview");
+    if (effectiveVisualPrefs.enableAnimations) {
+      triggerDashboardArrive();
+    }
     refreshData();
   };
+
+  // Cold-launch boot veil: dissolves smoothly once initial scan settles (min 420ms, max 950ms)
+  useEffect(() => {
+    if (bootVeil !== "visible") return;
+    const dismiss = () => {
+      setBootVeil("fading");
+      triggerDashboardArrive();
+      window.setTimeout(() => setBootVeil("hidden"), 320);
+    };
+    const elapsed = Date.now() - bootMountedAtRef.current;
+    if (!initialLoading) {
+      const wait = Math.max(0, 420 - elapsed);
+      const t = window.setTimeout(dismiss, wait);
+      return () => window.clearTimeout(t);
+    }
+    const maxTimer = window.setTimeout(dismiss, Math.max(120, 950 - elapsed));
+    return () => window.clearTimeout(maxTimer);
+  }, [bootVeil, initialLoading, triggerDashboardArrive]);
 
   const handleReplayOnboarding = () => {
     setOnboarded(false);
@@ -1303,7 +1943,7 @@ export default function App() {
 
   return (
     <VisualPrefsContext.Provider value={effectiveVisualPrefs}>
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <Toaster
         theme={resolvedTheme}
         position="bottom-right"
@@ -1329,6 +1969,8 @@ export default function App() {
         showThemeToggle={prefs.showThemeToggleInTitlebar}
         minimizeToTrayOnClose={prefs.minimizeToTrayOnClose}
         showNavControls={onboarded}
+        minimalOverlay={!onboarded}
+        animateArrive={onboarded && dashboardArrive}
         sidebarOpen={sidebarOpen}
         canGoBack={canGoBack}
         canGoForward={canGoForward}
@@ -1343,6 +1985,8 @@ export default function App() {
         onGoBack={handleGoBack}
         onGoForward={handleGoForward}
         onToggleTheme={handleToggleTheme}
+        onPeekScreen={onboarded ? handlePeekScreen : undefined}
+        peekingScreen={peekingScreen}
         onClickBrand={() => {
           if (onboarded) setPage("overview");
         }}
@@ -1371,7 +2015,8 @@ export default function App() {
           <aside
             className={cn(
               "sidebar-shell relative shrink-0 overflow-hidden border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]",
-              sidebarOpen ? "w-[232px]" : "w-[56px]"
+              sidebarOpen ? "w-[232px]" : "w-[56px]",
+              dashboardArrive ? "animate-sidebar-arrive" : ""
             )}
           >
             {/* Organic Ask-style dithered texture at the bottom of the sidebar */}
@@ -1465,6 +2110,12 @@ export default function App() {
                         ? "GI"
                         : game.id === "StarRail"
                         ? "SR"
+                        : game.id === "Endfield"
+                        ? "EF"
+                        : game.id === "Arknights"
+                        ? "AK"
+                        : game.id === "Nikke"
+                        ? "NK"
                         : "ZZ";
 
                     return (
@@ -1955,13 +2606,26 @@ export default function App() {
                 widgets={overviewWidgets}
                 onChangeWidgets={handleChangeWidgets}
                 initialLoading={initialLoading}
+                animateEntrance={dashboardArrive}
                 scan={scan}
                 updates={updates}
                 history={history}
                 schedule={schedule}
                 hoyolabNotes={hoyolabNotes}
+                hoyolabCheckin={hoyolabCheckin}
+                claimingCheckinGame={claimingCheckinGame}
+                onClaimHoyolabCheckin={handleClaimHoyolabCheckin}
+                onClaimEndfieldAttendance={handleClaimEndfieldAttendance}
+                onClaimAllCheckins={handleClaimAllCheckins}
                 hoyolabSyncing={hoyolabSyncing}
                 onRefreshHoyolab={() => refreshHoyolabNotes(false)}
+                endfieldNotes={endfieldNotes}
+                endfieldSyncing={endfieldSyncing}
+                onRefreshEndfield={() => refreshEndfieldNotes(false)}
+                nikkeNotes={nikkeNotes}
+                arknightsNotes={arknightsNotes}
+                arknightsSyncing={arknightsSyncing}
+                onRefreshArknights={() => refreshArknightsNotes(false)}
                 routines={routines}
                 activeRunGame={activeRunGame}
                 logs={logs}
@@ -2004,17 +2668,33 @@ export default function App() {
 
             {(page === "GenshinImpact" ||
               page === "StarRail" ||
-              page === "ZenlessZoneZero") && (
+              page === "ZenlessZoneZero" ||
+              page === "Endfield" ||
+              page === "Arknights" ||
+              page === "Nikke") && (
               <GameDetailView
                 gameId={page}
                 scan={scan}
                 history={history}
                 hoyolabNotes={hoyolabNotes}
+                hoyolabCheckin={hoyolabCheckin}
+                onClaimHoyolabCheckin={handleClaimHoyolabCheckin}
                 hoyolabSyncing={hoyolabSyncing}
                 onRefreshHoyolab={() => refreshHoyolabNotes(false)}
+                endfieldNotes={endfieldNotes}
+                endfieldSyncing={endfieldSyncing}
+                onRefreshEndfield={() => refreshEndfieldNotes(false)}
+                onClaimEndfieldAttendance={handleClaimEndfieldAttendance}
+                nikkeNotes={nikkeNotes}
+                nikkeSyncing={nikkeSyncing}
+                onRefreshNikke={() => refreshNikkeNotes(false)}
+                arknightsNotes={arknightsNotes}
+                arknightsSyncing={arknightsSyncing}
+                onRefreshArknights={() => refreshArknightsNotes(false)}
                 activeRunGame={activeRunGame}
                 logs={logs}
                 onRun={handleRun}
+                onLaunchGame={handleLaunchGame}
                 onStop={handleStop}
                 onOpenScreenshot={(src, label, filePath, gallery) =>
                   setLightbox({
@@ -2091,6 +2771,25 @@ export default function App() {
                 onSelectHoyolabAccount={handleSelectHoyolabAccount}
                 onDisconnectHoyolab={handleDisconnectHoyolab}
                 onRefreshHoyolab={() => refreshHoyolabNotes(false)}
+                endfieldStatus={endfieldStatus}
+                endfieldSyncing={endfieldSyncing}
+                onConnectEndfield={handleConnectEndfield}
+                onSelectEndfieldAccount={handleSelectEndfieldAccount}
+                onDisconnectEndfield={handleDisconnectEndfield}
+                onRefreshEndfield={() => refreshEndfieldNotes(false)}
+                onClaimEndfieldAttendance={handleClaimEndfieldAttendance}
+                nikkeStatus={nikkeStatus}
+                nikkeSyncing={nikkeSyncing}
+                onConnectNikke={handleConnectNikke}
+                onDisconnectNikke={handleDisconnectNikke}
+                onRefreshNikke={() => refreshNikkeNotes(false)}
+                arknightsStatus={arknightsStatus}
+                arknightsSyncing={arknightsSyncing}
+                onSendArknightsCode={handleSendArknightsCode}
+                onVerifyArknightsCode={handleVerifyArknightsCode}
+                onSaveArknightsToken={handleSaveArknightsToken}
+                onDisconnectArknights={handleDisconnectArknights}
+                onRefreshArknights={() => refreshArknightsNotes(false)}
                 onScheduleUpdated={setSchedule}
                 onRefreshScan={() => {
                   refreshData();
@@ -2126,6 +2825,9 @@ export default function App() {
               : undefined
           }
           hoyolabNotes={hoyolabNotes}
+          endfieldNotes={endfieldNotes}
+          nikkeNotes={nikkeNotes}
+          arknightsNotes={arknightsNotes}
           isRunning={
             hoveredGame.kind === "active" &&
             (activeRunGame === hoveredGame.id || activeRunGame === "All")
@@ -2239,8 +2941,45 @@ export default function App() {
           filePath={lightbox.filePath}
           items={lightbox.items}
           initialIndex={lightbox.initialIndex}
+          onRefreshLive={
+            lightbox.isLiveScreen
+              ? async () => {
+                  try {
+                    return await captureDesktopScreenBase64();
+                  } catch (err) {
+                    toast.error(
+                      typeof err === "string"
+                        ? err
+                        : "Could not refresh PC screen"
+                    );
+                    return null;
+                  }
+                }
+              : undefined
+          }
           onClose={() => setLightbox(null)}
         />
+      )}
+
+      {/* Cold-launch boot veil (brief Halcyon orbital pulse dissolving into the dashboard) */}
+      {bootVeil !== "hidden" && (
+        <div
+          aria-hidden="true"
+          className={cn(
+            "fixed inset-0 z-[90] flex items-center justify-center bg-[var(--bg-canvas)] transition-opacity duration-300 ease-[var(--ease-out)]",
+            bootVeil === "fading" ? "opacity-0 pointer-events-none" : "opacity-100"
+          )}
+        >
+          <div className="relative flex flex-col items-center">
+            <span
+              className="boot-veil-ring pointer-events-none absolute -inset-6 rounded-full border border-[rgba(224,226,236,0.32)]"
+              style={{ borderRadius: "50%" }}
+            />
+            <div className="boot-veil-logo">
+              <HalcyonLogo size={54} />
+            </div>
+          </div>
+        </div>
       )}
     </div>
     </VisualPrefsContext.Provider>

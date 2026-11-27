@@ -59,6 +59,8 @@ import {
   type RoutineIconId,
 } from "../lib/routineIcons";
 import {
+  ARKNIGHTS_STAGES,
+  ENDFIELD_PRESETS,
   GENSHIN_DOMAINS,
   HSR_INSTANCE_TYPES,
   HSR_STAGES_BY_TYPE,
@@ -77,7 +79,10 @@ import {
   saveRoutine,
   syncRoutineSchedule,
   type BetterGiSettings,
+  type MaaEndSettings,
+  type MaaSettings,
   type March7thSettings,
+  type NkasSettings,
   type NodeStateEvent,
   type OneDragonSettings,
   type RoutineDocument,
@@ -103,6 +108,9 @@ interface LoadedBotConfigs {
   GenshinImpact: BetterGiSettings | null;
   StarRail: March7thSettings | null;
   ZenlessZoneZero: OneDragonSettings | null;
+  Endfield: MaaEndSettings | null;
+  Arknights: MaaSettings | null;
+  Nikke: NkasSettings | null;
 }
 
 interface EffectiveStepTask {
@@ -312,6 +320,136 @@ function computeEffectiveGameSummary(
       primaryTarget,
       primarySublabel,
       targetOverridden,
+      tasks,
+    };
+  }
+
+  if (gameId === "Endfield") {
+    const cfg = configs.Endfield;
+    const presetOverridden = "preset" in overrides;
+    const presetVal = presetOverridden
+      ? String(overrides.preset ?? "DailyFull")
+      : cfg?.preset ?? "DailyFull";
+    const presetLabel =
+      ENDFIELD_PRESETS.find((p) => p.value === presetVal)?.label ?? presetVal;
+
+    const boolFor = (key: keyof MaaEndSettings, fallback: boolean) => {
+      const ov = key in overrides;
+      const val = ov ? Boolean(overrides[key]) : Boolean(cfg?.[key] ?? fallback);
+      return { ov, val };
+    };
+
+    const ps = boolFor("protocol_space", true);
+    const ess = boolFor("auto_essence", false);
+    const dij = boolFor("dijiang_rewards", true);
+    const del = boolFor("delivery_jobs", true);
+    const chk = boolFor("auto_check_in", true);
+
+    if (ps.val) tasks.push({ label: "Protocol Space", overridden: ps.ov, tone: "on" });
+    else if (ps.ov) tasks.push({ label: "Skip Protocol Space", overridden: true, tone: "off" });
+
+    if (ess.val) tasks.push({ label: "+ Auto Essence", overridden: ess.ov, tone: "on" });
+    else if (ess.ov) tasks.push({ label: "Skip Essence", overridden: true, tone: "off" });
+
+    if (dij.val) tasks.push({ label: "Dijiang", overridden: dij.ov, tone: "on" });
+    else if (dij.ov) tasks.push({ label: "Skip Dijiang", overridden: true, tone: "off" });
+
+    if (del.val) tasks.push({ label: "Deliveries", overridden: del.ov, tone: "on" });
+    else if (del.ov) tasks.push({ label: "Skip Deliveries", overridden: true, tone: "off" });
+
+    if (chk.val) tasks.push({ label: "SKPort Check-in", overridden: chk.ov, tone: "on" });
+    else if (chk.ov) tasks.push({ label: "Skip Check-in", overridden: true, tone: "off" });
+
+    tasks.sort((a, b) => Number(b.overridden) - Number(a.overridden));
+
+    return {
+      primaryTarget: `Preset: ${presetLabel}`,
+      primarySublabel: presetOverridden ? "MaaEnd Preset" : undefined,
+      targetOverridden: presetOverridden,
+      tasks,
+    };
+  }
+
+  if (gameId === "Arknights") {
+    const cfg = configs.Arknights;
+    const stageOverridden = "stage" in overrides;
+    const stageVal = stageOverridden
+      ? String(overrides.stage ?? "1-7")
+      : cfg?.stage ?? "1-7";
+    const stageLabel =
+      ARKNIGHTS_STAGES.find((s) => s.value === stageVal)?.label ?? stageVal;
+
+    const boolFor = (key: keyof MaaSettings, fallback: boolean) => {
+      const ov = key in overrides;
+      const val = ov ? Boolean(overrides[key]) : Boolean(cfg?.[key] ?? fallback);
+      return { ov, val };
+    };
+
+    const fight = boolFor("startup_auto_fight", true);
+    const recruit = boolFor("auto_recruit", true);
+    const infra = boolFor("infra_auto_shift", true);
+    const mall = boolFor("mall_credit_fight", true);
+    const rogue = boolFor("roguelike_enable", false);
+
+    if (fight.val) tasks.push({ label: "Auto-fight", overridden: fight.ov, tone: "on" });
+    else if (fight.ov) tasks.push({ label: "Skip Fight", overridden: true, tone: "off" });
+
+    if (recruit.val) tasks.push({ label: "Recruit", overridden: recruit.ov, tone: "on" });
+    else if (recruit.ov) tasks.push({ label: "Skip Recruit", overridden: true, tone: "off" });
+
+    if (infra.val) tasks.push({ label: "Base Shift", overridden: infra.ov, tone: "on" });
+    else if (infra.ov) tasks.push({ label: "Skip Base", overridden: true, tone: "off" });
+
+    if (mall.val) tasks.push({ label: "Credit Store", overridden: mall.ov, tone: "on" });
+    else if (mall.ov) tasks.push({ label: "Skip Store", overridden: true, tone: "off" });
+
+    if (rogue.val) tasks.push({ label: "+ Integrated Strat.", overridden: rogue.ov, tone: "on" });
+    else if (rogue.ov) tasks.push({ label: "Skip IS", overridden: true, tone: "off" });
+
+    tasks.sort((a, b) => Number(b.overridden) - Number(a.overridden));
+
+    return {
+      primaryTarget: `Stage: ${stageLabel}`,
+      primarySublabel: stageOverridden ? "MAA Stage" : undefined,
+      targetOverridden: stageOverridden,
+      tasks,
+    };
+  }
+
+  if (gameId === "Nikke") {
+    const cfg = configs.Nikke;
+    const boolFor = (key: keyof NkasSettings, fallback: boolean) => {
+      const ov = key in overrides;
+      const val = ov ? Boolean(overrides[key]) : Boolean(cfg?.[key] ?? fallback);
+      return { ov, val };
+    };
+
+    const outpost = boolFor("outpost_reward", true);
+    const sim = boolFor("simulation_room", true);
+    const inter = boolFor("interception", true);
+    const arena = boolFor("rookie_arena", true);
+    const advise = boolFor("advise", true);
+
+    if (outpost.val) tasks.push({ label: "Outpost", overridden: outpost.ov, tone: "on" });
+    else if (outpost.ov) tasks.push({ label: "Skip Outpost", overridden: true, tone: "off" });
+
+    if (sim.val) tasks.push({ label: "Sim Room", overridden: sim.ov, tone: "on" });
+    else if (sim.ov) tasks.push({ label: "Skip Sim Room", overridden: true, tone: "off" });
+
+    if (inter.val) tasks.push({ label: "Interception", overridden: inter.ov, tone: "on" });
+    else if (inter.ov) tasks.push({ label: "Skip Interception", overridden: true, tone: "off" });
+
+    if (arena.val) tasks.push({ label: "Arena", overridden: arena.ov, tone: "on" });
+    else if (arena.ov) tasks.push({ label: "Skip Arena", overridden: true, tone: "off" });
+
+    if (advise.val) tasks.push({ label: "Advise", overridden: advise.ov, tone: "on" });
+    else if (advise.ov) tasks.push({ label: "Skip Advise", overridden: true, tone: "off" });
+
+    tasks.sort((a, b) => Number(b.overridden) - Number(a.overridden));
+
+    return {
+      primaryTarget: "Daily Ark & Outpost",
+      targetOverridden: false,
       tasks,
     };
   }
@@ -557,6 +695,8 @@ function ConditionNodeCard({ data, selected }: NodeProps) {
       ? "Resin"
       : gameId === "StarRail"
       ? "TB Power"
+      : gameId === "Endfield" || gameId === "Arknights"
+      ? "Sanity"
       : "Battery";
 
   const summary =
@@ -596,7 +736,7 @@ function ConditionNodeCard({ data, selected }: NodeProps) {
           {condType === "day_of_week"
             ? "Day of week"
             : condType === "stamina"
-            ? "HoYoLAB Stamina"
+            ? "Stamina / Sanity"
             : "Bot installed"}
         </div>
         <div className="font-mono-tech text-[10.5px] text-[var(--text-muted)] truncate">
@@ -1022,7 +1162,7 @@ function RoutinesEditorInner({
   schedule,
   onScheduleUpdated,
 }: RoutinesViewProps) {
-  const { fitView } = useReactFlow();
+  const { fitView, setCenter, getZoom } = useReactFlow();
   const [activeSubTab, setActiveSubTab] = useState<"builder" | "schedule">("builder");
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const switcherRef = useRef<HTMLDivElement | null>(null);
@@ -1032,6 +1172,9 @@ function RoutinesEditorInner({
     GenshinImpact: null,
     StarRail: null,
     ZenlessZoneZero: null,
+    Endfield: null,
+    Arknights: null,
+    Nikke: null,
   });
 
   const [selectedRoutineId, setSelectedRoutineId] = useState<string>(
@@ -1062,12 +1205,18 @@ function RoutinesEditorInner({
       getBotConfig<BetterGiSettings>("GenshinImpact").catch(() => null),
       getBotConfig<March7thSettings>("StarRail").catch(() => null),
       getBotConfig<OneDragonSettings>("ZenlessZoneZero").catch(() => null),
-    ]).then(([gi, hsr, zzz]) => {
+      getBotConfig<MaaEndSettings>("Endfield").catch(() => null),
+      getBotConfig<MaaSettings>("Arknights").catch(() => null),
+      getBotConfig<NkasSettings>("Nikke").catch(() => null),
+    ]).then(([gi, hsr, zzz, ef, ak, nk]) => {
       if (!active) return;
       setBotConfigs({
         GenshinImpact: gi?.settings ?? null,
         StarRail: hsr?.settings ?? null,
         ZenlessZoneZero: zzz?.settings ?? null,
+        Endfield: ef?.settings ?? null,
+        Arknights: ak?.settings ?? null,
+        Nikke: nk?.settings ?? null,
       });
     });
     return () => {
@@ -1489,7 +1638,29 @@ function RoutinesEditorInner({
   };
 
   const handleAddNode = (type: "game" | "condition" | "action") => {
-    const maxX = nodes.reduce((m, n) => Math.max(m, n.position.x), 40);
+    const selectedAnchor = selectedNodeId
+      ? nodes.find((n) => n.id === selectedNodeId)
+      : undefined;
+    const rightmost = nodes.reduce<Node | null>(
+      (best, n) => (!best || n.position.x > best.position.x ? n : best),
+      null
+    );
+    const anchor = selectedAnchor ?? rightmost;
+    let posX = anchor ? anchor.position.x + 310 : 320;
+    let posY = anchor ? anchor.position.y : 150;
+
+    // Nudge downward slightly if another node already occupies the exact spot
+    let guard = 0;
+    while (
+      guard < 8 &&
+      nodes.some(
+        (n) => Math.abs(n.position.x - posX) < 90 && Math.abs(n.position.y - posY) < 70
+      )
+    ) {
+      posY += 92;
+      guard += 1;
+    }
+
     const id = `${type}-${Date.now().toString(36).slice(-4)}`;
     const data =
       type === "game"
@@ -1507,40 +1678,56 @@ function RoutinesEditorInner({
     const newNode: Node = {
       id,
       type,
-      position: { x: maxX + 295, y: 150 },
+      position: { x: posX, y: posY },
       data,
     };
     setNodes((nds) => [...nds, newNode]);
     setSelectedNodeId(id);
     setDirty(true);
-    window.setTimeout(
-      () => fitView({ padding: 0.14, maxZoom: 1.05, duration: 220 }),
-      40
-    );
+    window.setTimeout(() => {
+      const targetZoom = Math.min(1.15, Math.max(getZoom(), 0.92));
+      setCenter(posX + 130, posY + 75, { zoom: targetZoom, duration: 300 });
+    }, 45);
   };
 
   const handleAutoLayout = () => {
     const trigger = nodes.find((n) => n.type === "trigger") ?? nodes[0];
     if (!trigger) return;
 
-    // Topological BFS ordering starting from trigger
-    const order: string[] = [];
-    const layerOf = new Map<string, number>();
-    const queue: string[] = [trigger.id];
-    layerOf.set(trigger.id, 0);
-
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
-      order.push(cur);
-      const curLayer = layerOf.get(cur) ?? 0;
-      for (const e of edges) {
-        if (e.source === cur && !layerOf.has(e.target)) {
-          layerOf.set(e.target, curLayer + 1);
-          queue.push(e.target);
-        }
-      }
+    // Build adjacency maps
+    const outgoing = new Map<string, string[]>();
+    const incoming = new Map<string, string[]>();
+    for (const n of nodes) {
+      outgoing.set(n.id, []);
+      incoming.set(n.id, []);
+    }
+    for (const e of edges) {
+      outgoing.get(e.source)?.push(e.target);
+      incoming.get(e.target)?.push(e.source);
     }
 
+    // Longest-path DAG layering from trigger (cycle-safe) so every edge flows forward cleanly
+    const layerOf = new Map<string, number>();
+    const order: string[] = [];
+    const seenOrder = new Set<string>();
+    const dfs = (id: string, depth: number, stack: Set<string>) => {
+      if (stack.has(id) || depth > 32) return;
+      const prev = layerOf.get(id);
+      if (prev !== undefined && prev >= depth) return;
+      layerOf.set(id, depth);
+      if (!seenOrder.has(id)) {
+        seenOrder.add(id);
+        order.push(id);
+      }
+      stack.add(id);
+      for (const nxt of outgoing.get(id) ?? []) {
+        dfs(nxt, depth + 1, stack);
+      }
+      stack.delete(id);
+    };
+    dfs(trigger.id, 0, new Set<string>());
+
+    // Append any disconnected nodes to a tidy trailing column
     let maxLayer = 0;
     for (const v of layerOf.values()) maxLayer = Math.max(maxLayer, v);
     for (const n of nodes) {
@@ -1562,34 +1749,83 @@ function RoutinesEditorInner({
       (arr) => arr.length === 1
     );
 
-    // For linear chains (>3 nodes), use a compact diagonal 2-row cascade so it fills the canvas at ~100% zoom!
-    const laidOut = nodes.map((n) => {
-      if (isLinearChain && order.length >= 4) {
-        const idx = order.indexOf(n.id);
-        const col = idx % 3;
-        const row = Math.floor(idx / 3);
-        return {
-          ...n,
-          position: {
-            x: 40 + col * 310 + row * 120,
-            y: 60 + row * 210 + col * 36,
-          },
-        };
+    const estHeight = (n: Node) => {
+      const measured = (n as Node & { measured?: { height?: number } }).measured?.height;
+      if (typeof measured === "number" && measured > 40) return measured;
+      if (n.type === "game") return 172;
+      if (n.type === "condition") return 142;
+      if (n.type === "action") return 126;
+      return 120;
+    };
+
+    const positions = new Map<string, { x: number; y: number }>();
+
+    if (isLinearChain) {
+      // Short chains (<= 4): crisp single horizontal row
+      // Longer chains (5+): clean aligned grid rows (zero crooked stagger, generous channel between rows)
+      const colsPerRow = order.length <= 4 ? order.length : order.length <= 6 ? 3 : 4;
+      const colGap = 328;
+      const rowGap = 248;
+      const startX = 48;
+      const startY = order.length <= 4 ? 150 : 64;
+
+      order.forEach((id, idx) => {
+        const col = idx % colsPerRow;
+        const row = Math.floor(idx / colsPerRow);
+        positions.set(id, {
+          x: startX + col * colGap,
+          y: startY + row * rowGap,
+        });
+      });
+    } else {
+      // Branching graph: barycenter sibling ordering + height-aware vertical centering
+      const sortedLayers = Array.from(byLayer.keys()).sort((a, b) => a - b);
+      const colGap = 344;
+      const vGap = 52;
+      const centerY = 250;
+
+      for (const layer of sortedLayers) {
+        const siblings = [...(byLayer.get(layer) ?? [])];
+        if (layer > 0 && siblings.length > 1) {
+          // Order siblings by average parent Y to eliminate edge crossings
+          siblings.sort((a, b) => {
+            const avgParentY = (node: Node) => {
+              const parents = incoming.get(node.id) ?? [];
+              const ys = parents
+                .map((pid) => positions.get(pid)?.y)
+                .filter((y): y is number => typeof y === "number");
+              if (ys.length === 0) return 0;
+              return ys.reduce((acc, y) => acc + y, 0) / ys.length;
+            };
+            return avgParentY(a) - avgParentY(b);
+          });
+        }
+
+        const heights = siblings.map(estHeight);
+        const totalH =
+          heights.reduce((sum, h) => sum + h, 0) +
+          Math.max(0, siblings.length - 1) * vGap;
+        let cursorY = Math.round(centerY - totalH / 2);
+
+        siblings.forEach((node, i) => {
+          positions.set(node.id, {
+            x: 48 + layer * colGap,
+            y: cursorY,
+          });
+          cursorY += heights[i] + vGap;
+        });
       }
-      const l = layerOf.get(n.id) ?? 0;
-      const siblings = byLayer.get(l) ?? [n];
-      const idx = siblings.findIndex((s) => s.id === n.id);
-      const yOffset = (idx - (siblings.length - 1) / 2) * 185;
-      return {
-        ...n,
-        position: { x: 40 + l * 300, y: 180 + yOffset },
-      };
-    });
+    }
+
+    const laidOut = nodes.map((n) => ({
+      ...n,
+      position: positions.get(n.id) ?? n.position,
+    }));
 
     setNodes(laidOut);
     setDirty(true);
     window.setTimeout(
-      () => fitView({ padding: 0.16, maxZoom: 1.05, duration: 260 }),
+      () => fitView({ padding: 0.14, maxZoom: 1.05, duration: 280 }),
       40
     );
   };
@@ -2236,7 +2472,7 @@ function RoutinesEditorInner({
                         }
                         options={[
                           { value: "day_of_week", label: "Day of week", sublabel: "Match current local weekday" },
-                          { value: "stamina", label: "HoYoLAB Stamina", sublabel: "Check live Resin / TB Power / Battery" },
+                          { value: "stamina", label: "Stamina / Sanity", sublabel: "Check live Resin, Power, Battery, or Sanity" },
                           { value: "bot_ready", label: "Bot installed / ready", sublabel: "Verify bot executable exists" },
                         ]}
                       />
@@ -2279,10 +2515,31 @@ function RoutinesEditorInner({
                           className="sm:w-full"
                           value={gameId}
                           onChange={(v) => updateNodeData(selectedNode.id, { gameId: v })}
-                          options={GAME_LIST.map((g) => ({
+                          options={(condType === "stamina"
+                            ? GAME_LIST.filter(
+                                (g) =>
+                                  g.id === "GenshinImpact" ||
+                                  g.id === "StarRail" ||
+                                  g.id === "ZenlessZoneZero" ||
+                                  g.id === "Endfield" ||
+                                  g.id === "Arknights"
+                              )
+                            : GAME_LIST
+                          ).map((g) => ({
                             value: g.id,
                             label: g.name,
-                            sublabel: g.botName,
+                            sublabel:
+                              condType === "stamina"
+                                ? g.id === "GenshinImpact"
+                                  ? "HoYoLAB · Original Resin"
+                                  : g.id === "StarRail"
+                                  ? "HoYoLAB · Trailblaze Power"
+                                  : g.id === "ZenlessZoneZero"
+                                  ? "HoYoLAB · Battery Charge"
+                                  : g.id === "Endfield"
+                                  ? "SKPort · Sanity"
+                                  : "Yostar Passport · Sanity"
+                                : g.botName,
                           }))}
                         />
                       </div>
@@ -2345,6 +2602,9 @@ function RoutinesEditorInner({
                 const giCfg = botConfigs.GenshinImpact;
                 const hsrCfg = botConfigs.StarRail;
                 const zzzCfg = botConfigs.ZenlessZoneZero;
+                const efCfg = botConfigs.Endfield;
+                const akCfg = botConfigs.Arknights;
+                const nkCfg = botConfigs.Nikke;
                 const zzzAppVal = (id: string, fallback = false) =>
                   zzzCfg?.apps.find((a) => a.app_id === id)?.enabled ?? fallback;
 
@@ -2910,6 +3170,346 @@ function RoutinesEditorInner({
                                 }
                               />
                             </div>
+                          </div>
+                        );
+                      })()}
+
+                      {/* Arknights: Endfield (MaaEnd) Direct Controls */}
+                      {gameId === "Endfield" && (() => {
+                        const cfgPreset = efCfg?.preset || "DailyFull";
+                        const effectivePreset = has("preset")
+                          ? String(overrides.preset ?? cfgPreset)
+                          : cfgPreset;
+                        const cfgPs = efCfg?.protocol_space ?? true;
+                        const cfgEss = efCfg?.auto_essence ?? false;
+                        const cfgDij = efCfg?.dijiang_rewards ?? true;
+                        const cfgDel = efCfg?.delivery_jobs ?? true;
+                        const cfgChk = efCfg?.auto_check_in ?? true;
+
+                        return (
+                          <div className="space-y-3">
+                            <div className="space-y-1.5">
+                              <CustomBadgeRow
+                                label="MaaEnd preset"
+                                isCustom={has("preset")}
+                                accent={meta.accent}
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "preset", undefined)
+                                }
+                              />
+                              <HalcyonSelect
+                                className="sm:w-full"
+                                value={effectivePreset}
+                                options={ENDFIELD_PRESETS}
+                                onChange={(v) =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "preset",
+                                    v === cfgPreset ? undefined : v
+                                  )
+                                }
+                              />
+                            </div>
+
+                            <div className="space-y-0.5 pt-1 border-t border-[var(--border-subtle)]">
+                              <DirectToggleRow
+                                label="Protocol Space (Sanity)"
+                                checked={
+                                  has("protocol_space")
+                                    ? Boolean(overrides.protocol_space)
+                                    : cfgPs
+                                }
+                                isCustom={has("protocol_space")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("protocol_space", cfgPs, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "protocol_space", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Auto Essence farming"
+                                checked={
+                                  has("auto_essence")
+                                    ? Boolean(overrides.auto_essence)
+                                    : cfgEss
+                                }
+                                isCustom={has("auto_essence")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("auto_essence", cfgEss, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "auto_essence", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Dijiang ship rewards"
+                                checked={
+                                  has("dijiang_rewards")
+                                    ? Boolean(overrides.dijiang_rewards)
+                                    : cfgDij
+                                }
+                                isCustom={has("dijiang_rewards")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("dijiang_rewards", cfgDij, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "dijiang_rewards", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Delivery jobs"
+                                checked={
+                                  has("delivery_jobs")
+                                    ? Boolean(overrides.delivery_jobs)
+                                    : cfgDel
+                                }
+                                isCustom={has("delivery_jobs")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("delivery_jobs", cfgDel, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "delivery_jobs", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="SKPort daily check-in"
+                                checked={
+                                  has("auto_check_in")
+                                    ? Boolean(overrides.auto_check_in)
+                                    : cfgChk
+                                }
+                                isCustom={has("auto_check_in")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("auto_check_in", cfgChk, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "auto_check_in", undefined)
+                                }
+                              />
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                      {/* Arknights (MAA) Direct Controls */}
+                      {gameId === "Arknights" && (() => {
+                        const cfgStage = akCfg?.stage || "1-7";
+                        const effectiveStage = has("stage")
+                          ? String(overrides.stage ?? cfgStage)
+                          : cfgStage;
+                        const cfgFight = akCfg?.startup_auto_fight ?? true;
+                        const cfgRecruit = akCfg?.auto_recruit ?? true;
+                        const cfgInfra = akCfg?.infra_auto_shift ?? true;
+                        const cfgMall = akCfg?.mall_credit_fight ?? true;
+                        const cfgRogue = akCfg?.roguelike_enable ?? false;
+
+                        return (
+                          <div className="space-y-3">
+                            <div className="space-y-1.5">
+                              <CustomBadgeRow
+                                label="Farming stage"
+                                isCustom={has("stage")}
+                                accent={meta.accent}
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "stage", undefined)
+                                }
+                              />
+                              <HalcyonSelect
+                                className="sm:w-full"
+                                value={effectiveStage}
+                                options={ARKNIGHTS_STAGES}
+                                onChange={(v) =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "stage",
+                                    v === cfgStage ? undefined : v
+                                  )
+                                }
+                              />
+                            </div>
+
+                            <div className="space-y-0.5 pt-1 border-t border-[var(--border-subtle)]">
+                              <DirectToggleRow
+                                label="Auto-fight (Sanity)"
+                                checked={
+                                  has("startup_auto_fight")
+                                    ? Boolean(overrides.startup_auto_fight)
+                                    : cfgFight
+                                }
+                                isCustom={has("startup_auto_fight")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("startup_auto_fight", cfgFight, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "startup_auto_fight", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Public recruitment"
+                                checked={
+                                  has("auto_recruit")
+                                    ? Boolean(overrides.auto_recruit)
+                                    : cfgRecruit
+                                }
+                                isCustom={has("auto_recruit")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("auto_recruit", cfgRecruit, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "auto_recruit", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="RIIC base shift rotation"
+                                checked={
+                                  has("infra_auto_shift")
+                                    ? Boolean(overrides.infra_auto_shift)
+                                    : cfgInfra
+                                }
+                                isCustom={has("infra_auto_shift")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("infra_auto_shift", cfgInfra, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "infra_auto_shift", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Credit store & visits"
+                                checked={
+                                  has("mall_credit_fight")
+                                    ? Boolean(overrides.mall_credit_fight)
+                                    : cfgMall
+                                }
+                                isCustom={has("mall_credit_fight")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("mall_credit_fight", cfgMall, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "mall_credit_fight", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Integrated Strategies"
+                                checked={
+                                  has("roguelike_enable")
+                                    ? Boolean(overrides.roguelike_enable)
+                                    : cfgRogue
+                                }
+                                isCustom={has("roguelike_enable")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("roguelike_enable", cfgRogue, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "roguelike_enable", undefined)
+                                }
+                              />
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                      {/* NIKKE (NKAS) Direct Controls */}
+                      {gameId === "Nikke" && (() => {
+                        const cfgOutpost = nkCfg?.outpost_reward ?? true;
+                        const cfgSim = nkCfg?.simulation_room ?? true;
+                        const cfgInter = nkCfg?.interception ?? true;
+                        const cfgArena = nkCfg?.rookie_arena ?? true;
+                        const cfgAdvise = nkCfg?.advise ?? true;
+
+                        return (
+                          <div className="space-y-0.5 pt-1 border-t border-[var(--border-subtle)]">
+                            <DirectToggleRow
+                              label="Outpost Defense & Wipe Out"
+                              checked={
+                                has("outpost_reward")
+                                  ? Boolean(overrides.outpost_reward)
+                                  : cfgOutpost
+                              }
+                              isCustom={has("outpost_reward")}
+                              accent={meta.accent}
+                              onChange={(next) =>
+                                setBoolDirect("outpost_reward", cfgOutpost, next)
+                              }
+                              onReset={() =>
+                                setOverrideKey(selectedNode.id, "outpost_reward", undefined)
+                              }
+                            />
+                            <DirectToggleRow
+                              label="Simulation Room"
+                              checked={
+                                has("simulation_room")
+                                  ? Boolean(overrides.simulation_room)
+                                  : cfgSim
+                              }
+                              isCustom={has("simulation_room")}
+                              accent={meta.accent}
+                              onChange={(next) =>
+                                setBoolDirect("simulation_room", cfgSim, next)
+                              }
+                              onReset={() =>
+                                setOverrideKey(selectedNode.id, "simulation_room", undefined)
+                              }
+                            />
+                            <DirectToggleRow
+                              label="Interception"
+                              checked={
+                                has("interception")
+                                  ? Boolean(overrides.interception)
+                                  : cfgInter
+                              }
+                              isCustom={has("interception")}
+                              accent={meta.accent}
+                              onChange={(next) =>
+                                setBoolDirect("interception", cfgInter, next)
+                              }
+                              onReset={() =>
+                                setOverrideKey(selectedNode.id, "interception", undefined)
+                              }
+                            />
+                            <DirectToggleRow
+                              label="Rookie Arena"
+                              checked={
+                                has("rookie_arena")
+                                  ? Boolean(overrides.rookie_arena)
+                                  : cfgArena
+                              }
+                              isCustom={has("rookie_arena")}
+                              accent={meta.accent}
+                              onChange={(next) =>
+                                setBoolDirect("rookie_arena", cfgArena, next)
+                              }
+                              onReset={() =>
+                                setOverrideKey(selectedNode.id, "rookie_arena", undefined)
+                              }
+                            />
+                            <DirectToggleRow
+                              label="Nikke Advise"
+                              checked={
+                                has("advise")
+                                  ? Boolean(overrides.advise)
+                                  : cfgAdvise
+                              }
+                              isCustom={has("advise")}
+                              accent={meta.accent}
+                              onChange={(next) =>
+                                setBoolDirect("advise", cfgAdvise, next)
+                              }
+                              onReset={() =>
+                                setOverrideKey(selectedNode.id, "advise", undefined)
+                              }
+                            />
                           </div>
                         );
                       })()}

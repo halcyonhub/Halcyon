@@ -1,0 +1,500 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::runner::{hidden_cmd, AUTOMATION_ROOT, RUNNER_SCRIPT};
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GamePathOverride {
+    #[serde(default)]
+    pub game_exe: String,
+    #[serde(default)]
+    pub bot_exe: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PathsConfig {
+    pub automation_root: String,
+    pub runner_script: String,
+    #[serde(default)]
+    pub games: HashMap<String, GamePathOverride>,
+}
+
+impl Default for PathsConfig {
+    fn default() -> Self {
+        let mut games = HashMap::new();
+        games.insert(
+            "GenshinImpact".to_string(),
+            GamePathOverride {
+                game_exe: r"D:\Collapse\GIGlb\Genshin Impact game\GenshinImpact.exe".to_string(),
+                bot_exe: r"C:\Automation\bots\BetterGI\BetterGI\BetterGI.exe".to_string(),
+            },
+        );
+        games.insert(
+            "StarRail".to_string(),
+            GamePathOverride {
+                game_exe: r"D:\Collapse\SRGlb\Games\StarRail.exe".to_string(),
+                bot_exe: r"C:\Automation\bots\run_hsr_dailies.cmd".to_string(),
+            },
+        );
+        games.insert(
+            "ZenlessZoneZero".to_string(),
+            GamePathOverride {
+                game_exe: r"D:\Collapse\ZZZGlb\ZenlessZoneZero Game\ZenlessZoneZero.exe"
+                    .to_string(),
+                bot_exe: r"C:\Automation\bots\run_zzz_onedragon.cmd".to_string(),
+            },
+        );
+        games.insert(
+            "Endfield".to_string(),
+            GamePathOverride {
+                game_exe: r"D:\GRYPHLINK\games\EndField Game\Endfield.exe".to_string(),
+                bot_exe: r"C:\Automation\bots\MaaEnd\MaaEnd.exe".to_string(),
+            },
+        );
+        games.insert(
+            "Arknights".to_string(),
+            GamePathOverride {
+                game_exe: r"D:\YostarGames\Arknights_EN\Arknights.exe".to_string(),
+                bot_exe: r"C:\Automation\bots\MAA\MAA.exe".to_string(),
+            },
+        );
+        games.insert(
+            "Nikke".to_string(),
+            GamePathOverride {
+                game_exe: r"D:\NIKKE\NIKKE\game\nikke.exe".to_string(),
+                bot_exe: r"C:\Automation\bots\NKAS\nkas.exe".to_string(),
+            },
+        );
+        Self {
+            automation_root: AUTOMATION_ROOT.to_string(),
+            runner_script: RUNNER_SCRIPT.to_string(),
+            games,
+        }
+    }
+}
+
+fn paths_config_file() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
+    PathBuf::from(base).join("Halcyon").join("paths.json")
+}
+
+pub fn load_paths_config_sync() -> PathsConfig {
+    let defaults = PathsConfig::default();
+    let Ok(raw) = fs::read_to_string(paths_config_file()) else {
+        return defaults;
+    };
+    let Ok(mut parsed) = serde_json::from_str::<PathsConfig>(&raw) else {
+        return defaults;
+    };
+    if parsed.automation_root.trim().is_empty() {
+        parsed.automation_root = defaults.automation_root;
+    }
+    if parsed.runner_script.trim().is_empty() {
+        parsed.runner_script = defaults.runner_script;
+    }
+    for (k, v) in defaults.games {
+        let entry = parsed.games.entry(k).or_insert_with(|| v.clone());
+        if entry.game_exe.trim().is_empty() {
+            entry.game_exe = v.game_exe;
+        }
+        if entry.bot_exe.trim().is_empty() {
+            entry.bot_exe = v.bot_exe;
+        }
+    }
+    parsed
+}
+
+fn save_paths_config_sync(cfg: &PathsConfig) -> Result<(), String> {
+    let path = paths_config_file();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Could not create config dir: {e}"))?;
+    }
+    let text = serde_json::to_string_pretty(cfg)
+        .map_err(|e| format!("Failed to serialize paths config: {e}"))?;
+    fs::write(path, text).map_err(|e| format!("Failed to write paths.json: {e}"))
+}
+
+fn first_existing_across_drives(rel_candidates: &[&str]) -> Option<String> {
+    for drive in ["C:", "D:", "E:", "F:"] {
+        for rel in rel_candidates {
+            let full = format!(r"{drive}\{rel}");
+            if Path::new(&full).exists() {
+                return Some(full);
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command]
+pub async fn get_paths_config() -> PathsConfig {
+    tauri::async_runtime::spawn_blocking(load_paths_config_sync)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn save_paths_config(config: PathsConfig) -> Result<PathsConfig, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        save_paths_config_sync(&config)?;
+        Ok(load_paths_config_sync())
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn auto_detect_paths() -> Result<PathsConfig, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut cfg = load_paths_config_sync();
+
+        let game_probes: [(&str, &[&str], &[&str]); 6] = [
+            (
+                "GenshinImpact",
+                &[
+                    r"Collapse\GIGlb\Genshin Impact game\GenshinImpact.exe",
+                    r"Program Files\HoYoPlay\games\Genshin Impact game\GenshinImpact.exe",
+                    r"Program Files\Genshin Impact\Genshin Impact game\GenshinImpact.exe",
+                    r"Games\Genshin Impact game\GenshinImpact.exe",
+                ],
+                &[
+                    r"Automation\bots\BetterGI\BetterGI\BetterGI.exe",
+                    r"Automation\bots\BetterGI\BetterGI.exe",
+                ],
+            ),
+            (
+                "StarRail",
+                &[
+                    r"Collapse\SRGlb\Games\StarRail.exe",
+                    r"Program Files\HoYoPlay\games\Star Rail Games\StarRail.exe",
+                    r"Program Files\Star Rail\Games\StarRail.exe",
+                    r"Games\Star Rail\StarRail.exe",
+                ],
+                &[
+                    r"Automation\bots\run_hsr_dailies.cmd",
+                    r"Automation\bots\March7thAssistant\March7thAssistant_full\March7th Assistant.exe",
+                ],
+            ),
+            (
+                "ZenlessZoneZero",
+                &[
+                    r"Collapse\ZZZGlb\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+                    r"Program Files\HoYoPlay\games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+                    r"Games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+                ],
+                &[
+                    r"Automation\bots\run_zzz_onedragon.cmd",
+                    r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-Launcher.exe",
+                ],
+            ),
+            (
+                "Endfield",
+                &[
+                    r"GRYPHLINK\games\EndField Game\Endfield.exe",
+                    r"Program Files\GRYPHLINK\games\EndField Game\Endfield.exe",
+                    r"Games\EndField Game\Endfield.exe",
+                ],
+                &[
+                    r"Automation\bots\MaaEnd\MaaEnd.exe",
+                    r"Automation\bots\MaaEnd\MFAAvalonia.exe",
+                ],
+            ),
+            (
+                "Arknights",
+                &[
+                    r"YostarGames\Arknights_EN\Arknights.exe",
+                    r"Program Files\YostarGames\Arknights_EN\Arknights.exe",
+                    r"Games\Arknights_EN\Arknights.exe",
+                ],
+                &[r"Automation\bots\MAA\MAA.exe"],
+            ),
+            (
+                "Nikke",
+                &[
+                    r"NIKKE\NIKKE\game\nikke.exe",
+                    r"Program Files\NIKKE\NIKKE\game\nikke.exe",
+                    r"Games\NIKKE\NIKKE\game\nikke.exe",
+                ],
+                &[r"Automation\bots\NKAS\nkas.exe"],
+            ),
+        ];
+
+        for (id, g_cands, b_cands) in game_probes {
+            let entry = cfg.games.entry(id.to_string()).or_default();
+            if !Path::new(&entry.game_exe).exists() {
+                if let Some(found) = first_existing_across_drives(g_cands) {
+                    entry.game_exe = found;
+                }
+            }
+            if !Path::new(&entry.bot_exe).exists() {
+                if let Some(found) = first_existing_across_drives(b_cands) {
+                    entry.bot_exe = found;
+                }
+            }
+        }
+
+        save_paths_config_sync(&cfg)?;
+        Ok(cfg)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+/* ===========================
+   FRESH-PC DEPENDENCY CHECK & INSTALLER
+=========================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DependencyItem {
+    pub id: String,
+    pub name: String,
+    pub category: String, // "system" | "workspace" | "bot"
+    pub installed: bool,
+    pub version_or_path: Option<String>,
+    pub description: String,
+    pub installable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemSetupReport {
+    pub winget_available: bool,
+    pub items: Vec<DependencyItem>,
+}
+
+fn check_cmd_version(program: &str, args: &[&str]) -> Option<String> {
+    let out = hidden_cmd(program).args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("Installed");
+    Some(line.to_string())
+}
+
+fn find_7z_path() -> Option<String> {
+    for p in [
+        r"C:\Program Files\7-Zip\7z.exe",
+        r"C:\Program Files (x86)\7-Zip\7z.exe",
+        r"C:\Automation\bots\March7thAssistant\March7thAssistant_full\assets\binary\7za.exe",
+    ] {
+        if Path::new(p).exists() {
+            return Some(p.to_string());
+        }
+    }
+    None
+}
+
+#[tauri::command]
+pub async fn check_system_dependencies() -> SystemSetupReport {
+    tauri::async_runtime::spawn_blocking(|| {
+        let winget_available = check_cmd_version("winget.exe", &["--version"]).is_some();
+        let paths = load_paths_config_sync();
+
+        let pwsh_ver = check_cmd_version("pwsh.exe", &["-Version"]);
+        let seven_zip = find_7z_path();
+        let git_ver = check_cmd_version("git.exe", &["--version"]);
+        let py_ver = check_cmd_version("python.exe", &["--version"])
+            .or_else(|| check_cmd_version("py.exe", &["--version"]));
+
+        let auto_root = Path::new(&paths.automation_root);
+        let runner_ok = Path::new(&paths.runner_script).exists();
+
+        let mut items = vec![
+            DependencyItem {
+                id: "pwsh".to_string(),
+                name: "PowerShell 7".to_string(),
+                category: "system".to_string(),
+                installed: pwsh_ver.is_some(),
+                version_or_path: pwsh_ver,
+                description: "Modern runner shell for fast UTF-8 automation logs & scripts.".to_string(),
+                installable: winget_available,
+            },
+            DependencyItem {
+                id: "7zip".to_string(),
+                name: "7-Zip".to_string(),
+                category: "system".to_string(),
+                installed: seven_zip.is_some(),
+                version_or_path: seven_zip,
+                description: "Extracts silent bot release archives (.7z / .zip).".to_string(),
+                installable: winget_available,
+            },
+            DependencyItem {
+                id: "git".to_string(),
+                name: "Git".to_string(),
+                category: "system".to_string(),
+                installed: git_ver.is_some(),
+                version_or_path: git_ver,
+                description: "Required for OneDragon silent git updates & bot repositories.".to_string(),
+                installable: winget_available,
+            },
+            DependencyItem {
+                id: "python".to_string(),
+                name: "Python 3".to_string(),
+                category: "system".to_string(),
+                installed: py_ver.is_some(),
+                version_or_path: py_ver,
+                description: "Optional runtime for Python-based bots like NKAS & OneDragon.".to_string(),
+                installable: winget_available,
+            },
+            DependencyItem {
+                id: "automation_workspace".to_string(),
+                name: "Automation Workspace".to_string(),
+                category: "workspace".to_string(),
+                installed: auto_root.exists() && runner_ok,
+                version_or_path: if runner_ok {
+                    Some(paths.automation_root.clone())
+                } else if auto_root.exists() {
+                    Some("Folder exists · runner script missing".to_string())
+                } else {
+                    None
+                },
+                description: "Creates C:\\Automation folders (bots, logs, screenshots).".to_string(),
+                installable: true,
+            },
+        ];
+
+        let bot_defs = [
+            ("bot_bettergi", "GenshinImpact", "BetterGI (Genshin Impact)"),
+            ("bot_march7th", "StarRail", "March7thAssistant (Star Rail)"),
+            ("bot_onedragon", "ZenlessZoneZero", "OneDragon (Zenless Zone Zero)"),
+            ("bot_maaend", "Endfield", "MaaEnd (Arknights: Endfield)"),
+            ("bot_maa", "Arknights", "MAA (Arknights)"),
+            ("bot_nkas", "Nikke", "NIKKEAutoScript (NIKKE)"),
+        ];
+
+        for (dep_id, game_id, label) in bot_defs {
+            let bot_path = paths
+                .games
+                .get(game_id)
+                .map(|g| g.bot_exe.clone())
+                .unwrap_or_default();
+            let exists = !bot_path.is_empty() && Path::new(&bot_path).exists();
+            items.push(DependencyItem {
+                id: dep_id.to_string(),
+                name: label.to_string(),
+                category: "bot".to_string(),
+                installed: exists,
+                version_or_path: if exists { Some(bot_path) } else { None },
+                description: if exists {
+                    "Detected & ready for routines.".to_string()
+                } else {
+                    "Not detected — click Install to download the latest GitHub release.".to_string()
+                },
+                installable: true,
+            });
+        }
+
+        SystemSetupReport {
+            winget_available,
+            items,
+        }
+    })
+    .await
+    .unwrap_or(SystemSetupReport {
+        winget_available: false,
+        items: Vec::new(),
+    })
+}
+
+fn run_winget_install(pkg_id: &str, label: &str) -> Result<String, String> {
+    let out = hidden_cmd("winget.exe")
+        .args([
+            "install",
+            "--id",
+            pkg_id,
+            "-e",
+            "--silent",
+            "--accept-package-agreements",
+            "--accept-source-agreements",
+        ])
+        .output()
+        .map_err(|e| format!("Failed to invoke winget for {label}: {e}"))?;
+
+    if out.status.success() {
+        Ok(format!("Installed {label} via winget"))
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let msg = if !stderr.is_empty() { stderr } else { stdout };
+        Err(format!(
+            "winget install for {label} exited with code {}: {}",
+            out.status.code().unwrap_or(-1),
+            msg.lines().last().unwrap_or("unknown error")
+        ))
+    }
+}
+
+#[tauri::command]
+pub async fn install_dependency(id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || match id.as_str() {
+        "pwsh" => run_winget_install("Microsoft.PowerShell", "PowerShell 7"),
+        "7zip" => run_winget_install("7zip.7zip", "7-Zip"),
+        "git" => run_winget_install("Git.Git", "Git"),
+        "python" => run_winget_install("Python.Python.3.12", "Python 3.12"),
+        "automation_workspace" => {
+            let paths = load_paths_config_sync();
+            let root = Path::new(&paths.automation_root);
+            for sub in ["", "bots", "logs", "screenshots"] {
+                let p = if sub.is_empty() {
+                    root.to_path_buf()
+                } else {
+                    root.join(sub)
+                };
+                fs::create_dir_all(&p)
+                    .map_err(|e| format!("Failed to create {}: {e}", p.display()))?;
+            }
+            Ok(format!("Prepared workspace folders under {}", root.display()))
+        }
+        "bot_bettergi" => {
+            fs::create_dir_all(r"C:\Automation\bots\BetterGI\BetterGI").ok();
+            crate::runner::update_bot_silent_pub("GenshinImpact".to_string(), None)
+        }
+        "bot_march7th" => {
+            fs::create_dir_all(r"C:\Automation\bots\March7thAssistant\March7thAssistant_full").ok();
+            crate::runner::update_bot_silent_pub("StarRail".to_string(), None)
+        }
+        "bot_maaend" => {
+            fs::create_dir_all(r"C:\Automation\bots\MaaEnd").ok();
+            crate::runner::update_bot_silent_pub("Endfield".to_string(), None)
+        }
+        "bot_maa" => {
+            fs::create_dir_all(r"C:\Automation\bots\MAA").ok();
+            crate::runner::update_bot_silent_pub("Arknights".to_string(), None)
+        }
+        "bot_nkas" => {
+            fs::create_dir_all(r"C:\Automation\bots\NKAS").ok();
+            crate::runner::update_bot_silent_pub("Nikke".to_string(), None)
+        }
+        "bot_onedragon" => {
+            let target = Path::new(r"C:\Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon");
+            if !target.exists() {
+                fs::create_dir_all(r"C:\Automation\bots\OneDragon-Env").ok();
+                let out = hidden_cmd("git.exe")
+                    .args([
+                        "clone",
+                        "--depth",
+                        "1",
+                        "https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon.git",
+                        &target.to_string_lossy(),
+                    ])
+                    .output()
+                    .map_err(|e| format!("Failed to clone OneDragon (is Git installed?): {e}"))?;
+                if !out.status.success() {
+                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    return Err(format!("OneDragon clone failed: {err}"));
+                }
+                return Ok("Cloned ZenlessZoneZero-OneDragon into C:\\Automation\\bots\\OneDragon-Env".to_string());
+            }
+            crate::runner::update_bot_silent_pub("ZenlessZoneZero".to_string(), None)
+        }
+        _ => Err(format!("Unknown dependency id: {id}")),
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}

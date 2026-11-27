@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { RotateCcw, Save, AlertCircle, FileCode2, ChevronDown, AlertTriangle } from "lucide-react";
+import { RotateCcw, Save, AlertCircle, FileCode2, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import {
   DomainPickerField,
@@ -8,11 +8,19 @@ import {
   type SelectOption,
 } from "./HalcyonSelect";
 import {
+  ARKNIGHTS_IS_THEMES,
+  ARKNIGHTS_SERVERS,
+  ARKNIGHTS_STAGES,
+  ENDFIELD_AFTER_FINISH,
+  ENDFIELD_CONTROLLER_MODES,
+  ENDFIELD_PRESETS,
+  ENDFIELD_PROTOCOL_RUNS,
   GENSHIN_DOMAINS,
   HSR_AFTER_FINISH,
   HSR_CALYX_REGIONS,
   HSR_INSTANCE_TYPES,
   HSR_STAGES_BY_TYPE,
+  NIKKE_SERVERS,
   ZZZ_APP_LABELS,
   ZZZ_CHARGE_CATEGORIES,
   ZZZ_RESTORE_OPTIONS,
@@ -22,12 +30,12 @@ import {
 } from "../lib/gameOptions";
 import {
   getBotConfig,
-  getGameDisplayLang,
   saveBotConfig,
-  saveGameDisplayLang,
   type BetterGiSettings,
-  type GameDisplayLangSettings,
+  type MaaEndSettings,
+  type MaaSettings,
   type March7thSettings,
+  type NkasSettings,
   type OneDragonSettings,
 } from "../lib/tauri";
 import { GAMES, cn, type GameId } from "../lib/utils";
@@ -266,184 +274,6 @@ function CollapsibleSectionCard({
         </div>
       </div>
     </section>
-  );
-}
-
-const RES_PRESETS: SelectOption[] = [
-  { value: "1280x720-w", label: "1280×720 Windowed" },
-  { value: "1600x900-w", label: "1600×900 Windowed" },
-  { value: "1920x1080-w", label: "1920×1080 Windowed", sublabel: "Recommended for CV bots" },
-  { value: "1920x1080-f", label: "1920×1080 Fullscreen" },
-  { value: "2560x1440-w", label: "2560×1440 Windowed" },
-  { value: "2560x1440-f", label: "2560×1440 Fullscreen" },
-  { value: "3840x2160-f", label: "3840×2160 Fullscreen" },
-  { value: "custom", label: "Custom resolution" },
-];
-
-const TEXT_LANG_OPTIONS: SelectOption[] = [
-  { value: "en", label: "English" },
-  { value: "cn", label: "简体中文 (Simplified Chinese)" },
-  { value: "cht", label: "繁體中文 (Traditional Chinese)" },
-  { value: "jp", label: "日本語 (Japanese)" },
-  { value: "kr", label: "한국어 (Korean)" },
-];
-
-const AUDIO_LANG_OPTIONS: SelectOption[] = [
-  { value: "en", label: "English" },
-  { value: "cn", label: "Chinese (中文)" },
-  { value: "jp", label: "Japanese (日本語)" },
-  { value: "kr", label: "Korean (한국어)" },
-];
-
-function GameDisplayLangCard({ gameId }: { gameId: GameId }) {
-  const [data, setData] = useState<GameDisplayLangSettings | null>(null);
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    getGameDisplayLang(gameId)
-      .then((res) => {
-        if (active) setData(res);
-      })
-      .catch(() => {
-        if (active) setData(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [gameId]);
-
-  if (!data) return null;
-
-  const presetVal = (() => {
-    const key = `${data.width}x${data.height}-${data.fullscreen ? "f" : "w"}`;
-    return RES_PRESETS.some((p) => p.value === key) ? key : "custom";
-  })();
-
-  const applyPreset = (val: string) => {
-    if (val === "custom") return;
-    const [dims, mode] = val.split("-");
-    const [w, h] = dims.split("x").map(Number);
-    if (!Number.isNaN(w) && !Number.isNaN(h)) {
-      setData({ ...data, width: w, height: h, fullscreen: mode === "f" });
-    }
-  };
-
-  const handleApply = async () => {
-    setSaving(true);
-    try {
-      await saveGameDisplayLang(data);
-      toast.success(`Updated ${GAMES[gameId].shortName} display & language settings in Registry`);
-    } catch (err) {
-      toast.error(
-        typeof err === "string"
-          ? err
-          : "Could not save game display & language settings"
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <CollapsibleSectionCard
-      title="Game display & language (Windows Registry)"
-      subtitle={`Advanced · ${data.width}×${data.height} ${data.fullscreen ? "Fullscreen" : "Windowed"}`}
-    >
-      <div className="flex items-start gap-2.5 bg-amber-500/8 px-4 py-3 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
-        <div>
-          <span className="font-medium text-amber-400">
-            Advanced — only edit if you know what you&apos;re doing.
-          </span>{" "}
-          These controls write directly to Windows Registry (the same Unity Screenmanager &amp; HoYo language keys Collapse Launcher edits). Your bots expect specific resolutions &amp; UI languages, and Halcyon&apos;s runner already flips and restores Genshin/HSR trial display &amp; language automatically during automated runs.
-        </div>
-      </div>
-
-      {!data.available ? (
-        <div className="px-4 py-3 text-[12px] text-[var(--text-muted)]">
-          {data.note || "Game registry key not found yet. Launch the game once first."}
-        </div>
-      ) : (
-        <>
-          <SelectRow
-            title="Resolution preset"
-            info="Directly updates Unity's Screenmanager registry keys (same mechanism as Collapse Launcher)."
-            value={presetVal}
-            options={RES_PRESETS}
-            onChange={applyPreset}
-          />
-          <div className="row-interactive flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-            <span className="text-[13px] font-medium text-[var(--text-primary)]">
-              Custom W × H &amp; mode
-            </span>
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                value={data.width}
-                onChange={(e) =>
-                  setData({ ...data, width: Number(e.target.value) || 1920 })
-                }
-                className="font-mono-tech h-8 w-[84px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
-              />
-              <span className="text-[11px] text-[var(--text-subtle)]">×</span>
-              <input
-                type="number"
-                value={data.height}
-                onChange={(e) =>
-                  setData({ ...data, height: Number(e.target.value) || 1080 })
-                }
-                className="font-mono-tech h-8 w-[84px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
-              />
-              <button
-                type="button"
-                onClick={() => setData({ ...data, fullscreen: !data.fullscreen })}
-                className="btn-press h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-              >
-                {data.fullscreen ? "Fullscreen" : "Windowed"}
-              </button>
-            </div>
-          </div>
-
-          {gameId !== "ZenlessZoneZero" && (
-            <>
-              <SelectRow
-                title="In-game text language"
-                info="Edits the game's Registry text language value directly (close the game before applying)."
-                value={data.text_language}
-                options={TEXT_LANG_OPTIONS}
-                onChange={(v) => setData({ ...data, text_language: v })}
-              />
-              <SelectRow
-                title="In-game voice audio"
-                info="Edits the game's Registry voice-over language value directly."
-                value={data.audio_language}
-                options={AUDIO_LANG_OPTIONS}
-                onChange={(v) => setData({ ...data, audio_language: v })}
-              />
-            </>
-          )}
-
-          {data.note && (
-            <div className="px-4 py-2.5 text-[11.5px] leading-relaxed text-[var(--text-muted)] bg-[var(--bg-canvas)]/45">
-              {data.note}
-            </div>
-          )}
-
-          <div className="flex items-center justify-end px-4 py-3">
-            <button
-              type="button"
-              disabled={saving}
-              onClick={handleApply}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
-            >
-              <Save className="h-3 w-3" />
-              <span>{saving ? "Applying..." : "Apply Registry Settings"}</span>
-            </button>
-          </div>
-        </>
-      )}
-    </CollapsibleSectionCard>
   );
 }
 
@@ -1189,8 +1019,341 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
         );
       })()}
 
-      {/* Game Display & Language Registry Editor (Collapse-style) */}
-      <GameDisplayLangCard gameId={gameId} />
+      {/* MaaEnd (Arknights: Endfield) */}
+      {gameId === "Endfield" && (() => {
+        const s = draft as MaaEndSettings;
+        const patch = (p: Partial<MaaEndSettings>) => setDraft({ ...s, ...p });
+        return (
+          <div className="space-y-4">
+            <SectionCard title="Daily preset & Sanity farming" accent={meta.accent}>
+              <SelectRow
+                title="Active MaaEnd preset"
+                info="Selects the MaaEnd routine preset Halcyon runs for Arknights: Endfield."
+                value={s.preset}
+                options={ENDFIELD_PRESETS}
+                onChange={(v) => patch({ preset: v })}
+              />
+              <ToggleRow
+                title="Protocol Space (Sanity spending)"
+                info="Automatically runs Protocol Space stages to spend available Sanity."
+                checked={s.protocol_space}
+                onToggle={() => patch({ protocol_space: !s.protocol_space })}
+              />
+              {s.protocol_space && (
+                <SelectRow
+                  title="Protocol Space runs"
+                  info="Maximum successful clears per run before returning to world."
+                  value={s.protocol_space_runs}
+                  options={ENDFIELD_PROTOCOL_RUNS}
+                  onChange={(v) => patch({ protocol_space_runs: v })}
+                />
+              )}
+              <ToggleRow
+                title="Auto Essence farming"
+                info="Challenges high-density turret nodes and filters optimal essence stats."
+                checked={s.auto_essence}
+                onToggle={() => patch({ auto_essence: !s.auto_essence })}
+              />
+              <ToggleRow
+                title="SKPort web check-in"
+                info="Automatically claims your daily SKPort check-in reward via API when Endfield runs."
+                checked={s.auto_check_in}
+                onToggle={() => patch({ auto_check_in: !s.auto_check_in })}
+              />
+            </SectionCard>
+
+            <SectionCard title="Dijiang base & daily tasks" accent={meta.accent}>
+              <ToggleRow
+                title="Dijiang ship rewards"
+                info="Collects production, clue exchanges, and base rewards on the Dijiang."
+                checked={s.dijiang_rewards}
+                onToggle={() => patch({ dijiang_rewards: !s.dijiang_rewards })}
+              />
+              <ToggleRow
+                title="Visit friends"
+                info="Visits friend bases and collects social rewards automatically."
+                checked={s.visit_friends}
+                onToggle={() => patch({ visit_friends: !s.visit_friends })}
+              />
+              <ToggleRow
+                title="Credit shop"
+                info="Collects daily credits and purchases priority items from the Credit Store."
+                checked={s.credit_shopping}
+                onToggle={() => patch({ credit_shopping: !s.credit_shopping })}
+              />
+              <ToggleRow
+                title="Delivery jobs (Valley IV & Wuling)"
+                info="Accepts and completes regional delivery jobs across unlocked hubs."
+                checked={s.delivery_jobs}
+                onToggle={() => patch({ delivery_jobs: !s.delivery_jobs })}
+              />
+              <ToggleRow
+                title="Sell surplus products"
+                info="Automatically sells excess manufactured goods for regional currency."
+                checked={s.sell_product}
+                onToggle={() => patch({ sell_product: !s.sell_product })}
+              />
+              <ToggleRow
+                title="Claim daily & Protocol Pass rewards"
+                info="Claims mailbox, daily activity milestones, events, and Protocol Pass XP."
+                checked={s.daily_rewards}
+                onToggle={() => patch({ daily_rewards: !s.daily_rewards })}
+              />
+            </SectionCard>
+
+            <CollapsibleSectionCard
+              title="Advanced"
+              subtitle="MaaFramework controller, post-run action & game path"
+            >
+              <SelectRow
+                title="Capture & input mode"
+                info="MaaFramework Win32 controller mode. Foreground is required for Protocol Space combat."
+                value={s.controller_mode}
+                options={ENDFIELD_CONTROLLER_MODES}
+                onChange={(v) => patch({ controller_mode: v })}
+              />
+              <SelectRow
+                title="After finish"
+                info="Action MaaEnd takes once all daily modules complete."
+                value={s.after_finish}
+                options={ENDFIELD_AFTER_FINISH}
+                onChange={(v) => patch({ after_finish: v })}
+              />
+              <InputRow
+                title="Game executable path"
+                info="Full path to Endfield.exe (Gryphlink installation)."
+                mono
+                value={s.game_path}
+                onChange={(v) => patch({ game_path: v })}
+              />
+            </CollapsibleSectionCard>
+          </div>
+        );
+      })()}
+
+      {/* MAA (Arknights) */}
+      {gameId === "Arknights" && (() => {
+        const s = draft as MaaSettings;
+        const patch = (p: Partial<MaaSettings>) => setDraft({ ...s, ...p });
+        const stageOpts = ARKNIGHTS_STAGES.some((o) => o.value === s.stage)
+          ? ARKNIGHTS_STAGES
+          : [{ value: s.stage, label: s.stage, sublabel: "Custom stage code" }, ...ARKNIGHTS_STAGES];
+        return (
+          <div className="space-y-4">
+            <SectionCard title="Sanity & stage farming" accent={meta.accent}>
+              <SelectRow
+                title="Target farming stage"
+                info="Stage MAA farms during daily Sanity spending. Choose Last to repeat your active event or story stage."
+                value={s.stage}
+                options={stageOpts}
+                onChange={(v) => patch({ stage: v })}
+              />
+              <ToggleRow
+                title="Auto-fight on startup"
+                info="Automatically runs the configured farming stage to clear Sanity when MAA starts."
+                checked={s.startup_auto_fight}
+                onToggle={() => patch({ startup_auto_fight: !s.startup_auto_fight })}
+              />
+              <InputRow
+                title="Sanity potions to use"
+                info="Maximum number of Sanity Potions / Emergency Sanity Samplers MAA may consume per run (0 = natural Sanity only)."
+                type="number"
+                mono
+                value={s.use_medicine}
+                onChange={(v) => patch({ use_medicine: Math.max(0, Number(v) || 0) })}
+              />
+              <InputRow
+                title="Originite Prime to use"
+                info="Maximum Originite Prime refreshes per run (keep at 0 unless event farming)."
+                type="number"
+                mono
+                value={s.use_stone}
+                onChange={(v) => patch({ use_stone: Math.max(0, Number(v) || 0) })}
+              />
+            </SectionCard>
+
+            <SectionCard title="Base, recruitment & dailies" accent={meta.accent}>
+              <ToggleRow
+                title="Auto public recruitment"
+                info="Reads recruitment tags, selects optimal combinations, and refreshes low-rarity tags automatically."
+                checked={s.auto_recruit}
+                onToggle={() => patch({ auto_recruit: !s.auto_recruit })}
+              />
+              <ToggleRow
+                title="Use Expedited Plans"
+                info="Consumes Expedited Plans to immediately finish recruitments when slots are full."
+                checked={s.recruit_expedite}
+                onToggle={() => patch({ recruit_expedite: !s.recruit_expedite })}
+              />
+              <ToggleRow
+                title="RIIC base shift rotation"
+                info="Collects Factory/Trading Post output, swaps tired Operators into Dormitories, and assigns clues."
+                checked={s.infra_auto_shift}
+                onToggle={() => patch({ infra_auto_shift: !s.infra_auto_shift })}
+              />
+              <ToggleRow
+                title="Credit store & friend visits"
+                info="Collects daily Credits, visits friend bases, and buys discounted items in the Credit Store."
+                checked={s.mall_credit_fight}
+                onToggle={() => patch({ mall_credit_fight: !s.mall_credit_fight })}
+              />
+              <ToggleRow
+                title="Claim daily & weekly rewards"
+                info="Claims daily/weekly missions, mail, and login rewards after tasks finish."
+                checked={s.award_daily}
+                onToggle={() => patch({ award_daily: !s.award_daily })}
+              />
+            </SectionCard>
+
+            <SectionCard title="Integrated Strategies" accent={meta.accent}>
+              <ToggleRow
+                title="Auto Integrated Strategies (Roguelike)"
+                info="Automatically grinds Integrated Strategies milestones and Originium Ingots after dailies."
+                checked={s.roguelike_enable}
+                onToggle={() => patch({ roguelike_enable: !s.roguelike_enable })}
+              />
+              {s.roguelike_enable && (
+                <SelectRow
+                  title="Roguelike theme"
+                  info="Which Integrated Strategies theme MAA enters."
+                  value={s.roguelike_theme}
+                  options={ARKNIGHTS_IS_THEMES}
+                  onChange={(v) => patch({ roguelike_theme: v })}
+                />
+              )}
+            </SectionCard>
+
+            <CollapsibleSectionCard
+              title="Advanced"
+              subtitle="Server, after-finish action & game path"
+            >
+              <SelectRow
+                title="Game server"
+                info="Your Arknights client server (YoStar EN for Global PC client)."
+                value={s.server}
+                options={ARKNIGHTS_SERVERS}
+                onChange={(v) => patch({ server: v })}
+              />
+              <SelectRow
+                title="After finish"
+                info="Action MAA takes once all daily modules complete."
+                value={s.after_finish}
+                options={ENDFIELD_AFTER_FINISH}
+                onChange={(v) => patch({ after_finish: v })}
+              />
+              <InputRow
+                title="Game executable path"
+                info="Full path to Arknights.exe (YoStar PC client)."
+                mono
+                value={s.game_path}
+                onChange={(v) => patch({ game_path: v })}
+              />
+            </CollapsibleSectionCard>
+          </div>
+        );
+      })()}
+
+      {/* NIKKEAutoScript (Goddess of Victory: NIKKE) */}
+      {gameId === "Nikke" && (() => {
+        const s = draft as NkasSettings;
+        const patch = (p: Partial<NkasSettings>) => setDraft({ ...s, ...p });
+        return (
+          <div className="space-y-4">
+            <SectionCard title="Outpost & shops" accent={meta.accent}>
+              <ToggleRow
+                title="Outpost Defense & Wipe Out"
+                info="Claims Outpost Defense rewards and uses your daily free Wipe Out."
+                checked={s.outpost_reward}
+                onToggle={() => patch({ outpost_reward: !s.outpost_reward })}
+              />
+              <ToggleRow
+                title="Bulletin Board dispatch"
+                info="Collects completed Outpost Dispatches and sends Nikkes on new missions."
+                checked={s.outpost_dispatch}
+                onToggle={() => patch({ outpost_dispatch: !s.outpost_dispatch })}
+              />
+              <ToggleRow
+                title="General Shop (free items)"
+                info="Claims the daily free item and optional discounted Core Dust / Battle Data items."
+                checked={s.shop_general}
+                onToggle={() => patch({ shop_general: !s.shop_general })}
+              />
+              <ToggleRow
+                title="Arena Shop"
+                info="Purchases elemental code manuals and growth materials from the Arena Shop."
+                checked={s.shop_arena}
+                onToggle={() => patch({ shop_arena: !s.shop_arena })}
+              />
+              <ToggleRow
+                title="Nikke Advise"
+                info="Completes daily Advise bond sessions with your favorite Nikkes."
+                checked={s.advise}
+                onToggle={() => patch({ advise: !s.advise })}
+              />
+            </SectionCard>
+
+            <SectionCard title="Ark modes & daily missions" accent={meta.accent}>
+              <ToggleRow
+                title="Simulation Room"
+                info="Clears daily Simulation Room sectors to farm Skill & Burst Manuals."
+                checked={s.simulation_room}
+                onToggle={() => patch({ simulation_room: !s.simulation_room })}
+              />
+              <ToggleRow
+                title="Tribe Tower"
+                info="Challenges available Tribe Tower and Manufacturer Tower stages."
+                checked={s.tribe_tower}
+                onToggle={() => patch({ tribe_tower: !s.tribe_tower })}
+              />
+              <ToggleRow
+                title="Rookie Arena"
+                info="Uses free daily Rookie Arena attempts and collects Special Arena points."
+                checked={s.rookie_arena}
+                onToggle={() => patch({ rookie_arena: !s.rookie_arena })}
+              />
+              <ToggleRow
+                title="Interception"
+                info="Runs daily Special / Anomaly Interception quick battles for equipment drops."
+                checked={s.interception}
+                onToggle={() => patch({ interception: !s.interception })}
+              />
+              <ToggleRow
+                title="Claim daily & pass missions"
+                info="Claims all 100-point daily milestones, Mission Pass XP, and mailbox items."
+                checked={s.daily_missions}
+                onToggle={() => patch({ daily_missions: !s.daily_missions })}
+              />
+            </SectionCard>
+
+            <CollapsibleSectionCard
+              title="Advanced"
+              subtitle="Server region, post-run action & game path"
+            >
+              <SelectRow
+                title="Server region"
+                info="Your NIKKE account server region."
+                value={s.server}
+                options={NIKKE_SERVERS}
+                onChange={(v) => patch({ server: v })}
+              />
+              <SelectRow
+                title="After finish"
+                info="Action NKAS takes once all daily modules complete."
+                value={s.after_finish}
+                options={ENDFIELD_AFTER_FINISH}
+                onChange={(v) => patch({ after_finish: v })}
+              />
+              <InputRow
+                title="Game executable path"
+                info="Full path to nikke.exe (PC client)."
+                mono
+                value={s.game_path}
+                onChange={(v) => patch({ game_path: v })}
+              />
+            </CollapsibleSectionCard>
+          </div>
+        );
+      })()}
     </div>
   );
 }

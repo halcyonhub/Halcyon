@@ -3,10 +3,60 @@ import { useVisualPrefs } from "../lib/preferences";
 
 interface AsciiHorizonProps {
   className?: string;
+  phase?: "welcome" | "steps" | "exiting";
 }
 
-const TERRAIN_CHARS = " .·:;-=+*#%@";
-const STAR_CHARS = ["·", "•", "+", "✧"];
+// 8x8 Bayer ordered dithering matrix (values 0..63)
+const BAYER8: readonly number[] = [
+   0, 32,  8, 40,  2, 34, 10, 42,
+  48, 16, 56, 24, 50, 18, 58, 26,
+  12, 44,  4, 36, 14, 46,  6, 38,
+  60, 28, 52, 20, 62, 30, 54, 22,
+   3, 35, 11, 43,  1, 33,  9, 41,
+  51, 19, 59, 27, 49, 17, 57, 25,
+  15, 47,  7, 39, 13, 45,  5, 37,
+  63, 31, 55, 23, 61, 29, 53, 21,
+];
+
+// Cool starlight silver-slate palette nudged subtly toward moonlit ivory to harmonize with #ece7df UI
+// Each stop: [r, g, b, a]
+const DARK_PALETTE: ReadonlyArray<readonly [number, number, number, number]> = [
+  [0, 0, 0, 0],             // 0: transparent (canvas shows through)
+  [44, 48, 64, 175],        // 1: deep cool indigo-slate haze
+  [98, 108, 134, 225],      // 2: muted silver-slate midtone
+  [176, 184, 208, 248],     // 3: cool starlight silver-ivory
+  [234, 234, 238, 255],     // 4: moonlit ivory highlight
+];
+
+const LIGHT_PALETTE: ReadonlyArray<readonly [number, number, number, number]> = [
+  [0, 0, 0, 0],
+  [156, 162, 186, 95],
+  [108, 116, 146, 155],
+  [68, 76, 108, 210],
+  [42, 48, 74, 240],
+];
+
+// Fast deterministic integer hash -> [0, 1)
+function hash2(x: number, y: number): number {
+  let n = Math.imul(x, 374761393) + Math.imul(y, 668265263);
+  n = (n ^ (n >>> 13)) >>> 0;
+  n = Math.imul(n, 1274126177) >>> 0;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
+// Fast multi-octave spherical cloud/atmosphere turbulence for the planetary crescent
+function planetCloudField(lon: number, lat: number, t: number): number {
+  const warpX = Math.sin(lat * 4.2 + lon * 2.1 + t * 0.08) * 0.45;
+  const warpY = Math.cos(lon * 3.1 - lat * 2.6 - t * 0.06) * 0.35;
+  const u = lon + warpX;
+  const v = lat + warpY;
+
+  const n1 = Math.sin(u * 3.4 + v * 2.2) * Math.cos(v * 4.8 - u * 1.9);
+  const n2 = Math.sin(u * 7.2 - v * 5.6 + 1.3) * Math.cos(u * 4.1 + v * 8.4);
+  const n3 = Math.sin(u * 13.5 + v * 11.2 - t * 0.12) * 0.5 + 0.5;
+  const raw = 0.52 + 0.32 * n1 + 0.18 * n2 + 0.14 * (n3 - 0.5);
+  return Math.max(0, Math.min(1, raw));
+}
 
 export function AsciiHorizon(props: AsciiHorizonProps) {
   const { showBrailleArt } = useVisualPrefs();
@@ -14,33 +64,59 @@ export function AsciiHorizon(props: AsciiHorizonProps) {
   return <AsciiHorizonInner {...props} />;
 }
 
-function AsciiHorizonInner({ className }: AsciiHorizonProps) {
+function AsciiHorizonInner({ className, phase = "welcome" }: AsciiHorizonProps) {
   const { enableAnimations, highDpiCanvas } = useVisualPrefs();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const mouseRef = useRef({ x: -1000, y: -1000, active: false });
+  const mouseRef = useRef({ nx: 0, ny: 0, active: false, smoothX: 0, smoothY: 0 });
+  const phaseRef = useRef(phase);
+  const exitStartRef = useRef<number | null>(null);
+  if (phase === "exiting" && exitStartRef.current === null) {
+    exitStartRef.current = performance.now();
+  } else if (phase !== "exiting") {
+    exitStartRef.current = null;
+  }
+  phaseRef.current = phase;
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { alpha: true });
     if (!ctx) return;
+
+    const buffer = document.createElement("canvas");
+    const bctx = buffer.getContext("2d", { alpha: true });
+    if (!bctx) return;
 
     const reducedMotion =
       !enableAnimations ||
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    const PIXEL = 3; // crisp 3px pixel-art cells
     let rafId = 0;
     let width = 0;
     let height = 0;
-    let dpr = 1;
+    let gw = 1;
+    let gh = 1;
+    let imgData: ImageData | null = null;
+    let data: Uint8ClampedArray | null = null;
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
-      dpr = highDpiCanvas ? Math.min(window.devicePixelRatio || 1, 2) : 1;
-      width = rect.width;
-      height = rect.height;
+      const dpr = highDpiCanvas ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+      width = Math.max(1, Math.floor(rect.width));
+      height = Math.max(1, Math.floor(rect.height));
       canvas.width = Math.max(1, Math.floor(width * dpr));
       canvas.height = Math.max(1, Math.floor(height * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.imageSmoothingEnabled = false;
+
+      gw = Math.max(1, Math.ceil(width / PIXEL));
+      gh = Math.max(1, Math.ceil(height / PIXEL));
+      buffer.width = gw;
+      buffer.height = gh;
+      imgData = bctx.createImageData(gw, gh);
+      data = imgData.data;
+
       if (reducedMotion && width > 0 && height > 0) {
         render(0);
       }
@@ -48,11 +124,10 @@ function AsciiHorizonInner({ className }: AsciiHorizonProps) {
 
     const onMove = (e: PointerEvent) => {
       const rect = canvas.getBoundingClientRect();
-      mouseRef.current = {
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
-        active: true,
-      };
+      if (rect.width <= 0 || rect.height <= 0) return;
+      mouseRef.current.nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
+      mouseRef.current.ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+      mouseRef.current.active = true;
     };
 
     const onLeave = () => {
@@ -64,153 +139,289 @@ function AsciiHorizonInner({ className }: AsciiHorizonProps) {
       window.addEventListener("pointerleave", onLeave);
     }
 
-    const cellW = 10.5;
-    const cellH = 14.5;
-
+    const mountTime = performance.now();
     let lastFrameTime = 0;
     const render = (now: number) => {
       if (document.hidden) {
         rafId = 0;
         return;
       }
-      // Cap onboarding ASCII horizon to ~30fps
+      // Cap to ~30fps for smooth calm motion & minimal CPU
       if (!reducedMotion && lastFrameTime > 0 && now - lastFrameTime < 33) {
         rafId = window.requestAnimationFrame(render);
         return;
       }
       lastFrameTime = now;
 
-      const t = reducedMotion ? 0 : now * 0.0005;
-      ctx.clearRect(0, 0, width, height);
+      if (!imgData || !data) return;
 
-      ctx.font = `11.5px "JetBrains Mono", "Cascadia Mono", Consolas, monospace`;
-      ctx.textBaseline = "middle";
-      ctx.textAlign = "center";
-
+      const t = reducedMotion ? 2.4 : now * 0.001;
       const isLight = document.documentElement.dataset.theme === "light";
-      const cols = Math.ceil(width / cellW);
-      const rows = Math.ceil(height / cellH);
-      const mx = mouseRef.current.x;
-      const my = mouseRef.current.y;
-      const mouseActive = mouseRef.current.active;
+      const palette = isLight ? LIGHT_PALETTE : DARK_PALETTE;
+      const maxStop = palette.length - 1;
 
-      const centerX = width * 0.5;
-      const orbitCenterY = height * 0.44;
-      const orbitR1 = Math.min(width, height) * 0.34;
-      const orbitR2 = Math.min(width, height) * 0.49;
+      // Welcome horizon rise on initial mount (780ms cubic-out) + graceful descent on "Enter Halcyon"
+      const riseRaw = reducedMotion ? 1 : Math.min(1, Math.max(0, (now - mountTime) / 780));
+      const riseEase = 1 - Math.pow(1 - riseRaw, 3);
+      let exitEase = 0;
+      if (!reducedMotion && phaseRef.current === "exiting" && exitStartRef.current !== null) {
+        const exitRaw = Math.min(1, Math.max(0, (now - exitStartRef.current) / 340));
+        exitEase = exitRaw * exitRaw;
+      }
+      const motionAlpha = Math.max(0, Math.min(1, riseEase * (1 - exitEase)));
+      const riseShiftY = (1 - riseEase) * gh * 0.28 + exitEase * gh * 0.24;
 
-      for (let r = 0; r < rows; r++) {
-        const y = r * cellH + cellH * 0.5;
-        const ny = y / Math.max(1, height);
+      // Smooth pointer parallax
+      const m = mouseRef.current;
+      const targetX = m.active ? m.nx : 0;
+      const targetY = m.active ? m.ny : 0;
+      m.smoothX += (targetX - m.smoothX) * 0.055;
+      m.smoothY += (targetY - m.smoothY) * 0.055;
 
-        for (let c = 0; c < cols; c++) {
-          const x = c * cellW + cellW * 0.5;
-          const nx = x / Math.max(1, width);
+      // Monumental cropped Halcyon planet rising across the lower horizon:
+      // Lowered slightly to 0.595 so "Get started" sits cleanly in the dark starry sky above the rim.
+      const orbR = Math.max(gw * 0.42, gh * 0.68);
+      const invOrbR = 1 / orbR;
+      const cx = gw * 0.52 + m.smoothX * 5.0;
+      const cy = gh * 0.595 + orbR + m.smoothY * 3.5 + riseShiftY;
 
-          // 1. Subtle celestial orbital rings framing the center hero
-          const distFromCenter = Math.hypot((x - centerX) * 0.85, y - orbitCenterY);
-          const ring1 = Math.exp(-Math.pow((distFromCenter - orbitR1) / 8, 2));
-          const ring2 = Math.exp(-Math.pow((distFromCenter - orbitR2) / 10, 2));
-          const angle = Math.atan2(y - orbitCenterY, (x - centerX) * 0.85);
-          const orbitEnergy =
-            (ring1 * (0.45 + 0.55 * Math.sin(angle * 2 - t * 1.4)) +
-              ring2 * (0.35 + 0.45 * Math.cos(angle * 3 + t * 0.9))) *
-            0.34;
+      // Signature Halcyon logo ring tilt (-18 deg), viewed slightly from below ring plane
+      // so the sweeping front arc cuts dramatically across the visible dark face of the planet
+      const tiltRad = ((-17.5 + m.smoothX * 1.8) * Math.PI) / 180;
+      const cosT = Math.cos(tiltRad);
+      const sinT = Math.sin(tiltRad);
+      const ringFlatten = 0.20 + m.smoothY * 0.012;
+      const invFlatten = 1 / ringFlatten;
 
-          // 2. Layered topographic ASCII mountain/horizon field in the lower half
-          let terrainEnergy = 0;
-          if (ny > 0.44) {
-            const ridgeFar =
-              0.62 +
-              Math.sin(nx * 4.4 + t * 0.7) * 0.04 +
-              Math.cos(nx * 9.2 - t * 0.5) * 0.018;
-            const ridgeNear =
-              0.74 +
-              Math.sin(nx * 6.2 - t * 1.1 + 1.4) * 0.048 +
-              Math.cos(nx * 13.0 + t * 0.8) * 0.02;
+      // Directional crescent light (upper-left-front, echoing HalcyonLogo's top-left lighting)
+      const lLen = Math.hypot(-0.34, -0.84, 0.42);
+      const lightX = -0.34 / lLen;
+      const lightY = -0.84 / lLen;
+      const lightZ = 0.42 / lLen;
 
-            const dFar = ny - ridgeFar;
-            const dNear = ny - ridgeNear;
+      // Deep shadow core inside the planet's night side
+      const coreR = isLight ? 236 : 14;
+      const coreG = isLight ? 233 : 13;
+      const coreB = isLight ? 228 : 17;
 
-            if (dFar >= -0.08) {
-              const crestFar = Math.exp(-Math.pow(dFar * 13, 2)) * 0.52;
-              const slopeFar =
-                dFar > 0
-                  ? Math.max(0, 0.34 - dFar * 0.9) *
-                    (0.6 + 0.4 * Math.sin(c * 0.35 - t * 1.4 + r * 0.4))
-                  : 0;
-              terrainEnergy = Math.max(terrainEnergy, crestFar + slopeFar);
-            }
+      // Orbiting luminous dust beads gliding across the sweeping front ring
+      const beadAngles = [
+        t * 0.28 + 0.4,
+        t * 0.28 + 2.4,
+        t * 0.28 + 4.5,
+        -t * 0.19 + 1.6,
+        t * 0.16 + 3.2,
+      ];
+      const beadRadii = [1.24, 1.38, 1.56, 1.72, 1.88];
 
-            if (dNear >= -0.1) {
-              const crestNear = Math.exp(-Math.pow(dNear * 11, 2)) * 0.85;
-              const contour =
-                dNear > 0
-                  ? Math.max(0, 0.62 - dNear * 0.8) *
-                    (0.55 + 0.45 * Math.sin((dNear * 26 - t * 2.1) + Math.sin(nx * 8) * 1.6))
-                  : 0;
-              terrainEnergy = Math.max(terrainEnergy, crestNear + contour);
+      let pIdx = 0;
+
+      for (let gy = 0; gy < gh; gy++) {
+        const dy = gy - cy;
+        const ny = gy / gh;
+        const bayerRow = (gy & 7) << 3;
+
+        for (let gx = 0; gx < gw; gx++, pIdx += 4) {
+          const dx = gx - cx;
+          const bayer = (BAYER8[bayerRow + (gx & 7)] + 0.5) / 64;
+
+          const dist = Math.hypot(dx, dy);
+          const rn = dist * invOrbR;
+
+          // Ring-plane coordinates
+          const lx = dx * cosT + dy * sinT;
+          const ly = -dx * sinT + dy * cosT;
+          const ringY = ly * invFlatten;
+          const ringR = Math.hypot(lx, ringY) * invOrbR;
+          const ringPhi = Math.atan2(ringY, lx);
+          // Viewed from slightly below the ring plane: upper arc (ly <= 0) sweeps IN FRONT
+          // across the visible hemisphere of the cropped planet
+          const isFrontRing = ly <= 0;
+
+          // --- 1. DEEP STARFIELD SKY & SUBTLE PIXEL NEBULA ---
+          let skyLum = 0;
+          let isCrispStar = false;
+
+          if (rn > 0.995) {
+            const topFade = Math.max(0, Math.min(1, (1.08 - ny) * 0.9));
+            const nebula =
+              0.5 +
+              0.5 *
+                Math.sin(gx * 0.028 + Math.sin(gy * 0.022 + t * 0.07) * 1.4) *
+                Math.cos(gy * 0.025 - t * 0.04);
+            skyLum = nebula * 0.052 * topFade;
+
+            const starSeed = hash2(gx, gy);
+            if (starSeed > 0.9935) {
+              const twinkle = Math.pow(
+                0.5 + 0.5 * Math.sin(t * (1.1 + (starSeed - 0.99) * 340) + starSeed * 900),
+                2.2
+              );
+              skyLum = Math.max(skyLum, 0.34 + twinkle * 0.66);
+              isCrispStar = starSeed > 0.9974;
+            } else if (starSeed > 0.986 && ny < 0.7) {
+              const dimTwinkle = 0.5 + 0.5 * Math.sin(t * 0.8 + starSeed * 400);
+              skyLum = Math.max(skyLum, 0.1 + dimTwinkle * 0.12);
             }
           }
 
-          // 3. Sparse twinkling starfield in the upper sky
-          let starEnergy = 0;
-          let isStar = false;
-          if (ny < 0.64) {
-            const hash = Math.sin(c * 127.1 + r * 311.7) * 43758.5453;
-            const seed = hash - Math.floor(hash);
-            if (seed > 0.976) {
-              const twinkle = Math.pow(0.5 + 0.5 * Math.sin(t * (2.0 + seed * 3) + seed * 50), 3);
-              starEnergy = 0.22 + twinkle * 0.58;
-              isStar = true;
+          // --- 2. ATMOSPHERIC HORIZON HALO ABOVE THE PLANETARY LIMB ---
+          let atmoLum = 0;
+          if (rn > 0.985 && rn < 1.38) {
+            const nxH = dx / Math.max(1, dist);
+            const nyH = dy / Math.max(1, dist);
+            // Brightest atmospheric glow hugs the sunlit crescent arc
+            const sunAlign = Math.max(0, nxH * lightX + nyH * lightY + 0.25);
+            const innerBloom = Math.exp(-Math.pow((rn - 1.0) / 0.042, 2)) * 0.92;
+            const outerScatter = Math.exp(-Math.pow((rn - 1.0) / 0.15, 2)) * 0.34;
+            const shimmer = 0.94 + 0.06 * Math.sin(Math.atan2(dy, dx) * 6 - t * 0.85);
+            atmoLum = (innerBloom + outerScatter) * Math.pow(sunAlign, 0.85) * shimmer;
+          }
+
+          // --- 3. SWEEPING HALCYON ORBITAL RINGS ---
+          let ringLum = 0;
+          let ringMask = 0;
+          if (ringR > 1.08 && ringR < 2.35) {
+            // Keplerian orbital flow
+            const omega = 0.42 / Math.pow(Math.max(1.0, ringR), 0.72);
+            const flowAngle = ringPhi - t * omega;
+
+            // Main bright ring band + Cassini division + outer fine dust disk
+            const mainBand = Math.exp(-Math.pow((ringR - 1.38) / 0.14, 2));
+            const cassiniGap = 1 - 0.72 * Math.exp(-Math.pow((ringR - 1.56) / 0.045, 2));
+            const outerBand = Math.exp(-Math.pow((ringR - 1.76) / 0.24, 2)) * 0.62;
+
+            const spiral = 0.6 + 0.4 * Math.sin(flowAngle * 2 + ringR * 8.0);
+            const fineGrooves =
+              0.62 + 0.38 * Math.sin(ringR * 34 - t * 0.5 + Math.sin(flowAngle * 3) * 1.1);
+
+            // Subtle planetary shadow cast onto the far-right / back side of the rings
+            const shadowFade = isFrontRing ? 1.0 : 0.58;
+            const leftBoost = 0.88 + 0.2 * Math.cos(ringPhi + 2.4);
+
+            const baseRing =
+              (mainBand * (0.78 + 0.22 * spiral) + outerBand * fineGrooves) *
+              cassiniGap *
+              shadowFade *
+              leftBoost;
+
+            // Orbiting micro-sparkle beads along the ring grooves
+            let beadGlow = 0;
+            for (let b = 0; b < beadAngles.length; b++) {
+              const dr = ringR - beadRadii[b];
+              let dPhi = ringPhi - beadAngles[b];
+              dPhi = Math.atan2(Math.sin(dPhi), Math.cos(dPhi));
+              if (Math.abs(dr) < 0.08 && Math.abs(dPhi) < 0.16) {
+                const g = Math.exp(-(dr * dr) / 0.0018 - (dPhi * dPhi) / 0.006);
+                if (g > beadGlow) beadGlow = g;
+              }
+            }
+
+            ringLum = Math.min(1, baseRing * 0.92 + beadGlow * 0.6);
+            ringMask = Math.min(1, mainBand * 1.2 + outerBand * 0.75);
+          }
+
+          // --- 4. COMPOSITE 3D DEPTH (SKY -> BACK RING -> PLANET CRESCENT -> FRONT RING) ---
+          let lum = Math.max(skyLum, atmoLum);
+          let inSolidCore = false;
+
+          if (!isFrontRing) {
+            lum = Math.max(lum, ringLum * 0.9);
+          }
+
+          // Giant cropped Halcyon planet with dramatic crescent lighting & rotating dithered clouds
+          if (rn <= 1.0) {
+            inSolidCore = true;
+            const nxS = dx * invOrbR;
+            const nyS = dy * invOrbR;
+            const nzS = Math.sqrt(Math.max(0, 1 - rn * rn));
+
+            // 3D spherical coordinates rotating slowly
+            const lon = Math.atan2(nxS, nzS) - t * 0.048;
+            const lat = Math.asin(Math.max(-1, Math.min(1, nyS)));
+            const clouds = planetCloudField(lon, lat, t);
+
+            // Sharp crescent terminator (inspired by reference crescent planet)
+            const rawNdotL = nxS * lightX + nyS * lightY + nzS * lightZ;
+            // Shift terminator slightly back so it forms a dramatic, razor-clean crescent
+            const crescentTerm = Math.max(0, (rawNdotL - 0.12) / 0.88);
+            const crescentShading = Math.pow(crescentTerm, 1.35);
+
+            // High-contrast cloud wisps breaking softly across the terminator
+            const cloudMod = 0.28 + 0.92 * Math.pow(clouds, 1.25);
+
+            // Crisp atmospheric limb brightening right along the planet's sunlit curve
+            const fresnel = Math.pow(1 - nzS, 2.6);
+            const limbSun = Math.max(0, (rawNdotL + 0.18) / 1.18);
+            const limbGlow = fresnel * Math.pow(limbSun, 1.1) * 1.15;
+
+            // Delicate hairline horizon rim along the entire upper curve
+            const rimLine =
+              Math.exp(-Math.pow((rn - 0.992) / 0.014, 2)) *
+              (0.22 + 0.78 * Math.pow(limbSun, 0.8));
+
+            lum = Math.min(1, crescentShading * cloudMod + limbGlow + rimLine * 0.55);
+          }
+
+          // Front Halcyon ring sweeps across the visible face of the planet (with crisp dark knockout gap)
+          if (isFrontRing && ringR > 1.06) {
+            // Subtle dark shadow / knockout along the inner & outer edges of the main ring band
+            const innerKnock =
+              inSolidCore && ringR > 1.1 && ringR < 1.25
+                ? Math.exp(-Math.pow((ringR - 1.19) / 0.042, 2))
+                : 0;
+            if (innerKnock > 0.25 && ringLum < 0.28) {
+              lum *= 1 - innerKnock * 0.88;
+            }
+            if (ringMask > 0.16 || ringLum > 0.12) {
+              if (inSolidCore) {
+                lum = Math.max(lum * (1 - Math.min(1, ringMask * 1.4)), ringLum);
+                if (ringLum > 0.12) inSolidCore = false;
+              } else {
+                lum = Math.max(lum, ringLum);
+              }
             }
           }
 
-          // 4. Cursor gravitational ripple
-          let cursorBoost = 0;
-          if (mouseActive) {
-            const d = Math.hypot(x - mx, y - my);
-            if (d < 175) {
-              const falloff = 1 - d / 175;
-              const ripple = 0.5 + 0.5 * Math.sin(d * 0.08 - t * 7.2);
-              cursorBoost = falloff * falloff * (0.42 + 0.42 * ripple);
-            }
+          // --- 5. BAYER 8x8 ORDERED DITHERING INTO COOL STARLIGHT PALETTE ---
+          if (isCrispStar && !inSolidCore && lum > 0.48) {
+            const starCol = palette[maxStop];
+            data[pIdx] = starCol[0];
+            data[pIdx + 1] = starCol[1];
+            data[pIdx + 2] = starCol[2];
+            data[pIdx + 3] = Math.round(starCol[3] * Math.min(1, lum));
+            continue;
           }
 
-          const total = Math.min(1, Math.max(terrainEnergy, orbitEnergy, starEnergy) + cursorBoost);
-          if (total < 0.085) continue;
+          const clamped = Math.max(0, Math.min(0.999, lum));
+          const scaled = clamped * maxStop;
+          const lo = Math.floor(scaled);
+          const frac = scaled - lo;
+          const idx = lo + (frac > bayer ? 1 : 0);
+          const col = palette[idx];
 
-          // Keep center behind headline calm and legible
-          const centerClear = Math.hypot((nx - 0.5) * 1.7, (ny - 0.42) * 2.1);
-          const centerMask = centerClear < 0.42 ? centerClear / 0.42 : 1;
-          const finalAlpha = Math.min(isLight ? 0.62 : 0.84, total * (isLight ? 0.56 : 0.78) * centerMask);
-          if (finalAlpha < 0.05) continue;
-
-          const accentMix = Math.min(1, cursorBoost * 1.4 + (total > 0.68 ? 0.35 : 0));
-          const rCol = isLight
-            ? Math.round(70 - accentMix * 22)
-            : Math.round(196 - accentMix * 56);
-          const gCol = isLight
-            ? Math.round(74 - accentMix * 10)
-            : Math.round(198 - accentMix * 12);
-          const bCol = isLight
-            ? Math.round(98 + accentMix * 80)
-            : Math.round(212 + accentMix * 42);
-
-          const ch =
-            isStar && terrainEnergy < 0.15
-              ? STAR_CHARS[Math.min(STAR_CHARS.length - 1, Math.floor(total * STAR_CHARS.length))]
-              : TERRAIN_CHARS[
-                  Math.min(
-                    TERRAIN_CHARS.length - 1,
-                    Math.max(1, Math.floor(total * (TERRAIN_CHARS.length - 1)))
-                  )
-                ];
-
-          ctx.fillStyle = `rgba(${rCol}, ${gCol}, ${bCol}, ${finalAlpha.toFixed(3)})`;
-          ctx.fillText(ch, x, y);
+          if (inSolidCore && idx === 0) {
+            // Solid dark night-side hemisphere occludes background stars cleanly
+            data[pIdx] = coreR;
+            data[pIdx + 1] = coreG;
+            data[pIdx + 2] = coreB;
+            data[pIdx + 3] = isLight ? 210 : 242;
+          } else {
+            data[pIdx] = col[0];
+            data[pIdx + 1] = col[1];
+            data[pIdx + 2] = col[2];
+            data[pIdx + 3] = col[3];
+          }
         }
       }
+
+      bctx.putImageData(imgData, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      ctx.save();
+      ctx.globalAlpha = motionAlpha;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(buffer, 0, 0, gw, gh, 0, 0, gw * PIXEL, gh * PIXEL);
+      ctx.restore();
 
       if (!reducedMotion) {
         rafId = window.requestAnimationFrame(render);

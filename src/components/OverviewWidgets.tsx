@@ -18,6 +18,7 @@ import {
   ArrowUpRight,
   RotateCcw,
   Trash2,
+  CalendarCheck,
 } from "lucide-react";
 import { DitherTexture } from "./DitherTexture";
 import { SegmentedControl } from "./SegmentedControl";
@@ -25,8 +26,11 @@ import { ThinkingOrb } from "./ThinkingOrb";
 import { getRoutineColor, getRoutineIconComponent } from "../lib/routineIcons";
 import type { GridWidgetItem } from "../lib/overviewGrid";
 import type {
+  ArknightsNotesResponse,
   BotUpdateInfo,
+  EndfieldNotesResponse,
   EnvironmentScan,
+  HoyolabCheckinStatus,
   HoyolabNotesResponse,
   RoutineDocument,
   RunHistoryResponse,
@@ -37,7 +41,11 @@ export type OverviewWidgetId =
   | "game_genshin"
   | "game_hsr"
   | "game_zzz"
+  | "game_endfield"
+  | "game_arknights"
+  | "game_nikke"
   | "stamina_tracker"
+  | "daily_checkins"
   | "quick_routines"
   | "reset_countdowns"
   | "today_progress"
@@ -66,11 +74,17 @@ export const GAME_WIDGET_TO_ID: Partial<Record<OverviewWidgetId, GameId>> = {
   game_genshin: "GenshinImpact",
   game_hsr: "StarRail",
   game_zzz: "ZenlessZoneZero",
+  game_endfield: "Endfield",
+  game_arknights: "Arknights",
+  game_nikke: "Nikke",
 };
 
 export function gameIdToWidgetId(gameId: GameId): OverviewWidgetId {
   if (gameId === "GenshinImpact") return "game_genshin";
   if (gameId === "StarRail") return "game_hsr";
+  if (gameId === "Endfield") return "game_endfield";
+  if (gameId === "Arknights") return "game_arknights";
+  if (gameId === "Nikke") return "game_nikke";
   return "game_zzz";
 }
 
@@ -115,9 +129,48 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     accent: "#82be90",
   },
   {
+    id: "game_endfield",
+    title: "Arknights: Endfield",
+    description: "MaaEnd game widget with Braille art, SKPort Sanity, status, and quick launch.",
+    category: "Games & Stats",
+    defaultW: 2,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#cfc96c",
+  },
+  {
+    id: "game_arknights",
+    title: "Arknights",
+    description: "MAA game widget with Braille art, last run status, and quick launch.",
+    category: "Games & Stats",
+    defaultW: 2,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#72b7c9",
+  },
+  {
+    id: "game_nikke",
+    title: "Goddess of Victory: NIKKE",
+    description: "NIKKEAutoScript game widget with Braille art, last run status, and quick launch.",
+    category: "Games & Stats",
+    defaultW: 2,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#d68496",
+  },
+  {
     id: "stamina_tracker",
-    title: "HoYoLAB Stamina & Resin",
-    description: "Live Resin, Trailblaze Power, and Battery Charge progress bars with recovery timers.",
+    title: "Stamina, Resin & Sanity",
+    description: "Live Resin, Trailblaze Power, Battery Charge, and Endfield Sanity progress bars with recovery timers.",
     category: "Games & Stats",
     defaultW: 3,
     defaultH: 1,
@@ -126,6 +179,19 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     minH: 1,
     maxH: 2,
     accent: "#75a3cf",
+  },
+  {
+    id: "daily_checkins",
+    title: "Daily Web Check-ins",
+    description: "One-click HoYoLAB (Genshin, Star Rail, ZZZ) and SKPort (Endfield) daily attendance claims.",
+    category: "Games & Stats",
+    defaultW: 3,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#82be90",
   },
   {
     id: "quick_routines",
@@ -235,9 +301,14 @@ export function widgetIcon(id: OverviewWidgetId) {
     case "game_genshin":
     case "game_hsr":
     case "game_zzz":
+    case "game_endfield":
+    case "game_arknights":
+    case "game_nikke":
       return Gamepad2;
     case "stamina_tracker":
       return Sparkles;
+    case "daily_checkins":
+      return CalendarCheck;
     case "quick_routines":
       return Workflow;
     case "reset_countdowns":
@@ -437,33 +508,40 @@ function formatRecoveryEta(sec: number): string {
 
 export function StaminaTrackerWidget({
   notes,
+  endfieldNotes,
+  arknightsNotes,
   syncing,
   onRefresh,
   onOpenSettings,
 }: {
   notes: HoyolabNotesResponse | null;
+  endfieldNotes?: EndfieldNotesResponse | null;
+  arknightsNotes?: ArknightsNotesResponse | null;
   syncing: boolean;
   onRefresh: () => void;
   onOpenSettings: () => void;
 }) {
-  if (!notes?.connected) {
+  const anyConnected = Boolean(
+    notes?.connected || endfieldNotes?.connected || arknightsNotes?.connected
+  );
+  if (!anyConnected) {
     return (
       <div className="surface-card rounded-xl p-4 flex flex-col justify-between h-full">
         <div className="flex items-center justify-between">
           <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-            Stamina &amp; Resin
+            Stamina &amp; Sanity
           </h3>
         </div>
         <div className="my-4 text-center">
           <p className="text-[12px] text-[var(--text-muted)]">
-            Connect HoYoLAB in Settings to see live Resin, Trailblaze Power, and Battery Charge here.
+            Connect HoYoLAB, SKPort, or Yostar Passport in Settings to see live Resin, Trailblaze Power, Battery Charge, and Sanity here.
           </p>
           <button
             type="button"
             onClick={onOpenSettings}
             className="btn-press mt-2.5 inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--bg-hover)] px-3 text-[11.5px] text-[var(--text-primary)] hover:brightness-110"
           >
-            <span>Connect HoYoLAB</span>
+            <span>Open Integrations</span>
             <ArrowUpRight className="h-3 w-3" />
           </button>
         </div>
@@ -472,7 +550,7 @@ export function StaminaTrackerWidget({
   }
 
   const rows = [
-    notes.genshin && {
+    notes?.genshin && {
       id: "GenshinImpact" as GameId,
       label: "Original Resin",
       cur: notes.genshin.current_resin,
@@ -480,7 +558,7 @@ export function StaminaTrackerWidget({
       eta: formatRecoveryEta(notes.genshin.resin_recovery_time),
       extra: `${notes.genshin.finished_task_num}/${notes.genshin.total_task_num} comm.`,
     },
-    notes.star_rail && {
+    notes?.star_rail && {
       id: "StarRail" as GameId,
       label: "Trailblaze Power",
       cur: notes.star_rail.current_stamina,
@@ -488,13 +566,32 @@ export function StaminaTrackerWidget({
       eta: formatRecoveryEta(notes.star_rail.stamina_recover_time),
       extra: `${notes.star_rail.current_train_score}/${notes.star_rail.max_train_score} train`,
     },
-    notes.zzz && {
+    notes?.zzz && {
       id: "ZenlessZoneZero" as GameId,
       label: "Battery Charge",
       cur: notes.zzz.energy_current,
       max: notes.zzz.energy_max,
       eta: formatRecoveryEta(notes.zzz.energy_restore_sec),
       extra: `${notes.zzz.vitality_current}/${notes.zzz.vitality_max} eng.`,
+    },
+    endfieldNotes?.note && {
+      id: "Endfield" as GameId,
+      label: "Sanity",
+      cur: endfieldNotes.note.current_sanity,
+      max: endfieldNotes.note.max_sanity,
+      eta: formatRecoveryEta(endfieldNotes.note.sanity_recovery_sec),
+      extra: `${endfieldNotes.note.daily_activation}/${endfieldNotes.note.max_daily_activation} daily`,
+    },
+    arknightsNotes?.note && {
+      id: "Arknights" as GameId,
+      label: "Sanity",
+      cur: arknightsNotes.note.current_ap,
+      max: arknightsNotes.note.max_ap,
+      eta: formatRecoveryEta(arknightsNotes.note.ap_recovery_sec),
+      extra:
+        arknightsNotes.note.recruit_finished > 0
+          ? `${arknightsNotes.note.recruit_finished} recruit ready`
+          : `Lv.${arknightsNotes.note.level}`,
     },
   ].filter(Boolean) as Array<{
     id: GameId;
@@ -701,7 +798,7 @@ function computeResetRemaining(utcOffsetHours: number) {
 
 const ROLLING_DIGITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 
-function RollingCounter({
+export function RollingCounter({
   value,
   className,
 }: {
@@ -825,7 +922,8 @@ export function ResetCountdownsWidget() {
       </div>
 
       <div className="text-[11px] text-[var(--text-subtle)]">
-        Genshin Impact, Honkai: Star Rail &amp; ZZZ · {info.label}
+        Genshin, Star Rail, ZZZ &amp; Endfield · {info.label}
+        {region === "asia" ? " (NIKKE matches)" : ""}
       </div>
     </div>
   );
@@ -1130,6 +1228,176 @@ export function QuickNotesWidget() {
           <Plus className="h-3.5 w-3.5" />
         </button>
       </form>
+    </div>
+  );
+}
+
+export function DailyCheckinsWidget({
+  hoyolabCheckin,
+  endfieldNotes,
+  claimingGame,
+  onClaimHoyolab,
+  onClaimEndfield,
+  onClaimAll,
+  onOpenSettings,
+}: {
+  hoyolabCheckin?: HoyolabCheckinStatus | null;
+  endfieldNotes?: EndfieldNotesResponse | null;
+  claimingGame?: string | null;
+  onClaimHoyolab?: (game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero") => Promise<void>;
+  onClaimEndfield?: () => Promise<void>;
+  onClaimAll?: () => Promise<void>;
+  onOpenSettings: () => void;
+}) {
+  const rows: Array<{
+    id: "GenshinImpact" | "StarRail" | "ZenlessZoneZero" | "Endfield";
+    label: string;
+    source: string;
+    accent: string;
+    connected: boolean;
+    signed: boolean;
+    totalDays: number;
+    onClaim?: () => Promise<void>;
+  }> = [
+    {
+      id: "GenshinImpact",
+      label: "Genshin Impact",
+      source: "HoYoLAB",
+      accent: GAMES.GenshinImpact.accent,
+      connected: Boolean(hoyolabCheckin?.connected && hoyolabCheckin.genshin),
+      signed: Boolean(hoyolabCheckin?.genshin?.signed),
+      totalDays: hoyolabCheckin?.genshin?.total_days ?? 0,
+      onClaim: onClaimHoyolab ? () => onClaimHoyolab("GenshinImpact") : undefined,
+    },
+    {
+      id: "StarRail",
+      label: "Honkai: Star Rail",
+      source: "HoYoLAB",
+      accent: GAMES.StarRail.accent,
+      connected: Boolean(hoyolabCheckin?.connected && hoyolabCheckin.star_rail),
+      signed: Boolean(hoyolabCheckin?.star_rail?.signed),
+      totalDays: hoyolabCheckin?.star_rail?.total_days ?? 0,
+      onClaim: onClaimHoyolab ? () => onClaimHoyolab("StarRail") : undefined,
+    },
+    {
+      id: "ZenlessZoneZero",
+      label: "Zenless Zone Zero",
+      source: "HoYoLAB",
+      accent: GAMES.ZenlessZoneZero.accent,
+      connected: Boolean(hoyolabCheckin?.connected && hoyolabCheckin.zzz),
+      signed: Boolean(hoyolabCheckin?.zzz?.signed),
+      totalDays: hoyolabCheckin?.zzz?.total_days ?? 0,
+      onClaim: onClaimHoyolab ? () => onClaimHoyolab("ZenlessZoneZero") : undefined,
+    },
+    {
+      id: "Endfield",
+      label: "Arknights: Endfield",
+      source: "SKPort",
+      accent: GAMES.Endfield.accent,
+      connected: Boolean(endfieldNotes?.connected && endfieldNotes.note),
+      signed: Boolean(endfieldNotes?.note?.attendance_done),
+      totalDays: endfieldNotes?.note?.attendance_days ?? 0,
+      onClaim: onClaimEndfield,
+    },
+  ];
+
+  const connectedRows = rows.filter((r) => r.connected);
+  const pendingCount = connectedRows.filter((r) => !r.signed).length;
+  const anyClaiming = Boolean(claimingGame);
+
+  return (
+    <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
+      <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <CalendarCheck className="h-3.5 w-3.5 text-[#82be90] shrink-0" />
+          <h3 className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+            Daily web check-ins
+          </h3>
+        </div>
+
+        {connectedRows.length > 0 && pendingCount > 0 && onClaimAll ? (
+          <button
+            type="button"
+            disabled={anyClaiming}
+            onClick={() => void onClaimAll()}
+            className="btn-press inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-[var(--btn-primary-bg)] px-2.5 text-[11px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
+          >
+            <span>{claimingGame === "All" ? "Claiming..." : `Claim all (${pendingCount})`}</span>
+          </button>
+        ) : connectedRows.length > 0 && pendingCount === 0 ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-[#82be90]/12 px-2 py-0.5 text-[10.5px] font-medium text-[#82be90] shrink-0">
+            <Check className="h-2.5 w-2.5" />
+            <span>All claimed</span>
+          </span>
+        ) : (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="btn-press text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0"
+          >
+            Connect
+          </button>
+        )}
+      </div>
+
+      {connectedRows.length === 0 ? (
+        <div className="flex flex-1 flex-col items-center justify-center text-center px-2">
+          <p className="text-[12px] text-[var(--text-muted)]">
+            Connect HoYoLAB or SKPort in Settings for 1-click daily web rewards.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="btn-press mt-2.5 inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <span>Open Game Accounts</span>
+            <ArrowUpRight className="h-3 w-3" />
+          </button>
+        </div>
+      ) : (
+        <div className="flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto pr-0.5 flex flex-col justify-center">
+          {connectedRows.map((row) => {
+            const busy = claimingGame === row.id || claimingGame === "All";
+            return (
+              <div
+                key={row.id}
+                className="flex items-center justify-between gap-2 py-1.5 text-[12px]"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: row.accent }}
+                  />
+                  <span className="truncate font-medium text-[var(--text-secondary)]">
+                    {row.label}
+                  </span>
+                  {row.totalDays > 0 && (
+                    <span className="tabular-nums-ui text-[10.5px] text-[var(--text-subtle)] shrink-0">
+                      Day {row.totalDays}
+                    </span>
+                  )}
+                </div>
+
+                {row.signed ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[#82be90] shrink-0">
+                    <CheckCircle2 className="h-3 w-3" />
+                    <span>Signed in</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={anyClaiming || !row.onClaim}
+                    onClick={() => row.onClaim && void row.onClaim()}
+                    className="btn-press inline-flex h-6 shrink-0 items-center rounded-md bg-[var(--bg-elevated)] px-2 text-[11px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                  >
+                    {busy ? "Claiming..." : "Claim"}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

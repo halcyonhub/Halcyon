@@ -12,6 +12,12 @@ export default defineConfig(() => ({
     port: 1420,
     strictPort: true,
     host: host || false,
+    proxy: {
+      "/api": {
+        target: "http://127.0.0.1:1422",
+        changeOrigin: false,
+      },
+    },
     hmr: host
       ? {
           protocol: "ws",

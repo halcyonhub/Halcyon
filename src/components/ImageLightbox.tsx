@@ -12,6 +12,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  RefreshCw,
 } from "lucide-react";
 import { toast } from "sonner";
 import { readScreenshotBase64 } from "../lib/tauri";
@@ -34,6 +35,7 @@ interface ImageLightboxProps {
   filePath?: string | null;
   items?: LightboxItem[];
   initialIndex?: number;
+  onRefreshLive?: () => Promise<string | null>;
   onClose: () => void;
 }
 
@@ -65,6 +67,7 @@ export function ImageLightbox({
   filePath,
   items,
   initialIndex = 0,
+  onRefreshLive,
   onClose,
 }: ImageLightboxProps) {
   const gallery = useMemo<LightboxItem[]>(() => {
@@ -81,6 +84,18 @@ export function ImageLightbox({
     currentItem?.src ?? src
   );
   const [loadingImage, setLoadingImage] = useState(false);
+  const [refreshingLive, setRefreshingLive] = useState(false);
+
+  const handleRefreshLive = async () => {
+    if (!onRefreshLive || refreshingLive) return;
+    setRefreshingLive(true);
+    try {
+      const next = await onRefreshLive();
+      if (next) setResolvedSrc(next);
+    } finally {
+      setRefreshingLive(false);
+    }
+  };
 
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
@@ -349,6 +364,20 @@ export function ImageLightbox({
 
         {/* Floating top-right toolbar + close button */}
         <div className="absolute right-4 top-3 z-30 flex items-center gap-2">
+          {onRefreshLive && (
+            <button
+              type="button"
+              disabled={refreshingLive}
+              onClick={handleRefreshLive}
+              title="Capture fresh PC screenshot"
+              className="btn-press inline-flex h-9 items-center gap-1.5 rounded-xl border border-[rgba(255,248,235,0.08)] bg-[#1E1C22]/92 px-3 text-[12px] font-medium text-[#ECE7DF] shadow-lg hover:bg-[#26232B] disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${refreshingLive ? "animate-spin" : ""}`}
+              />
+              <span>{refreshingLive ? "Capturing..." : "Refresh screen"}</span>
+            </button>
+          )}
           <div className="flex items-center gap-0.5 rounded-xl border border-[rgba(255,248,235,0.08)] bg-[#1E1C22]/92 px-1.5 py-1 text-[#C5BEB4] shadow-lg">
             <button
               type="button"

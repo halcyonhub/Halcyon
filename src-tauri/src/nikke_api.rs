@@ -1,0 +1,626 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::runner::hidden_cmd;
+
+const BLABLA_PLAYER_INFO_URL: &str =
+    "https://api.blablalink.com/api/ugc/direct/standalonesite/User/GetUserGamePlayerInfo";
+const BLABLA_CHECK_LOGIN_URL: &str = "https://api.blablalink.com/api/user/CheckLogin";
+const BLABLA_USER_INFO_NEW_URL: &str =
+    "https://api.blablalink.com/api/ugc/proxy/standalonesite/User/GetUserInfoNew";
+const BLABLA_BASIC_INFO_URL: &str =
+    "https://api.blablalink.com/api/game/proxy/Game/GetUserProfileBasicInfo";
+const BLABLA_OUTPOST_INFO_URL: &str =
+    "https://api.blablalink.com/api/game/proxy/Game/GetUserProfileOutpostInfo";
+const BLABLA_CHARACTERS_URL: &str =
+    "https://api.blablalink.com/api/game/proxy/Game/GetUserCharacters";
+const BLABLA_MAINLINE_CATALOG_URL: &str =
+    "https://sg-tools-cdn.blablalink.com/xx-97/b32816a11f83865b09bcf95e67ca83ae.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NikkeAccount {
+    pub game_uid: String,
+    pub area_id: i64,
+    pub server_name: String,
+    pub nickname: String,
+    pub commander_level: i64,
+    pub intl_openid: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NikkeStatus {
+    pub connected: bool,
+    pub account: Option<NikkeAccount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NikkeNote {
+    pub nickname: String,
+    pub game_uid: String,
+    pub server_name: String,
+    pub commander_level: i64,
+    pub synchro_level: i64,
+    pub outpost_level: i64,
+    pub normal_campaign: String,
+    pub hard_campaign: String,
+    pub nikke_count: i64,
+    pub top_combat: i64,
+    pub union_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NikkeNotesResponse {
+    pub connected: bool,
+    pub fetched_at: String,
+    pub note: Option<NikkeNote>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct StoredNikke {
+    cookie: String,
+    account: Option<NikkeAccount>,
+}
+
+fn config_path() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
+    PathBuf::from(base).join("Halcyon").join("blablalink.json")
+}
+
+fn stage_cache_path() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
+    PathBuf::from(base)
+        .join("Halcyon")
+        .join("blablalink_stages.json")
+}
+
+fn load_stored() -> StoredNikke {
+    let path = config_path();
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_stored(data: &StoredNikke) -> Result<(), String> {
+    let path = config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Could not create config dir: {e}"))?;
+    }
+    let text = serde_json::to_string_pretty(data)
+        .map_err(|e| format!("Failed to serialize BlaBlaLink config: {e}"))?;
+    fs::write(path, text).map_err(|e| format!("Failed to write BlaBlaLink config: {e}"))
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn normalize_cookie(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix("Cookie:")
+        .or_else(|| trimmed.strip_prefix("cookie:"))
+        .unwrap_or(trimmed)
+        .trim();
+    stripped.trim_matches('"').trim().to_string()
+}
+
+fn parse_cookie_value(cookie: &str, name: &str) -> Option<String> {
+    for part in cookie.split(';') {
+        let kv = part.trim();
+        if let Some((k, v)) = kv.split_once('=') {
+            if k.trim().eq_ignore_ascii_case(name) {
+                let val = v.trim().trim_matches('"');
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn area_id_to_server_name(area_id: i64) -> String {
+    match area_id {
+        81 => "Global".to_string(),
+        82 => "North America".to_string(),
+        83 => "Japan".to_string(),
+        84 => "Korea".to_string(),
+        85 => "SEA".to_string(),
+        86 => "HK / MO / TW".to_string(),
+        n if n > 0 => format!("Server {n}"),
+        _ => "Global".to_string(),
+    }
+}
+
+fn json_i64(val: Option<&Value>) -> i64 {
+    match val {
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .or_else(|| n.as_f64().map(|f| f as i64))
+            .unwrap_or(0),
+        Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn json_str(val: Option<&Value>) -> String {
+    match val {
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn api_code(val: &Value) -> String {
+    let c = val
+        .get("code")
+        .or_else(|| val.get("retcode"))
+        .or_else(|| val.get("ret_code"));
+    json_str(c)
+}
+
+fn api_ok(val: &Value) -> bool {
+    api_code(val) == "0"
+}
+
+fn post_blablalink(url: &str, cookie: &str, body: &Value) -> Result<Value, String> {
+    let body_str = body.to_string();
+    let out = hidden_cmd("curl.exe")
+        .args([
+            "-sS",
+            "--max-time",
+            "15",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-H",
+            "Accept: application/json",
+            "-H",
+            "Origin: https://www.blablalink.com",
+            "-H",
+            "Referer: https://www.blablalink.com/",
+            "-H",
+            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "-H",
+            &format!("Cookie: {cookie}"),
+            "--data-raw",
+            &body_str,
+            url,
+        ])
+        .output()
+        .map_err(|e| format!("Failed to reach BlaBlaLink API: {e}"))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "Network error contacting BlaBlaLink.".to_string()
+        } else {
+            format!("BlaBlaLink network error: {stderr}")
+        });
+    }
+
+    let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if raw.is_empty() {
+        return Err("Empty response from BlaBlaLink API.".to_string());
+    }
+
+    serde_json::from_str::<Value>(&raw)
+        .map_err(|e| format!("Unexpected response from BlaBlaLink: {e}"))
+}
+
+fn fetch_player_info_with_recovery(cookie: &str) -> Result<(Value, String), String> {
+    let cookie_openid = parse_cookie_value(cookie, "game_openid").unwrap_or_default();
+    let mut resp = post_blablalink(BLABLA_PLAYER_INFO_URL, cookie, &json!({}))?;
+    let mut effective_openid = cookie_openid.clone();
+
+    if api_ok(&resp) && json_i64(resp.pointer("/data/area_id")) > 0 {
+        return Ok((resp, effective_openid));
+    }
+
+    // Recovery 1: pass game_openid cookie explicitly
+    if !cookie_openid.is_empty() {
+        if let Ok(r2) = post_blablalink(
+            BLABLA_PLAYER_INFO_URL,
+            cookie,
+            &json!({ "intl_openid": cookie_openid }),
+        ) {
+            if api_ok(&r2) && json_i64(r2.pointer("/data/area_id")) > 0 {
+                return Ok((r2, effective_openid));
+            }
+            resp = r2;
+        }
+    }
+
+    // Recovery 2: resolve canonical intl_openid via GetUserInfoNew
+    if let Ok(uinfo) = post_blablalink(BLABLA_USER_INFO_NEW_URL, cookie, &json!({})) {
+        let canonical = json_str(
+            uinfo
+                .pointer("/data/info/intl_openid")
+                .or_else(|| uinfo.pointer("/data/intl_openid")),
+        );
+        if !canonical.is_empty() {
+            effective_openid = canonical.clone();
+            if let Ok(r3) = post_blablalink(
+                BLABLA_PLAYER_INFO_URL,
+                cookie,
+                &json!({ "intl_openid": canonical }),
+            ) {
+                if api_ok(&r3) && json_i64(r3.pointer("/data/area_id")) > 0 {
+                    return Ok((r3, effective_openid));
+                }
+                resp = r3;
+            }
+        }
+    }
+
+    // Distinguish expired session vs unbound game account
+    if let Ok(login_resp) = post_blablalink(BLABLA_CHECK_LOGIN_URL, cookie, &json!({})) {
+        if !api_ok(&login_resp) {
+            return Err(
+                "BlaBlaLink session cookie expired or invalid. Sign in at blablalink.com and copy a fresh Cookie header."
+                    .to_string(),
+            );
+        }
+    }
+
+    let msg = json_str(resp.get("message").or_else(|| resp.get("msg")));
+    let code = api_code(&resp);
+    Err(if msg.is_empty() {
+        format!("Could not read NIKKE player profile from BlaBlaLink (code {code}). Make sure your NIKKE account is linked in ShiftyPad.")
+    } else {
+        format!("BlaBlaLink error ({code}): {msg}")
+    })
+}
+
+fn to_short_stage(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let first = trimmed.split_whitespace().next().unwrap_or("");
+    first.replace('–', "-")
+}
+
+fn collect_stage_map(node: &Value, out: &mut HashMap<String, String>) {
+    match node {
+        Value::Array(arr) => {
+            for item in arr {
+                collect_stage_map(item, out);
+            }
+        }
+        Value::Object(map) => {
+            let name = map
+                .get("name_short")
+                .and_then(|v| v.as_str())
+                .or_else(|| map.get("name").and_then(|v| v.as_str()))
+                .or_else(|| map.get("title").and_then(|v| v.as_str()))
+                .or_else(|| {
+                    map.get("name_localkey")
+                        .and_then(|v| v.as_object())
+                        .and_then(|o| o.values().find_map(|x| x.as_str()))
+                });
+
+            if let Some(name_str) = name {
+                let short = to_short_stage(name_str);
+                if !short.is_empty() {
+                    for key in ["id", "stage_id", "progress_id", "campaign_id"] {
+                        let id_str = json_str(map.get(key));
+                        if !id_str.is_empty() && id_str != "0" {
+                            out.entry(id_str).or_insert_with(|| short.clone());
+                        }
+                    }
+                }
+            }
+
+            for val in map.values() {
+                collect_stage_map(val, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn load_or_fetch_stage_map() -> HashMap<String, String> {
+    let cache = stage_cache_path();
+    if let Ok(raw) = fs::read_to_string(&cache) {
+        if let Ok(parsed) = serde_json::from_str::<HashMap<String, String>>(&raw) {
+            if !parsed.is_empty() {
+                return parsed;
+            }
+        }
+    }
+
+    let out = hidden_cmd("curl.exe")
+        .args(["-sSL", "--max-time", "12", BLABLA_MAINLINE_CATALOG_URL])
+        .output();
+
+    if let Ok(res) = out {
+        if res.status.success() {
+            if let Ok(val) = serde_json::from_slice::<Value>(&res.stdout) {
+                let mut map = HashMap::new();
+                collect_stage_map(&val, &mut map);
+                if !map.is_empty() {
+                    if let Some(parent) = cache.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    if let Ok(text) = serde_json::to_string(&map) {
+                        let _ = fs::write(&cache, text);
+                    }
+                    return map;
+                }
+            }
+        }
+    }
+
+    HashMap::new()
+}
+
+fn resolve_account_and_note(cookie: &str) -> Result<(NikkeAccount, NikkeNote), String> {
+    let (player_resp, openid) = fetch_player_info_with_recovery(cookie)?;
+    let pdata = player_resp.get("data").unwrap_or(&Value::Null);
+    let area_id = json_i64(pdata.get("area_id"));
+    let fallback_name = json_str(pdata.get("role_name"));
+    let game_uid = {
+        let from_resp = json_str(pdata.get("game_uid").or_else(|| pdata.get("uid")));
+        if !from_resp.is_empty() {
+            from_resp
+        } else {
+            parse_cookie_value(cookie, "game_uid").unwrap_or_default()
+        }
+    };
+
+    let mut proxy_body = json!({ "nikke_area_id": area_id });
+    if !openid.is_empty() {
+        proxy_body["intl_open_id"] = json!(openid);
+    }
+
+    // Fetch BasicInfo, OutpostInfo, and Character Roster
+    let basic_resp = post_blablalink(BLABLA_BASIC_INFO_URL, cookie, &proxy_body).ok();
+    let outpost_resp = post_blablalink(BLABLA_OUTPOST_INFO_URL, cookie, &proxy_body).ok();
+    let chars_resp = post_blablalink(BLABLA_CHARACTERS_URL, cookie, &proxy_body).ok();
+
+    let basic = basic_resp
+        .as_ref()
+        .and_then(|v| v.pointer("/data/basic_info"))
+        .unwrap_or(&Value::Null);
+    let outpost = outpost_resp
+        .as_ref()
+        .and_then(|v| v.pointer("/data/outpost_info"))
+        .unwrap_or(&Value::Null);
+
+    let nickname = {
+        let n = json_str(basic.get("nickname"));
+        if !n.is_empty() {
+            n
+        } else if !fallback_name.is_empty() {
+            fallback_name
+        } else {
+            "Commander".to_string()
+        }
+    };
+    let final_area_id = {
+        let a = json_i64(basic.get("area_id"));
+        if a > 0 { a } else { area_id }
+    };
+    let server_name = area_id_to_server_name(final_area_id);
+    let commander_level = json_i64(
+        basic
+            .get("commander_level")
+            .or_else(|| basic.get("level"))
+            .or_else(|| basic.get("lv")),
+    );
+    let union_name = json_str(basic.get("union_name").or_else(|| basic.get("guild_name")));
+
+    let synchro_level = json_i64(outpost.get("synchro_level"));
+    let outpost_level = json_i64(
+        outpost
+            .get("outpost_battle_level")
+            .or_else(|| outpost.get("outpost_level")),
+    );
+
+    let normal_id = json_i64(
+        basic
+            .get("progress_normal_campaign")
+            .or_else(|| basic.get("progress_campaign_normal"))
+            .or_else(|| basic.get("progress_normal")),
+    );
+    let hard_id = json_i64(
+        basic
+            .get("progress_hard_campaign")
+            .or_else(|| basic.get("progress_campaign_hard"))
+            .or_else(|| basic.get("progress_hard")),
+    );
+
+    let (normal_campaign, hard_campaign) = if normal_id > 0 || hard_id > 0 {
+        let stage_map = load_or_fetch_stage_map();
+        let norm = if normal_id > 0 {
+            stage_map
+                .get(&normal_id.to_string())
+                .cloned()
+                .unwrap_or_else(|| format!("Stage {normal_id}"))
+        } else {
+            String::new()
+        };
+        let hard = if hard_id > 0 {
+            stage_map
+                .get(&hard_id.to_string())
+                .cloned()
+                .unwrap_or_else(|| format!("Stage {hard_id}"))
+        } else {
+            String::new()
+        };
+        (norm, hard)
+    } else {
+        (String::new(), String::new())
+    };
+
+    let (nikke_count, top_combat) = chars_resp
+        .as_ref()
+        .and_then(|v| v.pointer("/data/characters"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            let count = arr.len() as i64;
+            let mut combats: Vec<i64> = arr
+                .iter()
+                .map(|c| json_i64(c.get("combat")))
+                .filter(|&cp| cp > 0)
+                .collect();
+            combats.sort_unstable_by(|a, b| b.cmp(a));
+            // Sum of top 5 Nikkes gives approximate main squad CP
+            let squad_cp: i64 = combats.into_iter().take(5).sum();
+            (count, squad_cp)
+        })
+        .unwrap_or((0, 0));
+
+    let account = NikkeAccount {
+        game_uid: game_uid.clone(),
+        area_id: final_area_id,
+        server_name: server_name.clone(),
+        nickname: nickname.clone(),
+        commander_level,
+        intl_openid: openid,
+    };
+
+    let note = NikkeNote {
+        nickname,
+        game_uid,
+        server_name,
+        commander_level,
+        synchro_level,
+        outpost_level,
+        normal_campaign,
+        hard_campaign,
+        nikke_count,
+        top_combat,
+        union_name,
+    };
+
+    Ok((account, note))
+}
+
+#[tauri::command]
+pub async fn get_nikke_status() -> NikkeStatus {
+    tauri::async_runtime::spawn_blocking(|| {
+        let stored = load_stored();
+        if stored.cookie.trim().is_empty() {
+            return NikkeStatus {
+                connected: false,
+                account: None,
+            };
+        }
+        NikkeStatus {
+            connected: true,
+            account: stored.account,
+        }
+    })
+    .await
+    .unwrap_or(NikkeStatus {
+        connected: false,
+        account: None,
+    })
+}
+
+#[tauri::command]
+pub async fn save_nikke_cookie(cookie: String) -> Result<NikkeStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cleaned = normalize_cookie(&cookie);
+        if cleaned.is_empty() {
+            return Err("Paste your blablalink.com Cookie header first.".to_string());
+        }
+        let (account, _note) = resolve_account_and_note(&cleaned)?;
+        let stored = StoredNikke {
+            cookie: cleaned,
+            account: Some(account.clone()),
+        };
+        save_stored(&stored)?;
+        Ok(NikkeStatus {
+            connected: true,
+            account: Some(account),
+        })
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn disconnect_nikke() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let path = config_path();
+        if path.exists() {
+            fs::remove_file(path).map_err(|e| format!("Could not remove BlaBlaLink config: {e}"))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn fetch_nikke_notes() -> NikkeNotesResponse {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut stored = load_stored();
+        if stored.cookie.trim().is_empty() {
+            return NikkeNotesResponse {
+                connected: false,
+                fetched_at: String::new(),
+                note: None,
+                error: None,
+            };
+        }
+
+        match resolve_account_and_note(&stored.cookie) {
+            Ok((account, note)) => {
+                stored.account = Some(account);
+                let _ = save_stored(&stored);
+                NikkeNotesResponse {
+                    connected: true,
+                    fetched_at: now_unix_secs().to_string(),
+                    note: Some(note),
+                    error: None,
+                }
+            }
+            Err(err) => NikkeNotesResponse {
+                connected: true,
+                fetched_at: now_unix_secs().to_string(),
+                note: None,
+                error: Some(err),
+            },
+        }
+    })
+    .await
+    .unwrap_or(NikkeNotesResponse {
+        connected: false,
+        fetched_at: String::new(),
+        note: None,
+        error: Some("Failed to fetch BlaBlaLink notes".to_string()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_nikke_cookie_and_stage_helpers() {
+        let raw = "Cookie: game_uid=123456; game_openid=29080-998877; game_token=abc";
+        let norm = normalize_cookie(raw);
+        assert_eq!(parse_cookie_value(&norm, "game_uid").as_deref(), Some("123456"));
+        assert_eq!(
+            parse_cookie_value(&norm, "game_openid").as_deref(),
+            Some("29080-998877")
+        );
+        assert_eq!(area_id_to_server_name(81), "Global");
+        assert_eq!(area_id_to_server_name(85), "SEA");
+        assert_eq!(to_short_stage("40-22B-1 STAGE"), "40-22B-1");
+    }
+}

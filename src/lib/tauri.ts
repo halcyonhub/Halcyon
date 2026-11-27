@@ -177,6 +177,56 @@ export interface OneDragonSettings {
   apps: OneDragonAppToggle[];
 }
 
+export interface MaaEndSettings {
+  preset: string;
+  controller_mode: string;
+  game_path: string;
+  visit_friends: boolean;
+  dijiang_rewards: boolean;
+  credit_shopping: boolean;
+  delivery_jobs: boolean;
+  sell_product: boolean;
+  daily_rewards: boolean;
+  protocol_space: boolean;
+  protocol_space_runs: string;
+  auto_essence: boolean;
+  auto_check_in: boolean;
+  after_finish: string;
+}
+
+export interface MaaSettings {
+  server: string;
+  stage: string;
+  use_medicine: number;
+  use_stone: number;
+  startup_auto_fight: boolean;
+  auto_recruit: boolean;
+  recruit_expedite: boolean;
+  infra_auto_shift: boolean;
+  mall_credit_fight: boolean;
+  award_daily: boolean;
+  roguelike_enable: boolean;
+  roguelike_theme: string;
+  after_finish: string;
+  game_path: string;
+}
+
+export interface NkasSettings {
+  server: string;
+  outpost_reward: boolean;
+  outpost_dispatch: boolean;
+  shop_general: boolean;
+  shop_arena: boolean;
+  advise: boolean;
+  simulation_room: boolean;
+  tribe_tower: boolean;
+  rookie_arena: boolean;
+  interception: boolean;
+  daily_missions: boolean;
+  after_finish: string;
+  game_path: string;
+}
+
 export interface BotConfigResponse<T> {
   exists: boolean;
   path: string;
@@ -251,6 +301,284 @@ export interface HoyolabNotesResponse {
   star_rail: StarRailNote | null;
   zzz: ZzzNote | null;
   error: string | null;
+}
+
+export interface HoyolabGameCheckin {
+  signed: boolean;
+  total_days: number;
+}
+
+export interface HoyolabCheckinStatus {
+  connected: boolean;
+  genshin: HoyolabGameCheckin | null;
+  star_rail: HoyolabGameCheckin | null;
+  zzz: HoyolabGameCheckin | null;
+}
+
+export interface HoyolabCheckinResult {
+  game: string;
+  success: boolean;
+  already_claimed: boolean;
+  message: string;
+}
+
+export interface GamePathOverride {
+  game_exe: string;
+  bot_exe: string;
+}
+
+export interface PathsConfig {
+  automation_root: string;
+  runner_script: string;
+  games: Record<string, GamePathOverride>;
+}
+
+export interface DependencyItem {
+  id: string;
+  name: string;
+  category: "system" | "workspace" | "bot";
+  installed: boolean;
+  version_or_path: string | null;
+  description: string;
+  installable: boolean;
+}
+
+export interface SystemSetupReport {
+  winget_available: boolean;
+  items: DependencyItem[];
+}
+
+export interface EndfieldAccount {
+  role_id: string;
+  server_id: string;
+  server_name: string;
+  nickname: string;
+  level: number;
+  sk_game_role: string;
+}
+
+export interface EndfieldStatus {
+  connected: boolean;
+  accounts: EndfieldAccount[];
+  selected_role_id: string | null;
+}
+
+export interface EndfieldNote {
+  nickname: string;
+  server_name: string;
+  level: number;
+  world_level: number;
+  current_sanity: number;
+  max_sanity: number;
+  sanity_recovery_sec: number;
+  daily_activation: number;
+  max_daily_activation: number;
+  bp_level: number;
+  bp_max_level: number;
+  char_count: number;
+  weapon_count: number;
+  spaceship_rooms: number;
+  attendance_done: boolean;
+  attendance_days: number;
+}
+
+export interface EndfieldNotesResponse {
+  connected: boolean;
+  fetched_at: string;
+  note: EndfieldNote | null;
+  error: string | null;
+}
+
+export interface EndfieldAttendanceResult {
+  success: boolean;
+  already_claimed: boolean;
+  message: string;
+  awards: string[];
+}
+
+export interface NikkeAccount {
+  game_uid: string;
+  area_id: number;
+  server_name: string;
+  nickname: string;
+  commander_level: number;
+  intl_openid: string;
+}
+
+export interface NikkeStatus {
+  connected: boolean;
+  account: NikkeAccount | null;
+}
+
+export interface NikkeNote {
+  nickname: string;
+  game_uid: string;
+  server_name: string;
+  commander_level: number;
+  synchro_level: number;
+  outpost_level: number;
+  normal_campaign: string;
+  hard_campaign: string;
+  nikke_count: number;
+  top_combat: number;
+  union_name: string;
+}
+
+export interface NikkeNotesResponse {
+  connected: boolean;
+  fetched_at: string;
+  note: NikkeNote | null;
+  error: string | null;
+}
+
+export interface ArknightsAccount {
+  uid: string;
+  channel_uid: string;
+  server: string;
+  server_name: string;
+  nickname: string;
+  level: number;
+  email?: string | null;
+}
+
+export interface ArknightsStatus {
+  connected: boolean;
+  account: ArknightsAccount | null;
+}
+
+export interface ArknightsNote {
+  nickname: string;
+  uid: string;
+  server_name: string;
+  level: number;
+  current_ap: number;
+  max_ap: number;
+  ap_recovery_sec: number;
+  last_ap_add_time: number;
+  lmd: number;
+  orundum: number;
+  originite_prime: number;
+  recruit_active: number;
+  recruit_total: number;
+  recruit_finished: number;
+  operator_count: number;
+  base_drones: number;
+  base_drones_max: number;
+  projected_while_playing: boolean;
+}
+
+export interface ArknightsNotesResponse {
+  connected: boolean;
+  fetched_at: string;
+  note: ArknightsNote | null;
+  error: string | null;
+}
+
+export interface WebhookConfig {
+  enabled: boolean;
+  url: string;
+  notify_on_run_complete: boolean;
+  notify_on_routine_complete: boolean;
+  notify_on_failure: boolean;
+  mention_on_failure: string;
+  include_screenshot: boolean;
+}
+
+export interface RemoteAccessStatus {
+  bridge_running: boolean;
+  bridge_url: string;
+  tailscale_installed: boolean;
+  tailscale_online: boolean;
+  tailscale_serve_active: boolean;
+  tailscale_dns: string | null;
+  tailscale_ip: string | null;
+  https_url: string | null;
+  http_ip_url: string | null;
+}
+
+export interface GenshinGraphicsSettings {
+  gamma: number;
+  render_scale: number;
+  anti_aliasing: number;
+  anisotropic_filtering: number;
+  shadow_quality: number;
+  visual_effects: number;
+  sfx_quality: number;
+  environment_detail: number;
+  motion_blur: number;
+  crowd_density: number;
+  subsurface_scattering: number;
+  teammate_effects: number;
+  global_illumination: number;
+  volumetric_fog: boolean;
+  reflection: boolean;
+  bloom: boolean;
+  regional_party_bg: boolean;
+  dynamic_char_resolution: boolean;
+}
+
+export interface HoyoModelGraphicsSettings {
+  render_scale: number;
+  aa_mode: number;
+  resolution_quality: number;
+  shadow_quality: number;
+  light_quality: number;
+  character_quality: number;
+  env_detail_quality: number;
+  reflection_quality: number;
+  sfx_quality: number;
+  bloom_quality: number;
+  enable_self_shadow: number;
+  enable_half_res_transparent: boolean;
+  dlss_quality: number | null;
+}
+
+export interface EndfieldGraphicsSettings {
+  quality_preset: number;
+  custom_quality: boolean;
+  frame_rate_mode: number;
+  frame_gen: number;
+  chromatic_aberration: boolean;
+  controller_motion: boolean;
+  controller_trigger_effect: boolean;
+}
+
+export interface ArknightsGraphicsSettings {
+  performance_rate: number;
+  antialiasing: boolean;
+  bloom: boolean;
+  pause_video_when_hidden: boolean;
+}
+
+export interface FullGameSettings {
+  game: GameId;
+  available: boolean;
+  registry_path: string;
+  note: string | null;
+  width: number;
+  height: number;
+  display_mode: "windowed" | "borderless" | "fullscreen";
+  use_custom_resolution: boolean;
+  use_resizable_window: boolean;
+  vsync: boolean;
+  fps: number;
+  boost_game_priority: boolean;
+  enable_hdr: boolean;
+  master_volume: number;
+  bgm_volume: number;
+  sfx_volume: number;
+  voice_volume: number;
+  full_dynamic_range: boolean;
+  use_surround_sound: boolean;
+  mute_when_minimized: boolean;
+  text_language: string;
+  audio_language: string;
+  use_custom_args: boolean;
+  custom_args: string;
+  genshin_graphics: GenshinGraphicsSettings | null;
+  hoyo_model_graphics: HoyoModelGraphicsSettings | null;
+  endfield_graphics: EndfieldGraphicsSettings | null;
+  arknights_graphics: ArknightsGraphicsSettings | null;
 }
 
 /* ===========================
@@ -353,72 +681,102 @@ export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-export async function scanEnvironment(): Promise<EnvironmentScan> {
-  if (!isTauriEnv()) {
-    return {
-      automation_root: "C:\\Automation",
-      runner_script_found: true,
-      games: [
-        {
-          id: "GenshinImpact",
-          display_name: "Genshin Impact",
-          bot_name: "BetterGI",
-          game_exe: "D:\\Collapse\\GIGlb\\Genshin Impact game\\GenshinImpact.exe",
-          game_detected: true,
-          bot_exe: "C:\\Automation\\bots\\BetterGI\\BetterGI\\BetterGI.exe",
-          bot_detected: true,
-          latest_screenshot: null,
-        },
-        {
-          id: "StarRail",
-          display_name: "Honkai: Star Rail",
-          bot_name: "March7thAssistant",
-          game_exe: "D:\\Collapse\\SRGlb\\Games\\StarRail.exe",
-          game_detected: true,
-          bot_exe: "C:\\Automation\\bots\\run_hsr_dailies.cmd",
-          bot_detected: true,
-          latest_screenshot: null,
-        },
-        {
-          id: "ZenlessZoneZero",
-          display_name: "Zenless Zone Zero",
-          bot_name: "OneDragon",
-          game_exe: "D:\\Collapse\\ZZZGlb\\ZenlessZoneZero Game\\ZenlessZoneZero.exe",
-          game_detected: true,
-          bot_exe: "C:\\Automation\\bots\\run_zzz_onedragon.cmd",
-          bot_detected: true,
-          latest_screenshot: null,
-        },
-      ],
-    };
+interface BridgeEnvelope<T> {
+  ok: boolean;
+  data?: T;
+  error?: string;
+}
+
+async function callBackend<T>(
+  cmd: string,
+  args?: Record<string, unknown>
+): Promise<T> {
+  if (isTauriEnv()) {
+    return invoke<T>(cmd, args);
   }
-  return invoke<EnvironmentScan>("scan_environment");
+  const resp = await fetch(`/api/${cmd}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(args ?? {}),
+  });
+  if (!resp.ok) {
+    throw new Error(`Halcyon bridge unavailable (HTTP ${resp.status})`);
+  }
+  const envelope = (await resp.json()) as BridgeEnvelope<T>;
+  if (!envelope.ok) {
+    throw new Error(envelope.error || `Command '${cmd}' failed`);
+  }
+  return envelope.data as T;
+}
+
+type BridgeListener = (payload: unknown) => void;
+const bridgeListeners = new Map<string, Set<BridgeListener>>();
+let sharedEventSource: EventSource | null = null;
+
+function ensureBridgeEventSource(): EventSource | null {
+  if (typeof window === "undefined" || typeof EventSource === "undefined") {
+    return null;
+  }
+  if (!sharedEventSource) {
+    sharedEventSource = new EventSource("/api/events");
+  }
+  return sharedEventSource;
+}
+
+function subscribeBridgeEvent<T>(
+  eventName: string,
+  cb: (payload: T) => void
+): UnlistenFn {
+  const es = ensureBridgeEventSource();
+  if (!es) return () => {};
+
+  let set = bridgeListeners.get(eventName);
+  if (!set) {
+    set = new Set();
+    bridgeListeners.set(eventName, set);
+    es.addEventListener(eventName, (ev) => {
+      const msg = ev as MessageEvent<string>;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(msg.data);
+      } catch {
+        return;
+      }
+      const handlers = bridgeListeners.get(eventName);
+      if (handlers) {
+        for (const fn of handlers) {
+          fn(parsed);
+        }
+      }
+    });
+  }
+
+  const wrapped: BridgeListener = (payload) => cb(payload as T);
+  set.add(wrapped);
+
+  return () => {
+    set?.delete(wrapped);
+  };
+}
+
+export async function scanEnvironment(): Promise<EnvironmentScan> {
+  return callBackend<EnvironmentScan>("scan_environment");
 }
 
 export async function getRunHistory(): Promise<RunHistoryResponse> {
-  if (!isTauriEnv()) {
-    return { latest: null, runs: [] };
-  }
-  return invoke<RunHistoryResponse>("get_run_history");
+  return callBackend<RunHistoryResponse>("get_run_history");
 }
 
 export async function readRunLog(path: string): Promise<LogFileContent> {
-  if (!isTauriEnv()) {
-    return { path, content: "Run logs are available in the native app." };
-  }
-  return invoke<LogFileContent>("read_run_log", { path });
+  return callBackend<LogFileContent>("read_run_log", { path });
 }
 
 export async function readBotLog(game: GameId): Promise<LogFileContent> {
-  if (!isTauriEnv()) {
-    return { path: game, content: "Bot logs are available in the native app." };
-  }
-  return invoke<LogFileContent>("read_bot_log", { game });
+  return callBackend<LogFileContent>("read_bot_log", { game });
 }
 
 export async function openAutomationFolder(): Promise<void> {
-  if (!isTauriEnv()) return;
-  return invoke<void>("open_automation_folder");
+  return callBackend<void>("open_automation_folder");
 }
 
 export async function launchBotUpdater(
@@ -426,71 +784,64 @@ export async function launchBotUpdater(
   method: "silent" | "launcher" = "silent",
   mirror?: string
 ): Promise<string> {
-  if (!isTauriEnv()) return "Updater launched";
-  return invoke<string>("launch_bot_updater", { game, method, mirror: mirror ?? null });
+  return callBackend<string>("launch_bot_updater", {
+    game,
+    method,
+    mirror: mirror ?? null,
+  });
 }
 
 export async function listScreenshots(): Promise<ScreenshotEntry[]> {
-  if (!isTauriEnv()) return [];
-  return invoke<ScreenshotEntry[]>("list_screenshots");
+  return callBackend<ScreenshotEntry[]>("list_screenshots");
 }
 
 export async function checkBotUpdates(): Promise<BotUpdateInfo[]> {
-  if (!isTauriEnv()) return [];
-  return invoke<BotUpdateInfo[]>("check_bot_updates");
+  return callBackend<BotUpdateInfo[]>("check_bot_updates");
 }
 
 const screenshotCache = new Map<string, string>();
 
 export async function readScreenshotBase64(path: string): Promise<string> {
-  if (!isTauriEnv()) {
-    throw new Error("Screenshots are only available in the native app");
-  }
   const cached = screenshotCache.get(path);
   if (cached) return cached;
-  const dataUrl = await invoke<string>("read_screenshot_base64", { path });
+  const dataUrl = await callBackend<string>("read_screenshot_base64", { path });
   screenshotCache.set(path, dataUrl);
   return dataUrl;
 }
 
+export async function captureDesktopScreenBase64(): Promise<string> {
+  return callBackend<string>("capture_desktop_screen_base64");
+}
+
 export async function getRunnerStatus(): Promise<ActiveRun | null> {
-  if (!isTauriEnv()) return null;
-  return invoke<ActiveRun | null>("get_runner_status");
+  return callBackend<ActiveRun | null>("get_runner_status");
 }
 
 export async function runDailies(game: "All" | GameId): Promise<ActiveRun> {
-  return invoke<ActiveRun>("run_dailies", { game });
+  return callBackend<ActiveRun>("run_dailies", { game });
+}
+
+export async function launchGame(game: GameId): Promise<string> {
+  return callBackend<string>("launch_game", { game });
 }
 
 export async function stopDailies(): Promise<void> {
-  return invoke<void>("stop_dailies");
+  return callBackend<void>("stop_dailies");
 }
 
 export async function cleanupProcesses(): Promise<string> {
-  return invoke<string>("cleanup_processes");
+  return callBackend<string>("cleanup_processes");
 }
 
 export async function getSchedule(): Promise<ScheduleInfo> {
-  if (!isTauriEnv()) {
-    return {
-      exists: true,
-      mode: "daily",
-      time: "04:00",
-      state: "Ready",
-      next_run: null,
-    };
-  }
-  return invoke<ScheduleInfo>("get_schedule");
+  return callBackend<ScheduleInfo>("get_schedule");
 }
 
 export async function setSchedule(
   mode: "daily" | "logon" | "manual",
   time: string
 ): Promise<ScheduleInfo> {
-  if (!isTauriEnv()) {
-    return { exists: true, mode, time, state: "Ready", next_run: null };
-  }
-  return invoke<ScheduleInfo>("set_schedule", { mode, time });
+  return callBackend<ScheduleInfo>("set_schedule", { mode, time });
 }
 
 export async function setMinimizeToTray(enabled: boolean): Promise<void> {
@@ -516,12 +867,18 @@ export const DISCORD_RPC_APPS = {
   GenshinImpact: "1575577444734210178",
   StarRail: "1575578430056046643",
   ZenlessZoneZero: "1575577892874748016",
+  Endfield: "1575574401481445406",
+  Arknights: "1575574401481445406",
+  Nikke: "1575574401481445406",
 } as const;
 
 export const DISCORD_RPC_GAME_ASSETS: Record<GameId, string> = {
   GenshinImpact: "genshin",
   StarRail: "hsr",
   ZenlessZoneZero: "zzz",
+  Endfield: "endfield",
+  Arknights: "arknights",
+  Nikke: "nikke",
 };
 
 export async function setDiscordRpc(params: {
@@ -534,8 +891,7 @@ export async function setDiscordRpc(params: {
   smallImage?: string;
   smallText?: string;
 }): Promise<boolean> {
-  if (!isTauriEnv()) return false;
-  return invoke<boolean>("set_discord_rpc", {
+  return callBackend<boolean>("set_discord_rpc", {
     enabled: params.enabled,
     clientId: params.clientId || null,
     details: params.details,
@@ -548,33 +904,33 @@ export async function setDiscordRpc(params: {
 }
 
 export async function clearDiscordRpc(): Promise<void> {
-  if (!isTauriEnv()) return;
-  return invoke<void>("clear_discord_rpc");
+  return callBackend<void>("clear_discord_rpc");
 }
 
 export async function getGameDisplayLang(
   game: GameId
 ): Promise<GameDisplayLangSettings> {
-  if (!isTauriEnv()) {
-    return {
-      game,
-      available: false,
-      width: 1920,
-      height: 1080,
-      fullscreen: false,
-      text_language: "en",
-      audio_language: "en",
-      note: "Available in desktop app",
-    };
-  }
-  return invoke<GameDisplayLangSettings>("get_game_display_lang", { game });
+  return callBackend<GameDisplayLangSettings>("get_game_display_lang", {
+    game,
+  });
 }
 
 export async function saveGameDisplayLang(
   settings: GameDisplayLangSettings
 ): Promise<void> {
-  if (!isTauriEnv()) return;
-  return invoke<void>("save_game_display_lang", { settings });
+  return callBackend<void>("save_game_display_lang", { settings });
+}
+
+export async function getFullGameSettings(
+  game: GameId
+): Promise<FullGameSettings> {
+  return callBackend<FullGameSettings>("get_full_game_settings", { game });
+}
+
+export async function saveFullGameSettings(
+  settings: FullGameSettings
+): Promise<void> {
+  return callBackend<void>("save_full_game_settings", { settings });
 }
 
 /* ===========================
@@ -582,103 +938,86 @@ export async function saveGameDisplayLang(
 =========================== */
 
 export async function listRoutines(): Promise<RoutineDocument[]> {
-  if (!isTauriEnv()) return [];
-  return invoke<RoutineDocument[]>("list_routines");
+  return callBackend<RoutineDocument[]>("list_routines");
 }
 
 export async function saveRoutine(
   routine: RoutineDocument
 ): Promise<RoutineDocument> {
-  if (!isTauriEnv()) return routine;
-  return invoke<RoutineDocument>("save_routine", { routine });
+  return callBackend<RoutineDocument>("save_routine", { routine });
 }
 
 export async function deleteRoutine(id: string): Promise<void> {
-  if (!isTauriEnv()) return;
-  return invoke<void>("delete_routine", { id });
+  return callBackend<void>("delete_routine", { id });
 }
 
 export async function getRoutineSchedule(
   routineId: string
 ): Promise<RoutineScheduleStatus> {
-  if (!isTauriEnv()) {
-    return {
-      routine_id: routineId,
-      task_name: `HalcyonRoutine_${routineId}`,
-      registered: false,
-      mode: "manual",
-      state: "Not scheduled",
-      next_run: null,
-    };
-  }
-  return invoke<RoutineScheduleStatus>("get_routine_schedule", { routineId });
+  return callBackend<RoutineScheduleStatus>("get_routine_schedule", {
+    routineId,
+  });
 }
 
 export async function syncRoutineSchedule(
   routineId: string
 ): Promise<RoutineScheduleStatus> {
-  if (!isTauriEnv()) {
-    return {
-      routine_id: routineId,
-      task_name: `HalcyonRoutine_${routineId}`,
-      registered: true,
-      mode: "daily",
-      state: "Ready",
-      next_run: null,
-    };
-  }
-  return invoke<RoutineScheduleStatus>("sync_routine_schedule", { routineId });
+  return callBackend<RoutineScheduleStatus>("sync_routine_schedule", {
+    routineId,
+  });
 }
 
 export async function runRoutine(routineId: string): Promise<ActiveRoutineRun> {
-  return invoke<ActiveRoutineRun>("run_routine", { routineId });
+  return callBackend<ActiveRoutineRun>("run_routine", { routineId });
 }
 
 export async function stopRoutine(): Promise<void> {
-  if (!isTauriEnv()) return;
-  return invoke<void>("stop_routine");
+  return callBackend<void>("stop_routine");
 }
 
 export async function getActiveRoutine(): Promise<ActiveRoutineRun | null> {
-  if (!isTauriEnv()) return null;
-  return invoke<ActiveRoutineRun | null>("get_active_routine");
+  return callBackend<ActiveRoutineRun | null>("get_active_routine");
 }
 
 export async function recoverInterruptedOverrides(): Promise<OverrideRecoveryReport> {
-  if (!isTauriEnv()) {
-    return { recovered: false, games: [], message: null };
-  }
-  return invoke<OverrideRecoveryReport>("recover_interrupted_overrides");
+  return callBackend<OverrideRecoveryReport>("recover_interrupted_overrides");
 }
 
 export async function cancelPowerAction(): Promise<void> {
-  if (!isTauriEnv()) return;
-  return invoke<void>("cancel_power_action");
+  return callBackend<void>("cancel_power_action");
 }
 
 export async function executePowerActionNow(): Promise<void> {
-  if (!isTauriEnv()) return;
-  return invoke<void>("execute_power_action_now");
+  return callBackend<void>("execute_power_action_now");
 }
 
 export async function onRoutineNodeState(
   cb: (event: NodeStateEvent) => void
 ): Promise<UnlistenFn> {
-  if (!isTauriEnv()) return () => {};
+  if (!isTauriEnv()) {
+    return subscribeBridgeEvent<NodeStateEvent>("routine:node_state", cb);
+  }
   return listen<NodeStateEvent>("routine:node_state", (e) => cb(e.payload));
 }
 
 export async function onRoutineState(
   cb: (event: RoutineStateEvent) => void
 ): Promise<UnlistenFn> {
-  if (!isTauriEnv()) return () => {};
+  if (!isTauriEnv()) {
+    return subscribeBridgeEvent<RoutineStateEvent>("routine:state", cb);
+  }
   return listen<RoutineStateEvent>("routine:state", (e) => cb(e.payload));
 }
 
 export async function onPowerCountdown(
   cb: (event: PowerCountdownEvent) => void
 ): Promise<UnlistenFn> {
-  if (!isTauriEnv()) return () => {};
+  if (!isTauriEnv()) {
+    return subscribeBridgeEvent<PowerCountdownEvent>(
+      "routine:power_countdown",
+      cb
+    );
+  }
   return listen<PowerCountdownEvent>("routine:power_countdown", (e) =>
     cb(e.payload)
   );
@@ -687,97 +1026,210 @@ export async function onPowerCountdown(
 export async function getBotConfig<T>(
   game: GameId
 ): Promise<BotConfigResponse<T>> {
-  if (!isTauriEnv()) {
-    return { exists: false, path: "Native app required", settings: null };
-  }
-  return invoke<BotConfigResponse<T>>("get_bot_config", { game });
+  return callBackend<BotConfigResponse<T>>("get_bot_config", { game });
 }
 
 export async function saveBotConfig(
   game: GameId,
   settings: unknown
 ): Promise<void> {
-  if (!isTauriEnv()) return;
-  return invoke<void>("save_bot_config", { game, settings });
+  return callBackend<void>("save_bot_config", { game, settings });
 }
 
 export async function getAutostartStatus(): Promise<AutostartStatus> {
-  if (!isTauriEnv()) {
-    return {
-      enabled: false,
-      task_name: "HalcyonAutostart",
-      exe_path: "",
-      state: "Disabled",
-    };
-  }
-  return invoke<AutostartStatus>("get_autostart_status");
+  return callBackend<AutostartStatus>("get_autostart_status");
 }
 
 export async function setAutostart(enabled: boolean): Promise<AutostartStatus> {
-  if (!isTauriEnv()) {
-    return {
-      enabled,
-      task_name: "HalcyonAutostart",
-      exe_path: "",
-      state: enabled ? "Ready" : "Disabled",
-    };
-  }
-  return invoke<AutostartStatus>("set_autostart", { enabled });
+  return callBackend<AutostartStatus>("set_autostart", { enabled });
 }
 
 export async function getHoyolabStatus(): Promise<HoyolabStatus> {
-  if (!isTauriEnv()) {
-    return { connected: false, accounts: [], selected_uids: {} };
-  }
-  return invoke<HoyolabStatus>("get_hoyolab_status");
+  return callBackend<HoyolabStatus>("get_hoyolab_status");
 }
 
 export async function saveHoyolabCookie(cookie: string): Promise<HoyolabStatus> {
-  if (!isTauriEnv()) {
-    throw new Error("HoYoLAB connection requires the desktop app.");
-  }
-  return invoke<HoyolabStatus>("save_hoyolab_cookie", { cookie });
+  return callBackend<HoyolabStatus>("save_hoyolab_cookie", { cookie });
 }
 
 export async function setHoyolabAccount(
   game: GameId,
   uid: string
 ): Promise<HoyolabStatus> {
-  if (!isTauriEnv()) {
-    return { connected: false, accounts: [], selected_uids: {} };
-  }
-  return invoke<HoyolabStatus>("set_hoyolab_account", { game, uid });
+  return callBackend<HoyolabStatus>("set_hoyolab_account", { game, uid });
 }
 
 export async function disconnectHoyolab(): Promise<void> {
-  if (!isTauriEnv()) return;
-  return invoke<void>("disconnect_hoyolab");
+  return callBackend<void>("disconnect_hoyolab");
 }
 
 export async function fetchHoyolabNotes(): Promise<HoyolabNotesResponse> {
-  if (!isTauriEnv()) {
-    return {
-      connected: false,
-      fetched_at: "",
-      genshin: null,
-      star_rail: null,
-      zzz: null,
-      error: null,
-    };
-  }
-  return invoke<HoyolabNotesResponse>("fetch_hoyolab_notes");
+  return callBackend<HoyolabNotesResponse>("fetch_hoyolab_notes");
+}
+
+export async function getHoyolabCheckinStatus(): Promise<HoyolabCheckinStatus> {
+  return callBackend<HoyolabCheckinStatus>("get_hoyolab_checkin_status");
+}
+
+export async function claimHoyolabCheckin(
+  game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero"
+): Promise<HoyolabCheckinResult> {
+  return callBackend<HoyolabCheckinResult>("claim_hoyolab_checkin", { game });
+}
+
+export async function getPathsConfig(): Promise<PathsConfig> {
+  return callBackend<PathsConfig>("get_paths_config");
+}
+
+export async function savePathsConfig(
+  config: PathsConfig
+): Promise<PathsConfig> {
+  return callBackend<PathsConfig>("save_paths_config", { config });
+}
+
+export async function autoDetectPaths(): Promise<PathsConfig> {
+  return callBackend<PathsConfig>("auto_detect_paths");
+}
+
+export async function checkSystemDependencies(): Promise<SystemSetupReport> {
+  return callBackend<SystemSetupReport>("check_system_dependencies");
+}
+
+export async function installDependency(id: string): Promise<string> {
+  return callBackend<string>("install_dependency", { id });
+}
+
+export async function getEndfieldStatus(): Promise<EndfieldStatus> {
+  return callBackend<EndfieldStatus>("get_endfield_status");
+}
+
+export async function saveEndfieldToken(token: string): Promise<EndfieldStatus> {
+  return callBackend<EndfieldStatus>("save_endfield_token", { token });
+}
+
+export async function setEndfieldAccount(roleId: string): Promise<EndfieldStatus> {
+  return callBackend<EndfieldStatus>("set_endfield_account", { roleId });
+}
+
+export async function disconnectEndfield(): Promise<void> {
+  return callBackend<void>("disconnect_endfield");
+}
+
+export async function fetchEndfieldNotes(): Promise<EndfieldNotesResponse> {
+  return callBackend<EndfieldNotesResponse>("fetch_endfield_notes");
+}
+
+export async function claimEndfieldAttendance(): Promise<EndfieldAttendanceResult> {
+  return callBackend<EndfieldAttendanceResult>("claim_endfield_attendance");
+}
+
+export async function getNikkeStatus(): Promise<NikkeStatus> {
+  return callBackend<NikkeStatus>("get_nikke_status");
+}
+
+export async function saveNikkeCookie(cookie: string): Promise<NikkeStatus> {
+  return callBackend<NikkeStatus>("save_nikke_cookie", { cookie });
+}
+
+export async function disconnectNikke(): Promise<void> {
+  return callBackend<void>("disconnect_nikke");
+}
+
+export async function fetchNikkeNotes(): Promise<NikkeNotesResponse> {
+  return callBackend<NikkeNotesResponse>("fetch_nikke_notes");
+}
+
+export async function getArknightsStatus(): Promise<ArknightsStatus> {
+  return callBackend<ArknightsStatus>("get_arknights_status");
+}
+
+export async function sendArknightsEmailCode(
+  email: string,
+  server = "en"
+): Promise<void> {
+  return callBackend<void>("send_arknights_email_code", { email, server });
+}
+
+export async function verifyArknightsEmailCode(
+  email: string,
+  code: string,
+  server = "en"
+): Promise<ArknightsStatus> {
+  return callBackend<ArknightsStatus>("verify_arknights_email_code", {
+    email,
+    code,
+    server,
+  });
+}
+
+export async function saveArknightsToken(
+  channelUid: string,
+  token: string,
+  server = "en"
+): Promise<ArknightsStatus> {
+  return callBackend<ArknightsStatus>("save_arknights_token", {
+    channelUid,
+    token,
+    server,
+  });
+}
+
+export async function disconnectArknights(): Promise<void> {
+  return callBackend<void>("disconnect_arknights");
+}
+
+export async function fetchArknightsNotes(): Promise<ArknightsNotesResponse> {
+  return callBackend<ArknightsNotesResponse>("fetch_arknights_notes");
+}
+
+export async function getWebhookConfig(): Promise<WebhookConfig> {
+  return callBackend<WebhookConfig>("get_webhook_config");
+}
+
+export async function saveWebhookConfig(
+  config: WebhookConfig
+): Promise<WebhookConfig> {
+  return callBackend<WebhookConfig>("save_webhook_config", { config });
+}
+
+export async function testDiscordWebhook(url?: string): Promise<string> {
+  return callBackend<string>("test_discord_webhook", { url: url ?? null });
+}
+
+export async function getUiState(): Promise<Record<string, unknown> | null> {
+  return callBackend<Record<string, unknown> | null>("get_ui_state");
+}
+
+export async function saveUiState(
+  state: Record<string, unknown>
+): Promise<void> {
+  return callBackend<void>("save_ui_state", { state });
+}
+
+export async function getRemoteAccessStatus(): Promise<RemoteAccessStatus> {
+  return callBackend<RemoteAccessStatus>("get_remote_access_status");
+}
+
+export async function setTailscaleServe(
+  enabled: boolean
+): Promise<RemoteAccessStatus> {
+  return callBackend<RemoteAccessStatus>("set_tailscale_serve", { enabled });
 }
 
 export async function onRunnerLog(
   cb: (event: RunnerLogEvent) => void
 ): Promise<UnlistenFn> {
-  if (!isTauriEnv()) return () => {};
+  if (!isTauriEnv()) {
+    return subscribeBridgeEvent<RunnerLogEvent>("runner:log", cb);
+  }
   return listen<RunnerLogEvent>("runner:log", (e) => cb(e.payload));
 }
 
 export async function onRunnerState(
   cb: (event: RunnerStateEvent) => void
 ): Promise<UnlistenFn> {
-  if (!isTauriEnv()) return () => {};
+  if (!isTauriEnv()) {
+    return subscribeBridgeEvent<RunnerStateEvent>("runner:state", cb);
+  }
   return listen<RunnerStateEvent>("runner:state", (e) => cb(e.payload));
 }

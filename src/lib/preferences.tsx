@@ -9,6 +9,7 @@ export interface AppPreferences {
   // Behavior
   checkUpdatesOnLaunch: boolean;
   autoTranslateNotes: boolean;
+  autoClaimDailyCheckins: boolean;
   notifyOnFinish: boolean;
   notificationDelivery: NotificationDelivery;
   minimizeToTrayOnClose: boolean;
@@ -23,6 +24,7 @@ export interface AppPreferences {
   discordRpcShowGame: boolean;
   discordRpcShowIdle: boolean;
   discordRpcClientId: string;
+  discordRpcGameClientIds?: Partial<Record<string, string>>;
 
   // Appearance & Window
   windowSize: WindowSizePreset;
@@ -41,6 +43,7 @@ export interface AppPreferences {
 export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   checkUpdatesOnLaunch: true,
   autoTranslateNotes: true,
+  autoClaimDailyCheckins: false,
   notifyOnFinish: true,
   notificationDelivery: "tray",
   minimizeToTrayOnClose: true,

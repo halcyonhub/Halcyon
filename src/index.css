@@ -689,3 +689,114 @@ body,
 :root[data-reduce-motion="true"] .react-flow__edge.animated path {
   animation: none !important;
 }
+
+/* ===========================
+   LAUNCH & ONBOARDING ENTRANCE ANIMATIONS
+=========================== */
+
+@keyframes welcomeRise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+.welcome-stagger {
+  animation: welcomeRise 520ms var(--ease-out) both;
+  animation-delay: var(--stagger, 0ms);
+}
+
+@keyframes sidebarArrive {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-sidebar-arrive {
+  animation: sidebarArrive 360ms var(--ease-drawer) both;
+}
+
+@keyframes titlebarArrive {
+  from {
+    opacity: 0;
+    transform: translateY(-100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-titlebar-arrive {
+  animation: titlebarArrive 360ms var(--ease-drawer) both;
+}
+
+@keyframes widgetArrive {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-widget-arrive {
+  animation: widgetArrive 360ms var(--ease-out) both;
+  animation-delay: var(--stagger, 0ms);
+}
+
+@keyframes bootRingPulse {
+  0% {
+    opacity: 0;
+    transform: rotate(-19deg) scale(0.76);
+  }
+  40% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+    transform: rotate(-19deg) scale(1.48);
+  }
+}
+
+@keyframes bootLogoIn {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.boot-veil-logo {
+  animation: bootLogoIn 320ms var(--ease-out) both;
+}
+
+.boot-veil-ring {
+  animation: bootRingPulse 760ms var(--ease-out) both;
+}
+
+:root[data-reduce-motion="true"] .welcome-stagger,
+:root[data-reduce-motion="true"] .animate-sidebar-arrive,
+:root[data-reduce-motion="true"] .animate-titlebar-arrive,
+:root[data-reduce-motion="true"] .animate-widget-arrive,
+:root[data-reduce-motion="true"] .boot-veil-logo,
+:root[data-reduce-motion="true"] .boot-veil-ring {
+  animation: none !important;
+  filter: none !important;
+}

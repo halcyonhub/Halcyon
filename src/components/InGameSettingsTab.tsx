@@ -1,0 +1,1343 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertCircle,
+  Check,
+  Download,
+  Monitor,
+  RotateCcw,
+  Terminal,
+  Upload,
+  Volume2,
+  Languages,
+  Sliders,
+} from "lucide-react";
+import { toast } from "sonner";
+import { HalcyonSelect, type SelectOption } from "./HalcyonSelect";
+import { SegmentedControl } from "./SegmentedControl";
+import {
+  getFullGameSettings,
+  saveFullGameSettings,
+  type ArknightsGraphicsSettings,
+  type EndfieldGraphicsSettings,
+  type FullGameSettings,
+  type GenshinGraphicsSettings,
+  type HoyoModelGraphicsSettings,
+} from "../lib/tauri";
+import { GAMES, cn, type GameId } from "../lib/utils";
+
+/* ===========================
+   OPTIONS & PRESETS
+=========================== */
+
+const RESOLUTION_PRESETS: SelectOption[] = [
+  { value: "1280x720", label: "1280 × 720 (720p)" },
+  { value: "1600x900", label: "1600 × 900 (900p)" },
+  { value: "1920x1080", label: "1920 × 1080 (1080p)" },
+  { value: "2560x1080", label: "2560 × 1080 (Ultrawide)" },
+  { value: "2560x1440", label: "2560 × 1440 (1440p)" },
+  { value: "3440x1440", label: "3440 × 1440 (UWQHD)" },
+  { value: "3840x2160", label: "3840 × 2160 (4K)" },
+];
+
+const GENSHIN_FPS: SelectOption[] = [
+  { value: "30", label: "30" },
+  { value: "45", label: "45" },
+  { value: "60", label: "60" },
+];
+
+const HSR_FPS: SelectOption[] = [
+  { value: "30", label: "30" },
+  { value: "60", label: "60" },
+  { value: "120", label: "120" },
+];
+
+const ZZZ_FPS: SelectOption[] = [
+  { value: "30", label: "30" },
+  { value: "60", label: "60" },
+  { value: "-1", label: "Unlimited" },
+];
+
+const ENDFIELD_FPS: SelectOption[] = [
+  { value: "30", label: "30" },
+  { value: "60", label: "60" },
+  { value: "120", label: "120" },
+];
+
+const ARKNIGHTS_FPS: SelectOption[] = [
+  { value: "30", label: "30" },
+  { value: "60", label: "60" },
+  { value: "120", label: "120" },
+];
+
+const ARKNIGHTS_PERF_RATE: SelectOption[] = [
+  { value: "0", label: "Low" },
+  { value: "1", label: "Medium" },
+  { value: "2", label: "High" },
+];
+
+const GENSHIN_RENDER_SCALE: SelectOption[] = [
+  { value: "1", label: "0.6" },
+  { value: "2", label: "0.8" },
+  { value: "3", label: "1.0" },
+  { value: "4", label: "1.1" },
+  { value: "5", label: "1.2" },
+  { value: "6", label: "1.3" },
+  { value: "7", label: "1.4" },
+  { value: "8", label: "1.5" },
+];
+
+const GENSHIN_AA: SelectOption[] = [
+  { value: "1", label: "Off" },
+  { value: "2", label: "FSR 2" },
+  { value: "3", label: "SMAA" },
+];
+
+const GENSHIN_ANISO: SelectOption[] = [
+  { value: "1", label: "1x" },
+  { value: "2", label: "2x" },
+  { value: "3", label: "4x" },
+  { value: "4", label: "8x" },
+  { value: "5", label: "16x" },
+];
+
+const GENSHIN_4TIER: SelectOption[] = [
+  { value: "1", label: "Lowest" },
+  { value: "2", label: "Low" },
+  { value: "3", label: "Medium" },
+  { value: "4", label: "High" },
+];
+
+const GENSHIN_5TIER: SelectOption[] = [
+  { value: "1", label: "Lowest" },
+  { value: "2", label: "Low" },
+  { value: "3", label: "Medium" },
+  { value: "4", label: "High" },
+  { value: "5", label: "Very High" },
+];
+
+const GENSHIN_MOTION_BLUR: SelectOption[] = [
+  { value: "1", label: "Disabled" },
+  { value: "2", label: "Low" },
+  { value: "3", label: "High" },
+  { value: "4", label: "Extreme" },
+];
+
+const GENSHIN_CROWD: SelectOption[] = [
+  { value: "1", label: "Low" },
+  { value: "2", label: "High" },
+];
+
+const GENSHIN_SSS: SelectOption[] = [
+  { value: "1", label: "Off" },
+  { value: "2", label: "Medium" },
+  { value: "3", label: "High" },
+];
+
+const GENSHIN_TEAMMATE: SelectOption[] = [
+  { value: "1", label: "Off" },
+  { value: "2", label: "Partially Off" },
+  { value: "3", label: "Enabled" },
+];
+
+const GENSHIN_GI: SelectOption[] = [
+  { value: "1", label: "Off" },
+  { value: "2", label: "Medium" },
+  { value: "3", label: "High" },
+  { value: "4", label: "Extreme" },
+];
+
+const HOYO_RENDER_SCALE: SelectOption[] = [
+  { value: "0.6", label: "0.6" },
+  { value: "0.8", label: "0.8" },
+  { value: "1", label: "1.0" },
+  { value: "1.2", label: "1.2" },
+  { value: "1.4", label: "1.4" },
+  { value: "1.6", label: "1.6" },
+  { value: "1.8", label: "1.8" },
+  { value: "2", label: "2.0" },
+];
+
+const HOYO_AA_MODES: SelectOption[] = [
+  { value: "0", label: "Off" },
+  { value: "1", label: "TAA" },
+  { value: "2", label: "FXAA / SMAA" },
+];
+
+const HOYO_QUALITY_5: SelectOption[] = [
+  { value: "1", label: "Very Low" },
+  { value: "2", label: "Low" },
+  { value: "3", label: "Medium" },
+  { value: "4", label: "High" },
+  { value: "5", label: "Very High" },
+];
+
+const HOYO_QUALITY_OFF_5: SelectOption[] = [
+  { value: "0", label: "Off" },
+  { value: "1", label: "Very Low" },
+  { value: "2", label: "Low" },
+  { value: "3", label: "Medium" },
+  { value: "4", label: "High" },
+  { value: "5", label: "Very High" },
+];
+
+const HOYO_SELF_SHADOW: SelectOption[] = [
+  { value: "0", label: "Off" },
+  { value: "1", label: "Standard" },
+  { value: "2", label: "High" },
+];
+
+const HSR_DLSS: SelectOption[] = [
+  { value: "0", label: "Off" },
+  { value: "1", label: "Performance" },
+  { value: "2", label: "Balanced" },
+  { value: "3", label: "Quality" },
+];
+
+const ENDFIELD_QUALITY: SelectOption[] = [
+  { value: "0", label: "Very Low" },
+  { value: "1", label: "High" },
+  { value: "2", label: "Medium" },
+  { value: "3", label: "Very High" },
+  { value: "4", label: "Ultra" },
+];
+
+const ENDFIELD_FRAMEGEN: SelectOption[] = [
+  { value: "0", label: "Off" },
+  { value: "1000", label: "Low / 2×" },
+  { value: "2000", label: "Balanced" },
+  { value: "3000", label: "On (Default)" },
+];
+
+const GENSHIN_TEXT_LANGS: SelectOption[] = [
+  { value: "en", label: "English" },
+  { value: "cn", label: "简体中文 (Simplified Chinese)" },
+  { value: "cht", label: "繁體中文 (Traditional Chinese)" },
+  { value: "jp", label: "日本語 (Japanese)" },
+  { value: "kr", label: "한국어 (Korean)" },
+  { value: "fr", label: "Français" },
+  { value: "de", label: "Deutsch" },
+  { value: "es", label: "Español" },
+  { value: "pt", label: "Português" },
+  { value: "ru", label: "Русский" },
+  { value: "th", label: "ภาษาไทย" },
+  { value: "vi", label: "Tiếng Việt" },
+  { value: "id", label: "Bahasa Indonesia" },
+  { value: "tr", label: "Türkçe" },
+  { value: "it", label: "Italiano" },
+];
+
+const STANDARD_TEXT_LANGS: SelectOption[] = [
+  { value: "en", label: "English" },
+  { value: "cn", label: "简体中文 (Simplified Chinese)" },
+  { value: "cht", label: "繁體中文 (Traditional Chinese)" },
+  { value: "jp", label: "日本語 (Japanese)" },
+  { value: "kr", label: "한국어 (Korean)" },
+];
+
+const AUDIO_LANGS: SelectOption[] = [
+  { value: "en", label: "English" },
+  { value: "cn", label: "中文 (Chinese)" },
+  { value: "jp", label: "日本語 (Japanese)" },
+  { value: "kr", label: "한국어 (Korean)" },
+];
+
+/* ===========================
+   UI PRIMITIVES (COZY DARK)
+=========================== */
+
+function CozySwitch({
+  checked,
+  onToggle,
+  disabled,
+}: {
+  checked: boolean;
+  onToggle: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={onToggle}
+      className={cn(
+        "btn-press group/sw relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150 disabled:opacity-40",
+        checked
+          ? "border-[var(--switch-on-bg)] bg-[var(--switch-on-bg)] hover:brightness-105"
+          : "border-[var(--border-strong)] bg-[var(--bg-sidebar)] hover:border-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+      )}
+    >
+      <span
+        className={cn(
+          "switch-thumb inline-block h-3.5 w-3.5 rounded-full group-hover/sw:scale-105",
+          checked
+            ? "translate-x-[18px] bg-[var(--switch-thumb-on)]"
+            : "translate-x-[2px] bg-[var(--text-subtle)] group-hover/sw:bg-[var(--text-secondary)]"
+        )}
+      />
+    </button>
+  );
+}
+
+function CozyCheck({
+  label,
+  checked,
+  accent,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  accent: string;
+  onChange: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onChange}
+      className="btn-press group flex items-center gap-2.5 text-left text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+    >
+      <span
+        style={
+          checked
+            ? { backgroundColor: accent, borderColor: accent, color: "#131215" }
+            : undefined
+        }
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors",
+          checked
+            ? ""
+            : "border-[var(--border-strong)] bg-[var(--bg-sidebar)] group-hover:border-[var(--text-muted)]"
+        )}
+      >
+        {checked && <Check className="h-3 w-3 stroke-[2.8]" />}
+      </span>
+      <span className="leading-snug">{label}</span>
+    </button>
+  );
+}
+
+function CozySlider({
+  label,
+  value,
+  min,
+  max,
+  step = 1,
+  accent,
+  formatValue,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  accent: string;
+  formatValue?: (v: number) => string;
+  onChange: (next: number) => void;
+}) {
+  const pct = Math.max(0, Math.min(100, ((value - min) / Math.max(0.0001, max - min)) * 100));
+  const display = formatValue ? formatValue(value) : String(value);
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">
+          {label}
+        </span>
+        <span className="tabular-nums-ui rounded-md bg-[var(--bg-sidebar)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--text-primary)]">
+          {display}
+        </span>
+      </div>
+      <div className="relative flex items-center h-5">
+        <div className="h-[6px] w-full overflow-hidden rounded-full bg-[var(--bg-canvas)] ring-1 ring-inset ring-[var(--border-subtle)]">
+          <div
+            className="h-full rounded-full transition-[width] duration-75"
+            style={{ width: `${pct}%`, backgroundColor: accent }}
+          />
+        </div>
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          onChange={(e) => onChange(Number(e.target.value))}
+          className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+        />
+        <span
+          aria-hidden="true"
+          style={{ left: `calc(${pct}% - 7px)` }}
+          className="pointer-events-none absolute h-3.5 w-3.5 rounded-full bg-[var(--text-primary)] shadow-[0_1px_4px_rgba(0,0,0,0.65)] ring-2 ring-[var(--bg-surface)]"
+        />
+      </div>
+    </div>
+  );
+}
+
+function GridSelect({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  options: SelectOption[];
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div className="space-y-1.5 min-w-0">
+      <div className="text-[11.5px] font-medium text-[var(--text-muted)] truncate">
+        {label}
+      </div>
+      <HalcyonSelect
+        className="sm:w-full"
+        value={value}
+        options={options}
+        onChange={onChange}
+      />
+    </div>
+  );
+}
+
+/* ===========================
+   MAIN COMPONENT
+=========================== */
+
+export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
+  const meta = GAMES[gameId];
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [initial, setInitial] = useState<FullGameSettings | null>(null);
+  const [draft, setDraft] = useState<FullGameSettings | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const res = await getFullGameSettings(gameId);
+      setInitial(res);
+      setDraft(res);
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : "Could not read game registry settings");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, [gameId]);
+
+  const dirty = useMemo(
+    () => Boolean(initial && draft && JSON.stringify(initial) !== JSON.stringify(draft)),
+    [initial, draft]
+  );
+
+  const patch = (p: Partial<FullGameSettings>) => {
+    setDraft((prev) => (prev ? { ...prev, ...p } : prev));
+  };
+
+  const patchGenshin = (p: Partial<GenshinGraphicsSettings>) => {
+    setDraft((prev) =>
+      prev && prev.genshin_graphics
+        ? { ...prev, genshin_graphics: { ...prev.genshin_graphics, ...p } }
+        : prev
+    );
+  };
+
+  const patchHoyoModel = (p: Partial<HoyoModelGraphicsSettings>) => {
+    setDraft((prev) =>
+      prev && prev.hoyo_model_graphics
+        ? { ...prev, hoyo_model_graphics: { ...prev.hoyo_model_graphics, ...p } }
+        : prev
+    );
+  };
+
+  const patchEndfield = (p: Partial<EndfieldGraphicsSettings>) => {
+    setDraft((prev) =>
+      prev && prev.endfield_graphics
+        ? { ...prev, endfield_graphics: { ...prev.endfield_graphics, ...p } }
+        : prev
+    );
+  };
+
+  const patchArknights = (p: Partial<ArknightsGraphicsSettings>) => {
+    setDraft((prev) =>
+      prev && prev.arknights_graphics
+        ? { ...prev, arknights_graphics: { ...prev.arknights_graphics, ...p } }
+        : prev
+    );
+  };
+
+  const handleApply = async () => {
+    if (!draft) return;
+    setSaving(true);
+    try {
+      await saveFullGameSettings(draft);
+      setInitial(draft);
+      toast.success(`Applied ${meta.shortName} game settings to Windows Registry`);
+    } catch (err) {
+      toast.error(typeof err === "string" ? err : "Failed to save game settings");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleExport = () => {
+    if (!draft) return;
+    const blob = new Blob([JSON.stringify(draft, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `halcyon-${gameId.toLowerCase()}-settings.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success(`Exported ${meta.shortName} settings backup`);
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !draft) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Partial<FullGameSettings>;
+      if (parsed.game && parsed.game !== gameId) {
+        toast.warning(`Backup is for ${parsed.game}, not ${gameId}`);
+        return;
+      }
+      setDraft({ ...draft, ...parsed, game: gameId, available: draft.available });
+      toast.success("Loaded backup — click Apply Settings to write to Registry");
+    } catch {
+      toast.error("Invalid settings JSON file");
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="mt-5 space-y-4 pb-8">
+        <div className="skeleton-box h-52 rounded-xl" />
+        <div className="skeleton-box h-36 rounded-xl" />
+      </div>
+    );
+  }
+
+  if (!draft || !draft.available) {
+    return (
+      <div className="mt-5 surface-card rounded-xl p-5 flex items-start gap-3">
+        <AlertCircle className="h-4 w-4 text-[#d6b46a] shrink-0 mt-0.5" />
+        <div>
+          <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
+            Game settings not found in Windows Registry
+          </div>
+          <p className="mt-1 text-[12.5px] text-[var(--text-muted)] leading-relaxed">
+            {draft?.note ||
+              `Launch ${meta.name} once so it initializes its Registry settings, then refresh.`}
+          </p>
+          <button
+            type="button"
+            onClick={load}
+            className="btn-press mt-3 inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-3 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span>Retry scan</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const resKey = `${draft.width}x${draft.height}`;
+  const resOptions: SelectOption[] = RESOLUTION_PRESETS.some((r) => r.value === resKey)
+    ? RESOLUTION_PRESETS
+    : [{ value: resKey, label: `${draft.width} × ${draft.height} (Current)` }, ...RESOLUTION_PRESETS];
+
+  const fpsOptions =
+    gameId === "GenshinImpact"
+      ? GENSHIN_FPS
+      : gameId === "StarRail"
+      ? HSR_FPS
+      : gameId === "Endfield"
+      ? ENDFIELD_FPS
+      : gameId === "Arknights" || gameId === "Nikke"
+      ? ARKNIGHTS_FPS
+      : ZZZ_FPS;
+
+  const textLangOptions =
+    gameId === "GenshinImpact" ? GENSHIN_TEXT_LANGS : STANDARD_TEXT_LANGS;
+
+  return (
+    <div className="mt-5 space-y-4 pb-10">
+      {/* Top sticky action bar */}
+      <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/95 px-4 py-2.5 backdrop-blur-md">
+        <div className="flex items-center gap-2 min-w-0">
+          <Sliders className="h-3.5 w-3.5 shrink-0" style={{ color: meta.accent }} />
+          <span className="font-mono-tech text-[11px] text-[var(--text-muted)] truncate">
+            {draft.registry_path}
+          </span>
+          {dirty && (
+            <span
+              className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+              style={{ backgroundColor: `${meta.accent}1f`, color: meta.accent }}
+            >
+              Unsaved changes
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".json"
+            onChange={handleImportFile}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={handleExport}
+            title="Export game settings backup JSON"
+            className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Export</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => importInputRef.current?.click()}
+            title="Import game settings backup JSON"
+            className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Import</span>
+          </button>
+          {dirty && (
+            <button
+              type="button"
+              onClick={() => initial && setDraft(initial)}
+              className="btn-press inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Revert</span>
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={!dirty || saving}
+            onClick={handleApply}
+            style={
+              dirty
+                ? { backgroundColor: meta.accent, color: "#131215" }
+                : undefined
+            }
+            className={cn(
+              "btn-press btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-[12px] font-medium transition-opacity disabled:opacity-40",
+              dirty
+                ? "hover:brightness-105"
+                : "bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+            )}
+          >
+            <Check className="h-3.5 w-3.5" />
+            <span>{saving ? "Applying..." : "Apply settings"}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 1. GRAPHICS & DISPLAY SETTINGS */}
+      <section className="surface-card rounded-xl overflow-hidden">
+        <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-5 py-3">
+          <Monitor className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+          <h3 className="text-[13.5px] font-medium text-[var(--text-primary)]">
+            Graphics settings
+          </h3>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
+          {/* Left column: Display & Resolution */}
+          <div className="lg:col-span-5 p-5 space-y-4">
+            <div className="text-[12px] font-medium text-[var(--text-secondary)]">
+              Game resolution &amp; display
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-[11.5px] text-[var(--text-muted)]">Display mode</div>
+              <SegmentedControl
+                value={draft.display_mode}
+                onChange={(m) => patch({ display_mode: m })}
+                options={[
+                  { id: "windowed", label: "Windowed" },
+                  { id: "borderless", label: "Borderless" },
+                  { id: "fullscreen", label: "Fullscreen" },
+                ]}
+              />
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11.5px] text-[var(--text-muted)]">Resolution</span>
+                <CozyCheck
+                  label="Custom W × H"
+                  checked={draft.use_custom_resolution}
+                  accent={meta.accent}
+                  onChange={() =>
+                    patch({ use_custom_resolution: !draft.use_custom_resolution })
+                  }
+                />
+              </div>
+
+              {!draft.use_custom_resolution ? (
+                <HalcyonSelect
+                  className="sm:w-full"
+                  value={resKey}
+                  options={resOptions}
+                  onChange={(val) => {
+                    const [wStr, hStr] = val.split("x");
+                    const w = Number(wStr);
+                    const h = Number(hStr);
+                    if (w >= 640 && h >= 480) patch({ width: w, height: h });
+                  }}
+                />
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-2.5 h-8">
+                    <span className="text-[11px] font-medium text-[var(--text-subtle)]">W</span>
+                    <input
+                      type="number"
+                      min={640}
+                      max={7680}
+                      value={draft.width}
+                      onChange={(e) =>
+                        patch({ width: Math.max(640, Number(e.target.value) || 1920) })
+                      }
+                      className="tabular-nums-ui w-full bg-transparent text-[12px] text-[var(--text-primary)] outline-none"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-2.5 h-8">
+                    <span className="text-[11px] font-medium text-[var(--text-subtle)]">H</span>
+                    <input
+                      type="number"
+                      min={480}
+                      max={4320}
+                      value={draft.height}
+                      onChange={(e) =>
+                        patch({ height: Math.max(480, Number(e.target.value) || 1080) })
+                      }
+                      className="tabular-nums-ui w-full bg-transparent text-[12px] text-[var(--text-primary)] outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              <GridSelect
+                label="FPS limit"
+                value={String(draft.fps)}
+                options={fpsOptions}
+                onChange={(v) => patch({ fps: Number(v) })}
+              />
+              <div className="flex flex-col justify-end space-y-2 pb-1">
+                {gameId !== "Endfield" && (
+                  <CozyCheck
+                    label="VSync"
+                    checked={draft.vsync}
+                    accent={meta.accent}
+                    onChange={() => patch({ vsync: !draft.vsync })}
+                  />
+                )}
+                {gameId !== "Endfield" && (
+                  <CozyCheck
+                    label="Resizable window"
+                    checked={draft.use_resizable_window}
+                    accent={meta.accent}
+                    onChange={() =>
+                      patch({ use_resizable_window: !draft.use_resizable_window })
+                    }
+                  />
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-2.5 pt-2 border-t border-[var(--border-subtle)]">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                    Boost game priority
+                  </div>
+                  <div className="text-[11px] text-[var(--text-subtle)]">
+                    Raises process priority when launched via launcher
+                  </div>
+                </div>
+                <CozySwitch
+                  checked={draft.boost_game_priority}
+                  onToggle={() =>
+                    patch({ boost_game_priority: !draft.boost_game_priority })
+                  }
+                />
+              </div>
+
+              {gameId === "GenshinImpact" && (
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                      Enable HDR
+                    </div>
+                    <div className="text-[11px] text-[var(--text-subtle)]">
+                      Requires Windows HDR enabled on your display
+                    </div>
+                  </div>
+                  <CozySwitch
+                    checked={draft.enable_hdr}
+                    onToggle={() => patch({ enable_hdr: !draft.enable_hdr })}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right column: Per-game Global Graphics Settings */}
+          <div className="lg:col-span-7 p-5 space-y-4">
+            <div className="text-[12px] font-medium text-[var(--text-secondary)]">
+              Global graphics quality
+            </div>
+
+            {/* GENSHIN IMPACT GRAPHICS */}
+            {gameId === "GenshinImpact" && draft.genshin_graphics && (() => {
+              const g = draft.genshin_graphics;
+              return (
+                <div className="space-y-4">
+                  <CozySlider
+                    label="Gamma"
+                    value={g.gamma}
+                    min={1.4}
+                    max={3.0}
+                    step={0.05}
+                    accent={meta.accent}
+                    formatValue={(v) => v.toFixed(2)}
+                    onChange={(v) => patchGenshin({ gamma: v })}
+                  />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <GridSelect
+                      label="Render scale"
+                      value={String(g.render_scale)}
+                      options={GENSHIN_RENDER_SCALE}
+                      onChange={(v) => patchGenshin({ render_scale: Number(v) })}
+                    />
+                    <GridSelect
+                      label="Anti-aliasing"
+                      value={String(g.anti_aliasing)}
+                      options={GENSHIN_AA}
+                      onChange={(v) => patchGenshin({ anti_aliasing: Number(v) })}
+                    />
+                    <GridSelect
+                      label="Anisotropic filtering"
+                      value={String(g.anisotropic_filtering)}
+                      options={GENSHIN_ANISO}
+                      onChange={(v) => patchGenshin({ anisotropic_filtering: Number(v) })}
+                    />
+                    <GridSelect
+                      label="Shadow quality"
+                      value={String(g.shadow_quality)}
+                      options={GENSHIN_4TIER}
+                      onChange={(v) => patchGenshin({ shadow_quality: Number(v) })}
+                    />
+                    <GridSelect
+                      label="Visual effects"
+                      value={String(g.visual_effects)}
+                      options={GENSHIN_4TIER}
+                      onChange={(v) => patchGenshin({ visual_effects: Number(v) })}
+                    />
+                    <GridSelect
+                      label="SFX quality"
+                      value={String(g.sfx_quality)}
+                      options={GENSHIN_4TIER}
+                      onChange={(v) => patchGenshin({ sfx_quality: Number(v) })}
+                    />
+                    <GridSelect
+                      label="Environment detail"
+                      value={String(g.environment_detail)}
+                      options={GENSHIN_5TIER}
+                      onChange={(v) => patchGenshin({ environment_detail: Number(v) })}
+                    />
+                    <GridSelect
+                      label="Motion blur"
+                      value={String(g.motion_blur)}
+                      options={GENSHIN_MOTION_BLUR}
+                      onChange={(v) => patchGenshin({ motion_blur: Number(v) })}
+                    />
+                    <GridSelect
+                      label="Crowd density"
+                      value={String(g.crowd_density)}
+                      options={GENSHIN_CROWD}
+                      onChange={(v) => patchGenshin({ crowd_density: Number(v) })}
+                    />
+                    <GridSelect
+                      label="Subsurface scattering"
+                      value={String(g.subsurface_scattering)}
+                      options={GENSHIN_SSS}
+                      onChange={(v) => patchGenshin({ subsurface_scattering: Number(v) })}
+                    />
+                    <GridSelect
+                      label="Teammate effects"
+                      value={String(g.teammate_effects)}
+                      options={GENSHIN_TEAMMATE}
+                      onChange={(v) => patchGenshin({ teammate_effects: Number(v) })}
+                    />
+                    <GridSelect
+                      label="Global illumination"
+                      value={String(g.global_illumination)}
+                      options={GENSHIN_GI}
+                      onChange={(v) => patchGenshin({ global_illumination: Number(v) })}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-4 gap-y-2.5 pt-2 border-t border-[var(--border-subtle)]">
+                    <CozyCheck
+                      label="Volumetric fog"
+                      checked={g.volumetric_fog}
+                      accent={meta.accent}
+                      onChange={() => patchGenshin({ volumetric_fog: !g.volumetric_fog })}
+                    />
+                    <CozyCheck
+                      label="Reflections"
+                      checked={g.reflection}
+                      accent={meta.accent}
+                      onChange={() => patchGenshin({ reflection: !g.reflection })}
+                    />
+                    <CozyCheck
+                      label="Bloom"
+                      checked={g.bloom}
+                      accent={meta.accent}
+                      onChange={() => patchGenshin({ bloom: !g.bloom })}
+                    />
+                    <CozyCheck
+                      label="Regional party background"
+                      checked={g.regional_party_bg}
+                      accent={meta.accent}
+                      onChange={() =>
+                        patchGenshin({ regional_party_bg: !g.regional_party_bg })
+                      }
+                    />
+                    <CozyCheck
+                      label="Dynamic character res."
+                      checked={g.dynamic_char_resolution}
+                      accent={meta.accent}
+                      onChange={() =>
+                        patchGenshin({
+                          dynamic_char_resolution: !g.dynamic_char_resolution,
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* STAR RAIL & ZZZ GRAPHICS (GraphicsSettings_Model) */}
+            {(gameId === "StarRail" || gameId === "ZenlessZoneZero") &&
+              draft.hoyo_model_graphics &&
+              (() => {
+                const m = draft.hoyo_model_graphics;
+                const scaleStr = String(m.render_scale);
+                const scaleOpts = HOYO_RENDER_SCALE.some((o) => o.value === scaleStr)
+                  ? HOYO_RENDER_SCALE
+                  : [{ value: scaleStr, label: scaleStr }, ...HOYO_RENDER_SCALE];
+                return (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <GridSelect
+                        label="Render scale"
+                        value={scaleStr}
+                        options={scaleOpts}
+                        onChange={(v) => patchHoyoModel({ render_scale: Number(v) })}
+                      />
+                      <GridSelect
+                        label="Anti-aliasing"
+                        value={String(m.aa_mode)}
+                        options={HOYO_AA_MODES}
+                        onChange={(v) => patchHoyoModel({ aa_mode: Number(v) })}
+                      />
+                      <GridSelect
+                        label="Resolution quality"
+                        value={String(m.resolution_quality)}
+                        options={HOYO_QUALITY_5}
+                        onChange={(v) =>
+                          patchHoyoModel({ resolution_quality: Number(v) })
+                        }
+                      />
+                      <GridSelect
+                        label="Shadow quality"
+                        value={String(m.shadow_quality)}
+                        options={HOYO_QUALITY_OFF_5}
+                        onChange={(v) => patchHoyoModel({ shadow_quality: Number(v) })}
+                      />
+                      <GridSelect
+                        label="Lighting quality"
+                        value={String(m.light_quality)}
+                        options={HOYO_QUALITY_5}
+                        onChange={(v) => patchHoyoModel({ light_quality: Number(v) })}
+                      />
+                      <GridSelect
+                        label="Character quality"
+                        value={String(m.character_quality)}
+                        options={HOYO_QUALITY_5}
+                        onChange={(v) =>
+                          patchHoyoModel({ character_quality: Number(v) })
+                        }
+                      />
+                      <GridSelect
+                        label="Environment detail"
+                        value={String(m.env_detail_quality)}
+                        options={HOYO_QUALITY_5}
+                        onChange={(v) =>
+                          patchHoyoModel({ env_detail_quality: Number(v) })
+                        }
+                      />
+                      <GridSelect
+                        label="Reflection quality"
+                        value={String(m.reflection_quality)}
+                        options={HOYO_QUALITY_5}
+                        onChange={(v) =>
+                          patchHoyoModel({ reflection_quality: Number(v) })
+                        }
+                      />
+                      <GridSelect
+                        label="SFX quality"
+                        value={String(m.sfx_quality)}
+                        options={HOYO_QUALITY_5}
+                        onChange={(v) => patchHoyoModel({ sfx_quality: Number(v) })}
+                      />
+                      <GridSelect
+                        label="Bloom quality"
+                        value={String(m.bloom_quality)}
+                        options={HOYO_QUALITY_OFF_5}
+                        onChange={(v) => patchHoyoModel({ bloom_quality: Number(v) })}
+                      />
+                      <GridSelect
+                        label="Self shadow"
+                        value={String(m.enable_self_shadow)}
+                        options={HOYO_SELF_SHADOW}
+                        onChange={(v) =>
+                          patchHoyoModel({ enable_self_shadow: Number(v) })
+                        }
+                      />
+                      {gameId === "StarRail" && m.dlss_quality !== null && (
+                        <GridSelect
+                          label="NVIDIA DLSS"
+                          value={String(m.dlss_quality)}
+                          options={HSR_DLSS}
+                          onChange={(v) => patchHoyoModel({ dlss_quality: Number(v) })}
+                        />
+                      )}
+                    </div>
+
+                    <div className="pt-2 border-t border-[var(--border-subtle)]">
+                      <CozyCheck
+                        label="Half-resolution transparent effects"
+                        checked={m.enable_half_res_transparent}
+                        accent={meta.accent}
+                        onChange={() =>
+                          patchHoyoModel({
+                            enable_half_res_transparent: !m.enable_half_res_transparent,
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
+
+            {/* ARKNIGHTS: ENDFIELD GRAPHICS */}
+            {gameId === "Endfield" && draft.endfield_graphics && (() => {
+              const ef = draft.endfield_graphics;
+              const presetVal = String(ef.quality_preset);
+              const presetOpts = ENDFIELD_QUALITY.some((o) => o.value === presetVal)
+                ? ENDFIELD_QUALITY
+                : [{ value: presetVal, label: `Preset ${presetVal}` }, ...ENDFIELD_QUALITY];
+              const fgVal = String(ef.frame_gen);
+              const fgOpts = ENDFIELD_FRAMEGEN.some((o) => o.value === fgVal)
+                ? ENDFIELD_FRAMEGEN
+                : [{ value: fgVal, label: `Mode ${fgVal}` }, ...ENDFIELD_FRAMEGEN];
+
+              return (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <GridSelect
+                      label="Overall graphics quality"
+                      value={presetVal}
+                      options={presetOpts}
+                      onChange={(v) => patchEndfield({ quality_preset: Number(v) })}
+                    />
+                    <GridSelect
+                      label="Frame generation"
+                      value={fgVal}
+                      options={fgOpts}
+                      onChange={(v) => patchEndfield({ frame_gen: Number(v) })}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5 pt-2 border-t border-[var(--border-subtle)]">
+                    <CozyCheck
+                      label="Custom graphics profile"
+                      checked={ef.custom_quality}
+                      accent={meta.accent}
+                      onChange={() =>
+                        patchEndfield({ custom_quality: !ef.custom_quality })
+                      }
+                    />
+                    <CozyCheck
+                      label="Chromatic aberration"
+                      checked={ef.chromatic_aberration}
+                      accent={meta.accent}
+                      onChange={() =>
+                        patchEndfield({
+                          chromatic_aberration: !ef.chromatic_aberration,
+                        })
+                      }
+                    />
+                    <CozyCheck
+                      label="Controller motion aiming"
+                      checked={ef.controller_motion}
+                      accent={meta.accent}
+                      onChange={() =>
+                        patchEndfield({ controller_motion: !ef.controller_motion })
+                      }
+                    />
+                    <CozyCheck
+                      label="Adaptive trigger effects"
+                      checked={ef.controller_trigger_effect}
+                      accent={meta.accent}
+                      onChange={() =>
+                        patchEndfield({
+                          controller_trigger_effect: !ef.controller_trigger_effect,
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* ARKNIGHTS PC CLIENT GRAPHICS */}
+            {gameId === "Arknights" && draft.arknights_graphics && (() => {
+              const ak = draft.arknights_graphics;
+              const perfVal = String(ak.performance_rate);
+              const perfOpts = ARKNIGHTS_PERF_RATE.some((o) => o.value === perfVal)
+                ? ARKNIGHTS_PERF_RATE
+                : [{ value: perfVal, label: `Level ${perfVal}` }, ...ARKNIGHTS_PERF_RATE];
+              return (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <GridSelect
+                      label="Performance mode"
+                      value={perfVal}
+                      options={perfOpts}
+                      onChange={(v) => patchArknights({ performance_rate: Number(v) })}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5 pt-2 border-t border-[var(--border-subtle)]">
+                    <CozyCheck
+                      label="Anti-aliasing"
+                      checked={ak.antialiasing}
+                      accent={meta.accent}
+                      onChange={() =>
+                        patchArknights({ antialiasing: !ak.antialiasing })
+                      }
+                    />
+                    <CozyCheck
+                      label="Bloom effects"
+                      checked={ak.bloom}
+                      accent={meta.accent}
+                      onChange={() => patchArknights({ bloom: !ak.bloom })}
+                    />
+                    <CozyCheck
+                      label="Pause video when minimized"
+                      checked={ak.pause_video_when_hidden}
+                      accent={meta.accent}
+                      onChange={() =>
+                        patchArknights({
+                          pause_video_when_hidden: !ak.pause_video_when_hidden,
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* NIKKE GRAPHICS NOTE */}
+            {gameId === "Nikke" && (
+              <div className="rounded-xl bg-[var(--bg-sidebar)]/70 p-4 text-[12.5px] leading-relaxed text-[var(--text-muted)]">
+                {draft.note ||
+                  "NIKKE stores in-game graphics presets inside its client config. Display flags, custom Unity CLI start-up arguments, and process priority boost configured here are applied whenever you launch via Halcyon's Play button."}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* 2. AUDIO SETTINGS */}
+      {gameId !== "Nikke" && (
+        <section className="surface-card rounded-xl overflow-hidden">
+          <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-5 py-3">
+            <Volume2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <h3 className="text-[13.5px] font-medium text-[var(--text-primary)]">
+              Audio settings
+            </h3>
+          </div>
+
+          <div className="p-5 space-y-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-4">
+              {gameId !== "Arknights" && (
+                <CozySlider
+                  label="Master volume"
+                  value={draft.master_volume}
+                  min={0}
+                  max={10}
+                  accent={meta.accent}
+                  onChange={(v) => patch({ master_volume: v })}
+                />
+              )}
+              <CozySlider
+                label="BGM volume"
+                value={draft.bgm_volume}
+                min={0}
+                max={10}
+                accent={meta.accent}
+                onChange={(v) => patch({ bgm_volume: v })}
+              />
+              <CozySlider
+                label="Sound effects volume"
+                value={draft.sfx_volume}
+                min={0}
+                max={10}
+                accent={meta.accent}
+                onChange={(v) => patch({ sfx_volume: v })}
+              />
+              <CozySlider
+                label="Voice over volume"
+                value={draft.voice_volume}
+                min={0}
+                max={10}
+                accent={meta.accent}
+                onChange={(v) => patch({ voice_volume: v })}
+              />
+            </div>
+
+            {gameId !== "Arknights" && (
+              <div className="flex flex-wrap items-center gap-x-7 gap-y-2.5 pt-3 border-t border-[var(--border-subtle)]">
+                {gameId === "GenshinImpact" && (
+                  <CozyCheck
+                    label="Full dynamic range"
+                    checked={draft.full_dynamic_range}
+                    accent={meta.accent}
+                    onChange={() =>
+                      patch({ full_dynamic_range: !draft.full_dynamic_range })
+                    }
+                  />
+                )}
+                {(gameId === "GenshinImpact" || gameId === "Endfield") && (
+                  <CozyCheck
+                    label={gameId === "Endfield" ? "Spatial audio" : "Use surround sound"}
+                    checked={draft.use_surround_sound}
+                    accent={meta.accent}
+                    onChange={() =>
+                      patch({ use_surround_sound: !draft.use_surround_sound })
+                    }
+                  />
+                )}
+                {gameId !== "ZenlessZoneZero" && (
+                  <CozyCheck
+                    label="Mute audio when minimized"
+                    checked={draft.mute_when_minimized}
+                    accent={meta.accent}
+                    onChange={() =>
+                      patch({ mute_when_minimized: !draft.mute_when_minimized })
+                    }
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* 3. LANGUAGE SETTINGS */}
+      {gameId !== "Nikke" && (
+        <section className="surface-card rounded-xl overflow-hidden">
+          <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-5 py-3">
+            <Languages className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <h3 className="text-[13.5px] font-medium text-[var(--text-primary)]">
+              Language settings
+            </h3>
+          </div>
+
+          <div className="p-5 space-y-3">
+            <p className="text-[12px] text-[var(--text-muted)]">
+              Audio voiceover packs are downloaded in-game on next launch if not already installed.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-[540px]">
+              <GridSelect
+                label="Audio language"
+                value={draft.audio_language}
+                options={AUDIO_LANGS}
+                onChange={(v) => patch({ audio_language: v })}
+              />
+              {gameId !== "Arknights" && (
+                <GridSelect
+                  label="Text language"
+                  value={draft.text_language}
+                  options={textLangOptions}
+                  onChange={(v) => patch({ text_language: v })}
+                />
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* 4. CUSTOM START-UP ARGUMENTS */}
+      <section className="surface-card rounded-xl overflow-hidden">
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-5 py-3">
+          <div className="flex items-center gap-2">
+            <Terminal className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <h3 className="text-[13.5px] font-medium text-[var(--text-primary)]">
+              Custom start-up arguments
+            </h3>
+          </div>
+          <CozySwitch
+            checked={draft.use_custom_args}
+            onToggle={() => patch({ use_custom_args: !draft.use_custom_args })}
+          />
+        </div>
+
+        <div className="p-5 space-y-2.5">
+          <input
+            type="text"
+            disabled={!draft.use_custom_args}
+            value={draft.custom_args}
+            onChange={(e) => patch({ custom_args: e.target.value })}
+            placeholder="-popupwindow -screen-width 1920 -screen-height 1080"
+            className="font-mono-tech h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)] disabled:opacity-45"
+          />
+          <p className="text-[11.5px] text-[var(--text-subtle)]">
+            Supports standard Unity Standalone Player CLI flags (e.g.{" "}
+            <span className="font-mono-tech text-[var(--text-muted)]">-popupwindow</span>,{" "}
+            <span className="font-mono-tech text-[var(--text-muted)]">-monitor N</span>,{" "}
+            <span className="font-mono-tech text-[var(--text-muted)]">-window-mode exclusive</span>).
+            {(gameId === "GenshinImpact" ||
+              gameId === "StarRail" ||
+              gameId === "ZenlessZoneZero") &&
+              " Synced directly with CollapseLauncher_CustomArgs in Registry."}
+          </p>
+        </div>
+      </section>
+    </div>
+  );
+}

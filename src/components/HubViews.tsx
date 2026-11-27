@@ -27,6 +27,13 @@ import {
   Radio,
   Plus,
   GripVertical,
+  Gamepad2,
+  CalendarCheck,
+  Palette,
+  Sliders,
+  Link2,
+  Wifi,
+  Wrench,
 } from "lucide-react";
 import {
   GRID_COLS,
@@ -44,9 +51,13 @@ import type { AppPreferences, WindowSizePreset } from "../lib/preferences";
 import inteyvatImg from "../assets/inteyvat.png";
 import astralExpressImg from "../assets/astral-express.png";
 import bangbooImg from "../assets/bangboo.png";
+import endfieldImg from "../assets/endfield.png";
+import arknightsImg from "../assets/arknights.png";
+import nikkeImg from "../assets/nikke.png";
 import { BrailleArtCanvas } from "./BrailleArtCanvas";
 import { DitherTexture } from "./DitherTexture";
 import { GameSettingsTab } from "./GameSettingsTab";
+import { InGameSettingsTab } from "./InGameSettingsTab";
 import { HalcyonLogo } from "./HalcyonLogo";
 import { SegmentedControl } from "./SegmentedControl";
 import { getRoutineColor, getRoutineIconComponent } from "../lib/routineIcons";
@@ -54,6 +65,7 @@ import {
   AddWidgetModal,
   BotHealthWidget,
   DEFAULT_OVERVIEW_WIDGETS,
+  DailyCheckinsWidget,
   GAME_WIDGET_TO_ID,
   QuickNotesWidget,
   QuickRoutinesWidget,
@@ -64,24 +76,42 @@ import {
   type OverviewWidgetId,
   type OverviewWidgetInstance,
 } from "./OverviewWidgets";
+import { PathsAndSetupCard } from "./PathsSetupCard";
 import {
+  BlablalinkConnectCard,
   HoyolabCompactStats,
   HoyolabConnectCard,
   HoyolabGameBannerStats,
+  SkportConnectCard,
 } from "./HoyolabWidgets";
+import {
+  ArknightsConnectCard,
+  DiscordWebhookCard,
+  RemoteAccessCard,
+} from "./IntegrationsCards";
 import { ThinkingOrb } from "./ThinkingOrb";
 import {
   getBotConfig,
   readScreenshotBase64,
   setSchedule,
+  type ArknightsNotesResponse,
+  type ArknightsStatus,
   type AutostartStatus,
   type BetterGiSettings,
   type BotUpdateInfo,
+  type EndfieldNotesResponse,
+  type EndfieldStatus,
   type EnvironmentScan,
   type GameRunResult,
+  type HoyolabCheckinStatus,
   type HoyolabNotesResponse,
   type HoyolabStatus,
+  type MaaEndSettings,
+  type MaaSettings,
   type March7thSettings,
+  type NikkeNotesResponse,
+  type NikkeStatus,
+  type NkasSettings,
   type OneDragonSettings,
   type RoutineDocument,
   type RunHistoryResponse,
@@ -90,6 +120,8 @@ import {
   type ScheduleInfo,
 } from "../lib/tauri";
 import {
+  ARKNIGHTS_STAGES,
+  ENDFIELD_PRESETS,
   GENSHIN_DOMAINS,
   HSR_INSTANCE_TYPES,
   HSR_STAGES_BY_TYPE,
@@ -125,15 +157,23 @@ export const DEFAULT_OVERVIEW_SECTIONS: OverviewSectionConfig[] = [
   { id: "runs", label: "Recent runs", visible: true },
 ];
 
-function motifFor(id: GameId): "genshin" | "hsr" | "zzz" {
+function motifFor(
+  id: GameId
+): "genshin" | "hsr" | "zzz" | "endfield" | "arknights" | "nikke" {
   if (id === "GenshinImpact") return "genshin";
   if (id === "StarRail") return "hsr";
+  if (id === "Endfield") return "endfield";
+  if (id === "Arknights") return "arknights";
+  if (id === "Nikke") return "nikke";
   return "zzz";
 }
 
 function imageFor(id: GameId): string | undefined {
   if (id === "GenshinImpact") return inteyvatImg;
   if (id === "StarRail") return astralExpressImg;
+  if (id === "Endfield") return endfieldImg;
+  if (id === "Arknights") return arknightsImg;
+  if (id === "Nikke") return nikkeImg;
   return bangbooImg;
 }
 
@@ -234,13 +274,28 @@ interface OverviewViewProps {
   widgets: OverviewWidgetInstance[];
   onChangeWidgets: (next: OverviewWidgetInstance[]) => void;
   initialLoading: boolean;
+  animateEntrance?: boolean;
   scan: EnvironmentScan | null;
   updates: BotUpdateInfo[] | null;
   history: RunHistoryResponse;
   schedule: ScheduleInfo | null;
   hoyolabNotes: HoyolabNotesResponse | null;
+  hoyolabCheckin?: HoyolabCheckinStatus | null;
+  claimingCheckinGame?: string | null;
+  onClaimHoyolabCheckin?: (
+    game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero"
+  ) => Promise<void>;
+  onClaimEndfieldAttendance?: () => Promise<void>;
+  onClaimAllCheckins?: () => Promise<void>;
   hoyolabSyncing: boolean;
   onRefreshHoyolab: () => void;
+  endfieldNotes?: EndfieldNotesResponse | null;
+  endfieldSyncing?: boolean;
+  onRefreshEndfield?: () => void;
+  nikkeNotes?: NikkeNotesResponse | null;
+  arknightsNotes?: ArknightsNotesResponse | null;
+  arknightsSyncing?: boolean;
+  onRefreshArknights?: () => void;
   routines: RoutineDocument[];
   activeRunGame: string | null;
   logs: RunnerLogEvent[];
@@ -266,13 +321,26 @@ export function OverviewView({
   widgets,
   onChangeWidgets,
   initialLoading,
+  animateEntrance = false,
   scan,
   updates,
   history,
   schedule,
   hoyolabNotes,
+  hoyolabCheckin,
+  claimingCheckinGame,
+  onClaimHoyolabCheckin,
+  onClaimEndfieldAttendance,
+  onClaimAllCheckins,
   hoyolabSyncing,
   onRefreshHoyolab,
+  endfieldNotes,
+  endfieldSyncing,
+  onRefreshEndfield,
+  nikkeNotes,
+  arknightsNotes,
+  arknightsSyncing,
+  onRefreshArknights,
   routines,
   activeRunGame,
   logs,
@@ -624,8 +692,8 @@ export function OverviewView({
               </button>
             </div>
 
-            <div className="mt-8 flex items-end justify-between">
-              <div>
+            <div className="mt-8 flex items-end justify-between gap-2">
+              <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-[12px]">
                   {isThisRunning ? (
                     <>
@@ -658,15 +726,98 @@ export function OverviewView({
                     ? formatDuration(last.duration_sec)
                     : "No runs yet"}
                 </div>
-                {hoyolabNotes?.connected && (
+                {(hoyolabNotes?.connected ||
+                  (game.id === "Endfield" && endfieldNotes?.connected) ||
+                  (game.id === "Nikke" && nikkeNotes?.connected) ||
+                  (game.id === "Arknights" && arknightsNotes?.connected)) && (
                   <div className="mt-1.5">
                     <HoyolabCompactStats
                       gameId={game.id}
                       notes={hoyolabNotes}
+                      endfieldNotes={endfieldNotes}
+                      nikkeNotes={nikkeNotes}
+                      arknightsNotes={arknightsNotes}
                     />
                   </div>
                 )}
               </div>
+
+              {(() => {
+                let ci: { signed: boolean; onClaim?: () => Promise<void> } | null = null;
+                if (
+                  game.id === "GenshinImpact" &&
+                  hoyolabCheckin?.connected &&
+                  hoyolabCheckin.genshin
+                ) {
+                  ci = {
+                    signed: hoyolabCheckin.genshin.signed,
+                    onClaim: onClaimHoyolabCheckin
+                      ? () => onClaimHoyolabCheckin("GenshinImpact")
+                      : undefined,
+                  };
+                } else if (
+                  game.id === "StarRail" &&
+                  hoyolabCheckin?.connected &&
+                  hoyolabCheckin.star_rail
+                ) {
+                  ci = {
+                    signed: hoyolabCheckin.star_rail.signed,
+                    onClaim: onClaimHoyolabCheckin
+                      ? () => onClaimHoyolabCheckin("StarRail")
+                      : undefined,
+                  };
+                } else if (
+                  game.id === "ZenlessZoneZero" &&
+                  hoyolabCheckin?.connected &&
+                  hoyolabCheckin.zzz
+                ) {
+                  ci = {
+                    signed: hoyolabCheckin.zzz.signed,
+                    onClaim: onClaimHoyolabCheckin
+                      ? () => onClaimHoyolabCheckin("ZenlessZoneZero")
+                      : undefined,
+                  };
+                } else if (
+                  game.id === "Endfield" &&
+                  endfieldNotes?.connected &&
+                  endfieldNotes.note
+                ) {
+                  ci = {
+                    signed: endfieldNotes.note.attendance_done,
+                    onClaim: onClaimEndfieldAttendance,
+                  };
+                }
+                if (!ci) return null;
+                if (ci.signed) {
+                  return (
+                    <span
+                      title="Daily web check-in claimed"
+                      className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-[#82be90]/14 px-2 text-[10px] font-medium text-[#82be90] backdrop-blur-sm"
+                    >
+                      <CheckCircle2 className="h-2.5 w-2.5" />
+                      <span>Checked in</span>
+                    </span>
+                  );
+                }
+                if (!ci.onClaim) return null;
+                const claiming =
+                  claimingCheckinGame === game.id || claimingCheckinGame === "All";
+                return (
+                  <button
+                    type="button"
+                    disabled={Boolean(claimingCheckinGame)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void ci?.onClaim?.();
+                    }}
+                    title={`Claim ${game.shortName} daily web check-in`}
+                    className="btn-press inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-[var(--bg-elevated)]/95 px-2 text-[10.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                  >
+                    <CalendarCheck className="h-3 w-3 text-[#82be90]" />
+                    <span>{claiming ? "Claiming..." : "Check in"}</span>
+                  </button>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -677,8 +828,28 @@ export function OverviewView({
       return (
         <StaminaTrackerWidget
           notes={hoyolabNotes}
-          syncing={hoyolabSyncing}
-          onRefresh={onRefreshHoyolab}
+          endfieldNotes={endfieldNotes}
+          arknightsNotes={arknightsNotes}
+          syncing={hoyolabSyncing || Boolean(endfieldSyncing) || Boolean(arknightsSyncing)}
+          onRefresh={() => {
+            if (hoyolabNotes?.connected) onRefreshHoyolab();
+            if (endfieldNotes?.connected) onRefreshEndfield?.();
+            if (arknightsNotes?.connected) onRefreshArknights?.();
+          }}
+          onOpenSettings={onOpenSettings}
+        />
+      );
+    }
+
+    if (id === "daily_checkins") {
+      return (
+        <DailyCheckinsWidget
+          hoyolabCheckin={hoyolabCheckin}
+          endfieldNotes={endfieldNotes}
+          claimingGame={claimingCheckinGame}
+          onClaimHoyolab={onClaimHoyolabCheckin}
+          onClaimEndfield={onClaimEndfieldAttendance}
+          onClaimAll={onClaimAllCheckins}
           onOpenSettings={onOpenSettings}
         />
       );
@@ -1181,7 +1352,7 @@ export function OverviewView({
               )}
 
               {/* Positioned Widgets */}
-              {safeWidgets.map((w) => {
+              {safeWidgets.map((w, wIdx) => {
                 const isDragging =
                   interaction?.kind === "drag" && interaction.id === w.id;
                 const isResizing =
@@ -1298,8 +1469,16 @@ export function OverviewView({
                     )}
 
                     <div
+                      style={
+                        animateEntrance
+                          ? ({
+                              "--stagger": `${Math.min(wIdx, 7) * 40}ms`,
+                            } as React.CSSProperties)
+                          : undefined
+                      }
                       className={cn(
                         "h-full w-full overflow-hidden rounded-xl",
+                        animateEntrance ? "animate-widget-arrive" : "",
                         editMode ? "pointer-events-none select-none" : ""
                       )}
                     >
@@ -1348,11 +1527,26 @@ interface GameDetailViewProps {
   scan: EnvironmentScan | null;
   history: RunHistoryResponse;
   hoyolabNotes: HoyolabNotesResponse | null;
+  hoyolabCheckin?: HoyolabCheckinStatus | null;
+  onClaimHoyolabCheckin?: (
+    game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero"
+  ) => Promise<void>;
   hoyolabSyncing: boolean;
   onRefreshHoyolab: () => void;
+  endfieldNotes?: EndfieldNotesResponse | null;
+  endfieldSyncing?: boolean;
+  onRefreshEndfield?: () => void;
+  onClaimEndfieldAttendance?: () => Promise<void>;
+  nikkeNotes?: NikkeNotesResponse | null;
+  nikkeSyncing?: boolean;
+  onRefreshNikke?: () => void;
+  arknightsNotes?: ArknightsNotesResponse | null;
+  arknightsSyncing?: boolean;
+  onRefreshArknights?: () => void;
   activeRunGame: string | null;
   logs: RunnerLogEvent[];
   onRun: (target: GameId) => void;
+  onLaunchGame: (target: GameId) => void;
   onStop: () => void;
   onOpenScreenshot: (
     src: string,
@@ -1369,17 +1563,30 @@ export function GameDetailView({
   scan,
   history,
   hoyolabNotes,
+  hoyolabCheckin,
+  onClaimHoyolabCheckin,
   hoyolabSyncing,
   onRefreshHoyolab,
+  endfieldNotes,
+  endfieldSyncing,
+  onRefreshEndfield,
+  onClaimEndfieldAttendance,
+  nikkeNotes,
+  nikkeSyncing,
+  onRefreshNikke,
+  arknightsNotes,
+  arknightsSyncing,
+  onRefreshArknights,
   activeRunGame,
   logs,
   onRun,
+  onLaunchGame,
   onStop,
   onOpenScreenshot,
   onViewRunLog,
   onViewBotLog,
 }: GameDetailViewProps) {
-  const [activeTab, setActiveTab] = useState<"overview" | "settings">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "settings" | "game_settings">("overview");
   const [activeTarget, setActiveTarget] = useState<string | null>(null);
   const meta = GAMES[gameId];
 
@@ -1431,6 +1638,48 @@ export function GameDetailView({
           setActiveTarget(
             s.charge_plan_loop ? stage : `${stage} (Daily errands)`
           );
+        } else if (gameId === "Endfield") {
+          const res = await getBotConfig<MaaEndSettings>("Endfield");
+          if (!alive) return;
+          const s = res.settings;
+          if (!s) {
+            setActiveTarget(null);
+            return;
+          }
+          const presetLabel =
+            ENDFIELD_PRESETS.find((p) => p.value === s.preset)?.label ?? s.preset;
+          setActiveTarget(
+            s.protocol_space ? `${presetLabel} · Protocol Space` : presetLabel
+          );
+        } else if (gameId === "Arknights") {
+          const res = await getBotConfig<MaaSettings>("Arknights");
+          if (!alive) return;
+          const s = res.settings;
+          if (!s) {
+            setActiveTarget(null);
+            return;
+          }
+          const stageLabel =
+            ARKNIGHTS_STAGES.find((st) => st.value === s.stage)?.label ??
+            (s.stage || "1-7");
+          setActiveTarget(stageLabel);
+        } else if (gameId === "Nikke") {
+          const res = await getBotConfig<NkasSettings>("Nikke");
+          if (!alive) return;
+          const s = res.settings;
+          if (!s) {
+            setActiveTarget(null);
+            return;
+          }
+          const enabledTasks = [
+            s.outpost_reward && "Outpost",
+            s.simulation_room && "Sim Room",
+            s.interception && "Interception",
+            s.rookie_arena && "Arena",
+          ].filter(Boolean);
+          setActiveTarget(
+            enabledTasks.length > 0 ? enabledTasks.join(" · ") : "Daily routine"
+          );
         }
       } catch {
         if (alive) setActiveTarget(null);
@@ -1441,8 +1690,40 @@ export function GameDetailView({
     };
   }, [gameId, activeTab]);
 
+  const notesConnected =
+    gameId === "Endfield"
+      ? Boolean(endfieldNotes?.connected)
+      : gameId === "Nikke"
+      ? Boolean(nikkeNotes?.connected)
+      : gameId === "Arknights"
+      ? Boolean(arknightsNotes?.connected)
+      : Boolean(hoyolabNotes?.connected);
+  const notesSyncing =
+    gameId === "Endfield"
+      ? Boolean(endfieldSyncing)
+      : gameId === "Nikke"
+      ? Boolean(nikkeSyncing)
+      : gameId === "Arknights"
+      ? Boolean(arknightsSyncing)
+      : hoyolabSyncing;
+  const handleRefreshNotes =
+    gameId === "Endfield"
+      ? () => onRefreshEndfield?.()
+      : gameId === "Nikke"
+      ? () => onRefreshNikke?.()
+      : gameId === "Arknights"
+      ? () => onRefreshArknights?.()
+      : onRefreshHoyolab;
+
   const syncedLabel = useMemo(() => {
-    const raw = hoyolabNotes?.fetched_at?.trim();
+    const raw =
+      gameId === "Endfield"
+        ? endfieldNotes?.fetched_at?.trim()
+        : gameId === "Nikke"
+        ? nikkeNotes?.fetched_at?.trim()
+        : gameId === "Arknights"
+        ? arknightsNotes?.fetched_at?.trim()
+        : hoyolabNotes?.fetched_at?.trim();
     if (!raw) return null;
     const asNum = Number(raw);
     const iso =
@@ -1452,7 +1733,13 @@ export function GameDetailView({
     const rel = formatRelativeTimestamp(iso);
     if (!rel || rel === "Never") return null;
     return rel === "Just now" ? "Synced just now" : `Synced ${rel}`;
-  }, [hoyolabNotes?.fetched_at]);
+  }, [
+    gameId,
+    hoyolabNotes?.fetched_at,
+    endfieldNotes?.fetched_at,
+    nikkeNotes?.fetched_at,
+    arknightsNotes?.fetched_at,
+  ]);
   const probe = scan?.games.find((g) => g.id === gameId);
   const isRunningAny = activeRunGame !== null;
   const isThisRunning = activeRunGame === gameId || activeRunGame === "All";
@@ -1565,7 +1852,22 @@ export function GameDetailView({
             {meta.tagline}
           </p>
 
-          <div className="mt-5 flex items-center gap-2.5">
+          <div className="mt-5 flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={probe ? !probe.game_detected : false}
+              onClick={() => onLaunchGame(gameId)}
+              style={{
+                backgroundColor: meta.accent,
+                color: "#131215",
+              }}
+              title={`Launch ${meta.name} directly (no bot)`}
+              className="btn-press btn-tactile inline-flex h-9 items-center gap-2 rounded-lg px-4 text-[13px] font-medium hover:brightness-105 disabled:opacity-40"
+            >
+              <Gamepad2 className="h-3.5 w-3.5" />
+              <span>Play</span>
+            </button>
+
             {isThisRunning ? (
               <button
                 type="button"
@@ -1580,14 +1882,11 @@ export function GameDetailView({
                 type="button"
                 disabled={isRunningAny}
                 onClick={() => onRun(gameId)}
-                style={{
-                  backgroundColor: meta.accent,
-                  color: "#131215",
-                }}
-                className="btn-press btn-tactile inline-flex h-9 items-center gap-2 rounded-lg px-4 text-[13px] font-medium hover:brightness-105 disabled:opacity-40"
+                title={`Run ${meta.shortName} automated dailies via ${meta.botName}`}
+                className="btn-press surface-card inline-flex h-9 items-center gap-2 rounded-lg px-3.5 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
               >
-                <Play className="h-3.5 w-3.5 fill-current" />
-                <span>Run {meta.shortName}</span>
+                <Play className="h-3.5 w-3.5 fill-current" style={{ color: meta.accent }} />
+                <span>Run dailies</span>
               </button>
             )}
             <button
@@ -1602,18 +1901,19 @@ export function GameDetailView({
         </div>
       </div>
 
-      {/* Per-game sub-tabs: Overview vs Config + HoYoLAB sync status & refresh */}
+      {/* Per-game sub-tabs: Overview vs Bot Config vs Game Settings + sync status & refresh */}
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-2.5">
         <SegmentedControl
           value={activeTab}
           onChange={setActiveTab}
           options={[
             { id: "overview", label: "Overview" },
-            { id: "settings", label: "Config" },
+            { id: "settings", label: "Bot Config" },
+            { id: "game_settings", label: "Game Settings" },
           ]}
         />
 
-        {activeTab === "overview" && hoyolabNotes?.connected && (
+        {activeTab === "overview" && notesConnected && (
           <div className="flex items-center gap-2.5">
             {syncedLabel && (
               <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
@@ -1622,14 +1922,14 @@ export function GameDetailView({
             )}
             <button
               type="button"
-              disabled={hoyolabSyncing}
-              onClick={onRefreshHoyolab}
+              disabled={notesSyncing}
+              onClick={handleRefreshNotes}
               className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
               <RefreshCw
-                className={cn("h-3 w-3", hoyolabSyncing ? "animate-spin" : "")}
+                className={cn("h-3 w-3", notesSyncing ? "animate-spin" : "")}
               />
-              <span>{hoyolabSyncing ? "Syncing..." : "Refresh"}</span>
+              <span>{notesSyncing ? "Syncing..." : "Refresh"}</span>
             </button>
           </div>
         )}
@@ -1637,13 +1937,21 @@ export function GameDetailView({
 
       {activeTab === "settings" ? (
         <GameSettingsTab gameId={gameId} />
+      ) : activeTab === "game_settings" ? (
+        <InGameSettingsTab gameId={gameId} />
       ) : (
         <>
           <HoyolabGameBannerStats
             gameId={gameId}
             notes={hoyolabNotes}
-            loading={hoyolabSyncing}
-            onRefresh={onRefreshHoyolab}
+            hoyolabCheckin={hoyolabCheckin}
+            endfieldNotes={endfieldNotes}
+            nikkeNotes={nikkeNotes}
+            arknightsNotes={arknightsNotes}
+            loading={notesSyncing}
+            onRefresh={handleRefreshNotes}
+            onClaimHoyolabCheckin={onClaimHoyolabCheckin}
+            onClaimEndfieldAttendance={onClaimEndfieldAttendance}
             activeTarget={activeTarget}
             onOpenConfig={() => setActiveTab("settings")}
             hideHeader
@@ -1964,6 +2272,25 @@ interface SettingsViewProps {
   onSelectHoyolabAccount: (game: GameId, uid: string) => Promise<void>;
   onDisconnectHoyolab: () => Promise<void>;
   onRefreshHoyolab: () => void;
+  endfieldStatus: EndfieldStatus | null;
+  endfieldSyncing: boolean;
+  onConnectEndfield: (token: string) => Promise<void>;
+  onSelectEndfieldAccount: (roleId: string) => Promise<void>;
+  onDisconnectEndfield: () => Promise<void>;
+  onRefreshEndfield: () => void;
+  onClaimEndfieldAttendance: () => Promise<void>;
+  nikkeStatus: NikkeStatus | null;
+  nikkeSyncing: boolean;
+  onConnectNikke: (cookie: string) => Promise<void>;
+  onDisconnectNikke: () => Promise<void>;
+  onRefreshNikke: () => void;
+  arknightsStatus: ArknightsStatus | null;
+  arknightsSyncing: boolean;
+  onSendArknightsCode: (email: string, server: string) => Promise<void>;
+  onVerifyArknightsCode: (email: string, code: string, server: string) => Promise<void>;
+  onSaveArknightsToken: (channelUid: string, token: string, server: string) => Promise<void>;
+  onDisconnectArknights: () => Promise<void>;
+  onRefreshArknights: () => void;
   onScheduleUpdated: (next: ScheduleInfo) => void;
   onRefreshScan: () => void;
   onOpenFolder: () => void;
@@ -1993,6 +2320,25 @@ export function SettingsView({
   onSelectHoyolabAccount,
   onDisconnectHoyolab,
   onRefreshHoyolab,
+  endfieldStatus,
+  endfieldSyncing,
+  onConnectEndfield,
+  onSelectEndfieldAccount,
+  onDisconnectEndfield,
+  onRefreshEndfield,
+  onClaimEndfieldAttendance,
+  nikkeStatus,
+  nikkeSyncing,
+  onConnectNikke,
+  onDisconnectNikke,
+  onRefreshNikke,
+  arknightsStatus,
+  arknightsSyncing,
+  onSendArknightsCode,
+  onVerifyArknightsCode,
+  onSaveArknightsToken,
+  onDisconnectArknights,
+  onRefreshArknights,
   onScheduleUpdated,
   onRefreshScan,
   onOpenFolder,
@@ -2008,6 +2354,20 @@ export function SettingsView({
   const [savingAutostart, setSavingAutostart] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [effectsSubmenuOpen, setEffectsSubmenuOpen] = useState(true);
+  type SettingsCategoryId =
+    | "appearance"
+    | "behavior"
+    | "shortcuts"
+    | "accounts"
+    | "discord"
+    | "remote"
+    | "games_paths"
+    | "schedule"
+    | "maintenance"
+    | "performance"
+    | "about";
+  const [activeCategory, setActiveCategory] =
+    useState<SettingsCategoryId>("appearance");
 
   useEffect(() => {
     if (schedule) {
@@ -2107,6 +2467,7 @@ export function SettingsView({
     key:
       | "minimizeToTrayOnClose"
       | "lowerResourceUsageDuringRun"
+      | "autoClaimDailyCheckins"
       | "checkUpdatesOnLaunch"
       | "autoTranslateNotes"
       | "notifyOnFinish";
@@ -2128,6 +2489,13 @@ export function SettingsView({
       desc: "Automatically lowers process priority and pauses UI animations/blur whenever a bot or routine is active so games run smoothly.",
       keywords: "lower resource usage cpu ram priority background game launched",
       value: prefs.lowerResourceUsageDuringRun,
+    },
+    {
+      key: "autoClaimDailyCheckins",
+      title: "Auto-claim daily web check-ins",
+      desc: "Quietly claims unclaimed HoYoLAB (Genshin, Star Rail, ZZZ) and SKPort (Endfield) daily web attendance rewards once per day.",
+      keywords: "auto claim daily web check-in attendance hoyolab skport rewards",
+      value: prefs.autoClaimDailyCheckins,
     },
     {
       key: "checkUpdatesOnLaunch",
@@ -2203,6 +2571,21 @@ export function SettingsView({
   const showHoyolabSection = matches(
     "hoyolab real-time notes resin trailblaze power battery commissions cookie account sync"
   );
+  const showSkportSection = matches(
+    "skport gryphline endfield arknights real-time notes sanity check-in attendance token account sync"
+  );
+  const showBlablalinkSection = matches(
+    "blablalink shiftypad nikke level infinite outpost synchro campaign cookie account sync"
+  );
+  const showArknightsSection = matches(
+    "arknights yostar passport sanity doctor recruitment orundum lmd drones email code token sync"
+  );
+  const showWebhookSection = matches(
+    "discord webhook notifications alerts embed screenshot failure routine ping channel"
+  );
+  const showRemoteAccessSection = matches(
+    "remote access tailscale phone mobile safari web bridge https url"
+  );
   const showBehaviorSection =
     matchedBehaviorItems.length > 0 ||
     showAutostartRow ||
@@ -2230,40 +2613,249 @@ export function SettingsView({
   const showMaintenanceSection =
     showFolderRow || showCleanupRow || showOnboardingRow;
 
-  const showGeneralGroup =
-    showAppearanceSection || showBehaviorSection || showShortcutsSection;
-  const showIntegrationsGroup = showHoyolabSection || showDiscordRpcSection;
-  const showAutomationGroup =
-    showGamesSection || showScheduleSection || showMaintenanceSection;
+  const showPathsSection = matches(
+    "paths setup prerequisites winget powershell 7-zip git python install bot executable auto-detect folder"
+  );
+  const showAboutSection = matches(
+    "about halcyon version v0.1.0 connected bots bettergi march7th onedragon maaend maa nikkeautoscript updates"
+  );
+
+  const isSearching = q.length > 0;
+  const visible = (cat: SettingsCategoryId, matched: boolean) =>
+    isSearching ? matched : activeCategory === cat;
 
   const hasAnyMatch =
-    showGeneralGroup ||
-    showIntegrationsGroup ||
+    !isSearching ||
+    showAppearanceSection ||
+    showBehaviorSection ||
+    showShortcutsSection ||
+    showHoyolabSection ||
+    showSkportSection ||
+    showBlablalinkSection ||
+    showArknightsSection ||
+    showWebhookSection ||
+    showDiscordRpcSection ||
+    showRemoteAccessSection ||
     showPerformanceSection ||
-    showAutomationGroup;
+    showGamesSection ||
+    showPathsSection ||
+    showScheduleSection ||
+    showMaintenanceSection ||
+    showAboutSection;
 
   const enabledEffectsCount = visualEffectItems.filter((i) => i.value).length;
 
+  const categoryMeta: Record<
+    SettingsCategoryId,
+    { title: string; subtitle: string }
+  > = {
+    appearance: {
+      title: "Appearance",
+      subtitle: "Theme mode, fixed window sizing, and titlebar controls.",
+    },
+    behavior: {
+      title: "Behavior",
+      subtitle:
+        "Autostart, tray minimization, daily web check-ins, notifications, and bot updates.",
+    },
+    shortcuts: {
+      title: "Keyboard shortcuts",
+      subtitle: "Global hotkeys for quick navigation, routines, and actions.",
+    },
+    accounts: {
+      title: "Game accounts",
+      subtitle:
+        "Connect HoYoLAB, SKPort, BlaBlaLink, and Yostar Passport for live stamina and check-ins.",
+    },
+    discord: {
+      title: "Discord & alerts",
+      subtitle: "Run completion webhooks and local Discord Rich Presence status.",
+    },
+    remote: {
+      title: "Remote access",
+      subtitle: "Access Halcyon from your phone or tablet over Tailscale HTTPS.",
+    },
+    games_paths: {
+      title: "Games & paths",
+      subtitle:
+        "Toggle active games, install prerequisites or bots, and configure executable paths.",
+    },
+    schedule: {
+      title: "Daily schedule",
+      subtitle: "Automated daily or sign-in runs via Windows Task Scheduler.",
+    },
+    maintenance: {
+      title: "Maintenance",
+      subtitle: "Open the automation workspace, clean up stalled processes, or replay setup.",
+    },
+    performance: {
+      title: "Performance",
+      subtitle: "Tune ASCII art, textures, blur, and animations for responsiveness.",
+    },
+    about: {
+      title: "About Halcyon",
+      subtitle: "Version details, connected bot engines, and quick tools.",
+    },
+  };
+
+  const navGroups: Array<{
+    group: string;
+    items: Array<{
+      id: SettingsCategoryId;
+      label: string;
+      icon: typeof Palette;
+      badge?: string;
+    }>;
+  }> = [
+    {
+      group: "General",
+      items: [
+        { id: "appearance", label: "Appearance", icon: Palette },
+        { id: "behavior", label: "Behavior", icon: Sliders },
+        { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
+      ],
+    },
+    {
+      group: "Integrations",
+      items: [
+        { id: "accounts", label: "Game accounts", icon: Link2 },
+        { id: "discord", label: "Discord & alerts", icon: Radio },
+        { id: "remote", label: "Remote access", icon: Wifi },
+      ],
+    },
+    {
+      group: "Automation",
+      items: [
+        { id: "games_paths", label: "Games & paths", icon: FolderOpen },
+        { id: "schedule", label: "Schedule", icon: Clock },
+        { id: "maintenance", label: "Maintenance", icon: Wrench },
+      ],
+    },
+    {
+      group: "System",
+      items: [
+        { id: "performance", label: "Performance", icon: Zap },
+        { id: "about", label: "About", icon: Info },
+      ],
+    },
+  ];
+
+  const activeMeta = categoryMeta[activeCategory];
+
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-6 animate-panel-enter">
-      <div className="mx-auto flex max-w-[1040px] flex-col lg:flex-row lg:items-start gap-6">
-        {/* Left Main Settings Column */}
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-end justify-between gap-4">
+    <div className="flex flex-1 min-h-0 overflow-hidden animate-panel-enter">
+      {/* Left Settings Category Rail (Discord / T3 Code style) */}
+      <aside className="flex w-[228px] shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/55">
+        <div className="px-3.5 pt-4 pb-3 space-y-2.5 border-b border-[var(--border-subtle)]">
+          <div className="px-1 text-[13px] font-medium text-[var(--text-primary)]">
+            Settings
+          </div>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-subtle)]" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search settings..."
+              className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] pl-8 pr-7 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                aria-label="Clear settings search"
+                className="btn-press absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto px-2.5 py-3 space-y-4">
+          {navGroups.map((g) => (
+            <div key={g.group}>
+              <div className="px-2.5 pb-1 text-[11px] font-medium text-[var(--text-subtle)]">
+                {g.group}
+              </div>
+              <div className="space-y-0.5">
+                {g.items.map((item) => {
+                  const Icon = item.icon;
+                  const selected = !isSearching && activeCategory === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveCategory(item.id);
+                        if (searchQuery) setSearchQuery("");
+                      }}
+                      className={cn(
+                        "btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors",
+                        selected
+                          ? "bg-[var(--bg-hover)] font-medium text-[var(--text-primary)]"
+                          : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]"
+                      )}
+                    >
+                      <Icon className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+
+        <div className="border-t border-[var(--border-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-2">
+          <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
+            Halcyon v0.1.0
+          </span>
+          <button
+            type="button"
+            onClick={onOpenUpdates}
+            className="btn-press inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <ArrowDownCircle className="h-3 w-3" />
+            <span>Updates</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Right Focused Category Pane */}
+      <div className="flex-1 min-w-0 overflow-y-auto px-7 py-6">
+        <div className="max-w-[760px] pb-10 space-y-5">
+          <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
             <div>
-              <h1 className="text-[22px] font-medium tracking-[-0.025em] text-[var(--text-primary)]">
-                Settings
+              <h1 className="text-[20px] font-medium tracking-[-0.025em] text-[var(--text-primary)]">
+                {isSearching ? "Search results" : activeMeta.title}
               </h1>
-              <p className="mt-1 text-[13px] text-[var(--text-muted)]">
-                Manage appearance, window size, shortcuts, Discord RPC, performance, and automation behavior.
+              <p className="mt-1 text-[12.5px] text-[var(--text-muted)]">
+                {isSearching
+                  ? `Showing matching settings for "${searchQuery.trim()}"`
+                  : activeMeta.subtitle}
               </p>
             </div>
+            {isSearching && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="btn-press inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3 w-3" />
+                <span>Clear search</span>
+              </button>
+            )}
           </div>
 
           {!hasAnyMatch && (
-            <div className="mt-6 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-5 py-10 text-center">
+            <div className="surface-card rounded-xl px-5 py-10 text-center">
               <p className="text-[13px] text-[var(--text-muted)]">
-                No settings match <span className="text-[var(--text-primary)]">&ldquo;{searchQuery}&rdquo;</span>.
+                No settings match{" "}
+                <span className="text-[var(--text-primary)]">
+                  &ldquo;{searchQuery}&rdquo;
+                </span>
+                .
               </p>
               <button
                 type="button"
@@ -2275,21 +2867,14 @@ export function SettingsView({
             </div>
           )}
 
-          {/* Group 1: General */}
-          {showGeneralGroup && (
-            <div className="mt-6">
-              <div className="mb-2 px-1 text-[11.5px] font-medium text-[var(--text-subtle)]">
-                General
-              </div>
-              <div className="space-y-4">
-          {/* Appearance & Window Size */}
-          {showAppearanceSection && (
+          {/* Appearance */}
+          {visible("appearance", showAppearanceSection) && (
             <section className="surface-card rounded-xl overflow-hidden divide-y divide-[var(--border-subtle)]">
-              {showThemeCard && (
+              {(!isSearching || showThemeCard) && (
                 <div className="px-5 py-4">
                   <div>
                     <h2 className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                      Appearance
+                      Theme
                     </h2>
                     <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
                       Choose dark, light, or follow your Windows theme.
@@ -2314,7 +2899,7 @@ export function SettingsView({
                 </div>
               )}
 
-              {showWindowSizeRow && (
+              {(!isSearching || showWindowSizeRow) && (
                 <div className="px-5 py-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-4">
                     <div className="min-w-0 flex-1">
@@ -2343,7 +2928,7 @@ export function SettingsView({
                 </div>
               )}
 
-              {showTitlebarThemeToggle && (
+              {(!isSearching || showTitlebarThemeToggle) && (
                 <SettingSwitchRow
                   title="Show theme toggle in top bar"
                   desc="Adds a quick sun/moon theme button to the titlebar next to the notification bell."
@@ -2358,234 +2943,10 @@ export function SettingsView({
             </section>
           )}
 
-          {/* Keyboard Shortcuts */}
-          {showShortcutsSection && (
+          {/* Behavior */}
+          {visible("behavior", showBehaviorSection) && (
             <section className="surface-card rounded-xl overflow-hidden divide-y divide-[var(--border-subtle)]">
-              <SettingSwitchRow
-                title="Keyboard shortcuts"
-                desc="Enable editable global keyboard shortcuts for quick navigation, notifications, and running routines."
-                checked={prefs.shortcutsEnabled}
-                onToggle={() =>
-                  onChangePrefs({ shortcutsEnabled: !prefs.shortcutsEnabled })
-                }
-              />
-              <div className="flex flex-wrap items-center gap-2 px-5 py-3 bg-[var(--bg-sidebar)]/50">
-                <button
-                  type="button"
-                  onClick={onOpenShortcutsModal}
-                  className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-3.5 text-[12px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)]"
-                >
-                  <Keyboard className="h-3.5 w-3.5" />
-                  <span>Show &amp; edit shortcuts</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onResetShortcuts}
-                  className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  <span>Reset to defaults</span>
-                </button>
-              </div>
-            </section>
-          )}
-              </div>
-            </div>
-          )}
-
-          {/* Group 2: Integrations */}
-          {showIntegrationsGroup && (
-            <div className="mt-7">
-              <div className="mb-2 px-1 text-[11.5px] font-medium text-[var(--text-subtle)]">
-                Integrations
-              </div>
-              <div className="space-y-4">
-                {showHoyolabSection && (
-                  <HoyolabConnectCard
-                    status={hoyolabStatus}
-                    syncing={hoyolabSyncing}
-                    onConnect={onConnectHoyolab}
-                    onSelectAccount={onSelectHoyolabAccount}
-                    onDisconnect={onDisconnectHoyolab}
-                    onRefreshNotes={onRefreshHoyolab}
-                  />
-                )}
-
-                {showDiscordRpcSection && (
-                  <section className="surface-card rounded-xl overflow-hidden">
-                    <div className="px-5 py-4 border-b border-[var(--border-hairline)]">
-                      <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
-                        <Radio className="h-3.5 w-3.5 text-indigo-400" />
-                        <span>Discord Rich Presence</span>
-                      </h2>
-                      <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                        Connects directly to your local Discord desktop client via IPC to display active dailies and routines.
-                      </p>
-                    </div>
-                    <div className="divide-y divide-[var(--border-hairline)]">
-                      <SettingSwitchRow
-                        title="Show Discord Presence"
-                        desc="Enables Discord Rich Presence whenever Discord is open on this PC."
-                        checked={prefs.discordRpcEnabled}
-                        onToggle={() =>
-                          onChangePrefs({ discordRpcEnabled: !prefs.discordRpcEnabled })
-                        }
-                      />
-                      <SettingSwitchRow
-                        title="Show current game / routine on Discord status"
-                        desc="Displays the active game or routine name while automation runs."
-                        checked={prefs.discordRpcShowGame}
-                        disabled={!prefs.discordRpcEnabled}
-                        onToggle={() =>
-                          onChangePrefs({ discordRpcShowGame: !prefs.discordRpcShowGame })
-                        }
-                      />
-                      <SettingSwitchRow
-                        title="Show RPC when idling"
-                        desc="Keep a quiet Halcyon idle status visible on Discord when no routine is running."
-                        checked={prefs.discordRpcShowIdle}
-                        disabled={!prefs.discordRpcEnabled}
-                        onToggle={() =>
-                          onChangePrefs({ discordRpcShowIdle: !prefs.discordRpcShowIdle })
-                        }
-                      />
-                      {prefs.discordRpcEnabled && (
-                        <div className="px-5 py-3 bg-[var(--bg-canvas)]/25 text-[11.5px] text-[var(--text-muted)]">
-                          Uses Halcyon&apos;s built-in Discord presence apps automatically &mdash; shows each active game&apos;s title and icon with a Halcyon badge whenever Discord is open.
-                        </div>
-                      )}
-                    </div>
-                  </section>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Group 3: Performance */}
-          {showPerformanceSection && (
-            <div className="mt-7">
-              <div className="mb-2 px-1 text-[11.5px] font-medium text-[var(--text-subtle)]">
-                Performance
-              </div>
-            <section className="surface-card rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
-              <div>
-                <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
-                  <Zap className="h-3.5 w-3.5 text-emerald-500" />
-                  <span>Performance &amp; visual effects</span>
-                </h2>
-                <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                  Tune animations, artwork canvases, and GPU effects for responsiveness.
-                </p>
-              </div>
-            </div>
-
-            {showLowPerfMaster && (
-              <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/45">
-                <SettingSwitchRow
-                  title="Low performance mode"
-                  desc="Automatically disables all heavy visual effects, ASCII artwork, blur, animations, and HiDPI rendering for the fastest possible performance."
-                  checked={prefs.lowPerformanceMode}
-                  impact={{
-                    direction: "up",
-                    level: "boost",
-                    label: "Boosts performance",
-                  }}
-                  onToggle={() =>
-                    onChangePrefs({
-                      lowPerformanceMode: !prefs.lowPerformanceMode,
-                    })
-                  }
-                />
-              </div>
-            )}
-
-            {/* Collapsible Submenu for individual visual optimizations */}
-            {matchedVisualEffects.length > 0 && (
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setEffectsSubmenuOpen((o) => !o)}
-                  className="row-interactive flex w-full items-center justify-between gap-3 px-5 py-3 text-left"
-                >
-                  <div className="flex items-center gap-2">
-                    <ChevronDown
-                      className={cn(
-                        "h-3.5 w-3.5 text-[var(--text-subtle)] transition-transform duration-150",
-                        effectiveSubmenuOpen ? "" : "-rotate-90"
-                      )}
-                    />
-                    <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">
-                      Visual effects &amp; optimizations
-                    </span>
-                  </div>
-                  <span
-                    className={cn(
-                      "rounded-full border px-2 py-0.5 text-[11px]",
-                      prefs.lowPerformanceMode
-                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
-                        : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-muted)]"
-                    )}
-                  >
-                    {prefs.lowPerformanceMode
-                      ? "All off (Low performance mode)"
-                      : `${enabledEffectsCount} of ${visualEffectItems.length} enabled`}
-                  </span>
-                </button>
-
-                <div className="collapsible-grid" data-open={effectiveSubmenuOpen}>
-                  <div className="border-t border-[var(--border-hairline)] divide-y divide-[var(--border-hairline)] bg-[var(--bg-canvas)]/25">
-                    {prefs.lowPerformanceMode && (
-                      <div className="px-5 py-2.5 text-[11.5px] text-[var(--text-muted)] bg-[var(--bg-elevated)]/45">
-                        These options are automatically switched off while{" "}
-                        <span className="font-medium text-[var(--text-primary)]">
-                          Low performance mode
-                        </span>{" "}
-                        is enabled. Turn it off above to customize them individually.
-                      </div>
-                    )}
-                    {matchedVisualEffects.map((item) => (
-                      <SettingSwitchRow
-                        key={item.key}
-                        title={item.title}
-                        desc={item.desc}
-                        checked={prefs.lowPerformanceMode ? false : item.value}
-                        impact={item.impact}
-                        disabled={prefs.lowPerformanceMode}
-                        overriddenLabel="Auto off"
-                        onToggle={() =>
-                          onChangePrefs({ [item.key]: !item.value })
-                        }
-                      />
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-          </section>
-            </div>
-          )}
-
-        {/* Group 4: Automation & System */}
-        {(showBehaviorSection || showAutomationGroup) && (
-          <div className="mt-7">
-            <div className="mb-2 px-1 text-[11.5px] font-medium text-[var(--text-subtle)]">
-              Automation &amp; system
-            </div>
-            <div className="space-y-4">
-        {/* Behavior & Preferences */}
-        {showBehaviorSection && (
-          <section className="surface-card rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-[var(--border-hairline)]">
-              <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
-                Behavior
-              </h2>
-              <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                Control autostart, tray behavior, background update checks, patch note translation, and notifications.
-              </p>
-            </div>
-            <div className="divide-y divide-[var(--border-hairline)]">
-              {showAutostartRow && (
+              {(!isSearching || showAutostartRow) && (
                 <SettingSwitchRow
                   title="Start Halcyon with Windows (elevated)"
                   desc="Registers the HalcyonAutostart Task Scheduler entry so Halcyon launches automatically at sign-in with administrator privileges and no UAC prompt."
@@ -2602,7 +2963,7 @@ export function SettingsView({
                   }}
                 />
               )}
-              {matchedBehaviorItems.map((item) => (
+              {(isSearching ? matchedBehaviorItems : behaviorItems).map((item) => (
                 <SettingSwitchRow
                   key={item.key}
                   title={item.title}
@@ -2611,7 +2972,7 @@ export function SettingsView({
                   onToggle={() => onChangePrefs({ [item.key]: !item.value })}
                 />
               ))}
-              {showNotifDeliveryRow && (
+              {(!isSearching || showNotifDeliveryRow) && (
                 <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--text-primary)]">
@@ -2636,7 +2997,7 @@ export function SettingsView({
                   />
                 </div>
               )}
-              {showUpdateSourceRow && (
+              {(!isSearching || showUpdateSourceRow) && (
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
                     <div className="min-w-0 flex-1">
@@ -2698,341 +3059,548 @@ export function SettingsView({
                   )}
                 </>
               )}
-            </div>
-          </section>
-        )}
+            </section>
+          )}
 
-        {/* Windows Task Scheduler */}
-        {showScheduleSection && (
-          <section className="surface-card mt-4 rounded-xl p-5">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                  Daily schedule
-                </h2>
-                <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-                  Managed via Windows Task Scheduler
-                </p>
+          {/* Shortcuts */}
+          {visible("shortcuts", showShortcutsSection) && (
+            <section className="surface-card rounded-xl overflow-hidden divide-y divide-[var(--border-subtle)]">
+              <SettingSwitchRow
+                title="Keyboard shortcuts"
+                desc="Enable editable global keyboard shortcuts for quick navigation, notifications, and running routines."
+                checked={prefs.shortcutsEnabled}
+                onToggle={() =>
+                  onChangePrefs({ shortcutsEnabled: !prefs.shortcutsEnabled })
+                }
+              />
+              <div className="flex flex-wrap items-center gap-2 px-5 py-3 bg-[var(--bg-sidebar)]/50">
+                <button
+                  type="button"
+                  onClick={onOpenShortcutsModal}
+                  className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-3.5 text-[12px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Keyboard className="h-3.5 w-3.5" />
+                  <span>Show &amp; edit shortcuts</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onResetShortcuts}
+                  className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Reset to defaults</span>
+                </button>
               </div>
-              {schedule?.state && (
-                <span className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
-                  {schedule.state}
-                </span>
-              )}
-            </div>
+            </section>
+          )}
 
-            <SegmentedControl
-              className="mt-3.5"
-              fullWidth
-              size="md"
-              variant="primary"
-              value={mode}
-              onChange={setMode}
-              options={[
-                { id: "daily", label: "Every day" },
-                { id: "logon", label: "At sign-in" },
-                { id: "manual", label: "Manual only" },
-              ]}
+          {/* Game Accounts */}
+          {visible("accounts", showHoyolabSection) && (
+            <HoyolabConnectCard
+              status={hoyolabStatus}
+              syncing={hoyolabSyncing}
+              onConnect={onConnectHoyolab}
+              onSelectAccount={onSelectHoyolabAccount}
+              onDisconnect={onDisconnectHoyolab}
+              onRefreshNotes={onRefreshHoyolab}
             />
+          )}
+          {visible("accounts", showSkportSection) && (
+            <SkportConnectCard
+              status={endfieldStatus}
+              syncing={endfieldSyncing}
+              onConnect={onConnectEndfield}
+              onSelectAccount={onSelectEndfieldAccount}
+              onDisconnect={onDisconnectEndfield}
+              onRefreshNotes={onRefreshEndfield}
+              onClaimAttendance={onClaimEndfieldAttendance}
+            />
+          )}
+          {visible("accounts", showArknightsSection) && (
+            <ArknightsConnectCard
+              status={arknightsStatus}
+              syncing={arknightsSyncing}
+              onSendCode={onSendArknightsCode}
+              onVerifyCode={onVerifyArknightsCode}
+              onSaveToken={onSaveArknightsToken}
+              onDisconnect={onDisconnectArknights}
+              onRefreshNotes={onRefreshArknights}
+            />
+          )}
+          {visible("accounts", showBlablalinkSection) && (
+            <BlablalinkConnectCard
+              status={nikkeStatus}
+              syncing={nikkeSyncing}
+              onConnect={onConnectNikke}
+              onDisconnect={onDisconnectNikke}
+              onRefreshNotes={onRefreshNikke}
+            />
+          )}
 
-            {mode === "daily" && (
-              <div className="mt-3 flex items-center justify-between rounded-lg bg-[var(--bg-sidebar)] px-3.5 py-2">
-                <span className="text-[12.5px] text-[var(--text-secondary)]">
-                  Run time
-                </span>
-                <input
-                  type="time"
-                  value={time}
-                  onChange={(e) => setTime(e.target.value)}
-                  className="tabular-nums-ui rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12.5px] text-[var(--text-primary)] outline-none"
-                />
-              </div>
-            )}
-
-            <div className="mt-4 flex justify-end">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={handleSaveSchedule}
-                className="btn-press btn-tactile inline-flex h-8 items-center rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
-              >
-                {saving ? "Saving..." : "Save schedule"}
-              </button>
-            </div>
-          </section>
-        )}
-
-        {/* Enabled Games */}
-        {showGamesSection && (
-          <section className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-hairline)]">
-              <div>
-                <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
-                  Games
+          {/* Discord & Alerts */}
+          {visible("discord", showWebhookSection) && <DiscordWebhookCard />}
+          {visible("discord", showDiscordRpcSection) && (
+            <section className="surface-card rounded-xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-[var(--border-hairline)]">
+                <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
+                  <Radio className="h-3.5 w-3.5 text-indigo-400" />
+                  <span>Discord Rich Presence</span>
                 </h2>
                 <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                  Choose which games appear in your sidebar and overview.
+                  Connects directly to your local Discord desktop client via IPC to display active dailies and routines.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={onRefreshScan}
-                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-              >
-                <RefreshCw className="h-3 w-3" />
-                <span>Rescan</span>
-              </button>
-            </div>
-
-            <div className="divide-y divide-[var(--border-hairline)]">
-              {matchedGames.map((game) => {
-                const probe = scan?.games.find((g) => g.id === game.id);
-                const enabled = enabledGames.includes(game.id);
-                return (
-                  <div
-                    key={game.id}
-                    className="flex items-center justify-between px-5 py-3.5"
-                  >
-                    <div className="min-w-0 pr-4">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className="h-2 w-2 rounded-full"
-                          style={{ backgroundColor: game.accent }}
-                        />
-                        <span className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                          {game.name}
-                        </span>
-                        <span className="text-[12px] text-[var(--text-subtle)]">
-                          {game.botName}
-                        </span>
-                      </div>
-                      {probe && (
-                        <div className="font-mono-tech mt-1 text-[11px] text-[var(--text-subtle)] truncate">
-                          {probe.bot_exe}
-                        </div>
-                      )}
+              <div className="divide-y divide-[var(--border-subtle)]">
+                <SettingSwitchRow
+                  title="Show Discord Presence"
+                  desc="Enables Discord Rich Presence whenever Discord is open on this PC."
+                  checked={prefs.discordRpcEnabled}
+                  onToggle={() =>
+                    onChangePrefs({ discordRpcEnabled: !prefs.discordRpcEnabled })
+                  }
+                />
+                <SettingSwitchRow
+                  title="Show current game / routine on Discord status"
+                  desc="Displays the active game or routine name while automation runs."
+                  checked={prefs.discordRpcShowGame}
+                  disabled={!prefs.discordRpcEnabled}
+                  onToggle={() =>
+                    onChangePrefs({ discordRpcShowGame: !prefs.discordRpcShowGame })
+                  }
+                />
+                <SettingSwitchRow
+                  title="Show RPC when idling"
+                  desc="Keep a quiet Halcyon idle status visible on Discord when no routine is running."
+                  checked={prefs.discordRpcShowIdle}
+                  disabled={!prefs.discordRpcEnabled}
+                  onToggle={() =>
+                    onChangePrefs({ discordRpcShowIdle: !prefs.discordRpcShowIdle })
+                  }
+                />
+                {prefs.discordRpcEnabled && (
+                  <div className="px-5 py-3 bg-[var(--bg-canvas)]/25 space-y-2.5 text-[11.5px] text-[var(--text-muted)]">
+                    <div>
+                      Supports all 6 games (Genshin, Star Rail, ZZZ, Endfield, Arknights, NIKKE) &mdash; shows active game &amp; bot status automatically whenever Discord is open on this PC.
                     </div>
+                    <details className="group">
+                      <summary className="cursor-pointer select-none text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+                        Optional per-game Discord App IDs (Endfield, Arknights, NIKKE)
+                      </summary>
+                      <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        {(["Endfield", "Arknights", "Nikke"] as const).map((gid) => (
+                          <div key={gid} className="space-y-1">
+                            <label className="block text-[11px] text-[var(--text-subtle)]">
+                              {GAMES[gid].shortName} App ID
+                            </label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={prefs.discordRpcGameClientIds?.[gid] ?? ""}
+                              onChange={(e) =>
+                                onChangePrefs({
+                                  discordRpcGameClientIds: {
+                                    ...(prefs.discordRpcGameClientIds ?? {}),
+                                    [gid]: e.target.value.trim(),
+                                  },
+                                })
+                              }
+                              placeholder="Default Halcyon app"
+                              className="font-mono-tech h-7.5 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
 
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={enabled}
-                      onClick={() => onToggleGame(game.id)}
-                      className={cn(
-                        "btn-press relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150",
-                        enabled
-                          ? "border-[var(--switch-on-bg)] bg-[var(--switch-on-bg)]"
-                          : "border-[var(--border-strong)] bg-[var(--bg-sidebar)]"
-                      )}
+          {/* Remote Access */}
+          {visible("remote", showRemoteAccessSection) && <RemoteAccessCard />}
+
+          {/* Games & Paths */}
+          {visible("games_paths", showGamesSection) && (
+            <section className="surface-card rounded-xl overflow-hidden">
+              <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-hairline)]">
+                <div>
+                  <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                    Active games
+                  </h2>
+                  <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                    Choose which games appear in your sidebar and overview.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onRefreshScan}
+                  className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-2.5 text-[12px] text-[var(--text-secondary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Rescan</span>
+                </button>
+              </div>
+
+              <div className="divide-y divide-[var(--border-subtle)]">
+                {(isSearching ? matchedGames : GAME_LIST).map((game) => {
+                  const probe = scan?.games.find((g) => g.id === game.id);
+                  const enabled = enabledGames.includes(game.id);
+                  return (
+                    <div
+                      key={game.id}
+                      className="flex items-center justify-between px-5 py-3"
                     >
-                      <span
+                      <div className="min-w-0 pr-4">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className="h-2 w-2 rounded-full"
+                            style={{ backgroundColor: game.accent }}
+                          />
+                          <span className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                            {game.name}
+                          </span>
+                          <span className="text-[12px] text-[var(--text-subtle)]">
+                            {game.botName}
+                          </span>
+                        </div>
+                        {probe && (
+                          <div className="font-mono-tech mt-0.5 text-[11px] text-[var(--text-subtle)] truncate">
+                            {probe.bot_exe}
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={enabled}
+                        onClick={() => onToggleGame(game.id)}
                         className={cn(
-                          "inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150",
+                          "btn-press relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150",
                           enabled
-                            ? "translate-x-[18px] bg-[var(--switch-thumb-on)]"
-                            : "translate-x-[2px] bg-[var(--text-subtle)]"
+                            ? "border-[var(--switch-on-bg)] bg-[var(--switch-on-bg)]"
+                            : "border-[var(--border-strong)] bg-[var(--bg-sidebar)]"
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150",
+                            enabled
+                              ? "translate-x-[18px] bg-[var(--switch-thumb-on)]"
+                              : "translate-x-[2px] bg-[var(--text-subtle)]"
+                          )}
+                        />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+          {visible("games_paths", showPathsSection) && (
+            <PathsAndSetupCard onPathsChanged={onRefreshScan} />
+          )}
+
+          {/* Schedule */}
+          {visible("schedule", showScheduleSection) && (
+            <section className="surface-card rounded-xl p-5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                    Daily schedule
+                  </h2>
+                  <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                    Managed via Windows Task Scheduler
+                  </p>
+                </div>
+                {schedule?.state && (
+                  <span className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
+                    {schedule.state}
+                  </span>
+                )}
+              </div>
+
+              <SegmentedControl
+                className="mt-3.5"
+                fullWidth
+                size="md"
+                variant="primary"
+                value={mode}
+                onChange={setMode}
+                options={[
+                  { id: "daily", label: "Every day" },
+                  { id: "logon", label: "At sign-in" },
+                  { id: "manual", label: "Manual only" },
+                ]}
+              />
+
+              {mode === "daily" && (
+                <div className="mt-3 flex items-center justify-between rounded-lg bg-[var(--bg-sidebar)] px-3.5 py-2">
+                  <span className="text-[12.5px] text-[var(--text-secondary)]">
+                    Run time
+                  </span>
+                  <input
+                    type="time"
+                    value={time}
+                    onChange={(e) => setTime(e.target.value)}
+                    className="tabular-nums-ui rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12.5px] text-[var(--text-primary)] outline-none"
+                  />
+                </div>
+              )}
+
+              <div className="mt-4 flex justify-end">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleSaveSchedule}
+                  className="btn-press btn-tactile inline-flex h-8 items-center rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+                >
+                  {saving ? "Saving..." : "Save schedule"}
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* Maintenance */}
+          {visible("maintenance", showMaintenanceSection) && (
+            <section className="surface-card rounded-xl overflow-hidden divide-y divide-[var(--border-subtle)]">
+              {(!isSearching || showFolderRow) && (
+                <div className="p-5 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                      Automation folder
+                    </h2>
+                    <p className="font-mono-tech mt-0.5 text-[12px] text-[var(--text-muted)] truncate">
+                      {scan?.automation_root ?? "C:\\Automation"}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenFolder}
+                    className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-3.5 text-[12.5px] text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    <span>Open folder</span>
+                  </button>
+                </div>
+              )}
+
+              {(!isSearching || showCleanupRow) && (
+                <div className="p-5 flex items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                      Process cleanup
+                    </h2>
+                    <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                      Terminate leftover game or bot processes if a run stalled.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onCleanup}
+                    className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-3.5 text-[12.5px] text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Clean up</span>
+                  </button>
+                </div>
+              )}
+
+              {(!isSearching || showOnboardingRow) && (
+                <div className="p-5 flex items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                      Setup wizard
+                    </h2>
+                    <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                      Re-run the welcome screen, prerequisite installer, and bot verification.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onReplayOnboarding}
+                    className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-3.5 text-[12.5px] text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Replay onboarding</span>
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Performance */}
+          {visible("performance", showPerformanceSection) && (
+            <section className="surface-card rounded-xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
+                    <Zap className="h-3.5 w-3.5 text-[#82be90]" />
+                    <span>Performance &amp; visual effects</span>
+                  </h2>
+                  <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                    Tune animations, artwork canvases, and GPU effects for responsiveness.
+                  </p>
+                </div>
+              </div>
+
+              {(!isSearching || showLowPerfMaster) && (
+                <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/45">
+                  <SettingSwitchRow
+                    title="Low performance mode"
+                    desc="Automatically disables all heavy visual effects, ASCII artwork, blur, animations, and HiDPI rendering for the fastest possible performance."
+                    checked={prefs.lowPerformanceMode}
+                    impact={{
+                      direction: "up",
+                      level: "boost",
+                      label: "Boosts performance",
+                    }}
+                    onToggle={() =>
+                      onChangePrefs({
+                        lowPerformanceMode: !prefs.lowPerformanceMode,
+                      })
+                    }
+                  />
+                </div>
+              )}
+
+              {(isSearching ? matchedVisualEffects : visualEffectItems).length > 0 && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setEffectsSubmenuOpen((o) => !o)}
+                    className="row-interactive flex w-full items-center justify-between gap-3 px-5 py-3 text-left"
+                  >
+                    <div className="flex items-center gap-2">
+                      <ChevronDown
+                        className={cn(
+                          "h-3.5 w-3.5 text-[var(--text-subtle)] transition-transform duration-150",
+                          effectiveSubmenuOpen ? "" : "-rotate-90"
                         )}
                       />
-                    </button>
+                      <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">
+                        Visual effects &amp; optimizations
+                      </span>
+                    </div>
+                    <span
+                      className={cn(
+                        "rounded-full border px-2 py-0.5 text-[11px]",
+                        prefs.lowPerformanceMode
+                          ? "border-[#82be90]/30 bg-[#82be90]/10 text-[#82be90]"
+                          : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+                      )}
+                    >
+                      {prefs.lowPerformanceMode
+                        ? "All off (Low performance mode)"
+                        : `${enabledEffectsCount} of ${visualEffectItems.length} enabled`}
+                    </span>
+                  </button>
+
+                  <div className="collapsible-grid" data-open={effectiveSubmenuOpen}>
+                    <div className="border-t border-[var(--border-hairline)] divide-y divide-[var(--border-subtle)] bg-[var(--bg-canvas)]/25">
+                      {prefs.lowPerformanceMode && (
+                        <div className="px-5 py-2.5 text-[11.5px] text-[var(--text-muted)] bg-[var(--bg-elevated)]/45">
+                          These options are automatically switched off while{" "}
+                          <span className="font-medium text-[var(--text-primary)]">
+                            Low performance mode
+                          </span>{" "}
+                          is enabled. Turn it off above to customize them individually.
+                        </div>
+                      )}
+                      {(isSearching ? matchedVisualEffects : visualEffectItems).map(
+                        (item) => (
+                          <SettingSwitchRow
+                            key={item.key}
+                            title={item.title}
+                            desc={item.desc}
+                            checked={prefs.lowPerformanceMode ? false : item.value}
+                            impact={item.impact}
+                            disabled={prefs.lowPerformanceMode}
+                            overriddenLabel="Auto off"
+                            onToggle={() =>
+                              onChangePrefs({ [item.key]: !item.value })
+                            }
+                          />
+                        )
+                      )}
+                    </div>
                   </div>
-                );
-              })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* About */}
+          {visible("about", showAboutSection) && (
+            <div className="space-y-4">
+              <div className="surface-card rounded-xl p-5 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <HalcyonLogo size={28} />
+                    <div>
+                      <div className="font-brand text-[15px] font-semibold leading-tight text-[var(--text-primary)]">
+                        Halcyon
+                      </div>
+                      <div className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
+                        v0.1.0
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenUpdates}
+                    className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <ArrowDownCircle className="h-3.5 w-3.5" />
+                    <span>Check bot updates</span>
+                  </button>
+                </div>
+
+                <p className="text-[12.5px] leading-relaxed text-[var(--text-muted)]">
+                  Unified gacha launcher &amp; automation hub with Visual Routines, native game settings, live HoYoLAB, SKPort, BlaBlaLink &amp; Yostar Passport notes, Discord notifications, and Tailscale remote access.
+                </p>
+              </div>
+
+              <div className="surface-card rounded-xl p-5 space-y-3">
+                <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                  Connected bots
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[12px] text-[var(--text-muted)]">
+                  {GAME_LIST.map((g) => {
+                    const probe = scan?.games.find((x) => x.id === g.id);
+                    return (
+                      <div
+                        key={g.id}
+                        className="flex items-center justify-between rounded-lg bg-[var(--bg-sidebar)]/70 px-3 py-2"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: g.accent }}
+                          />
+                          <span className="truncate font-medium text-[var(--text-secondary)]">
+                            {g.botName}
+                          </span>
+                        </span>
+                        <span
+                          className={cn(
+                            "text-[11px] shrink-0",
+                            probe?.bot_detected
+                              ? "text-[#82be90]"
+                              : "text-[var(--text-subtle)]"
+                          )}
+                        >
+                          {g.shortName}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
-          </section>
-        )}
-
-        {/* Maintenance & Setup */}
-        {showMaintenanceSection && (
-          <section className="mt-4 mb-6 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden divide-y divide-[var(--border-hairline)]">
-            {showFolderRow && (
-              <div className="p-5 flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
-                    Automation folder
-                  </h2>
-                  <p className="font-mono-tech mt-0.5 text-[12px] text-[var(--text-muted)] truncate">
-                    {scan?.automation_root ?? "C:\\Automation"}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={onOpenFolder}
-                  className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  <span>Open folder</span>
-                </button>
-              </div>
-            )}
-
-            {showCleanupRow && (
-              <div className="p-5 flex items-center justify-between gap-4">
-                <div>
-                  <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
-                    Process cleanup
-                  </h2>
-                  <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                    Terminate leftover game or bot processes if a run stalled.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={onCleanup}
-                  className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>Clean up</span>
-                </button>
-              </div>
-            )}
-
-            {showOnboardingRow && (
-              <div className="p-5 flex items-center justify-between gap-4">
-                <div>
-                  <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
-                    Setup wizard
-                  </h2>
-                  <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                    Re-run the welcome screen, game detection, and bot verification.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={onReplayOnboarding}
-                  className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>Replay onboarding</span>
-                </button>
-              </div>
-            )}
-          </section>
-        )}
-            </div>
-          </div>
-        )}
+          )}
         </div>
-
-        {/* Right Sticky About & Search Rail (Collapse-style) */}
-        <aside className="w-full lg:w-[264px] shrink-0 lg:sticky lg:top-0 space-y-3.5 pb-6">
-          {/* Search box */}
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-subtle)]" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Type to search..."
-              className="h-9 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] pl-9 pr-8 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                aria-label="Clear settings search"
-                className="btn-press absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-
-          <div className="text-[11.5px] font-medium text-[var(--text-subtle)] px-0.5">
-            About
-          </div>
-
-          {/* About Halcyon Card — calm, no tech-stack badge clutter */}
-          <div className="surface-card rounded-xl p-4 space-y-2.5">
-            <div className="flex items-center gap-2.5">
-              <HalcyonLogo size={24} />
-              <div className="font-brand text-[14px] font-semibold leading-tight text-[var(--text-primary)]">
-                Halcyon
-              </div>
-            </div>
-
-            <p className="text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-              Unified gacha automation hub with Visual Routines, crash-safe config overrides, and HoYoLAB Real-Time Notes.
-            </p>
-
-            <div className="pt-1 border-t border-[var(--border-subtle)] font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
-              v0.1.0
-            </div>
-          </div>
-
-          {/* Connected Bots Card */}
-          <div className="surface-card rounded-xl p-4 space-y-2.5">
-            <div className="text-[12px] font-medium text-[var(--text-primary)]">
-              Connected bots
-            </div>
-            <div className="space-y-1.5 text-[11.5px] text-[var(--text-muted)]">
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5">
-                  <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: GAMES.GenshinImpact.accent }} />
-                  <span>BetterGI</span>
-                </span>
-                <span className="text-[10.5px] text-[var(--text-subtle)]">Genshin</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5">
-                  <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: GAMES.StarRail.accent }} />
-                  <span>March7thAssistant</span>
-                </span>
-                <span className="text-[10.5px] text-[var(--text-subtle)]">Star Rail</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5">
-                  <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: GAMES.ZenlessZoneZero.accent }} />
-                  <span>OneDragon</span>
-                </span>
-                <span className="text-[10.5px] text-[var(--text-subtle)]">ZZZ</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Quick Utility Links */}
-          <div className="space-y-0.5 pt-1">
-            <button
-              type="button"
-              onClick={onOpenUpdates}
-              className="btn-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-            >
-              <ArrowDownCircle className="h-3.5 w-3.5" />
-              <span>Check for bot updates</span>
-            </button>
-            <button
-              type="button"
-              onClick={onOpenShortcutsModal}
-              className="btn-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-            >
-              <Keyboard className="h-3.5 w-3.5" />
-              <span>Keyboard shortcuts</span>
-            </button>
-            <button
-              type="button"
-              onClick={onOpenFolder}
-              className="btn-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-            >
-              <FolderOpen className="h-3.5 w-3.5" />
-              <span>Open C:\Automation</span>
-            </button>
-            <button
-              type="button"
-              onClick={onCleanup}
-              className="btn-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>Clean up processes</span>
-            </button>
-            <button
-              type="button"
-              onClick={onReplayOnboarding}
-              className="btn-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Replay setup wizard</span>
-            </button>
-          </div>
-        </aside>
       </div>
     </div>
   );

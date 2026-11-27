@@ -21,10 +21,13 @@ import { HoyolabCompactStats } from "./HoyolabWidgets";
 import { ThinkingOrb } from "./ThinkingOrb";
 import { SidebarPillDither } from "./DitherTexture";
 import type {
+  ArknightsNotesResponse,
   BotUpdateInfo,
+  EndfieldNotesResponse,
   GameProbe,
   GameRunResult,
   HoyolabNotesResponse,
+  NikkeNotesResponse,
 } from "../lib/tauri";
 import {
   COMING_SOON_GAMES,
@@ -68,6 +71,9 @@ interface GameHoverCardProps {
   latestRun?: { timestamp: string | null; result: GameRunResult };
   updateInfo?: BotUpdateInfo;
   hoyolabNotes?: HoyolabNotesResponse | null;
+  endfieldNotes?: EndfieldNotesResponse | null;
+  nikkeNotes?: NikkeNotesResponse | null;
+  arknightsNotes?: ArknightsNotesResponse | null;
   isRunning: boolean;
   todayStatus?: "success" | "failed";
 }
@@ -79,6 +85,9 @@ export function GameHoverCard({
   latestRun,
   updateInfo,
   hoyolabNotes,
+  endfieldNotes,
+  nikkeNotes,
+  arknightsNotes,
   isRunning,
   todayStatus,
 }: GameHoverCardProps) {
@@ -298,9 +307,18 @@ export function GameHoverCard({
               </div>
             )}
 
-            {hoyolabNotes?.connected && (
+            {(hoyolabNotes?.connected ||
+              (hovered.id === "Endfield" && endfieldNotes?.connected) ||
+              (hovered.id === "Nikke" && nikkeNotes?.connected) ||
+              (hovered.id === "Arknights" && arknightsNotes?.connected)) && (
               <div className="pt-1">
-                <HoyolabCompactStats gameId={hovered.id} notes={hoyolabNotes} />
+                <HoyolabCompactStats
+                  gameId={hovered.id}
+                  notes={hoyolabNotes ?? null}
+                  endfieldNotes={endfieldNotes}
+                  nikkeNotes={nikkeNotes}
+                  arknightsNotes={arknightsNotes}
+                />
               </div>
             )}
           </div>

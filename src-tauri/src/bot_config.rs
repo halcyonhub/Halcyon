@@ -951,12 +951,254 @@ fn save_onedragon_sync(settings_val: Value) -> Result<(), String> {
     Ok(())
 }
 
+/* ===========================
+   MAAEND (ARKNIGHTS: ENDFIELD)
+=========================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MaaEndSettings {
+    pub preset: String,
+    pub controller_mode: String,
+    pub game_path: String,
+    pub visit_friends: bool,
+    pub dijiang_rewards: bool,
+    pub credit_shopping: bool,
+    pub delivery_jobs: bool,
+    pub sell_product: bool,
+    pub daily_rewards: bool,
+    pub protocol_space: bool,
+    pub protocol_space_runs: String,
+    pub auto_essence: bool,
+    pub auto_check_in: bool,
+    pub after_finish: String,
+}
+
+impl Default for MaaEndSettings {
+    fn default() -> Self {
+        Self {
+            preset: "DailyFull".to_string(),
+            controller_mode: "Win32-Front".to_string(),
+            game_path: r"D:\GRYPHLINK\games\EndField Game\Endfield.exe".to_string(),
+            visit_friends: true,
+            dijiang_rewards: true,
+            credit_shopping: true,
+            delivery_jobs: true,
+            sell_product: true,
+            daily_rewards: true,
+            protocol_space: true,
+            protocol_space_runs: "Unlimited".to_string(),
+            auto_essence: false,
+            auto_check_in: true,
+            after_finish: "CloseGame".to_string(),
+        }
+    }
+}
+
+pub(crate) fn resolve_maaend_config_path() -> PathBuf {
+    let base = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"));
+    base.join("Halcyon").join("maaend_config.json")
+}
+
+fn read_maaend_sync() -> Result<Value, String> {
+    let path = resolve_maaend_config_path();
+    let settings = if path.exists() {
+        fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<MaaEndSettings>(&raw).ok())
+            .unwrap_or_default()
+    } else {
+        MaaEndSettings::default()
+    };
+
+    Ok(json!({
+        "exists": true,
+        "path": path.to_string_lossy(),
+        "settings": settings
+    }))
+}
+
+fn save_maaend_sync(settings_val: Value) -> Result<(), String> {
+    let s: MaaEndSettings = serde_json::from_value(settings_val)
+        .map_err(|e| format!("Invalid MaaEnd settings payload: {e}"))?;
+    let path = resolve_maaend_config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create Halcyon config folder: {e}"))?;
+    }
+    let out = serde_json::to_string_pretty(&s)
+        .map_err(|e| format!("Failed to serialize MaaEnd config: {e}"))?;
+    fs::write(&path, out).map_err(|e| format!("Failed to write MaaEnd config: {e}"))
+}
+
+/* ===========================
+   MAA (ARKNIGHTS)
+=========================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MaaSettings {
+    pub server: String,
+    pub stage: String,
+    pub use_medicine: i32,
+    pub use_stone: i32,
+    pub startup_auto_fight: bool,
+    pub auto_recruit: bool,
+    pub recruit_expedite: bool,
+    pub infra_auto_shift: bool,
+    pub mall_credit_fight: bool,
+    pub award_daily: bool,
+    pub roguelike_enable: bool,
+    pub roguelike_theme: String,
+    pub after_finish: String,
+    pub game_path: String,
+}
+
+impl Default for MaaSettings {
+    fn default() -> Self {
+        Self {
+            server: "YoStarEN".to_string(),
+            stage: "1-7".to_string(),
+            use_medicine: 0,
+            use_stone: 0,
+            startup_auto_fight: true,
+            auto_recruit: true,
+            recruit_expedite: false,
+            infra_auto_shift: true,
+            mall_credit_fight: true,
+            award_daily: true,
+            roguelike_enable: false,
+            roguelike_theme: "Sarkaz".to_string(),
+            after_finish: "CloseGame".to_string(),
+            game_path: r"D:\YostarGames\Arknights_EN\Arknights.exe".to_string(),
+        }
+    }
+}
+
+pub(crate) fn resolve_maa_config_path() -> PathBuf {
+    let base = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"));
+    base.join("Halcyon").join("maa_config.json")
+}
+
+fn read_maa_sync() -> Result<Value, String> {
+    let path = resolve_maa_config_path();
+    let settings = if path.exists() {
+        fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<MaaSettings>(&raw).ok())
+            .unwrap_or_default()
+    } else {
+        MaaSettings::default()
+    };
+    Ok(json!({
+        "exists": true,
+        "path": path.to_string_lossy(),
+        "settings": settings
+    }))
+}
+
+fn save_maa_sync(settings_val: Value) -> Result<(), String> {
+    let s: MaaSettings = serde_json::from_value(settings_val)
+        .map_err(|e| format!("Invalid MAA settings payload: {e}"))?;
+    let path = resolve_maa_config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create Halcyon config folder: {e}"))?;
+    }
+    let out = serde_json::to_string_pretty(&s)
+        .map_err(|e| format!("Failed to serialize MAA config: {e}"))?;
+    fs::write(&path, out).map_err(|e| format!("Failed to write MAA config: {e}"))
+}
+
+/* ===========================
+   NKAS (GODDESS OF VICTORY: NIKKE)
+=========================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NkasSettings {
+    pub server: String,
+    pub outpost_reward: bool,
+    pub outpost_dispatch: bool,
+    pub shop_general: bool,
+    pub shop_arena: bool,
+    pub advise: bool,
+    pub simulation_room: bool,
+    pub tribe_tower: bool,
+    pub rookie_arena: bool,
+    pub interception: bool,
+    pub daily_missions: bool,
+    pub after_finish: String,
+    pub game_path: String,
+}
+
+impl Default for NkasSettings {
+    fn default() -> Self {
+        Self {
+            server: "global".to_string(),
+            outpost_reward: true,
+            outpost_dispatch: true,
+            shop_general: true,
+            shop_arena: true,
+            advise: true,
+            simulation_room: true,
+            tribe_tower: true,
+            rookie_arena: true,
+            interception: true,
+            daily_missions: true,
+            after_finish: "CloseGame".to_string(),
+            game_path: r"D:\NIKKE\NIKKE\game\nikke.exe".to_string(),
+        }
+    }
+}
+
+pub(crate) fn resolve_nkas_config_path() -> PathBuf {
+    let base = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"));
+    base.join("Halcyon").join("nkas_config.json")
+}
+
+fn read_nkas_sync() -> Result<Value, String> {
+    let path = resolve_nkas_config_path();
+    let settings = if path.exists() {
+        fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<NkasSettings>(&raw).ok())
+            .unwrap_or_default()
+    } else {
+        NkasSettings::default()
+    };
+    Ok(json!({
+        "exists": true,
+        "path": path.to_string_lossy(),
+        "settings": settings
+    }))
+}
+
+fn save_nkas_sync(settings_val: Value) -> Result<(), String> {
+    let s: NkasSettings = serde_json::from_value(settings_val)
+        .map_err(|e| format!("Invalid NKAS settings payload: {e}"))?;
+    let path = resolve_nkas_config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create Halcyon config folder: {e}"))?;
+    }
+    let out = serde_json::to_string_pretty(&s)
+        .map_err(|e| format!("Failed to serialize NKAS config: {e}"))?;
+    fs::write(&path, out).map_err(|e| format!("Failed to write NKAS config: {e}"))
+}
+
 #[tauri::command]
 pub async fn get_bot_config(game: String) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || match game.as_str() {
         "GenshinImpact" => read_bettergi_sync(),
         "StarRail" => read_march7th_sync(),
         "ZenlessZoneZero" => read_onedragon_sync(),
+        "Endfield" => read_maaend_sync(),
+        "Arknights" => read_maa_sync(),
+        "Nikke" => read_nkas_sync(),
         _ => Err(format!("Unsupported game: {game}")),
     })
     .await
@@ -969,6 +1211,9 @@ pub async fn save_bot_config(game: String, settings: Value) -> Result<(), String
         "GenshinImpact" => save_bettergi_sync(settings),
         "StarRail" => save_march7th_sync(settings),
         "ZenlessZoneZero" => save_onedragon_sync(settings),
+        "Endfield" => save_maaend_sync(settings),
+        "Arknights" => save_maa_sync(settings),
+        "Nikke" => save_nkas_sync(settings),
         _ => Err(format!("Unsupported game: {game}")),
     })
     .await

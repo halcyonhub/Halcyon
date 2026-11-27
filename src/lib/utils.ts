@@ -5,7 +5,13 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-export type GameId = "GenshinImpact" | "StarRail" | "ZenlessZoneZero";
+export type GameId =
+  | "GenshinImpact"
+  | "StarRail"
+  | "ZenlessZoneZero"
+  | "Endfield"
+  | "Arknights"
+  | "Nikke";
 
 export interface GameMeta {
   id: GameId;
@@ -45,20 +51,45 @@ export const GAMES: Record<GameId, GameMeta> = {
     accentSoft: "rgba(130, 190, 144, 0.14)",
     tagline: "Scratch card, coffee, video store, and battery charge",
   },
+  Endfield: {
+    id: "Endfield",
+    name: "Arknights: Endfield",
+    shortName: "Endfield",
+    botName: "MaaEnd",
+    accent: "#cfc96c",
+    accentSoft: "rgba(207, 201, 108, 0.14)",
+    tagline: "Protocol Space, Dijiang base, delivery runs, and SKPort check-in",
+  },
+  Arknights: {
+    id: "Arknights",
+    name: "Arknights",
+    shortName: "Arknights",
+    botName: "MAA",
+    accent: "#75a3cf",
+    accentSoft: "rgba(117, 163, 207, 0.14)",
+    tagline: "Sanity farming, base rotation, public recruitment, and IS via MAA",
+  },
+  Nikke: {
+    id: "Nikke",
+    name: "Goddess of Victory: NIKKE",
+    shortName: "NIKKE",
+    botName: "NIKKEAutoScript",
+    accent: "#cf7d84",
+    accentSoft: "rgba(207, 125, 132, 0.14)",
+    tagline: "Outpost dispatch, Advise, Simulation Room, Tribe Tower, and Arena",
+  },
 };
 
 export const GAME_LIST: GameMeta[] = [
   GAMES.GenshinImpact,
   GAMES.StarRail,
   GAMES.ZenlessZoneZero,
+  GAMES.Endfield,
+  GAMES.Arknights,
+  GAMES.Nikke,
 ];
 
-export type ComingSoonGameId =
-  | "Arknights"
-  | "Endfield"
-  | "FateGrandOrder"
-  | "WutheringWaves"
-  | "Nikke";
+export type ComingSoonGameId = "FateGrandOrder" | "WutheringWaves";
 
 export interface ComingSoonGameMeta {
   id: ComingSoonGameId;
@@ -75,46 +106,6 @@ export interface ComingSoonGameMeta {
 }
 
 export const COMING_SOON_GAMES: Record<ComingSoonGameId, ComingSoonGameMeta> = {
-  Arknights: {
-    id: "Arknights",
-    name: "Arknights",
-    shortName: "Arknights",
-    botName: "MAA (MaaAssistantArknights)",
-    framework: "MaaFramework",
-    repoUrl: "https://github.com/MaaAssistantArknights/MaaAssistantArknights",
-    accent: "#75a3cf",
-    tagline: "Sanity spending, base rotation, recruitment, and IS grinding",
-    description:
-      "The gold standard of gacha automation. Handles sanity spending, automatic base rotation & efficiency calculation, public recruitment with auto-refresh and high-star alerts, daily rewards, Integrated Strategies grinding, and auto-loading JSON stage clears.",
-    features: [
-      "Sanity spending & JSON stage auto-clears",
-      "Automatic base rotation & efficiency optimization",
-      "Public recruitment with auto-refresh & high-star alerts",
-      "Integrated Strategies (roguelike) grinding",
-      "Supports EN / JP / KR / TW / CN servers",
-    ],
-    platforms: "PC & Android Emulators",
-  },
-  Endfield: {
-    id: "Endfield",
-    name: "Arknights: Endfield",
-    shortName: "Endfield",
-    botName: "MaaEnd",
-    framework: "MaaFramework",
-    repoUrl: "https://github.com/MaaEnd/MaaEnd",
-    accent: "#cfc96c",
-    tagline: "Combat assists, stamina farming, Dijiang base, and delivery runs",
-    description:
-      "Built on MaaFramework for Arknights: Endfield. Automates combat assists, daily stamina farming, resource gathering routes, Dijiang base/ship management, puzzle solving, and trading/delivery runs.",
-    features: [
-      "Daily stamina & material farming",
-      "Resource gathering routes & combat assists",
-      "Dijiang base & ship management",
-      "Puzzle solving & trading/delivery runs",
-      "Cross-platform PC, Android & Linux support",
-    ],
-    platforms: "PC, Android & Linux",
-  },
   FateGrandOrder: {
     id: "FateGrandOrder",
     name: "Fate/Grand Order",
@@ -155,34 +146,11 @@ export const COMING_SOON_GAMES: Record<ComingSoonGameId, ComingSoonGameMeta> = {
     ],
     platforms: "Windows PC",
   },
-  Nikke: {
-    id: "Nikke",
-    name: "Goddess of Victory: NIKKE",
-    shortName: "NIKKE",
-    botName: "NIKKEAutoScript (NKAS)",
-    framework: "Alas / NKAS",
-    repoUrl: "https://github.com/megumiss/NIKKEAutoScript",
-    accent: "#cf7d84",
-    tagline: "Outpost dispatch, Advise, Simulation Room, Tribe Tower, and Arena",
-    description:
-      "Supports both the PC client (including background/virtual display operation) and Android emulators. Automates Outpost defense & dispatch, Advise sessions, Simulation Room, Tribe Tower, Arena, shop purchases, and event sweeps.",
-    features: [
-      "PC client & virtual display background mode",
-      "Outpost defense, dispatch & Advise sessions",
-      "Simulation Room, Tribe Tower & Arena",
-      "Daily shop purchases & event sweeps",
-      "Android emulator fallback supported",
-    ],
-    platforms: "Windows PC & Android Emulators",
-  },
 };
 
 export const COMING_SOON_LIST: ComingSoonGameMeta[] = [
-  COMING_SOON_GAMES.Arknights,
-  COMING_SOON_GAMES.Endfield,
   COMING_SOON_GAMES.FateGrandOrder,
   COMING_SOON_GAMES.WutheringWaves,
-  COMING_SOON_GAMES.Nikke,
 ];
 
 // Signature miniature ASCII/symbol texture shown softly inside the active sidebar pill

@@ -484,6 +484,12 @@ pub async fn disconnect_hoyolab() -> Result<(), String> {
 }
 
 pub(crate) fn fetch_stamina_for_game_sync(game: &str) -> Result<(i32, i32, String), String> {
+    if game == "Endfield" {
+        return crate::endfield_api::fetch_endfield_stamina_sync();
+    }
+    if game == "Arknights" {
+        return crate::arknights_api::fetch_arknights_stamina_sync();
+    }
     let stored = load_stored().ok_or_else(|| "HoYoLAB is not connected".to_string())?;
     let acc = resolve_account(&stored, game)
         .ok_or_else(|| format!("No HoYoLAB account linked for {game}"))?;
@@ -582,4 +588,216 @@ pub async fn fetch_hoyolab_notes() -> Result<HoyolabNotesResponse, String> {
     })
     .await
     .map_err(|e| format!("Task failed: {e}"))
+}
+
+/* ===========================
+   HOYOLAB DAILY WEB CHECK-IN
+=========================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct HoyolabGameCheckin {
+    pub signed: bool,
+    pub total_days: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct HoyolabCheckinStatus {
+    pub connected: bool,
+    pub genshin: Option<HoyolabGameCheckin>,
+    pub star_rail: Option<HoyolabGameCheckin>,
+    pub zzz: Option<HoyolabGameCheckin>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoyolabCheckinResult {
+    pub game: String,
+    pub success: bool,
+    pub already_claimed: bool,
+    pub message: String,
+}
+
+fn checkin_endpoints(game: &str) -> Option<(&'static str, &'static str, &'static str, Option<&'static str>)> {
+    match game {
+        "GenshinImpact" => Some((
+            "https://sg-hk4e-api.hoyolab.com/event/sol/info?lang=en-us&act_id=e202102251931481",
+            "https://sg-hk4e-api.hoyolab.com/event/sol/sign?lang=en-us",
+            "e202102251931481",
+            None,
+        )),
+        "StarRail" => Some((
+            "https://sg-public-api.hoyolab.com/event/luna/os/info?lang=en-us&act_id=e202303301540311",
+            "https://sg-public-api.hoyolab.com/event/luna/os/sign?lang=en-us",
+            "e202303301540311",
+            None,
+        )),
+        "ZenlessZoneZero" => Some((
+            "https://sg-public-api.hoyolab.com/event/luna/zzz/os/info?lang=en-us&act_id=e202406031448091",
+            "https://sg-public-api.hoyolab.com/event/luna/zzz/os/sign?lang=en-us",
+            "e202406031448091",
+            Some("zzz"),
+        )),
+        _ => None,
+    }
+}
+
+fn curl_hoyolab_checkin(
+    method: &str,
+    url: &str,
+    cookie: &str,
+    signgame: Option<&str>,
+    body: Option<&str>,
+) -> Result<Value, String> {
+    let mut cmd = hidden_cmd("curl.exe");
+    cmd.args([
+        "-sS",
+        "--max-time",
+        "12",
+        "-X",
+        method,
+        "-H",
+        &format!("Cookie: {cookie}"),
+        "-H",
+        &format!("User-Agent: {USER_AGENT}"),
+        "-H",
+        "Origin: https://act.hoyolab.com",
+        "-H",
+        "Referer: https://act.hoyolab.com/",
+        "-H",
+        "Accept: application/json, text/plain, */*",
+    ]);
+    if let Some(sg) = signgame {
+        cmd.args(["-H", &format!("x-rpc-signgame: {sg}")]);
+    }
+    if let Some(b) = body {
+        cmd.args(["-H", "Content-Type: application/json", "--data-raw", b]);
+    }
+    cmd.arg(url);
+
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed to reach HoYoLAB check-in: {e}"))?;
+    if !out.status.success() {
+        return Err("HoYoLAB check-in request failed".to_string());
+    }
+    serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("Invalid HoYoLAB check-in response: {e}"))
+}
+
+fn query_game_checkin_sync(cookie: &str, game: &str) -> Option<HoyolabGameCheckin> {
+    let (info_url, _, _, signgame) = checkin_endpoints(game)?;
+    let resp = curl_hoyolab_checkin("GET", info_url, cookie, signgame, None).ok()?;
+    let retcode = resp.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-1);
+    if retcode != 0 {
+        return None;
+    }
+    let data = resp.get("data")?;
+    let signed = data
+        .get("is_sign")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let total_days = data
+        .get("total_sign_day")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0) as i32;
+    Some(HoyolabGameCheckin { signed, total_days })
+}
+
+#[tauri::command]
+pub async fn get_hoyolab_checkin_status() -> Result<HoyolabCheckinStatus, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let Some(stored) = load_stored() else {
+            return HoyolabCheckinStatus::default();
+        };
+        let has_gi = resolve_account(&stored, "GenshinImpact").is_some();
+        let has_hsr = resolve_account(&stored, "StarRail").is_some();
+        let has_zzz = resolve_account(&stored, "ZenlessZoneZero").is_some();
+
+        let c1 = stored.cookie.clone();
+        let c2 = stored.cookie.clone();
+        let c3 = stored.cookie.clone();
+
+        let h1 = thread::spawn(move || {
+            if has_gi {
+                query_game_checkin_sync(&c1, "GenshinImpact")
+            } else {
+                None
+            }
+        });
+        let h2 = thread::spawn(move || {
+            if has_hsr {
+                query_game_checkin_sync(&c2, "StarRail")
+            } else {
+                None
+            }
+        });
+        let h3 = thread::spawn(move || {
+            if has_zzz {
+                query_game_checkin_sync(&c3, "ZenlessZoneZero")
+            } else {
+                None
+            }
+        });
+
+        HoyolabCheckinStatus {
+            connected: true,
+            genshin: h1.join().ok().flatten(),
+            star_rail: h2.join().ok().flatten(),
+            zzz: h3.join().ok().flatten(),
+        }
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn claim_hoyolab_checkin(game: String) -> Result<HoyolabCheckinResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let stored = load_stored().ok_or_else(|| "HoYoLAB is not connected".to_string())?;
+        let (_, sign_url, act_id, signgame) = checkin_endpoints(&game)
+            .ok_or_else(|| format!("Daily web check-in is not supported for {game}"))?;
+
+        let body = format!(r#"{{"act_id":"{act_id}"}}"#);
+        let resp = curl_hoyolab_checkin("POST", sign_url, &stored.cookie, signgame, Some(&body))?;
+        let retcode = resp.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-1);
+        let msg = resp
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        if retcode == 0 {
+            let gt_risk = resp
+                .pointer("/data/is_risk")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if gt_risk {
+                return Err(
+                    "HoYoLAB requested captcha verification — sign in once in your browser to clear it."
+                        .to_string(),
+                );
+            }
+            return Ok(HoyolabCheckinResult {
+                game,
+                success: true,
+                already_claimed: false,
+                message: "Claimed HoYoLAB daily web check-in!".to_string(),
+            });
+        }
+        if retcode == -5003 || msg.to_lowercase().contains("already") {
+            return Ok(HoyolabCheckinResult {
+                game,
+                success: true,
+                already_claimed: true,
+                message: "Already checked in on HoYoLAB today.".to_string(),
+            });
+        }
+
+        Err(if msg.is_empty() {
+            format!("HoYoLAB check-in failed (retcode {retcode})")
+        } else {
+            format!("HoYoLAB check-in failed: {msg}")
+        })
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }

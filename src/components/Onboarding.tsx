@@ -1,17 +1,24 @@
 import { useEffect, useState } from "react";
-import { Check, Clock, Power, Hand, AlertCircle, Terminal } from "lucide-react";
+import { Check, Clock, Power, Hand, AlertCircle, Terminal, Download } from "lucide-react";
 import inteyvatImg from "../assets/inteyvat.png";
 import astralExpressImg from "../assets/astral-express.png";
 import bangbooImg from "../assets/bangboo.png";
+import endfieldImg from "../assets/endfield.png";
+import arknightsImg from "../assets/arknights.png";
+import nikkeImg from "../assets/nikke.png";
 import { AsciiHorizon } from "./AsciiHorizon";
 import { BrailleArtCanvas } from "./BrailleArtCanvas";
 import { ThinkingOrb } from "./ThinkingOrb";
 import { HalcyonLogo } from "./HalcyonLogo";
+import { useVisualPrefs } from "../lib/preferences";
 import {
+  checkSystemDependencies,
+  installDependency,
   scanEnvironment,
   setSchedule,
   getSchedule,
   type EnvironmentScan,
+  type SystemSetupReport,
 } from "../lib/tauri";
 import { GAMES, GAME_LIST, cn, type GameId } from "../lib/utils";
 import { toast } from "sonner";
@@ -28,21 +35,67 @@ type Step = "welcome" | "games" | "verify" | "schedule";
 function artForGame(id: GameId) {
   if (id === "GenshinImpact") return { src: inteyvatImg, motif: "genshin" as const, anchor: "bottom-right" as const };
   if (id === "StarRail") return { src: astralExpressImg, motif: "hsr" as const, anchor: "center" as const };
+  if (id === "Endfield") return { src: endfieldImg, motif: "endfield" as const, anchor: "center" as const };
+  if (id === "Arknights") return { src: arknightsImg, motif: "arknights" as const, anchor: "center" as const };
+  if (id === "Nikke") return { src: nikkeImg, motif: "nikke" as const, anchor: "center" as const };
   return { src: bangbooImg, motif: "zzz" as const, anchor: "center" as const };
 }
 
 export function Onboarding({ onComplete, onLogNotification }: OnboardingProps) {
+  const { enableAnimations } = useVisualPrefs();
   const [step, setStep] = useState<Step>("welcome");
+  const [exiting, setExiting] = useState(false);
   const [scan, setScan] = useState<EnvironmentScan | null>(null);
   const [selected, setSelected] = useState<Record<GameId, boolean>>({
     GenshinImpact: true,
     StarRail: true,
     ZenlessZoneZero: true,
+    Endfield: true,
+    Arknights: true,
+    Nikke: true,
   });
   const [verifiedCount, setVerifiedCount] = useState(0);
   const [scheduleMode, setScheduleMode] = useState<"daily" | "logon" | "manual">("daily");
   const [scheduleTime, setScheduleTime] = useState("04:00");
   const [savingSchedule, setSavingSchedule] = useState(false);
+  const [depsReport, setDepsReport] = useState<SystemSetupReport | null>(null);
+  const [installingId, setInstallingId] = useState<string | null>(null);
+
+  const botDepIdForGame = (id: GameId): string => {
+    switch (id) {
+      case "GenshinImpact":
+        return "bot_bettergi";
+      case "StarRail":
+        return "bot_march7th";
+      case "ZenlessZoneZero":
+        return "bot_onedragon";
+      case "Endfield":
+        return "bot_maaend";
+      case "Arknights":
+        return "bot_maa";
+      case "Nikke":
+        return "bot_nkas";
+    }
+  };
+
+  const handleInstallItem = async (depId: string, label: string) => {
+    setInstallingId(depId);
+    const tid = toast.loading(`Installing ${label}...`);
+    try {
+      const msg = await installDependency(depId);
+      toast.success(msg, { id: tid });
+      const [freshScan, freshDeps] = await Promise.all([
+        scanEnvironment(),
+        checkSystemDependencies(),
+      ]);
+      setScan(freshScan);
+      setDepsReport(freshDeps);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err), { id: tid });
+    } finally {
+      setInstallingId(null);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -53,6 +106,9 @@ export function Onboarding({ onComplete, onLogNotification }: OnboardingProps) {
         GenshinImpact: false,
         StarRail: false,
         ZenlessZoneZero: false,
+        Endfield: false,
+        Arknights: false,
+        Nikke: false,
       };
       for (const g of res.games) {
         nextSel[g.id] = g.game_detected || g.bot_detected;
@@ -61,6 +117,9 @@ export function Onboarding({ onComplete, onLogNotification }: OnboardingProps) {
         nextSel.GenshinImpact = true;
         nextSel.StarRail = true;
         nextSel.ZenlessZoneZero = true;
+        nextSel.Endfield = true;
+        nextSel.Arknights = true;
+        nextSel.Nikke = true;
       }
       setSelected(nextSel);
     });
@@ -70,6 +129,12 @@ export function Onboarding({ onComplete, onLogNotification }: OnboardingProps) {
       setScheduleMode(sched.mode);
       if (sched.time) setScheduleTime(sched.time);
     });
+
+    checkSystemDependencies()
+      .then((rep) => {
+        if (active) setDepsReport(rep);
+      })
+      .catch(() => {});
 
     return () => {
       active = false;
@@ -162,34 +227,61 @@ export function Onboarding({ onComplete, onLogNotification }: OnboardingProps) {
       }
     } finally {
       setSavingSchedule(false);
-      onComplete(selectedIds.length > 0 ? selectedIds : ["GenshinImpact"]);
+      const finalGames: GameId[] =
+        selectedIds.length > 0 ? selectedIds : ["GenshinImpact"];
+      if (enableAnimations) {
+        setExiting(true);
+        window.setTimeout(() => {
+          onComplete(finalGames);
+        }, 340);
+      } else {
+        onComplete(finalGames);
+      }
     }
   };
 
   return (
     <div className="relative flex-1 flex flex-col items-center justify-center overflow-hidden bg-[var(--bg-canvas)] px-6">
-      {/* Persistent ASCII horizon background across all onboarding steps */}
+      {/* Persistent Bayer-dithered Halcyon celestial horizon across all onboarding steps */}
       <AsciiHorizon
+        phase={exiting ? "exiting" : step === "welcome" ? "welcome" : "steps"}
         className={cn(
           "absolute inset-0 h-full w-full pointer-events-none transition-opacity duration-500",
-          step === "welcome" ? "opacity-100" : "opacity-45"
+          exiting ? "opacity-0" : step === "welcome" ? "opacity-100" : "opacity-45"
         )}
       />
 
       {step === "welcome" ? (
-        <div className="relative z-10 flex flex-col items-center text-center -mt-14 animate-panel-enter">
-          <div className="mb-5">
+        <div
+          className={cn(
+            "relative z-10 flex flex-col items-center text-center -mt-36 transition-opacity duration-300",
+            exiting ? "opacity-0" : "opacity-100"
+          )}
+        >
+          <div
+            className="welcome-stagger mb-5"
+            style={{ "--stagger": "70ms" } as React.CSSProperties}
+          >
             <HalcyonLogo size={54} className="drop-shadow-lg" />
           </div>
 
-          <h1 className="font-brand text-[44px] font-bold tracking-[-0.03em] text-[var(--text-primary)] leading-[1.06]">
+          <h1
+            className="welcome-stagger font-brand text-[44px] font-bold tracking-[-0.03em] text-[var(--text-primary)] leading-[1.06]"
+            style={{ "--stagger": "150ms" } as React.CSSProperties}
+          >
             Halcyon
           </h1>
-          <p className="mt-3 max-w-[400px] text-[14.5px] leading-relaxed text-[var(--text-muted)]">
+          <p
+            className="welcome-stagger mt-3 max-w-[400px] text-[14.5px] leading-relaxed text-[var(--text-muted)]"
+            style={{ "--stagger": "225ms" } as React.CSSProperties}
+          >
             Your central hub for gacha automation.
           </p>
 
-          <div className="glow-cta-wrap mt-8">
+          <div
+            className="welcome-stagger glow-cta-wrap mt-7"
+            style={{ "--stagger": "310ms" } as React.CSSProperties}
+          >
             <button
               type="button"
               onClick={() => setStep("games")}
@@ -200,7 +292,12 @@ export function Onboarding({ onComplete, onLogNotification }: OnboardingProps) {
           </div>
         </div>
       ) : (
-        <div className="relative z-10 flex w-full flex-col items-center">
+        <div
+          className={cn(
+            "relative z-10 flex w-full flex-col items-center transition-[opacity,transform] duration-300 ease-[var(--ease-out)]",
+            exiting ? "opacity-0 scale-[0.985] translate-y-2" : "opacity-100"
+          )}
+        >
           {/* Step indicator */}
           <div className="mb-7 flex items-center gap-2">
             {(["games", "verify", "schedule"] as const).map((s) => {
@@ -252,7 +349,7 @@ export function Onboarding({ onComplete, onLogNotification }: OnboardingProps) {
                       type="button"
                       onClick={() => toggleGame(game.id)}
                       className={cn(
-                        "btn-press surface-card card-interactive group relative flex flex-col items-start justify-between overflow-hidden rounded-2xl p-4 text-left min-h-[215px]",
+                        "btn-press surface-card card-interactive group relative flex flex-col items-start justify-between overflow-hidden rounded-2xl p-4 text-left min-h-[184px]",
                         isSelected
                           ? "border-[var(--border-strong)] bg-[var(--bg-surface)]/96"
                           : "bg-[var(--bg-surface)]/80 opacity-75 hover:opacity-100"
@@ -300,7 +397,7 @@ export function Onboarding({ onComplete, onLogNotification }: OnboardingProps) {
                         </span>
                       </div>
 
-                      <div className="relative z-10 mt-10">
+                      <div className="relative z-10 mt-6">
                         <div className="text-[15px] font-medium text-[var(--text-primary)]">
                           {game.name}
                         </div>
@@ -330,7 +427,7 @@ export function Onboarding({ onComplete, onLogNotification }: OnboardingProps) {
                 <button
                   type="button"
                   onClick={() => setStep("welcome")}
-                  className="btn-press inline-flex h-9 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/78 px-3.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]/90 hover:text-[var(--text-primary)]"
+                  className="btn-press inline-flex h-9 items-center rounded-lg border border-[var(--border-strong)]/65 bg-[var(--bg-canvas)]/84 backdrop-blur-sm px-3.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]/92 hover:text-[var(--text-primary)]"
                 >
                   Back
                 </button>
@@ -418,10 +515,27 @@ export function Onboarding({ onComplete, onLogNotification }: OnboardingProps) {
                             Ready
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#d6b46a]/25 bg-[#d6b46a]/10 px-2.5 py-0.5 text-[11.5px] text-[#d6b46a]">
-                            <AlertCircle className="h-3 w-3" />
-                            Missing
-                          </span>
+                          <div className="flex items-center gap-2">
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#d6b46a]/25 bg-[#d6b46a]/10 px-2.5 py-0.5 text-[11.5px] text-[#d6b46a]">
+                              <AlertCircle className="h-3 w-3" />
+                              Missing
+                            </span>
+                            <button
+                              type="button"
+                              disabled={installingId !== null}
+                              onClick={() =>
+                                handleInstallItem(botDepIdForGame(id), meta.botName)
+                              }
+                              className="btn-press inline-flex h-6.5 items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                            >
+                              <Download className="h-3 w-3" />
+                              <span>
+                                {installingId === botDepIdForGame(id)
+                                  ? "Installing..."
+                                  : "Install"}
+                              </span>
+                            </button>
+                          </div>
                         )}
                       </div>
                     </div>
@@ -460,13 +574,44 @@ export function Onboarding({ onComplete, onLogNotification }: OnboardingProps) {
                     )}
                   </div>
                 </div>
+
+                {/* Missing system prerequisites (only shown on fresh PCs where tools are missing) */}
+                {depsReport &&
+                  depsReport.items
+                    .filter((d) => d.category !== "bot" && !d.installed)
+                    .map((dep) => (
+                      <div
+                        key={dep.id}
+                        className="flex items-center justify-between gap-4 px-4 py-3 bg-[var(--bg-sidebar)]/40"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                            {dep.name}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-muted)] truncate">
+                            {dep.description}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={installingId !== null || !dep.installable}
+                          onClick={() => handleInstallItem(dep.id, dep.name)}
+                          className="btn-press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                        >
+                          <Download className="h-3 w-3" />
+                          <span>
+                            {installingId === dep.id ? "Installing..." : "Install"}
+                          </span>
+                        </button>
+                      </div>
+                    ))}
               </div>
 
               <div className="mt-6 flex items-center justify-between">
                 <button
                   type="button"
                   onClick={() => setStep("games")}
-                  className="btn-press inline-flex h-9 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/78 px-3.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]/90 hover:text-[var(--text-primary)]"
+                  className="btn-press inline-flex h-9 items-center rounded-lg border border-[var(--border-strong)]/65 bg-[var(--bg-canvas)]/84 backdrop-blur-sm px-3.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]/92 hover:text-[var(--text-primary)]"
                 >
                   Back
                 </button>
@@ -575,7 +720,7 @@ export function Onboarding({ onComplete, onLogNotification }: OnboardingProps) {
                 <button
                   type="button"
                   onClick={() => setStep("verify")}
-                  className="btn-press inline-flex h-9 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/78 px-3.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]/90 hover:text-[var(--text-primary)]"
+                  className="btn-press inline-flex h-9 items-center rounded-lg border border-[var(--border-strong)]/65 bg-[var(--bg-canvas)]/84 backdrop-blur-sm px-3.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]/92 hover:text-[var(--text-primary)]"
                 >
                   Back
                 </button>

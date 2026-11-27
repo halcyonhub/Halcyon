@@ -13,7 +13,7 @@ struct RpcConnection {
     session_start: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct DiscordRpcState {
     conn: Arc<Mutex<Option<RpcConnection>>>,
 }
@@ -153,9 +153,8 @@ fn clear_activity(conn: &mut RpcConnection) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub async fn set_discord_rpc(
-    state: State<'_, DiscordRpcState>,
+pub async fn set_discord_rpc_internal(
+    state: &DiscordRpcState,
     enabled: bool,
     client_id: Option<String>,
     details: String,
@@ -242,7 +241,32 @@ pub async fn set_discord_rpc(
 }
 
 #[tauri::command]
-pub async fn clear_discord_rpc(state: State<'_, DiscordRpcState>) -> Result<(), String> {
+pub async fn set_discord_rpc(
+    state: State<'_, DiscordRpcState>,
+    enabled: bool,
+    client_id: Option<String>,
+    details: String,
+    activity_state: String,
+    large_image: Option<String>,
+    large_text: Option<String>,
+    small_image: Option<String>,
+    small_text: Option<String>,
+) -> Result<bool, String> {
+    set_discord_rpc_internal(
+        &state,
+        enabled,
+        client_id,
+        details,
+        activity_state,
+        large_image,
+        large_text,
+        small_image,
+        small_text,
+    )
+    .await
+}
+
+pub async fn clear_discord_rpc_internal(state: &DiscordRpcState) -> Result<(), String> {
     let conn_arc = Arc::clone(&state.conn);
     tauri::async_runtime::spawn_blocking(move || {
         if let Ok(mut guard) = conn_arc.lock() {
@@ -254,4 +278,9 @@ pub async fn clear_discord_rpc(state: State<'_, DiscordRpcState>) -> Result<(), 
     })
     .await
     .map_err(|e| format!("Discord RPC clear task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn clear_discord_rpc(state: State<'_, DiscordRpcState>) -> Result<(), String> {
+    clear_discord_rpc_internal(&state).await
 }

@@ -1,0 +1,22 @@
+{
+  "name": "Halcyon",
+  "short_name": "Halcyon",
+  "description": "Unified gacha automation hub with Visual Routines, live game notes, and remote control.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#131215",
+  "theme_color": "#131215",
+  "icons": [
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-256.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

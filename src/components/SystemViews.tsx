@@ -16,6 +16,7 @@ import {
 import { ThinkingOrb } from "./ThinkingOrb";
 import { HalcyonLogo } from "./HalcyonLogo";
 import { DitherTexture } from "./DitherTexture";
+import { RollingCounter } from "./OverviewWidgets";
 import { SegmentedControl } from "./SegmentedControl";
 import {
   isTauriEnv,
@@ -295,9 +296,7 @@ export function HistoryView({
           onChange={setGameFilter}
           options={[
             { id: "all", label: "All" },
-            { id: "GenshinImpact", label: GAMES.GenshinImpact.shortName },
-            { id: "StarRail", label: GAMES.StarRail.shortName },
-            { id: "ZenlessZoneZero", label: GAMES.ZenlessZoneZero.shortName },
+            ...GAME_LIST.map((g) => ({ id: g.id, label: g.shortName })),
           ]}
         />
       </div>
@@ -473,15 +472,14 @@ const REGION_OFFSET_HOURS: Record<ServerRegion, { label: string; utcOffset: numb
   america: { label: "America (UTC-5)", utcOffset: -5 },
 };
 
-function computeNextReset(utcOffsetHours: number, now: Date) {
-  // HoYoverse daily reset is 04:00 server time -> (4 - utcOffsetHours) UTC
-  const resetUtcHour = ((4 - utcOffsetHours) % 24 + 24) % 24;
+function computeNextResetAtUtcHour(resetUtcHour: number, now: Date) {
+  const hour = ((resetUtcHour % 24) + 24) % 24;
   const target = new Date(
     Date.UTC(
       now.getUTCFullYear(),
       now.getUTCMonth(),
       now.getUTCDate(),
-      resetUtcHour,
+      hour,
       0,
       0,
       0
@@ -500,6 +498,29 @@ function computeNextReset(utcOffsetHours: number, now: Date) {
       hour: "2-digit",
       minute: "2-digit",
     }),
+  };
+}
+
+function computeGameReset(gameId: GameId, region: ServerRegion, now: Date) {
+  // Arknights Global (YoStar EN): fixed 04:00 UTC-7 (11:00 UTC, no DST)
+  if (gameId === "Arknights") {
+    return {
+      ...computeNextResetAtUtcHour(11, now),
+      serverClock: "04:00 UTC-7",
+    };
+  }
+  // Goddess of Victory: NIKKE: fixed 05:00 UTC+9 KST/JST (20:00 UTC, no DST)
+  if (gameId === "Nikke") {
+    return {
+      ...computeNextResetAtUtcHour(20, now),
+      serverClock: "05:00 UTC+9",
+    };
+  }
+  // HoYoverse (Genshin, HSR, ZZZ) & Endfield: 04:00 in selected region server time
+  const offset = REGION_OFFSET_HOURS[region].utcOffset;
+  return {
+    ...computeNextResetAtUtcHour(4 - offset, now),
+    serverClock: "04:00 Server",
   };
 }
 
@@ -541,7 +562,10 @@ export function ScheduleView({
     localStorage.setItem("halcyon.region.v1", next);
   };
 
-  const resetInfo = computeNextReset(REGION_OFFSET_HOURS[region].utcOffset, now);
+  const regionResetInfo = computeNextResetAtUtcHour(
+    4 - REGION_OFFSET_HOURS[region].utcOffset,
+    now
+  );
 
   const handleSave = async () => {
     setSaving(true);
@@ -587,7 +611,7 @@ export function ScheduleView({
                 </span>
               </div>
               <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                Next reset at {resetInfo.localTime} your local time
+                {REGION_OFFSET_HOURS[region].label} resets at {regionResetInfo.localTime} your local time · Fixed-clock games shown per server
               </p>
             </div>
 
@@ -602,35 +626,43 @@ export function ScheduleView({
             />
           </div>
 
-          <div className="relative z-10 mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
-            {GAME_LIST.map((game) => (
-              <div
-                key={game.id}
-                className="relative overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/92 p-3.5"
-              >
-                <span
-                  aria-hidden="true"
-                  className="absolute inset-y-0 left-0 w-[2.5px]"
-                  style={{ backgroundColor: game.accent }}
-                />
-                <div className="flex items-center gap-2 pl-1">
+          <div className="relative z-10 mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {GAME_LIST.map((game) => {
+              const info = computeGameReset(game.id, region, now);
+              return (
+                <div
+                  key={game.id}
+                  className="relative overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/92 p-3.5"
+                >
                   <span
-                    className="h-2 w-2 rounded-full"
+                    aria-hidden="true"
+                    className="absolute inset-y-0 left-0 w-[2.5px]"
                     style={{ backgroundColor: game.accent }}
                   />
-                  <span className="text-[12.5px] font-medium text-[var(--text-primary)]">
-                    {game.shortName}
-                  </span>
+                  <div className="flex items-center justify-between gap-2 pl-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: game.accent }}
+                      />
+                      <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                        {game.shortName}
+                      </span>
+                    </div>
+                    <span className="font-mono-tech shrink-0 text-[10px] text-[var(--text-subtle)]">
+                      {info.serverClock}
+                    </span>
+                  </div>
+                  <div className="mt-2.5 pl-1 text-[18px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                    <RollingCounter value={info.countdown} />
+                  </div>
+                  <div className="mt-1 flex items-center gap-1.5 pl-1 text-[11px] text-[var(--text-subtle)]">
+                    <Clock className="h-3 w-3" />
+                    <span>Next reset · {info.localTime}</span>
+                  </div>
                 </div>
-                <div className="font-mono-tech mt-3 pl-1 text-[18px] font-medium tracking-[-0.02em] text-[var(--text-primary)]">
-                  {resetInfo.countdown}
-                </div>
-                <div className="mt-1 flex items-center gap-1.5 pl-1 text-[11px] text-[var(--text-subtle)]">
-                  <Clock className="h-3 w-3" />
-                  <span>Next reset · {resetInfo.localTime}</span>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
 
@@ -923,6 +955,7 @@ export function UpdatesView({
     const accent = bot.id in GAMES ? GAMES[bot.id as GameId].accent : "#8b8b99";
     const expanded = isExpanded(bot);
     const useOriginal = showOriginal[bot.id] ?? !autoTranslate;
+    const isMissing = !bot.installed_version && !bot.error;
 
     return (
       <div
@@ -959,7 +992,7 @@ export function UpdatesView({
                 <span className="text-[var(--text-muted)]">
                   Installed:{" "}
                   <span className="text-[var(--text-primary)]">
-                    {bot.installed_version ?? "Unknown"}
+                    {bot.installed_version ?? "Not installed"}
                   </span>
                 </span>
                 <span className="text-[var(--text-muted)]">
@@ -979,22 +1012,26 @@ export function UpdatesView({
 
           <div className="flex items-center gap-2 shrink-0">
             {bot.error ? (
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11.5px] text-amber-500">
+              <span className="inline-flex items-center gap-1 rounded-full border border-[#d6b46a]/25 bg-[#d6b46a]/10 px-2.5 py-0.5 text-[11.5px] text-[#d6b46a]">
                 <AlertCircle className="h-3 w-3" />
                 Offline
               </span>
+            ) : isMissing ? (
+              <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11.5px] text-[var(--text-muted)]">
+                Not installed
+              </span>
             ) : bot.update_available ? (
-              <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11.5px] text-amber-500">
+              <span className="rounded-full border border-[#d6b46a]/30 bg-[#d6b46a]/10 px-2.5 py-0.5 text-[11.5px] text-[#d6b46a]">
                 Update available
               </span>
             ) : bot.latest_version ? (
-              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11.5px] text-emerald-500">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#82be90]/25 bg-[#82be90]/10 px-2.5 py-0.5 text-[11.5px] text-[#82be90]">
                 <CheckCircle2 className="h-3 w-3" />
                 Up to date
               </span>
             ) : null}
 
-            {bot.update_available && (
+            {(bot.update_available || isMissing) && (
               <button
                 type="button"
                 disabled={Boolean(updatingBot[bot.id])}
@@ -1004,12 +1041,12 @@ export function UpdatesView({
                 {updatingBot[bot.id] ? (
                   <>
                     <ThinkingOrb variant="braille" color="currentColor" />
-                    <span>Updating...</span>
+                    <span>{isMissing ? "Installing..." : "Updating..."}</span>
                   </>
                 ) : (
                   <>
                     <Download className="h-3 w-3" />
-                    <span>Update</span>
+                    <span>{isMissing ? "Install" : "Update"}</span>
                   </>
                 )}
               </button>

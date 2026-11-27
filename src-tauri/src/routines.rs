@@ -146,13 +146,13 @@ pub struct PowerSignal {
     pub run_now: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct RoutineState {
     pub active: Arc<Mutex<Option<ActiveRoutineRun>>>,
     pub cancel_flag: Arc<AtomicBool>,
     pub child_pid: Arc<Mutex<Option<u32>>>,
     pub power_signal: Arc<Mutex<PowerSignal>>,
-    pub startup_recovery: Mutex<Option<OverrideRecoveryReport>>,
+    pub startup_recovery: Arc<Mutex<Option<OverrideRecoveryReport>>>,
 }
 
 /* ===========================
@@ -508,6 +508,9 @@ fn backup_files_for_game(game: &str) -> Result<Vec<PathBuf>, String> {
                 cfg_dir.join("one_dragon").join("_group.yml"),
             ])
         }
+        "Endfield" => Ok(vec![crate::bot_config::resolve_maaend_config_path()]),
+        "Arknights" => Ok(vec![crate::bot_config::resolve_maa_config_path()]),
+        "Nikke" => Ok(vec![crate::bot_config::resolve_nkas_config_path()]),
         _ => Err(format!("Unsupported game for overrides: {game}")),
     }
 }
@@ -916,6 +919,34 @@ fn mutate_bot_config_with_overrides(
 
             Ok(())
         }
+        "Endfield" | "Arknights" | "Nikke" => {
+            let path = match game {
+                "Arknights" => crate::bot_config::resolve_maa_config_path(),
+                "Nikke" => crate::bot_config::resolve_nkas_config_path(),
+                _ => crate::bot_config::resolve_maaend_config_path(),
+            };
+            let mut val: Value = if path.exists() {
+                fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|raw| serde_json::from_str(&raw).ok())
+                    .unwrap_or_else(|| json!({}))
+            } else {
+                json!({})
+            };
+            if let Some(obj) = val.as_object_mut() {
+                for (k, v) in overrides {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let out = serde_json::to_string_pretty(&val)
+                .map_err(|e| format!("Failed to serialize {game} overrides: {e}"))?;
+            fs::write(&path, out)
+                .map_err(|e| format!("Failed to write {game} overrides: {e}"))?;
+            Ok(())
+        }
         _ => Err(format!("Unsupported game: {game}")),
     }
 }
@@ -930,9 +961,8 @@ pub fn recover_on_startup(state: &RoutineState) {
     }
 }
 
-#[tauri::command]
-pub async fn recover_interrupted_overrides(
-    state: State<'_, RoutineState>,
+pub async fn recover_interrupted_overrides_internal(
+    state: &RoutineState,
 ) -> Result<OverrideRecoveryReport, String> {
     if let Ok(mut guard) = state.startup_recovery.lock() {
         if let Some(cached) = guard.take() {
@@ -942,6 +972,13 @@ pub async fn recover_interrupted_overrides(
     tauri::async_runtime::spawn_blocking(restore_game_overrides_sync)
         .await
         .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn recover_interrupted_overrides(
+    state: State<'_, RoutineState>,
+) -> Result<OverrideRecoveryReport, String> {
+    recover_interrupted_overrides_internal(&state).await
 }
 
 /* ===========================
@@ -1190,8 +1227,16 @@ fn runner_supports_skip_cleanup() -> bool {
         .unwrap_or(false)
 }
 
-fn emit_log(app: &AppHandle, game: &str, line: impl Into<String>, stream: &str) {
-    let _ = app.emit(
+fn emit_event<T: Serialize + Clone>(app: Option<&AppHandle>, event: &str, payload: T) {
+    if let Some(handle) = app {
+        let _ = handle.emit(event, payload.clone());
+    }
+    crate::web_bridge::publish_event(event, &payload);
+}
+
+fn emit_log(app: Option<&AppHandle>, game: &str, line: impl Into<String>, stream: &str) {
+    emit_event(
+        app,
         "runner:log",
         RunnerLogEvent {
             line: line.into(),
@@ -1202,7 +1247,7 @@ fn emit_log(app: &AppHandle, game: &str, line: impl Into<String>, stream: &str) 
 }
 
 fn emit_node_state(
-    app: &AppHandle,
+    app: Option<&AppHandle>,
     active_arc: &Arc<Mutex<Option<ActiveRoutineRun>>>,
     routine_id: &str,
     node_id: &str,
@@ -1215,7 +1260,8 @@ fn emit_node_state(
                 .insert(node_id.to_string(), status.to_string());
         }
     }
-    let _ = app.emit(
+    emit_event(
+        app,
         "routine:node_state",
         NodeStateEvent {
             routine_id: routine_id.to_string(),
@@ -1353,7 +1399,7 @@ fn evaluate_condition(node: &RoutineNode) -> (bool, String) {
 }
 
 fn run_single_game_step(
-    app: &AppHandle,
+    app: Option<&AppHandle>,
     runner_active: &Arc<Mutex<Option<ActiveRun>>>,
     child_pid_arc: &Arc<Mutex<Option<u32>>>,
     cancel_flag: &Arc<AtomicBool>,
@@ -1425,7 +1471,8 @@ fn run_single_game_step(
         });
     }
 
-    let _ = app.emit(
+    emit_event(
+        app,
         "runner:state",
         RunnerStateEvent {
             running: true,
@@ -1436,12 +1483,13 @@ fn run_single_game_step(
     );
 
     let out_handle = child.stdout.take().map(|stdout| {
-        let app_out = app.clone();
+        let app_out = app.cloned();
         let game_out = game_id.to_string();
         thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
-                let _ = app_out.emit(
+                emit_event(
+                    app_out.as_ref(),
                     "runner:log",
                     RunnerLogEvent {
                         line,
@@ -1454,12 +1502,13 @@ fn run_single_game_step(
     });
 
     let err_handle = child.stderr.take().map(|stderr| {
-        let app_err = app.clone();
+        let app_err = app.cloned();
         let game_err = game_id.to_string();
         thread::spawn(move || {
             let reader = BufReader::new(stderr);
             for line in reader.lines().map_while(Result::ok) {
-                let _ = app_err.emit(
+                emit_event(
+                    app_err.as_ref(),
                     "runner:log",
                     RunnerLogEvent {
                         line,
@@ -1517,17 +1566,19 @@ fn run_single_game_step(
 }
 
 fn execute_power_action_with_countdown(
-    app: &AppHandle,
+    app: Option<&AppHandle>,
     power_signal: &Arc<Mutex<PowerSignal>>,
     cancel_flag: &Arc<AtomicBool>,
     action: &str,
     routine_name: &str,
 ) -> Result<String, String> {
     // Wake the window so the user can see and cancel the 30s countdown
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.show();
-        let _ = win.unminimize();
-        let _ = win.set_focus();
+    if let Some(handle) = app {
+        if let Some(win) = handle.get_webview_window("main") {
+            let _ = win.show();
+            let _ = win.unminimize();
+            let _ = win.set_focus();
+        }
     }
 
     if let Ok(mut sig) = power_signal.lock() {
@@ -1536,7 +1587,8 @@ fn execute_power_action_with_countdown(
         sig.run_now = false;
     }
 
-    let _ = app.emit(
+    emit_event(
+        app,
         "routine:power_countdown",
         PowerCountdownEvent {
             active: true,
@@ -1571,7 +1623,8 @@ fn execute_power_action_with_countdown(
         sig.run_now = false;
     }
 
-    let _ = app.emit(
+    emit_event(
+        app,
         "routine:power_countdown",
         PowerCountdownEvent {
             active: false,
@@ -1605,7 +1658,7 @@ fn execute_power_action_with_countdown(
 }
 
 pub fn start_routine_internal(
-    app: AppHandle,
+    app: Option<AppHandle>,
     routine_state: &RoutineState,
     runner_state: &RunnerState,
     routine_id: String,
@@ -1675,7 +1728,8 @@ pub fn start_routine_internal(
         });
     }
 
-    let _ = app.emit(
+    emit_event(
+        app.as_ref(),
         "routine:state",
         RoutineStateEvent {
             running: true,
@@ -1685,7 +1739,8 @@ pub fn start_routine_internal(
             message: Some(format!("Started routine: {}", routine.name)),
         },
     );
-    let _ = app.emit(
+    emit_event(
+        app.as_ref(),
         "runner:state",
         RunnerStateEvent {
             running: true,
@@ -1702,17 +1757,18 @@ pub fn start_routine_internal(
     let runner_active_arc = Arc::clone(&runner_state.active);
 
     thread::spawn(move || {
+        let app_ref = app.as_ref();
         let mut had_failure = false;
         let mut visited: HashSet<String> = HashSet::new();
 
         // Mark all nodes pending initially
         for n in &routine.nodes {
-            emit_node_state(&app, &active_arc, &routine.id, &n.id, "pending", None);
+            emit_node_state(app_ref, &active_arc, &routine.id, &n.id, "pending", None);
         }
 
         // Trigger node succeeds immediately
         emit_node_state(
-            &app,
+            app_ref,
             &active_arc,
             &routine.id,
             &trigger_node.id,
@@ -1736,7 +1792,7 @@ pub fn start_routine_internal(
             }
             if hops >= 64 || visited.contains(&nid) {
                 emit_log(
-                    &app,
+                    app_ref,
                     &routine.name,
                     "[Routine] Cycle or hop limit reached — halting graph traversal.",
                     "stderr",
@@ -1753,7 +1809,7 @@ pub fn start_routine_internal(
             match node.node_type.as_str() {
                 "condition" => {
                     emit_node_state(
-                        &app,
+                        app_ref,
                         &active_arc,
                         &routine.id,
                         &node.id,
@@ -1762,13 +1818,13 @@ pub fn start_routine_internal(
                     );
                     let (passed, detail) = evaluate_condition(node);
                     emit_log(
-                        &app,
+                        app_ref,
                         &routine.name,
                         format!("[Condition] {detail}"),
                         "stdout",
                     );
                     emit_node_state(
-                        &app,
+                        app_ref,
                         &active_arc,
                         &routine.id,
                         &node.id,
@@ -1811,7 +1867,7 @@ pub fn start_routine_internal(
                         || (has_leave_last_action && next_is_terminal_action);
 
                     emit_node_state(
-                        &app,
+                        app_ref,
                         &active_arc,
                         &routine.id,
                         &node.id,
@@ -1828,7 +1884,7 @@ pub fn start_routine_internal(
                     );
 
                     let res = run_single_game_step(
-                        &app,
+                        app_ref,
                         &runner_active_arc,
                         &child_pid_arc,
                         &cancel_flag,
@@ -1841,7 +1897,7 @@ pub fn start_routine_internal(
                     match res {
                         Ok(()) => {
                             emit_node_state(
-                                &app,
+                                app_ref,
                                 &active_arc,
                                 &routine.id,
                                 &node.id,
@@ -1853,13 +1909,13 @@ pub fn start_routine_internal(
                         Err(err) => {
                             had_failure = true;
                             emit_log(
-                                &app,
+                                app_ref,
                                 game_id,
                                 format!("[Routine] Step failed: {err}"),
                                 "stderr",
                             );
                             emit_node_state(
-                                &app,
+                                app_ref,
                                 &active_arc,
                                 &routine.id,
                                 &node.id,
@@ -1889,7 +1945,7 @@ pub fn start_routine_internal(
                         .unwrap_or(true);
 
                     emit_node_state(
-                        &app,
+                        app_ref,
                         &active_arc,
                         &routine.id,
                         &node.id,
@@ -1900,7 +1956,7 @@ pub fn start_routine_internal(
                     match action_type {
                         "close_all" => match cleanup_processes_sync() {
                             Ok(_) => emit_node_state(
-                                &app,
+                                app_ref,
                                 &active_arc,
                                 &routine.id,
                                 &node.id,
@@ -1908,7 +1964,7 @@ pub fn start_routine_internal(
                                 Some("Closed all games & bots".to_string()),
                             ),
                             Err(e) => emit_node_state(
-                                &app,
+                                app_ref,
                                 &active_arc,
                                 &routine.id,
                                 &node.id,
@@ -1918,7 +1974,7 @@ pub fn start_routine_internal(
                         },
                         "leave_last_open" => {
                             emit_node_state(
-                                &app,
+                                app_ref,
                                 &active_arc,
                                 &routine.id,
                                 &node.id,
@@ -1932,7 +1988,7 @@ pub fn start_routine_internal(
                                 .spawn();
                             match res {
                                 Ok(_) => emit_node_state(
-                                    &app,
+                                    app_ref,
                                     &active_arc,
                                     &routine.id,
                                     &node.id,
@@ -1940,7 +1996,7 @@ pub fn start_routine_internal(
                                     Some("Locked workstation".to_string()),
                                 ),
                                 Err(e) => emit_node_state(
-                                    &app,
+                                    app_ref,
                                     &active_arc,
                                     &routine.id,
                                     &node.id,
@@ -1959,9 +2015,9 @@ pub fn start_routine_internal(
                                         "Shut down PC"
                                     }
                                 );
-                                emit_log(&app, &routine.name, format!("[Safety] {msg}"), "stdout");
+                                emit_log(app_ref, &routine.name, format!("[Safety] {msg}"), "stdout");
                                 emit_node_state(
-                                    &app,
+                                    app_ref,
                                     &active_arc,
                                     &routine.id,
                                     &node.id,
@@ -1970,14 +2026,14 @@ pub fn start_routine_internal(
                                 );
                             } else {
                                 match execute_power_action_with_countdown(
-                                    &app,
+                                    app_ref,
                                     &power_signal,
                                     &cancel_flag,
                                     action_type,
                                     &routine.name,
                                 ) {
                                     Ok(detail) => emit_node_state(
-                                        &app,
+                                        app_ref,
                                         &active_arc,
                                         &routine.id,
                                         &node.id,
@@ -1989,7 +2045,7 @@ pub fn start_routine_internal(
                                         Some(detail),
                                     ),
                                     Err(e) => emit_node_state(
-                                        &app,
+                                        app_ref,
                                         &active_arc,
                                         &routine.id,
                                         &node.id,
@@ -2001,7 +2057,7 @@ pub fn start_routine_internal(
                         }
                         _ => {
                             emit_node_state(
-                                &app,
+                                app_ref,
                                 &active_arc,
                                 &routine.id,
                                 &node.id,
@@ -2023,7 +2079,7 @@ pub fn start_routine_internal(
         for n in &routine.nodes {
             if !visited.contains(&n.id) {
                 emit_node_state(
-                    &app,
+                    app_ref,
                     &active_arc,
                     &routine.id,
                     &n.id,
@@ -2046,6 +2102,32 @@ pub fn start_routine_internal(
             format!("Routine '{}' completed", routine.name)
         };
 
+        let step_summaries: Vec<(String, String)> = active_arc
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|r| r.node_states.clone()))
+            .map(|states| {
+                routine
+                    .nodes
+                    .iter()
+                    .filter(|n| n.node_type == "game")
+                    .map(|n| {
+                        let g = n
+                            .data
+                            .get("gameId")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Game")
+                            .to_string();
+                        let st = states
+                            .get(&n.id)
+                            .cloned()
+                            .unwrap_or_else(|| "skipped".to_string());
+                        (g, st)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
         if let Ok(mut g) = active_arc.lock() {
             *g = None;
         }
@@ -2053,7 +2135,8 @@ pub fn start_routine_internal(
             *g = None;
         }
 
-        let _ = app.emit(
+        emit_event(
+            app_ref,
             "routine:state",
             RoutineStateEvent {
                 running: false,
@@ -2063,7 +2146,8 @@ pub fn start_routine_internal(
                 message: Some(final_msg.clone()),
             },
         );
-        let _ = app.emit(
+        emit_event(
+            app_ref,
             "runner:state",
             RunnerStateEvent {
                 running: false,
@@ -2075,8 +2159,15 @@ pub fn start_routine_internal(
                 } else {
                     0
                 }),
-                message: Some(final_msg),
+                message: Some(final_msg.clone()),
             },
+        );
+        crate::discord_webhook::notify_routine_finished_async(
+            routine.name.clone(),
+            had_failure,
+            was_cancelled,
+            final_msg,
+            step_summaries,
         );
     });
 
@@ -2090,13 +2181,12 @@ pub fn run_routine(
     runner_state: State<'_, RunnerState>,
     routine_id: String,
 ) -> Result<ActiveRoutineRun, String> {
-    start_routine_internal(app, &routine_state, &runner_state, routine_id)
+    start_routine_internal(Some(app), &routine_state, &runner_state, routine_id)
 }
 
-#[tauri::command]
-pub fn stop_routine(
-    routine_state: State<'_, RoutineState>,
-    runner_state: State<'_, RunnerState>,
+pub fn stop_routine_internal(
+    routine_state: &RoutineState,
+    runner_state: &RunnerState,
 ) -> Result<(), String> {
     routine_state.cancel_flag.store(true, Ordering::SeqCst);
 
@@ -2134,12 +2224,19 @@ pub fn stop_routine(
 }
 
 #[tauri::command]
+pub fn stop_routine(
+    routine_state: State<'_, RoutineState>,
+    runner_state: State<'_, RunnerState>,
+) -> Result<(), String> {
+    stop_routine_internal(&routine_state, &runner_state)
+}
+
+#[tauri::command]
 pub fn get_active_routine(state: State<'_, RoutineState>) -> Option<ActiveRoutineRun> {
     state.active.lock().ok().and_then(|g| g.clone())
 }
 
-#[tauri::command]
-pub fn cancel_power_action(state: State<'_, RoutineState>) -> Result<(), String> {
+pub fn cancel_power_action_internal(state: &RoutineState) -> Result<(), String> {
     if let Ok(mut sig) = state.power_signal.lock() {
         sig.cancel = true;
     }
@@ -2147,9 +2244,18 @@ pub fn cancel_power_action(state: State<'_, RoutineState>) -> Result<(), String>
 }
 
 #[tauri::command]
-pub fn execute_power_action_now(state: State<'_, RoutineState>) -> Result<(), String> {
+pub fn cancel_power_action(state: State<'_, RoutineState>) -> Result<(), String> {
+    cancel_power_action_internal(&state)
+}
+
+pub fn execute_power_action_now_internal(state: &RoutineState) -> Result<(), String> {
     if let Ok(mut sig) = state.power_signal.lock() {
         sig.run_now = true;
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn execute_power_action_now(state: State<'_, RoutineState>) -> Result<(), String> {
+    execute_power_action_now_internal(&state)
 }

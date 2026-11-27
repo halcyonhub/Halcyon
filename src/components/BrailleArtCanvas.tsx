@@ -234,7 +234,17 @@ function BrailleArtCanvasInner({
         octx.restore();
       }
 
-      const data = octx.getImageData(0, 0, sampleW, sampleH).data;
+      let data: Uint8ClampedArray;
+      try {
+        data = octx.getImageData(0, 0, sampleW, sampleH).data;
+      } catch {
+        off.width = 0;
+        off.height = 0;
+        return;
+      }
+      // Immediately release temporary sampling canvas GPU memory (critical on iOS Safari)
+      off.width = 0;
+      off.height = 0;
 
       const cells: SampledCell[] = [];
       for (let r = 0; r < rows; r++) {
@@ -598,16 +608,22 @@ function BrailleArtCanvasInner({
 
     if (imageSrc) {
       const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.onload = () => {
-        if (cancelled) return;
+      if (/^https?:\/\//i.test(imageSrc) && !imageSrc.startsWith(window.location.origin)) {
+        img.crossOrigin = "anonymous";
+      }
+      const onReady = () => {
+        if (cancelled || loadedImg === img) return;
         loadedImg = img;
         sampleImage();
         if (!shouldAnimate) {
           render(0);
         }
       };
+      img.onload = onReady;
       img.src = imageSrc;
+      if (img.complete && img.naturalWidth > 0) {
+        onReady();
+      }
     }
 
     const mo = new MutationObserver(() => {

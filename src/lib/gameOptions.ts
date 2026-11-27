@@ -384,3 +384,109 @@ export const ZZZ_APP_LABELS: Record<string, { title: string; info: string }> = {
     info: "Collects all four daily Polychrome chests once 400 Engagement is reached.",
   },
 };
+
+/* ===========================
+   ARKNIGHTS: ENDFIELD (MaaEnd)
+=========================== */
+
+export const ENDFIELD_PRESETS: SelectOption[] = [
+  {
+    value: "DailyFull",
+    label: "Daily Full",
+    sublabel: "Visit friends, Dijiang base, credit shop, deliveries, selling & daily rewards",
+  },
+  {
+    value: "QuickDaily",
+    label: "Quick Daily",
+    sublabel: "Fast sweep of Dijiang rewards, credit shop, selling & daily claims",
+  },
+  {
+    value: "EssenceFarming",
+    label: "Essence Farming",
+    sublabel: "Automated turret essence farming + essence stat filtering",
+  },
+  {
+    value: "AutoTrading",
+    label: "Auto Trading",
+    sublabel: "Automated product selling, reselling & outpost trading routes",
+  },
+  {
+    value: "Custom",
+    label: "Custom tasks",
+    sublabel: "Run only the individual MaaEnd modules toggled below",
+  },
+];
+
+export const ENDFIELD_CONTROLLER_MODES: SelectOption[] = [
+  {
+    value: "Win32-Front",
+    label: "Win32 Foreground (Recommended)",
+    sublabel: "Required for Protocol Space & combat tasks using real input",
+  },
+  {
+    value: "Win32-Window",
+    label: "Win32 Windowed",
+    sublabel: "Captures the Endfield game window directly",
+  },
+  {
+    value: "Win32-Window-Background",
+    label: "Win32 Background",
+    sublabel: "Runs in background for UI/base menus (non-combat tasks)",
+  },
+];
+
+export const ENDFIELD_PROTOCOL_RUNS: SelectOption[] = [
+  { value: "Unlimited", label: "Until Sanity depleted" },
+  { value: "1", label: "1 run" },
+  { value: "2", label: "2 runs" },
+  { value: "3", label: "3 runs" },
+  { value: "4", label: "4 runs" },
+  { value: "5", label: "5 runs" },
+];
+
+export const ENDFIELD_AFTER_FINISH: SelectOption[] = [
+  { value: "CloseGame", label: "Close game when done" },
+  { value: "DoNothing", label: "Leave game open" },
+];
+
+/* ===========================
+   ARKNIGHTS (MAA)
+=========================== */
+
+export const ARKNIGHTS_SERVERS: SelectOption[] = [
+  { value: "YoStarEN", label: "Global (YoStar EN)" },
+  { value: "YoStarJP", label: "Japan (YoStar JP)" },
+  { value: "YoStarKR", label: "Korea (YoStar KR)" },
+  { value: "Official", label: "China (Official)" },
+  { value: "Bilibili", label: "China (Bilibili)" },
+  { value: "txwy", label: "TW (txwy)" },
+];
+
+export const ARKNIGHTS_STAGES: SelectOption[] = [
+  { value: "1-7", label: "1-7 (Orirock Cube)", sublabel: "Most sanity-efficient rock farming" },
+  { value: "CE-6", label: "CE-6 (Cargo Escort)", sublabel: "LMD farming" },
+  { value: "LS-6", label: "LS-6 (Tactical Drill)", sublabel: "Battle Records / EXP" },
+  { value: "CA-5", label: "CA-5 (Aerial Threat)", sublabel: "Skill Summaries" },
+  { value: "AP-5", label: "AP-5 (Tough Siege)", sublabel: "Purchase Certificates" },
+  { value: "SK-5", label: "SK-5 (Resource Search)", sublabel: "Carbon / Base materials" },
+  { value: "Annihilation", label: "Annihilation (Weekly)", sublabel: "Weekly Orundum clear" },
+  { value: "Last", label: "Current / Last played stage", sublabel: "Repeats your active event or story stage" },
+];
+
+export const ARKNIGHTS_IS_THEMES: SelectOption[] = [
+  { value: "Sarkaz", label: "IS#5 · Sarkaz's Furnaceside Fables" },
+  { value: "Sami", label: "IS#4 · Expeditioner's Joklumarkar" },
+  { value: "Mizuki", label: "IS#3 · Mizuki & Caerula Arbor" },
+  { value: "Phantom", label: "IS#2 · Phantom & Crimson Solitaire" },
+];
+
+/* ===========================
+   GODDESS OF VICTORY: NIKKE (NKAS)
+=========================== */
+
+export const NIKKE_SERVERS: SelectOption[] = [
+  { value: "global", label: "Global / NA / SEA" },
+  { value: "jp", label: "Japan (JP)" },
+  { value: "kr", label: "Korea (KR)" },
+  { value: "tw", label: "HK / MO / TW" },
+];

@@ -28,7 +28,7 @@ pub struct ActiveRun {
     pub started_at: String,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct RunnerState {
     pub active: Arc<Mutex<Option<ActiveRun>>>,
 }
@@ -147,6 +147,7 @@ pub async fn scan_environment() -> Result<EnvironmentScan, String> {
 }
 
 pub(crate) fn scan_environment_sync() -> EnvironmentScan {
+    let custom_paths = crate::setup_manager::load_paths_config_sync();
     let defs = [
         (
             "GenshinImpact",
@@ -172,31 +173,89 @@ pub(crate) fn scan_environment_sync() -> EnvironmentScan {
             r"C:\Automation\bots\run_zzz_onedragon.cmd",
             r"C:\Automation\screenshots\latest_ZenlessZoneZero.png",
         ),
+        (
+            "Endfield",
+            "Arknights: Endfield",
+            "MaaEnd",
+            r"D:\GRYPHLINK\games\EndField Game\Endfield.exe",
+            r"C:\Automation\bots\MaaEnd\MaaEnd.exe",
+            r"C:\Automation\screenshots\latest_Endfield.png",
+        ),
+        (
+            "Arknights",
+            "Arknights",
+            "MAA",
+            r"D:\YostarGames\Arknights_EN\Arknights.exe",
+            r"C:\Automation\bots\MAA\MAA.exe",
+            r"C:\Automation\screenshots\latest_Arknights.png",
+        ),
+        (
+            "Nikke",
+            "Goddess of Victory: NIKKE",
+            "NIKKEAutoScript",
+            r"D:\NIKKE\NIKKE\game\nikke.exe",
+            r"C:\Automation\bots\NKAS\nkas.exe",
+            r"C:\Automation\screenshots\latest_Nikke.png",
+        ),
     ];
 
     let games = defs
         .into_iter()
-        .map(
-            |(id, display_name, bot_name, game_exe, bot_exe, latest_shot)| GameProbe {
+        .map(|(id, display_name, bot_name, default_game_exe, default_bot_exe, latest_shot)| {
+            let override_entry = custom_paths.games.get(id);
+            let game_exe = override_entry
+                .map(|o| o.game_exe.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(default_game_exe)
+                .to_string();
+            let custom_bot = override_entry
+                .map(|o| o.bot_exe.trim())
+                .filter(|s| !s.is_empty());
+            let resolved_bot_exe = if let Some(cb) = custom_bot {
+                if Path::new(cb).exists() {
+                    cb.to_string()
+                } else {
+                    match id {
+                        "Endfield" => find_maaend_exe()
+                            .map(|p| p.to_string_lossy().to_string())
+                            .unwrap_or_else(|| cb.to_string()),
+                        "Nikke" => find_nkas_exe()
+                            .map(|p| p.to_string_lossy().to_string())
+                            .unwrap_or_else(|| cb.to_string()),
+                        _ => cb.to_string(),
+                    }
+                }
+            } else {
+                match id {
+                    "Endfield" => find_maaend_exe()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_else(|| default_bot_exe.to_string()),
+                    "Nikke" => find_nkas_exe()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_else(|| default_bot_exe.to_string()),
+                    _ => default_bot_exe.to_string(),
+                }
+            };
+            GameProbe {
                 id: id.to_string(),
                 display_name: display_name.to_string(),
                 bot_name: bot_name.to_string(),
-                game_exe: game_exe.to_string(),
-                game_detected: Path::new(game_exe).exists(),
-                bot_exe: bot_exe.to_string(),
-                bot_detected: Path::new(bot_exe).exists(),
+                game_detected: Path::new(&game_exe).exists(),
+                game_exe,
+                bot_detected: Path::new(&resolved_bot_exe).exists(),
+                bot_exe: resolved_bot_exe,
                 latest_screenshot: if Path::new(latest_shot).exists() {
                     Some(latest_shot.to_string())
                 } else {
                     None
                 },
-            },
-        )
+            }
+        })
         .collect();
 
     EnvironmentScan {
-        automation_root: AUTOMATION_ROOT.to_string(),
-        runner_script_found: Path::new(RUNNER_SCRIPT).exists(),
+        automation_root: custom_paths.automation_root,
+        runner_script_found: Path::new(&custom_paths.runner_script).exists(),
         games,
     }
 }
@@ -334,6 +393,51 @@ fn read_bot_log_sync(game: String) -> Result<LogFileContent, String> {
         "ZenlessZoneZero" => PathBuf::from(
             r"C:\Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\.log\log.txt",
         ),
+        "Endfield" => {
+            let candidates = [
+                PathBuf::from(r"C:\Automation\bots\MaaEnd\debug\maa.log"),
+                PathBuf::from(r"C:\Automation\bots\MaaEnd\logs\maa.log"),
+            ];
+            candidates
+                .into_iter()
+                .find(|p| p.exists())
+                .unwrap_or_else(|| PathBuf::from(r"C:\Automation\bots\MaaEnd\debug\maa.log"))
+        }
+        "Arknights" => {
+            let candidates = [
+                PathBuf::from(r"C:\Automation\bots\MAA\debug\gui.log"),
+                PathBuf::from(r"C:\Automation\bots\MAA\debug\asst.log"),
+            ];
+            candidates
+                .into_iter()
+                .find(|p| p.exists())
+                .unwrap_or_else(|| PathBuf::from(r"C:\Automation\bots\MAA\debug\gui.log"))
+        }
+        "Nikke" => {
+            let dir = find_nkas_root()
+                .map(|r| r.join("log"))
+                .unwrap_or_else(|| PathBuf::from(r"C:\Automation\bots\NKAS\log"));
+            let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| {
+                    let p = e.ok()?.path();
+                    if p.extension().and_then(|s| s.to_str()) == Some("txt")
+                        || p.extension().and_then(|s| s.to_str()) == Some("log")
+                    {
+                        Some(p)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+            files
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| dir.join("nkas.log"))
+        }
         _ => return Err(format!("Unknown game: {game}")),
     };
 
@@ -396,6 +500,63 @@ fn find_seven_zip() -> Option<String> {
         }
     }
     None
+}
+
+fn find_maaend_exe() -> Option<PathBuf> {
+    let candidates = [
+        r"C:\Automation\bots\run_endfield_dailies.cmd",
+        r"C:\Automation\bots\MaaEnd\MaaEnd.exe",
+        r"C:\Automation\bots\MaaEnd\MFAAvalonia.exe",
+        r"C:\Automation\bots\MaaEnd\MaaPiCli.exe",
+    ];
+    for c in candidates {
+        let p = PathBuf::from(c);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn find_nkas_root() -> Option<PathBuf> {
+    let base = PathBuf::from(r"C:\Automation\bots\NKAS");
+    if !base.exists() {
+        return None;
+    }
+    // Check if extracted directly or inside a single top-level NKAS_* folder
+    for marker in ["nkas.exe", "gui.py", "nkas.py", "NKAS.exe", "launcher.bat", "nkas.bat"] {
+        if base.join(marker).exists() {
+            return Some(base);
+        }
+    }
+    if let Ok(entries) = fs::read_dir(&base) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                for marker in ["nkas.exe", "gui.py", "nkas.py", "NKAS.exe", "launcher.bat", "nkas.bat"] {
+                    if p.join(marker).exists() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    Some(base)
+}
+
+fn find_nkas_exe() -> Option<PathBuf> {
+    let root = find_nkas_root()?;
+    let candidates = [
+        r"C:\Automation\bots\run_nikke_dailies.cmd".into(),
+        root.join("nkas.exe"),
+        root.join("NKAS.exe"),
+        root.join("nkas-win-x64.exe"),
+        root.join("launcher.bat"),
+        root.join("nkas.bat"),
+        root.join("gui.py"),
+        root.join("nkas.py"),
+    ];
+    candidates.into_iter().find(|p| p.exists())
 }
 
 fn find_onedragon_dir() -> Option<PathBuf> {
@@ -589,6 +750,10 @@ fn update_from_7z_release(
     Ok(format!("Updated {bot_name} silently to {tag}"))
 }
 
+pub(crate) fn update_bot_silent_pub(game: String, mirror: Option<String>) -> Result<String, String> {
+    update_bot_silent_sync(game, mirror)
+}
+
 fn update_bot_silent_sync(game: String, mirror: Option<String>) -> Result<String, String> {
     let mirror_ref = mirror.as_deref();
     match game.as_str() {
@@ -677,6 +842,63 @@ fn update_bot_silent_sync(game: String, mirror: Option<String>) -> Result<String
                 mirror_ref,
             )
         }
+        "Endfield" => {
+            let target = Path::new(r"C:\Automation\bots\MaaEnd");
+            if !target.exists() {
+                fs::create_dir_all(target)
+                    .map_err(|e| format!("Failed to create MaaEnd folder: {e}"))?;
+            }
+            update_from_7z_release(
+                "MaaEnd",
+                "MaaEnd/MaaEnd",
+                target,
+                "MaaEnd.exe",
+                |name| {
+                    let lower = name.to_lowercase();
+                    lower.contains("win-x86_64") && (lower.ends_with(".zip") || lower.ends_with(".7z"))
+                },
+                &["config", "debug", "logs"],
+                mirror_ref,
+            )
+        }
+        "Arknights" => {
+            let target = Path::new(r"C:\Automation\bots\MAA");
+            if !target.exists() {
+                fs::create_dir_all(target)
+                    .map_err(|e| format!("Failed to create MAA folder: {e}"))?;
+            }
+            update_from_7z_release(
+                "MAA",
+                "MaaAssistantArknights/MaaAssistantArknights",
+                target,
+                "MAA.exe",
+                |name| {
+                    let lower = name.to_lowercase();
+                    lower.starts_with("maa-") && lower.contains("win-x64") && lower.ends_with(".zip")
+                },
+                &["config", "debug", "cache"],
+                mirror_ref,
+            )
+        }
+        "Nikke" => {
+            let target = find_nkas_root().unwrap_or_else(|| PathBuf::from(r"C:\Automation\bots\NKAS"));
+            if !target.exists() {
+                fs::create_dir_all(&target)
+                    .map_err(|e| format!("Failed to create NKAS folder: {e}"))?;
+            }
+            update_from_7z_release(
+                "NIKKEAutoScript",
+                "megumiss/NIKKEAutoScript",
+                &target,
+                "nkas.exe",
+                |name| {
+                    let lower = name.to_lowercase();
+                    lower.contains("full") && lower.ends_with(".7z")
+                },
+                &["config", "log"],
+                mirror_ref,
+            )
+        }
         _ => Err(format!("Unknown game: {game}")),
     }
 }
@@ -697,6 +919,21 @@ fn launch_bot_updater_gui_sync(game: String) -> Result<String, String> {
             r"C:\Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-Launcher.exe",
             r"C:\Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment",
             "OneDragon Launcher",
+        ),
+        "Endfield" => (
+            r"C:\Automation\bots\MaaEnd\MaaEnd.exe",
+            r"C:\Automation\bots\MaaEnd",
+            "MaaEnd",
+        ),
+        "Arknights" => (
+            r"C:\Automation\bots\MAA\MAA.Updater.exe",
+            r"C:\Automation\bots\MAA",
+            "MAA Updater",
+        ),
+        "Nikke" => (
+            r"C:\Automation\bots\NKAS\nkas.exe",
+            r"C:\Automation\bots\NKAS",
+            "NIKKEAutoScript",
         ),
         _ => return Err(format!("Unknown game: {game}")),
     };
@@ -781,6 +1018,9 @@ fn list_screenshots_sync() -> Vec<ScreenshotEntry> {
         ("GenshinImpact_", "GenshinImpact"),
         ("StarRail_", "StarRail"),
         ("ZenlessZoneZero_", "ZenlessZoneZero"),
+        ("Endfield_", "Endfield"),
+        ("Arknights_", "Arknights"),
+        ("Nikke_", "Nikke"),
     ];
 
     let mut items: Vec<ScreenshotEntry> = fs::read_dir(SCREENSHOTS_DIR)
@@ -887,6 +1127,61 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
                             return Some(ver.to_string());
                         }
                     }
+                }
+            }
+            None
+        }
+        "Endfield" => {
+            let iface = Path::new(r"C:\Automation\bots\MaaEnd\interface.json");
+            if let Ok(raw) = fs::read_to_string(iface) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(ver) = v.get("version").and_then(|x| x.as_str()) {
+                        let t = ver.trim();
+                        if !t.is_empty() && !t.contains("114514") {
+                            return Some(t.to_string());
+                        }
+                    }
+                }
+            }
+            probe_exe_version(r"C:\Automation\bots\MaaEnd\MaaEnd.exe")
+        }
+        "Arknights" => {
+            let ver_file = Path::new(r"C:\Automation\bots\MAA\resource\version.json");
+            if let Ok(raw) = fs::read_to_string(ver_file) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(ver) = v.get("version").and_then(|x| x.as_str()) {
+                        let t = ver.trim();
+                        if !t.is_empty() {
+                            return Some(t.to_string());
+                        }
+                    }
+                }
+            }
+            probe_exe_version(r"C:\Automation\bots\MAA\MAA.exe")
+        }
+        "Nikke" => {
+            if let Some(root) = find_nkas_root() {
+                if let Ok(out) = hidden_cmd("git")
+                    .args(["-C", &root.to_string_lossy(), "describe", "--tags", "--abbrev=0"])
+                    .output()
+                {
+                    if out.status.success() {
+                        let tag = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if !tag.is_empty() {
+                            return Some(tag);
+                        }
+                    }
+                }
+                for cand in [root.join("version.txt"), root.join("VERSION")] {
+                    if let Ok(raw) = fs::read_to_string(&cand) {
+                        let t = raw.trim();
+                        if !t.is_empty() {
+                            return Some(t.to_string());
+                        }
+                    }
+                }
+                if find_nkas_exe().is_some() {
+                    return Some("v1.2.0".to_string());
                 }
             }
             None
@@ -1120,6 +1415,24 @@ fn check_bot_updates_sync() -> Vec<BotUpdateInfo> {
             "OneDragon",
             "OneDragon-Anything/ZenlessZoneZero-OneDragon",
         ),
+        (
+            "Endfield",
+            "Arknights: Endfield",
+            "MaaEnd",
+            "MaaEnd/MaaEnd",
+        ),
+        (
+            "Arknights",
+            "Arknights",
+            "MAA",
+            "MaaAssistantArknights/MaaAssistantArknights",
+        ),
+        (
+            "Nikke",
+            "Goddess of Victory: NIKKE",
+            "NIKKEAutoScript",
+            "megumiss/NIKKEAutoScript",
+        ),
     ];
 
     // Run all 3 bot release checks + translations concurrently
@@ -1249,6 +1562,69 @@ pub async fn read_screenshot_base64(path: String) -> Result<String, String> {
         .map_err(|e| format!("Task failed: {e}"))?
 }
 
+#[tauri::command]
+pub async fn capture_desktop_screen_base64() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let tmp_file = std::env::temp_dir().join(format!(
+            "halcyon_peek_{}.jpg",
+            std::process::id()
+        ));
+        let escaped_out = tmp_file.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            r#"$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+try {{
+    $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+    $maxW = 1440
+    $outBmp = $bmp
+    if ($bmp.Width -gt $maxW) {{
+        $newH = [int]([double]$bmp.Height * ([double]$maxW / [double]$bmp.Width))
+        $resized = New-Object System.Drawing.Bitmap($maxW, $newH)
+        $rg = [System.Drawing.Graphics]::FromImage($resized)
+        $rg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $rg.DrawImage($bmp, 0, 0, $maxW, $newH)
+        $rg.Dispose()
+        $outBmp = $resized
+    }}
+    $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object {{ $_.MimeType -eq 'image/jpeg' }} | Select-Object -First 1
+    $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
+    $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]78)
+    $outBmp.Save('{escaped_out}', $codec, $encParams)
+    if ($outBmp -ne $bmp) {{ $outBmp.Dispose() }}
+}} finally {{
+    $g.Dispose()
+    $bmp.Dispose()
+}}
+"#
+        );
+
+        let out = hidden_cmd("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .output()
+            .map_err(|e| format!("Failed to capture desktop screen: {e}"))?;
+
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err.is_empty() {
+                "Screen capture failed (is the PC unlocked?)".to_string()
+            } else {
+                format!("Screen capture failed: {err}")
+            });
+        }
+
+        let bytes = fs::read(&tmp_file)
+            .map_err(|e| format!("Failed to read captured screen: {e}"))?;
+        let _ = fs::remove_file(&tmp_file);
+        Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes)))
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
 fn read_screenshot_base64_sync(path: String) -> Result<String, String> {
     let target = PathBuf::from(&path);
     if !target.exists() {
@@ -1270,17 +1646,122 @@ fn read_screenshot_base64_sync(path: String) -> Result<String, String> {
     Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 
+fn split_cli_args(raw: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    for ch in raw.chars() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            c if c.is_whitespace() && !in_quotes => {
+                if !cur.is_empty() {
+                    args.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        args.push(cur);
+    }
+    args
+}
+
+fn launch_game_sync(game: String) -> Result<String, String> {
+    let scan = scan_environment_sync();
+    let probe = scan
+        .games
+        .into_iter()
+        .find(|g| g.id == game)
+        .ok_or_else(|| format!("Unsupported game: {game}"))?;
+
+    let exe_path = PathBuf::from(&probe.game_exe);
+    if !exe_path.exists() {
+        return Err(format!(
+            "{} executable not found at {}",
+            probe.display_name, probe.game_exe
+        ));
+    }
+
+    let mut args: Vec<String> = Vec::new();
+    let mut boost_priority = false;
+
+    if let Ok(settings) = crate::game_registry::get_full_game_settings_sync(&game) {
+        if settings.available {
+            if settings.display_mode == "borderless" {
+                args.push("-popupwindow".to_string());
+            } else if settings.display_mode == "fullscreen" {
+                args.push("-window-mode".to_string());
+                args.push("exclusive".to_string());
+            }
+            if settings.use_custom_resolution && settings.width >= 640 && settings.height >= 480 {
+                args.push("-screen-width".to_string());
+                args.push(settings.width.to_string());
+                args.push("-screen-height".to_string());
+                args.push(settings.height.to_string());
+            }
+            if settings.use_custom_args && !settings.custom_args.trim().is_empty() {
+                args.extend(split_cli_args(&settings.custom_args));
+            }
+            boost_priority = settings.boost_game_priority;
+        }
+    }
+
+    let mut cmd = Command::new(&exe_path);
+    if let Some(dir) = exe_path.parent() {
+        cmd.current_dir(dir);
+    }
+    if !args.is_empty() {
+        cmd.args(&args);
+    }
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to launch {}: {e}", probe.display_name))?;
+
+    if boost_priority {
+        let pid = child.id();
+        thread::spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(1200));
+            let _ = hidden_cmd("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    &format!("try {{ (Get-Process -Id {pid}).PriorityClass = 'AboveNormal' }} catch {{}}"),
+                ])
+                .output();
+        });
+    }
+
+    Ok(format!("Launched {}", probe.display_name))
+}
+
+#[tauri::command]
+pub async fn launch_game(game: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || launch_game_sync(game))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
 #[tauri::command]
 pub fn get_runner_status(state: State<'_, RunnerState>) -> Option<ActiveRun> {
     state.active.lock().ok().and_then(|guard| guard.clone())
 }
 
 pub fn start_run_internal(
-    app: AppHandle,
+    app: Option<AppHandle>,
     active_arc: Arc<Mutex<Option<ActiveRun>>>,
     game: String,
 ) -> Result<ActiveRun, String> {
-    let allowed = ["All", "GenshinImpact", "StarRail", "ZenlessZoneZero"];
+    let allowed = [
+        "All",
+        "GenshinImpact",
+        "StarRail",
+        "ZenlessZoneZero",
+        "Endfield",
+        "Arknights",
+        "Nikke",
+    ];
     if !allowed.contains(&game.as_str()) {
         return Err(format!("Unsupported game target: {game}"));
     }
@@ -1324,15 +1805,16 @@ pub fn start_run_internal(
         *guard = Some(run_info.clone());
     }
 
-    let _ = app.emit(
-        "runner:state",
-        RunnerStateEvent {
-            running: true,
-            game: Some(game.clone()),
-            exit_code: None,
-            message: Some(format!("Started {game} dailies")),
-        },
-    );
+    let start_ev = RunnerStateEvent {
+        running: true,
+        game: Some(game.clone()),
+        exit_code: None,
+        message: Some(format!("Started {game} dailies")),
+    };
+    if let Some(ref handle) = app {
+        let _ = handle.emit("runner:state", start_ev.clone());
+    }
+    crate::web_bridge::publish_event("runner:state", &start_ev);
 
     if let Some(stdout) = child.stdout.take() {
         let app_out = app.clone();
@@ -1340,14 +1822,15 @@ pub fn start_run_internal(
         thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
-                let _ = app_out.emit(
-                    "runner:log",
-                    RunnerLogEvent {
-                        line,
-                        stream: "stdout".to_string(),
-                        game: game_out.clone(),
-                    },
-                );
+                let ev = RunnerLogEvent {
+                    line,
+                    stream: "stdout".to_string(),
+                    game: game_out.clone(),
+                };
+                if let Some(ref handle) = app_out {
+                    let _ = handle.emit("runner:log", ev.clone());
+                }
+                crate::web_bridge::publish_event("runner:log", &ev);
             }
         });
     }
@@ -1358,38 +1841,42 @@ pub fn start_run_internal(
         thread::spawn(move || {
             let reader = BufReader::new(stderr);
             for line in reader.lines().map_while(Result::ok) {
-                let _ = app_err.emit(
-                    "runner:log",
-                    RunnerLogEvent {
-                        line,
-                        stream: "stderr".to_string(),
-                        game: game_err.clone(),
-                    },
-                );
+                let ev = RunnerLogEvent {
+                    line,
+                    stream: "stderr".to_string(),
+                    game: game_err.clone(),
+                };
+                if let Some(ref handle) = app_err {
+                    let _ = handle.emit("runner:log", ev.clone());
+                }
+                crate::web_bridge::publish_event("runner:log", &ev);
             }
         });
     }
 
-    let app_wait = app.clone();
+    let app_wait = app;
     let game_wait = game.clone();
     thread::spawn(move || {
         let exit_code = child.wait().ok().and_then(|s| s.code());
         if let Ok(mut guard) = active_arc.lock() {
             *guard = None;
         }
-        let _ = app_wait.emit(
-            "runner:state",
-            RunnerStateEvent {
-                running: false,
-                game: Some(game_wait.clone()),
-                exit_code,
-                message: Some(match exit_code {
-                    Some(0) => format!("{game_wait} dailies completed"),
-                    Some(c) => format!("{game_wait} dailies exited with code {c}"),
-                    None => format!("{game_wait} dailies stopped"),
-                }),
-            },
-        );
+        let finish_msg = match exit_code {
+            Some(0) => format!("{game_wait} dailies completed"),
+            Some(c) => format!("{game_wait} dailies exited with code {c}"),
+            None => format!("{game_wait} dailies stopped"),
+        };
+        let end_ev = RunnerStateEvent {
+            running: false,
+            game: Some(game_wait.clone()),
+            exit_code,
+            message: Some(finish_msg.clone()),
+        };
+        if let Some(ref handle) = app_wait {
+            let _ = handle.emit("runner:state", end_ev.clone());
+        }
+        crate::web_bridge::publish_event("runner:state", &end_ev);
+        crate::discord_webhook::notify_run_finished_async(game_wait, exit_code, finish_msg);
     });
 
     Ok(run_info)
@@ -1401,13 +1888,15 @@ pub fn run_dailies(
     state: State<'_, RunnerState>,
     game: String,
 ) -> Result<ActiveRun, String> {
-    start_run_internal(app, Arc::clone(&state.active), game)
+    start_run_internal(Some(app), Arc::clone(&state.active), game)
 }
 
-#[tauri::command]
-pub fn stop_dailies(app: AppHandle, state: State<'_, RunnerState>) -> Result<(), String> {
+pub fn stop_dailies_internal(
+    app: Option<&AppHandle>,
+    active_arc: &Arc<Mutex<Option<ActiveRun>>>,
+) -> Result<(), String> {
     let active = {
-        let mut guard = state.active.lock().map_err(|_| "State lock poisoned")?;
+        let mut guard = active_arc.lock().map_err(|_| "State lock poisoned")?;
         guard.take()
     };
 
@@ -1418,17 +1907,23 @@ pub fn stop_dailies(app: AppHandle, state: State<'_, RunnerState>) -> Result<(),
                 .args(["/PID", &run.pid.to_string(), "/T", "/F"])
                 .output();
         }
-        let _ = app.emit(
-            "runner:state",
-            RunnerStateEvent {
-                running: false,
-                game: Some(run.game),
-                exit_code: None,
-                message: Some("Run stopped by user".to_string()),
-            },
-        );
+        let ev = RunnerStateEvent {
+            running: false,
+            game: Some(run.game),
+            exit_code: None,
+            message: Some("Run stopped by user".to_string()),
+        };
+        if let Some(handle) = app {
+            let _ = handle.emit("runner:state", ev.clone());
+        }
+        crate::web_bridge::publish_event("runner:state", &ev);
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn stop_dailies(app: AppHandle, state: State<'_, RunnerState>) -> Result<(), String> {
+    stop_dailies_internal(Some(&app), &state.active)
 }
 
 #[tauri::command]
