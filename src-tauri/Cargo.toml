@@ -3,7 +3,7 @@ name = "halcyon"
 version = "0.1.4"
 description = "Unified Windows gacha launcher and automation hub"
 authors = ["zequen"]
-license = "MIT"
+license = "AGPL-3.0-only"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

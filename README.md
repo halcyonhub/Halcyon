@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-7E97B8?style=flat-square&labelColor=1e1c22" alt="Windows 10/11" />
     <img src="https://img.shields.io/badge/stack-Tauri%20v2%20%C2%B7%20React%2019%20%C2%B7%20Rust-a696d6?style=flat-square&labelColor=1e1c22" alt="Tauri v2 · React 19 · Rust" />
     <a href="./LICENSE">
-      <img src="https://img.shields.io/badge/license-MIT-82be90?style=flat-square&labelColor=1e1c22" alt="MIT License" />
+      <img src="https://img.shields.io/badge/license-AGPL--3.0-82be90?style=flat-square&labelColor=1e1c22" alt="AGPL-3.0 License" />
     </a>
   </p>
 
@@ -149,7 +149,7 @@ Release artifacts are written to:
 
 ## License & Legal
 
-- **Halcyon** is released under the **[MIT License](./LICENSE)**.
+- **Halcyon** is released under the **[GNU Affero General Public License v3.0 (AGPL-3.0)](./LICENSE)**.
 - Third-party bot attributions, open-source library licenses, and game publisher trademark disclaimers are documented in **[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)**.
 
 <p align="center">
