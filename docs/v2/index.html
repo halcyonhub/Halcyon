@@ -1,0 +1,652 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Halcyon — Wake up to finished gacha dailies</title>
+    <meta
+      name="description"
+      content="Halcyon is a cozy, free Windows companion hub that runs your gacha bots, tracks Resin, Trailblaze Power, Battery Charge & 5★ pity, claims daily check-ins, and pings your Discord when done."
+    />
+    <link rel="icon" type="image/svg+xml" href="../halcyon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <!-- Inline Halcyon ringed-planet mark for crisp rendering everywhere -->
+    <svg aria-hidden="true" style="position: absolute; width: 0; height: 0; overflow: hidden" shape-rendering="crispEdges">
+      <defs>
+        <linearGradient id="halcyon-bg" x1="16" y1="1" x2="16" y2="31" gradientUnits="userSpaceOnUse">
+          <stop stop-color="#1d1b23"/>
+          <stop offset="1" stop-color="#100f14"/>
+        </linearGradient>
+        <linearGradient id="halcyon-border" x1="16" y1="1" x2="16" y2="31" gradientUnits="userSpaceOnUse">
+          <stop stop-color="#3c3847"/>
+          <stop offset="1" stop-color="#1d1b23"/>
+        </linearGradient>
+        <radialGradient id="halcyon-glow" cx="15.5" cy="15.5" r="11.5" gradientUnits="userSpaceOnUse">
+          <stop stop-color="#ece7df" stop-opacity="0.16"/>
+          <stop offset="1" stop-color="#ece7df" stop-opacity="0"/>
+        </radialGradient>
+        <symbol id="halcyon-mark" viewBox="0 0 32 32">
+          <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="url(#halcyon-bg)" stroke="url(#halcyon-border)" stroke-width="1.05" shape-rendering="geometricPrecision"/>
+          <circle cx="15.5" cy="15.5" r="11.5" fill="url(#halcyon-glow)" shape-rendering="geometricPrecision"/>
+          <g fill="#eee9e1" opacity="0.48">
+            <rect x="4.32" y="20.64" width="0.96" height="0.96"/><rect x="4.32" y="19.68" width="0.96" height="0.96"/><rect x="4.32" y="18.72" width="0.96" height="0.96"/><rect x="4.32" y="17.76" width="1.92" height="0.96"/>
+            <rect x="6.24" y="16.80" width="0.96" height="0.96"/><rect x="6.24" y="15.84" width="1.92" height="0.96"/><rect x="8.16" y="14.88" width="0.96" height="0.96"/><rect x="9.12" y="13.92" width="1.92" height="0.96"/>
+            <rect x="11.04" y="12.96" width="1.92" height="0.96"/><rect x="12.96" y="12.00" width="1.92" height="0.96"/><rect x="14.88" y="11.04" width="1.92" height="0.96"/><rect x="16.80" y="10.08" width="3.84" height="0.96"/>
+            <rect x="20.64" y="9.12" width="6.72" height="0.96"/><rect x="26.40" y="10.08" width="1.92" height="0.96"/>
+          </g>
+          <g fill="#eee9e1">
+            <rect x="13.36" y="7.60" width="4.86" height="1.02"/>
+            <rect x="11.44" y="8.56" width="7.74" height="1.02"/><rect x="20.08" y="8.56" width="1.02" height="1.02"/>
+            <rect x="10.48" y="9.52" width="9.66" height="1.02"/>
+            <rect x="9.52" y="10.48" width="11.58" height="1.02"/><rect x="22.00" y="10.48" width="1.02" height="1.02"/>
+            <rect x="8.56" y="11.44" width="11.58" height="1.02"/>
+            <rect x="8.56" y="12.40" width="10.62" height="1.02"/><rect x="20.08" y="12.40" width="1.02" height="1.02"/>
+            <rect x="7.60" y="13.36" width="10.62" height="1.02"/><rect x="19.12" y="13.36" width="1.02" height="1.02"/>
+            <rect x="7.60" y="14.32" width="11.58" height="1.02"/><rect x="20.08" y="14.32" width="1.02" height="1.02"/><rect x="22.00" y="14.32" width="1.02" height="1.02"/>
+            <rect x="7.60" y="15.28" width="10.62" height="1.02"/><rect x="19.12" y="15.28" width="1.02" height="1.02"/>
+            <rect x="7.60" y="16.24" width="9.66" height="1.02"/><rect x="18.16" y="16.24" width="1.02" height="1.02"/><rect x="20.08" y="16.24" width="1.02" height="1.02"/>
+            <rect x="7.60" y="17.20" width="6.78" height="1.02"/><rect x="15.28" y="17.20" width="1.02" height="1.02"/><rect x="17.20" y="17.20" width="1.02" height="1.02"/>
+            <rect x="8.56" y="18.16" width="4.86" height="1.02"/><rect x="14.32" y="18.16" width="2.94" height="1.02"/>
+            <rect x="9.52" y="19.12" width="1.02" height="1.02"/><rect x="11.44" y="19.12" width="1.02" height="1.02"/><rect x="13.36" y="19.12" width="1.02" height="1.02"/>
+            <rect x="8.56" y="20.08" width="1.02" height="1.02"/><rect x="10.48" y="20.08" width="1.02" height="1.02"/><rect x="14.32" y="22.00" width="1.02" height="1.02"/>
+            <rect x="27.36" y="10.08" width="1.02" height="2.94"/><rect x="26.40" y="12.00" width="1.02" height="1.98"/>
+            <rect x="25.44" y="13.92" width="1.02" height="1.02"/><rect x="24.48" y="14.88" width="1.02" height="1.02"/>
+            <rect x="22.56" y="15.84" width="1.98" height="1.02"/><rect x="21.60" y="16.80" width="1.98" height="1.02"/>
+            <rect x="19.68" y="17.76" width="1.98" height="1.02"/><rect x="17.76" y="18.72" width="1.98" height="1.02"/>
+            <rect x="15.84" y="19.68" width="1.98" height="1.02"/><rect x="12.00" y="20.64" width="3.90" height="1.02"/>
+            <rect x="4.32" y="21.60" width="8.70" height="1.02"/><rect x="4.32" y="20.64" width="1.02" height="1.02"/>
+          </g>
+        </symbol>
+      </defs>
+    </svg>
+
+    <!-- FLOATING TOP BAR -->
+    <header class="topbar" id="topbar">
+      <div class="container topbar-inner">
+        <a class="brand" href="#top" aria-label="Halcyon home">
+          <svg class="brand-icon" width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><use href="#halcyon-mark"/></svg>
+          <span class="brand-name">Halcyon</span>
+          <span class="brand-pill">v0.1.5.1</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Main navigation">
+          <a href="#games">Games</a>
+          <a href="#features">Companion</a>
+          <a href="#how">How it works</a>
+          <a href="#faq">FAQ</a>
+        </nav>
+
+        <div class="topbar-actions">
+          <a class="nav-github" href="https://github.com/zequen/Halcyon" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a class="btn btn-primary btn-sm nav-dl" href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.1.5.1_x64-setup.exe" target="_blank" rel="noopener noreferrer">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            <span>Download</span>
+          </a>
+          <button type="button" class="burger-btn" id="burger-btn" aria-label="Open menu" aria-expanded="false">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <line x1="4" y1="7" x2="20" y2="7"></line>
+              <line x1="4" y1="12" x2="20" y2="12"></line>
+              <line x1="4" y1="17" x2="20" y2="17"></line>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Mobile menu drawer -->
+      <div class="mobile-menu" id="mobile-menu">
+        <div class="mobile-menu-inner">
+          <div class="container mobile-menu-body">
+            <a href="#games">Supported games</a>
+            <a href="#features">Stamina, pity &amp; routines</a>
+            <a href="#how">How it works</a>
+            <a href="#faq">Common questions</a>
+            <div class="mobile-menu-cta">
+              <a class="btn btn-primary" href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.1.5.1_x64-setup.exe" target="_blank" rel="noopener noreferrer">Download for Windows</a>
+              <a class="btn btn-secondary" href="https://github.com/zequen/Halcyon" target="_blank" rel="noopener noreferrer">GitHub</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main id="top">
+      <!-- BAND 1: FULL-BLEED ILLUSTRATED COZY-DARK GACHA HERO -->
+      <section class="hero" aria-labelledby="hero-heading">
+        <div class="hero-backdrop" aria-hidden="true">
+          <img src="./assets/hero-sky.jpg" alt="" class="hero-art" fetchpriority="high" />
+          <div class="hero-vignette"></div>
+        </div>
+
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <div class="hero-chip">
+              <span class="pulse-dot" aria-hidden="true"></span>
+              <span>Free Windows hub for 6 gacha games</span>
+            </div>
+
+            <h1 id="hero-heading" class="hero-title">
+              Wake up to finished dailies.
+            </h1>
+
+            <p class="hero-desc">
+              Halcyon brings your favorite open-source gacha bots, live stamina bars, 5★ pity counters,
+              and daily check-ins into one calm desktop app — so you can spend your time playing events
+              and story instead of grinding commissions.
+            </p>
+
+            <div class="hero-actions">
+              <a class="btn btn-primary btn-lg" href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.1.5.1_x64-setup.exe" target="_blank" rel="noopener noreferrer">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                <span>Download for Windows</span>
+              </a>
+              <a class="btn btn-secondary btn-lg" href="#games">
+                <span>See supported games</span>
+              </a>
+            </div>
+
+            <p class="hero-trust">
+              Windows 10 &amp; 11 · Free forever · No account required · Keeps all logins on your PC
+            </p>
+          </div>
+
+          <!-- Interactive Player Daily Companion Overlay Card -->
+          <aside class="companion-card" aria-label="Interactive daily stamina and reset preview">
+            <div class="cc-top">
+              <div>
+                <div class="cc-title">Daily check-in &amp; reset</div>
+                <div class="cc-sub" id="hero-reset-sub">Next server reset · Asia (04:00)</div>
+              </div>
+              <div class="region-pills" role="tablist" aria-label="Server region">
+                <button type="button" class="is-on" data-region="asia">Asia</button>
+                <button type="button" data-region="na">NA</button>
+                <button type="button" data-region="eu">EU</button>
+              </div>
+            </div>
+
+            <div class="cc-clock-row">
+              <span class="cc-clock-val mono tabular" id="hero-reset-clock">--:--:--</span>
+              <span class="cc-badge" id="hero-sweep-badge">Ready for 4:00 AM</span>
+            </div>
+
+            <div class="cc-games" id="hero-stamina-list">
+              <!-- Populated & animated by app.js -->
+            </div>
+
+            <div class="cc-footer">
+              <div class="cc-status-text" id="hero-sweep-log">
+                All daily check-ins claimed · 4 of 4
+              </div>
+              <button type="button" class="btn-run" id="hero-run-btn">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
+                <span>Try morning run</span>
+              </button>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- BAND 2: ILLUSTRATED 6-GAME BANNER SHOWCASE -->
+      <section class="section" id="games" aria-labelledby="games-heading">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2 id="games-heading" class="section-title">All your worlds, one cozy desk.</h2>
+              <p class="section-sub">
+                Pick any game below to see what Halcyon automates, tracks, and configures for you — using the
+                community bots you already trust.
+              </p>
+            </div>
+            <div class="section-meta-pill">6 games ready · 2 coming soon</div>
+          </div>
+
+          <!-- 6 Illustrated Game Cards -->
+          <div class="game-grid" id="game-grid" role="tablist" aria-label="Supported games">
+            <!-- Rendered by app.js with real artwork banners -->
+          </div>
+
+          <!-- Selected Game Player Spotlight Panel (Enka / HoYoLAB feel) -->
+          <div class="spotlight-card" id="game-spotlight" aria-live="polite">
+            <!-- Rendered interactively by app.js -->
+          </div>
+
+          <!-- Coming Soon Preview Strip -->
+          <div class="soon-strip">
+            <div class="soon-label">In the works next</div>
+            <div class="soon-list">
+              <div class="soon-item">
+                <img src="./assets/wuwa.jpg" alt="Wuthering Waves" class="soon-thumb" loading="lazy" />
+                <div>
+                  <div class="soon-name">Wuthering Waves</div>
+                  <div class="soon-note">Waveplate tracking &amp; daily automation</div>
+                </div>
+              </div>
+              <div class="soon-item">
+                <img src="./assets/fgo.jpg" alt="Fate/Grand Order" class="soon-thumb" loading="lazy" />
+                <div>
+                  <div class="soon-name">Fate/Grand Order</div>
+                  <div class="soon-note">AP tracker &amp; farming routines</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- BAND 3: EVERYDAY PLAYER COMPANION FEATURES -->
+      <section class="section" id="features" aria-labelledby="features-heading">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2 id="features-heading" class="section-title">Everything you check before logging in.</h2>
+              <p class="section-sub">
+                No more hopping between four companion apps, spreadsheets, and config files. Halcyon keeps
+                stamina, pity, routines, and Discord updates together.
+              </p>
+            </div>
+          </div>
+
+          <div class="bento">
+            <!-- Feature 1: Pity, Endgame & 1-Click Check-ins -->
+            <article class="feature-card feature-wide">
+              <div class="feature-copy">
+                <span class="feature-tag" style="--tag-color: var(--gold)">Pity &amp; endgame tracker</span>
+                <h3>Never lose track of your pulls or Abyss timers.</h3>
+                <p>
+                  Watch your 5★ and S-Rank pity climb toward soft pity, keep an eye on 9 endgame reset timers
+                  across 4 games, auto-claim HoYoLAB &amp; SKPort daily check-ins, and redeem livestream promo
+                  codes in one click.
+                </p>
+
+                <div class="mini-tabs" role="tablist" aria-label="Pity preview game">
+                  <button type="button" class="is-on" data-pity-game="genshin">Genshin</button>
+                  <button type="button" data-pity-game="hsr">Star Rail</button>
+                  <button type="button" data-pity-game="zzz">ZZZ</button>
+                </div>
+              </div>
+
+              <div class="feature-stage">
+                <div class="pity-panel" id="pity-panel">
+                  <!-- Rendered interactively by app.js -->
+                </div>
+                <div class="checkin-bar">
+                  <div>
+                    <div class="checkin-title">Daily web check-ins &amp; redeem codes</div>
+                    <div class="checkin-sub" id="checkin-status">HoYoLAB + SKPort · Ready to claim</div>
+                  </div>
+                  <button type="button" class="btn-soft" id="checkin-btn">Claim all (4)</button>
+                </div>
+              </div>
+            </article>
+
+            <!-- Feature 2: Smart Visual Schedules (Resin Slider) -->
+            <article class="feature-card">
+              <div class="feature-copy">
+                <span class="feature-tag" style="--tag-color: var(--sage)">Smart routines</span>
+                <h3>Only run a game when its stamina is ready.</h3>
+                <p>
+                  Build simple drag-and-drop routines with real rules — like skipping Genshin when Resin is
+                  under 160, farming a specific domain on Sundays, or putting your PC to sleep after the last
+                  game finishes.
+                </p>
+              </div>
+
+              <div class="routine-demo">
+                <div class="rd-slider-row">
+                  <label for="resin-demo-slider">Test with Resin:</label>
+                  <input type="range" id="resin-demo-slider" min="20" max="200" value="176" />
+                  <span class="mono tabular rd-val" id="resin-demo-val">176 / 200</span>
+                </div>
+
+                <div class="rd-steps">
+                  <div class="rd-step is-done">
+                    <span class="rd-dot"></span>
+                    <div>
+                      <strong>4:00 AM daily schedule</strong>
+                      <span>Wakes up cleanly and checks live stamina first</span>
+                    </div>
+                  </div>
+                  <div class="rd-step" id="rd-step-gi">
+                    <span class="rd-dot"></span>
+                    <div>
+                      <strong id="rd-gi-title">Run Genshin Impact (Whimsy Domain)</strong>
+                      <span id="rd-gi-desc">Resin is 176 (≥ 160) — spending 4 condensed runs</span>
+                    </div>
+                    <span class="rd-pill" id="rd-gi-pill">Will run</span>
+                  </div>
+                  <div class="rd-step is-done">
+                    <span class="rd-dot"></span>
+                    <div>
+                      <strong>Run Star Rail → ZZZ → Put PC to sleep</strong>
+                      <span>Shows a 30-second cancelable countdown; skips sleep if anything errors</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            <!-- Feature 3: Discord Completion Cards + Phone Peek -->
+            <article class="feature-card">
+              <div class="feature-copy">
+                <span class="feature-tag" style="--tag-color: var(--violet)">Discord &amp; phone check-in</span>
+                <h3>Wake up to a clean Discord summary.</h3>
+                <p>
+                  Get a quiet Discord card with completion screenshots and run times as soon as your dailies
+                  wrap up — or peek at your PC screen and start a run straight from your phone over private
+                  Tailscale.
+                </p>
+              </div>
+
+              <div class="discord-mock">
+                <div class="dc-header">
+                  <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true"><use href="#halcyon-mark"/></svg>
+                  <div>
+                    <div class="dc-bot-row">
+                      <span class="dc-name">Halcyon</span>
+                      <span class="dc-app-tag">APP</span>
+                      <span class="dc-time">Today at 4:14 AM</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="dc-embed">
+                  <div class="dc-embed-title">Morning dailies finished · 3 of 3 games</div>
+                  <div class="dc-embed-grid">
+                    <div>
+                      <span class="dc-k">Genshin Impact</span>
+                      <span class="dc-v">✓ 3m 42s · 160 Resin spent</span>
+                    </div>
+                    <div>
+                      <span class="dc-k">Honkai: Star Rail</span>
+                      <span class="dc-v">✓ 4m 18s · 240 Power spent</span>
+                    </div>
+                    <div>
+                      <span class="dc-k">Zenless Zone Zero</span>
+                      <span class="dc-v">✓ 3m 42s · Coffee + Scratch + HIA</span>
+                    </div>
+                    <div>
+                      <span class="dc-k">End action</span>
+                      <span class="dc-v">PC put to sleep safely</span>
+                    </div>
+                  </div>
+                  <div class="dc-thumbs">
+                    <div class="dc-thumb">
+                      <img src="./assets/genshin.jpg" alt="Genshin completion capture preview" loading="lazy" />
+                      <span>Genshin · 4:04 AM</span>
+                    </div>
+                    <div class="dc-thumb">
+                      <img src="./assets/hsr.jpg" alt="Star Rail completion capture preview" loading="lazy" />
+                      <span>Star Rail · 4:09 AM</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            <!-- Feature 4: Safety & Peace of Mind -->
+            <article class="feature-card feature-wide feature-trust">
+              <div class="trust-intro">
+                <span class="feature-tag" style="--tag-color: var(--periwinkle)">Peace of mind</span>
+                <h3>Built for safety, never touches game files.</h3>
+                <p>
+                  Halcyon never patches games, injects DLLs, or sends your accounts to a server. It simply
+                  launches the trusted open-source vision bots you already know and keeps your setup tidy.
+                </p>
+              </div>
+              <div class="trust-pillars">
+                <div class="trust-pillar">
+                  <strong>No memory injection</strong>
+                  <p>Screen-reading community bots only — anti-cheat and game binaries stay completely untouched.</p>
+                </div>
+                <div class="trust-pillar">
+                  <strong>Auto-backup before runs</strong>
+                  <p>Routine tweaks are snapshotted first and restored cleanly on exit, even after a power outage.</p>
+                </div>
+                <div class="trust-pillar">
+                  <strong>Your logins stay local</strong>
+                  <p>Cookies, tokens, and screenshots live only on your PC. Backups strip secrets automatically.</p>
+                </div>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- BAND 4: 3-STEP QUICK START -->
+      <section class="section" id="how" aria-labelledby="how-heading">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2 id="how-heading" class="section-title">Set up once in three minutes.</h2>
+              <p class="section-sub">
+                No editing messy YAML files by hand — Halcyon walks you through connecting your games on first launch.
+              </p>
+            </div>
+          </div>
+
+          <ol class="steps-grid">
+            <li class="step-card">
+              <span class="step-num mono">1</span>
+              <h3>Install &amp; auto-detect</h3>
+              <p>
+                Open Halcyon on Windows. It automatically finds games and bots you already have installed — or
+                downloads missing community bots in one click.
+              </p>
+            </li>
+            <li class="step-card">
+              <span class="step-num mono">2</span>
+              <h3>Pick your farming stages</h3>
+              <p>
+                Choose your Genshin artifact domain, Star Rail Cavern of Corrosion, or ZZZ HIA stage from a
+                searchable picker and set your preferred daily run time.
+              </p>
+            </li>
+            <li class="step-card">
+              <span class="step-num mono">3</span>
+              <h3>Sleep in, play the fun parts</h3>
+              <p>
+                Halcyon clears your dailies, saves completion screenshots, claims web check-ins, and pings your
+                Discord so you only log in for story, pulls, and events.
+              </p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <!-- BAND 5: FRIENDLY PLAYER FAQ -->
+      <section class="section" id="faq" aria-labelledby="faq-heading">
+        <div class="container faq-layout">
+          <div class="faq-head">
+            <h2 id="faq-heading" class="section-title">Questions players ask first.</h2>
+            <p class="section-sub">
+              Honest, plain answers about safety, privacy, and how Halcyon works with your games.
+            </p>
+          </div>
+
+          <div class="faq-list" id="faq-list">
+            <div class="faq-item" data-open="true">
+              <button type="button" class="faq-btn" aria-expanded="true">
+                <span>Will Halcyon modify my game files or trigger anti-cheat?</span>
+                <span class="faq-plus" aria-hidden="true">+</span>
+              </button>
+              <div class="faq-panel">
+                <div class="faq-panel-inner">
+                  <p>
+                    <strong>No.</strong> Halcyon never patches binaries, injects code into game memory, or bypasses
+                    anti-cheat. It is a clean Windows launcher that manages trusted open-source computer-vision bots
+                    (like BetterGI, March7thAssistant, OneDragon, and MAA) and checks official companion pages for
+                    stamina and endgame timers.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div class="faq-item" data-open="false">
+              <button type="button" class="faq-btn" aria-expanded="false">
+                <span>Is Halcyon really free, or is there a subscription later?</span>
+                <span class="faq-plus" aria-hidden="true">+</span>
+              </button>
+              <div class="faq-panel">
+                <div class="faq-panel-inner">
+                  <p>
+                    <strong>100% free and open source forever</strong> under the AGPL-3.0 license. There are no
+                    premium tiers, no paywalled games, no accounts to register, and no cloud servers to pay for.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div class="faq-item" data-open="false">
+              <button type="button" class="faq-btn" aria-expanded="false">
+                <span>Can I use Halcyon if I only play one or two of these games?</span>
+                <span class="faq-plus" aria-hidden="true">+</span>
+              </button>
+              <div class="faq-panel">
+                <div class="faq-panel-inner">
+                  <p>
+                    Yes! You pick exactly which games you play during setup (and can hide or add games anytime).
+                    Even if you only play Genshin or Star Rail, you still get the searchable domain picker, live
+                    stamina &amp; pity tracking, auto check-ins, and Discord run summaries.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div class="faq-item" data-open="false">
+              <button type="button" class="faq-btn" aria-expanded="false">
+                <span>What happens if a game updates or a bot gets stuck overnight?</span>
+                <span class="faq-plus" aria-hidden="true">+</span>
+              </button>
+              <div class="faq-panel">
+                <div class="faq-panel-inner">
+                  <p>
+                    Halcyon checks for bot updates automatically, snaps a screenshot when a run ends, and restores
+                    your original bot config even if your PC restarts mid-run. If any game fails, Halcyon cancels
+                    any scheduled PC sleep/shutdown action and logs exactly what happened so you can see it in the morning.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div class="faq-item" data-open="false">
+              <button type="button" class="faq-btn" aria-expanded="false">
+                <span>How does checking or starting runs from my phone work?</span>
+                <span class="faq-plus" aria-hidden="true">+</span>
+              </button>
+              <div class="faq-panel">
+                <div class="faq-panel-inner">
+                  <p>
+                    Halcyon pairs with <strong>Tailscale</strong> (free for personal use) to open a private HTTPS
+                    page that only your own devices can reach — no router port forwarding and no third-party servers.
+                    Save it to your iPhone or Android home screen to peek your monitor, trigger a routine, or stop a run.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- BAND 6: STARLIT OBSERVATORY DOWNLOAD FINALE -->
+      <section class="finale" id="download" aria-labelledby="download-heading">
+        <div class="finale-bg" aria-hidden="true">
+          <img src="./assets/hero-sky.jpg" alt="" class="finale-art" loading="lazy" />
+          <div class="finale-scrim"></div>
+        </div>
+
+        <div class="container finale-inner">
+          <svg width="52" height="52" viewBox="0 0 32 32" style="border-radius: 13px" aria-hidden="true"><use href="#halcyon-mark"/></svg>
+          <h2 id="download-heading" class="finale-title">Skip the chore. Keep the fun.</h2>
+          <p class="finale-desc">
+            Download Halcyon for Windows, connect your games in a couple minutes, and let tomorrow's dailies
+            finish themselves.
+          </p>
+          <div class="finale-actions">
+            <a class="btn btn-primary btn-lg" href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.1.5.1_x64-setup.exe" target="_blank" rel="noopener noreferrer">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span>Download Halcyon v0.1.5.1</span>
+            </a>
+            <a class="btn btn-secondary btn-lg" href="https://github.com/zequen/Halcyon/releases/latest" target="_blank" rel="noopener noreferrer">
+              <span>Release notes &amp; MSI</span>
+            </a>
+          </div>
+          <p class="finale-meta">
+            9.5 MB Windows installer (x64) · Open source (AGPL-3.0) · Built with Tauri &amp; React
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <!-- CLEAN FOOTER -->
+    <footer class="footer">
+      <div class="container footer-top">
+        <div class="footer-brand">
+          <a class="brand" href="#top">
+            <svg class="brand-icon" width="24" height="24" viewBox="0 0 32 32" aria-hidden="true"><use href="#halcyon-mark"/></svg>
+            <span class="brand-name">Halcyon</span>
+          </a>
+          <p>
+            A calm, open-source Windows hub for everyday gacha players. Not affiliated with HoYoverse,
+            Hypergryph, Gryphline, or Shift Up.
+          </p>
+        </div>
+
+        <div class="footer-links">
+          <div>
+            <h4>Explore</h4>
+            <ul>
+              <li><a href="#games">Supported games</a></li>
+              <li><a href="#features">Companion tools</a></li>
+              <li><a href="#how">How it works</a></li>
+              <li><a href="../">Classic site view</a></li>
+            </ul>
+          </div>
+          <div>
+            <h4>Community Bots</h4>
+            <ul>
+              <li><a href="https://github.com/babalae/better-genshin-impact" target="_blank" rel="noopener noreferrer">BetterGI</a></li>
+              <li><a href="https://github.com/moesnow/March7thAssistant" target="_blank" rel="noopener noreferrer">March7thAssistant</a></li>
+              <li><a href="https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon" target="_blank" rel="noopener noreferrer">OneDragon</a></li>
+              <li><a href="https://github.com/MaaAssistantArknights/MaaAssistantArknights" target="_blank" rel="noopener noreferrer">MAA &amp; MaaEnd</a></li>
+            </ul>
+          </div>
+          <div>
+            <h4>Project</h4>
+            <ul>
+              <li><a href="https://github.com/zequen/Halcyon" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+              <li><a href="https://github.com/zequen/Halcyon/releases" target="_blank" rel="noopener noreferrer">Releases</a></li>
+              <li><a href="https://github.com/zequen/Halcyon/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0 License</a></li>
+              <li><a href="https://github.com/zequen/Halcyon/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">Third-party notices</a></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="container footer-bottom">
+        <span>© 2026 Halcyon · Independent open-source project</span>
+        <a href="#top">Back to top ↑</a>
+      </div>
+    </footer>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>
