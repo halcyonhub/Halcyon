@@ -1,9 +1,9 @@
 /* ==========================================================================
    HALCYON — Interactive Gacha Companion Website
-   Procedural Bayer Starfield Hero, Morphing Nav, Scroll Choreography,
-   Official 6-Game Responsive Master-Detail, Interactive Visual Routine
-   Workbench + Docked Inspector, Web Check-ins & Redeem Codes, Pity/Endgame,
-   Discord/Tailscale Preview, and Bayer 8x8 Rising Ringed Planet.
+   Zero-Teardown GPU Motion, Rolling Odometer Clock, Gliding Game Dock +
+   Dual-Layer Cinema Spotlight, Inline Expandable Visual Routine Workbench,
+   Interactive Pity +10 Sandbox, Tap-to-Claim SVG Checkmarks, Multi-Frame
+   Phone Peek, Choreographed Performance Metrics, and Bayer 8x8 Canvases.
    ========================================================================== */
 
 (() => {
@@ -12,20 +12,69 @@
      ======================================================================== */
   const RELEASE_MODE = "unreleased"; // "unreleased" | "released"
 
-  const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reducedMotionMQ = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let prefersReducedMotion = reducedMotionMQ.matches;
+  const reducedMotionListeners = [];
+  if (typeof reducedMotionMQ.addEventListener === "function") {
+    reducedMotionMQ.addEventListener("change", (e) => {
+      prefersReducedMotion = e.matches;
+      reducedMotionListeners.forEach((fn) => fn(prefersReducedMotion));
+    });
+  }
+
   document.documentElement.classList.add("has-reveal");
 
-  /* Cozy Dark Toast Helper */
+  const CHECK_SVG = `<svg class="rw-check-svg" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.4L5.6 10.4L11.5 3.8"/></svg>`;
+  const HERO_CHECK_SVG = `<svg class="cc-state-check" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.4L5.6 10.4L11.5 3.8"/></svg>`;
+
+  /* Cozy Dark Floating Toast (Sonner-style hover & tab-hidden pause) */
   const toastEl = document.getElementById("site-toast");
   let toastTimer = null;
+  let toastRemaining = 0;
+  let toastStartedAt = 0;
+  let toastPaused = false;
+
+  function scheduleToastHide(ms) {
+    window.clearTimeout(toastTimer);
+    toastRemaining = ms;
+    toastStartedAt = performance.now();
+    toastTimer = window.setTimeout(() => {
+      if (toastEl) toastEl.classList.remove("is-visible");
+      toastRemaining = 0;
+    }, ms);
+  }
+
+  function pauseToast() {
+    if (!toastTimer || toastPaused) return;
+    toastPaused = true;
+    window.clearTimeout(toastTimer);
+    toastTimer = null;
+    toastRemaining = Math.max(400, toastRemaining - (performance.now() - toastStartedAt));
+  }
+
+  function resumeToast() {
+    if (!toastPaused || toastRemaining <= 0) return;
+    toastPaused = false;
+    if (toastEl && toastEl.classList.contains("is-visible")) {
+      scheduleToastHide(toastRemaining);
+    }
+  }
+
+  if (toastEl) {
+    toastEl.addEventListener("pointerenter", pauseToast);
+    toastEl.addEventListener("pointerleave", resumeToast);
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) pauseToast();
+    else resumeToast();
+  });
+
   function showToast(message) {
     if (!toastEl) return;
     toastEl.innerHTML = `<span class="site-toast-dot" aria-hidden="true"></span><span>${message}</span>`;
     toastEl.classList.add("is-visible");
-    window.clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => {
-      toastEl.classList.remove("is-visible");
-    }, 3400);
+    toastPaused = false;
+    scheduleToastHide(3400);
   }
 
   /* Apply Release Mode to Install Buttons & Halcyon Repo Links */
@@ -57,7 +106,7 @@
         el.addEventListener("click", (e) => {
           e.preventDefault();
           if (role === "install") {
-            showToast("Halcyon isn't released yet — Windows installer coming soon.");
+            showToast("Halcyon isn't released yet. Windows installer coming soon.");
           } else if (role === "releases") {
             showToast("Public releases & MSI builds will appear here at launch.");
           } else {
@@ -93,7 +142,7 @@
   }
 
   /* ========================================================================
-     1. STICKY TOPBAR, SCROLL-SPY & MORPHING HAMBURGER-TO-X MENU
+     1. STICKY TOPBAR, IO SCROLL-SPY & MORPHING HAMBURGER-TO-X MENU
      ======================================================================== */
   const topbar = document.getElementById("topbar");
   const burgerBtn = document.getElementById("burger-btn");
@@ -108,7 +157,12 @@
     topbar.classList.toggle("is-open", open);
     burgerBtn.setAttribute("aria-expanded", String(open));
     burgerBtn.setAttribute("aria-label", open ? "Close menu" : "Open menu");
+    if (mobileMenu) {
+      mobileMenu.inert = !open;
+    }
   }
+
+  if (mobileMenu) mobileMenu.inert = true;
 
   if (burgerBtn) {
     burgerBtn.addEventListener("click", () => {
@@ -125,34 +179,80 @@
   });
 
   const heroCanvasEl = document.getElementById("hero-sky-canvas");
+  let scrollRafPending = false;
 
-  function onScroll() {
+  function applyScrollFrame() {
+    scrollRafPending = false;
     const y = window.scrollY;
     if (topbar) {
       topbar.classList.toggle("is-top", y < 20);
     }
-    if (heroCanvasEl && !prefersReducedMotion && y < 900) {
+    if (heroCanvasEl && !prefersReducedMotion && y < 960) {
       heroCanvasEl.style.transform = `translate3d(0, ${(y * 0.14).toFixed(1)}px, 0)`;
     }
-
-    let activeId = "";
-    for (const sec of spySections) {
-      if (sec.getBoundingClientRect().top <= window.innerHeight * 0.36) {
-        activeId = sec.id;
-      }
+    if (y < 240) {
+      navLinks.forEach((a) => a.classList.remove("is-current"));
     }
-    navLinks.forEach((a) => {
-      a.classList.toggle("is-current", activeId !== "" && a.getAttribute("href") === `#${activeId}`);
-    });
   }
-  onScroll();
+
+  function onScroll() {
+    if (scrollRafPending) return;
+    scrollRafPending = true;
+    requestAnimationFrame(applyScrollFrame);
+  }
+  applyScrollFrame();
   window.addEventListener("scroll", onScroll, { passive: true });
 
+  /* IntersectionObserver-based Scroll-Spy (zero per-scroll getBoundingClientRect) */
+  if ("IntersectionObserver" in window && spySections.length) {
+    const visibleMap = new Map();
+    const spyIO = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          visibleMap.set(entry.target.id, entry.isIntersecting);
+        });
+        let activeId = "";
+        for (const sec of spySections) {
+          if (visibleMap.get(sec.id)) {
+            activeId = sec.id;
+            break;
+          }
+        }
+        if (window.scrollY < 240) activeId = "";
+        navLinks.forEach((a) => {
+          a.classList.toggle("is-current", activeId !== "" && a.getAttribute("href") === `#${activeId}`);
+        });
+      },
+      { rootMargin: "-25% 0px -55% 0px", threshold: 0 }
+    );
+    spySections.forEach((sec) => spyIO.observe(sec));
+  }
+
   /* ========================================================================
-     2. APPLE-STYLE PROGRESSIVE SCROLL REVEALS & BAR ANIMATIONS
+     2. PROGRESSIVE SCROLL REVEALS, CHOREOGRAPHED PERF BARS & CTA GLOW GUARD
      ======================================================================== */
   const revealEls = Array.from(document.querySelectorAll(".reveal"));
-  const perfBarsEl = document.getElementById("perf-bars");
+  const perfBlocks = Array.from(document.querySelectorAll(".perf-bar-block"));
+  const glowCtaEl = document.querySelector(".glow-cta-wrap");
+
+  function animateMetricCount(el) {
+    const target = Number(el.getAttribute("data-count-to"));
+    const suffix = el.getAttribute("data-count-suffix") || "";
+    if (!Number.isFinite(target) || prefersReducedMotion) {
+      el.textContent = `${target.toFixed(1)}${suffix}`;
+      return;
+    }
+    const start = performance.now();
+    const duration = 480;
+    function tick(now) {
+      const p = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - p, 3);
+      el.textContent = `${(target * eased).toFixed(1)}${suffix}`;
+      if (p < 1) requestAnimationFrame(tick);
+      else el.textContent = `${target.toFixed(1)}${suffix}`;
+    }
+    requestAnimationFrame(tick);
+  }
 
   if (!prefersReducedMotion && "IntersectionObserver" in window) {
     const revealIO = new IntersectionObserver(
@@ -168,21 +268,32 @@
     );
     revealEls.forEach((el) => revealIO.observe(el));
 
-    if (perfBarsEl) {
-      const barsIO = new IntersectionObserver(
+    const perfIO = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const block = entry.target;
+          block.classList.add("is-block-in");
+          const statEl = block.querySelector("[data-count-to]");
+          if (statEl) animateMetricCount(statEl);
+          perfIO.unobserve(block);
+        }
+      },
+      { threshold: 0.22 }
+    );
+    perfBlocks.forEach((b) => perfIO.observe(b));
+
+    if (glowCtaEl) {
+      new IntersectionObserver(
         (entries) => {
-          if (entries[0]?.isIntersecting) {
-            perfBarsEl.classList.add("is-bars-in");
-            barsIO.unobserve(perfBarsEl);
-          }
+          glowCtaEl.classList.toggle("is-in-view", Boolean(entries[0]?.isIntersecting));
         },
-        { threshold: 0.18 }
-      );
-      barsIO.observe(perfBarsEl);
+        { threshold: 0.05 }
+      ).observe(glowCtaEl);
     }
   } else {
     revealEls.forEach((el) => el.classList.add("is-in"));
-    if (perfBarsEl) perfBarsEl.classList.add("is-bars-in");
+    perfBlocks.forEach((b) => b.classList.add("is-block-in"));
   }
 
   /* ========================================================================
@@ -193,17 +304,16 @@
     const thumb = container.querySelector(".seg-thumb");
     const active = container.querySelector("button.is-on");
     if (!thumb || !active) return;
-    if (instant) thumb.classList.add("is-instant");
+    if (instant || prefersReducedMotion) thumb.classList.add("is-instant");
     thumb.style.width = `${active.offsetWidth}px`;
     thumb.style.transform = `translate3d(${active.offsetLeft}px, 0, 0)`;
-    if (instant) {
+    if (instant || prefersReducedMotion) {
       requestAnimationFrame(() => thumb.classList.remove("is-instant"));
     }
   }
 
-  const segControls = Array.from(document.querySelectorAll(".seg-control"));
   function syncAllSegControls() {
-    segControls.forEach((c) => positionSegThumb(c, true));
+    document.querySelectorAll(".seg-control").forEach((c) => positionSegThumb(c, true));
   }
   syncAllSegControls();
   window.addEventListener("resize", syncAllSegControls);
@@ -212,80 +322,61 @@
   }
 
   /* ========================================================================
-     3B. NON-UNIFORM ORGANIC BAYER 8x8 DITHERED PAGE ATMOSPHERE
+     3B. PRE-BAKED ORGANIC BAYER 8x8 DITHERED PAGE ATMOSPHERE (GPU TRANSLATE)
      ======================================================================== */
   const pageDitherEl = document.getElementById("page-dither-canvas");
   if (pageDitherEl) {
     const pctx = pageDitherEl.getContext("2d", { alpha: true });
     const pbuf = document.createElement("canvas");
     const pbctx = pbuf.getContext("2d", { alpha: true });
+    const heroSectionEl = document.querySelector(".hero");
     const CELL = 3;
-    let pw = 0, ph = 0, pgw = 1, pgh = 1;
-    let pImg = null, pData = null;
-    let pendingScrollDraw = false;
+    let ditherScrollPending = false;
+    let heroBottomY = 640;
 
-    function resizePageDither() {
-      pw = Math.max(1, window.innerWidth);
-      ph = Math.max(1, window.innerHeight);
+    function bakePageDither() {
+      const pw = Math.max(1, window.innerWidth);
+      const ph = Math.max(1, Math.round(window.innerHeight * 1.4));
       pageDitherEl.width = pw;
       pageDitherEl.height = ph;
-      pgw = Math.max(1, Math.ceil(pw / CELL));
-      pgh = Math.max(1, Math.ceil(ph / CELL));
+      pageDitherEl.style.height = `${ph}px`;
+      heroBottomY = heroSectionEl ? heroSectionEl.offsetTop + heroSectionEl.offsetHeight : 640;
+
+      const pgw = Math.max(1, Math.ceil(pw / CELL));
+      const pgh = Math.max(1, Math.ceil(ph / CELL));
       pbuf.width = pgw;
       pbuf.height = pgh;
-      pImg = pbctx.createImageData(pgw, pgh);
-      pData = pImg.data;
-      drawPageDither(prefersReducedMotion ? 0 : window.scrollY);
-    }
-
-    const heroSectionEl = document.querySelector(".hero");
-
-    function drawPageDither(scrollY) {
-      if (!pImg || !pData || !pctx || !pbctx) return;
-      const sy = scrollY * 0.00055;
-      const heroBottom = heroSectionEl ? heroSectionEl.offsetTop + heroSectionEl.offsetHeight : 640;
+      const pImg = pbctx.createImageData(pgw, pgh);
+      const pData = pImg.data;
       let idx = 0;
 
       for (let gy = 0; gy < pgh; gy++) {
-        const docY = gy * CELL + scrollY;
-        const heroClear = Math.max(0, Math.min(1, (docY - heroBottom) / 220));
-        if (heroClear <= 0.001) {
-          for (let gx = 0; gx < pgw; gx++, idx += 4) {
-            pData[idx] = 0; pData[idx + 1] = 0; pData[idx + 2] = 0; pData[idx + 3] = 0;
-          }
-          continue;
-        }
         const ny = gy / Math.max(1, pgh - 1);
-        const wy = ny * 2.25 + sy;
+        const wy = ny * 3.1;
         const bRow = (gy & 7) << 3;
+        const edgeFade = Math.min(1, gy / 18, (pgh - 1 - gy) / 18);
 
         for (let gx = 0; gx < pgw; gx++, idx += 4) {
           const nx = gx / Math.max(1, pgw - 1);
           const wx = nx * 2.6;
           const bayer = (BAYER8[bRow + (gx & 7)] + 0.5) / 64;
 
-          // Domain-warped organic drift (non-uniform flowing wisps, large quiet dark voids)
           const warpX = Math.sin(wy * 1.7 + wx * 0.9) * 0.55 + Math.cos(wy * 2.9 - wx * 1.4) * 0.25;
           const warpY = Math.cos(wx * 1.5 - wy * 1.2) * 0.5 + Math.sin(wx * 2.6 + wy * 1.8) * 0.22;
           const u = wx + warpX;
           const v = wy + warpY;
 
-          // Asymmetric flowing ridge + secondary whisper pocket
           const ridgeA = Math.sin(u * 1.65 - v * 1.35) * Math.cos(v * 1.25 + u * 0.75);
           const ridgeB = Math.sin(u * 3.1 + v * 2.4 + 1.1) * 0.38;
           const cloud = ridgeA * 0.72 + ridgeB;
 
-          // Subtle curved orbital contour sweeping along page flanks
           const ox = nx - 0.88;
-          const oy = (ny + sy * 0.45) - 0.52;
+          const oy = ny - 0.52;
           const oDist = Math.hypot(ox * 1.25, oy * 0.85);
           const orbitalArc = Math.exp(-Math.pow((oDist - 0.64) / 0.14, 2)) * 0.32;
-
-          // Keep center reading lane calmer than outer flanks
           const centerCalm = 0.62 + 0.38 * Math.min(1, Math.abs(nx - 0.5) * 1.9);
 
-          // Smooth non-uniform density — starts strictly below the hero banner with zero hard contour edges
-          const raw = (cloud * 0.48 + orbitalArc - 0.16) * centerCalm * heroClear;
+          const raw = (cloud * 0.48 + orbitalArc - 0.16) * centerCalm * edgeFade;
           const density = Math.max(0, Math.min(0.68, raw));
 
           if (density > bayer * 0.85) {
@@ -295,11 +386,6 @@
             pData[idx + 1] = Math.round(138 + warmMix * 58 + tLum * 16);
             pData[idx + 2] = Math.round(166 - warmMix * 10 + tLum * 18);
             pData[idx + 3] = Math.round(16 + tLum * 26);
-          } else {
-            pData[idx] = 0;
-            pData[idx + 1] = 0;
-            pData[idx + 2] = 0;
-            pData[idx + 3] = 0;
           }
         }
       }
@@ -308,41 +394,47 @@
       pctx.clearRect(0, 0, pw, ph);
       pctx.imageSmoothingEnabled = false;
       pctx.drawImage(pbuf, 0, 0, pgw, pgh, 0, 0, pgw * CELL, pgh * CELL);
+      syncDitherTransform();
+    }
+
+    function syncDitherTransform() {
+      ditherScrollPending = false;
+      const y = window.scrollY;
+      const vis = Math.max(0, Math.min(1, (y + window.innerHeight * 0.35 - heroBottomY) / 260));
+      pageDitherEl.style.opacity = vis.toFixed(3);
+      if (!prefersReducedMotion) {
+        const drift = -(y * 0.08) % (window.innerHeight * 0.35);
+        pageDitherEl.style.transform = `translate3d(0, ${drift.toFixed(1)}px, 0)`;
+      }
     }
 
     let pdResizeTimer = null;
     window.addEventListener("resize", () => {
       window.clearTimeout(pdResizeTimer);
-      pdResizeTimer = window.setTimeout(resizePageDither, 90);
+      pdResizeTimer = window.setTimeout(bakePageDither, 110);
     });
-
-    if (!prefersReducedMotion) {
-      window.addEventListener(
-        "scroll",
-        () => {
-          if (pendingScrollDraw) return;
-          pendingScrollDraw = true;
-          requestAnimationFrame(() => {
-            pendingScrollDraw = false;
-            drawPageDither(window.scrollY);
-          });
-        },
-        { passive: true }
-      );
-    }
-    resizePageDither();
+    window.addEventListener(
+      "scroll",
+      () => {
+        if (ditherScrollPending) return;
+        ditherScrollPending = true;
+        requestAnimationFrame(syncDitherTransform);
+      },
+      { passive: true }
+    );
+    bakePageDither();
   }
 
   /* ========================================================================
-     4. PROCEDURAL HERO STARFIELD + BAYER 8x8 FALLOFF CANVAS
+     4. PROCEDURAL HERO STARFIELD + CACHED STATIC BAYER SKY (CPU >95% LOWER)
      ======================================================================== */
   if (heroCanvasEl) {
     const hctx = heroCanvasEl.getContext("2d", { alpha: true });
-    const hbuf = document.createElement("canvas");
-    const hbctx = hbuf.getContext("2d", { alpha: true });
+    const staticCanvas = document.createElement("canvas");
+    const sctx = staticCanvas.getContext("2d", { alpha: true });
     const PIXEL = 3;
-    let hw = 0, hh = 0, hgw = 1, hgh = 1;
-    let hImg = null, hData = null;
+    let hw = 0, hh = 0;
+    let twinklers = [];
     let hRaf = 0, hInView = true, hLast = 0;
 
     function resizeHeroSky() {
@@ -351,28 +443,19 @@
       hh = Math.max(1, Math.floor(rect.height));
       heroCanvasEl.width = hw;
       heroCanvasEl.height = hh;
-      hgw = Math.max(1, Math.ceil(hw / PIXEL));
-      hgh = Math.max(1, Math.ceil(hh / PIXEL));
-      hbuf.width = hgw;
-      hbuf.height = hgh;
-      hImg = hbctx.createImageData(hgw, hgh);
-      hData = hImg.data;
-      drawHeroSky(performance.now(), true);
-    }
+      staticCanvas.width = hw;
+      staticCanvas.height = hh;
 
-    function drawHeroSky(now, forceOnce = false) {
-      if (!hImg || !hData || !hctx || !hbctx) return;
-      if (!forceOnce && (!hInView || document.hidden)) {
-        hRaf = 0;
-        return;
-      }
-      if (!forceOnce && !prefersReducedMotion && now - hLast < 60) {
-        hRaf = requestAnimationFrame((ts) => drawHeroSky(ts, false));
-        return;
-      }
-      hLast = now;
+      const hgw = Math.max(1, Math.ceil(hw / PIXEL));
+      const hgh = Math.max(1, Math.ceil(hh / PIXEL));
+      const buf = document.createElement("canvas");
+      buf.width = hgw;
+      buf.height = hgh;
+      const bctx = buf.getContext("2d", { alpha: true });
+      const img = bctx.createImageData(hgw, hgh);
+      const data = img.data;
+      twinklers = [];
 
-      const t = prefersReducedMotion ? 1.5 : now * 0.001;
       let p = 0;
       for (let gy = 0; gy < hgh; gy++) {
         const ny = gy / hgh;
@@ -386,7 +469,6 @@
           const s = hash2(gx + 17, gy + 31);
 
           let r = 0, g = 0, b = 0, a = 0;
-
           const arch = Math.exp(-Math.pow((nx - 0.68) / 0.42, 2)) * horizonGlow * fadeOut;
           if (arch > bayer * 0.65) {
             r = 166; g = 158; b = 192; a = 24;
@@ -394,31 +476,66 @@
 
           if (ny < 0.86) {
             if (s > 0.9964) {
-              const tw = 0.45 + 0.55 * Math.sin(t * (0.9 + (s - 0.996) * 420) + s * 900);
               const warm = hash2(gx + 99, gy + 5) > 0.55;
-              r = warm ? 236 : 196;
-              g = warm ? 225 : 206;
-              b = warm ? 202 : 228;
-              a = Math.round((85 + tw * 135) * fadeOut);
+              twinklers.push({
+                x: gx * PIXEL,
+                y: gy * PIXEL,
+                rgb: warm ? "236,225,202" : "196,206,228",
+                speed: 0.9 + (s - 0.996) * 420,
+                phase: s * 900,
+                fadeOut,
+              });
             } else if (s > 0.9918) {
               r = 198; g = 194; b = 204;
               a = Math.round(42 * fadeOut);
             }
           }
 
-          hData[p] = r;
-          hData[p + 1] = g;
-          hData[p + 2] = b;
-          hData[p + 3] = a;
+          data[p] = r;
+          data[p + 1] = g;
+          data[p + 2] = b;
+          data[p + 3] = a;
         }
       }
 
-      hbctx.putImageData(hImg, 0, 0);
+      bctx.putImageData(img, 0, 0);
+      sctx.clearRect(0, 0, hw, hh);
+      sctx.imageSmoothingEnabled = false;
+      sctx.drawImage(buf, 0, 0, hgw, hgh, 0, 0, hgw * PIXEL, hgh * PIXEL);
+      drawHeroSky(performance.now(), true);
+    }
+
+    function drawHeroSky(now, forceOnce = false) {
+      if (!hctx) return;
+      if (!forceOnce && (!hInView || document.hidden || prefersReducedMotion)) {
+        hRaf = 0;
+        return;
+      }
+      if (!forceOnce && now - hLast < 56) {
+        hRaf = requestAnimationFrame((ts) => drawHeroSky(ts, false));
+        return;
+      }
+      hLast = now;
+
+      const t = prefersReducedMotion ? 1.5 : now * 0.001;
       hctx.clearRect(0, 0, hw, hh);
-      hctx.imageSmoothingEnabled = false;
-      hctx.drawImage(hbuf, 0, 0, hgw, hgh, 0, 0, hgw * PIXEL, hgh * PIXEL);
+      hctx.drawImage(staticCanvas, 0, 0);
+
+      for (let i = 0; i < twinklers.length; i++) {
+        const st = twinklers[i];
+        const tw = 0.45 + 0.55 * Math.sin(t * st.speed + st.phase);
+        const alpha = ((85 + tw * 135) * st.fadeOut) / 255;
+        hctx.fillStyle = `rgba(${st.rgb},${alpha.toFixed(3)})`;
+        hctx.fillRect(st.x, st.y, PIXEL, PIXEL);
+      }
 
       if (!forceOnce && !prefersReducedMotion) {
+        hRaf = requestAnimationFrame((ts) => drawHeroSky(ts, false));
+      }
+    }
+
+    function maybeStartHeroSky() {
+      if (hInView && !document.hidden && !prefersReducedMotion && !hRaf) {
         hRaf = requestAnimationFrame((ts) => drawHeroSky(ts, false));
       }
     }
@@ -427,20 +544,28 @@
       new IntersectionObserver(
         (entries) => {
           hInView = Boolean(entries[0]?.isIntersecting);
-          if (hInView && !prefersReducedMotion && !hRaf) {
-            hRaf = requestAnimationFrame((ts) => drawHeroSky(ts, false));
-          }
+          maybeStartHeroSky();
         },
         { threshold: 0.02 }
       ).observe(heroCanvasEl);
     }
+    document.addEventListener("visibilitychange", maybeStartHeroSky);
+    reducedMotionListeners.push((reduced) => {
+      if (reduced) drawHeroSky(performance.now(), true);
+      else maybeStartHeroSky();
+    });
 
+    let heroResizeTimer = null;
+    window.addEventListener("resize", () => {
+      window.clearTimeout(heroResizeTimer);
+      heroResizeTimer = window.setTimeout(resizeHeroSky, 100);
+    });
     resizeHeroSky();
-    window.addEventListener("resize", resizeHeroSky);
+    maybeStartHeroSky();
   }
 
   /* ========================================================================
-     5. LIVE SERVER RESET CLOCK & INTERACTIVE MORNING RUN SIMULATOR
+     5. ROLLING ODOMETER RESET CLOCK & ZERO-TEARDOWN MORNING RUN SIMULATOR
      ======================================================================== */
   const REGIONS = {
     asia: { offset: 8, label: "Next server reset · Asia (04:00)" },
@@ -451,6 +576,26 @@
 
   const clockEl = document.getElementById("hero-reset-clock");
   const clockSubEl = document.getElementById("hero-reset-sub");
+  const odoTracks = [];
+  let prevClockDigits = "";
+
+  function initOdometerClock() {
+    if (!clockEl) return;
+    const digitStack = Array.from({ length: 10 }, (_, d) => `<span>${d}</span>`).join("");
+    const delays = [40, 40, 20, 20, 0, 0]; // subtle right-to-left cascade on region switch
+    let dIdx = 0;
+    const parts = [];
+    for (let i = 0; i < 8; i++) {
+      if (i === 2 || i === 5) {
+        parts.push(`<span class="odo-sep" aria-hidden="true">:</span>`);
+      } else {
+        parts.push(`<span class="odo-digit" aria-hidden="true"><span class="odo-track" data-odo="${dIdx}" style="--odo-d: 0ms" data-region-delay="${delays[dIdx]}ms">${digitStack}</span></span>`);
+        dIdx += 1;
+      }
+    }
+    clockEl.innerHTML = parts.join("");
+    clockEl.querySelectorAll(".odo-track").forEach((tr) => odoTracks.push(tr));
+  }
 
   function getResetCountdown(utcOffsetHours) {
     const now = new Date();
@@ -469,14 +614,36 @@
     return `${h}:${m}:${s}`;
   }
 
-  function tickClock() {
-    if (clockEl) clockEl.textContent = getResetCountdown(REGIONS[activeRegion].offset);
+  let regionRollTimer = null;
+  function tickClock(isRegionChange = false) {
+    const str = getResetCountdown(REGIONS[activeRegion].offset);
+    const digits = str.replace(/:/g, "");
+    if (clockEl) {
+      clockEl.setAttribute("aria-label", `${str} until server reset`);
+      if (isRegionChange && !prefersReducedMotion) {
+        clockEl.classList.add("is-region-roll");
+        window.clearTimeout(regionRollTimer);
+        regionRollTimer = window.setTimeout(() => clockEl.classList.remove("is-region-roll"), 420);
+      }
+      for (let i = 0; i < odoTracks.length; i++) {
+        const ch = Number(digits[i]);
+        if (prevClockDigits[i] !== digits[i] || !prevClockDigits) {
+          const track = odoTracks[i];
+          track.style.setProperty("--odo-d", isRegionChange ? track.getAttribute("data-region-delay") || "0ms" : "0ms");
+          track.style.transform = `translate3d(0, -${ch * 10}%, 0)`;
+        }
+      }
+      prevClockDigits = digits;
+    }
     if (clockSubEl) clockSubEl.textContent = REGIONS[activeRegion].label;
   }
 
+  initOdometerClock();
   document.querySelectorAll("[data-region]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      activeRegion = btn.getAttribute("data-region") || "asia";
+      const next = btn.getAttribute("data-region") || "asia";
+      if (next === activeRegion) return;
+      activeRegion = next;
       const seg = btn.closest(".seg-control");
       seg?.querySelectorAll("button").forEach((b) => {
         const on = b === btn;
@@ -484,17 +651,13 @@
         b.setAttribute("aria-selected", String(on));
       });
       positionSegThumb(seg, false);
-      tickClock();
-      if (clockEl && !prefersReducedMotion) {
-        clockEl.classList.remove("is-tick");
-        void clockEl.offsetWidth;
-        clockEl.classList.add("is-tick");
-      }
+      tickClock(true);
     });
   });
-  tickClock();
-  window.setInterval(tickClock, 1000);
+  tickClock(false);
+  window.setInterval(() => tickClock(false), 1000);
 
+  /* Zero-Teardown Hero Morning Run Simulator */
   const HERO_STAMINA = [
     { id: "genshin", name: "Genshin Impact", icon: "./assets/icon-genshin.jpg", accent: "#d6b46a", cur: 148, max: 200, after: 28, unit: "Resin", task: "Farming Whimsy Domain..." },
     { id: "hsr", name: "Honkai: Star Rail", icon: "./assets/icon-hsr.jpg", accent: "#a696d6", cur: 214, max: 300, after: 14, unit: "Power", task: "Clearing Cavern of Corrosion..." },
@@ -507,33 +670,107 @@
   const sweepBadgeEl = document.getElementById("hero-sweep-badge");
   const sweepLogEl = document.getElementById("hero-sweep-log");
 
+  const staminaRefs = [];
   let sweepTimer = null;
   let sweepIndex = -1;
+  let drainRaf = 0;
+  let activeSweepAnim = null;
 
-  function renderHeroStamina() {
+  function initHeroStamina() {
     if (!staminaListEl) return;
     staminaListEl.innerHTML = HERO_STAMINA.map((g, idx) => {
-      const isRunning = sweepIndex === idx;
-      const isDone = sweepIndex > idx || sweepIndex === 4;
-      const val = isDone ? g.after : g.cur;
-      const pct = Math.round((val / g.max) * 100);
-      const stateLabel = isRunning ? "Running" : isDone ? "Done" : "Queued";
-      const stateClass = isRunning ? "is-run" : isDone ? "is-done" : "";
-
+      const ratio = (g.cur / g.max).toFixed(4);
       return `
-        <div class="cc-row ${isRunning ? "is-active" : ""}">
+        <div class="cc-row" data-stamina-idx="${idx}" style="--row-accent: ${g.accent}">
           <img src="${g.icon}" alt="" class="cc-row-thumb" />
           <div class="cc-row-mid">
             <div class="cc-row-head">
               <span class="cc-row-name">${g.name}</span>
-              <span class="cc-row-val mono tabular">${val}/${g.max} ${g.unit}</span>
+              <span class="cc-row-val tabular">${g.cur}/${g.max} ${g.unit}</span>
             </div>
-            <div class="cc-bar"><i style="width: ${pct}%; background: ${g.accent}"></i></div>
+            <div class="cc-bar"><i style="--bar-ratio: ${ratio}; background: ${g.accent}"></i></div>
           </div>
-          <span class="cc-row-state ${stateClass}">${stateLabel}</span>
+          <span class="cc-row-state">
+            <span class="cc-state-dot" aria-hidden="true"></span>
+            ${HERO_CHECK_SVG}
+            <span class="cc-state-text">Queued</span>
+          </span>
+          <span class="cc-row-sweep" aria-hidden="true"></span>
         </div>
       `;
     }).join("");
+
+    staminaListEl.querySelectorAll(".cc-row").forEach((row, idx) => {
+      staminaRefs[idx] = {
+        row,
+        valEl: row.querySelector(".cc-row-val"),
+        barEl: row.querySelector(".cc-bar i"),
+        stateEl: row.querySelector(".cc-row-state"),
+        stateTextEl: row.querySelector(".cc-state-text"),
+        sweepEl: row.querySelector(".cc-row-sweep"),
+      };
+    });
+  }
+
+  function animateRowDrain(idx) {
+    window.cancelAnimationFrame(drainRaf);
+    if (activeSweepAnim) {
+      activeSweepAnim.cancel();
+      activeSweepAnim = null;
+    }
+    const g = HERO_STAMINA[idx];
+    const ref = staminaRefs[idx];
+    if (!g || !ref) return;
+
+    ref.barEl.classList.remove("is-resetting");
+    ref.barEl.style.setProperty("--bar-ratio", (g.after / g.max).toFixed(4));
+
+    if (!prefersReducedMotion && typeof ref.sweepEl.animate === "function") {
+      activeSweepAnim = ref.sweepEl.animate(
+        [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }],
+        { duration: 1150, easing: "linear", fill: "forwards" }
+      );
+    }
+
+    if (prefersReducedMotion) {
+      ref.valEl.textContent = `${g.after}/${g.max} ${g.unit}`;
+      return;
+    }
+
+    const start = performance.now();
+    const dur = 920;
+    function step(now) {
+      const p = Math.min(1, (now - start) / dur);
+      const eased = 1 - Math.pow(1 - p, 3);
+      const val = Math.round(g.cur + (g.after - g.cur) * eased);
+      ref.valEl.textContent = `${val}/${g.max} ${g.unit}`;
+      if (p < 1) drainRaf = requestAnimationFrame(step);
+    }
+    drainRaf = requestAnimationFrame(step);
+  }
+
+  function syncHeroStaminaUI(isReset = false) {
+    HERO_STAMINA.forEach((g, idx) => {
+      const ref = staminaRefs[idx];
+      if (!ref) return;
+      const isRunning = sweepIndex === idx;
+      const isDone = sweepIndex > idx || sweepIndex === HERO_STAMINA.length;
+
+      ref.row.classList.toggle("is-active", isRunning);
+      ref.stateEl.classList.toggle("is-run", isRunning);
+      ref.stateEl.classList.toggle("is-done", isDone);
+      ref.stateTextEl.textContent = isRunning ? "Running" : isDone ? "Done" : "Queued";
+
+      if (isReset) {
+        ref.barEl.classList.add("is-resetting");
+        ref.barEl.style.setProperty("--bar-ratio", (g.cur / g.max).toFixed(4));
+        ref.valEl.textContent = `${g.cur}/${g.max} ${g.unit}`;
+      } else if (isDone) {
+        ref.barEl.classList.remove("is-resetting");
+        ref.barEl.style.setProperty("--bar-ratio", (g.after / g.max).toFixed(4));
+        ref.valEl.textContent = `${g.after}/${g.max} ${g.unit}`;
+      }
+    });
   }
 
   function stopSweep(resetToIdle) {
@@ -541,27 +778,37 @@
       window.clearInterval(sweepTimer);
       sweepTimer = null;
     }
+    window.cancelAnimationFrame(drainRaf);
+    if (activeSweepAnim) {
+      activeSweepAnim.cancel();
+      activeSweepAnim = null;
+    }
     if (resetToIdle) {
       sweepIndex = -1;
       if (sweepBadgeEl) {
         sweepBadgeEl.textContent = "Ready for 4:00 AM";
         sweepBadgeEl.classList.remove("is-running");
       }
-      if (sweepLogEl) sweepLogEl.textContent = "All daily check-ins claimed · 4 of 4";
+      if (sweepLogEl) sweepLogEl.textContent = "All daily check-ins claimed (4 of 4)";
     }
     if (runBtnEl) {
       runBtnEl.classList.remove("is-stop");
-      runBtnEl.innerHTML = `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg><span>${sweepIndex === 4 ? "Run again" : "Try morning run"}</span>`;
+      runBtnEl.innerHTML = `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg><span>${sweepIndex === HERO_STAMINA.length ? "Run again" : "Try morning run"}</span>`;
     }
-    renderHeroStamina();
+    syncHeroStaminaUI(resetToIdle);
   }
 
+  initHeroStamina();
   if (runBtnEl) {
     runBtnEl.addEventListener("click", () => {
       if (sweepTimer) {
         stopSweep(true);
         return;
       }
+      // Reset all rows cleanly before starting a fresh run
+      sweepIndex = -1;
+      syncHeroStaminaUI(true);
+
       sweepIndex = 0;
       if (sweepBadgeEl) {
         sweepBadgeEl.textContent = "Running sweep...";
@@ -570,12 +817,13 @@
       if (sweepLogEl) sweepLogEl.textContent = HERO_STAMINA[0].task;
       runBtnEl.classList.add("is-stop");
       runBtnEl.innerHTML = `<span>Stop preview</span>`;
-      renderHeroStamina();
+      syncHeroStaminaUI(false);
+      animateRowDrain(0);
 
       sweepTimer = window.setInterval(() => {
         sweepIndex += 1;
         if (sweepIndex >= HERO_STAMINA.length) {
-          sweepIndex = 4;
+          sweepIndex = HERO_STAMINA.length;
           if (sweepBadgeEl) {
             sweepBadgeEl.textContent = "All 4 finished";
             sweepBadgeEl.classList.remove("is-running");
@@ -585,26 +833,27 @@
           return;
         }
         if (sweepLogEl) sweepLogEl.textContent = HERO_STAMINA[sweepIndex].task;
-        renderHeroStamina();
-      }, 1300);
+        syncHeroStaminaUI(false);
+        animateRowDrain(sweepIndex);
+      }, 1250);
     });
   }
-  renderHeroStamina();
 
   /* ========================================================================
-     6. OFFICIAL 6-GAME RESPONSIVE MASTER-DETAIL SHOWCASE
+     6. GLIDING GAME DOCK + ZERO-FLASH DUAL-LAYER CINEMA SPOTLIGHT
      ======================================================================== */
   const GAMES = [
     {
       id: "genshin",
       name: "Genshin Impact",
+      shortName: "Genshin",
       bot: "BetterGI",
       accent: "#d6b46a",
       icon: "./assets/icon-genshin.jpg",
       banner: "./assets/banner-genshin.jpg",
       pos: "50% 30%",
       blurb:
-        "Pick your favorite artifact or talent domain from a searchable list — Halcyon handles Resin spending, Katheryne rewards, expeditions, and auto-salvage while you sleep.",
+        "Pick your favorite artifact or talent domain from a searchable list. Halcyon handles Resin spending, Katheryne rewards, expeditions, and auto-salvage while you sleep.",
       meterLabel: "Original Resin",
       meterVal: "148 / 200",
       meterPct: 74,
@@ -621,6 +870,7 @@
     {
       id: "hsr",
       name: "Honkai: Star Rail",
+      shortName: "Star Rail",
       bot: "March7thAssistant",
       accent: "#a696d6",
       icon: "./assets/icon-hsr.jpg",
@@ -644,6 +894,7 @@
     {
       id: "zzz",
       name: "Zenless Zone Zero",
+      shortName: "ZZZ",
       bot: "OneDragon",
       accent: "#82be90",
       icon: "./assets/icon-zzz.jpg",
@@ -667,6 +918,7 @@
     {
       id: "endfield",
       name: "Arknights: Endfield",
+      shortName: "Endfield",
       bot: "MaaEnd",
       accent: "#7e97b8",
       icon: "./assets/icon-endfield.jpg",
@@ -690,6 +942,7 @@
     {
       id: "arknights",
       name: "Arknights",
+      shortName: "Arknights",
       bot: "MAA",
       accent: "#eba5ad",
       icon: "./assets/icon-arknights.jpg",
@@ -713,6 +966,7 @@
     {
       id: "nikke",
       name: "NIKKE",
+      shortName: "NIKKE",
       fullName: "GODDESS OF VICTORY: NIKKE",
       bot: "NIKKEAutoScript",
       accent: "#d49a6a",
@@ -736,150 +990,280 @@
     },
   ];
 
-  let selectedGameId = "genshin";
+  let selectedGameIdx = 0;
   const gameGridEl = document.getElementById("game-grid");
   const spotlightEl = document.getElementById("game-spotlight");
+  let dockThumbEl = null;
+  let spotRefs = null;
+  let spotArtAnim = null;
+  let spotSwapNonce = 0;
+  let bannersPreloaded = false;
+
+  function preloadGameBanners() {
+    if (bannersPreloaded) return;
+    bannersPreloaded = true;
+    GAMES.forEach((g) => {
+      const img = new Image();
+      img.src = g.banner;
+    });
+  }
+
+  if ("IntersectionObserver" in window && gameGridEl) {
+    const preIO = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          preloadGameBanners();
+          preIO.disconnect();
+        }
+      },
+      { rootMargin: "300px 0px" }
+    );
+    preIO.observe(gameGridEl);
+  }
+
+  function positionDockThumb(instant = false) {
+    if (!gameGridEl || !dockThumbEl) return;
+    const active = gameGridEl.querySelector(".game-dock-btn.is-selected");
+    if (!active) return;
+    const g = GAMES[selectedGameIdx];
+    if (instant || prefersReducedMotion) dockThumbEl.classList.add("is-instant");
+    dockThumbEl.style.width = `${active.offsetWidth}px`;
+    dockThumbEl.style.height = `${active.offsetHeight}px`;
+    dockThumbEl.style.transform = `translate3d(${active.offsetLeft}px, ${active.offsetTop}px, 0)`;
+    dockThumbEl.style.setProperty("--dock-accent", g.accent);
+    if (instant || prefersReducedMotion) {
+      requestAnimationFrame(() => dockThumbEl.classList.remove("is-instant"));
+    }
+  }
 
   function renderGameGrid() {
     if (!gameGridEl) return;
-    gameGridEl.innerHTML = GAMES.map((g) => {
-      const selected = g.id === selectedGameId;
-      return `
-        <button
-          type="button"
-          class="game-card ${selected ? "is-selected" : ""}"
-          role="tab"
-          aria-selected="${selected}"
-          aria-controls="game-spotlight"
-          data-game-id="${g.id}"
-          style="--card-accent: ${g.accent}"
-        >
-          <img src="${g.banner}" alt="" class="game-card-art" style="object-position: ${g.pos}" loading="lazy" />
-          <div class="game-card-scrim"></div>
-          <div class="game-card-body">
-            <img src="${g.icon}" alt="" class="game-card-icon" loading="lazy" />
-            <div class="game-card-meta">
-              <h3 class="game-card-title">${g.name}</h3>
-              <div class="game-card-sub">
-                <span class="game-card-dot" aria-hidden="true"></span>
-                <span>${g.bot}</span>
-              </div>
-            </div>
-            <span class="game-card-indicator" aria-hidden="true">✓</span>
-          </div>
-        </button>
-      `;
-    }).join("");
+    gameGridEl.innerHTML =
+      `<span class="game-dock-thumb" aria-hidden="true"></span>` +
+      GAMES.map((g, idx) => {
+        const selected = idx === selectedGameIdx;
+        return `
+          <button
+            type="button"
+            class="game-dock-btn ${selected ? "is-selected" : ""}"
+            role="tab"
+            aria-selected="${selected}"
+            aria-controls="game-spotlight"
+            aria-label="${g.name} (${g.bot})"
+            data-game-idx="${idx}"
+            style="--card-accent: ${g.accent}"
+          >
+            <img src="${g.icon}" alt="" class="game-dock-icon" loading="lazy" />
+            <span class="game-dock-meta">
+              <span class="game-dock-name">${g.shortName}</span>
+              <span class="game-dock-bot">${g.bot}</span>
+            </span>
+          </button>
+        `;
+      }).join("");
 
-    const buttons = Array.from(gameGridEl.querySelectorAll("[data-game-id]"));
+    dockThumbEl = gameGridEl.querySelector(".game-dock-thumb");
+    const buttons = Array.from(gameGridEl.querySelectorAll("[data-game-idx]"));
     buttons.forEach((btn, idx) => {
-      btn.addEventListener("click", () => {
-        const nextId = btn.getAttribute("data-game-id") || "genshin";
-        if (nextId === selectedGameId) return;
-        selectedGameId = nextId;
-        updateSelectedGame(btn);
-      });
+      btn.addEventListener("click", () => selectGame(idx));
       btn.addEventListener("keydown", (e) => {
         if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
         e.preventDefault();
         const nextIdx = (idx + (e.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
-        const targetBtn = buttons[nextIdx];
-        targetBtn.focus();
-        selectedGameId = targetBtn.getAttribute("data-game-id") || "genshin";
-        updateSelectedGame(targetBtn);
+        buttons[nextIdx].focus();
+        selectGame(nextIdx);
       });
     });
+    positionDockThumb(true);
+    window.addEventListener("resize", () => positionDockThumb(true));
   }
 
-  function updateSelectedGame(clickedBtn) {
+  function initSpotlight() {
+    if (!spotlightEl) return;
+    const g = GAMES[selectedGameIdx];
+    spotlightEl.innerHTML = `
+      <div class="spot-visual">
+        <img src="${g.banner}" alt="${g.name}" class="spot-art spot-art--back" style="object-position: ${g.pos}" />
+        <img src="${g.banner}" alt="" class="spot-art spot-art--front" style="object-position: ${g.pos}" aria-hidden="true" />
+        <div class="spot-scrim"></div>
+        <div class="spot-top">
+          <div class="spot-head-row">
+            <img src="${g.icon}" alt="" class="spot-icon" />
+            <div>
+              <h3 class="spot-title">${g.fullName || g.name}</h3>
+              <div class="spot-bot-line">
+                <i style="background: ${g.accent}"></i>
+                <span>Powered by ${g.bot}</span>
+              </div>
+            </div>
+          </div>
+          <p class="spot-blurb">${g.blurb}</p>
+        </div>
+
+        <div class="spot-bottom">
+          <div class="spot-meter">
+            <div class="spot-meter-head">
+              <span class="spot-meter-label">${g.meterLabel}</span>
+              <span class="spot-meter-num tabular" style="color: ${g.accent}">${g.meterVal}</span>
+            </div>
+            <div class="spot-meter-bar">
+              <i style="--meter-ratio: ${(g.meterPct / 100).toFixed(3)}; background: ${g.accent}"></i>
+            </div>
+            <div class="spot-meter-foot">
+              <span class="spot-meter-left">${g.meterLeft}</span>
+              <span class="spot-meter-right tabular">${g.meterRight}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="spot-details">
+        <div>
+          <h4 class="spot-checklist-title">What Halcyon handles for you</h4>
+          <ul class="spot-checklist">
+            ${g.tasks.map((t, idx) => `<li style="--idx: ${idx}"><span class="spot-check" aria-hidden="true">✓</span><span class="spot-task-text">${t}</span></li>`).join("")}
+          </ul>
+        </div>
+        <ul class="spot-highlights" aria-label="Included capabilities">
+          ${g.tags.map((tag) => `<li>${tag}</li>`).join("")}
+        </ul>
+      </div>
+    `;
+
+    spotRefs = {
+      artBack: spotlightEl.querySelector(".spot-art--back"),
+      artFront: spotlightEl.querySelector(".spot-art--front"),
+      icon: spotlightEl.querySelector(".spot-icon"),
+      title: spotlightEl.querySelector(".spot-title"),
+      botDot: spotlightEl.querySelector(".spot-bot-line i"),
+      botText: spotlightEl.querySelector(".spot-bot-line span"),
+      blurb: spotlightEl.querySelector(".spot-blurb"),
+      meterLabel: spotlightEl.querySelector(".spot-meter-label"),
+      meterNum: spotlightEl.querySelector(".spot-meter-num"),
+      meterFill: spotlightEl.querySelector(".spot-meter-bar i"),
+      meterLeft: spotlightEl.querySelector(".spot-meter-left"),
+      meterRight: spotlightEl.querySelector(".spot-meter-right"),
+      checklistItems: Array.from(spotlightEl.querySelectorAll(".spot-checklist li")),
+      highlightItems: Array.from(spotlightEl.querySelectorAll(".spot-highlights li")),
+    };
+
+    /* Mobile horizontal touch swipe on Cinema Spotlight */
+    let touchStartX = 0, touchStartY = 0;
+    spotlightEl.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length !== 1) return;
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+      },
+      { passive: true }
+    );
+    spotlightEl.addEventListener(
+      "touchend",
+      (e) => {
+        if (!e.changedTouches.length) return;
+        const dx = e.changedTouches[0].clientX - touchStartX;
+        const dy = e.changedTouches[0].clientY - touchStartY;
+        if (Math.abs(dx) > 44 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+          const dir = dx < 0 ? 1 : -1;
+          selectGame((selectedGameIdx + dir + GAMES.length) % GAMES.length);
+        }
+      },
+      { passive: true }
+    );
+  }
+
+  function selectGame(nextIdx) {
+    if (nextIdx === selectedGameIdx || !spotRefs) return;
+    const prevIdx = selectedGameIdx;
+    const dir = nextIdx > prevIdx ? 1 : -1;
+    selectedGameIdx = nextIdx;
+    const g = GAMES[nextIdx];
+
     if (gameGridEl) {
-      gameGridEl.querySelectorAll("[data-game-id]").forEach((b) => {
-        const isSel = b.getAttribute("data-game-id") === selectedGameId;
+      gameGridEl.querySelectorAll("[data-game-idx]").forEach((b, i) => {
+        const isSel = i === selectedGameIdx;
         b.classList.toggle("is-selected", isSel);
         b.setAttribute("aria-selected", String(isSel));
       });
+      positionDockThumb(false);
     }
-    if (clickedBtn && window.innerWidth <= 640) {
-      clickedBtn.scrollIntoView({ behavior: prefersReducedMotion ? "auto" : "smooth", inline: "center", block: "nearest" });
-    }
-    renderSpotlight(true);
-  }
 
-  function renderSpotlight(animate = false) {
-    if (!spotlightEl) return;
-    const g = GAMES.find((x) => x.id === selectedGameId) || GAMES[0];
-    const writeContent = () => {
-      spotlightEl.innerHTML = `
-        <div class="spot-visual">
-          <img src="${g.banner}" alt="${g.name}" class="spot-art" style="object-position: ${g.pos}" />
-          <div class="spot-scrim"></div>
-          <div class="spot-top">
-            <div class="spot-head-row">
-              <img src="${g.icon}" alt="" class="spot-icon" />
-              <div>
-                <h3 class="spot-title">${g.fullName || g.name}</h3>
-                <div class="spot-bot-line">
-                  <i style="background: ${g.accent}"></i>
-                  <span>Powered by ${g.bot}</span>
-                </div>
-              </div>
-            </div>
-            <p class="spot-blurb">${g.blurb}</p>
-          </div>
+    // Patch persistent DOM cleanly in place (zero flash / zero teardown)
+    spotRefs.icon.src = g.icon;
+    spotRefs.title.textContent = g.fullName || g.name;
+    spotRefs.botDot.style.background = g.accent;
+    spotRefs.botText.textContent = `Powered by ${g.bot}`;
+    spotRefs.blurb.textContent = g.blurb;
+    spotRefs.meterLabel.textContent = g.meterLabel;
+    spotRefs.meterNum.textContent = g.meterVal;
+    spotRefs.meterNum.style.color = g.accent;
+    spotRefs.meterFill.style.setProperty("--meter-ratio", (g.meterPct / 100).toFixed(3));
+    spotRefs.meterFill.style.background = g.accent;
+    spotRefs.meterLeft.textContent = g.meterLeft;
+    spotRefs.meterRight.textContent = g.meterRight;
 
-          <div class="spot-bottom">
-            <div class="spot-meter">
-              <div class="spot-meter-head">
-                <span class="spot-meter-label">${g.meterLabel}</span>
-                <span class="spot-meter-num mono tabular" style="color: ${g.accent}">${g.meterVal}</span>
-              </div>
-              <div class="spot-meter-bar">
-                <i style="width: ${g.meterPct}%; background: ${g.accent}"></i>
-              </div>
-              <div class="spot-meter-foot">
-                <span>${g.meterLeft}</span>
-                <span class="mono">${g.meterRight}</span>
-              </div>
-            </div>
-          </div>
-        </div>
+    const staggerDelays = [0, 35, 65, 90];
+    spotRefs.checklistItems.forEach((li, i) => {
+      const textSpan = li.querySelector(".spot-task-text");
+      if (textSpan) textSpan.textContent = g.tasks[i] || "";
+      if (!prefersReducedMotion && typeof li.animate === "function") {
+        li.animate(
+          [{ opacity: 0.2, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }],
+          { duration: 210, delay: staggerDelays[i] || 0, easing: "cubic-bezier(0.23, 1, 0.32, 1)", fill: "backwards" }
+        );
+      }
+    });
+    spotRefs.highlightItems.forEach((li, i) => {
+      li.textContent = g.tags[i] || "";
+    });
 
-        <div class="spot-details">
-          <div>
-            <h4 class="spot-checklist-title">What Halcyon handles for you</h4>
-            <ul class="spot-checklist">
-              ${g.tasks
-                .map((t, idx) => `<li style="--idx: ${idx}"><span class="spot-check" aria-hidden="true">✓</span><span>${t}</span></li>`)
-                .join("")}
-            </ul>
-          </div>
-          <div class="spot-tags">
-            ${g.tags.map((tag) => `<span>${tag}</span>`).join("")}
-          </div>
-        </div>
-      `;
+    // Dual-layer zero-flash directional clip-path art reveal
+    const nonce = ++spotSwapNonce;
+    const prevSrc = spotRefs.artFront.getAttribute("src");
+    const prevPos = spotRefs.artFront.style.objectPosition;
+    spotRefs.artBack.src = prevSrc || g.banner;
+    spotRefs.artBack.style.objectPosition = prevPos || g.pos;
+    spotRefs.artBack.alt = g.name;
+
+    const incoming = new Image();
+    incoming.src = g.banner;
+    const commitArt = () => {
+      if (nonce !== spotSwapNonce) return;
+      spotRefs.artFront.src = g.banner;
+      spotRefs.artFront.style.objectPosition = g.pos;
+      if (spotArtAnim) spotArtAnim.cancel();
+      if (typeof spotRefs.artFront.animate !== "function") return;
+      if (prefersReducedMotion) {
+        spotArtAnim = spotRefs.artFront.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, easing: "ease" });
+      } else {
+        const startClip = dir > 0 ? "inset(0 0 0 100%)" : "inset(0 100% 0 0)";
+        spotArtAnim = spotRefs.artFront.animate(
+          [
+            { clipPath: startClip, transform: "scale(1.035)" },
+            { clipPath: "inset(0 0 0 0)", transform: "scale(1)" },
+          ],
+          { duration: 280, easing: "cubic-bezier(0.23, 1, 0.32, 1)", fill: "forwards" }
+        );
+      }
     };
-
-    if (animate && !prefersReducedMotion) {
-      spotlightEl.classList.add("is-swapping");
-      window.setTimeout(() => {
-        writeContent();
-        requestAnimationFrame(() => spotlightEl.classList.remove("is-swapping"));
-      }, 90);
+    if (typeof incoming.decode === "function") {
+      incoming.decode().then(commitArt, commitArt);
     } else {
-      writeContent();
+      commitArt();
     }
   }
 
   renderGameGrid();
-  renderSpotlight(false);
+  initSpotlight();
 
   /* ========================================================================
-     7. INTERACTIVE VISUAL ROUTINE & SCRIPT BUILDER WORKBENCH
+     7. INTERACTIVE VISUAL ROUTINE WORKBENCH (ZERO-TEARDOWN + INLINE DRAWER)
      ======================================================================== */
   const wbState = {
     preset: "daily",
     selectedNode: "genshin",
+    mobileOpen: true,
     resin: 176,
     triggerMode: "Daily 4:00 AM",
     elevatedTask: true,
@@ -895,11 +1279,82 @@
   const wbResinVal = document.getElementById("wb-resin-val");
   const wbDryRun = document.getElementById("wb-dryrun-badge");
   const wbInspector = document.getElementById("wb-inspector");
+  const wbShell = document.getElementById("wb-inspector-shell");
+  const wbBody = document.querySelector(".wb-body");
+
+  let renderedInspectorNode = null;
+  let prevWillRunGi = wbState.resin >= 160;
+  let pulseTimers = [];
+  let dryRunAnim = null;
+
+  function triggerSignalPulseWave(willRunGi) {
+    if (prefersReducedMotion) return;
+    pulseTimers.forEach((t) => window.clearTimeout(t));
+    pulseTimers = [];
+    document.querySelectorAll("[data-wb-node]").forEach((el) => {
+      el.classList.remove("is-pulsed", "is-pulsed-bypass");
+    });
+
+    const path = willRunGi
+      ? ["trigger", "condition", "genshin", "hsr", "end"]
+      : ["trigger", "condition", "hsr", "end"];
+    const cls = willRunGi ? "is-pulsed" : "is-pulsed-bypass";
+
+    path.forEach((nodeId, idx) => {
+      const nodeEl = document.querySelector(`[data-wb-node="${nodeId}"]`);
+      if (!nodeEl) return;
+      const tOn = window.setTimeout(() => {
+        nodeEl.classList.add(cls);
+        const tOff = window.setTimeout(() => nodeEl.classList.remove(cls), 300);
+        pulseTimers.push(tOff);
+      }, idx * 55);
+      pulseTimers.push(tOn);
+    });
+  }
+
+  function placeWorkbenchInspector(anchorNode = null) {
+    if (!wbShell || !wbBody) return;
+    const isMobile = window.innerWidth <= 1120;
+    if (isMobile) {
+      const activeNode = document.querySelector(`[data-wb-node="${wbState.selectedNode}"]`);
+      wbShell.classList.add("is-inline");
+      const moved = activeNode && wbShell.previousElementSibling !== activeNode;
+      if (moved) {
+        const beforeTop = anchorNode ? anchorNode.getBoundingClientRect().top : null;
+        // Move already-open shell in a single frame and compensate scroll so the tapped node never jumps
+        wbShell.classList.toggle("is-open", wbState.mobileOpen);
+        activeNode.after(wbShell);
+        if (beforeTop !== null) {
+          const afterTop = anchorNode.getBoundingClientRect().top;
+          const delta = afterTop - beforeTop;
+          if (Math.abs(delta) > 1) {
+            const root = document.documentElement;
+            root.style.scrollBehavior = "auto";
+            window.scrollBy(0, delta);
+            root.style.scrollBehavior = "";
+          }
+        }
+      } else {
+        wbShell.classList.toggle("is-open", wbState.mobileOpen);
+      }
+      wbShell.inert = !wbState.mobileOpen;
+    } else {
+      if (wbShell.parentElement !== wbBody) {
+        wbBody.appendChild(wbShell);
+      }
+      wbShell.classList.remove("is-inline");
+      wbShell.classList.add("is-open");
+      wbShell.inert = false;
+    }
+  }
 
   function syncWorkbenchVisuals() {
     const willRunGi = wbState.resin >= 160;
 
-    if (wbSlider) wbSlider.value = String(wbState.resin);
+    if (wbSlider) {
+      wbSlider.value = String(wbState.resin);
+      wbSlider.classList.toggle("is-below-threshold", !willRunGi);
+    }
     if (wbResinVal) {
       wbResinVal.textContent = `${wbState.resin} / 200`;
       wbResinVal.style.color = willRunGi ? "var(--sage)" : "var(--gold)";
@@ -916,7 +1371,7 @@
     const condMeta = document.getElementById("wf-cond-meta");
     if (condPill) {
       condPill.textContent = willRunGi ? "True" : "False";
-      condPill.className = `wf-pill ${willRunGi ? "is-sage" : "is-gold"}`;
+      condPill.className = `wf-status ${willRunGi ? "is-sage" : "is-gold"}`;
     }
     if (condMeta) condMeta.textContent = willRunGi ? `${wbState.resin} / 200 · Run Genshin` : `${wbState.resin} / 200 · Skip to HSR`;
 
@@ -937,7 +1392,7 @@
     }
     if (giPill) {
       giPill.textContent = willRunGi ? "Runs" : "Skipped";
-      giPill.className = `wf-pill ${willRunGi ? "is-sage" : "is-gold"}`;
+      giPill.className = `wf-status ${willRunGi ? "is-sage" : "is-gold"}`;
     }
     if (giDomain) giDomain.textContent = wbState.giDomain.split(" (")[0];
     if (giMeta) giMeta.textContent = wbState.giCondense ? "Auto-condense · BetterGI" : "Original Resin · BetterGI";
@@ -947,8 +1402,8 @@
     const hsrMeta = document.getElementById("wf-hsr-meta");
     const hsrCustom = wbState.hsrWeeklyDU || wbState.hsrStage !== "Path of Dreamdive";
     if (hsrPill) {
-      hsrPill.textContent = hsrCustom ? "1 override" : "Config";
-      hsrPill.className = `wf-pill ${hsrCustom ? "is-violet" : ""}`;
+      hsrPill.textContent = hsrCustom ? "Custom" : "Config";
+      hsrPill.className = `wf-status ${hsrCustom ? "is-violet" : ""}`;
     }
     if (hsrStage) hsrStage.textContent = wbState.hsrStage;
     if (hsrMeta) hsrMeta.textContent = wbState.hsrWeeklyDU ? "+ Weekly Divergent Universe" : "March7thAssistant";
@@ -960,7 +1415,7 @@
     if (endMeta) endMeta.textContent = wbState.cancelOnError ? "30s modal · Skips on error" : "Runs after final game";
     if (endPill) {
       endPill.textContent = wbState.cancelOnError ? "Safe" : "Direct";
-      endPill.className = `wf-pill ${wbState.cancelOnError ? "is-sage" : "is-gold"}`;
+      endPill.className = `wf-status ${wbState.cancelOnError ? "is-sage" : "is-gold"}`;
     }
 
     if (wbDryRun) {
@@ -968,23 +1423,89 @@
       const nextText = willRunGi
         ? `Dry-run: Genshin → Star Rail → ${endShort}`
         : `Dry-run: Skip Genshin → Star Rail → ${endShort}`;
-      if (wbDryRun.textContent !== nextText && !prefersReducedMotion) {
-        wbDryRun.classList.remove("is-pop");
-        void wbDryRun.offsetWidth;
-        wbDryRun.classList.add("is-pop");
+      if (wbDryRun.textContent !== nextText && !prefersReducedMotion && typeof wbDryRun.animate === "function") {
+        if (dryRunAnim) dryRunAnim.cancel();
+        dryRunAnim = wbDryRun.animate(
+          [{ transform: "scale(0.97)", opacity: 0.72 }, { transform: "scale(1)", opacity: 1 }],
+          { duration: 200, easing: "cubic-bezier(0.23, 1, 0.32, 1)" }
+        );
       }
       wbDryRun.textContent = nextText;
       wbDryRun.classList.toggle("is-branch", !willRunGi);
     }
 
     document.querySelectorAll("[data-wb-node]").forEach((el) => {
-      el.classList.toggle("is-selected", el.getAttribute("data-wb-node") === wbState.selectedNode);
+      const isSelected = el.getAttribute("data-wb-node") === wbState.selectedNode;
+      el.classList.toggle("is-selected", isSelected && (window.innerWidth > 1120 || wbState.mobileOpen));
     });
+
+    if (willRunGi !== prevWillRunGi) {
+      prevWillRunGi = willRunGi;
+      triggerSignalPulseWave(willRunGi);
+    }
   }
 
-  function renderWorkbenchInspector() {
-    if (!wbInspector) return;
+  /* Patch Inspector Controls in Place (zero DOM destruction on switch/select/slider) */
+  function patchWorkbenchInspector() {
     const node = wbState.selectedNode;
+    if (node === "trigger") {
+      const sel = document.getElementById("wbi-trig-sel");
+      const sw = document.getElementById("wbi-elev-sw");
+      if (sel && sel.value !== wbState.triggerMode) sel.value = wbState.triggerMode;
+      if (sw) sw.setAttribute("aria-checked", String(wbState.elevatedTask));
+    } else if (node === "condition") {
+      const pathEl = document.getElementById("wbi-cond-path");
+      if (pathEl) pathEl.textContent = `Current path: ${wbState.resin >= 160 ? "True → Run Genshin" : "False → Skip Genshin"}`;
+      const resinSeg = document.getElementById("wbi-resin-seg");
+      if (resinSeg) {
+        const bucket = wbState.resin < 120 ? "90" : wbState.resin < 195 ? "176" : "200";
+        resinSeg.querySelectorAll("[data-sim-resin]").forEach((b) => {
+          const on = b.getAttribute("data-sim-resin") === bucket;
+          b.classList.toggle("is-on", on);
+          b.setAttribute("aria-selected", String(on));
+        });
+        positionSegThumb(resinSeg, false);
+      }
+    } else if (node === "genshin") {
+      const isCustom = wbState.giDomain !== "Faded Theater (Whimsy)" || !wbState.giCondense;
+      const sel = document.getElementById("wbi-gi-sel");
+      const sw = document.getElementById("wbi-gi-cond");
+      const dot = document.getElementById("wbi-gi-custom");
+      const rst = document.getElementById("wbi-gi-reset");
+      if (sel && sel.value !== wbState.giDomain) sel.value = wbState.giDomain;
+      if (sw) sw.setAttribute("aria-checked", String(wbState.giCondense));
+      if (dot) dot.hidden = wbState.giDomain === "Faded Theater (Whimsy)";
+      if (rst) rst.hidden = !isCustom;
+    } else if (node === "hsr") {
+      const isCustom = wbState.hsrWeeklyDU || wbState.hsrStage !== "Path of Dreamdive";
+      const sel = document.getElementById("wbi-hsr-sel");
+      const sw = document.getElementById("wbi-hsr-du");
+      const duSub = document.getElementById("wbi-hsr-du-sub");
+      const dot = document.getElementById("wbi-hsr-custom");
+      const rst = document.getElementById("wbi-hsr-reset");
+      if (sel && sel.value !== wbState.hsrStage) sel.value = wbState.hsrStage;
+      if (sw) sw.setAttribute("aria-checked", String(wbState.hsrWeeklyDU));
+      if (duSub) duSub.textContent = wbState.hsrWeeklyDU ? "Custom ON for this routine" : "Inherited OFF from Config";
+      if (dot) dot.hidden = wbState.hsrStage === "Path of Dreamdive";
+      if (rst) rst.hidden = !isCustom;
+    } else if (node === "end") {
+      const sel = document.getElementById("wbi-end-sel");
+      const sw = document.getElementById("wbi-end-safe");
+      if (sel && sel.value !== wbState.endAction) sel.value = wbState.endAction;
+      if (sw) sw.setAttribute("aria-checked", String(wbState.cancelOnError));
+    }
+  }
+
+  function renderWorkbenchInspector(anchorNode = null) {
+    if (!wbInspector) return;
+    placeWorkbenchInspector(anchorNode);
+    const node = wbState.selectedNode;
+
+    if (renderedInspectorNode === node) {
+      patchWorkbenchInspector();
+      return;
+    }
+    renderedInspectorNode = node;
 
     if (node === "trigger") {
       wbInspector.innerHTML = `<div class="wb-inspector-inner">
@@ -992,7 +1513,7 @@
           <div class="wbi-head">
             <div class="wbi-title-wrap">
               <div>
-                <div class="wbi-title">Trigger Inspector</div>
+                <div class="wbi-title">Trigger inspector</div>
                 <div class="wbi-sub">When this routine wakes up</div>
               </div>
             </div>
@@ -1001,9 +1522,9 @@
             <div class="wbi-field">
               <label for="wbi-trig-sel">Schedule</label>
               <select id="wbi-trig-sel" class="wbi-select">
-                <option value="Daily 4:00 AM" ${wbState.triggerMode === "Daily 4:00 AM" ? "selected" : ""}>Daily · 4:00 AM (after server reset)</option>
-                <option value="Sunday 4:00 AM" ${wbState.triggerMode === "Sunday 4:00 AM" ? "selected" : ""}>Weekly · Sunday 4:00 AM</option>
-                <option value="Manual only" ${wbState.triggerMode === "Manual only" ? "selected" : ""}>Manual run only (no Windows task)</option>
+                <option value="Daily 4:00 AM">Daily · 4:00 AM (after server reset)</option>
+                <option value="Sunday 4:00 AM">Weekly · Sunday 4:00 AM</option>
+                <option value="Manual only">Manual run only (no Windows task)</option>
               </select>
             </div>
             <div class="wbi-toggle-row">
@@ -1011,11 +1532,11 @@
                 <strong>Elevated Task Scheduler</strong>
                 <span>Runs cleanly via HalcyonGachaDailies</span>
               </div>
-              <button type="button" class="halcyon-switch" role="switch" aria-checked="${wbState.elevatedTask}" id="wbi-elev-sw" aria-label="Toggle elevated task"></button>
+              <button type="button" class="halcyon-switch" role="switch" aria-checked="true" id="wbi-elev-sw" aria-label="Toggle elevated task"></button>
             </div>
           </div>
         </div>
-        <div class="wbi-foot">Halcyon registers native Windows Task Scheduler jobs — zero always-on background process required.</div>
+        <div class="wbi-foot">Halcyon registers native Windows Task Scheduler jobs with zero always-on background process required.</div>
       </div>`;
       document.getElementById("wbi-trig-sel")?.addEventListener("change", (e) => {
         wbState.triggerMode = e.target.value;
@@ -1024,7 +1545,7 @@
       document.getElementById("wbi-elev-sw")?.addEventListener("click", () => {
         wbState.elevatedTask = !wbState.elevatedTask;
         syncWorkbenchVisuals();
-        renderWorkbenchInspector();
+        patchWorkbenchInspector();
       });
     } else if (node === "condition") {
       wbInspector.innerHTML = `<div class="wb-inspector-inner">
@@ -1032,7 +1553,7 @@
           <div class="wbi-head">
             <div class="wbi-title-wrap">
               <div>
-                <div class="wbi-title">Stamina Condition</div>
+                <div class="wbi-title">Stamina condition</div>
                 <div class="wbi-sub">Branch on live HoYoLAB / SKPort notes</div>
               </div>
             </div>
@@ -1040,31 +1561,35 @@
           <div class="wbi-fields" style="margin-top: 14px">
             <div class="wbi-field">
               <label>Test branch with simulated Resin</label>
-              <div class="wbi-quick-row">
-                <button type="button" class="wbi-chip ${wbState.resin < 120 ? "is-on" : ""}" data-sim-resin="90">Low (90)</button>
-                <button type="button" class="wbi-chip ${wbState.resin >= 160 && wbState.resin < 195 ? "is-on" : ""}" data-sim-resin="176">Ready (176)</button>
-                <button type="button" class="wbi-chip ${wbState.resin >= 195 ? "is-on" : ""}" data-sim-resin="200">Capped (200)</button>
+              <div class="seg-control seg-control--full" id="wbi-resin-seg" role="tablist" aria-label="Simulated Resin preset">
+                <span class="seg-thumb" aria-hidden="true"></span>
+                <button type="button" role="tab" aria-selected="false" data-sim-resin="90">Low</button>
+                <button type="button" role="tab" aria-selected="true" class="is-on" data-sim-resin="176">Ready</button>
+                <button type="button" role="tab" aria-selected="false" data-sim-resin="200">Capped</button>
               </div>
             </div>
             <div class="wbi-toggle-row">
               <div>
-                <strong>Current path: ${wbState.resin >= 160 ? "True → Run Genshin" : "False → Skip Genshin"}</strong>
+                <strong id="wbi-cond-path">Current path: True → Run Genshin</strong>
                 <span>Threshold: Original Resin ≥ 160</span>
               </div>
             </div>
           </div>
         </div>
-        <div class="wbi-foot">Checks official live notes before launching any game — skips low-stamina titles automatically.</div>
+        <div class="wbi-foot">Checks official live notes before launching any game and skips low-stamina titles automatically.</div>
       </div>`;
       wbInspector.querySelectorAll("[data-sim-resin]").forEach((b) => {
         b.addEventListener("click", () => {
           wbState.resin = Number(b.getAttribute("data-sim-resin"));
           syncWorkbenchVisuals();
-          renderWorkbenchInspector();
+          patchWorkbenchInspector();
         });
       });
+      const resinSeg = document.getElementById("wbi-resin-seg");
+      patchWorkbenchInspector();
+      positionSegThumb(resinSeg, true);
+      return;
     } else if (node === "genshin") {
-      const isCustom = wbState.giDomain !== "Faded Theater (Whimsy)" || !wbState.giCondense;
       wbInspector.innerHTML = `<div class="wb-inspector-inner">
         <div>
           <div class="wbi-head">
@@ -1075,19 +1600,19 @@
                 <div class="wbi-sub">BetterGI · Node overrides</div>
               </div>
             </div>
-            ${isCustom ? `<button type="button" class="wbi-reset" id="wbi-gi-reset">Reset</button>` : ""}
+            <button type="button" class="wbi-reset" id="wbi-gi-reset" hidden>Reset</button>
           </div>
           <div class="wbi-fields" style="margin-top: 14px">
             <div class="wbi-field">
               <label for="wbi-gi-sel">
                 <span>Target domain</span>
-                ${wbState.giDomain !== "Faded Theater (Whimsy)" ? `<span class="wbi-custom-dot">Custom</span>` : ""}
+                <span class="wbi-custom-dot" id="wbi-gi-custom" hidden>Custom</span>
               </label>
               <select id="wbi-gi-sel" class="wbi-select">
-                <option value="Faded Theater (Whimsy)" ${wbState.giDomain === "Faded Theater (Whimsy)" ? "selected" : ""}>Faded Theater (Whimsy)</option>
-                <option value="Denouement of Sin (Golden Troupe)" ${wbState.giDomain === "Denouement of Sin (Golden Troupe)" ? "selected" : ""}>Denouement of Sin (Golden Troupe)</option>
-                <option value="Spire of Solitary Enlightenment" ${wbState.giDomain === "Spire of Solitary Enlightenment" ? "selected" : ""}>Spire of Solitary Enlightenment</option>
-                <option value="Momiji-Dyed Court (Emblem)" ${wbState.giDomain === "Momiji-Dyed Court (Emblem)" ? "selected" : ""}>Momiji-Dyed Court (Emblem)</option>
+                <option value="Faded Theater (Whimsy)">Faded Theater (Whimsy)</option>
+                <option value="Denouement of Sin (Golden Troupe)">Denouement of Sin (Golden Troupe)</option>
+                <option value="Spire of Solitary Enlightenment">Spire of Solitary Enlightenment</option>
+                <option value="Momiji-Dyed Court (Emblem)">Momiji-Dyed Court (Emblem)</option>
               </select>
             </div>
             <div class="wbi-toggle-row">
@@ -1095,7 +1620,7 @@
                 <strong>Auto-condense Resin</strong>
                 <span>Craft &amp; spend Condensed Resin first</span>
               </div>
-              <button type="button" class="halcyon-switch" role="switch" aria-checked="${wbState.giCondense}" id="wbi-gi-cond" aria-label="Toggle auto-condense Resin"></button>
+              <button type="button" class="halcyon-switch" role="switch" aria-checked="true" id="wbi-gi-cond" aria-label="Toggle auto-condense Resin"></button>
             </div>
           </div>
         </div>
@@ -1104,21 +1629,20 @@
       document.getElementById("wbi-gi-sel")?.addEventListener("change", (e) => {
         wbState.giDomain = e.target.value;
         syncWorkbenchVisuals();
-        renderWorkbenchInspector();
+        patchWorkbenchInspector();
       });
       document.getElementById("wbi-gi-cond")?.addEventListener("click", () => {
         wbState.giCondense = !wbState.giCondense;
         syncWorkbenchVisuals();
-        renderWorkbenchInspector();
+        patchWorkbenchInspector();
       });
       document.getElementById("wbi-gi-reset")?.addEventListener("click", () => {
         wbState.giDomain = "Faded Theater (Whimsy)";
         wbState.giCondense = true;
         syncWorkbenchVisuals();
-        renderWorkbenchInspector();
+        patchWorkbenchInspector();
       });
     } else if (node === "hsr") {
-      const isCustom = wbState.hsrWeeklyDU || wbState.hsrStage !== "Path of Dreamdive";
       wbInspector.innerHTML = `<div class="wb-inspector-inner">
         <div>
           <div class="wbi-head">
@@ -1129,27 +1653,27 @@
                 <div class="wbi-sub">March7thAssistant · Node overrides</div>
               </div>
             </div>
-            ${isCustom ? `<button type="button" class="wbi-reset" id="wbi-hsr-reset">Reset</button>` : ""}
+            <button type="button" class="wbi-reset" id="wbi-hsr-reset" hidden>Reset</button>
           </div>
           <div class="wbi-fields" style="margin-top: 14px">
             <div class="wbi-field">
               <label for="wbi-hsr-sel">
                 <span>Farming instance</span>
-                ${wbState.hsrStage !== "Path of Dreamdive" ? `<span class="wbi-custom-dot">Custom</span>` : ""}
+                <span class="wbi-custom-dot" id="wbi-hsr-custom" hidden>Custom</span>
               </label>
               <select id="wbi-hsr-sel" class="wbi-select">
-                <option value="Path of Dreamdive" ${wbState.hsrStage === "Path of Dreamdive" ? "selected" : ""}>Cavern · Path of Dreamdive</option>
-                <option value="Path of Elixir Seekers" ${wbState.hsrStage === "Path of Elixir Seekers" ? "selected" : ""}>Cavern · Path of Elixir Seekers</option>
-                <option value="Calyx (Crimson)" ${wbState.hsrStage === "Calyx (Crimson)" ? "selected" : ""}>Trace Calyx (Crimson)</option>
-                <option value="Echo of War" ${wbState.hsrStage === "Echo of War" ? "selected" : ""}>Weekly · Echo of War</option>
+                <option value="Path of Dreamdive">Cavern · Path of Dreamdive</option>
+                <option value="Path of Elixir Seekers">Cavern · Path of Elixir Seekers</option>
+                <option value="Calyx (Crimson)">Trace Calyx (Crimson)</option>
+                <option value="Echo of War">Weekly · Echo of War</option>
               </select>
             </div>
             <div class="wbi-toggle-row">
               <div>
                 <strong>Weekly Divergent Universe</strong>
-                <span>${wbState.hsrWeeklyDU ? "Custom ON for this routine" : "Inherited OFF from Config"}</span>
+                <span id="wbi-hsr-du-sub">Inherited OFF from Config</span>
               </div>
-              <button type="button" class="halcyon-switch" role="switch" aria-checked="${wbState.hsrWeeklyDU}" id="wbi-hsr-du" aria-label="Toggle Divergent Universe"></button>
+              <button type="button" class="halcyon-switch" role="switch" aria-checked="false" id="wbi-hsr-du" aria-label="Toggle Divergent Universe"></button>
             </div>
           </div>
         </div>
@@ -1158,18 +1682,18 @@
       document.getElementById("wbi-hsr-sel")?.addEventListener("change", (e) => {
         wbState.hsrStage = e.target.value;
         syncWorkbenchVisuals();
-        renderWorkbenchInspector();
+        patchWorkbenchInspector();
       });
       document.getElementById("wbi-hsr-du")?.addEventListener("click", () => {
         wbState.hsrWeeklyDU = !wbState.hsrWeeklyDU;
         syncWorkbenchVisuals();
-        renderWorkbenchInspector();
+        patchWorkbenchInspector();
       });
       document.getElementById("wbi-hsr-reset")?.addEventListener("click", () => {
         wbState.hsrStage = "Path of Dreamdive";
         wbState.hsrWeeklyDU = false;
         syncWorkbenchVisuals();
-        renderWorkbenchInspector();
+        patchWorkbenchInspector();
       });
     } else {
       wbInspector.innerHTML = `<div class="wb-inspector-inner">
@@ -1177,7 +1701,7 @@
           <div class="wbi-head">
             <div class="wbi-title-wrap">
               <div>
-                <div class="wbi-title">End Action</div>
+                <div class="wbi-title">End action</div>
                 <div class="wbi-sub">What happens after the last game</div>
               </div>
             </div>
@@ -1186,10 +1710,10 @@
             <div class="wbi-field">
               <label for="wbi-end-sel">After routine completes</label>
               <select id="wbi-end-sel" class="wbi-select">
-                <option value="Put PC to sleep" ${wbState.endAction === "Put PC to sleep" ? "selected" : ""}>Put PC to sleep (30s countdown)</option>
-                <option value="Close all games" ${wbState.endAction === "Close all games" ? "selected" : ""}>Close all games &amp; stay awake</option>
-                <option value="Leave last open" ${wbState.endAction === "Leave last open" ? "selected" : ""}>Leave last game open</option>
-                <option value="Shut down PC" ${wbState.endAction === "Shut down PC" ? "selected" : ""}>Shut down PC cleanly</option>
+                <option value="Put PC to sleep">Put PC to sleep (30s countdown)</option>
+                <option value="Close all games">Close all games &amp; stay awake</option>
+                <option value="Leave last open">Leave last game open</option>
+                <option value="Shut down PC">Shut down PC cleanly</option>
               </select>
             </div>
             <div class="wbi-toggle-row">
@@ -1197,7 +1721,7 @@
                 <strong>Skip sleep if any step fails</strong>
                 <span>Keeps PC awake so you can inspect logs</span>
               </div>
-              <button type="button" class="halcyon-switch" role="switch" aria-checked="${wbState.cancelOnError}" id="wbi-end-safe" aria-label="Toggle skip on error"></button>
+              <button type="button" class="halcyon-switch" role="switch" aria-checked="true" id="wbi-end-safe" aria-label="Toggle skip on error"></button>
             </div>
           </div>
         </div>
@@ -1210,17 +1734,45 @@
       document.getElementById("wbi-end-safe")?.addEventListener("click", () => {
         wbState.cancelOnError = !wbState.cancelOnError;
         syncWorkbenchVisuals();
-        renderWorkbenchInspector();
+        patchWorkbenchInspector();
       });
     }
+    patchWorkbenchInspector();
   }
 
   document.querySelectorAll("[data-wb-node]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      wbState.selectedNode = btn.getAttribute("data-wb-node") || "genshin";
+      const tapped = btn.getAttribute("data-wb-node") || "genshin";
+      const isMobile = window.innerWidth <= 1120;
+      if (isMobile && tapped === wbState.selectedNode) {
+        wbState.mobileOpen = !wbState.mobileOpen;
+        syncWorkbenchVisuals();
+        placeWorkbenchInspector(null);
+        return;
+      }
+      wbState.selectedNode = tapped;
+      wbState.mobileOpen = true;
       syncWorkbenchVisuals();
-      renderWorkbenchInspector();
+      renderWorkbenchInspector(isMobile ? btn : null);
+      // Only nudge gently if the inspector extends below the bottom edge of the viewport
+      if (isMobile && wbShell) {
+        const rect = wbShell.getBoundingClientRect();
+        const overflowBottom = rect.bottom - (window.innerHeight - 16);
+        if (overflowBottom > 0) {
+          window.scrollBy({
+            top: Math.min(overflowBottom, Math.max(0, btn.getBoundingClientRect().top - 84)),
+            behavior: prefersReducedMotion ? "auto" : "smooth",
+          });
+        }
+      }
     });
+  });
+
+  window.addEventListener("resize", () => {
+    placeWorkbenchInspector(null);
+    syncWorkbenchVisuals();
+    const resinSeg = document.getElementById("wbi-resin-seg");
+    if (resinSeg) positionSegThumb(resinSeg, true);
   });
 
   document.querySelectorAll("[data-routine-preset]").forEach((btn) => {
@@ -1246,8 +1798,10 @@
         wbState.hsrStage = "Path of Dreamdive";
         wbState.selectedNode = "genshin";
       }
+      wbState.mobileOpen = true;
       syncWorkbenchVisuals();
-      renderWorkbenchInspector();
+      renderWorkbenchInspector(null);
+      triggerSignalPulseWave(wbState.resin >= 160);
     });
   });
 
@@ -1255,25 +1809,27 @@
     wbSlider.addEventListener("input", () => {
       wbState.resin = Number(wbSlider.value);
       syncWorkbenchVisuals();
-      if (wbState.selectedNode === "condition") renderWorkbenchInspector();
+      if (wbState.selectedNode === "condition") patchWorkbenchInspector();
     });
   }
   syncWorkbenchVisuals();
-  renderWorkbenchInspector();
+  renderWorkbenchInspector(null);
 
   /* ========================================================================
-     8. PITY & ENDGAME TRACKER, WEB CHECK-INS & REDEEM CODES, DISCORD/PHONE
+     8. PITY +10 SANDBOX, TAP-TO-CLAIM CHECK-INS/CODES, MULTI-FRAME PHONE PEEK
      ======================================================================== */
-  const PITY_DATA = {
+  const PITY_DEFAULTS = {
     genshin: {
       banner: "Character Event Wish",
       sub: "Synced locally from your wish history",
       pity: 64,
       max: 90,
       softAt: 74,
-      status: "50/50 Guaranteed",
+      guaranteed: true,
+      tierLabel: "5★",
+      guarText: "50/50 Guaranteed",
+      activeText: "50/50 Active",
       accent: "#d6b46a",
-      softNote: "10 pulls until soft pity (74)",
       endgame: [
         { name: "Spiral Abyss", score: "36 / 36★", time: "Resets in 6d" },
         { name: "Imaginarium", score: "10 / 10", time: "Resets in 14d" },
@@ -1286,9 +1842,11 @@
       pity: 71,
       max: 90,
       softAt: 74,
-      status: "50/50 Active",
+      guaranteed: false,
+      tierLabel: "5★",
+      guarText: "50/50 Guaranteed",
+      activeText: "50/50 Active",
       accent: "#a696d6",
-      softNote: "3 pulls until soft pity (74)",
       endgame: [
         { name: "Memory of Chaos", score: "36 / 36★", time: "Resets in 3d" },
         { name: "Pure Fiction", score: "12 / 12★", time: "Resets in 11d" },
@@ -1301,9 +1859,11 @@
       pity: 52,
       max: 90,
       softAt: 74,
-      status: "Guaranteed S-Rank",
+      guaranteed: true,
+      tierLabel: "S-Rank",
+      guarText: "Guaranteed S-Rank",
+      activeText: "50/50 Active",
       accent: "#82be90",
-      softNote: "22 pulls until soft pity (74)",
       endgame: [
         { name: "Shiyu Defense", score: "7 / 7 S", time: "Resets in 9d" },
         { name: "Deadly Assault", score: "9 / 9★", time: "Resets in 5d" },
@@ -1312,70 +1872,210 @@
     },
   };
 
+  const pityState = {};
+  Object.keys(PITY_DEFAULTS).forEach((k) => {
+    pityState[k] = {
+      pity: PITY_DEFAULTS[k].pity,
+      guaranteed: PITY_DEFAULTS[k].guaranteed,
+      lastHit: null,
+      touched: false,
+    };
+  });
+
   let activePityGame = "genshin";
-  let lastPityVal = 64;
+  let displayedPity = PITY_DEFAULTS.genshin.pity;
+  let pityCounterRaf = 0;
+  let pityGoldTimer = null;
   const pityPanelEl = document.getElementById("pity-panel");
+  const pityStageEl = pityPanelEl?.closest(".chapter-stage") || null;
+  let pityRefs = null;
 
-  function renderPityPanel(animate = false) {
+  function initPityPanel() {
     if (!pityPanelEl) return;
-    const d = PITY_DATA[activePityGame] || PITY_DATA.genshin;
-    const pct = Math.round((d.pity / d.max) * 100);
-    const softPct = Math.round((d.softAt / d.max) * 100);
-
     pityPanelEl.innerHTML = `
       <div class="pity-top">
         <div>
-          <div class="pity-banner-name">${d.banner}</div>
-          <div class="pity-banner-sub">${d.sub}</div>
+          <div class="pity-banner-name"></div>
+          <div class="pity-banner-sub"></div>
         </div>
-        <span class="pity-guar" style="color: ${d.accent}; background: ${d.accent}22">${d.status}</span>
+        <span class="pity-status"></span>
       </div>
       <div>
         <div class="pity-counter-row">
-          <span class="pity-big mono tabular"><span id="pity-num-val">${animate && !prefersReducedMotion ? lastPityVal : d.pity}</span> <span style="font-size: 16px; color: var(--text-muted)">/ ${d.max}</span></span>
-          <span class="pity-soft-note">${d.softNote}</span>
+          <span class="pity-big tabular"><span id="pity-num-val">64</span> <span class="pity-max">/ 90</span></span>
+          <span class="pity-soft-note"></span>
         </div>
         <div class="pity-track" style="margin-top: 8px">
-          <div class="pity-fill" id="pity-fill-bar" style="width: ${animate && !prefersReducedMotion ? Math.round((lastPityVal / d.max) * 100) : pct}%; background: ${d.accent}"></div>
-          <div class="pity-soft-mark" style="left: ${softPct}%" title="Soft pity starts at 74"></div>
+          <div class="pity-fill" id="pity-fill-bar"></div>
+          <div class="pity-soft-mark" title="Soft pity starts at 74"></div>
+        </div>
+      </div>
+      <div class="pity-sandbox-bar">
+        <span class="pity-rate-note" id="pity-rate-note">Base rate 0.6%</span>
+        <div class="pity-sandbox-actions">
+          <button type="button" class="text-action" id="pity-reset-btn" hidden>Reset</button>
+          <button type="button" class="btn-soft" id="pity-pull-btn">+10 pull</button>
         </div>
       </div>
       <div class="endgame-strip">
-        ${d.endgame
+        ${[0, 1, 2]
           .map(
-            (e, idx) => `
-            <div class="eg-cell" style="animation: listItemIn 260ms var(--ease-out) ${idx * 35}ms both">
-              <div class="eg-name">${e.name}</div>
-              <div class="eg-score mono tabular">${e.score}</div>
-              <div class="eg-time">${e.time}</div>
-            </div>
-          `
+            (i) => `
+          <div class="eg-cell" style="--idx: ${i}">
+            <div class="eg-name"></div>
+            <div class="eg-score tabular"></div>
+            <div class="eg-time"></div>
+          </div>
+        `
           )
           .join("")}
       </div>
     `;
 
-    if (animate && !prefersReducedMotion) {
-      const from = lastPityVal;
-      const to = d.pity;
-      const start = performance.now();
-      const dur = 280;
-      const numEl = document.getElementById("pity-num-val");
-      const fillEl = document.getElementById("pity-fill-bar");
-      requestAnimationFrame(() => {
-        if (fillEl) fillEl.style.width = `${pct}%`;
-      });
-      function step(now) {
-        const p = Math.min(1, (now - start) / dur);
-        const eased = 1 - Math.pow(1 - p, 3);
-        if (numEl) numEl.textContent = String(Math.round(from + (to - from) * eased));
-        if (p < 1) requestAnimationFrame(step);
-      }
-      requestAnimationFrame(step);
-    }
-    lastPityVal = d.pity;
+    pityRefs = {
+      bannerName: pityPanelEl.querySelector(".pity-banner-name"),
+      bannerSub: pityPanelEl.querySelector(".pity-banner-sub"),
+      status: pityPanelEl.querySelector(".pity-status"),
+      numVal: document.getElementById("pity-num-val"),
+      maxVal: pityPanelEl.querySelector(".pity-max"),
+      softNote: pityPanelEl.querySelector(".pity-soft-note"),
+      track: pityPanelEl.querySelector(".pity-track"),
+      fill: document.getElementById("pity-fill-bar"),
+      softMark: pityPanelEl.querySelector(".pity-soft-mark"),
+      rateNote: document.getElementById("pity-rate-note"),
+      resetBtn: document.getElementById("pity-reset-btn"),
+      pullBtn: document.getElementById("pity-pull-btn"),
+      egCells: Array.from(pityPanelEl.querySelectorAll(".eg-cell")),
+    };
+
+    pityRefs.pullBtn?.addEventListener("click", handleTenPull);
+    pityRefs.resetBtn?.addEventListener("click", () => {
+      const def = PITY_DEFAULTS[activePityGame];
+      pityState[activePityGame] = {
+        pity: def.pity,
+        guaranteed: def.guaranteed,
+        lastHit: null,
+        touched: false,
+      };
+      updatePityPanel(true, false);
+    });
   }
 
+  function animatePityNumber(from, to) {
+    window.cancelAnimationFrame(pityCounterRaf);
+    if (!pityRefs?.numVal) return;
+    if (prefersReducedMotion || from === to) {
+      pityRefs.numVal.textContent = String(to);
+      displayedPity = to;
+      return;
+    }
+    const start = performance.now();
+    const dur = 260;
+    function step(now) {
+      const p = Math.min(1, (now - start) / dur);
+      const eased = 1 - Math.pow(1 - p, 3);
+      displayedPity = Math.round(from + (to - from) * eased);
+      pityRefs.numVal.textContent = String(displayedPity);
+      if (p < 1) pityCounterRaf = requestAnimationFrame(step);
+      else displayedPity = to;
+    }
+    pityCounterRaf = requestAnimationFrame(step);
+  }
+
+  function handleTenPull() {
+    const def = PITY_DEFAULTS[activePityGame];
+    const st = pityState[activePityGame];
+    st.touched = true;
+    let hitAt = null;
+    let cur = st.pity;
+
+    for (let i = 1; i <= 10; i++) {
+      cur += 1;
+      const prob = cur >= def.max ? 1 : cur >= def.softAt ? 0.06 + (cur - def.softAt + 1) * 0.075 : 0.006;
+      if (Math.random() < prob) {
+        hitAt = cur;
+        cur = 0;
+        st.guaranteed = !st.guaranteed;
+      }
+    }
+
+    st.pity = cur;
+    st.lastHit = hitAt;
+    updatePityPanel(true, false, Boolean(hitAt));
+  }
+
+  function updatePityPanel(animate = false, swapEndgame = false, wasGoldHit = false) {
+    if (!pityRefs) return;
+    const def = PITY_DEFAULTS[activePityGame];
+    const st = pityState[activePityGame];
+    const ratio = Math.max(0.015, st.pity / def.max);
+    const softPct = Math.round((def.softAt / def.max) * 100);
+    const inSoft = st.pity >= def.softAt;
+    const fillColor = inSoft ? "var(--gold)" : def.accent;
+
+    pityRefs.bannerName.textContent = def.banner;
+    pityRefs.bannerSub.textContent = def.sub;
+    pityRefs.status.textContent = st.guaranteed ? def.guarText : def.activeText;
+    pityRefs.status.style.color = st.guaranteed ? "var(--gold)" : def.accent;
+    pityRefs.maxVal.textContent = `/ ${def.max}`;
+
+    const toSoft = Math.max(0, def.softAt - st.pity);
+    pityRefs.softNote.textContent =
+      toSoft > 0 ? `${toSoft} pull${toSoft === 1 ? "" : "s"} until soft pity (${def.softAt})` : `In soft pity (+${st.pity - def.softAt + 1})`;
+
+    pityRefs.softMark.style.left = `${softPct}%`;
+    pityRefs.softMark.classList.toggle("is-hot", inSoft);
+    pityRefs.fill.classList.toggle("is-reset-roll", wasGoldHit);
+    pityRefs.fill.style.background = fillColor;
+    pityRefs.fill.style.setProperty("--pity-ratio", ratio.toFixed(4));
+
+    if (st.lastHit) {
+      pityRefs.rateNote.textContent = `${def.tierLabel} pulled at ${st.lastHit} · Pity reset`;
+      pityRefs.rateNote.className = "pity-rate-note is-hit";
+    } else if (inSoft) {
+      pityRefs.rateNote.textContent = `Soft pity active · ${def.softAt}+ boosted rate`;
+      pityRefs.rateNote.className = "pity-rate-note is-soft";
+    } else {
+      pityRefs.rateNote.textContent = "Base rate 0.6%";
+      pityRefs.rateNote.className = "pity-rate-note";
+    }
+    pityRefs.resetBtn.hidden = !st.touched;
+
+    if (wasGoldHit) {
+      window.clearTimeout(pityGoldTimer);
+      pityRefs.track.classList.remove("is-gold-hit");
+      if (pityStageEl) pityStageEl.classList.add("is-gold-rim");
+      if (!prefersReducedMotion) {
+        requestAnimationFrame(() => pityRefs.track.classList.add("is-gold-hit"));
+      }
+      pityGoldTimer = window.setTimeout(() => {
+        pityRefs.track.classList.remove("is-gold-hit");
+        if (pityStageEl) pityStageEl.classList.remove("is-gold-rim");
+      }, 620);
+    }
+
+    if (animate) animatePityNumber(displayedPity, st.pity);
+    else {
+      displayedPity = st.pity;
+      pityRefs.numVal.textContent = String(st.pity);
+    }
+
+    pityRefs.egCells.forEach((cell, i) => {
+      const e = def.endgame[i];
+      if (!e) return;
+      cell.querySelector(".eg-name").textContent = e.name;
+      cell.querySelector(".eg-score").textContent = e.score;
+      cell.querySelector(".eg-time").textContent = e.time;
+      if (swapEndgame && !prefersReducedMotion && typeof cell.animate === "function") {
+        cell.animate(
+          [{ opacity: 0.2, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }],
+          { duration: 210, delay: i * 35, easing: "cubic-bezier(0.23, 1, 0.32, 1)", fill: "backwards" }
+        );
+      }
+    });
+  }
+
+  initPityPanel();
   document.querySelectorAll("[data-pity-game]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const next = btn.getAttribute("data-pity-game") || "genshin";
@@ -1388,12 +2088,12 @@
         b.setAttribute("aria-selected", String(on));
       });
       positionSegThumb(seg, false);
-      renderPityPanel(true);
+      updatePityPanel(true, true, false);
     });
   });
-  renderPityPanel(false);
+  updatePityPanel(false, false, false);
 
-  /* Dedicated Web Check-ins & 1-Click Redeem Codes Showcase */
+  /* Tap-to-Claim Web Check-ins & 1-Click Redeem Codes (Zero-Teardown + SVG Check) */
   const CHECKINS = [
     { id: "gi", name: "Genshin Impact", portal: "HoYoLAB · Primogems ×20", icon: "./assets/icon-genshin.jpg", claimed: false },
     { id: "hsr", name: "Honkai: Star Rail", portal: "HoYoLAB · Stellar Jade ×20", icon: "./assets/icon-hsr.jpg", claimed: false },
@@ -1415,85 +2115,160 @@
   const codeForm = document.getElementById("code-form");
   const codeInput = document.getElementById("custom-code-input");
 
-  function renderCheckins(justClaimedId = null) {
-    if (!checkinListEl) return;
-    checkinListEl.innerHTML = CHECKINS.map((c) => `
-      <div class="rw-row ${c.claimed ? "is-claimed" : ""} ${c.id === justClaimedId ? "is-just-claimed" : ""}">
-        <div class="rw-left">
-          <img src="${c.icon}" alt="" class="rw-icon" />
-          <div>
-            <div class="rw-name">${c.name}</div>
-            <div class="rw-sub">${c.portal}</div>
-          </div>
-        </div>
-        <span class="rw-status ${c.claimed ? "is-done" : ""}">${c.claimed ? "✓ Claimed" : "Ready"}</span>
-      </div>
-    `).join("");
+  let checkinTimers = [];
+  let codeTimers = [];
+  let inputShakeAnim = null;
 
-    const allClaimed = CHECKINS.every((c) => c.claimed);
+  function buildCheckinRow(c) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `rw-row ${c.claimed ? "is-claimed" : ""}`;
+    btn.setAttribute("data-checkin-id", c.id);
+    btn.setAttribute("aria-pressed", String(c.claimed));
+    btn.innerHTML = `
+      <div class="rw-left">
+        <img src="${c.icon}" alt="" class="rw-icon" />
+        <div>
+          <div class="rw-name">${c.name}</div>
+          <div class="rw-sub">${c.portal}</div>
+        </div>
+      </div>
+      <span class="rw-status ${c.claimed ? "is-done" : ""}">${CHECK_SVG}<span class="rw-status-label">${c.claimed ? "Claimed" : "Ready"}</span></span>
+    `;
+    btn.addEventListener("click", () => {
+      c.claimed = !c.claimed;
+      syncCheckinRows();
+    });
+    return btn;
+  }
+
+  function initCheckinRows() {
+    if (!checkinListEl) return;
+    checkinListEl.innerHTML = "";
+    CHECKINS.forEach((c) => checkinListEl.appendChild(buildCheckinRow(c)));
+    syncCheckinRows();
+  }
+
+  function syncCheckinRows() {
+    if (!checkinListEl) return;
+    CHECKINS.forEach((c) => {
+      const row = checkinListEl.querySelector(`[data-checkin-id="${c.id}"]`);
+      if (!row) return;
+      row.classList.toggle("is-claimed", c.claimed);
+      row.setAttribute("aria-pressed", String(c.claimed));
+      const st = row.querySelector(".rw-status");
+      const lbl = row.querySelector(".rw-status-label");
+      if (st) st.classList.toggle("is-done", c.claimed);
+      if (lbl) lbl.textContent = c.claimed ? "Claimed" : "Ready";
+    });
+
+    const remaining = CHECKINS.filter((c) => !c.claimed).length;
+    const allClaimed = remaining === 0;
     if (checkinBtn) {
       checkinBtn.classList.toggle("is-claimed", allClaimed);
-      checkinBtn.textContent = allClaimed ? "✓ Claimed all 4" : "Claim all (4)";
+      checkinBtn.textContent = allClaimed ? "Reset check-ins" : `Claim all (${remaining})`;
     }
     if (checkinStatus) {
       checkinStatus.textContent = allClaimed
         ? "All 4 daily web rewards collected"
-        : "Auto-claim daily · HoYoLAB & SKPort";
+        : "Tap any row or auto-claim daily via HoYoLAB & SKPort";
     }
   }
 
-  function renderCodes(justRedeemedCode = null) {
-    if (!codesListEl) return;
-    codesListEl.innerHTML = CODES.map((c) => `
-      <div class="rw-row ${c.redeemed ? "is-claimed" : ""} ${c.code === justRedeemedCode ? "is-just-claimed" : ""}">
-        <div class="rw-left">
-          <img src="${c.icon}" alt="" class="rw-icon" />
-          <div>
-            <div class="rw-name mono">${c.code}</div>
-            <div class="rw-sub">${c.game}</div>
-          </div>
+  function buildCodeRow(c) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `rw-row ${c.redeemed ? "is-claimed" : ""}`;
+    btn.setAttribute("data-code-id", c.code);
+    btn.setAttribute("aria-pressed", String(c.redeemed));
+    btn.innerHTML = `
+      <div class="rw-left">
+        <img src="${c.icon}" alt="" class="rw-icon" />
+        <div>
+          <div class="rw-name mono">${c.code}</div>
+          <div class="rw-sub">${c.game}</div>
         </div>
-        <span class="rw-status ${c.redeemed ? "is-done" : ""}">${c.redeemed ? "✓ Redeemed" : "Active"}</span>
       </div>
-    `).join("");
+      <span class="rw-status ${c.redeemed ? "is-done" : ""}">${CHECK_SVG}<span class="rw-status-label">${c.redeemed ? "Redeemed" : "Active"}</span></span>
+    `;
+    btn.addEventListener("click", () => {
+      c.redeemed = !c.redeemed;
+      syncCodeRows();
+    });
+    return btn;
+  }
 
-    const allDone = CODES.every((c) => c.redeemed);
+  function initCodeRows() {
+    if (!codesListEl) return;
+    codesListEl.innerHTML = "";
+    CODES.forEach((c) => codesListEl.appendChild(buildCodeRow(c)));
+    syncCodeRows();
+  }
+
+  function syncCodeRows() {
+    if (!codesListEl) return;
+    CODES.forEach((c) => {
+      const row = codesListEl.querySelector(`[data-code-id="${c.code}"]`);
+      if (!row) return;
+      row.classList.toggle("is-claimed", c.redeemed);
+      row.setAttribute("aria-pressed", String(c.redeemed));
+      const st = row.querySelector(".rw-status");
+      const lbl = row.querySelector(".rw-status-label");
+      if (st) st.classList.toggle("is-done", c.redeemed);
+      if (lbl) lbl.textContent = c.redeemed ? "Redeemed" : "Active";
+    });
+
+    const remaining = CODES.filter((c) => !c.redeemed).length;
+    const allDone = remaining === 0;
     if (redeemAllBtn) {
-      redeemAllBtn.textContent = allDone ? "✓ All redeemed" : "Redeem all";
+      redeemAllBtn.classList.toggle("is-claimed", allDone);
+      redeemAllBtn.textContent = allDone ? "Reset active codes" : `Redeem all (${remaining})`;
     }
   }
 
   if (checkinBtn) {
     checkinBtn.addEventListener("click", () => {
-      const allClaimed = CHECKINS.every((c) => c.claimed);
-      if (allClaimed) {
+      checkinTimers.forEach((t) => window.clearTimeout(t));
+      checkinTimers = [];
+      const pending = CHECKINS.filter((c) => !c.claimed);
+      if (pending.length === 0) {
         CHECKINS.forEach((c) => (c.claimed = false));
-        renderCheckins();
+        syncCheckinRows();
         return;
       }
-      CHECKINS.forEach((c, i) => {
-        window.setTimeout(() => {
+      pending.forEach((c, i) => {
+        const t = window.setTimeout(() => {
           c.claimed = true;
-          renderCheckins(c.id);
-        }, prefersReducedMotion ? 0 : i * 150);
+          syncCheckinRows();
+        }, prefersReducedMotion ? 0 : i * 90);
+        checkinTimers.push(t);
       });
     });
   }
 
   if (redeemAllBtn) {
     redeemAllBtn.addEventListener("click", () => {
-      const allDone = CODES.every((c) => c.redeemed);
-      if (allDone) {
+      codeTimers.forEach((t) => window.clearTimeout(t));
+      codeTimers = [];
+      const pending = CODES.filter((c) => !c.redeemed);
+      if (pending.length === 0) {
         CODES.forEach((c) => (c.redeemed = false));
-        renderCodes();
+        syncCodeRows();
         return;
       }
-      CODES.forEach((c, i) => {
-        window.setTimeout(() => {
+      pending.forEach((c, i) => {
+        const t = window.setTimeout(() => {
           c.redeemed = true;
-          renderCodes(c.code);
-        }, prefersReducedMotion ? 0 : i * 180);
+          syncCodeRows();
+        }, prefersReducedMotion ? 0 : i * 90);
+        codeTimers.push(t);
       });
+    });
+  }
+
+  if (codeInput) {
+    codeInput.addEventListener("input", () => {
+      codeInput.classList.remove("is-error");
     });
   }
 
@@ -1502,26 +2277,53 @@
       e.preventDefault();
       const val = codeInput.value.trim().toUpperCase();
       if (!val) {
-        codeInput.classList.remove("is-shake");
-        void codeInput.offsetWidth;
-        codeInput.classList.add("is-shake");
+        codeInput.classList.add("is-error");
+        if (!prefersReducedMotion && typeof codeInput.animate === "function") {
+          if (inputShakeAnim) inputShakeAnim.cancel();
+          inputShakeAnim = codeInput.animate(
+            [
+              { transform: "translateX(0)" },
+              { transform: "translateX(-5px)" },
+              { transform: "translateX(5px)" },
+              { transform: "translateX(-3px)" },
+              { transform: "translateX(0)" },
+            ],
+            { duration: 260, easing: "ease-out" }
+          );
+        }
         codeInput.focus();
         return;
       }
+      codeInput.classList.remove("is-error");
       const existing = CODES.find((c) => c.code === val);
       if (existing) {
         existing.redeemed = true;
+        syncCodeRows();
       } else {
-        CODES.unshift({
+        const item = {
           code: val,
           game: "Custom code · Sent to linked HoYoLAB accounts",
           icon: "./assets/icon-genshin.jpg",
           redeemed: true,
-        });
-        if (CODES.length > 4) CODES.pop();
+        };
+        CODES.unshift(item);
+        const newRow = buildCodeRow(item);
+        if (codesListEl) {
+          codesListEl.prepend(newRow);
+          if (CODES.length > 4) {
+            CODES.pop();
+            codesListEl.lastElementChild?.remove();
+          }
+          if (!prefersReducedMotion && typeof newRow.animate === "function") {
+            newRow.animate(
+              [{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "translateY(0)" }],
+              { duration: 220, easing: "cubic-bezier(0.23, 1, 0.32, 1)" }
+            );
+          }
+        }
+        syncCodeRows();
       }
       codeInput.value = "";
-      renderCodes(val);
     });
   }
 
@@ -1542,12 +2344,54 @@
     });
   });
 
-  renderCheckins();
-  renderCodes();
+  initCheckinRows();
+  initCodeRows();
 
-  /* Discord vs Phone Peek Toggle */
+  /* Discord vs Multi-Frame Phone Peek */
+  const PEEK_FRAMES = [
+    { src: "./assets/banner-hsr.jpg", label: "Star Rail · Cavern run (2/6)", note: "Zero port forwarding over private WireGuard" },
+    { src: "./assets/banner-genshin.jpg", label: "Genshin · Faded Theater", note: "Frame captured over private tailnet" },
+    { src: "./assets/banner-zzz.jpg", label: "ZZZ · Random Play & HIA", note: "Monitor synced over Tailscale Serve" },
+  ];
+  let peekIdx = 0;
+  let peekFramesPreloaded = false;
+  let peekClipAnim = null;
+  let peekScanAnim = null;
+
   const paneDiscord = document.getElementById("pane-discord");
   const panePhone = document.getElementById("pane-phone");
+  const peekSnapBtn = document.getElementById("peek-snap-btn");
+  const peekViewport = document.getElementById("peek-viewport");
+  const peekImgBack = document.getElementById("peek-img-back");
+  const peekImgFront = document.getElementById("peek-img-front");
+  const peekScanline = document.getElementById("peek-scanline");
+  const peekStamp = document.getElementById("peek-stamp");
+  const peekNote = document.getElementById("peek-note");
+  const phoneStatus = document.getElementById("phone-status");
+
+  function preloadPeekFrames() {
+    if (peekFramesPreloaded) return;
+    peekFramesPreloaded = true;
+    PEEK_FRAMES.forEach((f) => {
+      const img = new Image();
+      img.src = f.src;
+    });
+  }
+
+  const featuresSec = document.getElementById("features");
+  if ("IntersectionObserver" in window && featuresSec) {
+    const peekPreIO = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          preloadPeekFrames();
+          peekPreIO.disconnect();
+        }
+      },
+      { rootMargin: "240px 0px" }
+    );
+    peekPreIO.observe(featuresSec);
+  }
+
   document.querySelectorAll("[data-remote-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const tab = btn.getAttribute("data-remote-tab");
@@ -1560,40 +2404,85 @@
       positionSegThumb(seg, false);
       if (paneDiscord) paneDiscord.hidden = tab !== "discord";
       if (panePhone) panePhone.hidden = tab !== "phone";
+      if (tab === "phone") preloadPeekFrames();
     });
   });
 
-  const peekSnapBtn = document.getElementById("peek-snap-btn");
-  const peekViewport = document.getElementById("peek-viewport");
-  const peekStamp = document.getElementById("peek-stamp");
-  const peekNote = document.getElementById("peek-note");
-  if (peekSnapBtn && peekViewport) {
-    peekSnapBtn.addEventListener("click", () => {
-      peekViewport.classList.remove("is-flash");
-      void peekViewport.offsetWidth;
-      peekViewport.classList.add("is-flash");
-      const now = new Date();
-      if (peekStamp) peekStamp.textContent = `Live monitor · ${now.toTimeString().slice(0, 8)}`;
-      if (peekNote) peekNote.textContent = "Frame captured over private tailnet";
+  function captureNextPeek() {
+    if (!peekViewport || !peekImgBack || !peekImgFront) return;
+    const prev = PEEK_FRAMES[peekIdx];
+    peekIdx = (peekIdx + 1) % PEEK_FRAMES.length;
+    const next = PEEK_FRAMES[peekIdx];
+    const now = new Date();
+
+    peekImgBack.src = prev.src;
+    peekImgFront.src = next.src;
+
+    if (peekClipAnim) peekClipAnim.cancel();
+    if (peekScanAnim) peekScanAnim.cancel();
+
+    if (prefersReducedMotion) {
+      if (typeof peekImgFront.animate === "function") {
+        peekClipAnim = peekImgFront.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, easing: "ease" });
+      }
+    } else {
+      if (typeof peekImgFront.animate === "function") {
+        peekClipAnim = peekImgFront.animate(
+          [
+            { clipPath: "inset(0 0 100% 0)", filter: "brightness(0.72)" },
+            { clipPath: "inset(0 0 0 0)", filter: "brightness(0.84)" },
+          ],
+          { duration: 240, easing: "cubic-bezier(0.23, 1, 0.32, 1)", fill: "forwards" }
+        );
+      }
+      if (peekScanline && typeof peekScanline.animate === "function") {
+        peekScanAnim = peekScanline.animate(
+          [
+            { transform: "translateY(0)", opacity: 0.9 },
+            { transform: "translateY(154px)", opacity: 0 },
+          ],
+          { duration: 240, easing: "cubic-bezier(0.23, 1, 0.32, 1)" }
+        );
+      }
+    }
+
+    if (peekStamp) peekStamp.textContent = `${next.label} · ${now.toTimeString().slice(0, 8)}`;
+    if (peekNote) peekNote.textContent = next.note;
+    if (phoneStatus) phoneStatus.textContent = `Tailscale Serve · ${peekIdx + 1}/${PEEK_FRAMES.length}`;
+  }
+
+  if (peekSnapBtn) peekSnapBtn.addEventListener("click", captureNextPeek);
+  if (peekViewport) {
+    peekViewport.addEventListener("click", captureNextPeek);
+    peekViewport.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        captureNextPeek();
+      }
     });
   }
 
   /* ========================================================================
-     9. FAQ ACCORDION
+     9. FAQ ACCORDION (WITH INERT FOCUS HYGIENE)
      ======================================================================== */
   const faqItems = Array.from(document.querySelectorAll(".faq-item"));
   faqItems.forEach((item) => {
     const btn = item.querySelector(".faq-btn");
+    const panel = item.querySelector(".faq-panel");
+    if (panel) panel.inert = item.getAttribute("data-open") !== "true";
     if (!btn) return;
     btn.addEventListener("click", () => {
       const nextOpen = item.getAttribute("data-open") !== "true";
       faqItems.forEach((other) => {
         other.setAttribute("data-open", "false");
         const ob = other.querySelector(".faq-btn");
+        const op = other.querySelector(".faq-panel");
         if (ob) ob.setAttribute("aria-expanded", "false");
+        if (op) op.inert = true;
       });
       item.setAttribute("data-open", String(nextOpen));
       btn.setAttribute("aria-expanded", String(nextOpen));
+      if (panel) panel.inert = !nextOpen;
     });
   });
 
@@ -1617,6 +2506,7 @@
     let width = 0, height = 0, gw = 1, gh = 1;
     let imgData = null, data = null;
     let rafId = 0, inView = false, lastFrame = 0;
+    let cachedRect = null;
     const mouse = { nx: 0, ny: 0, active: false, sx: 0, sy: 0 };
 
     function cloudField(lon, lat, t) {
@@ -1630,9 +2520,9 @@
     }
 
     function resizeHorizon() {
-      const rect = horizonCanvas.getBoundingClientRect();
-      width = Math.max(1, Math.floor(rect.width));
-      height = Math.max(1, Math.floor(rect.height));
+      cachedRect = horizonCanvas.getBoundingClientRect();
+      width = Math.max(1, Math.floor(cachedRect.width));
+      height = Math.max(1, Math.floor(cachedRect.height));
       horizonCanvas.width = width;
       horizonCanvas.height = height;
       gw = Math.max(1, Math.ceil(width / PIXEL));
@@ -1646,11 +2536,11 @@
 
     function drawHorizon(now, forceOnce = false) {
       if (!imgData || !data || !ctx || !bctx) return;
-      if (!forceOnce && (!inView || document.hidden)) {
+      if (!forceOnce && (!inView || document.hidden || prefersReducedMotion)) {
         rafId = 0;
         return;
       }
-      if (!forceOnce && !prefersReducedMotion && now - lastFrame < 36) {
+      if (!forceOnce && now - lastFrame < 36) {
         rafId = requestAnimationFrame((ts) => drawHorizon(ts, false));
         return;
       }
@@ -1763,13 +2653,18 @@
       }
     }
 
+    function maybeStartHorizon() {
+      if (inView && !document.hidden && !prefersReducedMotion && !rafId) {
+        rafId = requestAnimationFrame((ts) => drawHorizon(ts, false));
+      }
+    }
+
     if ("IntersectionObserver" in window) {
       new IntersectionObserver(
         (entries) => {
           inView = Boolean(entries[0]?.isIntersecting);
-          if (inView && !prefersReducedMotion && !rafId) {
-            rafId = requestAnimationFrame((ts) => drawHorizon(ts, false));
-          }
+          if (inView) cachedRect = horizonCanvas.getBoundingClientRect();
+          maybeStartHorizon();
         },
         { threshold: 0.02 }
       ).observe(horizonCanvas);
@@ -1777,26 +2672,35 @@
       inView = true;
     }
 
-    if (!prefersReducedMotion) {
-      window.addEventListener(
-        "pointermove",
-        (e) => {
-          const rect = horizonCanvas.getBoundingClientRect();
-          if (rect.width <= 0 || rect.height <= 0) return;
-          mouse.nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
-          mouse.ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
-          mouse.active = true;
-        },
-        { passive: true }
-      );
-    }
+    document.addEventListener("visibilitychange", maybeStartHorizon);
+    reducedMotionListeners.push((reduced) => {
+      if (reduced) drawHorizon(performance.now(), true);
+      else maybeStartHorizon();
+    });
 
+    window.addEventListener(
+      "pointermove",
+      (e) => {
+        if (!inView || prefersReducedMotion) return;
+        const rect = cachedRect || horizonCanvas.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        mouse.nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
+        mouse.ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+        mouse.active = true;
+      },
+      { passive: true }
+    );
+
+    let horizonResizeTimer = null;
+    window.addEventListener("resize", () => {
+      window.clearTimeout(horizonResizeTimer);
+      horizonResizeTimer = window.setTimeout(resizeHorizon, 100);
+    });
     resizeHorizon();
-    window.addEventListener("resize", resizeHorizon);
   }
 
   /* ========================================================================
-     11. AUTO-FIT BAYER-DITHERED FOOTER WORDMARK ("halcyon" — no dot)
+     11. AUTO-FIT BAYER-DITHERED FOOTER WORDMARK ("halcyon")
      ======================================================================== */
   const wordmarkCanvas = document.getElementById("footer-wordmark-canvas");
   function renderFooterWordmark() {
