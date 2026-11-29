@@ -377,9 +377,8 @@ fn fetch_zzz_note(cookie: &str, acc: &HoyolabAccount) -> Result<ZzzNote, String>
     })
 }
 
-#[tauri::command]
-pub async fn get_hoyolab_status() -> Result<HoyolabStatus, String> {
-    tauri::async_runtime::spawn_blocking(|| match load_stored() {
+pub fn get_hoyolab_status_sync() -> HoyolabStatus {
+    match load_stored() {
         Some(stored) => {
             let mut selected = default_selected_uids(&stored.accounts);
             for (k, v) in stored.selected_uids {
@@ -396,91 +395,74 @@ pub async fn get_hoyolab_status() -> Result<HoyolabStatus, String> {
             accounts: Vec::new(),
             selected_uids: HashMap::new(),
         },
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))
+    }
 }
 
-#[tauri::command]
-pub async fn save_hoyolab_cookie(cookie: String) -> Result<HoyolabStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let cleaned = cookie.trim().trim_matches('"').to_string();
-        if cleaned.is_empty() {
-            return Err("Please paste a valid HoYoLAB cookie string.".to_string());
-        }
-        let accounts = fetch_roles(&cleaned)?;
-        let selected_uids = default_selected_uids(&accounts);
-        let stored = StoredHoyolab {
-            cookie: cleaned,
-            accounts: accounts.clone(),
-            selected_uids: selected_uids.clone(),
-        };
-        let path = storage_path();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create config directory: {e}"))?;
-        }
-        let json_str = serde_json::to_string_pretty(&stored)
-            .map_err(|e| format!("Failed to serialize HoYoLAB config: {e}"))?;
-        fs::write(&path, json_str)
-            .map_err(|e| format!("Failed to save HoYoLAB credentials: {e}"))?;
+pub fn save_hoyolab_cookie_sync(cookie: String) -> Result<HoyolabStatus, String> {
+    let cleaned = cookie.trim().trim_matches('"').to_string();
+    if cleaned.is_empty() {
+        return Err("Please paste a valid HoYoLAB cookie string.".to_string());
+    }
+    let accounts = fetch_roles(&cleaned)?;
+    let selected_uids = default_selected_uids(&accounts);
+    let stored = StoredHoyolab {
+        cookie: cleaned,
+        accounts: accounts.clone(),
+        selected_uids: selected_uids.clone(),
+    };
+    let path = storage_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create config directory: {e}"))?;
+    }
+    let json_str = serde_json::to_string_pretty(&stored)
+        .map_err(|e| format!("Failed to serialize HoYoLAB config: {e}"))?;
+    fs::write(&path, json_str)
+        .map_err(|e| format!("Failed to save HoYoLAB credentials: {e}"))?;
 
-        Ok(HoyolabStatus {
-            connected: true,
-            accounts,
-            selected_uids,
-        })
+    Ok(HoyolabStatus {
+        connected: true,
+        accounts,
+        selected_uids,
     })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
 }
 
-#[tauri::command]
-pub async fn set_hoyolab_account(game: String, uid: String) -> Result<HoyolabStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut stored = load_stored().ok_or_else(|| "HoYoLAB is not connected".to_string())?;
-        if !stored
-            .accounts
-            .iter()
-            .any(|a| a.game == game && a.uid == uid)
-        {
-            return Err("Selected account not found".to_string());
-        }
-        let mut selected = default_selected_uids(&stored.accounts);
-        for (k, v) in stored.selected_uids.iter() {
-            selected.insert(k.clone(), v.clone());
-        }
-        selected.insert(game, uid);
-        stored.selected_uids = selected.clone();
+pub fn set_hoyolab_account_sync(game: String, uid: String) -> Result<HoyolabStatus, String> {
+    let mut stored = load_stored().ok_or_else(|| "HoYoLAB is not connected".to_string())?;
+    if !stored
+        .accounts
+        .iter()
+        .any(|a| a.game == game && a.uid == uid)
+    {
+        return Err("Selected account not found".to_string());
+    }
+    let mut selected = default_selected_uids(&stored.accounts);
+    for (k, v) in stored.selected_uids.iter() {
+        selected.insert(k.clone(), v.clone());
+    }
+    selected.insert(game, uid);
+    stored.selected_uids = selected.clone();
 
-        let path = storage_path();
-        let json_str = serde_json::to_string_pretty(&stored)
-            .map_err(|e| format!("Failed to serialize HoYoLAB config: {e}"))?;
-        fs::write(&path, json_str)
-            .map_err(|e| format!("Failed to save selected account: {e}"))?;
+    let path = storage_path();
+    let json_str = serde_json::to_string_pretty(&stored)
+        .map_err(|e| format!("Failed to serialize HoYoLAB config: {e}"))?;
+    fs::write(&path, json_str)
+        .map_err(|e| format!("Failed to save selected account: {e}"))?;
 
-        Ok(HoyolabStatus {
-            connected: true,
-            accounts: stored.accounts,
-            selected_uids: selected,
-        })
+    Ok(HoyolabStatus {
+        connected: true,
+        accounts: stored.accounts,
+        selected_uids: selected,
     })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
 }
 
-#[tauri::command]
-pub async fn disconnect_hoyolab() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let path = storage_path();
-        if path.exists() {
-            fs::remove_file(&path)
-                .map_err(|e| format!("Failed to remove HoYoLAB credentials: {e}"))?;
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+pub fn disconnect_hoyolab_sync() -> Result<(), String> {
+    let path = storage_path();
+    if path.exists() {
+        fs::remove_file(&path)
+            .map_err(|e| format!("Failed to remove HoYoLAB credentials: {e}"))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn fetch_stamina_for_game_sync(game: &str) -> Result<(i32, i32, String), String> {
@@ -519,75 +501,70 @@ pub(crate) fn fetch_stamina_for_game_sync(game: &str) -> Result<(i32, i32, Strin
     }
 }
 
-#[tauri::command]
-pub async fn fetch_hoyolab_notes() -> Result<HoyolabNotesResponse, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let Some(stored) = load_stored() else {
-            return HoyolabNotesResponse {
-                connected: false,
-                fetched_at: String::new(),
-                genshin: None,
-                star_rail: None,
-                zzz: None,
-                error: None,
-            };
+pub fn fetch_hoyolab_notes_sync() -> HoyolabNotesResponse {
+    let Some(stored) = load_stored() else {
+        return HoyolabNotesResponse {
+            connected: false,
+            fetched_at: String::new(),
+            genshin: None,
+            star_rail: None,
+            zzz: None,
+            error: None,
         };
+    };
 
-        let gi_acc = resolve_account(&stored, "GenshinImpact").cloned();
-        let hsr_acc = resolve_account(&stored, "StarRail").cloned();
-        let zzz_acc = resolve_account(&stored, "ZenlessZoneZero").cloned();
+    let gi_acc = resolve_account(&stored, "GenshinImpact").cloned();
+    let hsr_acc = resolve_account(&stored, "StarRail").cloned();
+    let zzz_acc = resolve_account(&stored, "ZenlessZoneZero").cloned();
 
-        let c1 = stored.cookie.clone();
-        let c2 = stored.cookie.clone();
-        let c3 = stored.cookie.clone();
+    let c1 = stored.cookie.clone();
+    let c2 = stored.cookie.clone();
+    let c3 = stored.cookie.clone();
 
-        let h_gi = thread::spawn(move || gi_acc.map(|a| fetch_genshin_note(&c1, &a)));
-        let h_hsr = thread::spawn(move || hsr_acc.map(|a| fetch_hsr_note(&c2, &a)));
-        let h_zzz = thread::spawn(move || zzz_acc.map(|a| fetch_zzz_note(&c3, &a)));
+    let h_gi = thread::spawn(move || gi_acc.map(|a| fetch_genshin_note(&c1, &a)));
+    let h_hsr = thread::spawn(move || hsr_acc.map(|a| fetch_hsr_note(&c2, &a)));
+    let h_zzz = thread::spawn(move || zzz_acc.map(|a| fetch_zzz_note(&c3, &a)));
 
-        let mut first_err: Option<String> = None;
+    let mut first_err: Option<String> = None;
 
-        let genshin = match h_gi.join().ok().flatten() {
-            Some(Ok(n)) => Some(n),
-            Some(Err(e)) => {
-                first_err.get_or_insert(e);
-                None
-            }
-            None => None,
-        };
-        let star_rail = match h_hsr.join().ok().flatten() {
-            Some(Ok(n)) => Some(n),
-            Some(Err(e)) => {
-                first_err.get_or_insert(e);
-                None
-            }
-            None => None,
-        };
-        let zzz = match h_zzz.join().ok().flatten() {
-            Some(Ok(n)) => Some(n),
-            Some(Err(e)) => {
-                first_err.get_or_insert(e);
-                None
-            }
-            None => None,
-        };
-
-        let fetched_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs().to_string())
-            .unwrap_or_default();
-
-        HoyolabNotesResponse {
-            connected: true,
-            fetched_at,
-            genshin,
-            star_rail,
-            zzz,
-            error: first_err,
+    let genshin = match h_gi.join().ok().flatten() {
+        Some(Ok(n)) => Some(n),
+        Some(Err(e)) => {
+            first_err.get_or_insert(e);
+            None
         }
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))
+        None => None,
+    };
+    let star_rail = match h_hsr.join().ok().flatten() {
+        Some(Ok(n)) => Some(n),
+        Some(Err(e)) => {
+            first_err.get_or_insert(e);
+            None
+        }
+        None => None,
+    };
+    let zzz = match h_zzz.join().ok().flatten() {
+        Some(Ok(n)) => Some(n),
+        Some(Err(e)) => {
+            first_err.get_or_insert(e);
+            None
+        }
+        None => None,
+    };
+
+    let fetched_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs().to_string())
+        .unwrap_or_default();
+
+    HoyolabNotesResponse {
+        connected: true,
+        fetched_at,
+        genshin,
+        star_rail,
+        zzz,
+        error: first_err,
+    }
 }
 
 /* ===========================
@@ -702,104 +679,94 @@ fn query_game_checkin_sync(cookie: &str, game: &str) -> Option<HoyolabGameChecki
     Some(HoyolabGameCheckin { signed, total_days })
 }
 
-#[tauri::command]
-pub async fn get_hoyolab_checkin_status() -> Result<HoyolabCheckinStatus, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let Some(stored) = load_stored() else {
-            return HoyolabCheckinStatus::default();
-        };
-        let has_gi = resolve_account(&stored, "GenshinImpact").is_some();
-        let has_hsr = resolve_account(&stored, "StarRail").is_some();
-        let has_zzz = resolve_account(&stored, "ZenlessZoneZero").is_some();
+pub fn get_hoyolab_checkin_status_sync() -> HoyolabCheckinStatus {
+    let Some(stored) = load_stored() else {
+        return HoyolabCheckinStatus::default();
+    };
+    let has_gi = resolve_account(&stored, "GenshinImpact").is_some();
+    let has_hsr = resolve_account(&stored, "StarRail").is_some();
+    let has_zzz = resolve_account(&stored, "ZenlessZoneZero").is_some();
 
-        let c1 = stored.cookie.clone();
-        let c2 = stored.cookie.clone();
-        let c3 = stored.cookie.clone();
+    let c1 = stored.cookie.clone();
+    let c2 = stored.cookie.clone();
+    let c3 = stored.cookie.clone();
 
-        let h1 = thread::spawn(move || {
-            if has_gi {
-                query_game_checkin_sync(&c1, "GenshinImpact")
-            } else {
-                None
-            }
-        });
-        let h2 = thread::spawn(move || {
-            if has_hsr {
-                query_game_checkin_sync(&c2, "StarRail")
-            } else {
-                None
-            }
-        });
-        let h3 = thread::spawn(move || {
-            if has_zzz {
-                query_game_checkin_sync(&c3, "ZenlessZoneZero")
-            } else {
-                None
-            }
-        });
-
-        HoyolabCheckinStatus {
-            connected: true,
-            genshin: h1.join().ok().flatten(),
-            star_rail: h2.join().ok().flatten(),
-            zzz: h3.join().ok().flatten(),
+    let h1 = thread::spawn(move || {
+        if has_gi {
+            query_game_checkin_sync(&c1, "GenshinImpact")
+        } else {
+            None
         }
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))
+    });
+    let h2 = thread::spawn(move || {
+        if has_hsr {
+            query_game_checkin_sync(&c2, "StarRail")
+        } else {
+            None
+        }
+    });
+    let h3 = thread::spawn(move || {
+        if has_zzz {
+            query_game_checkin_sync(&c3, "ZenlessZoneZero")
+        } else {
+            None
+        }
+    });
+
+    HoyolabCheckinStatus {
+        connected: true,
+        genshin: h1.join().ok().flatten(),
+        star_rail: h2.join().ok().flatten(),
+        zzz: h3.join().ok().flatten(),
+    }
 }
 
-#[tauri::command]
-pub async fn claim_hoyolab_checkin(game: String) -> Result<HoyolabCheckinResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let stored = load_stored().ok_or_else(|| "HoYoLAB is not connected".to_string())?;
-        let (_, sign_url, act_id, signgame) = checkin_endpoints(&game)
-            .ok_or_else(|| format!("Daily web check-in is not supported for {game}"))?;
+pub fn claim_hoyolab_checkin_sync(game: String) -> Result<HoyolabCheckinResult, String> {
+    let stored = load_stored().ok_or_else(|| "HoYoLAB is not connected".to_string())?;
+    let (_, sign_url, act_id, signgame) = checkin_endpoints(&game)
+        .ok_or_else(|| format!("Daily web check-in is not supported for {game}"))?;
 
-        let body = format!(r#"{{"act_id":"{act_id}"}}"#);
-        let resp = curl_hoyolab_checkin("POST", sign_url, &stored.cookie, signgame, Some(&body))?;
-        let retcode = resp.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-1);
-        let msg = resp
-            .get("message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+    let body = format!(r#"{{"act_id":"{act_id}"}}"#);
+    let resp = curl_hoyolab_checkin("POST", sign_url, &stored.cookie, signgame, Some(&body))?;
+    let retcode = resp.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let msg = resp
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
 
-        if retcode == 0 {
-            let gt_risk = resp
-                .pointer("/data/is_risk")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if gt_risk {
-                return Err(
-                    "HoYoLAB requested captcha verification — sign in once in your browser to clear it."
-                        .to_string(),
-                );
-            }
-            return Ok(HoyolabCheckinResult {
-                game,
-                success: true,
-                already_claimed: false,
-                message: "Claimed HoYoLAB daily web check-in!".to_string(),
-            });
+    if retcode == 0 {
+        let gt_risk = resp
+            .pointer("/data/is_risk")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if gt_risk {
+            return Err(
+                "HoYoLAB requested captcha verification — sign in once in your browser to clear it."
+                    .to_string(),
+            );
         }
-        if retcode == -5003 || msg.to_lowercase().contains("already") {
-            return Ok(HoyolabCheckinResult {
-                game,
-                success: true,
-                already_claimed: true,
-                message: "Already checked in on HoYoLAB today.".to_string(),
-            });
-        }
+        return Ok(HoyolabCheckinResult {
+            game,
+            success: true,
+            already_claimed: false,
+            message: "Claimed HoYoLAB daily web check-in!".to_string(),
+        });
+    }
+    if retcode == -5003 || msg.to_lowercase().contains("already") {
+        return Ok(HoyolabCheckinResult {
+            game,
+            success: true,
+            already_claimed: true,
+            message: "Already checked in on HoYoLAB today.".to_string(),
+        });
+    }
 
-        Err(if msg.is_empty() {
-            format!("HoYoLAB check-in failed (retcode {retcode})")
-        } else {
-            format!("HoYoLAB check-in failed: {msg}")
-        })
+    Err(if msg.is_empty() {
+        format!("HoYoLAB check-in failed (retcode {retcode})")
+    } else {
+        format!("HoYoLAB check-in failed: {msg}")
     })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 /* ===========================
@@ -1156,49 +1123,44 @@ fn fetch_zzz_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeEntry
     modes
 }
 
-#[tauri::command]
-pub async fn fetch_hoyolab_endgame() -> Result<EndgameSummaryResponse, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let Some(stored) = load_stored() else {
-            return EndgameSummaryResponse {
-                connected: false,
-                fetched_at: crate::runner::now_iso_like(),
-                modes: Vec::new(),
-            };
-        };
-
-        let cookie = stored.cookie.clone();
-        let gi = resolve_account(&stored, "GenshinImpact").cloned();
-        let hsr = resolve_account(&stored, "StarRail").cloned();
-        let zzz = resolve_account(&stored, "ZenlessZoneZero").cloned();
-
-        let c1 = cookie.clone();
-        let h1 = thread::spawn(move || {
-            gi.map(|a| fetch_genshin_endgame(&c1, &a))
-                .unwrap_or_default()
-        });
-        let c2 = cookie.clone();
-        let h2 = thread::spawn(move || {
-            hsr.map(|a| fetch_hsr_endgame(&c2, &a)).unwrap_or_default()
-        });
-        let c3 = cookie;
-        let h3 = thread::spawn(move || {
-            zzz.map(|a| fetch_zzz_endgame(&c3, &a)).unwrap_or_default()
-        });
-
-        let mut modes = Vec::new();
-        modes.extend(h1.join().unwrap_or_default());
-        modes.extend(h2.join().unwrap_or_default());
-        modes.extend(h3.join().unwrap_or_default());
-
-        EndgameSummaryResponse {
-            connected: true,
+pub fn fetch_hoyolab_endgame_sync() -> EndgameSummaryResponse {
+    let Some(stored) = load_stored() else {
+        return EndgameSummaryResponse {
+            connected: false,
             fetched_at: crate::runner::now_iso_like(),
-            modes,
-        }
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))
+            modes: Vec::new(),
+        };
+    };
+
+    let cookie = stored.cookie.clone();
+    let gi = resolve_account(&stored, "GenshinImpact").cloned();
+    let hsr = resolve_account(&stored, "StarRail").cloned();
+    let zzz = resolve_account(&stored, "ZenlessZoneZero").cloned();
+
+    let c1 = cookie.clone();
+    let h1 = thread::spawn(move || {
+        gi.map(|a| fetch_genshin_endgame(&c1, &a))
+            .unwrap_or_default()
+    });
+    let c2 = cookie.clone();
+    let h2 = thread::spawn(move || {
+        hsr.map(|a| fetch_hsr_endgame(&c2, &a)).unwrap_or_default()
+    });
+    let c3 = cookie;
+    let h3 = thread::spawn(move || {
+        zzz.map(|a| fetch_zzz_endgame(&c3, &a)).unwrap_or_default()
+    });
+
+    let mut modes = Vec::new();
+    modes.extend(h1.join().unwrap_or_default());
+    modes.extend(h2.join().unwrap_or_default());
+    modes.extend(h3.join().unwrap_or_default());
+
+    EndgameSummaryResponse {
+        connected: true,
+        fetched_at: crate::runner::now_iso_like(),
+        modes,
+    }
 }
 
 /* ===========================
@@ -1263,7 +1225,7 @@ fn fetch_codes_for_game(api_slug: &str, game_id: &str) -> Vec<RedeemCodeEntry> {
             .get("rewards")
             .and_then(|v| v.as_str())
             .unwrap_or("")
-            .replace(';', " · ")
+            .replace(';', ", ")
             .replace('*', " ×");
         res.push(RedeemCodeEntry {
             code,
@@ -1274,115 +1236,128 @@ fn fetch_codes_for_game(api_slug: &str, game_id: &str) -> Vec<RedeemCodeEntry> {
     res
 }
 
-#[tauri::command]
-pub async fn fetch_active_redeem_codes() -> Result<Vec<RedeemCodeEntry>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let h1 = thread::spawn(|| fetch_codes_for_game("genshin", "GenshinImpact"));
-        let h2 = thread::spawn(|| fetch_codes_for_game("hkrpg", "StarRail"));
-        let h3 = thread::spawn(|| fetch_codes_for_game("nap", "ZenlessZoneZero"));
-        let mut all = Vec::new();
-        all.extend(h1.join().unwrap_or_default());
-        all.extend(h2.join().unwrap_or_default());
-        all.extend(h3.join().unwrap_or_default());
-        all
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))
+pub fn fetch_active_redeem_codes_sync() -> Vec<RedeemCodeEntry> {
+    let h1 = thread::spawn(|| fetch_codes_for_game("genshin", "GenshinImpact"));
+    let h2 = thread::spawn(|| fetch_codes_for_game("hkrpg", "StarRail"));
+    let h3 = thread::spawn(|| fetch_codes_for_game("nap", "ZenlessZoneZero"));
+    let mut all = Vec::new();
+    all.extend(h1.join().unwrap_or_default());
+    all.extend(h2.join().unwrap_or_default());
+    all.extend(h3.join().unwrap_or_default());
+    all
 }
 
-#[tauri::command]
-pub async fn redeem_hoyolab_code(game: String, code: String) -> Result<RedeemCodeResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let clean_code = code.trim().to_string();
-        if clean_code.is_empty() {
-            return Err("Enter a redemption code.".to_string());
-        }
-        let stored = load_stored().ok_or_else(|| "HoYoLAB is not connected".to_string())?;
-        let acc = resolve_account(&stored, &game)
-            .ok_or_else(|| format!("No {game} account found on your HoYoLAB login."))?;
+pub fn redeem_hoyolab_code_sync(game: String, code: String) -> Result<RedeemCodeResult, String> {
+    let clean_code = code.trim().to_string();
+    if clean_code.is_empty() {
+        return Err("Enter a redemption code.".to_string());
+    }
+    let stored = load_stored().ok_or_else(|| "HoYoLAB is not connected".to_string())?;
+    let acc = resolve_account(&stored, &game)
+        .ok_or_else(|| format!("No {game} account found on your HoYoLAB login."))?;
 
-        let url = match game.as_str() {
-            "GenshinImpact" => format!(
-                "https://sg-hk4e-api.hoyolab.com/common/apicdkey/api/webExchangeCdkey?uid={}&region={}&lang=en&cdkey={}&game_biz=hk4e_global",
-                acc.uid, acc.region, clean_code
-            ),
-            "StarRail" => format!(
-                "https://sg-hkrpg-api.hoyolab.com/common/apicdkey/api/webExchangeCdkeyHyl?uid={}&region={}&lang=en&cdkey={}&game_biz=hkrpg_global",
-                acc.uid, acc.region, clean_code
-            ),
-            "ZenlessZoneZero" => format!(
-                "https://public-operation-nap.hoyolab.com/common/apicdkey/api/webExchangeCdkeyHyl?uid={}&region={}&lang=en&cdkey={}&game_biz=nap_global",
-                acc.uid, acc.region, clean_code
-            ),
-            _ => return Err(format!("Code redemption is not supported for {game}")),
-        };
+    let url = match game.as_str() {
+        "GenshinImpact" => format!(
+            "https://sg-hk4e-api.hoyolab.com/common/apicdkey/api/webExchangeCdkey?uid={}&region={}&lang=en&cdkey={}&game_biz=hk4e_global",
+            acc.uid, acc.region, clean_code
+        ),
+        "StarRail" => format!(
+            "https://sg-hkrpg-api.hoyolab.com/common/apicdkey/api/webExchangeCdkeyHyl?uid={}&region={}&lang=en&cdkey={}&game_biz=hkrpg_global",
+            acc.uid, acc.region, clean_code
+        ),
+        "ZenlessZoneZero" => format!(
+            "https://public-operation-nap.hoyolab.com/common/apicdkey/api/webExchangeCdkeyHyl?uid={}&region={}&lang=en&cdkey={}&game_biz=nap_global",
+            acc.uid, acc.region, clean_code
+        ),
+        _ => return Err(format!("Code redemption is not supported for {game}")),
+    };
 
-        let out = hidden_cmd("curl.exe")
-            .args([
-                "-sSL",
-                "--max-time",
-                "10",
-                "-H",
-                &format!("Cookie: {}", stored.cookie),
-                "-H",
-                &format!("User-Agent: {USER_AGENT}"),
-                "-H",
-                "Referer: https://act.hoyolab.com/",
-                "-H",
-                "Origin: https://act.hoyolab.com",
-                &url,
-            ])
-            .output()
-            .map_err(|e| format!("Failed to reach HoYoLAB redeem API: {e}"))?;
+    let out = hidden_cmd("curl.exe")
+        .args([
+            "-sSL",
+            "--max-time",
+            "10",
+            "-H",
+            &format!("Cookie: {}", stored.cookie),
+            "-H",
+            &format!("User-Agent: {USER_AGENT}"),
+            "-H",
+            "Referer: https://act.hoyolab.com/",
+            "-H",
+            "Origin: https://act.hoyolab.com",
+            &url,
+        ])
+        .output()
+        .map_err(|e| format!("Failed to reach HoYoLAB redeem API: {e}"))?;
 
-        let text = String::from_utf8_lossy(&out.stdout);
-        let parsed: Value = serde_json::from_str(text.trim())
-            .map_err(|e| format!("Unexpected response from HoYoLAB redeem API: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let parsed: Value = serde_json::from_str(text.trim())
+        .map_err(|e| format!("Unexpected response from HoYoLAB redeem API: {e}"))?;
 
-        let retcode = parsed.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-1);
-        let msg = parsed
-            .get("message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+    let retcode = parsed.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let msg = parsed
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let data_msg = parsed
+        .get("data")
+        .and_then(|d| d.get("msg"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let combined_lower = format!("{} {}", msg, data_msg).to_lowercase();
+    let is_async_hyl = matches!(game.as_str(), "StarRail" | "ZenlessZoneZero");
 
-        if retcode == 0 {
-            return Ok(RedeemCodeResult {
-                code: clean_code,
-                game,
-                success: true,
-                already_claimed: false,
-                message: "Redeemed! Rewards sent to in-game mail.".to_string(),
-            });
-        }
-        if retcode == -2017 || retcode == -2018 || msg.to_lowercase().contains("already") {
-            return Ok(RedeemCodeResult {
-                code: clean_code,
-                game,
-                success: true,
-                already_claimed: true,
-                message: "Already redeemed on this account.".to_string(),
-            });
-        }
-        if retcode == -2016 {
-            return Err("Redemption cooldown — wait 5 seconds before redeeming the next code.".to_string());
-        }
-        if retcode == -2001 {
-            return Err("This redemption code has expired.".to_string());
-        }
-        if retcode == -2003 {
-            return Err("Invalid redemption code.".to_string());
-        }
-        if retcode == -100 || retcode == 10001 {
-            return Err("HoYoLAB cookie expired or missing cookie_token_v2 — reconnect HoYoLAB in Settings.".to_string());
-        }
-
-        Err(if msg.is_empty() {
-            format!("Redemption failed (retcode {retcode})")
+    if retcode == -2017
+        || retcode == -2018
+        || combined_lower.contains("already")
+        || combined_lower.contains("in use")
+    {
+        return Ok(RedeemCodeResult {
+            code: clean_code,
+            game,
+            success: true,
+            already_claimed: true,
+            message: "Already redeemed on this account.".to_string(),
+        });
+    }
+    if retcode == 0 {
+        let message = if is_async_hyl {
+            if !data_msg.is_empty() && !data_msg.eq_ignore_ascii_case("ok") {
+                format!("{data_msg} (already-used codes are silently ignored in-game)")
+            } else {
+                "Submitted — check in-game mail (HSR/ZZZ silently ignore already-used codes)."
+                    .to_string()
+            }
         } else {
-            msg
-        })
+            "Redeemed! Rewards sent to in-game mail.".to_string()
+        };
+        return Ok(RedeemCodeResult {
+            code: clean_code,
+            game,
+            success: true,
+            already_claimed: false,
+            message,
+        });
+    }
+    if retcode == -2016 {
+        return Err("Redemption cooldown — wait 5 seconds before redeeming the next code.".to_string());
+    }
+    if retcode == -2001 {
+        return Err("This redemption code has expired.".to_string());
+    }
+    if retcode == -2003 {
+        return Err("Invalid redemption code.".to_string());
+    }
+    if retcode == -100 || retcode == 10001 {
+        return Err("HoYoLAB cookie expired or missing cookie_token_v2 — reconnect HoYoLAB in Settings.".to_string());
+    }
+
+    Err(if msg.is_empty() {
+        format!("Redemption failed (retcode {retcode})")
+    } else {
+        msg
     })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
 }

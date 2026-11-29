@@ -23,6 +23,9 @@ dist-ssr
 *.sln
 *.sw?
 
-# Local AI agent notes
+# Local AI agent notes & skills
 AGENTS.md
 .hermes/
+.agents/
+skills-lock.json
+/target/

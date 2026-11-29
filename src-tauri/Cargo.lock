@@ -1456,10 +1456,11 @@ dependencies = [
 
 [[package]]
 name = "halcyon"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "md5",
+ "open",
  "serde",
  "serde_json",
  "tauri",

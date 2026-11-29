@@ -130,10 +130,10 @@ fn parse_cookie_value(cookie: &str, name: &str) -> Option<String> {
 
 fn area_id_to_server_name(area_id: i64) -> String {
     match area_id {
-        81 => "Global".to_string(),
-        82 => "North America".to_string(),
-        83 => "Japan".to_string(),
-        84 => "Korea".to_string(),
+        81 => "Japan".to_string(),
+        82 => "Korea".to_string(),
+        83 => "North America".to_string(),
+        84 => "Global".to_string(),
         85 => "SEA".to_string(),
         86 => "HK / MO / TW".to_string(),
         n if n > 0 => format!("Server {n}"),
@@ -365,6 +365,24 @@ fn load_or_fetch_stage_map() -> HashMap<String, String> {
     HashMap::new()
 }
 
+fn format_nikke_campaign_stage(id: i64, stage_map: &HashMap<String, String>) -> String {
+    if let Some(mapped) = stage_map.get(&id.to_string()) {
+        if !mapped.trim().is_empty() {
+            return mapped.clone();
+        }
+    }
+    // NIKKE campaign stage IDs encode [6=Normal | 7=Hard] + [3-digit chapter] + [3-digit stage]
+    // e.g. 6041023 -> 41-23, 7021041 -> 21-41
+    if (6_000_000..8_000_000).contains(&id) {
+        let chapter = (id % 1_000_000) / 1_000;
+        let stage = id % 1_000;
+        if chapter > 0 && stage > 0 {
+            return format!("{chapter}-{stage}");
+        }
+    }
+    format!("Stage {id}")
+}
+
 fn resolve_account_and_note(cookie: &str) -> Result<(NikkeAccount, NikkeNote), String> {
     let (player_resp, openid) = fetch_player_info_with_recovery(cookie)?;
     let pdata = player_resp.get("data").unwrap_or(&Value::Null);
@@ -444,18 +462,12 @@ fn resolve_account_and_note(cookie: &str) -> Result<(NikkeAccount, NikkeNote), S
     let (normal_campaign, hard_campaign) = if normal_id > 0 || hard_id > 0 {
         let stage_map = load_or_fetch_stage_map();
         let norm = if normal_id > 0 {
-            stage_map
-                .get(&normal_id.to_string())
-                .cloned()
-                .unwrap_or_else(|| format!("Stage {normal_id}"))
+            format_nikke_campaign_stage(normal_id, &stage_map)
         } else {
             String::new()
         };
         let hard = if hard_id > 0 {
-            stage_map
-                .get(&hard_id.to_string())
-                .cloned()
-                .unwrap_or_else(|| format!("Stage {hard_id}"))
+            format_nikke_campaign_stage(hard_id, &stage_map)
         } else {
             String::new()
         };
@@ -508,102 +520,432 @@ fn resolve_account_and_note(cookie: &str) -> Result<(NikkeAccount, NikkeNote), S
     Ok((account, note))
 }
 
-#[tauri::command]
-pub async fn get_nikke_status() -> NikkeStatus {
-    tauri::async_runtime::spawn_blocking(|| {
-        let stored = load_stored();
-        if stored.cookie.trim().is_empty() {
-            return NikkeStatus {
-                connected: false,
-                account: None,
-            };
-        }
-        NikkeStatus {
-            connected: true,
-            account: stored.account,
-        }
-    })
-    .await
-    .unwrap_or(NikkeStatus {
-        connected: false,
-        account: None,
-    })
-}
-
-#[tauri::command]
-pub async fn save_nikke_cookie(cookie: String) -> Result<NikkeStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let cleaned = normalize_cookie(&cookie);
-        if cleaned.is_empty() {
-            return Err("Paste your blablalink.com Cookie header first.".to_string());
-        }
-        let (account, _note) = resolve_account_and_note(&cleaned)?;
-        let stored = StoredNikke {
-            cookie: cleaned,
-            account: Some(account.clone()),
+pub fn get_nikke_status_sync() -> NikkeStatus {
+    let stored = load_stored();
+    if stored.cookie.trim().is_empty() {
+        return NikkeStatus {
+            connected: false,
+            account: None,
         };
-        save_stored(&stored)?;
-        Ok(NikkeStatus {
-            connected: true,
-            account: Some(account),
-        })
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+    }
+    NikkeStatus {
+        connected: true,
+        account: stored.account,
+    }
 }
 
-#[tauri::command]
-pub async fn disconnect_nikke() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let path = config_path();
-        if path.exists() {
-            fs::remove_file(path).map_err(|e| format!("Could not remove BlaBlaLink config: {e}"))?;
-        }
-        Ok(())
+pub fn save_nikke_cookie_sync(cookie: String) -> Result<NikkeStatus, String> {
+    let cleaned = normalize_cookie(&cookie);
+    if cleaned.is_empty() {
+        return Err("Paste your blablalink.com Cookie header first.".to_string());
+    }
+    let (account, _note) = resolve_account_and_note(&cleaned)?;
+    let stored = StoredNikke {
+        cookie: cleaned,
+        account: Some(account.clone()),
+    };
+    save_stored(&stored)?;
+    Ok(NikkeStatus {
+        connected: true,
+        account: Some(account),
     })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
 }
 
-#[tauri::command]
-pub async fn fetch_nikke_notes() -> NikkeNotesResponse {
-    tauri::async_runtime::spawn_blocking(|| {
-        let mut stored = load_stored();
-        if stored.cookie.trim().is_empty() {
-            return NikkeNotesResponse {
-                connected: false,
-                fetched_at: String::new(),
-                note: None,
-                error: None,
-            };
-        }
+pub fn disconnect_nikke_sync() -> Result<(), String> {
+    let path = config_path();
+    if path.exists() {
+        fs::remove_file(path).map_err(|e| format!("Could not remove BlaBlaLink config: {e}"))?;
+    }
+    Ok(())
+}
 
-        match resolve_account_and_note(&stored.cookie) {
-            Ok((account, note)) => {
-                stored.account = Some(account);
-                let _ = save_stored(&stored);
-                NikkeNotesResponse {
-                    connected: true,
-                    fetched_at: now_unix_secs().to_string(),
-                    note: Some(note),
-                    error: None,
-                }
-            }
-            Err(err) => NikkeNotesResponse {
+pub fn fetch_nikke_notes_sync() -> NikkeNotesResponse {
+    let mut stored = load_stored();
+    if stored.cookie.trim().is_empty() {
+        return NikkeNotesResponse {
+            connected: false,
+            fetched_at: String::new(),
+            note: None,
+            error: None,
+        };
+    }
+
+    match resolve_account_and_note(&stored.cookie) {
+        Ok((account, note)) => {
+            stored.account = Some(account);
+            let _ = save_stored(&stored);
+            NikkeNotesResponse {
                 connected: true,
                 fetched_at: now_unix_secs().to_string(),
-                note: None,
-                error: Some(err),
-            },
+                note: Some(note),
+                error: None,
+            }
         }
-    })
-    .await
-    .unwrap_or(NikkeNotesResponse {
-        connected: false,
-        fetched_at: String::new(),
-        note: None,
-        error: Some("Failed to fetch BlaBlaLink notes".to_string()),
-    })
+        Err(err) => NikkeNotesResponse {
+            connected: true,
+            fetched_at: now_unix_secs().to_string(),
+            note: None,
+            error: Some(err),
+        },
+    }
+}
+
+const BLABLA_CHAR_DETAILS_URL: &str =
+    "https://api.blablalink.com/api/game/proxy/Game/GetUserCharacterDetails";
+
+pub fn fetch_nikke_profile_sync() -> crate::skport_nikke_profile::NikkeProfileResponse {
+    use crate::skport_nikke_profile::{parse_nikke_profile, NikkeProfileResponse};
+
+    let now = crate::runner::now_iso_like();
+    let stored = load_stored();
+    if stored.cookie.trim().is_empty() {
+        return NikkeProfileResponse {
+            connected: false,
+            fetched_at: now,
+            profile: None,
+            error: None,
+        };
+    }
+    let cookie = &stored.cookie;
+    let (player_resp, openid) = match fetch_player_info_with_recovery(cookie) {
+        Ok(v) => v,
+        Err(err) => {
+            return NikkeProfileResponse {
+                connected: true,
+                fetched_at: now,
+                profile: None,
+                error: Some(err),
+            };
+        }
+    };
+
+    let pdata = player_resp.get("data").unwrap_or(&Value::Null);
+    let area_id = json_i64(pdata.get("area_id"));
+    let fallback_name = json_str(pdata.get("role_name"));
+    let game_uid = {
+        let from_resp = json_str(pdata.get("game_uid").or_else(|| pdata.get("uid")));
+        if !from_resp.is_empty() {
+            from_resp
+        } else {
+            parse_cookie_value(cookie, "game_uid").unwrap_or_default()
+        }
+    };
+
+    let mut proxy_body = json!({ "nikke_area_id": area_id });
+    if !openid.is_empty() {
+        proxy_body["intl_open_id"] = json!(openid);
+    }
+
+    let basic_resp = post_blablalink(BLABLA_BASIC_INFO_URL, cookie, &proxy_body).ok();
+    let outpost_resp = post_blablalink(BLABLA_OUTPOST_INFO_URL, cookie, &proxy_body).ok();
+    let chars_resp = post_blablalink(BLABLA_CHARACTERS_URL, cookie, &proxy_body).ok();
+
+    let basic = basic_resp
+        .as_ref()
+        .and_then(|v| v.pointer("/data/basic_info"))
+        .unwrap_or(&Value::Null);
+    let outpost = outpost_resp
+        .as_ref()
+        .and_then(|v| v.pointer("/data/outpost_info"))
+        .unwrap_or(&Value::Null);
+    let chars_arr: Vec<Value> = chars_resp
+        .as_ref()
+        .and_then(|v| v.pointer("/data/characters"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let nickname = {
+        let n = json_str(basic.get("nickname"));
+        if !n.is_empty() {
+            n
+        } else if !fallback_name.is_empty() {
+            fallback_name
+        } else {
+            "Commander".to_string()
+        }
+    };
+    let final_area_id = {
+        let a = json_i64(basic.get("area_id"));
+        if a > 0 { a } else { area_id }
+    };
+    let server_name = area_id_to_server_name(final_area_id);
+    let commander_level = json_i64(
+        basic
+            .get("commander_level")
+            .or_else(|| basic.get("level"))
+            .or_else(|| basic.get("lv")),
+    ) as i32;
+    let union_name = json_str(basic.get("union_name").or_else(|| basic.get("guild_name")));
+    let synchro_level = json_i64(outpost.get("synchro_level")) as i32;
+    let outpost_level = json_i64(
+        outpost
+            .get("outpost_battle_level")
+            .or_else(|| outpost.get("outpost_level")),
+    ) as i32;
+
+    let normal_id = json_i64(
+        basic
+            .get("progress_normal_campaign")
+            .or_else(|| basic.get("progress_campaign_normal"))
+            .or_else(|| basic.get("progress_normal")),
+    );
+    let hard_id = json_i64(
+        basic
+            .get("progress_hard_campaign")
+            .or_else(|| basic.get("progress_campaign_hard"))
+            .or_else(|| basic.get("progress_hard")),
+    );
+    let (normal_campaign, hard_campaign) = if normal_id > 0 || hard_id > 0 {
+        let stage_map = load_or_fetch_stage_map();
+        let norm = if normal_id > 0 {
+            format_nikke_campaign_stage(normal_id, &stage_map)
+        } else {
+            String::new()
+        };
+        let hard = if hard_id > 0 {
+            format_nikke_campaign_stage(hard_id, &stage_map)
+        } else {
+            String::new()
+        };
+        (norm, hard)
+    } else {
+        (String::new(), String::new())
+    };
+
+    // Best-effort fetch of skills/overload gear/cube: prioritize pinned profile_team, then top CP up to 20
+    let mut top_codes: Vec<i64> = Vec::new();
+    if let Some(team_arr) = basic.get("profile_team").and_then(|v| v.as_array()) {
+        for item in team_arr {
+            let code = json_i64(item.get("name_code"));
+            if code > 0 && !top_codes.contains(&code) {
+                top_codes.push(code);
+            }
+        }
+    }
+    let mut ranked: Vec<(i64, i64)> = chars_arr
+        .iter()
+        .filter_map(|c| {
+            let code = json_i64(c.get("name_code"));
+            (code > 0).then_some((code, json_i64(c.get("combat"))))
+        })
+        .collect();
+    ranked.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+    for (code, _) in ranked {
+        if top_codes.len() >= 20 {
+            break;
+        }
+        if !top_codes.contains(&code) {
+            top_codes.push(code);
+        }
+    }
+
+    if stored.account.is_none() && final_area_id > 0 {
+        let mut updated = stored.clone();
+        updated.account = Some(NikkeAccount {
+            game_uid: game_uid.clone(),
+            area_id: final_area_id,
+            server_name: server_name.clone(),
+            nickname: nickname.clone(),
+            commander_level: commander_level as i64,
+            intl_openid: openid.clone(),
+        });
+        let _ = save_stored(&updated);
+    }
+
+    let mut details_map: HashMap<i64, Value> = HashMap::new();
+    let mut state_effects_map: HashMap<String, Value> = HashMap::new();
+    if !top_codes.is_empty() {
+        let mut detail_body = json!({
+            "nikke_area_id": final_area_id,
+            "name_codes": top_codes,
+        });
+        if !openid.is_empty() {
+            detail_body["intl_open_id"] = json!(openid);
+        }
+        if let Ok(det_resp) = post_blablalink(BLABLA_CHAR_DETAILS_URL, cookie, &detail_body) {
+            if let Some(arr) = det_resp
+                .pointer("/data/character_details")
+                .or_else(|| det_resp.pointer("/data/characters"))
+                .and_then(|v| v.as_array())
+            {
+                for item in arr {
+                    let code = json_i64(item.get("name_code"));
+                    if code > 0 {
+                        details_map.insert(code, item.clone());
+                    }
+                }
+            }
+            if let Some(effs) = det_resp
+                .pointer("/data/state_effects")
+                .and_then(|v| v.as_array())
+            {
+                for eff in effs {
+                    let id = json_str(eff.get("id"));
+                    if !id.is_empty() {
+                        state_effects_map.insert(id, eff.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    let profile = parse_nikke_profile(
+        basic,
+        outpost,
+        &chars_arr,
+        &details_map,
+        &state_effects_map,
+        nickname,
+        game_uid,
+        server_name,
+        commander_level,
+        synchro_level,
+        outpost_level,
+        union_name,
+        normal_campaign,
+        hard_campaign,
+    );
+
+    NikkeProfileResponse {
+        connected: true,
+        fetched_at: now,
+        profile: Some(profile),
+        error: None,
+    }
+}
+
+pub fn fetch_nikke_character_detail_sync(
+    name_code: i64,
+) -> crate::skport_nikke_profile::NikkeCharacterDetailResponse {
+    use crate::skport_nikke_profile::{
+        parse_nikke_unit_detail_standalone, NikkeCharacterDetailResponse,
+    };
+
+    if name_code <= 0 {
+        return NikkeCharacterDetailResponse {
+            name_code,
+            detail: None,
+            error: Some("Invalid Nikke ID.".to_string()),
+        };
+    }
+
+    let stored = load_stored();
+    if stored.cookie.trim().is_empty() {
+        return NikkeCharacterDetailResponse {
+            name_code,
+            detail: None,
+            error: Some("BlaBlaLink is not connected.".to_string()),
+        };
+    }
+    let cookie = &stored.cookie;
+
+    let (mut area_id, mut openid, used_cache) = match stored.account.as_ref() {
+        Some(acc) if acc.area_id > 0 => (acc.area_id, acc.intl_openid.clone(), true),
+        _ => match fetch_player_info_with_recovery(cookie) {
+            Ok((player_resp, oid)) => {
+                let pdata = player_resp.get("data").unwrap_or(&Value::Null);
+                (json_i64(pdata.get("area_id")), oid, false)
+            }
+            Err(err) => {
+                return NikkeCharacterDetailResponse {
+                    name_code,
+                    detail: None,
+                    error: Some(err),
+                };
+            }
+        },
+    };
+
+    let fetch_once = |aid: i64, oid: &str| -> Result<Value, String> {
+        let mut body = json!({
+            "nikke_area_id": aid,
+            "name_codes": [name_code],
+        });
+        if !oid.is_empty() {
+            body["intl_open_id"] = json!(oid);
+        }
+        post_blablalink(BLABLA_CHAR_DETAILS_URL, cookie, &body)
+    };
+
+    let mut det_resp = match fetch_once(area_id, &openid) {
+        Ok(v) => v,
+        Err(err) => {
+            return NikkeCharacterDetailResponse {
+                name_code,
+                detail: None,
+                error: Some(err),
+            };
+        }
+    };
+
+    if !api_ok(&det_resp) && used_cache {
+        if let Ok((player_resp, oid)) = fetch_player_info_with_recovery(cookie) {
+            let pdata = player_resp.get("data").unwrap_or(&Value::Null);
+            let fresh_area = json_i64(pdata.get("area_id"));
+            if fresh_area > 0 {
+                area_id = fresh_area;
+                openid = oid;
+                if let Ok(retry) = fetch_once(area_id, &openid) {
+                    det_resp = retry;
+                }
+            }
+        }
+    }
+
+    if !api_ok(&det_resp) {
+        let code = api_code(&det_resp);
+        let msg = json_str(det_resp.get("message").or_else(|| det_resp.get("msg")));
+        return NikkeCharacterDetailResponse {
+            name_code,
+            detail: None,
+            error: Some(if msg.is_empty() {
+                format!("BlaBlaLink detail lookup failed (code {code}).")
+            } else {
+                format!("BlaBlaLink error ({code}): {msg}")
+            }),
+        };
+    }
+
+    let mut state_effects_map: HashMap<String, Value> = HashMap::new();
+    if let Some(effs) = det_resp
+        .pointer("/data/state_effects")
+        .and_then(|v| v.as_array())
+    {
+        for eff in effs {
+            let id = json_str(eff.get("id"));
+            if !id.is_empty() {
+                state_effects_map.insert(id, eff.clone());
+            }
+        }
+    }
+
+    let matched = det_resp
+        .pointer("/data/character_details")
+        .or_else(|| det_resp.pointer("/data/characters"))
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find(|item| json_i64(item.get("name_code")) == name_code)
+                .or_else(|| arr.first())
+        });
+
+    match matched {
+        Some(det) => NikkeCharacterDetailResponse {
+            name_code,
+            detail: Some(parse_nikke_unit_detail_standalone(
+                name_code,
+                det,
+                &state_effects_map,
+            )),
+            error: None,
+        },
+        None => NikkeCharacterDetailResponse {
+            name_code,
+            detail: None,
+            error: Some("No tactical detail returned for this Nikke.".to_string()),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -619,7 +961,7 @@ mod tests {
             parse_cookie_value(&norm, "game_openid").as_deref(),
             Some("29080-998877")
         );
-        assert_eq!(area_id_to_server_name(81), "Global");
+        assert_eq!(area_id_to_server_name(84), "Global");
         assert_eq!(area_id_to_server_name(85), "SEA");
         assert_eq!(to_short_stage("40-22B-1 STAGE"), "40-22B-1");
     }

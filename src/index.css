@@ -1,7 +1,6 @@
 @import "tailwindcss";
 
-:root,
-:root[data-theme="dark"] {
+:root {
   --bg-canvas: #131215;
   --bg-sidebar: #17151a;
   --bg-surface: #1e1c22;
@@ -9,6 +8,10 @@
   --bg-elevated: #232028;
   --bg-hover: #26232b;
   --bg-banner: #1a181e;
+  --bg-recessed: rgba(19, 18, 21, 0.38);
+  --bg-icon-well: #242129;
+  --bg-glyph-well: rgba(255, 248, 235, 0.04);
+  --dossier-banner-opacity: 0.34;
   --border-hairline: rgba(255, 248, 235, 0.06);
   --border-subtle: rgba(255, 248, 235, 0.045);
   --border-strong: rgba(255, 248, 235, 0.11);
@@ -27,6 +30,53 @@
   --danger-border: rgba(232, 132, 142, 0.24);
   --danger-text: #eba5ad;
   --danger-hover: #352024;
+  --tone-success: #82be90;
+  --tone-warning: #d6b46a;
+  --tone-error: #eba5ad;
+  --tone-info: #7e97b8;
+  --tone-morimens: #8fb5b0;
+  --realm-chaos: #d6b46a;
+  --realm-aequor: #75a3cf;
+  --realm-caro: #cf7d84;
+  --realm-ultra: #a696d6;
+  --gi-pyro: #d67d6b;
+  --gi-hydro: #6fa6d6;
+  --gi-anemo: #74bfa9;
+  --gi-electro: #ab8fd6;
+  --gi-dendro: #93bf72;
+  --gi-cryo: #8fc4d4;
+  --gi-geo: #d6b46a;
+  --hsr-physical: #b8b2a8;
+  --hsr-fire: #d67d6b;
+  --hsr-ice: #7eb5d6;
+  --hsr-lightning: #ab8fd6;
+  --hsr-wind: #74bfa9;
+  --hsr-quantum: #818cd6;
+  --hsr-imaginary: #d6be6a;
+  --zzz-physical: #cfc482;
+  --zzz-fire: #d97c66;
+  --zzz-ice: #78bfd4;
+  --zzz-electric: #75a3d9;
+  --zzz-ether: #bf82c7;
+  --ak-6star: #d69b62;
+  --ak-5star: #d6b46a;
+  --ak-4star: #8a9ec7;
+  --ak-prts: #75a3cf;
+  --ef-ochre: #cfc96c;
+  --ef-slate: #8ea3b0;
+  --ef-ember: #d68c65;
+  --nikke-elysion: #7e97b8;
+  --nikke-missilis: #d6b46a;
+  --nikke-tetra: #cf889f;
+  --nikke-pilgrim: #b496d6;
+  --nikke-abnormal: #7fb5a6;
+  --shadow-popover: 0 20px 48px -12px rgba(0, 0, 0, 0.62);
+  --shadow-modal: 0 28px 72px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 248, 235, 0.07);
+  --shadow-curtain: -10px 0 26px -16px rgba(0, 0, 0, 0.58);
+  --seg-active-shadow: inset 0 1px 0 rgba(255, 248, 235, 0.08), 0 1px 2px rgba(0, 0, 0, 0.28);
+  --font-display: "Bricolage Grotesque", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-sans: "IBM Plex Sans", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace;
   --dither-dot: rgba(236, 231, 223, 0.09);
   --dither-dot-soft: rgba(236, 231, 223, 0.045);
   --scrollbar-thumb: rgba(236, 231, 223, 0.14);
@@ -38,39 +88,6 @@
   color-scheme: dark;
 }
 
-:root[data-theme="light"] {
-  --bg-canvas: #f6f4ef;
-  --bg-sidebar: #efece6;
-  --bg-surface: #fbfaf7;
-  --bg-notes-card: #ffffff;
-  --bg-elevated: #ece8e0;
-  --bg-hover: #e4dfd6;
-  --bg-banner: #f2efe9;
-  --border-hairline: rgba(34, 31, 28, 0.08);
-  --border-subtle: rgba(34, 31, 28, 0.05);
-  --border-strong: rgba(34, 31, 28, 0.14);
-  --surface-highlight: rgba(255, 255, 255, 0.7);
-  --text-primary: #23211e;
-  --text-secondary: #4e4a44;
-  --text-muted: #746f67;
-  --text-subtle: #969087;
-  --btn-primary-bg: #2e2b27;
-  --btn-primary-text: #f6f4ef;
-  --btn-primary-hover: #3f3b36;
-  --switch-on-bg: #5a8265;
-  --switch-thumb-on: #fbfaf7;
-  --seg-active-bg: #ffffff;
-  --danger-bg: #fdf2f2;
-  --danger-border: rgba(180, 35, 54, 0.22);
-  --danger-text: #b42336;
-  --danger-hover: #fae4e6;
-  --dither-dot: rgba(34, 33, 30, 0.09);
-  --dither-dot-soft: rgba(34, 33, 30, 0.045);
-  --scrollbar-thumb: rgba(34, 33, 30, 0.16);
-  --scrollbar-thumb-hover: rgba(34, 33, 30, 0.28);
-  color-scheme: light;
-}
-
 html,
 body,
 #root {
@@ -79,33 +96,30 @@ body,
   padding: 0;
   background-color: var(--bg-canvas);
   color: var(--text-primary);
-  font-family: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: var(--font-sans);
   overflow: hidden;
   user-select: none;
   -webkit-font-smoothing: antialiased;
 }
 
 .font-mono-tech {
-  font-family: "JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace;
+  font-family: var(--font-mono);
 }
 
 .tabular-nums-ui {
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
 }
 
+.font-display,
 .font-brand {
-  font-family: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-  letter-spacing: -0.02em;
+  font-family: var(--font-display);
+  letter-spacing: -0.025em;
 }
 
 /* Cozy dark browser surface polish: warm selection, caret & keyboard focus ring */
 ::selection {
   background-color: rgba(214, 180, 106, 0.24);
-  color: var(--text-primary);
-}
-
-:root[data-theme="light"] ::selection {
-  background-color: rgba(168, 128, 56, 0.22);
   color: var(--text-primary);
 }
 
@@ -116,21 +130,13 @@ textarea {
 
 button:focus-visible,
 a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
 [role="tab"]:focus-visible,
 [role="switch"]:focus-visible,
 [role="checkbox"]:focus-visible,
 [tabindex]:focus-visible {
   outline: 2px solid rgba(236, 231, 223, 0.28);
-  outline-offset: 2px;
-}
-
-:root[data-theme="light"] button:focus-visible,
-:root[data-theme="light"] a:focus-visible,
-:root[data-theme="light"] [role="tab"]:focus-visible,
-:root[data-theme="light"] [role="switch"]:focus-visible,
-:root[data-theme="light"] [role="checkbox"]:focus-visible,
-:root[data-theme="light"] [tabindex]:focus-visible {
-  outline: 2px solid rgba(34, 31, 28, 0.28);
   outline-offset: 2px;
 }
 
@@ -141,6 +147,12 @@ a:focus-visible,
   box-shadow: inset 0 1px 0 var(--surface-highlight);
 }
 
+/* Recessed flat hairline strip for secondary grouped readouts (breaks card-grid uniformity) */
+.surface-strip {
+  background-color: color-mix(in srgb, var(--bg-sidebar) 76%, transparent);
+  border: 1px solid var(--border-subtle);
+}
+
 /* Slightly lifted focal surface (e.g., HoYoLAB Real-Time Notes card on Game pages) */
 .surface-card-lifted {
   background-color: var(--bg-notes-card);
@@ -148,13 +160,6 @@ a:focus-visible,
   box-shadow:
     inset 0 1px 0 rgba(255, 248, 235, 0.06),
     0 8px 22px -16px rgba(0, 0, 0, 0.55);
-}
-
-:root[data-theme="light"] .surface-card-lifted {
-  border-color: rgba(34, 31, 28, 0.09);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.85),
-    0 6px 18px -14px rgba(34, 31, 28, 0.14);
 }
 
 /* Tactile primary CTA button: subtle top specular edge & soft elevation */
@@ -212,24 +217,23 @@ a:focus-visible,
   transform: scale(0.97);
 }
 
-/* Tactile hover polish for cards & rows */
+/* Tactile hover polish for cards & rows — quiet tonal highlight, no generic hover-lift */
 .card-interactive {
   transition:
-    transform 180ms var(--ease-out),
-    border-color 150ms ease,
-    background-color 150ms ease,
-    box-shadow 180ms var(--ease-out);
+    transform 140ms var(--ease-out),
+    border-color 140ms ease,
+    background-color 140ms ease;
 }
 
 @media (hover: hover) and (pointer: fine) {
   .card-interactive:hover {
     border-color: var(--border-strong);
-    transform: translateY(-1px);
-    box-shadow: 0 8px 24px -14px rgba(0, 0, 0, 0.45);
+    background-color: var(--bg-elevated);
   }
-  :root[data-theme="light"] .card-interactive:hover {
-    box-shadow: 0 8px 22px -14px rgba(34, 33, 30, 0.2);
-  }
+}
+
+.card-interactive:active {
+  transform: scale(0.99);
 }
 
 .row-interactive {
@@ -293,29 +297,10 @@ a:focus-visible,
   transition: opacity 180ms ease;
 }
 
-.glow-cta-wrap:hover::before {
-  opacity: 0.72;
-}
-
-:root[data-theme="light"] .glow-cta-wrap {
-  background: conic-gradient(
-    from var(--glow-angle),
-    rgba(34, 31, 28, 0.1) 0deg,
-    rgba(34, 31, 28, 0.1) 235deg,
-    rgba(168, 128, 56, 0.45) 290deg,
-    rgba(34, 33, 30, 0.78) 330deg,
-    rgba(34, 31, 28, 0.1) 360deg
-  );
-}
-
-:root[data-theme="light"] .glow-cta-wrap::before {
-  background: conic-gradient(
-    from var(--glow-angle),
-    transparent 0deg,
-    transparent 250deg,
-    rgba(168, 128, 56, 0.22) 310deg,
-    transparent 360deg
-  );
+@media (hover: hover) and (pointer: fine) {
+  .glow-cta-wrap:hover::before {
+    opacity: 0.72;
+  }
 }
 
 /* Cozy dark Sonner toast overrides */
@@ -329,13 +314,6 @@ a:focus-visible,
   border-radius: 12px !important;
   max-width: 360px !important;
   padding: 12px 34px 12px 14px !important;
-}
-
-:root[data-theme="light"] [data-sonner-toast] {
-  border-color: rgba(34, 31, 28, 0.1) !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.8),
-    0 10px 26px -12px rgba(34, 31, 28, 0.18) !important;
 }
 
 [data-sonner-toast] [data-title] {
@@ -404,6 +382,80 @@ a:focus-visible,
   animation: panelEnter 240ms var(--ease-out) both;
 }
 
+@keyframes tabEnterFromRight {
+  from {
+    opacity: 0;
+    transform: translateX(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes tabEnterFromLeft {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes tabFadeOnly {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes profileReveal {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-tab-enter-right {
+  animation: tabEnterFromRight 150ms var(--ease-out) both;
+}
+
+.animate-tab-enter-left {
+  animation: tabEnterFromLeft 150ms var(--ease-out) both;
+}
+
+.animate-tab-enter-fade {
+  animation: tabFadeOnly 140ms var(--ease-out) both;
+}
+
+.profile-stagger-item {
+  animation: profileReveal 220ms var(--ease-out) both;
+  animation-delay: var(--stagger, 0ms);
+}
+
+.portrait-hover-scale {
+  transition: transform 280ms var(--ease-out);
+}
+
+.img-fade-in {
+  transition: opacity 180ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .group:hover .portrait-hover-scale,
+  .portrait-hover-scale:hover {
+    transform: scale(1.02);
+  }
+}
+
 @keyframes modalEnter {
   from {
     opacity: 0;
@@ -431,65 +483,24 @@ a:focus-visible,
 }
 
 .animate-popover-enter {
-  transform-origin: left center;
+  transform-origin: left top;
   animation: popoverEnter 170ms var(--ease-out) both;
 }
 
-/* Command Palette (Ctrl+K) snappy enter & exit transitions */
-@keyframes cmdkBackdropIn {
+@keyframes popoverTopRight {
   from {
     opacity: 0;
+    transform: translateY(-4px) scale(0.96);
   }
   to {
     opacity: 1;
+    transform: translateY(0) scale(1);
   }
 }
 
-@keyframes cmdkBackdropOut {
-  from {
-    opacity: 1;
-  }
-  to {
-    opacity: 0;
-  }
-}
-
-@keyframes cmdkPanelIn {
-  from {
-    opacity: 0;
-    transform: scale(0.97) translateY(-6px);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1) translateY(0);
-  }
-}
-
-@keyframes cmdkPanelOut {
-  from {
-    opacity: 1;
-    transform: scale(1) translateY(0);
-  }
-  to {
-    opacity: 0;
-    transform: scale(0.97) translateY(-6px);
-  }
-}
-
-.cmdk-backdrop-enter {
-  animation: cmdkBackdropIn 140ms ease-out both;
-}
-
-.cmdk-backdrop-exit {
-  animation: cmdkBackdropOut 110ms ease-in both;
-}
-
-.cmdk-panel-enter {
-  animation: cmdkPanelIn 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-.cmdk-panel-exit {
-  animation: cmdkPanelOut 110ms ease-in both;
+.animate-popover-top-right {
+  transform-origin: top right;
+  animation: popoverTopRight 150ms var(--ease-out) both;
 }
 
 /* Rolling digit / odometer animation for Server Reset timers */
@@ -536,9 +547,19 @@ a:focus-visible,
 }
 
 .sidebar-shell {
-  transition:
-    width 240ms var(--ease-drawer),
-    border-color 180ms ease;
+  transition: width 220ms var(--ease-drawer);
+}
+
+.sidebar-curtain-page {
+  box-shadow: var(--shadow-curtain);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 .switch-thumb {
@@ -572,25 +593,53 @@ a:focus-visible,
 
 @media (prefers-reduced-motion: reduce) {
   .animate-panel-enter,
+  .animate-tab-enter-right,
+  .animate-tab-enter-left,
+  .animate-tab-enter-fade,
+  .profile-stagger-item,
   .animate-modal-enter,
   .animate-popover-enter,
+  .animate-popover-top-right,
   .glow-cta-wrap,
   .glow-cta-wrap::before,
-  .skeleton-box {
-    animation: none;
+  .skeleton-box,
+  .welcome-stagger,
+  .animate-sidebar-arrive,
+  .animate-titlebar-arrive,
+  .animate-widget-arrive,
+  .boot-veil-logo,
+  .boot-veil-ring,
+  .routine-node-running,
+  .animate-spin,
+  .react-flow__edge.animated path {
+    animation: none !important;
+    filter: none;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
   }
   .btn-press:active:not(:disabled),
-  .card-interactive:hover {
+  .card-interactive:active,
+  .group:hover .portrait-hover-scale,
+  .portrait-hover-scale:hover {
     transform: none;
   }
 }
 
 /* App-controlled animation & blur overrides (Settings -> Performance & Visual Effects) */
 :root[data-reduce-motion="true"] .animate-panel-enter,
+:root[data-reduce-motion="true"] .animate-tab-enter-right,
+:root[data-reduce-motion="true"] .animate-tab-enter-left,
+:root[data-reduce-motion="true"] .animate-tab-enter-fade,
+:root[data-reduce-motion="true"] .profile-stagger-item,
 :root[data-reduce-motion="true"] .animate-modal-enter,
 :root[data-reduce-motion="true"] .animate-popover-enter,
+:root[data-reduce-motion="true"] .animate-popover-top-right,
 :root[data-reduce-motion="true"] .glow-cta-wrap,
 :root[data-reduce-motion="true"] .glow-cta-wrap::before,
+:root[data-reduce-motion="true"] .animate-spin,
 :root[data-reduce-motion="true"] .skeleton-box {
   animation: none !important;
 }
@@ -610,31 +659,11 @@ a:focus-visible,
 }
 
 :root[data-reduce-motion="true"] .btn-press:active:not(:disabled),
-:root[data-reduce-motion="true"] .card-interactive:hover {
+:root[data-reduce-motion="true"] .card-interactive:active,
+:root[data-reduce-motion="true"] .group:hover .portrait-hover-scale,
+:root[data-reduce-motion="true"] .portrait-hover-scale:hover {
   transform: none !important;
   box-shadow: none !important;
-}
-
-:root[data-theme-transitioning="true"] *,
-:root[data-theme-transitioning="true"] *::before,
-:root[data-theme-transitioning="true"] *::after {
-  transition:
-    background-color 260ms var(--ease-out),
-    border-color 260ms var(--ease-out),
-    color 220ms var(--ease-out),
-    fill 220ms var(--ease-out),
-    stroke 220ms var(--ease-out) !important;
-}
-
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 280ms;
-  animation-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-:root[data-reduce-motion="true"]::view-transition-old(root),
-:root[data-reduce-motion="true"]::view-transition-new(root) {
-  animation-duration: 0ms;
 }
 
 :root[data-no-blur="true"] [class*="backdrop-blur"] {
@@ -663,10 +692,6 @@ a:focus-visible,
   --xy-minimap-mask-background-color-default: rgba(10, 10, 10, 0.55);
 }
 
-:root[data-theme="light"] .halcyon-flow {
-  --xy-minimap-mask-background-color-default: rgba(235, 232, 224, 0.65);
-}
-
 .halcyon-flow .react-flow__controls {
   border-radius: 10px;
   border: 1px solid var(--border-hairline);
@@ -692,8 +717,10 @@ a:focus-visible,
   transition: transform 140ms var(--ease-out), background-color 140ms ease;
 }
 
-.halcyon-flow .react-flow__handle:hover {
-  transform: scale(1.25);
+@media (hover: hover) and (pointer: fine) {
+  .halcyon-flow .react-flow__handle:hover {
+    transform: scale(1.25);
+  }
 }
 
 .halcyon-flow .react-flow__edge-path {

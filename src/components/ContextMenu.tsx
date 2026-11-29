@@ -9,8 +9,6 @@ import {
   Square,
   Workflow,
   PanelLeft,
-  Sun,
-  Moon,
   Zap,
   Trash2,
   FolderOpen,
@@ -28,7 +26,6 @@ export interface ContextMenuProps {
   canGoForward: boolean;
   isRunning: boolean;
   sidebarOpen: boolean;
-  resolvedTheme: "dark" | "light";
   lowPerfMode: boolean;
   onGoBack: () => void;
   onGoForward: () => void;
@@ -38,7 +35,6 @@ export interface ContextMenuProps {
   onRunDefault: () => void;
   onStop: () => void;
   onToggleSidebar: () => void;
-  onToggleTheme: () => void;
   onToggleLowPerf: () => void;
   onOpenNotifications: () => void;
   onOpenShortcuts: () => void;
@@ -312,19 +308,6 @@ export function GlobalContextMenu(props: ContextMenuProps) {
           <span>Low performance mode</span>
         </span>
         {props.lowPerfMode && <Check className="h-3.5 w-3.5 text-[#82be90]" />}
-      </button>
-
-      <button type="button" onClick={() => act(props.onToggleTheme)} className={itemCls}>
-        <span className="flex items-center gap-2.5">
-          {props.resolvedTheme === "dark" ? (
-            <Sun className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-          ) : (
-            <Moon className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-          )}
-          <span>
-            Switch to {props.resolvedTheme === "dark" ? "light" : "dark"} theme
-          </span>
-        </span>
       </button>
 
       <div className="my-1.5 h-px bg-[var(--border-hairline)]" />

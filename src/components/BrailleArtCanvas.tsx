@@ -9,7 +9,8 @@ export type BrailleMotif =
   | "endfield"
   | "fgo"
   | "wuwa"
-  | "nikke";
+  | "nikke"
+  | "morimens";
 
 interface BrailleArtCanvasProps {
   imageSrc?: string;
@@ -273,7 +274,7 @@ function BrailleArtCanvasInner({
                 const mx = Math.max(pr, pg, pb);
                 const mn = Math.min(pr, pg, pb);
                 const sat = mx > 0 ? (mx - mn) / mx : 0;
-                const darkness = pa > 0.08 ? (255 - lum) * 0.88 + sat * 72 : 0;
+                const darkness = pa > 0.08 ? ((255 - lum) * 0.88 + sat * 72) * pa : 0;
                 const inkStrength = Math.min(255, Math.pow(Math.min(1, darkness / 255), 0.82) * 255);
                 if (inkStrength > maxLum) maxLum = inkStrength;
                 const threshold = 22 + (BAYER_4X4[py & 3][px & 3] / 16) * 195;
@@ -477,6 +478,28 @@ function BrailleArtCanvasInner({
             colR = isLightSurface ? 186 : 251;
             colG = isLightSurface ? 56 : 113;
             colB = isLightSurface ? 76 : 133;
+          } else if (motif === "morimens") {
+            // Eldritch eclipse crescent & silver-key sigil rings (misty silver-teal + antique gold)
+            const cx = 0.7;
+            const cy = 0.5;
+            const dx = (nx - cx) * 1.48;
+            const dy = ny - cy;
+            const dist = Math.hypot(dx, dy);
+            const angle = Math.atan2(dy, dx);
+            const eclipseOuter = Math.exp(-Math.pow((dist - 0.36) * 20, 2));
+            const eclipseInner = Math.exp(-Math.pow((dist - 0.21) * 22, 2)) * 0.85;
+            const crescentCut = Math.hypot(dx - 0.08, dy + 0.05) < 0.19 ? 0.35 : 1;
+            const silverKey =
+              Math.exp(-Math.pow(dx * 30, 2)) * (dy > 0.18 && dy < 0.52 ? 0.8 : 0) +
+              Math.exp(-Math.pow((dy - 0.38) * 32, 2)) * (Math.abs(dx) < 0.11 ? 0.65 : 0);
+            const ripple =
+              Math.pow(0.5 + 0.5 * Math.sin(angle * 6 + dist * 10), 4) *
+              (dist > 0.22 && dist < 0.46 ? 0.42 : 0);
+            intensity = Math.min(1, (eclipseOuter + eclipseInner) * crescentCut + silverKey + ripple);
+            const goldBit = silverKey > 0.35 || eclipseInner > 0.55;
+            colR = isLightSurface ? (goldBit ? 148 : 54) : (goldBit ? 214 : 143);
+            colG = isLightSurface ? (goldBit ? 116 : 116) : (goldBit ? 180 : 181);
+            colB = isLightSurface ? (goldBit ? 56 : 112) : (goldBit ? 106 : 176);
           } else {
             // Fallback orbital starfield
             const dist = Math.hypot((nx - 0.7) * 1.4, ny - 0.55);
@@ -660,6 +683,11 @@ function BrailleArtCanvasInner({
       if (shouldAnimate) {
         canvas.removeEventListener("pointermove", onMove);
         canvas.removeEventListener("pointerleave", onLeave);
+      }
+      if (baseCanvas) {
+        baseCanvas.width = 0;
+        baseCanvas.height = 0;
+        baseCanvas = null;
       }
     };
   }, [imageSrc, motif, anchor, density, surface, shimmerAsciiArt, highDpiCanvas]);

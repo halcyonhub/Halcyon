@@ -624,6 +624,13 @@ function computeGameReset(gameId: GameId, region: ServerRegion, now: Date) {
       serverClock: "05:00 UTC+9",
     };
   }
+  // Morimens: fixed 09:00 UTC+8 (01:00 UTC, no DST)
+  if (gameId === "Morimens") {
+    return {
+      ...computeNextResetAtUtcHour(1, now),
+      serverClock: "09:00 UTC+8",
+    };
+  }
   // HoYoverse (Genshin, HSR, ZZZ) & Endfield: 04:00 in selected region server time
   const offset = REGION_OFFSET_HOURS[region].utcOffset;
   return {
@@ -1243,11 +1250,11 @@ export function UpdatesView({
 
         {/* Halcyon App status card (expandable patch notes just like bot cards) */}
         {(() => {
-          const halcyonVersion = halcyonUpdate?.current_version ?? "0.1.5.1";
+          const halcyonVersion = halcyonUpdate?.current_version ?? "0.2.0";
           const halcyonLatest = halcyonUpdate?.latest_version ?? halcyonVersion;
           const halcyonNotes =
             halcyonUpdate?.release_notes ||
-            "### Highlights\n- **Halcyon Patch Notes in Updates** — Expand the Halcyon card anytime to read release notes.\n- **Full-App Cozy Dark Visual Craft Audit** — Unified mineral accents, optical icon alignment, custom switches/selects, and warm focus surfaces across the entire app.";
+            "### Highlights\n- **Rich Game Profiles Across All 7 Games** — HoYoLAB ledgers, previous endgame cycles, Crit Value scoring, Arknights base/recruitment/depot, NIKKE currencies/overclock/costumes, Endfield Dijiang crew & exploration, and Morimens Keeper dossiers.\n- **Playtime Tracking & Cozy Dark Polish** — Local playtime tracking, smooth compositor-only motion, aligned sidebar footer, and streamlined Cozy Dark-only styling.";
           const halcyonExpanded =
             "__halcyon__" in expandedCards
               ? expandedCards["__halcyon__"]

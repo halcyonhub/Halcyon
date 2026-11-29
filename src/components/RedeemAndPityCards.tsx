@@ -9,7 +9,9 @@ import {
 import { toast } from "sonner";
 import {
   fetchActiveRedeemCodes,
+  getUiState,
   redeemHoyolabCode,
+  saveUiState,
   type GamePitySummary,
   type RedeemCodeEntry,
 } from "../lib/tauri";
@@ -64,9 +66,18 @@ export function RedeemCodesWidget({
   const [codes, setCodes] = useState<RedeemCodeEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [redeemed, setRedeemed] = useState<Set<string>>(loadRedeemedSet);
+  const [claimOrigin, setClaimOrigin] = useState<
+    Record<string, "redeemed" | "submitted" | "already" | "manual">
+  >({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [customGame, setCustomGame] = useState<HoyoGameId>("GenshinImpact");
   const [customCode, setCustomCode] = useState("");
+
+  const persistRedeemed = (next: Set<string>) => {
+    const arr = Array.from(next).slice(-120);
+    saveRedeemedSet(next);
+    saveUiState({ redeemedCodes: arr }).catch(() => {});
+  };
 
   const loadCodes = async () => {
     setLoading(true);
@@ -82,13 +93,62 @@ export function RedeemCodesWidget({
 
   useEffect(() => {
     void loadCodes();
+    // Sync claimed codes with shared %APPDATA%\Halcyon\ui_state.json (Desktop <-> Tailscale)
+    let active = true;
+    getUiState()
+      .then((saved) => {
+        if (!active || !saved || !Array.isArray(saved.redeemedCodes)) return;
+        const remote = saved.redeemedCodes.map(String);
+        setRedeemed((prev) => {
+          const merged = new Set(prev);
+          let changed = false;
+          for (const k of remote) {
+            if (!merged.has(k)) {
+              merged.add(k);
+              changed = true;
+            }
+          }
+          if (changed) {
+            saveRedeemedSet(merged);
+            return merged;
+          }
+          // If local had codes missing on disk, push merged set up
+          if (merged.size > remote.length) {
+            saveUiState({ redeemedCodes: Array.from(merged).slice(-120) }).catch(() => {});
+          }
+          return prev;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const markRedeemed = (key: string) => {
+  const markRedeemed = (
+    key: string,
+    origin: "redeemed" | "submitted" | "already" | "manual" = "manual"
+  ) => {
+    setClaimOrigin((prev) => ({ ...prev, [key]: origin }));
     setRedeemed((prev) => {
       const next = new Set(prev);
       next.add(key);
-      saveRedeemedSet(next);
+      persistRedeemed(next);
+      return next;
+    });
+  };
+
+  const unmarkRedeemed = (key: string) => {
+    setClaimOrigin((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setRedeemed((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      persistRedeemed(next);
       return next;
     });
   };
@@ -100,14 +160,25 @@ export function RedeemCodesWidget({
     setBusyKey(key);
     try {
       const res = await redeemHoyolabCode(game, clean);
-      markRedeemed(key);
+      const isAsync = game === "StarRail" || game === "ZenlessZoneZero";
       if (res.already_claimed) {
+        markRedeemed(key, "already");
         toast.message(`${GAMES[game].shortName} (${clean}): Already redeemed`);
+      } else if (isAsync) {
+        markRedeemed(key, "submitted");
+        toast.success(`${GAMES[game].shortName} (${clean}): ${res.message}`);
       } else {
+        markRedeemed(key, "redeemed");
         toast.success(`${GAMES[game].shortName} (${clean}): ${res.message}`);
       }
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "Redemption failed");
+      const detail =
+        err instanceof Error
+          ? err.message
+          : typeof err === "string"
+          ? err
+          : "Redemption failed";
+      toast.error(detail);
     } finally {
       setBusyKey(null);
     }
@@ -128,9 +199,15 @@ export function RedeemCodesWidget({
       const key = `${entry.game}:${entry.code.toUpperCase()}`;
       try {
         const res = await redeemHoyolabCode(entry.game, entry.code);
-        markRedeemed(key);
-        if (res.already_claimed) alreadyCount += 1;
-        else okCount += 1;
+        const isAsync =
+          entry.game === "StarRail" || entry.game === "ZenlessZoneZero";
+        if (res.already_claimed) {
+          markRedeemed(key, "already");
+          alreadyCount += 1;
+        } else {
+          markRedeemed(key, isAsync ? "submitted" : "redeemed");
+          okCount += 1;
+        }
       } catch {
         errCount += 1;
       }
@@ -142,7 +219,7 @@ export function RedeemCodesWidget({
     setBusyKey(null);
     if (okCount > 0) {
       toast.success(
-        `Redeemed ${okCount} code${okCount === 1 ? "" : "s"}${
+        `Submitted ${okCount} code${okCount === 1 ? "" : "s"}${
           alreadyCount > 0 ? ` (${alreadyCount} already claimed)` : ""
         }`
       );
@@ -157,12 +234,12 @@ export function RedeemCodesWidget({
     <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
       <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <Gift className="h-3.5 w-3.5 text-[#d6b46a] shrink-0" />
+          <Gift className="h-3.5 w-3.5 text-[var(--tone-warning)] shrink-0" />
           <h3 className="text-[13px] font-medium text-[var(--text-primary)] truncate">
             Redeem codes
           </h3>
           {unredeemed.length > 0 && (
-            <span className="tabular-nums-ui rounded-full bg-[#d6b46a]/14 px-1.5 py-0.5 text-[10px] font-medium text-[#d6b46a]">
+            <span className="tabular-nums-ui rounded-full bg-[var(--tone-warning)]/14 px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-warning)]">
               {unredeemed.length}
             </span>
           )}
@@ -249,19 +326,53 @@ export function RedeemCodesWidget({
                     </div>
 
                     {isDone ? (
-                      <span className="inline-flex items-center gap-1 text-[10.5px] text-[#82be90] shrink-0">
-                        <Check className="h-3 w-3" />
-                        <span>Claimed</span>
-                      </span>
-                    ) : (
                       <button
                         type="button"
-                        disabled={Boolean(busyKey)}
-                        onClick={() => void handleRedeemOne(entry.game, entry.code)}
-                        className="btn-press inline-flex h-6 shrink-0 items-center rounded-md bg-[var(--bg-elevated)] px-2 text-[10.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                        onClick={() => unmarkRedeemed(key)}
+                        title={
+                          claimOrigin[key] === "submitted"
+                            ? "Submitted to HoYoLAB (HSR/ZZZ ignore already-used codes). Click to undo."
+                            : claimOrigin[key] === "already"
+                            ? "Already redeemed on this account. Click to undo."
+                            : "Marked as claimed. Click to undo."
+                        }
+                        className={cn(
+                          "btn-press inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] shrink-0 hover:bg-[var(--bg-hover)]",
+                          claimOrigin[key] === "already"
+                            ? "text-[var(--text-muted)]"
+                            : "text-[var(--tone-success)]"
+                        )}
                       >
-                        {isBusy ? "..." : "Redeem"}
+                        <Check className="h-3 w-3" />
+                        <span>
+                          {claimOrigin[key] === "already"
+                            ? "Already claimed"
+                            : claimOrigin[key] === "submitted"
+                            ? "Submitted"
+                            : "Claimed"}
+                        </span>
                       </button>
+                    ) : (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => markRedeemed(key, "manual")}
+                          title="Already redeemed in-game — mark as claimed"
+                          aria-label={`Mark ${entry.code} as already claimed`}
+                          className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                        >
+                          <Check className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => void handleRedeemOne(entry.game, entry.code)}
+                          className="btn-press inline-flex h-6 shrink-0 items-center rounded-md bg-[var(--bg-elevated)] px-2 text-[10.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                        >
+                          {isBusy ? "..." : "Redeem"}
+                        </button>
+                      </div>
                     )}
                   </div>
                 );

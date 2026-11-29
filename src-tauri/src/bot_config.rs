@@ -1190,9 +1190,8 @@ fn save_nkas_sync(settings_val: Value) -> Result<(), String> {
     fs::write(&path, out).map_err(|e| format!("Failed to write NKAS config: {e}"))
 }
 
-#[tauri::command]
-pub async fn get_bot_config(game: String) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || match game.as_str() {
+pub fn get_bot_config_sync(game: &str) -> Result<Value, String> {
+    match game {
         "GenshinImpact" => read_bettergi_sync(),
         "StarRail" => read_march7th_sync(),
         "ZenlessZoneZero" => read_onedragon_sync(),
@@ -1200,14 +1199,11 @@ pub async fn get_bot_config(game: String) -> Result<Value, String> {
         "Arknights" => read_maa_sync(),
         "Nikke" => read_nkas_sync(),
         _ => Err(format!("Unsupported game: {game}")),
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+    }
 }
 
-#[tauri::command]
-pub async fn save_bot_config(game: String, settings: Value) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || match game.as_str() {
+pub fn save_bot_config_sync(game: &str, settings: Value) -> Result<(), String> {
+    match game {
         "GenshinImpact" => save_bettergi_sync(settings),
         "StarRail" => save_march7th_sync(settings),
         "ZenlessZoneZero" => save_onedragon_sync(settings),
@@ -1215,9 +1211,7 @@ pub async fn save_bot_config(game: String, settings: Value) -> Result<(), String
         "Arknights" => save_maa_sync(settings),
         "Nikke" => save_nkas_sync(settings),
         _ => Err(format!("Unsupported game: {game}")),
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+    }
 }
 
 /* ===========================
@@ -1232,7 +1226,7 @@ pub struct AutostartStatus {
     pub state: String,
 }
 
-fn get_autostart_sync() -> AutostartStatus {
+pub fn get_autostart_sync() -> AutostartStatus {
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
@@ -1279,7 +1273,7 @@ $enabled = ($t.State -ne 'Disabled')
     }
 }
 
-pub(crate) fn run_elevated_powershell(
+pub fn run_elevated_powershell(
     script: &str,
     tmp_prefix: &str,
     cancel_msg: &str,
@@ -1344,7 +1338,7 @@ exit $p.ExitCode
     Ok(())
 }
 
-fn set_autostart_sync(enabled: bool) -> Result<AutostartStatus, String> {
+pub fn set_autostart_sync(enabled: bool) -> Result<AutostartStatus, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("Could not resolve Halcyon executable path: {e}"))?
         .to_string_lossy()
@@ -1380,18 +1374,4 @@ if ($t) {{
     )?;
 
     Ok(get_autostart_sync())
-}
-
-#[tauri::command]
-pub async fn get_autostart_status() -> Result<AutostartStatus, String> {
-    tauri::async_runtime::spawn_blocking(get_autostart_sync)
-        .await
-        .map_err(|e| format!("Task failed: {e}"))
-}
-
-#[tauri::command]
-pub async fn set_autostart(enabled: bool) -> Result<AutostartStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || set_autostart_sync(enabled))
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?
 }

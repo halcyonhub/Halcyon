@@ -16,6 +16,7 @@ import endfieldImg from "../assets/endfield.png";
 import fgoImg from "../assets/fgo.png";
 import wuwaImg from "../assets/wuwa.png";
 import nikkeImg from "../assets/nikke.png";
+import morimensImg from "../assets/morimens.png";
 import { BrailleArtCanvas, type BrailleMotif } from "./BrailleArtCanvas";
 import { HoyolabCompactStats } from "./HoyolabWidgets";
 import { ThinkingOrb } from "./ThinkingOrb";
@@ -26,21 +27,25 @@ import type {
   EndfieldNotesResponse,
   GameProbe,
   GameRunResult,
+  GameRuntimeEntry,
   HoyolabNotesResponse,
+  MorimensNotesResponse,
   NikkeNotesResponse,
 } from "../lib/tauri";
 import {
   COMING_SOON_GAMES,
   GAMES,
   formatDuration,
+  formatPlaytime,
   formatRelativeTimestamp,
+  formatSessionClock,
   type ComingSoonGameId,
   type GameId,
 } from "../lib/utils";
 
 const HOVER_ART: Record<
   GameId | ComingSoonGameId,
-  { src: string; motif: BrailleMotif; anchor: "bottom-right" | "center" }
+  { src?: string; motif: BrailleMotif; anchor: "bottom-right" | "center" }
 > = {
   GenshinImpact: { src: inteyvatImg, motif: "genshin", anchor: "bottom-right" },
   StarRail: { src: astralExpressImg, motif: "hsr", anchor: "center" },
@@ -50,6 +55,7 @@ const HOVER_ART: Record<
   FateGrandOrder: { src: fgoImg, motif: "fgo", anchor: "center" },
   WutheringWaves: { src: wuwaImg, motif: "wuwa", anchor: "center" },
   Nikke: { src: nikkeImg, motif: "nikke", anchor: "center" },
+  Morimens: { src: morimensImg, motif: "morimens", anchor: "center" },
 };
 
 export type HoveredSidebarGame =
@@ -73,7 +79,9 @@ interface GameHoverCardProps {
   hoyolabNotes?: HoyolabNotesResponse | null;
   endfieldNotes?: EndfieldNotesResponse | null;
   nikkeNotes?: NikkeNotesResponse | null;
+  morimensProfile?: MorimensNotesResponse | null;
   arknightsNotes?: ArknightsNotesResponse | null;
+  runtime?: GameRuntimeEntry;
   isRunning: boolean;
   todayStatus?: "success" | "failed";
 }
@@ -87,7 +95,9 @@ export function GameHoverCard({
   hoyolabNotes,
   endfieldNotes,
   nikkeNotes,
+  morimensProfile,
   arknightsNotes,
+  runtime,
   isRunning,
   todayStatus,
 }: GameHoverCardProps) {
@@ -105,7 +115,7 @@ export function GameHoverCard({
       <div
         role="tooltip"
         style={{ top: clampedTop, left: cardLeft }}
-        className="surface-card pointer-events-none fixed z-50 w-[296px] overflow-hidden rounded-xl bg-[var(--bg-surface)]/96 shadow-[0_22px_54px_rgba(0,0,0,0.6)] backdrop-blur-md animate-popover-enter"
+        className="surface-card pointer-events-none fixed z-50 w-[296px] overflow-hidden rounded-xl bg-[var(--bg-surface)]/96 shadow-[var(--shadow-popover)] backdrop-blur-md animate-popover-enter"
       >
         {/* Subtle dithered accent header strip */}
         <div className="relative overflow-hidden border-b border-[var(--border-subtle)] px-3.5 py-2.5">
@@ -180,14 +190,14 @@ export function GameHoverCard({
 
   const meta = GAMES[hovered.id];
   const lastResult = latestRun?.result;
-  const botMissing = probe ? !probe.bot_detected : false;
+  const botMissing = !meta.launcherOnly && probe ? !probe.bot_detected : false;
   const gameMissing = probe ? !probe.game_detected : false;
 
   return (
     <div
       role="tooltip"
       style={{ top: clampedTop, left: cardLeft }}
-      className="surface-card pointer-events-none fixed z-50 w-[300px] overflow-hidden rounded-xl bg-[var(--bg-surface)]/96 shadow-[0_22px_54px_rgba(0,0,0,0.6)] backdrop-blur-md animate-popover-enter"
+      className="surface-card pointer-events-none fixed z-50 w-[300px] overflow-hidden rounded-xl bg-[var(--bg-surface)]/96 shadow-[var(--shadow-popover)] backdrop-blur-md animate-popover-enter"
     >
       {/* Title + live/today status with subtle game dither strip */}
       <div className="relative overflow-hidden border-b border-[var(--border-subtle)] px-3.5 py-2.5">
@@ -207,7 +217,22 @@ export function GameHoverCard({
             </span>
           </div>
 
-          {isRunning ? (
+          {runtime?.running ? (
+            <span
+              className="tabular-nums-ui inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium"
+              style={{ color: meta.accent }}
+            >
+              <ThinkingOrb variant="braille" color={meta.accent} />
+              <span>Playing</span>
+              <span className="opacity-85">
+                {formatSessionClock(runtime.current_session_secs)}
+              </span>
+            </span>
+          ) : meta.launcherOnly ? (
+            <span className="shrink-0 text-[11px]" style={{ color: meta.accent }}>
+              Launcher
+            </span>
+          ) : isRunning ? (
             <span
               className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium"
               style={{ color: meta.accent }}
@@ -216,12 +241,12 @@ export function GameHoverCard({
               Running
             </span>
           ) : todayStatus === "success" ? (
-            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[#82be90]">
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[var(--tone-success)]">
               <CheckCircle2 className="h-3 w-3" />
               Done today
             </span>
           ) : todayStatus === "failed" ? (
-            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[#d6b46a]">
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[var(--tone-warning)]">
               <XCircle className="h-3 w-3" />
               Needs attention
             </span>
@@ -266,28 +291,67 @@ export function GameHoverCard({
               )}
             </div>
 
-            <div className="flex items-center gap-2 min-w-0">
-              <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
-              {lastResult ? (
-                <span className="truncate text-[var(--text-muted)]">
-                  Last run{" "}
-                  <span className="text-[var(--text-secondary)]">
-                    {formatRelativeTimestamp(latestRun?.timestamp)}
-                  </span>
-                  {lastResult.duration_sec ? (
-                    <span className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
-                      {" "}
-                      · {formatDuration(lastResult.duration_sec)}
+            {!meta.launcherOnly ? (
+              <div className="flex items-center gap-2 min-w-0">
+                <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
+                {lastResult ? (
+                  <span className="truncate text-[var(--text-muted)]">
+                    Last run{" "}
+                    <span className="text-[var(--text-secondary)]">
+                      {formatRelativeTimestamp(latestRun?.timestamp)}
                     </span>
-                  ) : null}
+                    {lastResult.duration_sec ? (
+                      <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+                        {" "}
+                        ({formatDuration(lastResult.duration_sec)})
+                      </span>
+                    ) : null}
+                  </span>
+                ) : (
+                  <span className="text-[var(--text-subtle)]">No runs recorded yet</span>
+                )}
+              </div>
+            ) : morimensProfile?.profile ? (
+              <div className="flex items-center gap-2 min-w-0">
+                <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
+                <span className="flex items-baseline gap-2 min-w-0">
+                  <span className="truncate text-[var(--text-secondary)]">
+                    {morimensProfile.profile.name}
+                  </span>
+                  <span className="tabular-nums-ui shrink-0 text-[11px] text-[var(--text-muted)]">
+                    Lv. {morimensProfile.profile.level}
+                  </span>
                 </span>
-              ) : (
-                <span className="text-[var(--text-subtle)]">No runs recorded yet</span>
-              )}
-            </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 min-w-0">
+                <Monitor className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
+                <span className="truncate text-[var(--text-muted)]">
+                  Launcher only (anti-bot policy)
+                </span>
+              </div>
+            )}
+
+            {runtime && runtime.total_seconds > 0 && (
+              <div className="tabular-nums-ui flex items-center gap-2 min-w-0 text-[var(--text-muted)]">
+                <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
+                <span className="truncate">
+                  <span className="text-[var(--text-secondary)]">
+                    {formatPlaytime(runtime.total_seconds)}
+                  </span>{" "}
+                  played
+                  {runtime.today_seconds > 0 && (
+                    <span className="text-[var(--text-subtle)]">
+                      {" "}
+                      ({formatPlaytime(runtime.today_seconds)} today)
+                    </span>
+                  )}
+                </span>
+              </div>
+            )}
 
             {updateInfo?.update_available && (
-              <div className="flex items-center gap-2 text-[#d6b46a]">
+              <div className="flex items-center gap-2 text-[var(--tone-warning)]">
                 <ArrowDownCircle className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">
                   Update available
@@ -297,7 +361,7 @@ export function GameHoverCard({
             )}
 
             {(botMissing || gameMissing) && (
-              <div className="flex items-center gap-2 text-[#d6b46a]">
+              <div className="flex items-center gap-2 text-[var(--tone-warning)]">
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">
                   {botMissing

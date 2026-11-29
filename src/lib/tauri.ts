@@ -510,6 +510,145 @@ export interface NikkeNotesResponse {
   error: string | null;
 }
 
+export interface MorimensAccount {
+  uid: string;
+  name: string;
+  level: number;
+  note: string;
+  avatar_url: string;
+}
+
+export interface MorimensStatus {
+  connected: boolean;
+  account: MorimensAccount | null;
+}
+
+export interface MorimensTalent {
+  kind: string;
+  level: number;
+}
+
+export interface MorimensEnlightenmentNode {
+  name: string;
+  desc: string;
+  unlocked: boolean;
+}
+
+export interface MorimensCardSlot {
+  name: string;
+  cost: number | null;
+  level: number;
+  desc: string;
+}
+
+export interface MorimensAwakener {
+  id: number;
+  name: string;
+  level: number;
+  potency_level: number;
+  rarity: string;
+  realm: string;
+  role: string;
+  image_url: string;
+  mini_url: string;
+  enlight_unlocked: number;
+  enlight_total: number;
+  talents: MorimensTalent[];
+  enlightenment: MorimensEnlightenmentNode[];
+  cards: MorimensCardSlot[];
+}
+
+export interface MorimensStatEntry {
+  key: string;
+  label: string;
+  value: number;
+}
+
+export interface MorimensStoryProgress {
+  key: string;
+  label: string;
+  code: string;
+  stage: string;
+}
+
+export interface MorimensChallengeStage {
+  name: string;
+  score: number;
+  rec_level: number | null;
+  keeper_skill: string;
+  team: string[];
+}
+
+export interface MorimensChallengeCycle {
+  id: string;
+  name: string;
+  subtitle: string;
+  period: number | null;
+  end_time: number;
+  ends_in: number;
+  career_best: number | null;
+  latest_score: number | null;
+  latest_stages: number | null;
+  latest_label: string;
+  keeper_skill: string;
+  latest_team: string[];
+  stages: MorimensChallengeStage[];
+}
+
+export interface MorimensProfile {
+  uid: string;
+  name: string;
+  raw_name: string;
+  name_color: string | null;
+  level: number;
+  note: string;
+  birthday: string;
+  collection_count: number;
+  last_online: number;
+  avatar_name: string;
+  avatar_url: string;
+  frame_name: string;
+  frame_url: string;
+  likes: number;
+  visitors: number;
+  following: number;
+  assists: number;
+  followers: number;
+  showcase: MorimensAwakener | null;
+  teams: MorimensAwakener[];
+  stats: MorimensStatEntry[];
+  extra_progress: MorimensStatEntry[];
+  story: MorimensStoryProgress[];
+  challenges: MorimensChallengeCycle[];
+  team_avatars?: Record<string, string>;
+  eremora_url: string;
+}
+
+export interface MorimensNotesResponse {
+  connected: boolean;
+  fetched_at: string;
+  profile: MorimensProfile | null;
+  error: string | null;
+}
+
+export interface GameRuntimeEntry {
+  game: GameId;
+  running: boolean;
+  pids: number[];
+  session_started_at: number | null;
+  current_session_secs: number;
+  total_seconds: number;
+  today_seconds: number;
+  week_seconds: number;
+  last_played_at: number | null;
+  sessions: number;
+}
+
+export interface GameRuntimeSnapshot {
+  updated_at: number;
+  games: Record<string, GameRuntimeEntry>;
+}
+
 export interface ArknightsAccount {
   uid: string;
   channel_uid: string;
@@ -540,6 +679,8 @@ export interface ArknightsNote {
   recruit_active: number;
   recruit_total: number;
   recruit_finished: number;
+  recruit_has_top_op?: boolean;
+  recruit_has_senior_op?: boolean;
   operator_count: number;
   base_drones: number;
   base_drones_max: number;
@@ -631,6 +772,11 @@ export interface ArknightsGraphicsSettings {
   pause_video_when_hidden: boolean;
 }
 
+export interface MorimensGraphicsSettings {
+  graphic_quality: string;
+  config_file_found: boolean;
+}
+
 export interface FullGameSettings {
   game: GameId;
   available: boolean;
@@ -660,6 +806,7 @@ export interface FullGameSettings {
   hoyo_model_graphics: HoyoModelGraphicsSettings | null;
   endfield_graphics: EndfieldGraphicsSettings | null;
   arknights_graphics: ArknightsGraphicsSettings | null;
+  morimens_graphics: MorimensGraphicsSettings | null;
 }
 
 /* ===========================
@@ -951,6 +1098,7 @@ export const DISCORD_RPC_APPS = {
   Endfield: "1575574401481445406",
   Arknights: "1575574401481445406",
   Nikke: "1575574401481445406",
+  Morimens: "1575574401481445406",
 } as const;
 
 export const DISCORD_RPC_GAME_ASSETS: Record<GameId, string> = {
@@ -960,6 +1108,7 @@ export const DISCORD_RPC_GAME_ASSETS: Record<GameId, string> = {
   Endfield: "endfield",
   Arknights: "arknights",
   Nikke: "nikke",
+  Morimens: "morimens",
 };
 
 export async function setDiscordRpc(params: {
@@ -1282,6 +1431,39 @@ export async function fetchNikkeNotes(): Promise<NikkeNotesResponse> {
   return callBackend<NikkeNotesResponse>("fetch_nikke_notes");
 }
 
+export async function getMorimensStatus(): Promise<MorimensStatus> {
+  return callBackend<MorimensStatus>("get_morimens_status");
+}
+
+export async function saveMorimensUid(uid: string): Promise<MorimensStatus> {
+  return callBackend<MorimensStatus>("save_morimens_uid", { uid });
+}
+
+export async function disconnectMorimens(): Promise<void> {
+  return callBackend<void>("disconnect_morimens");
+}
+
+export async function fetchMorimensProfile(): Promise<MorimensNotesResponse> {
+  return callBackend<MorimensNotesResponse>("fetch_morimens_profile");
+}
+
+export async function getGameRuntimeStatus(): Promise<GameRuntimeSnapshot> {
+  return callBackend<GameRuntimeSnapshot>("get_game_runtime_status");
+}
+
+export async function stopGame(game: GameId): Promise<string> {
+  return callBackend<string>("stop_game", { game });
+}
+
+export async function onGameRuntime(
+  cb: (event: GameRuntimeSnapshot) => void
+): Promise<UnlistenFn> {
+  if (!isTauriEnv()) {
+    return subscribeBridgeEvent<GameRuntimeSnapshot>("game:runtime", cb);
+  }
+  return listen<GameRuntimeSnapshot>("game:runtime", (e) => cb(e.payload));
+}
+
 export async function getArknightsStatus(): Promise<ArknightsStatus> {
   return callBackend<ArknightsStatus>("get_arknights_status");
 }
@@ -1375,4 +1557,813 @@ export async function onRunnerState(
     return subscribeBridgeEvent<RunnerStateEvent>("runner:state", cb);
   }
   return listen<RunnerStateEvent>("runner:state", (e) => cb(e.payload));
+}
+
+
+/* ===========================
+   UNIFIED PER-GAME PROFILE APIS
+=========================== */
+
+export interface HoyoStatItem {
+  key: string;
+  label: string;
+  value: string;
+}
+
+export interface HoyoStatPair {
+  name: string;
+  value: string;
+  rolls?: number | null;
+}
+
+export interface HoyoCombatStat {
+  name: string;
+  base: string;
+  bonus: string;
+  total: string;
+  icon_url: string;
+}
+
+export interface HoyoWeapon {
+  id: number;
+  name: string;
+  rarity: number;
+  rarity_label: string;
+  level: number;
+  refinement: number;
+  icon_url: string;
+  type_name: string;
+  main_stat: HoyoStatPair | null;
+  sub_stat: HoyoStatPair | null;
+  passive_name: string | null;
+  passive_desc: string | null;
+}
+
+export interface HoyoGearPiece {
+  slot: number;
+  slot_name: string;
+  category: "artifact" | "relic" | "ornament" | "disc" | string;
+  name: string;
+  set_name: string;
+  rarity: number;
+  level: number;
+  icon_url: string;
+  main_stat: HoyoStatPair | null;
+  sub_stats: HoyoStatPair[];
+}
+
+export interface HoyoSetBonus {
+  name: string;
+  count: number;
+  desc: string;
+}
+
+export interface HoyoSkillEntry {
+  name: string;
+  kind: string;
+  level: number;
+  max_level: number | null;
+  display_level: string;
+  icon_url: string;
+}
+
+export interface HoyoRankNode {
+  pos: number;
+  name: string;
+  desc: string;
+  icon_url: string;
+  unlocked: boolean;
+}
+
+export interface HoyoCharacter {
+  id: number;
+  name: string;
+  short_name: string;
+  rarity: number;
+  rarity_label: string;
+  level: number;
+  element: string;
+  sub_element: string | null;
+  role: string;
+  faction: string | null;
+  rank: number;
+  friendship: number | null;
+  is_featured: boolean;
+  is_support: boolean;
+  icon_url: string;
+  portrait_url: string;
+  detail_loaded: boolean;
+  weapon: HoyoWeapon | null;
+  gear: HoyoGearPiece[];
+  set_bonuses: HoyoSetBonus[];
+  stats: HoyoCombatStat[];
+  skills: HoyoSkillEntry[];
+  ranks: HoyoRankNode[];
+}
+
+export interface HoyoMiniAvatar {
+  id: number;
+  name: string;
+  icon_url: string;
+  level: number;
+  rarity: number;
+  element: string;
+  rank: number | null;
+}
+
+export interface HoyoEndgameTeamSide {
+  label: string;
+  score: number | null;
+  avatars: HoyoMiniAvatar[];
+  buddy_icon: string | null;
+}
+
+export interface HoyoEndgameStage {
+  name: string;
+  rating: string;
+  score: number | null;
+  rounds_or_time: string | null;
+  boss_name: string | null;
+  boss_icon: string | null;
+  buff_name: string | null;
+  sides: HoyoEndgameTeamSide[];
+}
+
+export interface HoyoEndgameHighlight {
+  label: string;
+  value: string;
+  avatar_id: number;
+  avatar_icon: string;
+}
+
+export interface HoyoEndgameCycle {
+  id: string;
+  name: string;
+  subtitle: string;
+  progress: number;
+  max_progress: number;
+  progress_label: string;
+  cleared: boolean;
+  end_time: number;
+  total_battles: number | null;
+  total_score: number | null;
+  rank_percent: string | null;
+  highlights: HoyoEndgameHighlight[];
+  stages: HoyoEndgameStage[];
+}
+
+export interface HoyoExploration {
+  id: number;
+  name: string;
+  percent: number;
+  level: number | null;
+  icon_url: string;
+  region_type: string;
+  offerings: { name: string; level: number; icon_url: string }[];
+  sub_areas: { name: string; percent: number }[];
+}
+
+export interface HoyoSereniteaHome {
+  name: string;
+  level: number;
+  comfort: number;
+  comfort_name: string;
+  item_num: number;
+  visit_num: number;
+  icon_url: string;
+}
+
+export interface HoyoBangboo {
+  id: number;
+  name: string;
+  rarity: string;
+  level: number;
+  star: number;
+  icon_url: string;
+}
+
+export interface HoyoLedgerCurrency {
+  key: string;
+  label: string;
+  amount: number;
+  previous_amount: number | null;
+  mom_percent: number | null;
+}
+
+export interface HoyoLedgerSource {
+  label: string;
+  amount: number;
+  percent: number;
+}
+
+export interface HoyoMonthlyLedger {
+  month_label: string;
+  primary_currency_label: string;
+  pulls_equiv: number | null;
+  currencies: HoyoLedgerCurrency[];
+  breakdown: HoyoLedgerSource[];
+}
+
+export interface HoyoTcgSummary {
+  level: number;
+  avatar_cards_gained: number;
+  avatar_cards_total: number;
+  action_cards_gained: number;
+  action_cards_total: number;
+  covers: string[];
+}
+
+export interface HoyoRogueSummary {
+  su_blessings: number;
+  su_curios: number;
+  su_ability_tree: number;
+  su_clears: number;
+  du_season_level: number;
+  du_weekly_score: number;
+  du_weekly_score_max: number;
+  du_skill_tree: number;
+  du_tasks_finished: number;
+  du_tasks_total: number;
+  du_title: string | null;
+  du_title_icon: string | null;
+}
+
+export interface HoyoHollowSummary {
+  license_level: number;
+  license_max_level: number;
+  license_icon: string;
+  talent_current: number;
+  talent_max: number;
+}
+
+export interface HoyoPlayerHeader {
+  uid: string;
+  nickname: string;
+  level: number;
+  world_level: number | null;
+  world_level_name: string | null;
+  region: string;
+  region_name: string;
+  avatar_url: string;
+  banner_url: string;
+  signature: string;
+  friend_count: number | null;
+  active_days: number;
+  achievements: number;
+  character_count: number;
+  source: "hoyolab" | "hoyolab+enka" | string;
+}
+
+export interface HoyoProfile {
+  game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero" | string;
+  player: HoyoPlayerHeader;
+  summary_stats: HoyoStatItem[];
+  showcase: HoyoCharacter[];
+  roster: HoyoCharacter[];
+  endgame: HoyoEndgameCycle[];
+  previous_endgame?: HoyoEndgameCycle[];
+  ledger?: HoyoMonthlyLedger | null;
+  tcg?: HoyoTcgSummary | null;
+  rogue?: HoyoRogueSummary | null;
+  hollow?: HoyoHollowSummary | null;
+  explorations: HoyoExploration[];
+  oculi: HoyoStatItem[];
+  chests: HoyoStatItem[];
+  homes: HoyoSereniteaHome[];
+  bangboos: HoyoBangboo[];
+}
+
+export interface HoyoProfileResponse {
+  connected: boolean;
+  game: string;
+  fetched_at: string;
+  profile: HoyoProfile | null;
+  error: string | null;
+}
+
+export interface HoyoCharacterDetailResponse {
+  game: string;
+  character: HoyoCharacter | null;
+  error: string | null;
+}
+
+export interface ArknightsOperatorSkill {
+  skill_id: string;
+  index: number;
+  specialize_level: number;
+}
+
+export interface ArknightsOperator {
+  inst_id: string;
+  char_id: string;
+  name: string;
+  rarity: number;
+  profession: string;
+  sub_profession: string;
+  level: number;
+  evolve_phase: number;
+  potential_rank: number;
+  trust_pct: number;
+  main_skill_lvl: number;
+  default_skill_index: number;
+  skills: ArknightsOperatorSkill[];
+  skin_id: string;
+  skin_name?: string | null;
+  skin_group?: string | null;
+  current_equip: string | null;
+  equip_level: number | null;
+  module_name?: string | null;
+  module_code?: string | null;
+  module_count?: number;
+  star_mark: boolean;
+  gain_time: number;
+  avatar_url: string;
+  portrait_url: string;
+}
+
+export interface ArknightsRecruitTag {
+  id: number;
+  name: string;
+  selected: boolean;
+  tier: "top" | "senior" | "robot" | "rare" | "normal" | string;
+}
+
+export interface ArknightsRecruitSlot {
+  slot_id: number;
+  state: "locked" | "idle" | "recruiting" | "ready" | string;
+  start_ts: number;
+  finish_ts: number;
+  duration_sec: number;
+  tags: ArknightsRecruitTag[];
+  has_top_operator: boolean;
+  has_senior_operator: boolean;
+}
+
+export interface ArknightsBaseOperator {
+  inst_id: string;
+  char_id: string;
+  name: string;
+  rarity: number;
+  avatar_url: string;
+  morale_pct: number;
+  morale_pts: number;
+}
+
+export interface ArknightsBaseRoom {
+  slot_id: string;
+  room_type: string;
+  label: string;
+  level: number;
+  detail: string;
+  operators: ArknightsBaseOperator[];
+}
+
+export interface ArknightsTrainingStatus {
+  state: "training" | "ready" | "idle" | string;
+  trainee_inst_id: string | null;
+  trainee_name: string | null;
+  trainee_avatar_url: string | null;
+  trainee_rarity: number;
+  trainer_inst_id: string | null;
+  trainer_name: string | null;
+  trainer_avatar_url: string | null;
+  skill_index: number;
+  target_mastery: number;
+  speed: number;
+  finish_ts: number;
+}
+
+export interface ArknightsDepotItem {
+  item_id: string;
+  name: string;
+  count: number;
+  rarity: number;
+  category: "upgrade" | "chips_books" | "consumable" | "other" | string;
+  icon_url: string;
+  sort_id: number;
+}
+
+export interface ArknightsSandboxSummary {
+  season_id: string;
+  name: string;
+  days_survived: number;
+  base_level: number;
+  tech_unlocked: number;
+  trophies_unlocked: number;
+}
+
+export interface ArknightsCrisisSeason {
+  season_id: string;
+  name: string;
+  max_score: number;
+  stages_cleared: number;
+}
+
+export interface ArknightsCrisisV2Summary {
+  current_season: string;
+  seasons: ArknightsCrisisSeason[];
+}
+
+export interface ArknightsProfile {
+  uid: string;
+  nickname: string;
+  server_name: string;
+  level: number;
+  resume: string;
+  register_ts: number;
+  days_active: number;
+  main_stage_progress: string;
+  lmd: number;
+  orundum: number;
+  originite_prime: number;
+  headhunting_tickets: number;
+  ten_roll_tickets: number;
+  yellow_certs: number;
+  green_certs: number;
+  operator_count: number;
+  e2_count: number;
+  m3_skill_count: number;
+  max_trust_count: number;
+  skin_count: number;
+  stages_cleared: number;
+  weekly_orundum_current: number;
+  weekly_orundum_max: number;
+  avatar_url?: string;
+  banner_url?: string;
+  secretary: ArknightsOperator | null;
+  support_units: ArknightsOperator[];
+  operators: ArknightsOperator[];
+  medals: { total_unlocked: number; trimmed_count: number };
+  integrated_strategies: {
+    theme_id: string;
+    name: string;
+    reward_level: number;
+    invested_ingots: number;
+    relics_unlocked: number;
+    endings_unlocked: number;
+    clear_count: number;
+  }[];
+  sss_tower: { towers_cleared: number; total_towers: number } | null;
+  base: {
+    control_center_level: number;
+    total_rooms: number;
+    dorm_count: number;
+    factory_count: number;
+    trading_count: number;
+    furniture_owned: number;
+    drones_current?: number;
+    drones_max?: number;
+    drones_last_update_ts?: number;
+    drones_base_value?: number;
+    drones_regen_sec?: number;
+    drones_full_ts?: number;
+    tired_count?: number;
+    hire_refresh_count?: number;
+    rooms?: ArknightsBaseRoom[];
+    training?: ArknightsTrainingStatus | null;
+  } | null;
+  recruit_slots?: ArknightsRecruitSlot[];
+  depot?: ArknightsDepotItem[];
+  sandbox?: ArknightsSandboxSummary | null;
+  crisis_v2?: ArknightsCrisisV2Summary | null;
+  cached_while_playing: boolean;
+}
+
+export interface ArknightsProfileResponse {
+  connected: boolean;
+  fetched_at: string;
+  profile: ArknightsProfile | null;
+  error: string | null;
+}
+
+export interface EndfieldOperator {
+  id: string;
+  name: string;
+  rarity: number;
+  profession: string;
+  property: string;
+  weapon_type: string;
+  level: number;
+  evolve_phase: number;
+  potential_level: number;
+  is_featured: boolean;
+  avatar_sq_url: string;
+  avatar_rt_url: string;
+  illustration_url: string;
+  skills: {
+    id: string;
+    name: string;
+    skill_type: string;
+    level: number;
+    max_level: number;
+    icon_url: string;
+  }[];
+  weapon: {
+    id: string;
+    name: string;
+    rarity: number;
+    weapon_type: string;
+    level: number;
+    refine_level: number;
+    breakthrough_level: number;
+    icon_url: string;
+    gem_icon_url: string;
+  } | null;
+  equips: {
+    slot: string;
+    name: string;
+    rarity: number;
+    level: number;
+    icon_url: string;
+  }[];
+}
+
+export interface EndfieldCountProgress {
+  count: number;
+  total: number;
+}
+
+export interface EndfieldZoneProgress {
+  level_id: string;
+  name: string;
+  chests: EndfieldCountProgress;
+  equip_chests: EndfieldCountProgress;
+  puzzles: EndfieldCountProgress;
+  pieces: EndfieldCountProgress;
+  blackboxes: EndfieldCountProgress;
+  trstars: EndfieldCountProgress;
+}
+
+export interface EndfieldSettlement {
+  id: string;
+  name: string;
+  level: number;
+  remain_money?: number;
+  money_max?: number;
+  officer_avatar_url?: string;
+  officer_name?: string | null;
+}
+
+export interface EndfieldDomain {
+  domain_id: string;
+  name: string;
+  level: number;
+  chests: number;
+  chests_total?: number;
+  equip_chests?: number;
+  equip_chests_total?: number;
+  puzzles: number;
+  puzzles_total?: number;
+  pieces: number;
+  pieces_total?: number;
+  blackboxes: number;
+  blackboxes_total?: number;
+  trstars?: number;
+  trstars_total?: number;
+  settlements: EndfieldSettlement[];
+  zones?: EndfieldZoneProgress[];
+}
+
+export interface EndfieldRoomCrew {
+  char_id: string;
+  operator_id: string | null;
+  name: string;
+  rarity: number;
+  avatar_url: string;
+  physical_strength: number;
+  favorability: number;
+}
+
+export interface EndfieldSpaceshipRoom {
+  id: string;
+  room_type: number;
+  name: string;
+  level: number;
+  crew_count: number;
+  crew?: EndfieldRoomCrew[];
+}
+
+export interface EndfieldProfile {
+  role_id: string;
+  nickname: string;
+  server_name: string;
+  avatar_url: string;
+  level: number;
+  world_level: number;
+  create_time: number;
+  days_active: number;
+  main_mission: string;
+  char_count: number;
+  weapon_count: number;
+  doc_count: number;
+  achievement_count: number;
+  achieve_medals: { name: string; icon_url: string; tier: number }[];
+  daily_activation: number;
+  max_daily_activation: number;
+  weekly_activation: number | null;
+  max_weekly_activation: number | null;
+  bp_level: number;
+  bp_max_level: number;
+  attendance_done: boolean;
+  attendance_days: number;
+  operators: EndfieldOperator[];
+  domains: EndfieldDomain[];
+  spaceship_rooms: EndfieldSpaceshipRoom[];
+}
+
+export interface EndfieldProfileResponse {
+  connected: boolean;
+  fetched_at: string;
+  profile: EndfieldProfile | null;
+  error: string | null;
+}
+
+export interface NikkeCurrencies {
+  paid_gems: number;
+  free_gems: number;
+  credits: number;
+  battle_data: number;
+  core_dust: number;
+  recruit_vouchers: number;
+  adv_recruit_vouchers: number;
+  silver_mileage: number;
+  gold_mileage: number;
+}
+
+export interface NikkeSimOverclock {
+  current_sub_season: number;
+  latest_season: number;
+  all_time_best: number;
+}
+
+export interface NikkeMemorialCount {
+  category: string;
+  count: number;
+}
+
+export interface NikkeOutpostDetails {
+  infra_core_level: number;
+  synchro_slots_used: number;
+  jukebox_count: number;
+  tactic_academy_class: number;
+  tactic_academy_lesson: number;
+  lost_relics_total: number;
+  memorial_counts: NikkeMemorialCount[];
+}
+
+export interface NikkeUnitDetailPatch {
+  name_code: number;
+  bond_level: number | null;
+  skill1_lv: number | null;
+  skill2_lv: number | null;
+  burst_lv: number | null;
+  cube_name: string | null;
+  cube_level: number | null;
+  arena_combat: number | null;
+  arena_cube_name: string | null;
+  arena_cube_level: number | null;
+  favorite_item_name: string | null;
+  favorite_item_rarity: string | null;
+  favorite_item_phase: number | null;
+  favorite_item_level: number | null;
+  equipments: {
+    slot: string;
+    tier: number;
+    level: number;
+    is_overload: boolean;
+    effects: string[];
+    effect_levels?: number[];
+  }[];
+}
+
+export interface NikkeCharacterDetailResponse {
+  name_code: number;
+  detail: NikkeUnitDetailPatch | null;
+  error: string | null;
+}
+
+export interface NikkeUnit {
+  name_code: number;
+  resource_id: string;
+  name: string;
+  rarity: string;
+  manufacturer: string;
+  class_name: string;
+  element: string;
+  weapon_type: string;
+  burst: string;
+  level: number;
+  combat: number;
+  limit_break: number;
+  core_level: number;
+  bond_level: number | null;
+  skill1_lv: number | null;
+  skill2_lv: number | null;
+  burst_lv: number | null;
+  cube_name: string | null;
+  cube_level: number | null;
+  favorite_item_name?: string | null;
+  favorite_item_rarity?: string | null;
+  favorite_item_phase: number | null;
+  favorite_item_level: number | null;
+  equipments: {
+    slot: string;
+    tier: number;
+    level: number;
+    is_overload: boolean;
+    effects: string[];
+    effect_levels?: number[];
+  }[];
+  avatar_url: string;
+  portrait_url: string;
+  detail_loaded?: boolean;
+  equipped_costume?: string | null;
+  arena_combat?: number | null;
+  arena_cube_name?: string | null;
+  arena_cube_level?: number | null;
+}
+
+export interface NikkeProfile {
+  nickname: string;
+  game_uid: string;
+  server_name: string;
+  avatar_url: string;
+  commander_level: number;
+  synchro_level: number;
+  outpost_level: number;
+  union_name: string;
+  union_level: number | null;
+  normal_campaign: string;
+  hard_campaign: string;
+  nikke_count: number;
+  costume_count: number | null;
+  top_combat: number;
+  towers: {
+    tribe: number | null;
+    elysion: number | null;
+    missilis: number | null;
+    tetra: number | null;
+    pilgrim: number | null;
+  } | null;
+  recycle_room: {
+    general: number;
+    attacker: number;
+    defender: number;
+    supporter: number;
+    elysion?: number;
+    missilis?: number;
+    tetra?: number;
+    pilgrim?: number;
+    abnormal?: number;
+  } | null;
+  currencies?: NikkeCurrencies | null;
+  sim_overclock?: NikkeSimOverclock | null;
+  outpost_details?: NikkeOutpostDetails | null;
+  pinned_combat?: number;
+  pinned_squad?: NikkeUnit[];
+  top_squad: NikkeUnit[];
+  roster: NikkeUnit[];
+}
+
+export interface NikkeProfileResponse {
+  connected: boolean;
+  fetched_at: string;
+  profile: NikkeProfile | null;
+  error: string | null;
+}
+
+export async function fetchHoyoProfile(
+  game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero"
+): Promise<HoyoProfileResponse> {
+  return callBackend<HoyoProfileResponse>("fetch_hoyo_profile", { game });
+}
+
+export async function fetchHoyoCharacterDetail(
+  game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero",
+  characterId: number
+): Promise<HoyoCharacterDetailResponse> {
+  return callBackend<HoyoCharacterDetailResponse>("fetch_hoyo_character_detail", {
+    game,
+    characterId,
+  });
+}
+
+export async function fetchArknightsProfile(): Promise<ArknightsProfileResponse> {
+  return callBackend<ArknightsProfileResponse>("fetch_arknights_profile");
+}
+
+export async function fetchEndfieldProfile(): Promise<EndfieldProfileResponse> {
+  return callBackend<EndfieldProfileResponse>("fetch_endfield_profile");
+}
+
+export async function fetchNikkeProfile(): Promise<NikkeProfileResponse> {
+  return callBackend<NikkeProfileResponse>("fetch_nikke_profile");
+}
+
+export async function fetchNikkeCharacterDetail(
+  nameCode: number
+): Promise<NikkeCharacterDetailResponse> {
+  return callBackend<NikkeCharacterDetailResponse>("fetch_nikke_character_detail", {
+    nameCode,
+  });
 }

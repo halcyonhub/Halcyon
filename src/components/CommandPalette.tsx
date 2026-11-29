@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo } from "react";
 import { Command } from "cmdk";
 import {
   Play,
@@ -10,8 +10,6 @@ import {
   History,
   ArrowDownCircle,
   Settings,
-  Sun,
-  Moon,
   RotateCcw,
   Search,
 } from "lucide-react";
@@ -42,14 +40,12 @@ export interface CommandPaletteProps {
   enabledGames: GameId[];
   routines: RoutineDocument[];
   activeRunGame: string | null;
-  resolvedTheme: "dark" | "light";
   onNavigate: (page: CommandPage) => void;
   onRun: (target: "All" | GameId) => void;
   onRunRoutine: (id: string) => void;
   onStop: () => void;
   onCleanup: () => void;
   onOpenFolder: () => void;
-  onToggleTheme: () => void;
   onReplayOnboarding: () => void;
 }
 
@@ -70,38 +66,16 @@ export function CommandPalette({
   enabledGames,
   routines,
   activeRunGame,
-  resolvedTheme,
   onNavigate,
   onRun,
   onRunRoutine,
   onStop,
   onCleanup,
   onOpenFolder,
-  onToggleTheme,
   onReplayOnboarding,
 }: CommandPaletteProps) {
   const visualPrefs = useContext(VisualPrefsContext);
-  const animate = visualPrefs.enableAnimations;
   const allowBlur = visualPrefs.enableBackdropBlur;
-
-  // Keep mounted briefly during exit animation when animations are enabled
-  const [phase, setPhase] = useState<"closed" | "open" | "closing">(
-    open ? "open" : "closed"
-  );
-
-  useEffect(() => {
-    if (open) {
-      setPhase("open");
-      return;
-    }
-    if (!animate) {
-      setPhase("closed");
-      return;
-    }
-    setPhase((prev) => (prev === "open" ? "closing" : prev));
-    const timer = window.setTimeout(() => setPhase("closed"), 115);
-    return () => window.clearTimeout(timer);
-  }, [open, animate]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -123,9 +97,8 @@ export function CommandPalette({
     );
   }, [routines]);
 
-  if (phase === "closed") return null;
+  if (!open) return null;
 
-  const isClosing = phase === "closing";
   const isRunning = activeRunGame !== null;
   const visibleGames = GAME_LIST.filter((g) => enabledGames.includes(g.id));
 
@@ -145,24 +118,12 @@ export function CommandPalette({
       onClick={() => onOpenChange(false)}
       className={cn(
         "fixed inset-0 z-50 flex items-start justify-center bg-black/58 pt-[14vh] px-4",
-        allowBlur ? "backdrop-blur-[3px]" : "",
-        animate
-          ? isClosing
-            ? "cmdk-backdrop-exit pointer-events-none"
-            : "cmdk-backdrop-enter"
-          : ""
+        allowBlur ? "backdrop-blur-[3px]" : ""
       )}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={cn(
-          "surface-card w-full max-w-[528px] overflow-hidden rounded-2xl shadow-[0_28px_72px_-12px_rgba(0,0,0,0.72),0_0_0_1px_rgba(255,248,235,0.07)]",
-          animate
-            ? isClosing
-              ? "cmdk-panel-exit"
-              : "cmdk-panel-enter"
-            : ""
-        )}
+        className="surface-card w-full max-w-[528px] overflow-hidden rounded-2xl shadow-[var(--shadow-modal)]"
       >
         <Command label="Halcyon command palette">
           <div className="flex items-center gap-2.5 border-b border-[var(--border-hairline)] px-3.5 py-3">
@@ -199,7 +160,7 @@ export function CommandPalette({
                 >
                   <span className="flex items-center gap-2">
                     <span className="inline-flex w-4 shrink-0 items-center justify-center">
-                      <Square className="h-3.5 w-3.5 text-[#eba5ad] fill-current" />
+                      <Square className="h-3.5 w-3.5 text-[var(--tone-error)] fill-current" />
                     </span>
                     <span>Stop active run</span>
                   </span>
@@ -253,7 +214,9 @@ export function CommandPalette({
               )}
 
               {!isRunning &&
-                visibleGames.map((game) => (
+                visibleGames
+                  .filter((game) => !game.launcherOnly)
+                  .map((game) => (
                   <Command.Item
                     key={`run-${game.id}`}
                     value={`run ${game.name} ${game.shortName} ${game.botName}`}
@@ -425,26 +388,6 @@ export function CommandPalette({
             </Command.Group>
 
             <Command.Group heading="Preferences" className={groupHeadingClass}>
-              <Command.Item
-                value="toggle theme dark light mode"
-                onSelect={() => runAndClose(onToggleTheme)}
-                className={itemClass}
-              >
-                <span className="flex items-center gap-2">
-                  <span className="inline-flex w-4 shrink-0 items-center justify-center">
-                    {resolvedTheme === "dark" ? (
-                      <Sun className="h-3.5 w-3.5" />
-                    ) : (
-                      <Moon className="h-3.5 w-3.5" />
-                    )}
-                  </span>
-                  <span>
-                    Switch to {resolvedTheme === "dark" ? "light" : "dark"} theme
-                  </span>
-                </span>
-                <EnterHint />
-              </Command.Item>
-
               <Command.Item
                 value="replay onboarding setup wizard"
                 onSelect={() => runAndClose(onReplayOnboarding)}

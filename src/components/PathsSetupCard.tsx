@@ -289,10 +289,17 @@ export function PathsAndSetupCard({
                       · {game.botName}
                     </span>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div
+                    className={cn(
+                      "grid grid-cols-1 gap-2.5",
+                      !game.launcherOnly && "sm:grid-cols-2"
+                    )}
+                  >
                     <div className="space-y-1">
                       <label className="block text-[10.5px] text-[var(--text-subtle)]">
-                        Game executable
+                        {game.launcherOnly
+                          ? "Game executable (falls back to Steam App 3052450 if blank)"
+                          : "Game executable"}
                       </label>
                       <input
                         type="text"
@@ -303,19 +310,21 @@ export function PathsAndSetupCard({
                         className="font-mono-tech h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
                       />
                     </div>
-                    <div className="space-y-1">
-                      <label className="block text-[10.5px] text-[var(--text-subtle)]">
-                        Bot executable / wrapper
-                      </label>
-                      <input
-                        type="text"
-                        value={entry.bot_exe}
-                        onChange={(e) =>
-                          updateGamePath(game.id, "bot_exe", e.target.value)
-                        }
-                        className="font-mono-tech h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
-                      />
-                    </div>
+                    {!game.launcherOnly && (
+                      <div className="space-y-1">
+                        <label className="block text-[10.5px] text-[var(--text-subtle)]">
+                          Bot executable / wrapper
+                        </label>
+                        <input
+                          type="text"
+                          value={entry.bot_exe}
+                          onChange={(e) =>
+                            updateGamePath(game.id, "bot_exe", e.target.value)
+                          }
+                          className="font-mono-tech h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
               );

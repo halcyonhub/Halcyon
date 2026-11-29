@@ -56,6 +56,7 @@ import bangbooImg from "../assets/bangboo.png";
 import endfieldImg from "../assets/endfield.png";
 import arknightsImg from "../assets/arknights.png";
 import nikkeImg from "../assets/nikke.png";
+import morimensImg from "../assets/morimens.png";
 import { BrailleArtCanvas } from "./BrailleArtCanvas";
 import { DitherTexture } from "./DitherTexture";
 import { GameSettingsTab } from "./GameSettingsTab";
@@ -87,12 +88,16 @@ import {
 } from "./RedeemAndPityCards";
 import {
   BlablalinkConnectCard,
-  GameEndgameStrip,
   HoyolabCompactStats,
   HoyolabConnectCard,
   HoyolabGameBannerStats,
   SkportConnectCard,
 } from "./HoyolabWidgets";
+import { GameProfileTab, ProfileTabPanel, useTabDirection } from "./profiles";
+import {
+  MorimensConnectCard,
+  MorimensProfileView,
+} from "./MorimensProfileView";
 import {
   ArknightsConnectCard,
   DiscordWebhookCard,
@@ -116,6 +121,7 @@ import {
   type EnvironmentScan,
   type GamePitySummary,
   type GameRunResult,
+  type GameRuntimeEntry,
   type HoyolabCheckinStatus,
   type HoyolabNotesResponse,
   type HoyolabStatus,
@@ -124,6 +130,8 @@ import {
   type March7thSettings,
   type NikkeNotesResponse,
   type NikkeStatus,
+  type MorimensNotesResponse,
+  type MorimensStatus,
   type NkasSettings,
   type OneDragonSettings,
   type RoutineDocument,
@@ -147,7 +155,10 @@ import {
   formatCaptureDateTime,
   formatClockTime,
   formatDuration,
+  formatLastPlayed,
+  formatPlaytime,
   formatRelativeTimestamp,
+  formatSessionClock,
   parseCaptureTimestamp,
   type GameId,
 } from "../lib/utils";
@@ -172,12 +183,13 @@ export const DEFAULT_OVERVIEW_SECTIONS: OverviewSectionConfig[] = [
 
 function motifFor(
   id: GameId
-): "genshin" | "hsr" | "zzz" | "endfield" | "arknights" | "nikke" {
+): "genshin" | "hsr" | "zzz" | "endfield" | "arknights" | "nikke" | "morimens" {
   if (id === "GenshinImpact") return "genshin";
   if (id === "StarRail") return "hsr";
   if (id === "Endfield") return "endfield";
   if (id === "Arknights") return "arknights";
   if (id === "Nikke") return "nikke";
+  if (id === "Morimens") return "morimens";
   return "zzz";
 }
 
@@ -187,6 +199,7 @@ function imageFor(id: GameId): string | undefined {
   if (id === "Endfield") return endfieldImg;
   if (id === "Arknights") return arknightsImg;
   if (id === "Nikke") return nikkeImg;
+  if (id === "Morimens") return morimensImg;
   return bangbooImg;
 }
 
@@ -260,7 +273,7 @@ function ScreenshotThumb({
       type="button"
       onClick={() => onOpen(src, label, path)}
       className={cn(
-        "btn-press card-interactive group relative overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)]",
+        "btn-press group relative overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] transition-colors duration-150 hover:border-[var(--border-strong)]",
         className
       )}
     >
@@ -314,6 +327,7 @@ interface OverviewViewProps {
   endfieldSyncing?: boolean;
   onRefreshEndfield?: () => void;
   nikkeNotes?: NikkeNotesResponse | null;
+  morimensProfile?: MorimensNotesResponse | null;
   arknightsNotes?: ArknightsNotesResponse | null;
   arknightsSyncing?: boolean;
   onRefreshArknights?: () => void;
@@ -321,6 +335,11 @@ interface OverviewViewProps {
   activeRunGame: string | null;
   logs: RunnerLogEvent[];
   onRun: (target: "All" | GameId) => void;
+  onLaunchGame: (target: GameId) => void;
+  onStopGame?: (target: GameId) => void;
+  gameRuntime?: Record<string, GameRuntimeEntry>;
+  launchingGame?: GameId | null;
+  stoppingGame?: GameId | null;
   onRunRoutine: (id: string) => void;
   onOpenRoutines: () => void;
   onOpenSettings: () => void;
@@ -365,6 +384,7 @@ export function OverviewView({
   endfieldSyncing,
   onRefreshEndfield,
   nikkeNotes,
+  morimensProfile,
   arknightsNotes,
   arknightsSyncing,
   onRefreshArknights,
@@ -372,6 +392,11 @@ export function OverviewView({
   activeRunGame,
   logs,
   onRun,
+  onLaunchGame,
+  onStopGame,
+  gameRuntime,
+  launchingGame,
+  stoppingGame,
   onRunRoutine,
   onOpenRoutines,
   onOpenSettings,
@@ -649,6 +674,10 @@ export function OverviewView({
       const probe = scan?.games.find((g) => g.id === game.id);
       const last = latestResultFor(game.id);
       const isThisRunning = activeRunGame === game.id || activeRunGame === "All";
+      const runtime = gameRuntime?.[game.id] ?? null;
+      const isGameOpen = Boolean(runtime?.running);
+      const isLaunchingThis = launchingGame === game.id;
+      const isStoppingThis = stoppingGame === game.id;
       const ok = last?.status === "success";
       const failed = last && last.status !== "success";
 
@@ -695,64 +724,156 @@ export function OverviewView({
                     {game.name}
                   </span>
                 </div>
-                <div className="mt-1 text-[12px] text-[var(--text-subtle)] truncate">
-                  {game.botName}
-                  {probe && !probe.bot_detected ? " · Not found" : ""}
+                <div className="mt-1 text-[12px] text-[var(--text-muted)] truncate">
+                  {game.launcherOnly
+                    ? probe?.game_detected
+                      ? "Direct launcher"
+                      : "Steam launcher"
+                    : `${game.botName}${probe && !probe.bot_detected ? " (not found)" : ""}`}
                 </div>
               </div>
 
-              <button
-                type="button"
-                disabled={isRunning}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onRun(game.id);
-                }}
-                title={`Run ${game.shortName} dailies`}
-                className="btn-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[var(--bg-elevated)]/95 text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
-              >
-                {isThisRunning ? (
-                  <ThinkingOrb variant="braille" color={game.accent} />
+              {game.launcherOnly ? (
+                isGameOpen ? (
+                  <button
+                    type="button"
+                    disabled={isStoppingThis}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onStopGame?.(game.id);
+                    }}
+                    title={`Close ${game.name}`}
+                    className="btn-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] text-[var(--danger-text)] hover:bg-[var(--danger-hover)] disabled:opacity-45"
+                  >
+                    <Square className="h-3 w-3 fill-current" />
+                  </button>
                 ) : (
-                  <Play className="h-3 w-3 translate-x-[0.5px] fill-current" />
-                )}
-              </button>
+                  <button
+                    type="button"
+                    disabled={isLaunchingThis}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onLaunchGame(game.id);
+                    }}
+                    title={`Launch ${game.name}`}
+                    className="btn-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[var(--bg-elevated)]/95 text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                  >
+                    {isLaunchingThis ? (
+                      <ThinkingOrb variant="braille" color={game.accent} />
+                    ) : (
+                      <Gamepad2 className="h-3.5 w-3.5" style={{ color: game.accent }} />
+                    )}
+                  </button>
+                )
+              ) : (
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRun(game.id);
+                  }}
+                  title={`Run ${game.shortName} dailies`}
+                  className="btn-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[var(--bg-elevated)]/95 text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+                >
+                  {isThisRunning ? (
+                    <ThinkingOrb variant="braille" color={game.accent} />
+                  ) : (
+                    <Play className="h-3 w-3 translate-x-[0.5px] fill-current" />
+                  )}
+                </button>
+              )}
             </div>
 
             <div className="mt-8 flex items-end justify-between gap-2">
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-[12px]">
-                  {isThisRunning ? (
-                    <>
-                      <ThinkingOrb
-                        variant="matrix"
-                        color={game.accent}
-                        size="sm"
-                      />
-                      <span style={{ color: game.accent }}>Running</span>
-                    </>
-                  ) : ok ? (
-                    <>
-                      <CheckCircle2 className="h-3.5 w-3.5 text-[#82be90]" />
-                      <span className="text-[#82be90]">Completed</span>
-                    </>
-                  ) : failed ? (
-                    <>
-                      <XCircle className="h-3.5 w-3.5 text-[#eba5ad]" />
-                      <span className="text-[#eba5ad]">Needs attention</span>
-                    </>
-                  ) : (
-                    <>
-                      <Clock className="h-3.5 w-3.5 text-[var(--text-subtle)]" />
-                      <span className="text-[var(--text-subtle)]">Idle</span>
-                    </>
-                  )}
-                </div>
-                <div className="tabular-nums-ui mt-1 text-[11.5px] text-[var(--text-muted)]">
-                  {last?.duration_sec
-                    ? formatDuration(last.duration_sec)
-                    : "No runs yet"}
-                </div>
+                {game.launcherOnly ? (
+                  <>
+                    <div className="flex items-center gap-1.5 text-[12px]">
+                      {isGameOpen ? (
+                        <>
+                          <ThinkingOrb variant="matrix" color={game.accent} size="sm" />
+                          <span
+                            className="tabular-nums-ui inline-flex items-baseline gap-1.5 font-medium"
+                            style={{ color: game.accent }}
+                          >
+                            <span>Playing</span>
+                            <span className="opacity-85">
+                              {formatSessionClock(runtime?.current_session_secs ?? 0)}
+                            </span>
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span
+                            className="h-2 w-2 rounded-full"
+                            style={{ backgroundColor: game.accent }}
+                          />
+                          {morimensProfile?.profile ? (
+                            <span className="flex items-baseline gap-2 min-w-0">
+                              <span className="truncate text-[var(--text-secondary)]">
+                                {morimensProfile.profile.name}
+                              </span>
+                              <span className="tabular-nums-ui shrink-0 text-[11px] text-[var(--text-muted)]">
+                                Lv. {morimensProfile.profile.level}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-[var(--text-secondary)]">
+                              Profile viewer
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
+                    <div className="tabular-nums-ui mt-1 text-[11.5px] text-[var(--text-muted)]">
+                      {runtime && runtime.total_seconds > 0
+                        ? `${formatPlaytime(runtime.total_seconds)} played${
+                            runtime.today_seconds > 0
+                              ? ` (${formatPlaytime(runtime.today_seconds)} today)`
+                              : ""
+                          }`
+                        : morimensProfile?.profile
+                        ? `${morimensProfile.profile.collection_count.toLocaleString()} collected`
+                        : "Link UID via Eremora"}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-center gap-1.5 text-[12px]">
+                      {isThisRunning ? (
+                        <>
+                          <ThinkingOrb
+                            variant="matrix"
+                            color={game.accent}
+                            size="sm"
+                          />
+                          <span style={{ color: game.accent }}>Running</span>
+                        </>
+                      ) : ok ? (
+                        <>
+                          <CheckCircle2 className="h-3.5 w-3.5 text-[var(--tone-success)]" />
+                          <span className="text-[var(--tone-success)]">Completed</span>
+                        </>
+                      ) : failed ? (
+                        <>
+                          <XCircle className="h-3.5 w-3.5 text-[var(--tone-error)]" />
+                          <span className="text-[var(--tone-error)]">Needs attention</span>
+                        </>
+                      ) : (
+                        <>
+                          <Clock className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                          <span className="text-[var(--text-muted)]">Idle</span>
+                        </>
+                      )}
+                    </div>
+                    <div className="tabular-nums-ui mt-1 text-[11.5px] text-[var(--text-muted)]">
+                      {last?.duration_sec
+                        ? formatDuration(last.duration_sec)
+                        : "No runs yet"}
+                    </div>
+                  </>
+                )}
                 {(hoyolabNotes?.connected ||
                   (game.id === "Endfield" && endfieldNotes?.connected) ||
                   (game.id === "Nikke" && nikkeNotes?.connected) ||
@@ -819,7 +940,7 @@ export function OverviewView({
                   return (
                     <span
                       title="Daily web check-in claimed"
-                      className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-[#82be90]/14 px-2 text-[10px] font-medium text-[#82be90] backdrop-blur-sm"
+                      className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-[var(--tone-success)]/14 px-2 text-[10px] font-medium text-[var(--tone-success)] backdrop-blur-sm"
                     >
                       <CheckCircle2 className="h-2.5 w-2.5" />
                       <span>Checked in</span>
@@ -840,7 +961,7 @@ export function OverviewView({
                     title={`Claim ${game.shortName} daily web check-in`}
                     className="btn-press inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-[var(--bg-elevated)]/95 px-2 text-[10.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
                   >
-                    <CalendarCheck className="h-3 w-3 text-[#82be90]" />
+                    <CalendarCheck className="h-3 w-3 text-[var(--tone-success)]" />
                     <span>{claiming ? "Claiming..." : "Check in"}</span>
                   </button>
                 );
@@ -1051,9 +1172,9 @@ export function OverviewView({
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     {allOk ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#82be90]" />
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--tone-success)]" />
                     ) : (
-                      <XCircle className="h-3.5 w-3.5 shrink-0 text-[#d6b46a]" />
+                      <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--tone-warning)]" />
                     )}
                     <span className="text-[var(--text-primary)] truncate">
                       {run.results.length > 0
@@ -1101,7 +1222,7 @@ export function OverviewView({
       {/* Subtle Halcyon ASCII & dither backdrop behind the Overview widget grid */}
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-y-0 right-0 left-[56px] top-[40px] z-0 overflow-hidden select-none opacity-45"
+        className="pointer-events-none absolute inset-0 z-0 overflow-hidden select-none opacity-45"
         style={{
           maskImage:
             "radial-gradient(ellipse 85% 80% at 72% 28%, black 0%, rgba(0,0,0,0.45) 55%, transparent 100%)",
@@ -1129,15 +1250,17 @@ export function OverviewView({
       {/* Header */}
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-[22px] font-medium tracking-[-0.025em] text-[var(--text-primary)]">
+          <h1 className="font-display text-[23px] font-semibold leading-[1.15] tracking-[-0.028em] text-[var(--text-primary)]">
             Overview
           </h1>
-          <p className="mt-1 text-[13px] text-[var(--text-muted)]">
-            {scheduleSummary}
-            {history.latest?.timestamp
-              ? ` · Last run ${formatRelativeTimestamp(history.latest.timestamp)}`
-              : ""}
-          </p>
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[13px] text-[var(--text-muted)]">
+            <span>{scheduleSummary}</span>
+            {history.latest?.timestamp && (
+              <span className="text-[var(--text-subtle)]">
+                Last run {formatRelativeTimestamp(history.latest.timestamp)}
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center gap-2">
@@ -1205,7 +1328,7 @@ export function OverviewView({
               </button>
 
               {routineMenuOpen && (
-                <div className="animate-modal-enter surface-card absolute right-0 top-[calc(100%+6px)] z-40 w-[252px] overflow-hidden rounded-xl p-1.5 shadow-[0_20px_48px_rgba(0,0,0,0.55)]">
+                <div className="animate-popover-top-right surface-card absolute right-0 top-[calc(100%+6px)] z-40 w-[252px] overflow-hidden rounded-xl p-1.5 shadow-[var(--shadow-popover)]">
                   <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-subtle)]">
                     Saved routines
                   </div>
@@ -1226,7 +1349,7 @@ export function OverviewView({
                         <RIcon className="h-3.5 w-3.5 shrink-0" style={{ color: rColor }} />
                         <span className="truncate font-medium">{r.name}</span>
                         {r.isDefault && (
-                          <Star className="h-2.5 w-2.5 shrink-0 text-[#d6b46a] fill-[#d6b46a]" />
+                          <Star className="h-2.5 w-2.5 shrink-0 text-[var(--tone-warning)] fill-[var(--tone-warning)]" />
                         )}
                       </span>
                       <span className="font-mono-tech text-[10px] text-[var(--text-subtle)] shrink-0">
@@ -1274,7 +1397,7 @@ export function OverviewView({
           <div className="flex items-center gap-2 text-[12px] text-[var(--text-muted)]">
             <GripVertical className="h-3.5 w-3.5 text-[var(--text-subtle)]" />
             <span>
-              Drag any widget to reorder, click width to resize, or add individual game &amp; utility widgets.
+              Drag any widget to reorder, drag bottom-right corner to resize, or add individual game &amp; utility widgets.
             </span>
           </div>
 
@@ -1404,7 +1527,7 @@ export function OverviewView({
                           }px`,
                         }
                   }
-                  className="pointer-events-none absolute z-10 flex items-end justify-end rounded-xl border-2 border-dashed border-[#7E97B8]/70 bg-[#7E97B8]/10 p-2.5 transition-all duration-120 ease-[var(--ease-out)]"
+                  className="pointer-events-none absolute z-10 flex items-end justify-end rounded-xl border-2 border-dashed border-[#7E97B8]/70 bg-[#7E97B8]/10 p-2.5 transition-[left,top,width,height] duration-[120ms] ease-[var(--ease-out)]"
                 >
                   <span className="font-mono-tech rounded-md border border-[#7E97B8]/45 bg-[var(--bg-sidebar)]/90 px-2 py-0.5 text-[10.5px] font-medium text-[#7E97B8] shadow-sm">
                     {interaction.kind === "drag"
@@ -1611,6 +1734,11 @@ interface GameDetailViewProps {
   nikkeNotes?: NikkeNotesResponse | null;
   nikkeSyncing?: boolean;
   onRefreshNikke?: () => void;
+  morimensProfile?: MorimensNotesResponse | null;
+  morimensSyncing?: boolean;
+  onConnectMorimens?: (uid: string) => Promise<void>;
+  onDisconnectMorimens?: () => Promise<void>;
+  onRefreshMorimens?: () => void;
   arknightsNotes?: ArknightsNotesResponse | null;
   arknightsSyncing?: boolean;
   onRefreshArknights?: () => void;
@@ -1618,6 +1746,10 @@ interface GameDetailViewProps {
   logs: RunnerLogEvent[];
   onRun: (target: GameId) => void;
   onLaunchGame: (target: GameId) => void;
+  onStopGame?: (target: GameId) => void;
+  gameRuntime?: GameRuntimeEntry | null;
+  isLaunchingGame?: boolean;
+  isStoppingGame?: boolean;
   onStop: () => void;
   onOpenScreenshot: (
     src: string,
@@ -1627,6 +1759,7 @@ interface GameDetailViewProps {
   ) => void;
   onViewRunLog: (run: RunRecord) => void;
   onViewBotLog: (gameId: GameId) => void;
+  onOpenSettings?: () => void;
 }
 
 export function GameDetailView({
@@ -1651,6 +1784,11 @@ export function GameDetailView({
   nikkeNotes,
   nikkeSyncing,
   onRefreshNikke,
+  morimensProfile,
+  morimensSyncing,
+  onConnectMorimens,
+  onDisconnectMorimens,
+  onRefreshMorimens,
   arknightsNotes,
   arknightsSyncing,
   onRefreshArknights,
@@ -1658,17 +1796,36 @@ export function GameDetailView({
   logs,
   onRun,
   onLaunchGame,
+  onStopGame,
+  gameRuntime,
+  isLaunchingGame = false,
+  isStoppingGame = false,
   onStop,
   onOpenScreenshot,
   onViewRunLog,
   onViewBotLog,
+  onOpenSettings,
 }: GameDetailViewProps) {
-  const [activeTab, setActiveTab] = useState<"overview" | "settings" | "game_settings">("overview");
+  const [activeTab, setActiveTab] = useState<
+    "overview" | "profile" | "settings" | "game_settings"
+  >("overview");
+  const [profileRefreshNonce, setProfileRefreshNonce] = useState(0);
+  const [profileSyncing, setProfileSyncing] = useState(false);
+  const [profileSyncedAt, setProfileSyncedAt] = useState<string>("");
   const [activeTarget, setActiveTarget] = useState<string | null>(null);
   const meta = GAMES[gameId];
+  const tabDirection = useTabDirection(activeTab, [
+    "overview",
+    "profile",
+    "settings",
+    "game_settings",
+  ] as const);
 
   useEffect(() => {
     setActiveTab("overview");
+    setProfileRefreshNonce(0);
+    setProfileSyncing(false);
+    setProfileSyncedAt("");
   }, [gameId]);
 
   useEffect(() => {
@@ -1772,6 +1929,8 @@ export function GameDetailView({
       ? Boolean(endfieldNotes?.connected)
       : gameId === "Nikke"
       ? Boolean(nikkeNotes?.connected)
+      : gameId === "Morimens"
+      ? Boolean(morimensProfile?.connected)
       : gameId === "Arknights"
       ? Boolean(arknightsNotes?.connected)
       : Boolean(hoyolabNotes?.connected);
@@ -1780,6 +1939,8 @@ export function GameDetailView({
       ? Boolean(endfieldSyncing)
       : gameId === "Nikke"
       ? Boolean(nikkeSyncing)
+      : gameId === "Morimens"
+      ? Boolean(morimensSyncing)
       : gameId === "Arknights"
       ? Boolean(arknightsSyncing)
       : hoyolabSyncing;
@@ -1788,6 +1949,8 @@ export function GameDetailView({
       ? () => onRefreshEndfield?.()
       : gameId === "Nikke"
       ? () => onRefreshNikke?.()
+      : gameId === "Morimens"
+      ? () => onRefreshMorimens?.()
       : gameId === "Arknights"
       ? () => onRefreshArknights?.()
       : () => {
@@ -1797,10 +1960,14 @@ export function GameDetailView({
 
   const syncedLabel = useMemo(() => {
     const raw =
-      gameId === "Endfield"
+      activeTab === "profile" && profileSyncedAt.trim()
+        ? profileSyncedAt.trim()
+        : gameId === "Endfield"
         ? endfieldNotes?.fetched_at?.trim()
         : gameId === "Nikke"
         ? nikkeNotes?.fetched_at?.trim()
+        : gameId === "Morimens"
+        ? morimensProfile?.fetched_at?.trim()
         : gameId === "Arknights"
         ? arknightsNotes?.fetched_at?.trim()
         : hoyolabNotes?.fetched_at?.trim();
@@ -1814,10 +1981,13 @@ export function GameDetailView({
     if (!rel || rel === "Never") return null;
     return rel === "Just now" ? "Synced just now" : `Synced ${rel}`;
   }, [
+    activeTab,
+    profileSyncedAt,
     gameId,
     hoyolabNotes?.fetched_at,
     endfieldNotes?.fetched_at,
     nikkeNotes?.fetched_at,
+    morimensProfile?.fetched_at,
     arknightsNotes?.fetched_at,
   ]);
   const probe = scan?.games.find((g) => g.id === gameId);
@@ -1883,19 +2053,47 @@ export function GameDetailView({
 
         {/* Left foreground controls */}
         <div className="relative z-10 p-6 max-w-[460px]">
-          {/* Telemetry chip for bot engine & live status */}
+          {/* Telemetry chip for bot engine OR launcher-only status */}
           <div className="inline-flex items-stretch overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/90 shadow-sm">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-medium tracking-[-0.01em] text-[var(--text-primary)]">
-              <span
-                aria-hidden="true"
-                className="h-1.5 w-1.5 shrink-0 rounded-full"
-                style={{ backgroundColor: meta.accent }}
-              />
-              <Cpu className="h-3 w-3 shrink-0" style={{ color: meta.accent }} />
+              {meta.launcherOnly ? (
+                <Gamepad2 className="h-3 w-3 shrink-0" style={{ color: meta.accent }} />
+              ) : (
+                <Cpu className="h-3 w-3 shrink-0" style={{ color: meta.accent }} />
+              )}
               <span>{meta.botName}</span>
             </span>
             <span className="w-px self-stretch bg-[var(--border-hairline)]" />
-            {isThisRunning ? (
+            {meta.launcherOnly ? (
+              gameRuntime?.running ? (
+                <span
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[10.5px] font-medium"
+                  style={{
+                    backgroundColor: `${meta.accent}1a`,
+                    color: meta.accent,
+                  }}
+                >
+                  <ThinkingOrb variant="braille" color={meta.accent} />
+                  <span>Playing</span>
+                </span>
+              ) : probe ? (
+                probe.game_detected ? (
+                  <span className="inline-flex items-center gap-1.5 bg-[var(--tone-success)]/12 px-2.5 py-1 text-[10.5px] font-medium text-[var(--tone-success)]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-success)]" />
+                    <span>Installed</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 bg-[var(--tone-warning)]/12 px-2.5 py-1 text-[10.5px] font-medium text-[var(--tone-warning)]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-warning)]" />
+                    <span>Steam launch</span>
+                  </span>
+                )
+              ) : (
+                <span className="inline-flex items-center gap-1.5 bg-[var(--bg-elevated)]/60 px-2.5 py-1 text-[10.5px] text-[var(--text-subtle)]">
+                  <span>Checking</span>
+                </span>
+              )
+            ) : isThisRunning ? (
               <span
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[10.5px] font-medium"
                 style={{
@@ -1908,13 +2106,13 @@ export function GameDetailView({
               </span>
             ) : probe ? (
               probe.bot_detected ? (
-                <span className="inline-flex items-center gap-1.5 bg-[#82be90]/10 px-2.5 py-1 text-[10.5px] font-medium text-[#82be90]">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#82be90]" />
+                <span className="inline-flex items-center gap-1.5 bg-[var(--tone-success)]/12 px-2.5 py-1 text-[10.5px] font-medium text-[var(--tone-success)]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-success)]" />
                   <span>Online</span>
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1.5 bg-[#eba5ad]/10 px-2.5 py-1 text-[10.5px] font-medium text-[#eba5ad]">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#eba5ad]" />
+                <span className="inline-flex items-center gap-1.5 bg-[var(--tone-error)]/12 px-2.5 py-1 text-[10.5px] font-medium text-[var(--tone-error)]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-error)]" />
                   <span>Missing</span>
                 </span>
               )
@@ -1925,7 +2123,7 @@ export function GameDetailView({
             )}
           </div>
 
-          <h1 className="mt-3 text-[26px] font-medium tracking-[-0.03em] text-[var(--text-primary)]">
+          <h1 className="font-display mt-3 text-[28px] font-semibold leading-[1.1] tracking-[-0.032em] text-[var(--text-primary)]">
             {meta.name}
           </h1>
           <p className="mt-1 text-[13px] text-[var(--text-muted)] leading-relaxed">
@@ -1933,67 +2131,157 @@ export function GameDetailView({
           </p>
 
           <div className="mt-5 flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              disabled={probe ? !probe.game_detected : false}
-              onClick={() => onLaunchGame(gameId)}
-              style={{
-                backgroundColor: meta.accent,
-                color: "#131215",
-              }}
-              title={`Launch ${meta.name} directly (no bot)`}
-              className="btn-press btn-tactile inline-flex h-9 items-center gap-2 rounded-lg px-4 text-[13px] font-medium hover:brightness-105 disabled:opacity-40"
-            >
-              <Gamepad2 className="h-3.5 w-3.5" />
-              <span>Play</span>
-            </button>
-
-            {isThisRunning ? (
-              <button
-                type="button"
-                onClick={onStop}
-                className="btn-press inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-4 text-[13px] font-medium text-[var(--danger-text)] hover:bg-[var(--danger-hover)]"
-              >
-                <ThinkingOrb variant="matrix" color={meta.accent} size="sm" />
-                <span>Stop run</span>
-              </button>
+            {gameRuntime?.running ? (
+              <>
+                <button
+                  type="button"
+                  disabled={isStoppingGame}
+                  onClick={() => onStopGame?.(gameId)}
+                  title={`Close ${meta.name}`}
+                  className="btn-press inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-4 text-[13px] font-medium text-[var(--danger-text)] hover:bg-[var(--danger-hover)] disabled:opacity-45"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  <span>{isStoppingGame ? "Closing..." : "Stop"}</span>
+                </button>
+                <span
+                  className="tabular-nums-ui inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/85 px-3 text-[12px] font-medium"
+                  style={{ color: meta.accent }}
+                >
+                  <ThinkingOrb variant="braille" color={meta.accent} />
+                  <span>Running</span>
+                  <span className="opacity-85">
+                    {formatSessionClock(gameRuntime.current_session_secs)}
+                  </span>
+                </span>
+              </>
             ) : (
               <button
                 type="button"
-                disabled={isRunningAny}
-                onClick={() => onRun(gameId)}
-                title={`Run ${meta.shortName} automated dailies via ${meta.botName}`}
-                className="btn-press surface-card inline-flex h-9 items-center gap-2 rounded-lg pl-3 pr-3.5 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                disabled={
+                  isLaunchingGame ||
+                  (!meta.launcherOnly && probe ? !probe.game_detected : false)
+                }
+                onClick={() => onLaunchGame(gameId)}
+                style={{
+                  backgroundColor: meta.accent,
+                  color: "#131215",
+                }}
+                title={
+                  meta.launcherOnly
+                    ? `Launch ${meta.name}`
+                    : `Launch ${meta.name} directly (no bot)`
+                }
+                className="btn-press btn-tactile inline-flex h-9 items-center gap-2 rounded-lg px-4 text-[13px] font-medium hover:brightness-105 disabled:opacity-45"
               >
-                <Play className="h-3.5 w-3.5 translate-x-[0.5px] fill-current" style={{ color: meta.accent }} />
-                <span>Run dailies</span>
+                {isLaunchingGame ? (
+                  <ThinkingOrb variant="braille" color="#131215" />
+                ) : (
+                  <Gamepad2 className="h-3.5 w-3.5" />
+                )}
+                <span>{isLaunchingGame ? "Launching..." : "Play"}</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => onViewBotLog(gameId)}
-              className="btn-press surface-card inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              <Terminal className="h-3.5 w-3.5" />
-              <span>View logs</span>
-            </button>
+
+            {!meta.launcherOnly && (
+              <>
+                {isThisRunning ? (
+                  <button
+                    type="button"
+                    onClick={onStop}
+                    className="btn-press inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-4 text-[13px] font-medium text-[var(--danger-text)] hover:bg-[var(--danger-hover)]"
+                  >
+                    <ThinkingOrb variant="matrix" color={meta.accent} size="sm" />
+                    <span>Stop run</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isRunningAny}
+                    onClick={() => onRun(gameId)}
+                    title={`Run ${meta.shortName} automated dailies via ${meta.botName}`}
+                    className="btn-press surface-card inline-flex h-9 items-center gap-2 rounded-lg pl-3 pr-3.5 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                  >
+                    <Play className="h-3.5 w-3.5 translate-x-[0.5px] fill-current" style={{ color: meta.accent }} />
+                    <span>Run dailies</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onViewBotLog(gameId)}
+                  className="btn-press surface-card inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <Terminal className="h-3.5 w-3.5" />
+                  <span>View logs</span>
+                </button>
+              </>
+            )}
+          </div>
+
+          {/* Steam / Collapse-style Playtime & Last Played telemetry strip (shown for all games) */}
+          <div className="tabular-nums-ui mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-[var(--text-muted)]">
+            <span className="inline-flex items-center gap-1.5">
+              <Clock className="h-3 w-3 text-[var(--text-subtle)]" />
+              <span>Playtime</span>
+              <strong className="font-medium text-[var(--text-primary)]">
+                {gameRuntime && gameRuntime.total_seconds > 0
+                  ? formatPlaytime(gameRuntime.total_seconds)
+                  : "0m"}
+              </strong>
+            </span>
+            {gameRuntime && gameRuntime.today_seconds > 0 && (
+              <span>
+                Today{" "}
+                <strong className="font-medium text-[var(--text-secondary)]">
+                  {formatPlaytime(gameRuntime.today_seconds)}
+                </strong>
+              </span>
+            )}
+            {gameRuntime && gameRuntime.week_seconds > gameRuntime.today_seconds && (
+              <span>
+                7d{" "}
+                <strong className="font-medium text-[var(--text-secondary)]">
+                  {formatPlaytime(gameRuntime.week_seconds)}
+                </strong>
+              </span>
+            )}
+            <span>
+              Last played{" "}
+              <strong className="font-medium text-[var(--text-secondary)]">
+                {gameRuntime?.running
+                  ? "Now"
+                  : formatLastPlayed(gameRuntime?.last_played_at)}
+              </strong>
+            </span>
           </div>
         </div>
       </div>
 
-      {/* Per-game sub-tabs: Overview vs Bot Config vs Game Settings + sync status & refresh */}
+      {/* Per-game sub-tabs: Overview | Profile | Config | Game + sync status & refresh */}
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-2.5">
         <SegmentedControl
-          value={activeTab}
+          value={
+            meta.launcherOnly &&
+            (activeTab === "settings" || activeTab === "profile")
+              ? "overview"
+              : activeTab
+          }
           onChange={setActiveTab}
-          options={[
-            { id: "overview", label: "Overview" },
-            { id: "settings", label: "Bot Config" },
-            { id: "game_settings", label: "Game Settings" },
-          ]}
+          options={
+            meta.launcherOnly
+              ? [
+                  { id: "overview", label: "Overview" },
+                  { id: "game_settings", label: "Game" },
+                ]
+              : [
+                  { id: "overview", label: "Overview" },
+                  { id: "profile", label: "Profile" },
+                  { id: "settings", label: "Config" },
+                  { id: "game_settings", label: "Game" },
+                ]
+          }
         />
 
-        {activeTab === "overview" && notesConnected && (
+        {(activeTab === "overview" || activeTab === "profile") && notesConnected && (
           <div className="flex items-center gap-2.5">
             {syncedLabel && (
               <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
@@ -2002,25 +2290,78 @@ export function GameDetailView({
             )}
             <button
               type="button"
-              disabled={notesSyncing}
-              onClick={handleRefreshNotes}
+              disabled={activeTab === "profile" ? profileSyncing : notesSyncing}
+              onClick={() => {
+                if (activeTab === "profile") {
+                  setProfileRefreshNonce((n) => n + 1);
+                  if (
+                    gameId === "GenshinImpact" ||
+                    gameId === "StarRail" ||
+                    gameId === "ZenlessZoneZero"
+                  ) {
+                    onRefreshEndgame?.();
+                  }
+                } else {
+                  handleRefreshNotes();
+                }
+              }}
               className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
               <RefreshCw
-                className={cn("h-3 w-3", notesSyncing ? "animate-spin" : "")}
+                className={cn(
+                  "h-3 w-3",
+                  (activeTab === "profile" ? profileSyncing : notesSyncing)
+                    ? "animate-spin"
+                    : ""
+                )}
               />
-              <span>{notesSyncing ? "Syncing..." : "Refresh"}</span>
+              <span>
+                {(activeTab === "profile" ? profileSyncing : notesSyncing)
+                  ? "Syncing..."
+                  : "Refresh"}
+              </span>
             </button>
           </div>
         )}
       </div>
 
-      {activeTab === "settings" ? (
-        <GameSettingsTab gameId={gameId} />
+      {!meta.launcherOnly && activeTab === "profile" ? (
+        <ProfileTabPanel tabKey={`${gameId}-profile`} direction={tabDirection}>
+          <GameProfileTab
+            gameId={gameId}
+            endgameModes={endgameSummary?.modes ?? []}
+            refreshNonce={profileRefreshNonce}
+            onOpenSettings={onOpenSettings}
+            onSyncStateChange={(syncing, syncedAt) => {
+              setProfileSyncing(syncing);
+              if (syncedAt) setProfileSyncedAt(syncedAt);
+            }}
+          />
+        </ProfileTabPanel>
+      ) : !meta.launcherOnly && activeTab === "settings" ? (
+        <ProfileTabPanel tabKey={`${gameId}-settings`} direction={tabDirection}>
+          <GameSettingsTab gameId={gameId} />
+        </ProfileTabPanel>
       ) : activeTab === "game_settings" ? (
-        <InGameSettingsTab gameId={gameId} />
+        <ProfileTabPanel tabKey={`${gameId}-game`} direction={tabDirection}>
+          <InGameSettingsTab gameId={gameId} />
+        </ProfileTabPanel>
+      ) : gameId === "Morimens" ? (
+        <ProfileTabPanel tabKey="morimens-overview" direction={tabDirection}>
+          <MorimensProfileView
+            notes={morimensProfile ?? null}
+            syncing={Boolean(morimensSyncing)}
+            onConnectUid={async (uid) => {
+              if (onConnectMorimens) await onConnectMorimens(uid);
+            }}
+            onDisconnect={async () => {
+              if (onDisconnectMorimens) await onDisconnectMorimens();
+            }}
+            onRefresh={() => onRefreshMorimens?.()}
+          />
+        </ProfileTabPanel>
       ) : (
-        <>
+        <ProfileTabPanel tabKey={`${gameId}-overview`} direction={tabDirection}>
           <HoyolabGameBannerStats
             gameId={gameId}
             notes={hoyolabNotes}
@@ -2035,11 +2376,6 @@ export function GameDetailView({
             activeTarget={activeTarget}
             onOpenConfig={() => setActiveTab("settings")}
             hideHeader
-          />
-
-          <GameEndgameStrip
-            gameId={gameId}
-            modes={endgameSummary?.modes ?? []}
           />
 
           <GamePitySection
@@ -2078,7 +2414,7 @@ export function GameDetailView({
                   key={i}
                   className={cn(
                     "whitespace-pre-wrap break-words",
-                    entry.stream === "stderr" ? "text-[#eba5ad]" : ""
+                    entry.stream === "stderr" ? "text-[var(--tone-error)]" : ""
                   )}
                 >
                   {entry.line}
@@ -2118,27 +2454,27 @@ export function GameDetailView({
             className="aspect-[16/10] w-full"
           />
           {latest && (
-            <div className="surface-card mt-3 rounded-xl p-3.5 space-y-2 text-[12px]">
-              <div className="flex justify-between">
+            <div className="surface-strip mt-2.5 rounded-[10px] divide-y divide-[var(--border-subtle)] text-[12px] overflow-hidden">
+              <div className="flex justify-between px-3.5 py-2">
                 <span className="text-[var(--text-subtle)]">Last status</span>
                 <span
                   className={
                     latest.status === "success"
-                      ? "text-[#82be90]"
-                      : "text-[#eba5ad]"
+                      ? "text-[var(--tone-success)]"
+                      : "text-[var(--tone-error)]"
                   }
                 >
                   {latest.status === "success" ? "Completed" : latest.status}
                 </span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between px-3.5 py-2">
                 <span className="text-[var(--text-subtle)]">Duration</span>
                 <span className="tabular-nums-ui text-[var(--text-primary)]">
                   {formatDuration(latest.duration_sec)}
                 </span>
               </div>
               {latest.cleaned_procs && (
-                <div className="flex justify-between gap-2">
+                <div className="flex justify-between gap-2 px-3.5 py-2">
                   <span className="text-[var(--text-subtle)] shrink-0">
                     Cleaned up
                   </span>
@@ -2168,9 +2504,9 @@ export function GameDetailView({
                 >
                   <div className="flex items-center gap-2.5">
                     {entry.result.status === "success" ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-[#82be90]" />
+                      <CheckCircle2 className="h-3.5 w-3.5 text-[var(--tone-success)]" />
                     ) : (
-                      <XCircle className="h-3.5 w-3.5 text-[#eba5ad]" />
+                      <XCircle className="h-3.5 w-3.5 text-[var(--tone-error)]" />
                     )}
                     <span className="text-[var(--text-primary)]">
                       {entry.result.status === "success"
@@ -2202,7 +2538,7 @@ export function GameDetailView({
           </div>
         </div>
       </div>
-        </>
+        </ProfileTabPanel>
       )}
     </div>
   );
@@ -2345,9 +2681,6 @@ function SettingSwitchRow({
 }
 
 interface SettingsViewProps {
-  theme: ThemePreference;
-  resolvedTheme: "dark" | "light";
-  onChangeTheme: (next: ThemePreference) => void;
   prefs: AppPreferences;
   onChangePrefs: (patch: Partial<AppPreferences>) => void;
   onChangeWindowSize: (preset: WindowSizePreset) => void;
@@ -2378,6 +2711,11 @@ interface SettingsViewProps {
   onConnectNikke: (cookie: string) => Promise<void>;
   onDisconnectNikke: () => Promise<void>;
   onRefreshNikke: () => void;
+  morimensStatus: MorimensStatus | null;
+  morimensSyncing: boolean;
+  onConnectMorimens: (uid: string) => Promise<void>;
+  onDisconnectMorimens: () => Promise<void>;
+  onRefreshMorimens: () => void;
   arknightsStatus: ArknightsStatus | null;
   arknightsSyncing: boolean;
   onSendArknightsCode: (email: string, server: string) => Promise<void>;
@@ -2393,9 +2731,6 @@ interface SettingsViewProps {
 }
 
 export function SettingsView({
-  theme,
-  resolvedTheme: _resolvedTheme,
-  onChangeTheme,
   prefs,
   onChangePrefs,
   onChangeWindowSize,
@@ -2426,6 +2761,11 @@ export function SettingsView({
   onConnectNikke,
   onDisconnectNikke,
   onRefreshNikke,
+  morimensStatus,
+  morimensSyncing,
+  onConnectMorimens,
+  onDisconnectMorimens,
+  onRefreshMorimens,
   arknightsStatus,
   arknightsSyncing,
   onSendArknightsCode,
@@ -2442,7 +2782,6 @@ export function SettingsView({
   const [mode, setMode] = useState<"daily" | "logon" | "manual">(
     schedule?.mode ?? "daily"
   );
-  void _resolvedTheme;
   const [time, setTime] = useState(schedule?.time ?? "04:00");
   const [saving, setSaving] = useState(false);
   const [savingAutostart, setSavingAutostart] = useState(false);
@@ -2614,17 +2953,10 @@ export function SettingsView({
     },
   ];
 
-  const showThemeCard = matches(
-    "appearance theme dark light system alpha color mode"
-  );
   const showWindowSizeRow = matches(
     "appearance window size preset default small 1180 760 940 620 lock collapse"
   );
-  const showTitlebarThemeToggle = matches(
-    "appearance show theme toggle top bar titlebar sun moon no perf impact"
-  );
-  const showAppearanceSection =
-    showThemeCard || showWindowSizeRow || showTitlebarThemeToggle;
+  const showAppearanceSection = showWindowSizeRow;
 
   const showShortcutsSection = matches(
     "keyboard shortcuts hotkeys keybindings edit reset ctrl"
@@ -2671,6 +3003,9 @@ export function SettingsView({
   const showBlablalinkSection = matches(
     "blablalink shiftypad nikke level infinite outpost synchro campaign cookie account sync"
   );
+  const showMorimensSection = matches(
+    "morimens eremora uid keeper awakener d-zone phantasmal dive profile account sync"
+  );
   const showArknightsSection = matches(
     "arknights yostar passport sanity doctor recruitment orundum lmd drones email code token sync"
   );
@@ -2711,7 +3046,7 @@ export function SettingsView({
     "paths setup prerequisites winget powershell 7-zip git python install bot executable auto-detect folder"
   );
   const showAboutSection = matches(
-    "about halcyon version v0.1.0 connected bots bettergi march7th onedragon maaend maa nikkeautoscript updates"
+    "about halcyon version v0.2.0 connected bots bettergi march7th onedragon maaend maa nikkeautoscript updates"
   );
 
   const isSearching = q.length > 0;
@@ -2726,6 +3061,7 @@ export function SettingsView({
     showHoyolabSection ||
     showSkportSection ||
     showBlablalinkSection ||
+    showMorimensSection ||
     showArknightsSection ||
     showWebhookSection ||
     showDiscordRpcSection ||
@@ -2745,7 +3081,7 @@ export function SettingsView({
   > = {
     appearance: {
       title: "Appearance",
-      subtitle: "Theme mode, fixed window sizing, and titlebar controls.",
+      subtitle: "Fixed window sizing and launcher frame presets.",
     },
     behavior: {
       title: "Behavior",
@@ -2903,7 +3239,7 @@ export function SettingsView({
 
         <div className="border-t border-[var(--border-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-2">
           <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
-            Halcyon v0.1.5.1
+            Halcyon v0.2.0
           </span>
           <button
             type="button"
@@ -2964,35 +3300,6 @@ export function SettingsView({
           {/* Appearance */}
           {visible("appearance", showAppearanceSection) && (
             <section className="surface-card rounded-xl overflow-hidden divide-y divide-[var(--border-subtle)]">
-              {(!isSearching || showThemeCard) && (
-                <div className="px-5 py-4">
-                  <div>
-                    <h2 className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                      Theme
-                    </h2>
-                    <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-                      Choose dark, light, or follow your Windows theme.
-                    </p>
-                  </div>
-                  <SegmentedControl
-                    className="mt-3"
-                    fullWidth
-                    size="md"
-                    variant="primary"
-                    value={theme}
-                    onChange={onChangeTheme}
-                    options={[
-                      { id: "dark", label: "Dark" },
-                      { id: "light", label: "Light", badge: "Alpha" },
-                      { id: "system", label: "System" },
-                    ]}
-                  />
-                  <p className="mt-2 text-[11.5px] text-[var(--text-subtle)]">
-                    Light mode is in alpha and may look rough in places — dark mode is recommended.
-                  </p>
-                </div>
-              )}
-
               {(!isSearching || showWindowSizeRow) && (
                 <div className="px-5 py-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-4">
@@ -3020,19 +3327,6 @@ export function SettingsView({
                     Small screen mode is in alpha and may feel tighter on dense views like Routines.
                   </p>
                 </div>
-              )}
-
-              {(!isSearching || showTitlebarThemeToggle) && (
-                <SettingSwitchRow
-                  title="Show theme toggle in top bar"
-                  desc="Adds a quick sun/moon theme button to the titlebar next to the notification bell."
-                  checked={prefs.showThemeToggleInTitlebar}
-                  onToggle={() =>
-                    onChangePrefs({
-                      showThemeToggleInTitlebar: !prefs.showThemeToggleInTitlebar,
-                    })
-                  }
-                />
               )}
             </section>
           )}
@@ -3228,6 +3522,15 @@ export function SettingsView({
               onConnect={onConnectNikke}
               onDisconnect={onDisconnectNikke}
               onRefreshNotes={onRefreshNikke}
+            />
+          )}
+          {visible("accounts", showMorimensSection) && (
+            <MorimensConnectCard
+              status={morimensStatus}
+              syncing={morimensSyncing}
+              onConnect={onConnectMorimens}
+              onDisconnect={onDisconnectMorimens}
+              onRefresh={onRefreshMorimens}
             />
           )}
 
@@ -3848,7 +4151,7 @@ export function SettingsView({
                         Halcyon
                       </div>
                       <div className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
-                        v0.1.5.1
+                        v0.2.0
                       </div>
                     </div>
                   </div>

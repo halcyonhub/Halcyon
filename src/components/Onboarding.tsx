@@ -6,6 +6,7 @@ import bangbooImg from "../assets/bangboo.png";
 import endfieldImg from "../assets/endfield.png";
 import arknightsImg from "../assets/arknights.png";
 import nikkeImg from "../assets/nikke.png";
+import morimensImg from "../assets/morimens.png";
 import { AsciiHorizon } from "./AsciiHorizon";
 import { BrailleArtCanvas } from "./BrailleArtCanvas";
 import { ThinkingOrb } from "./ThinkingOrb";
@@ -38,6 +39,7 @@ function artForGame(id: GameId) {
   if (id === "Endfield") return { src: endfieldImg, motif: "endfield" as const, anchor: "center" as const };
   if (id === "Arknights") return { src: arknightsImg, motif: "arknights" as const, anchor: "center" as const };
   if (id === "Nikke") return { src: nikkeImg, motif: "nikke" as const, anchor: "center" as const };
+  if (id === "Morimens") return { src: morimensImg, motif: "morimens" as const, anchor: "center" as const };
   return { src: bangbooImg, motif: "zzz" as const, anchor: "center" as const };
 }
 
@@ -53,6 +55,7 @@ export function Onboarding({ onComplete, onLogNotification }: OnboardingProps) {
     Endfield: true,
     Arknights: true,
     Nikke: true,
+    Morimens: true,
   });
   const [verifiedCount, setVerifiedCount] = useState(0);
   const [scheduleMode, setScheduleMode] = useState<"daily" | "logon" | "manual">("daily");
@@ -75,6 +78,8 @@ export function Onboarding({ onComplete, onLogNotification }: OnboardingProps) {
         return "bot_maa";
       case "Nikke":
         return "bot_nkas";
+      case "Morimens":
+        return "";
     }
   };
 
@@ -109,6 +114,7 @@ export function Onboarding({ onComplete, onLogNotification }: OnboardingProps) {
         Endfield: false,
         Arknights: false,
         Nikke: false,
+        Morimens: false,
       };
       for (const g of res.games) {
         nextSel[g.id] = g.game_detected || g.bot_detected;
@@ -120,6 +126,7 @@ export function Onboarding({ onComplete, onLogNotification }: OnboardingProps) {
         nextSel.Endfield = true;
         nextSel.Arknights = true;
         nextSel.Nikke = true;
+        nextSel.Morimens = true;
       }
       setSelected(nextSel);
     });

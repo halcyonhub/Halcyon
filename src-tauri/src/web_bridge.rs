@@ -5,86 +5,87 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Duration;
-use tauri::AppHandle;
 
 use crate::arknights_api::{
-    disconnect_arknights, fetch_arknights_notes, get_arknights_status, save_arknights_token,
-    send_arknights_email_code, verify_arknights_email_code,
+    disconnect_arknights_sync, fetch_arknights_notes_sync, fetch_arknights_profile_sync,
+    get_arknights_status_sync, save_arknights_token_sync, send_arknights_email_code_sync,
+    verify_arknights_email_code_sync,
 };
-use crate::bot_config::{get_autostart_status, get_bot_config, save_bot_config, set_autostart};
-use crate::discord_rpc::{clear_discord_rpc_internal, set_discord_rpc_internal, DiscordRpcState};
+use crate::bot_config::{
+    get_autostart_sync, get_bot_config_sync, save_bot_config_sync, set_autostart_sync,
+};
+use crate::discord_rpc::{clear_discord_rpc_sync, set_discord_rpc_sync};
 use crate::discord_webhook::{
-    get_webhook_config, save_webhook_config, send_endgame_alert, send_stamina_alert,
-    test_discord_webhook,
+    load_config_sync as load_webhook_config_sync, save_webhook_config_sync,
+    send_endgame_alert_sync, send_stamina_alert_sync, test_discord_webhook_sync,
 };
 use crate::endfield_api::{
-    claim_endfield_attendance, disconnect_endfield, fetch_endfield_notes, get_endfield_status,
-    save_endfield_token, set_endfield_account,
+    claim_endfield_attendance_sync, disconnect_endfield_sync, fetch_endfield_notes_sync,
+    fetch_endfield_profile_sync, get_endfield_status_sync, save_endfield_token_sync,
+    set_endfield_account_sync,
 };
+use crate::events::CoreEvent;
 use crate::game_registry::{
-    get_full_game_settings, get_game_display_lang, save_full_game_settings, save_game_display_lang,
+    get_full_game_settings_sync, get_game_display_lang_sync, save_full_game_settings_sync,
+    save_game_display_lang_sync,
 };
+use crate::hoyo_profile::{fetch_hoyo_character_detail_sync, fetch_hoyo_profile_sync};
 use crate::hoyolab::{
-    claim_hoyolab_checkin, disconnect_hoyolab, fetch_active_redeem_codes, fetch_hoyolab_endgame,
-    fetch_hoyolab_notes, get_hoyolab_checkin_status, get_hoyolab_status, redeem_hoyolab_code,
-    save_hoyolab_cookie, set_hoyolab_account,
+    claim_hoyolab_checkin_sync, disconnect_hoyolab_sync, fetch_active_redeem_codes_sync,
+    fetch_hoyolab_endgame_sync, fetch_hoyolab_notes_sync, get_hoyolab_checkin_status_sync,
+    get_hoyolab_status_sync, redeem_hoyolab_code_sync, save_hoyolab_cookie_sync,
+    set_hoyolab_account_sync,
 };
-use crate::nikke_api::{disconnect_nikke, fetch_nikke_notes, get_nikke_status, save_nikke_cookie};
-use crate::pity_tracker::{get_pity_summary, sync_pity_from_webcache};
+use crate::morimens_api::{
+    disconnect_morimens_sync, fetch_morimens_profile_sync, get_morimens_status_sync,
+    save_morimens_uid_sync,
+};
+use crate::nikke_api::{
+    disconnect_nikke_sync, fetch_nikke_character_detail_sync, fetch_nikke_notes_sync,
+    fetch_nikke_profile_sync, get_nikke_status_sync, save_nikke_cookie_sync,
+};
+use crate::pity_tracker::{get_pity_summary_sync, sync_pity_from_webcache_sync};
 use crate::routines::{
-    cancel_power_action_internal, delete_routine, dry_run_routine,
-    execute_power_action_now_internal, get_routine_schedule, list_routines,
-    recover_interrupted_overrides_internal, recover_on_startup, save_routine,
-    start_routine_internal, stop_routine_internal, sync_routine_schedule, RoutineDocument,
-    RoutineState,
+    cancel_power_action_internal, delete_routine_sync, dry_run_routine_sync,
+    execute_power_action_now_internal, get_active_routine_sync, get_routine_schedule_sync,
+    load_routines_sync, recover_interrupted_overrides_sync, save_routine_sync,
+    start_routine_internal, stop_routine_internal, sync_routine_schedule_sync, RoutineDocument,
 };
 use crate::runner::{
-    capture_desktop_screen_base64, check_bot_updates, check_halcyon_update, cleanup_processes,
-    get_run_history, get_schedule, launch_bot_updater, launch_game, list_screenshots,
-    open_automation_folder, read_bot_log, read_run_log, read_screenshot_base64, scan_environment,
-    set_schedule, start_run_internal, stop_dailies_internal, RunnerState,
+    capture_desktop_screen_base64_sync, check_bot_updates_sync, check_halcyon_update_sync,
+    cleanup_processes_sync, get_run_history_sync, get_runner_status_sync, get_schedule_sync,
+    launch_bot_updater_sync, launch_game_sync, list_screenshots_sync, open_automation_folder_sync,
+    read_bot_log_sync, read_run_log_sync, read_screenshot_base64_sync, scan_environment_sync,
+    set_schedule_sync, start_run_internal, stop_dailies_internal,
 };
 use crate::setup_manager::{
-    auto_detect_paths, check_system_dependencies, export_halcyon_backup, get_paths_config,
-    import_halcyon_backup, install_dependency, save_paths_config,
+    auto_detect_paths_sync, check_system_dependencies_sync, export_halcyon_backup_sync,
+    import_halcyon_backup_sync, install_dependency_sync, load_paths_config_sync,
+    save_and_reload_paths_config_sync,
 };
-use crate::ui_state::{
-    get_remote_access_status, get_ui_state, save_ui_state, set_tailscale_serve,
-};
+use crate::startup::CoreServices;
+use crate::ui_state::{query_remote_access_sync, set_tailscale_serve_sync};
 
 pub const BRIDGE_ADDR: &str = "127.0.0.1:1422";
 const MAX_BODY_BYTES: usize = 8 * 1024 * 1024; // 8 MiB
 
-static SSE_CLIENTS: OnceLock<Mutex<Vec<mpsc::Sender<String>>>> = OnceLock::new();
-
-fn sse_clients() -> &'static Mutex<Vec<mpsc::Sender<String>>> {
-    SSE_CLIENTS.get_or_init(|| Mutex::new(Vec::new()))
-}
+/// Optional callback supplied by a host shell (e.g. Tauri's embedded asset resolver)
+/// to serve static web assets when a loose `dist/` folder is not present on disk.
+/// Returns `(bytes, mime_type)` if the asset exists.
+pub type AssetResolverFn = Arc<dyn Fn(&str) -> Option<(Vec<u8>, String)> + Send + Sync>;
 
 fn format_sse_frame(event: &str, payload_json: &str) -> String {
     format!("event: {event}\ndata: {payload_json}\n\n")
 }
 
-/// Broadcast a backend event to any connected browser / T3 Preview SSE clients.
-pub fn publish_event<T: Serialize>(event: &str, payload: &T) {
-    let Ok(payload_json) = serde_json::to_string(payload) else {
-        return;
-    };
-    let frame = format_sse_frame(event, &payload_json);
-    if let Ok(mut clients) = sse_clients().lock() {
-        clients.retain(|tx| tx.send(frame.clone()).is_ok());
-    }
-}
-
 #[derive(Clone)]
 struct BridgeContext {
-    app: Option<AppHandle>,
-    runner: RunnerState,
-    routines: RoutineState,
-    discord_rpc: DiscordRpcState,
+    core: CoreServices,
+    asset_resolver: Option<AssetResolverFn>,
+    desktop_embedded: bool,
 }
 
 #[derive(Debug)]
@@ -103,13 +104,20 @@ fn parse_http_request<R: Read>(reader: &mut BufReader<R>) -> Result<HttpRequest,
         return Err("Empty request".to_string());
     }
 
-    let parts: Vec<&str> = request_line.trim_end_matches(['\r', '\n']).split_whitespace().collect();
+    let parts: Vec<&str> = request_line
+        .trim_end_matches(['\r', '\n'])
+        .split_whitespace()
+        .collect();
     if parts.len() < 2 {
         return Err("Malformed HTTP request line".to_string());
     }
     let method = parts[0].to_uppercase();
     let raw_target = parts[1];
-    let path = raw_target.split('?').next().unwrap_or(raw_target).to_string();
+    let path = raw_target
+        .split('?')
+        .next()
+        .unwrap_or(raw_target)
+        .to_string();
 
     let mut headers: HashMap<String, String> = HashMap::new();
     let mut header_bytes = 0usize;
@@ -202,15 +210,18 @@ fn resolve_web_dist_dir() -> Option<PathBuf> {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("dist"));
             if let Some(target_dir) = dir.parent() {
-                if let Some(src_tauri_dir) = target_dir.parent() {
-                    if let Some(repo_root) = src_tauri_dir.parent() {
+                if let Some(parent_dir) = target_dir.parent() {
+                    candidates.push(parent_dir.join("dist"));
+                    if let Some(repo_root) = parent_dir.parent() {
                         candidates.push(repo_root.join("dist"));
                     }
                 }
             }
         }
     }
-    candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("dist"));
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    candidates.push(manifest_dir.join("..").join("..").join("dist"));
+    candidates.push(manifest_dir.join("..").join("dist"));
 
     for c in candidates {
         if c.join("index.html").is_file() {
@@ -247,7 +258,7 @@ fn serve_static_asset(
     stream: &mut TcpStream,
     req_path: &str,
     head_only: bool,
-    app: Option<&AppHandle>,
+    asset_resolver: Option<&AssetResolverFn>,
 ) -> bool {
     let rel = req_path.trim_start_matches('/');
     if rel.contains("..") || rel.contains('\\') || rel.contains('\0') {
@@ -294,27 +305,27 @@ fn serve_static_asset(
         }
     }
 
-    // 2. Fallback to Tauri's embedded asset resolver (standalone release installers)
-    if let Some(handle) = app {
+    // 2. Fallback to host-supplied embedded asset resolver (standalone release installers)
+    if let Some(resolver) = asset_resolver {
         let lookup = if rel.is_empty() {
             "index.html".to_string()
         } else {
             rel.to_string()
         };
-        let resolved = handle.asset_resolver().get(lookup.clone()).or_else(|| {
+        let resolved = resolver(&lookup).or_else(|| {
             if !rel.starts_with("assets/") && !rel.contains('.') {
-                handle.asset_resolver().get("index.html".to_string())
+                resolver("index.html")
             } else {
                 None
             }
         });
-        if let Some(asset) = resolved {
-            let mime = if asset.mime_type.is_empty() {
+        if let Some((bytes, mime_type)) = resolved {
+            let mime = if mime_type.is_empty() {
                 mime_for_path(Path::new(&lookup))
             } else {
-                asset.mime_type.as_str()
+                mime_type.as_str()
             };
-            write_bytes_response(stream, "200 OK", mime, cache, &asset.bytes, head_only);
+            write_bytes_response(stream, "200 OK", mime, cache, &bytes, head_only);
             return true;
         }
     }
@@ -322,7 +333,7 @@ fn serve_static_asset(
     false
 }
 
-fn handle_sse_stream(mut stream: TcpStream) {
+fn handle_sse_stream(mut stream: TcpStream, rx: mpsc::Receiver<CoreEvent>) {
     let headers = "HTTP/1.1 200 OK\r\n\
         Content-Type: text/event-stream; charset=utf-8\r\n\
         Cache-Control: no-cache, no-transform\r\n\
@@ -334,16 +345,14 @@ fn handle_sse_stream(mut stream: TcpStream) {
         return;
     }
 
-    let (tx, rx) = mpsc::channel::<String>();
-    if let Ok(mut clients) = sse_clients().lock() {
-        clients.push(tx);
-    }
-
     loop {
         match rx.recv_timeout(Duration::from_secs(15)) {
-            Ok(frame) => {
-                if stream.write_all(frame.as_bytes()).is_err() || stream.flush().is_err() {
-                    break;
+            Ok(ev) => {
+                if let Ok(payload_json) = ev.payload_json() {
+                    let frame = format_sse_frame(ev.event_name(), &payload_json);
+                    if stream.write_all(frame.as_bytes()).is_err() || stream.flush().is_err() {
+                        break;
+                    }
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -388,70 +397,64 @@ fn to_json<T: Serialize>(res: Result<T, String>) -> Result<Value, String> {
     serde_json::to_value(val).map_err(|e| format!("Serialization failed: {e}"))
 }
 
+fn val_json<T: Serialize>(val: T) -> Result<Value, String> {
+    serde_json::to_value(val).map_err(|e| format!("Serialization failed: {e}"))
+}
+
 fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value, String> {
     match cmd {
-        "scan_environment" => to_json(tauri::async_runtime::block_on(scan_environment())),
-        "get_run_history" => to_json(tauri::async_runtime::block_on(get_run_history())),
+        "scan_environment" => val_json(scan_environment_sync()),
+        "get_run_history" => val_json(get_run_history_sync()),
         "read_run_log" => {
             let path = req_str(&args, &["path"])?;
-            to_json(tauri::async_runtime::block_on(read_run_log(path)))
+            to_json(read_run_log_sync(path))
         }
         "read_bot_log" => {
             let game = req_str(&args, &["game"])?;
-            to_json(tauri::async_runtime::block_on(read_bot_log(game)))
+            to_json(read_bot_log_sync(game))
         }
         "read_screenshot_base64" => {
             let path = req_str(&args, &["path"])?;
-            to_json(tauri::async_runtime::block_on(read_screenshot_base64(path)))
+            to_json(read_screenshot_base64_sync(path))
         }
-        "capture_desktop_screen_base64" => {
-            to_json(tauri::async_runtime::block_on(capture_desktop_screen_base64()))
-        }
-        "list_screenshots" => to_json(tauri::async_runtime::block_on(list_screenshots())),
-        "open_automation_folder" => to_json(open_automation_folder()),
+        "capture_desktop_screen_base64" => to_json(capture_desktop_screen_base64_sync()),
+        "list_screenshots" => val_json(list_screenshots_sync()),
+        "open_automation_folder" => to_json(open_automation_folder_sync()),
         "launch_bot_updater" => {
             let game = req_str(&args, &["game"])?;
             let method = opt_str(&args, &["method"]);
             let mirror = opt_str(&args, &["mirror"]);
-            to_json(tauri::async_runtime::block_on(launch_bot_updater(
-                game, method, mirror,
-            )))
+            to_json(launch_bot_updater_sync(game, method, mirror))
         }
         "launch_game" => {
             let game = req_str(&args, &["game"])?;
-            to_json(tauri::async_runtime::block_on(launch_game(game)))
+            to_json(launch_game_sync(game))
         }
-        "check_bot_updates" => to_json(tauri::async_runtime::block_on(check_bot_updates())),
-        "check_halcyon_update" => {
-            let info = tauri::async_runtime::block_on(check_halcyon_update());
-            serde_json::to_value(info).map_err(|e| format!("Serialization failed: {e}"))
-        }
-        "get_runner_status" => {
-            let active = ctx.runner.active.lock().ok().and_then(|g| g.clone());
-            serde_json::to_value(active).map_err(|e| format!("Serialization failed: {e}"))
-        }
+        "check_bot_updates" => val_json(check_bot_updates_sync()),
+        "check_halcyon_update" => val_json(check_halcyon_update_sync()),
+        "get_runner_status" => val_json(get_runner_status_sync(&ctx.core.runner)),
         "run_dailies" => {
             let game = req_str(&args, &["game"])?;
             to_json(start_run_internal(
-                ctx.app.clone(),
-                Arc::clone(&ctx.runner.active),
+                ctx.core.events.clone(),
+                Arc::clone(&ctx.core.runner.active),
                 game,
             ))
         }
         "stop_dailies" => to_json(stop_dailies_internal(
-            ctx.app.as_ref(),
-            &ctx.runner.active,
+            &ctx.core.events,
+            &ctx.core.runner.active,
         )),
-        "cleanup_processes" => to_json(tauri::async_runtime::block_on(cleanup_processes())),
-        "get_schedule" => to_json(tauri::async_runtime::block_on(get_schedule())),
+        "cleanup_processes" => to_json(cleanup_processes_sync()),
+        "get_schedule" => val_json(get_schedule_sync()),
         "set_schedule" => {
             let mode = req_str(&args, &["mode"])?;
             let time = req_str(&args, &["time"])?;
-            to_json(tauri::async_runtime::block_on(set_schedule(mode, time)))
+            to_json(set_schedule_sync(mode, time))
         }
         "get_bot_config" => {
             let game = req_str(&args, &["game"])?;
-            tauri::async_runtime::block_on(get_bot_config(game))
+            get_bot_config_sync(&game)
         }
         "save_bot_config" => {
             let game = req_str(&args, &["game"])?;
@@ -459,18 +462,16 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
                 .get("settings")
                 .cloned()
                 .ok_or_else(|| "Missing required argument: settings".to_string())?;
-            to_json(tauri::async_runtime::block_on(save_bot_config(
-                game, settings,
-            )))
+            to_json(save_bot_config_sync(&game, settings))
         }
-        "get_autostart_status" => to_json(tauri::async_runtime::block_on(get_autostart_status())),
+        "get_autostart_status" => val_json(get_autostart_sync()),
         "set_autostart" => {
             let enabled = req_bool(&args, &["enabled"])?;
-            to_json(tauri::async_runtime::block_on(set_autostart(enabled)))
+            to_json(set_autostart_sync(enabled))
         }
         "get_game_display_lang" => {
             let game = req_str(&args, &["game"])?;
-            to_json(tauri::async_runtime::block_on(get_game_display_lang(game)))
+            to_json(get_game_display_lang_sync(&game))
         }
         "save_game_display_lang" => {
             let raw = args
@@ -479,13 +480,11 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
                 .ok_or_else(|| "Missing required argument: settings".to_string())?;
             let settings = serde_json::from_value(raw)
                 .map_err(|e| format!("Invalid display/lang settings: {e}"))?;
-            to_json(tauri::async_runtime::block_on(save_game_display_lang(
-                settings,
-            )))
+            to_json(save_game_display_lang_sync(settings))
         }
         "get_full_game_settings" => {
             let game = req_str(&args, &["game"])?;
-            to_json(tauri::async_runtime::block_on(get_full_game_settings(game)))
+            to_json(get_full_game_settings_sync(&game))
         }
         "save_full_game_settings" => {
             let raw = args
@@ -494,35 +493,26 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
                 .ok_or_else(|| "Missing required argument: settings".to_string())?;
             let settings = serde_json::from_value(raw)
                 .map_err(|e| format!("Invalid full game settings: {e}"))?;
-            to_json(tauri::async_runtime::block_on(save_full_game_settings(
-                settings,
-            )))
+            to_json(save_full_game_settings_sync(settings))
         }
-        "get_hoyolab_status" => to_json(tauri::async_runtime::block_on(get_hoyolab_status())),
+        "get_hoyolab_status" => val_json(get_hoyolab_status_sync()),
         "save_hoyolab_cookie" => {
             let cookie = req_str(&args, &["cookie"])?;
-            to_json(tauri::async_runtime::block_on(save_hoyolab_cookie(cookie)))
+            to_json(save_hoyolab_cookie_sync(cookie))
         }
         "set_hoyolab_account" => {
             let game = req_str(&args, &["game"])?;
             let uid = req_str(&args, &["uid"])?;
-            to_json(tauri::async_runtime::block_on(set_hoyolab_account(
-                game, uid,
-            )))
+            to_json(set_hoyolab_account_sync(game, uid))
         }
-        "disconnect_hoyolab" => to_json(tauri::async_runtime::block_on(disconnect_hoyolab())),
-        "fetch_hoyolab_notes" => to_json(tauri::async_runtime::block_on(fetch_hoyolab_notes())),
-        "get_hoyolab_checkin_status" => to_json(tauri::async_runtime::block_on(
-            get_hoyolab_checkin_status(),
-        )),
+        "disconnect_hoyolab" => to_json(disconnect_hoyolab_sync()),
+        "fetch_hoyolab_notes" => val_json(fetch_hoyolab_notes_sync()),
+        "get_hoyolab_checkin_status" => val_json(get_hoyolab_checkin_status_sync()),
         "claim_hoyolab_checkin" => {
             let game = req_str(&args, &["game"])?;
-            to_json(tauri::async_runtime::block_on(claim_hoyolab_checkin(game)))
+            to_json(claim_hoyolab_checkin_sync(game))
         }
-        "get_paths_config" => {
-            let cfg = tauri::async_runtime::block_on(get_paths_config());
-            serde_json::to_value(cfg).map_err(|e| format!("Serialization failed: {e}"))
-        }
+        "get_paths_config" => val_json(load_paths_config_sync()),
         "save_paths_config" => {
             let raw = args
                 .get("config")
@@ -530,84 +520,90 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
                 .ok_or_else(|| "Missing required argument: config".to_string())?;
             let cfg =
                 serde_json::from_value(raw).map_err(|e| format!("Invalid paths config: {e}"))?;
-            to_json(tauri::async_runtime::block_on(save_paths_config(cfg)))
+            to_json(save_and_reload_paths_config_sync(cfg))
         }
-        "auto_detect_paths" => to_json(tauri::async_runtime::block_on(auto_detect_paths())),
-        "check_system_dependencies" => {
-            let rep = tauri::async_runtime::block_on(check_system_dependencies());
-            serde_json::to_value(rep).map_err(|e| format!("Serialization failed: {e}"))
-        }
+        "auto_detect_paths" => to_json(auto_detect_paths_sync()),
+        "check_system_dependencies" => val_json(check_system_dependencies_sync()),
         "install_dependency" => {
             let id = req_str(&args, &["id"])?;
-            to_json(tauri::async_runtime::block_on(install_dependency(id)))
+            to_json(install_dependency_sync(id))
         }
-        "get_endfield_status" => to_json(tauri::async_runtime::block_on(get_endfield_status())),
+        "get_endfield_status" => val_json(get_endfield_status_sync()),
         "save_endfield_token" => {
             let token = req_str(&args, &["token"])?;
-            to_json(tauri::async_runtime::block_on(save_endfield_token(token)))
+            to_json(save_endfield_token_sync(token))
         }
         "set_endfield_account" => {
             let role_id = req_str(&args, &["roleId", "role_id"])?;
-            to_json(tauri::async_runtime::block_on(set_endfield_account(
-                role_id,
-            )))
+            to_json(set_endfield_account_sync(role_id))
         }
-        "disconnect_endfield" => to_json(tauri::async_runtime::block_on(disconnect_endfield())),
-        "fetch_endfield_notes" => to_json(tauri::async_runtime::block_on(fetch_endfield_notes())),
-        "claim_endfield_attendance" => {
-            to_json(tauri::async_runtime::block_on(claim_endfield_attendance()))
-        }
-        "get_nikke_status" => {
-            let status = tauri::async_runtime::block_on(get_nikke_status());
-            serde_json::to_value(status).map_err(|e| format!("Serialization failed: {e}"))
-        }
+        "disconnect_endfield" => to_json(disconnect_endfield_sync()),
+        "fetch_endfield_notes" => val_json(fetch_endfield_notes_sync()),
+        "claim_endfield_attendance" => to_json(claim_endfield_attendance_sync()),
+        "get_nikke_status" => val_json(get_nikke_status_sync()),
         "save_nikke_cookie" => {
             let cookie = req_str(&args, &["cookie"])?;
-            to_json(tauri::async_runtime::block_on(save_nikke_cookie(cookie)))
+            to_json(save_nikke_cookie_sync(cookie))
         }
-        "disconnect_nikke" => to_json(tauri::async_runtime::block_on(disconnect_nikke())),
-        "fetch_nikke_notes" => {
-            let notes = tauri::async_runtime::block_on(fetch_nikke_notes());
-            serde_json::to_value(notes).map_err(|e| format!("Serialization failed: {e}"))
+        "disconnect_nikke" => to_json(disconnect_nikke_sync()),
+        "fetch_nikke_notes" => val_json(fetch_nikke_notes_sync()),
+        "get_morimens_status" => val_json(get_morimens_status_sync()),
+        "save_morimens_uid" => {
+            let uid = req_str(&args, &["uid"])?;
+            to_json(save_morimens_uid_sync(uid))
         }
-        "get_arknights_status" => {
-            let status = tauri::async_runtime::block_on(get_arknights_status());
-            serde_json::to_value(status).map_err(|e| format!("Serialization failed: {e}"))
+        "disconnect_morimens" => to_json(disconnect_morimens_sync()),
+        "fetch_morimens_profile" => val_json(fetch_morimens_profile_sync()),
+        "fetch_hoyo_profile" => {
+            let game = req_str(&args, &["game"])?;
+            val_json(fetch_hoyo_profile_sync(&game))
         }
+        "fetch_hoyo_character_detail" => {
+            let game = req_str(&args, &["game"])?;
+            let cid = args
+                .get("characterId")
+                .or_else(|| args.get("character_id"))
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| "Missing required argument: characterId".to_string())?;
+            val_json(fetch_hoyo_character_detail_sync(&game, cid))
+        }
+        "fetch_arknights_profile" => val_json(fetch_arknights_profile_sync()),
+        "fetch_endfield_profile" => val_json(fetch_endfield_profile_sync()),
+        "fetch_nikke_profile" => val_json(fetch_nikke_profile_sync()),
+        "fetch_nikke_character_detail" => {
+            let name_code = args
+                .get("nameCode")
+                .or_else(|| args.get("name_code"))
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| "Missing required argument: nameCode".to_string())?;
+            val_json(fetch_nikke_character_detail_sync(name_code))
+        }
+        "get_game_runtime_status" => val_json(ctx.core.game_tracker.snapshot()),
+        "stop_game" => {
+            let game = req_str(&args, &["game"])?;
+            to_json(ctx.core.game_tracker.stop_game(&game, &ctx.core.events))
+        }
+        "get_arknights_status" => val_json(get_arknights_status_sync()),
         "send_arknights_email_code" => {
             let email = req_str(&args, &["email"])?;
             let server = opt_str(&args, &["server"]);
-            to_json(tauri::async_runtime::block_on(send_arknights_email_code(
-                email, server,
-            )))
+            to_json(send_arknights_email_code_sync(email, server))
         }
         "verify_arknights_email_code" => {
             let email = req_str(&args, &["email"])?;
             let code = req_str(&args, &["code"])?;
             let server = opt_str(&args, &["server"]);
-            to_json(tauri::async_runtime::block_on(verify_arknights_email_code(
-                email, code, server,
-            )))
+            to_json(verify_arknights_email_code_sync(email, code, server))
         }
         "save_arknights_token" => {
             let channel_uid = req_str(&args, &["channelUid", "channel_uid"])?;
             let token = req_str(&args, &["token"])?;
             let server = opt_str(&args, &["server"]);
-            to_json(tauri::async_runtime::block_on(save_arknights_token(
-                channel_uid,
-                token,
-                server,
-            )))
+            to_json(save_arknights_token_sync(channel_uid, token, server))
         }
-        "disconnect_arknights" => to_json(tauri::async_runtime::block_on(disconnect_arknights())),
-        "fetch_arknights_notes" => {
-            let notes = tauri::async_runtime::block_on(fetch_arknights_notes());
-            serde_json::to_value(notes).map_err(|e| format!("Serialization failed: {e}"))
-        }
-        "get_webhook_config" => {
-            let cfg = tauri::async_runtime::block_on(get_webhook_config());
-            serde_json::to_value(cfg).map_err(|e| format!("Serialization failed: {e}"))
-        }
+        "disconnect_arknights" => to_json(disconnect_arknights_sync()),
+        "fetch_arknights_notes" => val_json(fetch_arknights_notes_sync()),
+        "get_webhook_config" => val_json(load_webhook_config_sync()),
         "save_webhook_config" => {
             let raw = args
                 .get("config")
@@ -615,11 +611,11 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
                 .ok_or_else(|| "Missing required argument: config".to_string())?;
             let cfg =
                 serde_json::from_value(raw).map_err(|e| format!("Invalid webhook config: {e}"))?;
-            to_json(tauri::async_runtime::block_on(save_webhook_config(cfg)))
+            to_json(save_webhook_config_sync(cfg))
         }
         "test_discord_webhook" => {
             let url = opt_str(&args, &["url"]);
-            to_json(tauri::async_runtime::block_on(test_discord_webhook(url)))
+            to_json(test_discord_webhook_sync(url))
         }
         "send_stamina_alert" => {
             let game = req_str(&args, &["game"])?;
@@ -631,29 +627,25 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
                 .or_else(|| args.get("recovery_sec"))
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
-            to_json(tauri::async_runtime::block_on(send_stamina_alert(
+            to_json(send_stamina_alert_sync(
                 game,
                 resource_name,
                 current,
                 max,
                 recovery_sec,
-            )))
+            ))
         }
-        "fetch_hoyolab_endgame" => to_json(tauri::async_runtime::block_on(fetch_hoyolab_endgame())),
-        "fetch_active_redeem_codes" => {
-            to_json(tauri::async_runtime::block_on(fetch_active_redeem_codes()))
-        }
+        "fetch_hoyolab_endgame" => val_json(fetch_hoyolab_endgame_sync()),
+        "fetch_active_redeem_codes" => val_json(fetch_active_redeem_codes_sync()),
         "redeem_hoyolab_code" => {
             let game = req_str(&args, &["game"])?;
             let code = req_str(&args, &["code"])?;
-            to_json(tauri::async_runtime::block_on(redeem_hoyolab_code(
-                game, code,
-            )))
+            to_json(redeem_hoyolab_code_sync(game, code))
         }
-        "get_pity_summary" => to_json(tauri::async_runtime::block_on(get_pity_summary())),
+        "get_pity_summary" => val_json(get_pity_summary_sync()),
         "sync_pity_from_webcache" => {
             let game = req_str(&args, &["game"])?;
-            to_json(tauri::async_runtime::block_on(sync_pity_from_webcache(game)))
+            to_json(sync_pity_from_webcache_sync(game))
         }
         "send_endgame_alert" => {
             let game = req_str(&args, &["game"])?;
@@ -664,87 +656,76 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
                 .or_else(|| args.get("hours_left"))
                 .and_then(|v| v.as_i64())
                 .unwrap_or(24);
-            to_json(tauri::async_runtime::block_on(send_endgame_alert(
+            to_json(send_endgame_alert_sync(
                 game,
                 mode_name,
                 progress_label,
                 hours_left,
-            )))
+            ))
         }
         "dry_run_routine" => {
             let raw = args
                 .get("routine")
                 .cloned()
                 .ok_or_else(|| "Missing required argument: routine".to_string())?;
-            let routine: RoutineDocument =
-                serde_json::from_value(raw).map_err(|e| format!("Invalid routine payload: {e}"))?;
-            to_json(tauri::async_runtime::block_on(dry_run_routine(routine)))
+            let routine: RoutineDocument = serde_json::from_value(raw)
+                .map_err(|e| format!("Invalid routine payload: {e}"))?;
+            to_json(dry_run_routine_sync(routine))
         }
-        "export_halcyon_backup" => to_json(tauri::async_runtime::block_on(export_halcyon_backup())),
+        "export_halcyon_backup" => to_json(export_halcyon_backup_sync()),
         "import_halcyon_backup" => {
             let json_str = req_str(&args, &["jsonStr", "json_str"])?;
-            to_json(tauri::async_runtime::block_on(import_halcyon_backup(
-                json_str,
-            )))
+            to_json(import_halcyon_backup_sync(json_str))
         }
-        "get_ui_state" => tauri::async_runtime::block_on(get_ui_state()),
+        "get_ui_state" => ctx.core.ui_state.get_json_value(),
         "save_ui_state" => {
             let state = args.get("state").cloned().unwrap_or(Value::Null);
-            to_json(tauri::async_runtime::block_on(save_ui_state(state)))
+            ctx.core.ui_state.merge_json_value(state)?;
+            Ok(Value::Null)
         }
-        "get_remote_access_status" => {
-            let status = tauri::async_runtime::block_on(get_remote_access_status());
-            serde_json::to_value(status).map_err(|e| format!("Serialization failed: {e}"))
-        }
+        "get_remote_access_status" => val_json(query_remote_access_sync()),
         "set_tailscale_serve" => {
             let enabled = req_bool(&args, &["enabled"])?;
-            to_json(tauri::async_runtime::block_on(set_tailscale_serve(enabled)))
+            to_json(set_tailscale_serve_sync(enabled))
         }
-        "list_routines" => to_json(tauri::async_runtime::block_on(list_routines())),
+        "list_routines" => to_json(load_routines_sync()),
         "save_routine" => {
             let raw = args
                 .get("routine")
                 .cloned()
                 .ok_or_else(|| "Missing required argument: routine".to_string())?;
-            let routine: RoutineDocument =
-                serde_json::from_value(raw).map_err(|e| format!("Invalid routine payload: {e}"))?;
-            to_json(tauri::async_runtime::block_on(save_routine(routine)))
+            let routine: RoutineDocument = serde_json::from_value(raw)
+                .map_err(|e| format!("Invalid routine payload: {e}"))?;
+            to_json(save_routine_sync(routine))
         }
         "delete_routine" => {
             let id = req_str(&args, &["id"])?;
-            to_json(tauri::async_runtime::block_on(delete_routine(id)))
+            to_json(delete_routine_sync(id))
         }
         "get_routine_schedule" => {
             let routine_id = req_str(&args, &["routineId", "routine_id"])?;
-            to_json(tauri::async_runtime::block_on(get_routine_schedule(
-                routine_id,
-            )))
+            to_json(get_routine_schedule_sync(routine_id))
         }
         "sync_routine_schedule" => {
             let routine_id = req_str(&args, &["routineId", "routine_id"])?;
-            to_json(tauri::async_runtime::block_on(sync_routine_schedule(
-                routine_id,
-            )))
+            to_json(sync_routine_schedule_sync(routine_id))
         }
         "run_routine" => {
             let routine_id = req_str(&args, &["routineId", "routine_id"])?;
             to_json(start_routine_internal(
-                ctx.app.clone(),
-                &ctx.routines,
-                &ctx.runner,
+                ctx.core.events.clone(),
+                &ctx.core.routines,
+                &ctx.core.runner,
                 routine_id,
             ))
         }
-        "stop_routine" => to_json(stop_routine_internal(&ctx.routines, &ctx.runner)),
-        "get_active_routine" => {
-            let active = ctx.routines.active.lock().ok().and_then(|g| g.clone());
-            serde_json::to_value(active).map_err(|e| format!("Serialization failed: {e}"))
+        "stop_routine" => to_json(stop_routine_internal(&ctx.core.routines, &ctx.core.runner)),
+        "get_active_routine" => val_json(get_active_routine_sync(&ctx.core.routines)),
+        "recover_interrupted_overrides" => {
+            to_json(recover_interrupted_overrides_sync(&ctx.core.routines))
         }
-        "recover_interrupted_overrides" => to_json(tauri::async_runtime::block_on(
-            recover_interrupted_overrides_internal(&ctx.routines),
-        )),
-        "cancel_power_action" => to_json(cancel_power_action_internal(&ctx.routines)),
-        "execute_power_action_now" => to_json(execute_power_action_now_internal(&ctx.routines)),
+        "cancel_power_action" => to_json(cancel_power_action_internal(&ctx.core.routines)),
+        "execute_power_action_now" => to_json(execute_power_action_now_internal(&ctx.core.routines)),
         "set_discord_rpc" => {
             let enabled = req_bool(&args, &["enabled"])?;
             let client_id = opt_str(&args, &["clientId", "client_id"]);
@@ -755,8 +736,8 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
             let large_text = opt_str(&args, &["largeText", "large_text"]);
             let small_image = opt_str(&args, &["smallImage", "small_image"]);
             let small_text = opt_str(&args, &["smallText", "small_text"]);
-            to_json(tauri::async_runtime::block_on(set_discord_rpc_internal(
-                &ctx.discord_rpc,
+            to_json(set_discord_rpc_sync(
+                &ctx.core.discord_rpc,
                 enabled,
                 client_id,
                 details,
@@ -765,11 +746,9 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
                 large_text,
                 small_image,
                 small_text,
-            )))
+            ))
         }
-        "clear_discord_rpc" => to_json(tauri::async_runtime::block_on(
-            clear_discord_rpc_internal(&ctx.discord_rpc),
-        )),
+        "clear_discord_rpc" => to_json(clear_discord_rpc_sync(&ctx.core.discord_rpc)),
         // Desktop-window-only commands safely no-op in browser mode
         "set_minimize_to_tray" | "set_window_size_preset" | "set_process_low_priority" => {
             Ok(Value::Null)
@@ -808,19 +787,25 @@ fn handle_client(stream: TcpStream, ctx: BridgeContext) {
             "200 OK",
             &json!({
                 "ok": true,
-                "mode": if ctx.app.is_some() { "desktop-embedded" } else { "headless-bridge" }
+                "mode": if ctx.desktop_embedded { "desktop-embedded" } else { "headless-bridge" }
             }),
         );
         return;
     }
 
     if req.method == "GET" && req.path == "/api/events" {
-        handle_sse_stream(stream);
+        let rx = ctx.core.events.subscribe();
+        handle_sse_stream(stream, rx);
         return;
     }
 
     if (req.method == "GET" || req.method == "HEAD") && !req.path.starts_with("/api/") {
-        if serve_static_asset(&mut stream, &req.path, req.method == "HEAD", ctx.app.as_ref()) {
+        if serve_static_asset(
+            &mut stream,
+            &req.path,
+            req.method == "HEAD",
+            ctx.asset_resolver.as_ref(),
+        ) {
             return;
         }
     }
@@ -883,36 +868,25 @@ fn serve_loop(listener: TcpListener, ctx: BridgeContext) {
     }
 }
 
-/// Spawn the local loopback HTTP/SSE bridge alongside the normal Tauri GUI app.
+/// Spawn the local loopback HTTP/SSE bridge alongside a desktop GUI app (Tauri or GPUI).
 /// If port 1422 is already bound (e.g. headless bridge already running), this is a silent no-op.
-pub fn spawn_for_app(
-    app: AppHandle,
-    runner: RunnerState,
-    routines: RoutineState,
-    discord_rpc: DiscordRpcState,
-) {
+pub fn spawn_for_app(core: CoreServices, asset_resolver: Option<AssetResolverFn>) {
     thread::spawn(move || {
         let Ok(listener) = TcpListener::bind(BRIDGE_ADDR) else {
             return;
         };
         let ctx = BridgeContext {
-            app: Some(app),
-            runner,
-            routines,
-            discord_rpc,
+            core,
+            asset_resolver,
+            desktop_embedded: true,
         };
         serve_loop(listener, ctx);
     });
 }
 
-/// Run the standalone headless HTTP/SSE bridge without initializing WebView2.
+/// Run the standalone headless HTTP/SSE bridge without initializing any GUI.
 /// Invoked via `halcyon.exe --headless-bridge`.
-pub fn run_headless_server() {
-    let runner = RunnerState::default();
-    let routines = RoutineState::default();
-    let discord_rpc = DiscordRpcState::default();
-    recover_on_startup(&routines);
-
+pub fn run_headless_server(core: CoreServices) {
     let listener = match TcpListener::bind(BRIDGE_ADDR) {
         Ok(l) => l,
         Err(e) => {
@@ -923,10 +897,9 @@ pub fn run_headless_server() {
 
     println!("[Halcyon Bridge] Listening on http://{BRIDGE_ADDR} (loopback-only)");
     let ctx = BridgeContext {
-        app: None,
-        runner,
-        routines,
-        discord_rpc,
+        core,
+        asset_resolver: None,
+        desktop_embedded: false,
     };
     serve_loop(listener, ctx);
 }

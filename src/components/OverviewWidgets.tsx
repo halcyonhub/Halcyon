@@ -47,6 +47,7 @@ export type OverviewWidgetId =
   | "game_endfield"
   | "game_arknights"
   | "game_nikke"
+  | "game_morimens"
   | "stamina_tracker"
   | "endgame_tracker"
   | "daily_checkins"
@@ -83,6 +84,7 @@ export const GAME_WIDGET_TO_ID: Partial<Record<OverviewWidgetId, GameId>> = {
   game_endfield: "Endfield",
   game_arknights: "Arknights",
   game_nikke: "Nikke",
+  game_morimens: "Morimens",
 };
 
 export function gameIdToWidgetId(gameId: GameId): OverviewWidgetId {
@@ -91,6 +93,7 @@ export function gameIdToWidgetId(gameId: GameId): OverviewWidgetId {
   if (gameId === "Endfield") return "game_endfield";
   if (gameId === "Arknights") return "game_arknights";
   if (gameId === "Nikke") return "game_nikke";
+  if (gameId === "Morimens") return "game_morimens";
   return "game_zzz";
 }
 
@@ -174,8 +177,21 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     accent: "#d68496",
   },
   {
+    id: "game_morimens",
+    title: "Morimens",
+    description: "Launcher-only Morimens card with live Eremora Keeper summary and quick Play button.",
+    category: "Games & Stats",
+    defaultW: 2,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#8fb5b0",
+  },
+  {
     id: "stamina_tracker",
-    title: "Stamina, Resin & Sanity",
+    title: "Stamina, resin & sanity",
     description: "Live Resin, Trailblaze Power, Battery Charge, and Endfield/Arknights Sanity progress bars with recovery timers.",
     category: "Games & Stats",
     defaultW: 3,
@@ -188,7 +204,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   },
   {
     id: "endgame_tracker",
-    title: "Endgame & Resets",
+    title: "Endgame & resets",
     description: "Live Spiral Abyss, Imaginarium Theater, MoC, Pure Fiction, Apocalyptic Shadow, Shiyu, Deadly Assault & Annihilation clear progress and reset timers.",
     category: "Games & Stats",
     defaultW: 3,
@@ -201,7 +217,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   },
   {
     id: "daily_checkins",
-    title: "Daily Web Check-ins",
+    title: "Daily web check-ins",
     description: "One-click HoYoLAB (Genshin, Star Rail, ZZZ) and SKPort (Endfield) daily attendance claims.",
     category: "Games & Stats",
     defaultW: 3,
@@ -214,7 +230,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   },
   {
     id: "redeem_codes",
-    title: "Redeem Codes",
+    title: "Redeem codes",
     description: "Active livestream & promo codes with 1-click HoYoLAB redemption for Genshin, Star Rail, and ZZZ.",
     category: "Utilities",
     defaultW: 3,
@@ -227,7 +243,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   },
   {
     id: "pity_tracker",
-    title: "Banner Pity",
+    title: "Banner pity",
     description: "Live 5★ / S-Rank pity counts and 50/50 status synced from your local PC game webcache.",
     category: "Games & Stats",
     defaultW: 3,
@@ -240,7 +256,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   },
   {
     id: "quick_routines",
-    title: "Quick Routines",
+    title: "Quick routines",
     description: "One-click launch cards for your saved Visual Routines and weekly presets.",
     category: "Automation",
     defaultW: 3,
@@ -253,7 +269,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   },
   {
     id: "reset_countdowns",
-    title: "Server Reset Countdowns",
+    title: "Server resets",
     description: "Live countdowns to daily & weekly resets across Asia, America, and Europe servers.",
     category: "Utilities",
     defaultW: 3,
@@ -266,7 +282,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   },
   {
     id: "today_progress",
-    title: "Today's Completion",
+    title: "Today's completion",
     description: "At-a-glance daily completion ring, total automation time today, and per-game badges.",
     category: "Games & Stats",
     defaultW: 3,
@@ -279,7 +295,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   },
   {
     id: "bot_health",
-    title: "Bot Health & Updates",
+    title: "Bot health & updates",
     description: "Checks installed bots, runner script availability, and pending bot updates.",
     category: "Automation",
     defaultW: 3,
@@ -292,7 +308,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   },
   {
     id: "captures",
-    title: "Latest Completion Captures",
+    title: "Latest completion captures",
     description: "Most recent completion screenshots from Genshin, Star Rail, and ZZZ.",
     category: "Games & Stats",
     defaultW: 6,
@@ -305,7 +321,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   },
   {
     id: "recent_runs",
-    title: "Recent Runs",
+    title: "Recent runs",
     description: "History feed of your latest daily & routine executions with instant log access.",
     category: "Automation",
     defaultW: 6,
@@ -318,7 +334,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   },
   {
     id: "quick_notes",
-    title: "Farming Checklist & Notes",
+    title: "Farming checklist",
     description: "Quick persistent checklist for domains, weekly bosses, and banner pull goals.",
     category: "Utilities",
     defaultW: 3,
@@ -349,6 +365,7 @@ export function widgetIcon(id: OverviewWidgetId) {
     case "game_endfield":
     case "game_arknights":
     case "game_nikke":
+    case "game_morimens":
       return Gamepad2;
     case "stamina_tracker":
       return Sparkles;
@@ -423,7 +440,7 @@ export function AddWidgetModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="animate-modal-enter surface-card relative flex max-h-[82vh] w-full max-w-[680px] flex-col overflow-hidden rounded-2xl bg-[var(--bg-sidebar)] shadow-[0_24px_60px_rgba(0,0,0,0.55)]"
+        className="animate-modal-enter surface-card relative flex max-h-[82vh] w-full max-w-[680px] flex-col overflow-hidden rounded-2xl bg-[var(--bg-sidebar)] shadow-[var(--shadow-modal)]"
       >
         <DitherTexture
           variant="sidebar"
@@ -502,9 +519,9 @@ export function AddWidgetModal({
                         <div className="text-[13px] font-medium text-[var(--text-primary)] truncate">
                           {item.title}
                         </div>
-                        <div className="text-[10.5px] text-[var(--text-subtle)]">
-                          {item.category} ·{" "}
-                          <span className="font-mono-tech">
+                        <div className="mt-0.5 flex items-center gap-2 text-[10.5px] text-[var(--text-subtle)]">
+                          <span>{item.category}</span>
+                          <span className="font-mono-tech rounded bg-[var(--bg-surface)] px-1 py-0.25 text-[10px]">
                             {item.defaultW}×{item.defaultH}
                           </span>
                         </div>
@@ -515,7 +532,7 @@ export function AddWidgetModal({
                       className={cn(
                         "inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium border",
                         isAdded
-                          ? "border-[#82be90]/35 bg-[#82be90]/12 text-[#82be90]"
+                          ? "border-[var(--tone-success)]/35 bg-[var(--tone-success)]/12 text-[var(--tone-success)]"
                           : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] group-hover:border-[var(--border-strong)] group-hover:text-[var(--text-primary)]"
                       )}
                     >
@@ -580,7 +597,7 @@ export function StaminaTrackerWidget({
       <div className="surface-card rounded-xl p-4 flex flex-col justify-between h-full">
         <div className="flex items-center justify-between">
           <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-            Stamina &amp; Sanity
+            Stamina, resin &amp; sanity
           </h3>
         </div>
         <div className="my-4 text-center">
@@ -607,7 +624,7 @@ export function StaminaTrackerWidget({
       cur: notes.genshin.current_resin,
       max: notes.genshin.max_resin,
       eta: formatRecoveryEta(notes.genshin.resin_recovery_time),
-      extra: `${notes.genshin.finished_task_num}/${notes.genshin.total_task_num} comm.`,
+      extra: `${notes.genshin.finished_task_num}/${notes.genshin.total_task_num} tasks`,
     },
     notes?.star_rail && {
       id: "StarRail" as GameId,
@@ -615,7 +632,7 @@ export function StaminaTrackerWidget({
       cur: notes.star_rail.current_stamina,
       max: notes.star_rail.max_stamina,
       eta: formatRecoveryEta(notes.star_rail.stamina_recover_time),
-      extra: `${notes.star_rail.current_train_score}/${notes.star_rail.max_train_score} train`,
+      extra: `${notes.star_rail.current_train_score}/${notes.star_rail.max_train_score} training`,
     },
     notes?.zzz && {
       id: "ZenlessZoneZero" as GameId,
@@ -623,7 +640,7 @@ export function StaminaTrackerWidget({
       cur: notes.zzz.energy_current,
       max: notes.zzz.energy_max,
       eta: formatRecoveryEta(notes.zzz.energy_restore_sec),
-      extra: `${notes.zzz.vitality_current}/${notes.zzz.vitality_max} eng.`,
+      extra: `${notes.zzz.vitality_current}/${notes.zzz.vitality_max} daily`,
     },
     endfieldNotes?.note && {
       id: "Endfield" as GameId,
@@ -657,7 +674,7 @@ export function StaminaTrackerWidget({
     <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
       <div className="flex items-center justify-between mb-3 shrink-0">
         <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-          Stamina &amp; Resin
+          Stamina, resin &amp; sanity
         </h3>
         <button
           type="button"
@@ -684,7 +701,7 @@ export function StaminaTrackerWidget({
                   />
                   <span className="truncate">{meta.shortName}</span>
                   <span className="tabular-nums-ui text-[10.5px] font-normal text-[var(--text-subtle)] truncate">
-                    · {r.extra}
+                    {r.extra}
                   </span>
                 </span>
                 <span className="tabular-nums-ui shrink-0 text-[11px] text-[var(--text-secondary)]">
@@ -725,7 +742,7 @@ export function QuickRoutinesWidget({
         <div className="flex items-center gap-2">
           <Workflow className="h-3.5 w-3.5 text-[var(--text-muted)]" />
           <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-            Quick Routines
+            Quick routines
           </h3>
         </div>
         <button
@@ -768,16 +785,16 @@ export function QuickRoutinesWidget({
                       {r.name}
                     </span>
                     {r.isDefault && (
-                      <Star className="h-3 w-3 shrink-0 text-[#d6b46a] fill-[#d6b46a]" />
+                      <Star className="h-3 w-3 shrink-0 text-[var(--tone-warning)] fill-[var(--tone-warning)]" />
                     )}
                   </div>
                   <div className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-                    {gameCount} game{gameCount === 1 ? "" : "s"} ·{" "}
+                    {gameCount} game{gameCount === 1 ? "" : "s"},{" "}
                     {mode === "manual"
-                      ? "Manual"
+                      ? "manual"
                       : mode === "logon"
-                      ? "At sign-in"
-                      : `Daily ${time}`}
+                      ? "at sign-in"
+                      : `daily at ${time}`}
                   </div>
                 </div>
               </div>
@@ -934,7 +951,7 @@ export function ResetCountdownsWidget() {
         <div className="flex items-center gap-2">
           <Timer className="h-3.5 w-3.5 text-[var(--text-muted)]" />
           <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-            Server Resets
+            Server resets
           </h3>
         </div>
         <SegmentedControl
@@ -955,16 +972,22 @@ export function ResetCountdownsWidget() {
       {/* Flattened 2-column split separated by a quiet divider — no nested bordered boxes */}
       <div className="my-2 grid grid-cols-2 divide-x divide-[var(--border-hairline)] rounded-lg bg-[var(--bg-sidebar)]/70 py-3">
         <div className="px-3.5">
-          <div className="text-[11px] text-[var(--text-muted)]">
-            Daily reset · 04:00
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+            <span>Daily reset</span>
+            <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
+              04:00
+            </span>
           </div>
           <div className="mt-1 text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
             <RollingCounter value={daily} />
           </div>
         </div>
         <div className="px-3.5">
-          <div className="text-[11px] text-[var(--text-muted)]">
-            Weekly reset · Mon
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+            <span>Weekly reset</span>
+            <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
+              Mon
+            </span>
           </div>
           <div className="mt-1 text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
             <RollingCounter value={weekly} />
@@ -973,7 +996,7 @@ export function ResetCountdownsWidget() {
       </div>
 
       <div className="text-[11px] text-[var(--text-subtle)]">
-        Genshin, Star Rail, ZZZ &amp; Endfield · {info.label}
+        {info.label} servers — Genshin, Star Rail, ZZZ, Endfield
         {region === "asia" ? " (NIKKE matches)" : ""}
       </div>
     </div>
@@ -1022,7 +1045,7 @@ export function TodayProgressWidget({
         <div className="flex items-center gap-2">
           <CheckCircle2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
           <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-            Today&apos;s Completion
+            Today&apos;s completion
           </h3>
         </div>
         <span className="tabular-nums-ui text-[11.5px] text-[var(--text-muted)]">
@@ -1046,7 +1069,7 @@ export function TodayProgressWidget({
               cy="24"
               r="20"
               fill="none"
-              stroke="#82be90"
+              stroke="var(--tone-success)"
               strokeWidth="4"
               strokeLinecap="round"
               strokeDasharray={`${(pct / 100) * 125.6} 125.6`}
@@ -1076,9 +1099,9 @@ export function TodayProgressWidget({
                   className={cn(
                     "text-[11px]",
                     st?.ok
-                      ? "text-[#82be90]"
+                      ? "text-[var(--tone-success)]"
                       : st
-                      ? "text-[#d6b46a]"
+                      ? "text-[var(--tone-warning)]"
                       : "text-[var(--text-subtle)]"
                   )}
                 >
@@ -1110,7 +1133,7 @@ export function BotHealthWidget({
         <div className="flex items-center gap-2">
           <ShieldCheck className="h-3.5 w-3.5 text-[var(--text-muted)]" />
           <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-            Bot Health &amp; Updates
+            Bot health &amp; updates
           </h3>
         </div>
         <button
@@ -1144,10 +1167,10 @@ export function BotHealthWidget({
                 className={cn(
                   "text-[11px]",
                   !probe?.bot_detected
-                    ? "text-[#eba5ad]"
+                    ? "text-[var(--tone-error)]"
                     : upd?.update_available
-                    ? "text-[#d6b46a]"
-                    : "text-[#82be90]"
+                    ? "text-[var(--tone-warning)]"
+                    : "text-[var(--tone-success)]"
                 )}
               >
                 {!probe
@@ -1236,9 +1259,9 @@ export function QuickNotesWidget() {
             >
               <span
                 className={cn(
-                  "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors duration-140",
+                  "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors duration-150",
                   item.done
-                    ? "border-[#82be90] bg-[#82be90] text-[#131215]"
+                    ? "border-[var(--tone-success)] bg-[var(--tone-success)] text-[#131215]"
                     : "border-[var(--border-strong)] bg-[var(--bg-sidebar)] group-hover:border-[var(--text-muted)]"
                 )}
               >
@@ -1259,7 +1282,7 @@ export function QuickNotesWidget() {
               type="button"
               onClick={() => persist(items.filter((x) => x.id !== item.id))}
               aria-label="Remove item"
-              className="opacity-0 group-hover:opacity-100 text-[var(--text-subtle)] hover:text-[#eba5ad]"
+              className="opacity-0 group-hover:opacity-100 text-[var(--text-subtle)] hover:text-[var(--tone-error)]"
             >
               <Trash2 className="h-3 w-3" />
             </button>
@@ -1370,7 +1393,7 @@ export function DailyCheckinsWidget({
     <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
       <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <CalendarCheck className="h-3.5 w-3.5 text-[#82be90] shrink-0" />
+          <CalendarCheck className="h-3.5 w-3.5 text-[var(--tone-success)] shrink-0" />
           <h3 className="text-[13px] font-medium text-[var(--text-primary)] truncate">
             Daily web check-ins
           </h3>
@@ -1386,7 +1409,7 @@ export function DailyCheckinsWidget({
             <span>{claimingGame === "All" ? "Claiming..." : `Claim all (${pendingCount})`}</span>
           </button>
         ) : connectedRows.length > 0 && pendingCount === 0 ? (
-          <span className="inline-flex items-center gap-1 rounded-full bg-[#82be90]/12 px-2 py-0.5 text-[10.5px] font-medium text-[#82be90] shrink-0">
+          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-success)]/12 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-success)] shrink-0">
             <Check className="h-2.5 w-2.5" />
             <span>All claimed</span>
           </span>
@@ -1440,7 +1463,7 @@ export function DailyCheckinsWidget({
                 </div>
 
                 {row.signed ? (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-[#82be90] shrink-0">
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[var(--tone-success)] shrink-0">
                     <CheckCircle2 className="h-3 w-3" />
                     <span>Signed in</span>
                   </span>
@@ -1546,7 +1569,7 @@ export function EndgameTrackerWidget({
     <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
       <div className="flex items-center justify-between gap-2 mb-2.5 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <Trophy className="h-3.5 w-3.5 text-[#d6b46a] shrink-0" />
+          <Trophy className="h-3.5 w-3.5 text-[var(--tone-warning)] shrink-0" />
           <h3 className="text-[13px] font-medium text-[var(--text-primary)] truncate">
             Endgame &amp; resets
           </h3>
@@ -1602,17 +1625,17 @@ export function EndgameTrackerWidget({
                       {mode.name}
                     </span>
                   </div>
-                  <div className="mt-0.5 flex items-center gap-2 text-[10.5px] text-[var(--text-subtle)]">
+                  <div className="mt-0.5 flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-subtle)]">
                     <span className="truncate">{mode.detail}</span>
                     <span
                       className={cn(
                         "tabular-nums-ui shrink-0",
                         !mode.cleared && reset.urgent
-                          ? "text-[#d6b46a]"
+                          ? "text-[var(--tone-warning)]"
                           : "text-[var(--text-subtle)]"
                       )}
                     >
-                      · {reset.label}
+                      {reset.label}
                     </span>
                   </div>
                 </div>
@@ -1624,15 +1647,17 @@ export function EndgameTrackerWidget({
                       style={{
                         width: `${pct}%`,
                         backgroundColor: mode.cleared
-                          ? "#82be90"
-                          : meta?.accent ?? "#d6b46a",
+                          ? "var(--tone-success)"
+                          : meta?.accent ?? "var(--tone-warning)",
                       }}
                     />
                   </div>
                   <span
                     className={cn(
                       "tabular-nums-ui text-[11px] font-medium min-w-[66px] text-right",
-                      mode.cleared ? "text-[#82be90]" : "text-[var(--text-secondary)]"
+                      mode.cleared
+                        ? "text-[var(--tone-success)]"
+                        : "text-[var(--text-secondary)]"
                     )}
                   >
                     {mode.progress_label}

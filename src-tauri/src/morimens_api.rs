@@ -1,0 +1,1062 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::runner::hidden_cmd;
+
+const EREMORA_BASE: &str = "https://eremora.com";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MorimensAccount {
+    pub uid: String,
+    pub name: String,
+    pub level: i64,
+    pub note: String,
+    pub avatar_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MorimensStatus {
+    pub connected: bool,
+    pub account: Option<MorimensAccount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MorimensTalent {
+    pub kind: String,
+    pub level: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MorimensEnlightenmentNode {
+    pub name: String,
+    pub desc: String,
+    pub unlocked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MorimensCardSlot {
+    pub name: String,
+    pub cost: Option<i64>,
+    pub level: i64,
+    pub desc: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MorimensAwakener {
+    pub id: i64,
+    pub name: String,
+    pub level: i64,
+    pub potency_level: i64,
+    pub rarity: String,
+    pub realm: String,
+    pub role: String,
+    pub image_url: String,
+    pub mini_url: String,
+    pub enlight_unlocked: i64,
+    pub enlight_total: i64,
+    pub talents: Vec<MorimensTalent>,
+    pub enlightenment: Vec<MorimensEnlightenmentNode>,
+    pub cards: Vec<MorimensCardSlot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MorimensStatEntry {
+    pub key: String,
+    pub label: String,
+    pub value: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MorimensStoryProgress {
+    pub key: String,
+    pub label: String,
+    pub code: String,
+    pub stage: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MorimensChallengeStage {
+    pub name: String,
+    pub score: i64,
+    pub rec_level: Option<i64>,
+    pub keeper_skill: String,
+    pub team: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MorimensChallengeCycle {
+    pub id: String,
+    pub name: String,
+    pub subtitle: String,
+    pub period: Option<i64>,
+    pub end_time: i64,
+    pub ends_in: i64,
+    pub career_best: Option<i64>,
+    pub latest_score: Option<i64>,
+    pub latest_stages: Option<i64>,
+    pub latest_label: String,
+    pub keeper_skill: String,
+    pub latest_team: Vec<String>,
+    pub stages: Vec<MorimensChallengeStage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MorimensProfile {
+    pub uid: String,
+    pub name: String,
+    pub raw_name: String,
+    pub name_color: Option<String>,
+    pub level: i64,
+    pub note: String,
+    pub birthday: String,
+    pub collection_count: i64,
+    pub last_online: i64,
+    pub avatar_name: String,
+    pub avatar_url: String,
+    pub frame_name: String,
+    pub frame_url: String,
+    pub likes: i64,
+    pub visitors: i64,
+    pub following: i64,
+    pub assists: i64,
+    pub followers: i64,
+    pub showcase: Option<MorimensAwakener>,
+    pub teams: Vec<MorimensAwakener>,
+    pub stats: Vec<MorimensStatEntry>,
+    pub extra_progress: Vec<MorimensStatEntry>,
+    pub story: Vec<MorimensStoryProgress>,
+    pub challenges: Vec<MorimensChallengeCycle>,
+    #[serde(default)]
+    pub team_avatars: HashMap<String, String>,
+    pub eremora_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MorimensNotesResponse {
+    pub connected: bool,
+    pub fetched_at: String,
+    pub profile: Option<MorimensProfile>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct StoredMorimens {
+    uid: String,
+    account: Option<MorimensAccount>,
+}
+
+fn config_path() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
+    PathBuf::from(base).join("Halcyon").join("morimens.json")
+}
+
+fn load_stored() -> StoredMorimens {
+    let path = config_path();
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_stored(data: &StoredMorimens) -> Result<(), String> {
+    let path = config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Could not create config dir: {e}"))?;
+    }
+    let text = serde_json::to_string_pretty(data)
+        .map_err(|e| format!("Failed to serialize Morimens config: {e}"))?;
+    fs::write(path, text).map_err(|e| format!("Failed to write Morimens config: {e}"))
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Accept either a raw UID ("101498467") or an Eremora profile URL ("https://eremora.com/u/101498467").
+pub fn extract_morimens_uid(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter your Morimens UID or paste an eremora.com/u/<uid> link.".to_string());
+    }
+    // Check for /u/<digits> first
+    if let Some(pos) = trimmed.find("/u/") {
+        let after = &trimmed[pos + 3..];
+        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.len() >= 5 {
+            return Ok(digits);
+        }
+    }
+    let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() < 5 || digits.len() > 16 {
+        return Err(
+            "Invalid Morimens UID. Enter your numeric in-game UID (e.g. 101498467) or an eremora.com profile URL."
+                .to_string(),
+        );
+    }
+    Ok(digits)
+}
+
+/// Strip Unity rich-text tags like `<#f9b>Lilith` or `<color=#ff99bb>Lilith</color>`.
+/// Also returns the first hex color found if valid (normalized to `#RRGGBB`).
+pub fn strip_unity_rich_text(raw: &str) -> (String, Option<String>) {
+    let mut clean = String::with_capacity(raw.len());
+    let mut color: Option<String> = None;
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0;
+
+    while i < chars.len() {
+        if chars[i] == '<' {
+            if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == '>') {
+                let tag: String = chars[i + 1..i + 1 + rel_end].iter().collect();
+                let t = tag.trim();
+                if color.is_none() {
+                    let hex_candidate = t
+                        .strip_prefix('#')
+                        .or_else(|| t.strip_prefix("color=#"))
+                        .or_else(|| t.strip_prefix("COLOR=#"));
+                    if let Some(hex) = hex_candidate {
+                        let hex = hex.trim();
+                        if hex.len() == 3 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                            let h: Vec<char> = hex.chars().collect();
+                            color = Some(format!(
+                                "#{}{}{}{}{}{}",
+                                h[0], h[0], h[1], h[1], h[2], h[2]
+                            ));
+                        } else if (hex.len() == 6 || hex.len() == 8)
+                            && hex.chars().all(|c| c.is_ascii_hexdigit())
+                        {
+                            color = Some(format!("#{}", &hex[..6]));
+                        }
+                    }
+                }
+                i += rel_end + 2;
+                continue;
+            }
+        }
+        clean.push(chars[i]);
+        i += 1;
+    }
+
+    let final_name = clean.trim().to_string();
+    (
+        if final_name.is_empty() {
+            raw.trim().to_string()
+        } else {
+            final_name
+        },
+        color,
+    )
+}
+
+/// Unflatten a SvelteKit `devalue` array (`nodes[i].data`) into standard JSON `Value`.
+pub fn unflatten_devalue(pool: &[Value]) -> Value {
+    if pool.is_empty() {
+        return Value::Null;
+    }
+    unflatten_idx(pool, 0, 0)
+}
+
+fn unflatten_idx(pool: &[Value], idx: i64, depth: usize) -> Value {
+    if depth > 28 || idx < 0 {
+        return Value::Null;
+    }
+    let Some(slot) = pool.get(idx as usize) else {
+        return Value::Null;
+    };
+    match slot {
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => slot.clone(),
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                if let Some(n) = item.as_i64() {
+                    out.push(unflatten_idx(pool, n, depth + 1));
+                } else {
+                    out.push(item.clone());
+                }
+            }
+            Value::Array(out)
+        }
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                let resolved = if let Some(n) = v.as_i64() {
+                    unflatten_idx(pool, n, depth + 1)
+                } else {
+                    v.clone()
+                };
+                out.insert(k.clone(), resolved);
+            }
+            Value::Object(out)
+        }
+    }
+}
+
+fn json_i64(val: Option<&Value>) -> i64 {
+    match val {
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .or_else(|| n.as_f64().map(|f| f as i64))
+            .unwrap_or(0),
+        Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn json_opt_i64(val: Option<&Value>) -> Option<i64> {
+    match val {
+        Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+fn json_str(val: Option<&Value>) -> String {
+    match val {
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn resolve_media_url(media_base: &str, rel: &str) -> String {
+    let trimmed = rel.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return trimmed.to_string();
+    }
+    let base = media_base.trim_end_matches('/');
+    let path = trimmed.trim_start_matches('/');
+    if base.is_empty() {
+        String::new()
+    } else {
+        format!("{base}/{path}")
+    }
+}
+
+fn http_get_text(url: &str, timeout_secs: &str) -> Result<String, String> {
+    let out = hidden_cmd("curl.exe")
+        .args([
+            "-sSL",
+            "--max-time",
+            timeout_secs,
+            "-H",
+            "Accept: application/json, text/plain, */*",
+            "-H",
+            "Referer: https://eremora.com/",
+            "-H",
+            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "-w",
+            "\n__HALCYON_HTTP_STATUS__:%{http_code}",
+            url,
+        ])
+        .output()
+        .map_err(|e| format!("Failed to reach Eremora: {e}"))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "Network error contacting Eremora.".to_string()
+        } else {
+            format!("Eremora network error: {stderr}")
+        });
+    }
+
+    let raw = String::from_utf8_lossy(&out.stdout).to_string();
+    let (body, status_code) = match raw.rsplit_once("\n__HALCYON_HTTP_STATUS__:") {
+        Some((b, code)) => (b.trim().to_string(), code.trim().parse::<u16>().unwrap_or(0)),
+        None => (raw.trim().to_string(), 200),
+    };
+
+    if status_code == 404 {
+        return Err("Morimens UID not found on Eremora. Double-check your in-game UID.".to_string());
+    }
+    if status_code >= 400 {
+        return Err(format!("Eremora returned HTTP {status_code}. Try again shortly."));
+    }
+    if body.is_empty() {
+        return Err("Empty response from Eremora.".to_string());
+    }
+    Ok(body)
+}
+
+fn parse_awakener(v: &Value, media_base: &str) -> Option<MorimensAwakener> {
+    let awaker = v.get("awaker")?;
+    if awaker.is_null() {
+        return None;
+    }
+    let name = json_str(awaker.get("name"));
+    if name.is_empty() {
+        return None;
+    }
+    let id = json_i64(awaker.get("id"));
+    let level = json_i64(v.get("level"));
+    let potency_level = json_i64(v.get("potency_level"));
+    let rarity = json_str(awaker.get("rarity"));
+    let realm = json_str(awaker.pointer("/realm/name"));
+    let role = json_str(awaker.get("role"));
+    let image_url = resolve_media_url(media_base, &json_str(awaker.get("image")));
+    let mini_url = resolve_media_url(media_base, &json_str(awaker.get("mini")));
+
+    let talents: Vec<MorimensTalent> = v
+        .get("talents")
+        .and_then(|t| t.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let kind = json_str(item.get("kind"));
+                    if kind.is_empty() {
+                        return None;
+                    }
+                    Some(MorimensTalent {
+                        kind,
+                        level: json_i64(item.get("lv")),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let enlightenment: Vec<MorimensEnlightenmentNode> = v
+        .get("enlightenment")
+        .and_then(|e| e.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let ename = json_str(item.get("name"));
+                    if ename.is_empty() {
+                        return None;
+                    }
+                    Some(MorimensEnlightenmentNode {
+                        name: ename,
+                        desc: json_str(item.get("desc")),
+                        unlocked: item
+                            .get("unlocked")
+                            .and_then(|b| b.as_bool())
+                            .unwrap_or(false),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let enlight_unlocked = enlightenment.iter().filter(|e| e.unlocked).count() as i64;
+    let enlight_total = enlightenment.len() as i64;
+
+    let cards: Vec<MorimensCardSlot> = v
+        .get("slots")
+        .and_then(|s| s.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let cname = json_str(item.get("name"));
+                    if cname.is_empty() {
+                        return None;
+                    }
+                    Some(MorimensCardSlot {
+                        name: cname,
+                        cost: json_opt_i64(item.get("cost")),
+                        level: json_i64(item.get("level")),
+                        desc: json_str(item.get("desc")),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Some(MorimensAwakener {
+        id,
+        name,
+        level,
+        potency_level,
+        rarity,
+        realm,
+        role,
+        image_url,
+        mini_url,
+        enlight_unlocked,
+        enlight_total,
+        talents,
+        enlightenment,
+        cards,
+    })
+}
+
+fn pool_field_idx(pool: &[Value], obj_idx: i64, key: &str) -> Option<i64> {
+    if obj_idx < 0 {
+        return None;
+    }
+    pool.get(obj_idx as usize)?
+        .as_object()?
+        .get(key)?
+        .as_i64()
+}
+
+fn fetch_challenge_details(uid: &str) -> Option<Value> {
+    // /challenges/pdive/__data.json returns NDJSON whose chunk includes both `abyss` (D-Zone) and `daily` (Phantasmal Dive).
+    // Walk directly to `data.profile.challenges` in the devalue pool so we skip unflattening the huge `dzoneCatalog`.
+    let url = format!("{EREMORA_BASE}/u/{uid}/challenges/pdive/__data.json");
+    let raw = http_get_text(&url, "10").ok()?;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+            if parsed.get("type").and_then(|t| t.as_str()) == Some("chunk") {
+                if let Some(pool) = parsed.get("data").and_then(|d| d.as_array()) {
+                    let data_idx = pool_field_idx(pool, 0, "data")?;
+                    let profile_idx = pool_field_idx(pool, data_idx, "profile")?;
+                    let challenges_idx = pool_field_idx(pool, profile_idx, "challenges")?;
+                    return Some(unflatten_idx(pool, challenges_idx, 0));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn fetch_profile_from_eremora(uid: &str) -> Result<(MorimensAccount, MorimensProfile), String> {
+    let url = format!("{EREMORA_BASE}/u/{uid}/__data.json");
+    let raw = http_get_text(&url, "15")?;
+
+    // SvelteKit __data.json may be single JSON or NDJSON; first line is the primary data payload
+    let first_line = raw.lines().next().unwrap_or(&raw).trim();
+    let root: Value = serde_json::from_str(first_line)
+        .map_err(|e| format!("Unexpected response format from Eremora: {e}"))?;
+
+    let nodes = root
+        .get("nodes")
+        .and_then(|n| n.as_array())
+        .ok_or_else(|| "Eremora returned no profile data nodes.".to_string())?;
+
+    let media_base = nodes
+        .first()
+        .and_then(|n| n.get("data"))
+        .and_then(|d| d.as_array())
+        .map(|pool| {
+            let v = unflatten_devalue(pool);
+            json_str(v.get("mediaBase"))
+        })
+        .unwrap_or_default();
+
+    let page_node = nodes
+        .get(1)
+        .ok_or_else(|| "Morimens profile node missing from Eremora response.".to_string())?;
+
+    if page_node.get("type").and_then(|t| t.as_str()) == Some("error") {
+        return Err("Morimens UID not found on Eremora. Double-check your in-game UID.".to_string());
+    }
+
+    let pool = page_node
+        .get("data")
+        .and_then(|d| d.as_array())
+        .ok_or_else(|| "Morimens profile data missing from Eremora.".to_string())?;
+
+    let data = unflatten_devalue(pool);
+    let profile_val = data
+        .get("profile")
+        .filter(|v| !v.is_null())
+        .ok_or_else(|| "Morimens account not found on Eremora.".to_string())?;
+
+    let header = profile_val
+        .get("header")
+        .filter(|v| !v.is_null())
+        .ok_or_else(|| "Morimens profile header is unavailable for this UID.".to_string())?;
+
+    let resolved_uid = {
+        let s = json_str(header.get("uid"));
+        if s.is_empty() {
+            uid.to_string()
+        } else {
+            s
+        }
+    };
+    let raw_name = json_str(header.get("name"));
+    let (clean_name, name_color) = strip_unity_rich_text(&raw_name);
+    let level = json_i64(header.get("level"));
+    let note = json_str(header.get("note"));
+    let birthday = json_str(header.get("birthday"));
+    let collection_count = json_i64(header.get("collection_count"));
+    let last_online = json_i64(header.get("last_online"));
+
+    let avatar_name = json_str(header.pointer("/avatar/name"));
+    let avatar_url = resolve_media_url(&media_base, &json_str(header.pointer("/avatar/image")));
+    let frame_name = json_str(header.pointer("/frame/name"));
+    let frame_url = resolve_media_url(&media_base, &json_str(header.pointer("/frame/image")));
+
+    let counts = profile_val.get("counts").unwrap_or(&Value::Null);
+    let likes = json_i64(counts.get("good"));
+    let visitors = json_i64(counts.get("visiters"));
+    let following = json_i64(counts.get("attention"));
+    let assists = json_i64(counts.get("assist"));
+    let followers = json_i64(counts.get("followers"));
+
+    let showcase = profile_val
+        .get("showcase")
+        .and_then(|s| parse_awakener(s, &media_base));
+
+    let teams: Vec<MorimensAwakener> = profile_val
+        .get("teams")
+        .and_then(|t| t.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| parse_awakener(item, &media_base))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let progression = profile_val.get("progression").unwrap_or(&Value::Null);
+    let stats: Vec<MorimensStatEntry> = progression
+        .get("stats")
+        .and_then(|s| s.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let key = json_str(item.get("key"));
+                    let label = json_str(item.get("label"));
+                    if label.is_empty() {
+                        return None;
+                    }
+                    Some(MorimensStatEntry {
+                        key,
+                        label,
+                        value: json_i64(item.get("value")),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let story: Vec<MorimensStoryProgress> = progression
+        .get("story")
+        .and_then(|s| s.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let label = json_str(item.get("label"));
+                    let code = json_str(item.get("code"));
+                    if label.is_empty() && code.is_empty() {
+                        return None;
+                    }
+                    Some(MorimensStoryProgress {
+                        key: json_str(item.get("key")),
+                        label,
+                        code,
+                        stage: json_str(item.get("stage")),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Extended career records from `progression.raw` (extra details beyond in-game profile)
+    let raw_prog = progression.get("raw").unwrap_or(&Value::Null);
+    let extra_defs: &[(&str, &str)] = &[
+        ("RailWayLv", "Hectic Skybound Rail Lv"),
+        ("DreamDiveLevel", "Dream Dive Lv"),
+        ("DarkRealm", "Dark Realm"),
+        ("ConsciousDive", "Conscious Dive"),
+        ("PropagationFrenzy", "Propagation Frenzy"),
+        ("DreamWorld", "Dream World"),
+        ("TrialPlay", "Trial Play Clears"),
+        ("LargeSubplot", "Large Subplots"),
+        ("LargeSubplotHard", "Large Subplots (Hard)"),
+        ("SmallSubplot", "Small Subplots"),
+        ("SmallSubplotHard", "Small Subplots (Hard)"),
+        ("SpecialTaskRecord", "Special Tasks"),
+        ("MultiDimensionLink", "Multi-Dimension Link"),
+    ];
+    let mut extra_progress: Vec<MorimensStatEntry> = Vec::new();
+    for &(key, label) in extra_defs {
+        if let Some(val) = json_opt_i64(raw_prog.get(key)) {
+            if val > 0 {
+                extra_progress.push(MorimensStatEntry {
+                    key: key.to_string(),
+                    label: label.to_string(),
+                    value: val,
+                });
+            }
+        }
+    }
+
+    let stat_lookup: HashMap<String, i64> = stats
+        .iter()
+        .map(|s| (s.key.clone(), s.value))
+        .collect();
+
+    // Best-effort fetch of latest D-Zone + Phantasmal Dive challenge runs
+    let challenge_details = fetch_challenge_details(&resolved_uid);
+    let schedule = data.get("challengeSchedule").unwrap_or(&Value::Null);
+
+    let mut challenges: Vec<MorimensChallengeCycle> = Vec::new();
+
+    // 1. D-Zone (Dissoluted Abyss)
+    let dzone_sched = schedule.get("dzone").unwrap_or(&Value::Null);
+    let latest_abyss = challenge_details
+        .as_ref()
+        .and_then(|c| c.get("abyss"))
+        .and_then(|a| a.as_array())
+        .and_then(|arr| arr.first());
+
+    let mut team_avatars: HashMap<String, String> = HashMap::new();
+    let mut record_avatar = |name: &str, url: &str| {
+        let key = name.trim().to_lowercase();
+        if !key.is_empty() && !url.is_empty() {
+            team_avatars.entry(key).or_insert_with(|| url.to_string());
+        }
+    };
+    if let Some(ref s) = showcase {
+        record_avatar(&s.name, &s.mini_url);
+    }
+    for t in &teams {
+        record_avatar(&t.name, &t.mini_url);
+    }
+
+    let mut dzone_stages: Vec<MorimensChallengeStage> = Vec::new();
+    let mut dzone_latest_team: Vec<String> = Vec::new();
+    let mut dzone_keeper = String::new();
+    if let Some(abyss) = latest_abyss {
+        if let Some(stage_arr) = abyss.get("stages").and_then(|s| s.as_array()) {
+            for st in stage_arr {
+                let sname = json_str(st.pointer("/stage/name"));
+                let score = json_i64(st.get("score"));
+                let rec_level = json_opt_i64(st.pointer("/stage/rec_level"));
+                let keeper_skill = json_str(st.pointer("/team/keeper_skill/name"));
+                let team: Vec<String> = st
+                    .pointer("/team/awakers")
+                    .and_then(|a| a.as_array())
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|x| {
+                                let n = json_str(x.pointer("/awaker/name"));
+                                if n.is_empty() {
+                                    return None;
+                                }
+                                let mini = resolve_media_url(
+                                    &media_base,
+                                    &json_str(x.pointer("/awaker/mini")),
+                                );
+                                record_avatar(&n, &mini);
+                                Some(n)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if dzone_latest_team.is_empty() && !team.is_empty() {
+                    dzone_latest_team = team.clone();
+                    dzone_keeper = keeper_skill.clone();
+                }
+                dzone_stages.push(MorimensChallengeStage {
+                    name: sname,
+                    score,
+                    rec_level,
+                    keeper_skill,
+                    team,
+                });
+            }
+        }
+    }
+
+    let dzone_period = json_opt_i64(dzone_sched.get("period"));
+    let dzone_name = {
+        let n = json_str(dzone_sched.get("name"));
+        if n.is_empty() {
+            "Dissoluted Abyss".to_string()
+        } else {
+            n
+        }
+    };
+    let latest_abyss_period = latest_abyss.and_then(|a| json_opt_i64(a.pointer("/activity/period")));
+    challenges.push(MorimensChallengeCycle {
+        id: "dzone".to_string(),
+        name: "D-Zone".to_string(),
+        subtitle: match dzone_period {
+            Some(p) => format!("{dzone_name} · Period #{p}"),
+            None => dzone_name,
+        },
+        period: dzone_period,
+        end_time: json_i64(dzone_sched.get("end")),
+        ends_in: json_i64(dzone_sched.get("ends_in")),
+        career_best: stat_lookup.get("AbyssChallengeLifeMaxScore").copied(),
+        latest_score: latest_abyss.and_then(|a| json_opt_i64(a.get("max_score"))),
+        latest_stages: latest_abyss.and_then(|a| json_opt_i64(a.get("stage_count"))),
+        latest_label: match latest_abyss_period {
+            Some(p) => format!("Period #{p}"),
+            None => String::new(),
+        },
+        keeper_skill: dzone_keeper,
+        latest_team: dzone_latest_team,
+        stages: dzone_stages,
+    });
+
+    // 2. Phantasmal Dive (Daily)
+    let daily_sched = schedule.get("daily").unwrap_or(&Value::Null);
+    let latest_daily = challenge_details
+        .as_ref()
+        .and_then(|c| c.get("daily"))
+        .and_then(|d| d.as_array())
+        .and_then(|arr| arr.first());
+    let pdive_team: Vec<String> = latest_daily
+        .and_then(|d| d.pointer("/team/awakers"))
+        .and_then(|a| a.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|x| {
+                    let n = json_str(x.pointer("/awaker/name"));
+                    if n.is_empty() {
+                        return None;
+                    }
+                    let mini = resolve_media_url(
+                        &media_base,
+                        &json_str(x.pointer("/awaker/mini")),
+                    );
+                    record_avatar(&n, &mini);
+                    Some(n)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let pdive_keeper = latest_daily
+        .map(|d| json_str(d.pointer("/team/keeper_skill/name")))
+        .unwrap_or_default();
+    let pdive_season = latest_daily
+        .map(|d| json_str(d.get("season_name")))
+        .unwrap_or_default();
+
+    challenges.push(MorimensChallengeCycle {
+        id: "pdive".to_string(),
+        name: "Phantasmal Dive".to_string(),
+        subtitle: if pdive_season.is_empty() {
+            "Rotating seasonal dive".to_string()
+        } else {
+            pdive_season.clone()
+        },
+        period: latest_daily.and_then(|d| json_opt_i64(d.get("season_ordinal"))),
+        end_time: json_i64(daily_sched.get("end")),
+        ends_in: json_i64(daily_sched.get("ends_in")),
+        career_best: stat_lookup.get("DailyChallengeLifeMaxScore").copied(),
+        latest_score: None,
+        latest_stages: None,
+        latest_label: pdive_season,
+        keeper_skill: pdive_keeper,
+        latest_team: pdive_team,
+        stages: Vec::new(),
+    });
+
+    // 3. Hectic Skybound Rail
+    let rail_sched = schedule.get("railway").unwrap_or(&Value::Null);
+    challenges.push(MorimensChallengeCycle {
+        id: "railway".to_string(),
+        name: "Hectic Skybound Rail".to_string(),
+        subtitle: "Endgame rail expedition".to_string(),
+        period: json_opt_i64(rail_sched.get("period")),
+        end_time: json_i64(rail_sched.get("end")),
+        ends_in: json_i64(rail_sched.get("ends_in")),
+        career_best: json_opt_i64(raw_prog.get("RailWayLv")).filter(|&v| v > 0),
+        latest_score: None,
+        latest_stages: None,
+        latest_label: String::new(),
+        keeper_skill: String::new(),
+        latest_team: Vec::new(),
+        stages: Vec::new(),
+    });
+
+    let account = MorimensAccount {
+        uid: resolved_uid.clone(),
+        name: clean_name.clone(),
+        level,
+        note: note.clone(),
+        avatar_url: avatar_url.clone(),
+    };
+
+    let profile = MorimensProfile {
+        uid: resolved_uid.clone(),
+        name: clean_name,
+        raw_name,
+        name_color,
+        level,
+        note,
+        birthday,
+        collection_count,
+        last_online,
+        avatar_name,
+        avatar_url,
+        frame_name,
+        frame_url,
+        likes,
+        visitors,
+        following,
+        assists,
+        followers,
+        showcase,
+        teams,
+        stats,
+        extra_progress,
+        story,
+        challenges,
+        team_avatars,
+        eremora_url: format!("{EREMORA_BASE}/u/{resolved_uid}"),
+    };
+
+    Ok((account, profile))
+}
+
+pub fn get_morimens_status_sync() -> MorimensStatus {
+    let stored = load_stored();
+    if stored.uid.trim().is_empty() {
+        return MorimensStatus {
+            connected: false,
+            account: None,
+        };
+    }
+    MorimensStatus {
+        connected: true,
+        account: stored.account,
+    }
+}
+
+pub fn save_morimens_uid_sync(raw_uid: String) -> Result<MorimensStatus, String> {
+    let uid = extract_morimens_uid(&raw_uid)?;
+    let (account, _profile) = fetch_profile_from_eremora(&uid)?;
+    let stored = StoredMorimens {
+        uid,
+        account: Some(account.clone()),
+    };
+    save_stored(&stored)?;
+    Ok(MorimensStatus {
+        connected: true,
+        account: Some(account),
+    })
+}
+
+pub fn disconnect_morimens_sync() -> Result<(), String> {
+    let path = config_path();
+    if path.exists() {
+        fs::remove_file(path).map_err(|e| format!("Could not remove Morimens config: {e}"))?;
+    }
+    Ok(())
+}
+
+pub fn fetch_morimens_profile_sync() -> MorimensNotesResponse {
+    let mut stored = load_stored();
+    if stored.uid.trim().is_empty() {
+        return MorimensNotesResponse {
+            connected: false,
+            fetched_at: String::new(),
+            profile: None,
+            error: None,
+        };
+    }
+
+    match fetch_profile_from_eremora(&stored.uid) {
+        Ok((account, profile)) => {
+            stored.account = Some(account);
+            let _ = save_stored(&stored);
+            MorimensNotesResponse {
+                connected: true,
+                fetched_at: now_unix_secs().to_string(),
+                profile: Some(profile),
+                error: None,
+            }
+        }
+        Err(err) => MorimensNotesResponse {
+            connected: true,
+            fetched_at: now_unix_secs().to_string(),
+            profile: None,
+            error: Some(err),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn extracts_uid_from_plain_or_url() {
+        assert_eq!(extract_morimens_uid("101498467").unwrap(), "101498467");
+        assert_eq!(
+            extract_morimens_uid("https://eremora.com/u/101498467").unwrap(),
+            "101498467"
+        );
+        assert_eq!(
+            extract_morimens_uid("https://eremora.com/u/101498467/challenges/dzone").unwrap(),
+            "101498467"
+        );
+        assert!(extract_morimens_uid("abc").is_err());
+    }
+
+    #[test]
+    fn strips_unity_color_tags() {
+        let (name, color) = strip_unity_rich_text("<#f9b>Lilith");
+        assert_eq!(name, "Lilith");
+        assert_eq!(color.as_deref(), Some("#ff99bb"));
+
+        let (name2, color2) = strip_unity_rich_text("<color=#a696d6>Keeper</color>");
+        assert_eq!(name2, "Keeper");
+        assert_eq!(color2.as_deref(), Some("#a696d6"));
+    }
+
+    #[test]
+    fn unflattens_sveltekit_devalue_pool() {
+        let pool = vec![
+            json!({"uid": 1, "header": 2}),
+            json!(101498467),
+            json!({"name": 3, "tags": 4, "missing": -1}),
+            json!("Lilith"),
+            json!([5, 6]),
+            json!("Chaos"),
+            json!("SSR"),
+        ];
+        let val = unflatten_devalue(&pool);
+        assert_eq!(val["uid"], json!(101498467));
+        assert_eq!(val["header"]["name"], json!("Lilith"));
+        assert_eq!(val["header"]["tags"], json!(["Chaos", "SSR"]));
+        assert!(val["header"]["missing"].is_null());
+    }
+
+    #[test]
+    #[ignore]
+    fn live_fetch_eremora_sample_profile() {
+        let (acct, prof) = fetch_profile_from_eremora("101498467").expect("fetch sample profile");
+        println!(
+            "Account: {} (Lv. {}, UID {}, color={:?})",
+            acct.name, acct.level, acct.uid, prof.name_color
+        );
+        println!(
+            "Showcase: {:?} | Teams: {} | Stats: {} | Extra: {} | Story: {} | Challenges: {}",
+            prof.showcase.as_ref().map(|s| (&s.name, s.level, s.potency_level)),
+            prof.teams.len(),
+            prof.stats.len(),
+            prof.extra_progress.len(),
+            prof.story.len(),
+            prof.challenges.len(),
+        );
+        for c in &prof.challenges {
+            println!(
+                "  Challenge {}: best={:?} latest={:?} stages={} team={:?}",
+                c.name,
+                c.career_best,
+                c.latest_score,
+                c.stages.len(),
+                c.latest_team
+            );
+        }
+        assert_eq!(acct.uid, "101498467");
+        assert_eq!(acct.name, "Lilith");
+        assert!(!prof.teams.is_empty());
+        assert!(!prof.stats.is_empty());
+        assert!(!prof.story.is_empty());
+        assert_eq!(prof.challenges.len(), 3);
+    }
+}

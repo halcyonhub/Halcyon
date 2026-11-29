@@ -11,7 +11,8 @@ export type GameId =
   | "ZenlessZoneZero"
   | "Endfield"
   | "Arknights"
-  | "Nikke";
+  | "Nikke"
+  | "Morimens";
 
 export interface GameMeta {
   id: GameId;
@@ -21,6 +22,7 @@ export interface GameMeta {
   accent: string;
   accentSoft: string;
   tagline: string;
+  launcherOnly?: boolean;
 }
 
 export const GAMES: Record<GameId, GameMeta> = {
@@ -78,6 +80,16 @@ export const GAMES: Record<GameId, GameMeta> = {
     accentSoft: "rgba(207, 125, 132, 0.14)",
     tagline: "Outpost dispatch, Advise, Simulation Room, Tribe Tower, and Arena",
   },
+  Morimens: {
+    id: "Morimens",
+    name: "Morimens",
+    shortName: "Morimens",
+    botName: "Launcher only",
+    accent: "#8fb5b0",
+    accentSoft: "rgba(143, 181, 176, 0.14)",
+    tagline: "Direct game launcher & live Eremora account profile viewer",
+    launcherOnly: true,
+  },
 };
 
 export const GAME_LIST: GameMeta[] = [
@@ -87,7 +99,12 @@ export const GAME_LIST: GameMeta[] = [
   GAMES.Endfield,
   GAMES.Arknights,
   GAMES.Nikke,
+  GAMES.Morimens,
 ];
+
+export const AUTOMATED_GAME_LIST: GameMeta[] = GAME_LIST.filter(
+  (g) => !g.launcherOnly
+);
 
 export type ComingSoonGameId = "FateGrandOrder" | "WutheringWaves";
 
@@ -163,6 +180,7 @@ export const SIDEBAR_GAME_ASCII: Record<GameId | ComingSoonGameId, string> = {
   FateGrandOrder: "⊹ ✧ ❖ ✧ ⊹ ✧ ❖",
   WutheringWaves: "∿ ∼ 〰 ∼ ∿ ∼ 〰",
   Nikke: "┼ ╌ ◎ ╌ ┼ ╌ ◎",
+  Morimens: "☽ · ◈ · ☾ · ✦",
 };
 
 export function formatDuration(seconds?: number | null): string {
@@ -172,6 +190,38 @@ export function formatDuration(seconds?: number | null): string {
   const secs = total % 60;
   if (mins === 0) return `${secs}s`;
   return `${mins}m ${secs.toString().padStart(2, "0")}s`;
+}
+
+export function formatPlaytime(seconds?: number | null): string {
+  if (!seconds || seconds <= 0 || Number.isNaN(seconds)) return "0m";
+  const total = Math.floor(seconds);
+  if (total < 60) return "< 1m";
+  if (total < 3600) {
+    return `${Math.floor(total / 60)}m`;
+  }
+  const hrs = total / 3600;
+  if (hrs < 10) {
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  }
+  return `${hrs.toFixed(1)} hrs`;
+}
+
+export function formatSessionClock(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+  }
+  return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
+export function formatLastPlayed(unixSec?: number | null): string {
+  if (!unixSec || unixSec <= 0) return "Never";
+  return formatRelativeTimestamp(new Date(unixSec * 1000).toISOString());
 }
 
 export function formatRelativeTimestamp(iso?: string | null): string {

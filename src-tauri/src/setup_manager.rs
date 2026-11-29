@@ -67,6 +67,13 @@ impl Default for PathsConfig {
                 bot_exe: r"C:\Automation\bots\NKAS\nkas.exe".to_string(),
             },
         );
+        games.insert(
+            "Morimens".to_string(),
+            GamePathOverride {
+                game_exe: r"D:\SteamLibrary\steamapps\common\Morimens\Morimens.exe".to_string(),
+                bot_exe: String::new(),
+            },
+        );
         Self {
             automation_root: AUTOMATION_ROOT.to_string(),
             runner_script: RUNNER_SCRIPT.to_string(),
@@ -128,118 +135,112 @@ fn first_existing_across_drives(rel_candidates: &[&str]) -> Option<String> {
     None
 }
 
-#[tauri::command]
-pub async fn get_paths_config() -> PathsConfig {
-    tauri::async_runtime::spawn_blocking(load_paths_config_sync)
-        .await
-        .unwrap_or_default()
+pub fn save_and_reload_paths_config_sync(config: PathsConfig) -> Result<PathsConfig, String> {
+    save_paths_config_sync(&config)?;
+    Ok(load_paths_config_sync())
 }
 
-#[tauri::command]
-pub async fn save_paths_config(config: PathsConfig) -> Result<PathsConfig, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        save_paths_config_sync(&config)?;
-        Ok(load_paths_config_sync())
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
-}
+pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
+    let mut cfg = load_paths_config_sync();
 
-#[tauri::command]
-pub async fn auto_detect_paths() -> Result<PathsConfig, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let mut cfg = load_paths_config_sync();
+    let game_probes: [(&str, &[&str], &[&str]); 7] = [
+        (
+            "GenshinImpact",
+            &[
+                r"Collapse\GIGlb\Genshin Impact game\GenshinImpact.exe",
+                r"Program Files\HoYoPlay\games\Genshin Impact game\GenshinImpact.exe",
+                r"Program Files\Genshin Impact\Genshin Impact game\GenshinImpact.exe",
+                r"Games\Genshin Impact game\GenshinImpact.exe",
+            ],
+            &[
+                r"Automation\bots\BetterGI\BetterGI\BetterGI.exe",
+                r"Automation\bots\BetterGI\BetterGI.exe",
+            ],
+        ),
+        (
+            "StarRail",
+            &[
+                r"Collapse\SRGlb\Games\StarRail.exe",
+                r"Program Files\HoYoPlay\games\Star Rail Games\StarRail.exe",
+                r"Program Files\Star Rail\Games\StarRail.exe",
+                r"Games\Star Rail\StarRail.exe",
+            ],
+            &[
+                r"Automation\bots\run_hsr_dailies.cmd",
+                r"Automation\bots\March7thAssistant\March7thAssistant_full\March7th Assistant.exe",
+            ],
+        ),
+        (
+            "ZenlessZoneZero",
+            &[
+                r"Collapse\ZZZGlb\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+                r"Program Files\HoYoPlay\games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+                r"Games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+            ],
+            &[
+                r"Automation\bots\run_zzz_onedragon.cmd",
+                r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-Launcher.exe",
+            ],
+        ),
+        (
+            "Endfield",
+            &[
+                r"GRYPHLINK\games\EndField Game\Endfield.exe",
+                r"Program Files\GRYPHLINK\games\EndField Game\Endfield.exe",
+                r"Games\EndField Game\Endfield.exe",
+            ],
+            &[
+                r"Automation\bots\MaaEnd\MaaEnd.exe",
+                r"Automation\bots\MaaEnd\MFAAvalonia.exe",
+            ],
+        ),
+        (
+            "Arknights",
+            &[
+                r"YostarGames\Arknights_EN\Arknights.exe",
+                r"Program Files\YostarGames\Arknights_EN\Arknights.exe",
+                r"Games\Arknights_EN\Arknights.exe",
+            ],
+            &[r"Automation\bots\MAA\MAA.exe"],
+        ),
+        (
+            "Nikke",
+            &[
+                r"NIKKE\NIKKE\game\nikke.exe",
+                r"Program Files\NIKKE\NIKKE\game\nikke.exe",
+                r"Games\NIKKE\NIKKE\game\nikke.exe",
+            ],
+            &[r"Automation\bots\NKAS\nkas.exe"],
+        ),
+        (
+            "Morimens",
+            &[
+                r"SteamLibrary\steamapps\common\Morimens\Morimens.exe",
+                r"Program Files (x86)\Steam\steamapps\common\Morimens\Morimens.exe",
+                r"Steam\steamapps\common\Morimens\Morimens.exe",
+                r"Games\Morimens\Morimens.exe",
+                r"Morimens\Morimens.exe",
+            ],
+            &[],
+        ),
+    ];
 
-        let game_probes: [(&str, &[&str], &[&str]); 6] = [
-            (
-                "GenshinImpact",
-                &[
-                    r"Collapse\GIGlb\Genshin Impact game\GenshinImpact.exe",
-                    r"Program Files\HoYoPlay\games\Genshin Impact game\GenshinImpact.exe",
-                    r"Program Files\Genshin Impact\Genshin Impact game\GenshinImpact.exe",
-                    r"Games\Genshin Impact game\GenshinImpact.exe",
-                ],
-                &[
-                    r"Automation\bots\BetterGI\BetterGI\BetterGI.exe",
-                    r"Automation\bots\BetterGI\BetterGI.exe",
-                ],
-            ),
-            (
-                "StarRail",
-                &[
-                    r"Collapse\SRGlb\Games\StarRail.exe",
-                    r"Program Files\HoYoPlay\games\Star Rail Games\StarRail.exe",
-                    r"Program Files\Star Rail\Games\StarRail.exe",
-                    r"Games\Star Rail\StarRail.exe",
-                ],
-                &[
-                    r"Automation\bots\run_hsr_dailies.cmd",
-                    r"Automation\bots\March7thAssistant\March7thAssistant_full\March7th Assistant.exe",
-                ],
-            ),
-            (
-                "ZenlessZoneZero",
-                &[
-                    r"Collapse\ZZZGlb\ZenlessZoneZero Game\ZenlessZoneZero.exe",
-                    r"Program Files\HoYoPlay\games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
-                    r"Games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
-                ],
-                &[
-                    r"Automation\bots\run_zzz_onedragon.cmd",
-                    r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-Launcher.exe",
-                ],
-            ),
-            (
-                "Endfield",
-                &[
-                    r"GRYPHLINK\games\EndField Game\Endfield.exe",
-                    r"Program Files\GRYPHLINK\games\EndField Game\Endfield.exe",
-                    r"Games\EndField Game\Endfield.exe",
-                ],
-                &[
-                    r"Automation\bots\MaaEnd\MaaEnd.exe",
-                    r"Automation\bots\MaaEnd\MFAAvalonia.exe",
-                ],
-            ),
-            (
-                "Arknights",
-                &[
-                    r"YostarGames\Arknights_EN\Arknights.exe",
-                    r"Program Files\YostarGames\Arknights_EN\Arknights.exe",
-                    r"Games\Arknights_EN\Arknights.exe",
-                ],
-                &[r"Automation\bots\MAA\MAA.exe"],
-            ),
-            (
-                "Nikke",
-                &[
-                    r"NIKKE\NIKKE\game\nikke.exe",
-                    r"Program Files\NIKKE\NIKKE\game\nikke.exe",
-                    r"Games\NIKKE\NIKKE\game\nikke.exe",
-                ],
-                &[r"Automation\bots\NKAS\nkas.exe"],
-            ),
-        ];
-
-        for (id, g_cands, b_cands) in game_probes {
-            let entry = cfg.games.entry(id.to_string()).or_default();
-            if !Path::new(&entry.game_exe).exists() {
-                if let Some(found) = first_existing_across_drives(g_cands) {
-                    entry.game_exe = found;
-                }
-            }
-            if !Path::new(&entry.bot_exe).exists() {
-                if let Some(found) = first_existing_across_drives(b_cands) {
-                    entry.bot_exe = found;
-                }
+    for (id, g_cands, b_cands) in game_probes {
+        let entry = cfg.games.entry(id.to_string()).or_default();
+        if !Path::new(&entry.game_exe).exists() {
+            if let Some(found) = first_existing_across_drives(g_cands) {
+                entry.game_exe = found;
             }
         }
+        if !Path::new(&entry.bot_exe).exists() {
+            if let Some(found) = first_existing_across_drives(b_cands) {
+                entry.bot_exe = found;
+            }
+        }
+    }
 
-        save_paths_config_sync(&cfg)?;
-        Ok(cfg)
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+    save_paths_config_sync(&cfg)?;
+    Ok(cfg)
 }
 
 /* ===========================
@@ -290,116 +291,108 @@ fn find_7z_path() -> Option<String> {
     None
 }
 
-#[tauri::command]
-pub async fn check_system_dependencies() -> SystemSetupReport {
-    tauri::async_runtime::spawn_blocking(|| {
-        let winget_available = check_cmd_version("winget.exe", &["--version"]).is_some();
-        let paths = load_paths_config_sync();
+pub fn check_system_dependencies_sync() -> SystemSetupReport {
+    let winget_available = check_cmd_version("winget.exe", &["--version"]).is_some();
+    let paths = load_paths_config_sync();
 
-        let pwsh_ver = check_cmd_version("pwsh.exe", &["-Version"]);
-        let seven_zip = find_7z_path();
-        let git_ver = check_cmd_version("git.exe", &["--version"]);
-        let py_ver = check_cmd_version("python.exe", &["--version"])
-            .or_else(|| check_cmd_version("py.exe", &["--version"]));
+    let pwsh_ver = check_cmd_version("pwsh.exe", &["-Version"]);
+    let seven_zip = find_7z_path();
+    let git_ver = check_cmd_version("git.exe", &["--version"]);
+    let py_ver = check_cmd_version("python.exe", &["--version"])
+        .or_else(|| check_cmd_version("py.exe", &["--version"]));
 
-        let auto_root = Path::new(&paths.automation_root);
-        let runner_ok = Path::new(&paths.runner_script).exists();
+    let auto_root = Path::new(&paths.automation_root);
+    let runner_ok = Path::new(&paths.runner_script).exists();
 
-        let mut items = vec![
-            DependencyItem {
-                id: "pwsh".to_string(),
-                name: "PowerShell 7".to_string(),
-                category: "system".to_string(),
-                installed: pwsh_ver.is_some(),
-                version_or_path: pwsh_ver,
-                description: "Modern runner shell for fast UTF-8 automation logs & scripts.".to_string(),
-                installable: winget_available,
+    let mut items = vec![
+        DependencyItem {
+            id: "pwsh".to_string(),
+            name: "PowerShell 7".to_string(),
+            category: "system".to_string(),
+            installed: pwsh_ver.is_some(),
+            version_or_path: pwsh_ver,
+            description: "Modern runner shell for fast UTF-8 automation logs & scripts.".to_string(),
+            installable: winget_available,
+        },
+        DependencyItem {
+            id: "7zip".to_string(),
+            name: "7-Zip".to_string(),
+            category: "system".to_string(),
+            installed: seven_zip.is_some(),
+            version_or_path: seven_zip,
+            description: "Extracts silent bot release archives (.7z / .zip).".to_string(),
+            installable: winget_available,
+        },
+        DependencyItem {
+            id: "git".to_string(),
+            name: "Git".to_string(),
+            category: "system".to_string(),
+            installed: git_ver.is_some(),
+            version_or_path: git_ver,
+            description: "Required for OneDragon silent git updates & bot repositories.".to_string(),
+            installable: winget_available,
+        },
+        DependencyItem {
+            id: "python".to_string(),
+            name: "Python 3".to_string(),
+            category: "system".to_string(),
+            installed: py_ver.is_some(),
+            version_or_path: py_ver,
+            description: "Optional runtime for Python-based bots like NKAS & OneDragon.".to_string(),
+            installable: winget_available,
+        },
+        DependencyItem {
+            id: "automation_workspace".to_string(),
+            name: "Automation Workspace".to_string(),
+            category: "workspace".to_string(),
+            installed: auto_root.exists() && runner_ok,
+            version_or_path: if runner_ok {
+                Some(paths.automation_root.clone())
+            } else if auto_root.exists() {
+                Some("Folder exists · runner script missing".to_string())
+            } else {
+                None
             },
-            DependencyItem {
-                id: "7zip".to_string(),
-                name: "7-Zip".to_string(),
-                category: "system".to_string(),
-                installed: seven_zip.is_some(),
-                version_or_path: seven_zip,
-                description: "Extracts silent bot release archives (.7z / .zip).".to_string(),
-                installable: winget_available,
-            },
-            DependencyItem {
-                id: "git".to_string(),
-                name: "Git".to_string(),
-                category: "system".to_string(),
-                installed: git_ver.is_some(),
-                version_or_path: git_ver,
-                description: "Required for OneDragon silent git updates & bot repositories.".to_string(),
-                installable: winget_available,
-            },
-            DependencyItem {
-                id: "python".to_string(),
-                name: "Python 3".to_string(),
-                category: "system".to_string(),
-                installed: py_ver.is_some(),
-                version_or_path: py_ver,
-                description: "Optional runtime for Python-based bots like NKAS & OneDragon.".to_string(),
-                installable: winget_available,
-            },
-            DependencyItem {
-                id: "automation_workspace".to_string(),
-                name: "Automation Workspace".to_string(),
-                category: "workspace".to_string(),
-                installed: auto_root.exists() && runner_ok,
-                version_or_path: if runner_ok {
-                    Some(paths.automation_root.clone())
-                } else if auto_root.exists() {
-                    Some("Folder exists · runner script missing".to_string())
-                } else {
-                    None
-                },
-                description: "Creates C:\\Automation folders (bots, logs, screenshots).".to_string(),
-                installable: true,
-            },
-        ];
+            description: "Creates C:\\Automation folders (bots, logs, screenshots).".to_string(),
+            installable: true,
+        },
+    ];
 
-        let bot_defs = [
-            ("bot_bettergi", "GenshinImpact", "BetterGI (Genshin Impact)"),
-            ("bot_march7th", "StarRail", "March7thAssistant (Star Rail)"),
-            ("bot_onedragon", "ZenlessZoneZero", "OneDragon (Zenless Zone Zero)"),
-            ("bot_maaend", "Endfield", "MaaEnd (Arknights: Endfield)"),
-            ("bot_maa", "Arknights", "MAA (Arknights)"),
-            ("bot_nkas", "Nikke", "NIKKEAutoScript (NIKKE)"),
-        ];
+    let bot_defs = [
+        ("bot_bettergi", "GenshinImpact", "BetterGI (Genshin Impact)"),
+        ("bot_march7th", "StarRail", "March7thAssistant (Star Rail)"),
+        ("bot_onedragon", "ZenlessZoneZero", "OneDragon (Zenless Zone Zero)"),
+        ("bot_maaend", "Endfield", "MaaEnd (Arknights: Endfield)"),
+        ("bot_maa", "Arknights", "MAA (Arknights)"),
+        ("bot_nkas", "Nikke", "NIKKEAutoScript (NIKKE)"),
+    ];
 
-        for (dep_id, game_id, label) in bot_defs {
-            let bot_path = paths
-                .games
-                .get(game_id)
-                .map(|g| g.bot_exe.clone())
-                .unwrap_or_default();
-            let exists = !bot_path.is_empty() && Path::new(&bot_path).exists();
-            items.push(DependencyItem {
-                id: dep_id.to_string(),
-                name: label.to_string(),
-                category: "bot".to_string(),
-                installed: exists,
-                version_or_path: if exists { Some(bot_path) } else { None },
-                description: if exists {
-                    "Detected & ready for routines.".to_string()
-                } else {
-                    "Not detected — click Install to download the latest GitHub release.".to_string()
-                },
-                installable: true,
-            });
-        }
+    for (dep_id, game_id, label) in bot_defs {
+        let bot_path = paths
+            .games
+            .get(game_id)
+            .map(|g| g.bot_exe.clone())
+            .unwrap_or_default();
+        let exists = !bot_path.is_empty() && Path::new(&bot_path).exists();
+        items.push(DependencyItem {
+            id: dep_id.to_string(),
+            name: label.to_string(),
+            category: "bot".to_string(),
+            installed: exists,
+            version_or_path: if exists { Some(bot_path) } else { None },
+            description: if exists {
+                "Detected & ready for routines.".to_string()
+            } else {
+                "Not detected — click Install to download the latest GitHub release.".to_string()
+            },
+            installable: true,
+        });
+    }
 
-        SystemSetupReport {
-            winget_available,
-            items,
-        }
-    })
-    .await
-    .unwrap_or(SystemSetupReport {
-        winget_available: false,
-        items: Vec::new(),
-    })
+    SystemSetupReport {
+        winget_available,
+        items,
+    }
 }
 
 fn run_winget_install(pkg_id: &str, label: &str) -> Result<String, String> {
@@ -430,9 +423,8 @@ fn run_winget_install(pkg_id: &str, label: &str) -> Result<String, String> {
     }
 }
 
-#[tauri::command]
-pub async fn install_dependency(id: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || match id.as_str() {
+pub fn install_dependency_sync(id: String) -> Result<String, String> {
+    match id.as_str() {
         "pwsh" => run_winget_install("Microsoft.PowerShell", "PowerShell 7"),
         "7zip" => run_winget_install("7zip.7zip", "7-Zip"),
         "git" => run_winget_install("Git.Git", "Git"),
@@ -494,101 +486,89 @@ pub async fn install_dependency(id: String) -> Result<String, String> {
             crate::runner::update_bot_silent_pub("ZenlessZoneZero".to_string(), None)
         }
         _ => Err(format!("Unknown dependency id: {id}")),
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+    }
 }
 
 /* ===========================
    BACKUP EXPORT & IMPORT (NO SECRETS)
 =========================== */
 
-#[tauri::command]
-pub async fn export_halcyon_backup() -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let base = std::env::var("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"))
-            .join("Halcyon");
+pub fn export_halcyon_backup_sync() -> Result<String, String> {
+    let base = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"))
+        .join("Halcyon");
 
-        let paths_config = load_paths_config_sync();
-        let ui_state: serde_json::Value = fs::read_to_string(base.join("ui_state.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or(serde_json::Value::Null);
-        let routines: serde_json::Value = fs::read_to_string(base.join("routines.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+    let paths_config = load_paths_config_sync();
+    let ui_state: serde_json::Value = fs::read_to_string(base.join("ui_state.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(serde_json::Value::Null);
+    let routines: serde_json::Value = fs::read_to_string(base.join("routines.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
 
-        let bundle = serde_json::json!({
-            "schema": "halcyon-backup-v1",
-            "version": env!("CARGO_PKG_VERSION"),
-            "exported_at": crate::runner::now_iso_like(),
-            "paths_config": paths_config,
-            "ui_state": ui_state,
-            "routines": routines,
-        });
+    let bundle = serde_json::json!({
+        "schema": "halcyon-backup-v1",
+        "version": env!("CARGO_PKG_VERSION"),
+        "exported_at": crate::runner::now_iso_like(),
+        "paths_config": paths_config,
+        "ui_state": ui_state,
+        "routines": routines,
+    });
 
-        serde_json::to_string_pretty(&bundle)
-            .map_err(|e| format!("Failed to serialize backup: {e}"))
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+    serde_json::to_string_pretty(&bundle)
+        .map_err(|e| format!("Failed to serialize backup: {e}"))
 }
 
-#[tauri::command]
-pub async fn import_halcyon_backup(json_str: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let parsed: serde_json::Value = serde_json::from_str(json_str.trim())
-            .map_err(|e| format!("Invalid backup JSON: {e}"))?;
-        let obj = parsed
-            .as_object()
-            .ok_or_else(|| "Backup file must be a JSON object.".to_string())?;
-        if obj.get("schema").and_then(|v| v.as_str()) != Some("halcyon-backup-v1") {
-            return Err("Unrecognized backup file format (expected halcyon-backup-v1).".to_string());
-        }
+pub fn import_halcyon_backup_sync(json_str: String) -> Result<String, String> {
+    let parsed: serde_json::Value = serde_json::from_str(json_str.trim())
+        .map_err(|e| format!("Invalid backup JSON: {e}"))?;
+    let obj = parsed
+        .as_object()
+        .ok_or_else(|| "Backup file must be a JSON object.".to_string())?;
+    if obj.get("schema").and_then(|v| v.as_str()) != Some("halcyon-backup-v1") {
+        return Err("Unrecognized backup file format (expected halcyon-backup-v1).".to_string());
+    }
 
-        let base = std::env::var("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"))
-            .join("Halcyon");
-        fs::create_dir_all(&base)
-            .map_err(|e| format!("Could not prepare Halcyon config folder: {e}"))?;
+    let base = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"))
+        .join("Halcyon");
+    fs::create_dir_all(&base)
+        .map_err(|e| format!("Could not prepare Halcyon config folder: {e}"))?;
 
-        let mut restored: Vec<String> = Vec::new();
+    let mut restored: Vec<String> = Vec::new();
 
-        if let Some(pc) = obj.get("paths_config") {
-            if let Ok(cfg) = serde_json::from_value::<PathsConfig>(pc.clone()) {
-                save_paths_config_sync(&cfg)?;
-                restored.push("paths".to_string());
-            }
+    if let Some(pc) = obj.get("paths_config") {
+        if let Ok(cfg) = serde_json::from_value::<PathsConfig>(pc.clone()) {
+            save_paths_config_sync(&cfg)?;
+            restored.push("paths".to_string());
         }
-        if let Some(ui) = obj.get("ui_state") {
-            if ui.is_object() {
-                let text = serde_json::to_string_pretty(ui)
-                    .map_err(|e| format!("Failed to serialize UI state: {e}"))?;
-                fs::write(base.join("ui_state.json"), text)
-                    .map_err(|e| format!("Failed to write ui_state.json: {e}"))?;
-                restored.push("preferences & layout".to_string());
-            }
+    }
+    if let Some(ui) = obj.get("ui_state") {
+        if ui.is_object() {
+            let text = serde_json::to_string_pretty(ui)
+                .map_err(|e| format!("Failed to serialize UI state: {e}"))?;
+            fs::write(base.join("ui_state.json"), text)
+                .map_err(|e| format!("Failed to write ui_state.json: {e}"))?;
+            restored.push("preferences & layout".to_string());
         }
-        if let Some(rt) = obj.get("routines") {
-            if let Some(arr) = rt.as_array() {
-                let text = serde_json::to_string_pretty(rt)
-                    .map_err(|e| format!("Failed to serialize routines: {e}"))?;
-                fs::write(base.join("routines.json"), text)
-                    .map_err(|e| format!("Failed to write routines.json: {e}"))?;
-                restored.push(format!("{} routine{}", arr.len(), if arr.len() == 1 { "" } else { "s" }));
-            }
+    }
+    if let Some(rt) = obj.get("routines") {
+        if let Some(arr) = rt.as_array() {
+            let text = serde_json::to_string_pretty(rt)
+                .map_err(|e| format!("Failed to serialize routines: {e}"))?;
+            fs::write(base.join("routines.json"), text)
+                .map_err(|e| format!("Failed to write routines.json: {e}"))?;
+            restored.push(format!("{} routine{}", arr.len(), if arr.len() == 1 { "" } else { "s" }));
         }
+    }
 
-        if restored.is_empty() {
-            return Err("Backup file did not contain any restorable sections.".to_string());
-        }
+    if restored.is_empty() {
+        return Err("Backup file did not contain any restorable sections.".to_string());
+    }
 
-        Ok(format!("Restored {}.", restored.join(", ")))
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+    Ok(format!("Restored {}.", restored.join(", ")))
 }

@@ -684,7 +684,7 @@ fn fetch_attendance_status(cred: &str, salt: &str, sk_game_role: &str) -> (bool,
     (has_today, days)
 }
 
-fn fetch_card_detail_sync(stored: &mut StoredSkport) -> Result<EndfieldNote, String> {
+fn fetch_card_detail_raw(stored: &mut StoredSkport) -> Result<(EndfieldAccount, Value), String> {
     ensure_fresh_creds(stored, false)?;
     let acc = resolve_account(stored)
         .cloned()
@@ -729,8 +729,14 @@ fn fetch_card_detail_sync(stored: &mut StoredSkport) -> Result<EndfieldNote, Str
     let detail = resp
         .get("data")
         .and_then(|d| d.get("detail"))
+        .cloned()
         .ok_or_else(|| "SKPort returned an empty Endfield card payload".to_string())?;
 
+    Ok((acc, detail))
+}
+
+fn fetch_card_detail_sync(stored: &mut StoredSkport) -> Result<EndfieldNote, String> {
+    let (acc, detail) = fetch_card_detail_raw(stored)?;
     let base = detail.get("base").unwrap_or(&Value::Null);
     let dungeon = detail.get("dungeon").unwrap_or(&Value::Null);
     let daily = detail.get("dailyMission").unwrap_or(&Value::Null);
@@ -785,6 +791,57 @@ fn fetch_card_detail_sync(stored: &mut StoredSkport) -> Result<EndfieldNote, Str
     })
 }
 
+pub fn fetch_endfield_profile_sync() -> crate::skport_nikke_profile::EndfieldProfileResponse {
+    use crate::skport_nikke_profile::{parse_endfield_profile, EndfieldProfileResponse};
+
+    let now = crate::runner::now_iso_like();
+    let Some(mut stored) = load_stored() else {
+        return EndfieldProfileResponse {
+            connected: false,
+            fetched_at: now,
+            profile: None,
+            error: None,
+        };
+    };
+    if stored.account_token.trim().is_empty() {
+        return EndfieldProfileResponse {
+            connected: false,
+            fetched_at: now,
+            profile: None,
+            error: None,
+        };
+    }
+
+    match fetch_card_detail_raw(&mut stored) {
+        Ok((acc, detail)) => {
+            let (attendance_done, attendance_days) =
+                fetch_attendance_status(&stored.cred, &stored.salt, &acc.sk_game_role);
+            let _ = save_stored(&stored);
+            let profile = parse_endfield_profile(
+                &detail,
+                &acc.role_id,
+                &acc.nickname,
+                &acc.server_name,
+                acc.level,
+                attendance_done,
+                attendance_days,
+            );
+            EndfieldProfileResponse {
+                connected: true,
+                fetched_at: now,
+                profile: Some(profile),
+                error: None,
+            }
+        }
+        Err(err) => EndfieldProfileResponse {
+            connected: true,
+            fetched_at: now,
+            profile: None,
+            error: Some(err),
+        },
+    }
+}
+
 pub(crate) fn fetch_endfield_stamina_sync() -> Result<(i32, i32, String), String> {
     let mut stored =
         load_stored().ok_or_else(|| "SKPort (Endfield) is not connected".to_string())?;
@@ -793,12 +850,11 @@ pub(crate) fn fetch_endfield_stamina_sync() -> Result<(i32, i32, String), String
 }
 
 /* ===========================
-   TAURI COMMANDS
+   PUBLIC SYNC API
 =========================== */
 
-#[tauri::command]
-pub async fn get_endfield_status() -> Result<EndfieldStatus, String> {
-    tauri::async_runtime::spawn_blocking(|| match load_stored() {
+pub fn get_endfield_status_sync() -> EndfieldStatus {
+    match load_stored() {
         Some(stored) => {
             let selected = stored
                 .selected_role_id
@@ -815,191 +871,164 @@ pub async fn get_endfield_status() -> Result<EndfieldStatus, String> {
             accounts: Vec::new(),
             selected_role_id: None,
         },
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))
+    }
 }
 
-#[tauri::command]
-pub async fn save_endfield_token(token: String) -> Result<EndfieldStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let account_token = extract_account_token(&token);
-        if account_token.is_empty() {
-            return Err("Please paste your SKPort ACCOUNT_TOKEN or Cookie string.".to_string());
-        }
+pub fn save_endfield_token_sync(token: String) -> Result<EndfieldStatus, String> {
+    let account_token = extract_account_token(&token);
+    if account_token.is_empty() {
+        return Err("Please paste your SKPort ACCOUNT_TOKEN or Cookie string.".to_string());
+    }
 
-        let (cred, salt, user_id) = perform_oauth(&account_token)?;
-        let accounts = fetch_bound_accounts(&cred, &salt)?;
-        let selected_role_id = accounts
-            .iter()
-            .max_by_key(|a| a.level)
-            .map(|a| a.role_id.clone());
+    let (cred, salt, user_id) = perform_oauth(&account_token)?;
+    let accounts = fetch_bound_accounts(&cred, &salt)?;
+    let selected_role_id = accounts
+        .iter()
+        .max_by_key(|a| a.level)
+        .map(|a| a.role_id.clone());
 
-        let stored = StoredSkport {
-            account_token,
-            cred,
-            salt,
-            user_id,
-            obtained_at: now_unix_secs(),
-            accounts: accounts.clone(),
-            selected_role_id: selected_role_id.clone(),
+    let stored = StoredSkport {
+        account_token,
+        cred,
+        salt,
+        user_id,
+        obtained_at: now_unix_secs(),
+        accounts: accounts.clone(),
+        selected_role_id: selected_role_id.clone(),
+    };
+    save_stored(&stored)?;
+
+    Ok(EndfieldStatus {
+        connected: true,
+        accounts,
+        selected_role_id,
+    })
+}
+
+pub fn set_endfield_account_sync(role_id: String) -> Result<EndfieldStatus, String> {
+    let mut stored =
+        load_stored().ok_or_else(|| "SKPort (Endfield) is not connected".to_string())?;
+    if !stored.accounts.iter().any(|a| a.role_id == role_id) {
+        return Err("Selected Endfield role not found".to_string());
+    }
+    stored.selected_role_id = Some(role_id.clone());
+    save_stored(&stored)?;
+
+    Ok(EndfieldStatus {
+        connected: true,
+        accounts: stored.accounts,
+        selected_role_id: Some(role_id),
+    })
+}
+
+pub fn disconnect_endfield_sync() -> Result<(), String> {
+    let path = storage_path();
+    if path.exists() {
+        fs::remove_file(&path)
+            .map_err(|e| format!("Failed to remove SKPort credentials: {e}"))?;
+    }
+    Ok(())
+}
+
+pub fn fetch_endfield_notes_sync() -> EndfieldNotesResponse {
+    let Some(mut stored) = load_stored() else {
+        return EndfieldNotesResponse {
+            connected: false,
+            fetched_at: String::new(),
+            note: None,
+            error: None,
         };
-        save_stored(&stored)?;
+    };
 
-        Ok(EndfieldStatus {
+    let fetched_at = now_unix_secs().to_string();
+    match fetch_card_detail_sync(&mut stored) {
+        Ok(note) => EndfieldNotesResponse {
             connected: true,
-            accounts,
-            selected_role_id,
-        })
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
-}
-
-#[tauri::command]
-pub async fn set_endfield_account(role_id: String) -> Result<EndfieldStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut stored =
-            load_stored().ok_or_else(|| "SKPort (Endfield) is not connected".to_string())?;
-        if !stored.accounts.iter().any(|a| a.role_id == role_id) {
-            return Err("Selected Endfield role not found".to_string());
-        }
-        stored.selected_role_id = Some(role_id.clone());
-        save_stored(&stored)?;
-
-        Ok(EndfieldStatus {
+            fetched_at,
+            note: Some(note),
+            error: None,
+        },
+        Err(err) => EndfieldNotesResponse {
             connected: true,
-            accounts: stored.accounts,
-            selected_role_id: Some(role_id),
-        })
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+            fetched_at,
+            note: None,
+            error: Some(err),
+        },
+    }
 }
 
-#[tauri::command]
-pub async fn disconnect_endfield() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let path = storage_path();
-        if path.exists() {
-            fs::remove_file(&path)
-                .map_err(|e| format!("Failed to remove SKPort credentials: {e}"))?;
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
-}
+pub fn claim_endfield_attendance_sync() -> Result<EndfieldAttendanceResult, String> {
+    let mut stored =
+        load_stored().ok_or_else(|| "SKPort (Endfield) is not connected".to_string())?;
+    ensure_fresh_creds(&mut stored, false)?;
+    let acc = resolve_account(&stored)
+        .cloned()
+        .ok_or_else(|| "No Endfield role linked".to_string())?;
 
-#[tauri::command]
-pub async fn fetch_endfield_notes() -> Result<EndfieldNotesResponse, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let Some(mut stored) = load_stored() else {
-            return EndfieldNotesResponse {
-                connected: false,
-                fetched_at: String::new(),
-                note: None,
-                error: None,
-            };
-        };
+    let resp = skport_request(
+        "POST",
+        "/web/v1/game/endfield/attendance",
+        "",
+        None,
+        &stored.cred,
+        &stored.salt,
+        Some(&acc.sk_game_role),
+        true,
+    )?;
 
-        let fetched_at = now_unix_secs().to_string();
-        match fetch_card_detail_sync(&mut stored) {
-            Ok(note) => EndfieldNotesResponse {
-                connected: true,
-                fetched_at,
-                note: Some(note),
-                error: None,
-            },
-            Err(err) => EndfieldNotesResponse {
-                connected: true,
-                fetched_at,
-                note: None,
-                error: Some(err),
-            },
-        }
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))
-}
+    let code = resp.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let msg = resp
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
 
-#[tauri::command]
-pub async fn claim_endfield_attendance() -> Result<EndfieldAttendanceResult, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let mut stored =
-            load_stored().ok_or_else(|| "SKPort (Endfield) is not connected".to_string())?;
-        ensure_fresh_creds(&mut stored, false)?;
-        let acc = resolve_account(&stored)
-            .cloned()
-            .ok_or_else(|| "No Endfield role linked".to_string())?;
+    if code == 10001 || msg.to_lowercase().contains("already") {
+        return Ok(EndfieldAttendanceResult {
+            success: true,
+            already_claimed: true,
+            message: "Already checked in on SKPort today.".to_string(),
+            awards: Vec::new(),
+        });
+    }
 
-        let resp = skport_request(
-            "POST",
-            "/web/v1/game/endfield/attendance",
-            "",
-            None,
-            &stored.cred,
-            &stored.salt,
-            Some(&acc.sk_game_role),
-            true,
-        )?;
+    if code != 0 {
+        return Err(format!(
+            "SKPort check-in failed ({code}): {}",
+            if msg.is_empty() { "Unknown error" } else { &msg }
+        ));
+    }
 
-        let code = resp.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
-        let msg = resp
-            .get("message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-
-        if code == 10001 || msg.to_lowercase().contains("already") {
-            return Ok(EndfieldAttendanceResult {
-                success: true,
-                already_claimed: true,
-                message: "Already checked in on SKPort today.".to_string(),
-                awards: Vec::new(),
-            });
-        }
-
-        if code != 0 {
-            return Err(format!(
-                "SKPort check-in failed ({code}): {}",
-                if msg.is_empty() { "Unknown error" } else { &msg }
-            ));
-        }
-
-        let mut awards = Vec::new();
-        if let Some(arr) = resp
+    let mut awards = Vec::new();
+    if let Some(arr) = resp
+        .get("data")
+        .and_then(|d| d.get("awardIds"))
+        .and_then(|v| v.as_array())
+    {
+        let map = resp
             .get("data")
-            .and_then(|d| d.get("awardIds"))
-            .and_then(|v| v.as_array())
-        {
-            let map = resp
-                .get("data")
-                .and_then(|d| d.get("resourceInfoMap"))
-                .and_then(|v| v.as_object());
-            for item in arr {
-                let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                if let Some(info) = map.and_then(|m| m.get(id)) {
-                    let name = info.get("name").and_then(|v| v.as_str()).unwrap_or("Reward");
-                    let count = info.get("count").and_then(|v| v.as_i64()).unwrap_or(1);
-                    awards.push(format!("{name} ×{count}"));
-                }
+            .and_then(|d| d.get("resourceInfoMap"))
+            .and_then(|v| v.as_object());
+        for item in arr {
+            let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(info) = map.and_then(|m| m.get(id)) {
+                let name = info.get("name").and_then(|v| v.as_str()).unwrap_or("Reward");
+                let count = info.get("count").and_then(|v| v.as_i64()).unwrap_or(1);
+                awards.push(format!("{name} ×{count}"));
             }
         }
+    }
 
-        Ok(EndfieldAttendanceResult {
-            success: true,
-            already_claimed: false,
-            message: if awards.is_empty() {
-                "Checked in on SKPort!".to_string()
-            } else {
-                format!("Checked in! Received {}", awards.join(", "))
-            },
-            awards,
-        })
+    Ok(EndfieldAttendanceResult {
+        success: true,
+        already_claimed: false,
+        message: if awards.is_empty() {
+            "Checked in on SKPort!".to_string()
+        } else {
+            format!("Checked in! Received {}", awards.join(", "))
+        },
+        awards,
     })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[cfg(test)]

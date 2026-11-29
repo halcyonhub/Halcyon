@@ -1,61 +1,40 @@
-mod arknights_api;
-mod bot_config;
-mod discord_rpc;
-mod discord_webhook;
-mod endfield_api;
-mod game_registry;
-mod hoyolab;
-mod nikke_api;
-mod pity_tracker;
-mod routines;
-mod runner;
-mod setup_manager;
-mod ui_state;
-mod web_bridge;
+pub mod arknights_api;
+pub mod bot_config;
+mod commands;
+pub mod discord_rpc;
+pub mod discord_webhook;
+pub mod endfield_api;
+pub mod events;
+pub mod game_registry;
+pub mod game_tracker;
+pub mod hoyo_profile;
+pub mod hoyolab;
+pub mod morimens_api;
+pub mod nikke_api;
+pub mod pity_tracker;
+pub mod routines;
+pub mod runner;
+pub mod setup_manager;
+pub mod skport_nikke_profile;
+pub mod startup;
+pub mod ui_state;
+pub mod web_bridge;
 
-use arknights_api::{
-    disconnect_arknights, fetch_arknights_notes, get_arknights_status, save_arknights_token,
-    send_arknights_email_code, verify_arknights_email_code,
+pub use events::{CoreEvent, EventSink};
+pub use startup::{
+    open_path_or_url, CliOptions, CoreServices, SingleInstanceError, SingleInstanceGuard,
+    StartupMode, DEFAULT_MUTEX_NAME,
 };
-use bot_config::{get_autostart_status, get_bot_config, save_bot_config, set_autostart};
-use discord_rpc::{clear_discord_rpc, set_discord_rpc, DiscordRpcState};
-use discord_webhook::{
-    get_webhook_config, save_webhook_config, send_endgame_alert, send_stamina_alert,
-    test_discord_webhook,
+pub use ui_state::{
+    AppPreferences, ChecklistItem, OverviewWidgetInstance, RemoteAccessStatus, ShortcutBinding,
+    ThemePreference, UiState, UiStateStore,
 };
-use endfield_api::{
-    claim_endfield_attendance, disconnect_endfield, fetch_endfield_notes, get_endfield_status,
-    save_endfield_token, set_endfield_account,
-};
-use game_registry::{
-    get_full_game_settings, get_game_display_lang, save_full_game_settings, save_game_display_lang,
-};
-use hoyolab::{
-    claim_hoyolab_checkin, disconnect_hoyolab, fetch_active_redeem_codes, fetch_hoyolab_endgame,
-    fetch_hoyolab_notes, get_hoyolab_checkin_status, get_hoyolab_status, redeem_hoyolab_code,
-    save_hoyolab_cookie, set_hoyolab_account,
-};
-use nikke_api::{disconnect_nikke, fetch_nikke_notes, get_nikke_status, save_nikke_cookie};
-use pity_tracker::{get_pity_summary, sync_pity_from_webcache};
-use routines::{
-    cancel_power_action, delete_routine, dry_run_routine, execute_power_action_now,
-    get_active_routine, get_routine_schedule, list_routines, recover_interrupted_overrides,
-    recover_on_startup, run_routine, save_routine, start_routine_internal, stop_routine,
-    sync_routine_schedule, RoutineState,
-};
-use runner::{
-    capture_desktop_screen_base64, check_bot_updates, check_halcyon_update, cleanup_processes,
-    get_run_history, get_runner_status, get_schedule, launch_bot_updater, launch_game,
-    list_screenshots, open_automation_folder, read_bot_log, read_run_log, read_screenshot_base64,
-    run_dailies, scan_environment, set_process_low_priority, set_schedule, start_run_internal,
-    stop_dailies, RunnerState,
-};
-use setup_manager::{
-    auto_detect_paths, check_system_dependencies, export_halcyon_backup, get_paths_config,
-    import_halcyon_backup, install_dependency, save_paths_config,
-};
-use ui_state::{
-    get_remote_access_status, get_ui_state, save_ui_state, set_tailscale_serve,
+
+use commands::*;
+use crate::{
+    routines::start_routine_internal,
+    runner::start_run_internal,
+    web_bridge::AssetResolverFn,
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -64,7 +43,7 @@ use std::sync::{
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    LogicalSize, Manager, Size, WindowEvent,
+    Emitter, LogicalSize, Manager, Size, WindowEvent,
 };
 
 struct WindowBehaviorState {
@@ -110,64 +89,80 @@ fn set_window_size_preset(
     Ok(())
 }
 
-fn parse_cli_routine_arg() -> Option<String> {
-    let args: Vec<String> = std::env::args().collect();
-    for i in 0..args.len() {
-        let a = args[i].as_str();
-        if (a == "--run-routine" || a == "--routine") && i + 1 < args.len() {
-            let val = args[i + 1].trim();
-            if !val.is_empty() {
-                return Some(val.to_string());
-            }
-        }
-        if let Some(val) = a
-            .strip_prefix("--run-routine=")
-            .or_else(|| a.strip_prefix("--routine="))
-        {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if std::env::args().any(|a| a == "--headless-bridge") {
-        web_bridge::run_headless_server();
+    let cli = CliOptions::parse_env();
+    let core = CoreServices::init();
+
+    if cli.mode == StartupMode::HeadlessBridge {
+        web_bridge::run_headless_server(core);
         return;
     }
 
+    let cli_routine_id = cli.run_routine_id.clone();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .manage(RunnerState::default())
-        .manage(RoutineState::default())
-        .manage(DiscordRpcState::default())
+        .manage(core.clone())
         .manage(WindowBehaviorState::default())
-        .setup(|app| {
-            // Recover any interrupted routine override backups from a crash/power loss
-            let r_state = app.state::<RoutineState>();
-            recover_on_startup(&r_state);
+        .setup(move |app| {
+            // Bridge unified CoreServices EventSink -> Tauri frontend events
+            let event_rx = core.events.subscribe();
+            let forward_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                while let Ok(ev) = event_rx.recv() {
+                    match &ev {
+                        CoreEvent::RunnerLog(payload) => {
+                            let _ = forward_handle.emit("runner:log", payload);
+                        }
+                        CoreEvent::RunnerState(payload) => {
+                            let _ = forward_handle.emit("runner:state", payload);
+                        }
+                        CoreEvent::RoutineNodeState(payload) => {
+                            let _ = forward_handle.emit("routine:node_state", payload);
+                        }
+                        CoreEvent::RoutineState(payload) => {
+                            let _ = forward_handle.emit("routine:state", payload);
+                        }
+                        CoreEvent::PowerCountdown(payload) => {
+                            // Wake the window so the user can see and cancel the 30s countdown
+                            if payload.active {
+                                if let Some(win) = forward_handle.get_webview_window("main") {
+                                    let _ = win.show();
+                                    let _ = win.unminimize();
+                                    let _ = win.set_focus();
+                                }
+                            }
+                            let _ = forward_handle.emit("routine:power_countdown", payload);
+                        }
+                        CoreEvent::GameRuntime(payload) => {
+                            let _ = forward_handle.emit("game:runtime", payload);
+                        }
+                    }
+                }
+            });
 
-            // Start the local loopback HTTP/SSE bridge so browser/T3 Preview sessions
-            // share live state with the desktop app (no-op if port 1422 is already bound).
-            web_bridge::spawn_for_app(
-                app.handle().clone(),
-                app.state::<RunnerState>().inner().clone(),
-                app.state::<RoutineState>().inner().clone(),
-                app.state::<DiscordRpcState>().inner().clone(),
-            );
+            // Start the local loopback HTTP/SSE bridge sharing the exact same CoreServices
+            let asset_handle = app.handle().clone();
+            let asset_resolver: AssetResolverFn = Arc::new(move |lookup: &str| {
+                asset_handle
+                    .asset_resolver()
+                    .get(lookup.to_string())
+                    .map(|asset| (asset.bytes.to_vec(), asset.mime_type.to_string()))
+            });
+            web_bridge::spawn_for_app(core.clone(), Some(asset_resolver));
 
             // If launched via Task Scheduler (`halcyon.exe --run-routine <id>`), start it automatically
-            if let Some(cli_routine_id) = parse_cli_routine_arg() {
-                let handle = app.handle().clone();
+            if let Some(routine_id) = cli_routine_id {
+                let core_cli = core.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(800));
-                    let rs = handle.state::<RoutineState>();
-                    let run_s = handle.state::<RunnerState>();
-                    let _ = start_routine_internal(Some(handle.clone()), &rs, &run_s, cli_routine_id);
+                    let _ = start_routine_internal(
+                        core_cli.events.clone(),
+                        &core_cli.routines,
+                        &core_cli.runner,
+                        routine_id,
+                    );
                 });
             }
 
@@ -190,14 +185,16 @@ pub fn run() {
                         }
                     }
                     "run_all" => {
-                        let state = app.state::<RunnerState>();
+                        let core = app.state::<CoreServices>();
                         let _ = start_run_internal(
-                            Some(app.clone()),
-                            Arc::clone(&state.active),
+                            core.events.clone(),
+                            Arc::clone(&core.runner.active),
                             "All".to_string(),
                         );
                     }
                     "quit" => {
+                        let core = app.state::<CoreServices>();
+                        let _ = core.ui_state.flush();
                         app.exit(0);
                     }
                     _ => {}
@@ -232,6 +229,9 @@ pub fn run() {
                     // Hide to system tray instead of closing
                     let _ = window.hide();
                     api.prevent_close();
+                } else {
+                    let core = window.state::<CoreServices>();
+                    let _ = core.ui_state.flush();
                 }
             }
         })
@@ -296,6 +296,18 @@ pub fn run() {
             save_nikke_cookie,
             disconnect_nikke,
             fetch_nikke_notes,
+            get_morimens_status,
+            save_morimens_uid,
+            disconnect_morimens,
+            fetch_morimens_profile,
+            fetch_hoyo_profile,
+            fetch_hoyo_character_detail,
+            fetch_arknights_profile,
+            fetch_endfield_profile,
+            fetch_nikke_profile,
+            fetch_nikke_character_detail,
+            get_game_runtime_status,
+            stop_game,
             get_arknights_status,
             send_arknights_email_code,
             verify_arknights_email_code,

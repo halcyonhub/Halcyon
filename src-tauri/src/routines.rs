@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, State};
+use crate::events::EventSink;
 
 use crate::bot_config::{
     format_yaml_scalar, j_set, parse_onedragon_group_apps, resolve_onedragon_config_dir,
@@ -405,7 +405,7 @@ fn write_routines_disk(routines: &[RoutineDocument]) -> Result<(), String> {
     fs::write(&path, json_str).map_err(|e| format!("Failed to save routines.json: {e}"))
 }
 
-pub(crate) fn load_routines_sync() -> Result<Vec<RoutineDocument>, String> {
+pub fn load_routines_sync() -> Result<Vec<RoutineDocument>, String> {
     let path = routines_file_path();
     if !path.exists() {
         let seeded = seeded_templates();
@@ -423,183 +423,161 @@ pub(crate) fn load_routines_sync() -> Result<Vec<RoutineDocument>, String> {
         .map_err(|e| format!("Failed to parse routines.json: {e}"))
 }
 
-#[tauri::command]
-pub async fn list_routines() -> Result<Vec<RoutineDocument>, String> {
-    tauri::async_runtime::spawn_blocking(load_routines_sync)
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?
-}
+pub fn dry_run_routine_sync(routine: RoutineDocument) -> Result<RoutineDryRunResult, String> {
+    let trigger = routine
+        .nodes
+        .iter()
+        .find(|n| n.node_type == "trigger")
+        .ok_or_else(|| "Routine is missing a Trigger node.".to_string())?;
 
-#[tauri::command]
-pub async fn dry_run_routine(routine: RoutineDocument) -> Result<RoutineDryRunResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let trigger = routine
-            .nodes
-            .iter()
-            .find(|n| n.node_type == "trigger")
-            .ok_or_else(|| "Routine is missing a Trigger node.".to_string())?;
+    let mut results: Vec<DryRunNodeResult> = Vec::new();
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut planned_games: Vec<String> = Vec::new();
 
-        let mut results: Vec<DryRunNodeResult> = Vec::new();
-        let mut visited: HashSet<String> = HashSet::new();
-        let mut planned_games: Vec<String> = Vec::new();
+    visited.insert(trigger.id.clone());
+    results.push(DryRunNodeResult {
+        node_id: trigger.id.clone(),
+        status: "success".to_string(),
+        detail: "Trigger matched".to_string(),
+    });
 
-        visited.insert(trigger.id.clone());
-        results.push(DryRunNodeResult {
-            node_id: trigger.id.clone(),
-            status: "success".to_string(),
-            detail: "Trigger matched".to_string(),
-        });
-
-        let mut current_id = find_next_node_id(&routine.edges, &trigger.id, &["out"], true);
-        let mut hops = 0usize;
-        while let Some(nid) = current_id {
-            if hops >= 64 || visited.contains(&nid) {
-                break;
-            }
-            hops += 1;
-            visited.insert(nid.clone());
-
-            let Some(node) = routine.nodes.iter().find(|n| n.id == nid) else {
-                break;
-            };
-
-            match node.node_type.as_str() {
-                "condition" => {
-                    let (passed, detail) = evaluate_condition(node);
-                    results.push(DryRunNodeResult {
-                        node_id: node.id.clone(),
-                        status: "success".to_string(),
-                        detail: format!("{} ({})", if passed { "True" } else { "False" }, detail),
-                    });
-                    current_id = if passed {
-                        find_next_node_id(&routine.edges, &node.id, &["true"], false)
-                    } else {
-                        find_next_node_id(&routine.edges, &node.id, &["false"], false)
-                    };
-                }
-                "game" => {
-                    let gid = node
-                        .data
-                        .get("gameId")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("GenshinImpact")
-                        .to_string();
-                    planned_games.push(gid.clone());
-                    results.push(DryRunNodeResult {
-                        node_id: node.id.clone(),
-                        status: "running".to_string(),
-                        detail: format!("Would run {gid}"),
-                    });
-                    current_id =
-                        find_next_node_id(&routine.edges, &node.id, &["success", "out"], true);
-                }
-                "action" => {
-                    let act = node
-                        .data
-                        .get("actionType")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("close_all");
-                    results.push(DryRunNodeResult {
-                        node_id: node.id.clone(),
-                        status: "success".to_string(),
-                        detail: format!("Would run action: {act}"),
-                    });
-                    break;
-                }
-                _ => break,
-            }
+    let mut current_id = find_next_node_id(&routine.edges, &trigger.id, &["out"], true);
+    let mut hops = 0usize;
+    while let Some(nid) = current_id {
+        if hops >= 64 || visited.contains(&nid) {
+            break;
         }
+        hops += 1;
+        visited.insert(nid.clone());
 
-        for node in &routine.nodes {
-            if !visited.contains(&node.id) {
-                results.push(DryRunNodeResult {
-                    node_id: node.id.clone(),
-                    status: "skipped".to_string(),
-                    detail: "Not on active branch".to_string(),
-                });
-            }
-        }
-
-        let summary = if planned_games.is_empty() {
-            "Dry run complete: no games would run right now.".to_string()
-        } else {
-            format!(
-                "Would run {} game{}: {}",
-                planned_games.len(),
-                if planned_games.len() == 1 { "" } else { "s" },
-                planned_games.join(" → ")
-            )
+        let Some(node) = routine.nodes.iter().find(|n| n.id == nid) else {
+            break;
         };
 
-        Ok(RoutineDryRunResult {
-            nodes: results,
-            summary,
-        })
+        match node.node_type.as_str() {
+            "condition" => {
+                let (passed, detail) = evaluate_condition(node);
+                results.push(DryRunNodeResult {
+                    node_id: node.id.clone(),
+                    status: "success".to_string(),
+                    detail: format!("{} ({})", if passed { "True" } else { "False" }, detail),
+                });
+                current_id = if passed {
+                    find_next_node_id(&routine.edges, &node.id, &["true"], false)
+                } else {
+                    find_next_node_id(&routine.edges, &node.id, &["false"], false)
+                };
+            }
+            "game" => {
+                let gid = node
+                    .data
+                    .get("gameId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("GenshinImpact")
+                    .to_string();
+                planned_games.push(gid.clone());
+                results.push(DryRunNodeResult {
+                    node_id: node.id.clone(),
+                    status: "running".to_string(),
+                    detail: format!("Would run {gid}"),
+                });
+                current_id =
+                    find_next_node_id(&routine.edges, &node.id, &["success", "out"], true);
+            }
+            "action" => {
+                let act = node
+                    .data
+                    .get("actionType")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("close_all");
+                results.push(DryRunNodeResult {
+                    node_id: node.id.clone(),
+                    status: "success".to_string(),
+                    detail: format!("Would run action: {act}"),
+                });
+                break;
+            }
+            _ => break,
+        }
+    }
+
+    for node in &routine.nodes {
+        if !visited.contains(&node.id) {
+            results.push(DryRunNodeResult {
+                node_id: node.id.clone(),
+                status: "skipped".to_string(),
+                detail: "Not on active branch".to_string(),
+            });
+        }
+    }
+
+    let summary = if planned_games.is_empty() {
+        "Dry run complete: no games would run right now.".to_string()
+    } else {
+        format!(
+            "Would run {} game{}: {}",
+            planned_games.len(),
+            if planned_games.len() == 1 { "" } else { "s" },
+            planned_games.join(" → ")
+        )
+    };
+
+    Ok(RoutineDryRunResult {
+        nodes: results,
+        summary,
     })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
 }
 
-#[tauri::command]
-pub async fn save_routine(mut routine: RoutineDocument) -> Result<RoutineDocument, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        if routine.id.trim().is_empty() {
-            return Err("Routine ID cannot be empty".to_string());
-        }
-        if routine.name.trim().is_empty() {
-            routine.name = "Untitled Routine".to_string();
-        }
-        routine.updated_at = now_iso_like();
+pub fn save_routine_sync(mut routine: RoutineDocument) -> Result<RoutineDocument, String> {
+    if routine.id.trim().is_empty() {
+        return Err("Routine ID cannot be empty".to_string());
+    }
+    if routine.name.trim().is_empty() {
+        routine.name = "Untitled Routine".to_string();
+    }
+    routine.updated_at = now_iso_like();
 
-        let mut list = load_routines_sync()?;
-        if routine.is_default {
-            for r in &mut list {
-                if r.id != routine.id {
-                    r.is_default = false;
-                }
+    let mut list = load_routines_sync()?;
+    if routine.is_default {
+        for r in &mut list {
+            if r.id != routine.id {
+                r.is_default = false;
             }
         }
-        if let Some(existing) = list.iter_mut().find(|r| r.id == routine.id) {
-            *existing = routine.clone();
-        } else {
-            list.push(routine.clone());
-        }
-        write_routines_disk(&list)?;
-        Ok(routine)
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+    }
+    if let Some(existing) = list.iter_mut().find(|r| r.id == routine.id) {
+        *existing = routine.clone();
+    } else {
+        list.push(routine.clone());
+    }
+    write_routines_disk(&list)?;
+    Ok(routine)
 }
 
-#[tauri::command]
-pub async fn delete_routine(id: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut list = load_routines_sync()?;
-        let before = list.len();
-        list.retain(|r| r.id != id);
-        if list.len() == before {
-            return Err(format!("Routine '{id}' not found"));
+pub fn delete_routine_sync(id: String) -> Result<(), String> {
+    let mut list = load_routines_sync()?;
+    let before = list.len();
+    list.retain(|r| r.id != id);
+    if list.len() == before {
+        return Err(format!("Routine '{id}' not found"));
+    }
+    if !list.iter().any(|r| r.is_default) {
+        if let Some(first) = list.first_mut() {
+            first.is_default = true;
         }
-        if !list.iter().any(|r| r.is_default) {
-            if let Some(first) = list.first_mut() {
-                first.is_default = true;
-            }
-        }
-        write_routines_disk(&list)?;
-        // Run scheduled-task cleanup asynchronously so deleting a routine is instant (<2ms)
-        let task_name = routine_task_name(&id);
-        thread::spawn(move || {
-            let script = format!(
-                r#"$t = Get-ScheduledTask -TaskName '{task_name}' -ErrorAction SilentlyContinue; if ($t) {{ Unregister-ScheduledTask -TaskName '{task_name}' -Confirm:$false -ErrorAction SilentlyContinue }}"#
-            );
-            let _ = hidden_cmd("powershell.exe")
-                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
-                .output();
-        });
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+    }
+    write_routines_disk(&list)?;
+    // Run scheduled-task cleanup asynchronously so deleting a routine is instant (<2ms)
+    let task_name = routine_task_name(&id);
+    thread::spawn(move || {
+        let script = format!(
+            r#"$t = Get-ScheduledTask -TaskName '{task_name}' -ErrorAction SilentlyContinue; if ($t) {{ Unregister-ScheduledTask -TaskName '{task_name}' -Confirm:$false -ErrorAction SilentlyContinue }}"#
+        );
+        let _ = hidden_cmd("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .output();
+    });
+    Ok(())
 }
 
 /* ===========================
@@ -1085,7 +1063,7 @@ pub fn recover_on_startup(state: &RoutineState) {
     }
 }
 
-pub async fn recover_interrupted_overrides_internal(
+pub fn recover_interrupted_overrides_sync(
     state: &RoutineState,
 ) -> Result<OverrideRecoveryReport, String> {
     if let Ok(mut guard) = state.startup_recovery.lock() {
@@ -1093,16 +1071,7 @@ pub async fn recover_interrupted_overrides_internal(
             return Ok(cached);
         }
     }
-    tauri::async_runtime::spawn_blocking(restore_game_overrides_sync)
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?
-}
-
-#[tauri::command]
-pub async fn recover_interrupted_overrides(
-    state: State<'_, RoutineState>,
-) -> Result<OverrideRecoveryReport, String> {
-    recover_interrupted_overrides_internal(&state).await
+    restore_game_overrides_sync()
 }
 
 /* ===========================
@@ -1214,98 +1183,91 @@ if ($info -and $info.NextRunTime -and $info.NextRunTime.Year -gt 2000) {{
     }
 }
 
-#[tauri::command]
-pub async fn get_routine_schedule(routine_id: String) -> Result<RoutineScheduleStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let routines = load_routines_sync()?;
-        let mode_hint = routines
-            .iter()
-            .find(|r| r.id == routine_id)
-            .and_then(|r| r.nodes.iter().find(|n| n.node_type == "trigger"))
-            .and_then(|n| n.data.get("mode").and_then(|v| v.as_str()))
-            .unwrap_or("manual")
-            .to_string();
-        Ok(query_routine_schedule_sync(&routine_id, &mode_hint))
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+pub fn get_routine_schedule_sync(routine_id: String) -> Result<RoutineScheduleStatus, String> {
+    let routines = load_routines_sync()?;
+    let mode_hint = routines
+        .iter()
+        .find(|r| r.id == routine_id)
+        .and_then(|r| r.nodes.iter().find(|n| n.node_type == "trigger"))
+        .and_then(|n| n.data.get("mode").and_then(|v| v.as_str()))
+        .unwrap_or("manual")
+        .to_string();
+    Ok(query_routine_schedule_sync(&routine_id, &mode_hint))
 }
 
-#[tauri::command]
-pub async fn sync_routine_schedule(routine_id: String) -> Result<RoutineScheduleStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let routines = load_routines_sync()?;
-        let routine = routines
-            .iter()
-            .find(|r| r.id == routine_id)
-            .ok_or_else(|| format!("Routine '{routine_id}' not found"))?;
+pub fn sync_routine_schedule_sync(routine_id: String) -> Result<RoutineScheduleStatus, String> {
+    let routines = load_routines_sync()?;
+    let routine = routines
+        .iter()
+        .find(|r| r.id == routine_id)
+        .ok_or_else(|| format!("Routine '{routine_id}' not found"))?;
 
-        let trigger = routine.nodes.iter().find(|n| n.node_type == "trigger");
-        let mode = trigger
-            .and_then(|n| n.data.get("mode").and_then(|v| v.as_str()))
-            .unwrap_or("manual");
-        let time = validate_hhmm(
-            trigger
-                .and_then(|n| n.data.get("time").and_then(|v| v.as_str()))
-                .unwrap_or("04:00"),
-        );
-        let weekdays: Vec<u64> = trigger
-            .and_then(|n| n.data.get("weekdays").and_then(|v| v.as_array()))
-            .map(|arr| arr.iter().filter_map(|x| x.as_u64()).collect())
-            .unwrap_or_default();
+    let trigger = routine.nodes.iter().find(|n| n.node_type == "trigger");
+    let mode = trigger
+        .and_then(|n| n.data.get("mode").and_then(|v| v.as_str()))
+        .unwrap_or("manual");
+    let time = validate_hhmm(
+        trigger
+            .and_then(|n| n.data.get("time").and_then(|v| v.as_str()))
+            .unwrap_or("04:00"),
+    );
+    let weekdays: Vec<u64> = trigger
+        .and_then(|n| n.data.get("weekdays").and_then(|v| v.as_array()))
+        .map(|arr| arr.iter().filter_map(|x| x.as_u64()).collect())
+        .unwrap_or_default();
 
-        let task_name = routine_task_name(&routine.id);
+    let task_name = routine_task_name(&routine.id);
 
-        if mode == "manual" {
-            let script = format!(
-                r#"$ErrorActionPreference = 'Stop'
+    if mode == "manual" {
+        let script = format!(
+            r#"$ErrorActionPreference = 'Stop'
 $t = Get-ScheduledTask -TaskName '{task_name}' -ErrorAction SilentlyContinue
 if ($t) {{
     Unregister-ScheduledTask -TaskName '{task_name}' -Confirm:$false
 }}
 "#
-            );
-            run_elevated_powershell(
-                &script,
-                "halcyon_routine_sched",
-                "Administrator approval was cancelled. Approve UAC to remove this routine's schedule.",
-            )?;
-            return Ok(query_routine_schedule_sync(&routine.id, "manual"));
-        }
+        );
+        run_elevated_powershell(
+            &script,
+            "halcyon_routine_sched",
+            "Administrator approval was cancelled. Approve UAC to remove this routine's schedule.",
+        )?;
+        return Ok(query_routine_schedule_sync(&routine.id, "manual"));
+    }
 
-        let exe = std::env::current_exe()
-            .map_err(|e| format!("Could not resolve Halcyon executable path: {e}"))?
-            .to_string_lossy()
-            .to_string();
-        let escaped_exe = exe.replace('\'', "''");
-        let escaped_id = routine.id.replace('\'', "''").replace('"', "");
-        let escaped_name = routine.name.replace('\'', "''");
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("Could not resolve Halcyon executable path: {e}"))?
+        .to_string_lossy()
+        .to_string();
+    let escaped_exe = exe.replace('\'', "''");
+    let escaped_id = routine.id.replace('\'', "''").replace('"', "");
+    let escaped_name = routine.name.replace('\'', "''");
 
-        let trigger_line = match mode {
-            "logon" => "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user".to_string(),
-            "daily" => {
-                let mut unique_days: Vec<&str> = Vec::new();
-                for d in &weekdays {
-                    if let Some(name) = weekday_num_to_ps(*d) {
-                        if !unique_days.contains(&name) {
-                            unique_days.push(name);
-                        }
+    let trigger_line = match mode {
+        "logon" => "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user".to_string(),
+        "daily" => {
+            let mut unique_days: Vec<&str> = Vec::new();
+            for d in &weekdays {
+                if let Some(name) = weekday_num_to_ps(*d) {
+                    if !unique_days.contains(&name) {
+                        unique_days.push(name);
                     }
                 }
-                if unique_days.is_empty() || unique_days.len() == 7 {
-                    format!("$trigger = New-ScheduledTaskTrigger -Daily -At '{time}'")
-                } else {
-                    format!(
-                        "$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek {} -At '{time}'",
-                        unique_days.join(",")
-                    )
-                }
             }
-            _ => return Err(format!("Unsupported trigger mode: {mode}")),
-        };
+            if unique_days.is_empty() || unique_days.len() == 7 {
+                format!("$trigger = New-ScheduledTaskTrigger -Daily -At '{time}'")
+            } else {
+                format!(
+                    "$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek {} -At '{time}'",
+                    unique_days.join(",")
+                )
+            }
+        }
+        _ => return Err(format!("Unsupported trigger mode: {mode}")),
+    };
 
-        let script = format!(
-            r#"$ErrorActionPreference = 'Stop'
+    let script = format!(
+        r#"$ErrorActionPreference = 'Stop'
 $user = "$env:USERDOMAIN\$env:USERNAME"
 $action = New-ScheduledTaskAction -Execute '{escaped_exe}' -Argument '--run-routine "{escaped_id}"'
 {trigger_line}
@@ -1313,18 +1275,15 @@ $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -Ru
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4) -StartWhenAvailable
 Register-ScheduledTask -TaskName '{task_name}' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -Description 'Runs Halcyon routine: {escaped_name}' | Out-Null
 "#
-        );
+    );
 
-        run_elevated_powershell(
-            &script,
-            "halcyon_routine_sched",
-            "Administrator approval was cancelled. Approve UAC to register this routine's schedule.",
-        )?;
+    run_elevated_powershell(
+        &script,
+        "halcyon_routine_sched",
+        "Administrator approval was cancelled. Approve UAC to register this routine's schedule.",
+    )?;
 
-        Ok(query_routine_schedule_sync(&routine.id, mode))
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+    Ok(query_routine_schedule_sync(&routine.id, mode))
 }
 
 /* ===========================
@@ -1351,27 +1310,16 @@ fn runner_supports_skip_cleanup() -> bool {
         .unwrap_or(false)
 }
 
-fn emit_event<T: Serialize + Clone>(app: Option<&AppHandle>, event: &str, payload: T) {
-    if let Some(handle) = app {
-        let _ = handle.emit(event, payload.clone());
-    }
-    crate::web_bridge::publish_event(event, &payload);
-}
-
-fn emit_log(app: Option<&AppHandle>, game: &str, line: impl Into<String>, stream: &str) {
-    emit_event(
-        app,
-        "runner:log",
-        RunnerLogEvent {
-            line: line.into(),
-            stream: stream.to_string(),
-            game: game.to_string(),
-        },
-    );
+fn emit_log(events: &EventSink, game: &str, line: impl Into<String>, stream: &str) {
+    events.emit_runner_log(RunnerLogEvent {
+        line: line.into(),
+        stream: stream.to_string(),
+        game: game.to_string(),
+    });
 }
 
 fn emit_node_state(
-    app: Option<&AppHandle>,
+    events: &EventSink,
     active_arc: &Arc<Mutex<Option<ActiveRoutineRun>>>,
     routine_id: &str,
     node_id: &str,
@@ -1384,16 +1332,12 @@ fn emit_node_state(
                 .insert(node_id.to_string(), status.to_string());
         }
     }
-    emit_event(
-        app,
-        "routine:node_state",
-        NodeStateEvent {
-            routine_id: routine_id.to_string(),
-            node_id: node_id.to_string(),
-            status: status.to_string(),
-            detail,
-        },
-    );
+    events.emit_routine_node_state(NodeStateEvent {
+        routine_id: routine_id.to_string(),
+        node_id: node_id.to_string(),
+        status: status.to_string(),
+        detail,
+    });
 }
 
 fn find_next_node_id(
@@ -1523,7 +1467,7 @@ fn evaluate_condition(node: &RoutineNode) -> (bool, String) {
 }
 
 fn run_single_game_step(
-    app: Option<&AppHandle>,
+    events: &EventSink,
     runner_active: &Arc<Mutex<Option<ActiveRun>>>,
     child_pid_arc: &Arc<Mutex<Option<u32>>>,
     cancel_flag: &Arc<AtomicBool>,
@@ -1538,7 +1482,7 @@ fn run_single_game_step(
 
     let _guard = if !overrides.is_empty() {
         emit_log(
-            app,
+            events,
             game_id,
             format!(
                 "[Routine] Backing up config and applying {} override(s) for {game_id}",
@@ -1567,7 +1511,7 @@ fn run_single_game_step(
             args.push("-SkipCleanup".to_string());
         } else {
             emit_log(
-                app,
+                events,
                 game_id,
                 "[Routine] Note: Leave-open requested, but C:\\Automation\\run_gacha_dailies.ps1 has no -SkipCleanup switch; running standard step.",
                 "stdout",
@@ -1595,51 +1539,39 @@ fn run_single_game_step(
         });
     }
 
-    emit_event(
-        app,
-        "runner:state",
-        RunnerStateEvent {
-            running: true,
-            game: Some(game_id.to_string()),
-            exit_code: None,
-            message: Some(format!("Routine step: {game_id}")),
-        },
-    );
+    events.emit_runner_state(RunnerStateEvent {
+        running: true,
+        game: Some(game_id.to_string()),
+        exit_code: None,
+        message: Some(format!("Routine step: {game_id}")),
+    });
 
     let out_handle = child.stdout.take().map(|stdout| {
-        let app_out = app.cloned();
+        let events_out = events.clone();
         let game_out = game_id.to_string();
         thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
-                emit_event(
-                    app_out.as_ref(),
-                    "runner:log",
-                    RunnerLogEvent {
-                        line,
-                        stream: "stdout".to_string(),
-                        game: game_out.clone(),
-                    },
-                );
+                events_out.emit_runner_log(RunnerLogEvent {
+                    line,
+                    stream: "stdout".to_string(),
+                    game: game_out.clone(),
+                });
             }
         })
     });
 
     let err_handle = child.stderr.take().map(|stderr| {
-        let app_err = app.cloned();
+        let events_err = events.clone();
         let game_err = game_id.to_string();
         thread::spawn(move || {
             let reader = BufReader::new(stderr);
             for line in reader.lines().map_while(Result::ok) {
-                emit_event(
-                    app_err.as_ref(),
-                    "runner:log",
-                    RunnerLogEvent {
-                        line,
-                        stream: "stderr".to_string(),
-                        game: game_err.clone(),
-                    },
-                );
+                events_err.emit_runner_log(RunnerLogEvent {
+                    line,
+                    stream: "stderr".to_string(),
+                    game: game_err.clone(),
+                });
             }
         })
     });
@@ -1660,14 +1592,14 @@ fn run_single_game_step(
     if let Some(guard) = _guard {
         if let Err(e) = guard.restore_now() {
             emit_log(
-                app,
+                events,
                 game_id,
                 format!("[Routine] Warning restoring overrides: {e}"),
                 "stderr",
             );
         } else {
             emit_log(
-                app,
+                events,
                 game_id,
                 format!("[Routine] Restored original {game_id} bot config"),
                 "stdout",
@@ -1690,37 +1622,24 @@ fn run_single_game_step(
 }
 
 fn execute_power_action_with_countdown(
-    app: Option<&AppHandle>,
+    events: &EventSink,
     power_signal: &Arc<Mutex<PowerSignal>>,
     cancel_flag: &Arc<AtomicBool>,
     action: &str,
     routine_name: &str,
 ) -> Result<String, String> {
-    // Wake the window so the user can see and cancel the 30s countdown
-    if let Some(handle) = app {
-        if let Some(win) = handle.get_webview_window("main") {
-            let _ = win.show();
-            let _ = win.unminimize();
-            let _ = win.set_focus();
-        }
-    }
-
     if let Ok(mut sig) = power_signal.lock() {
         sig.active = true;
         sig.cancel = false;
         sig.run_now = false;
     }
 
-    emit_event(
-        app,
-        "routine:power_countdown",
-        PowerCountdownEvent {
-            active: true,
-            action: action.to_string(),
-            seconds_total: 30,
-            routine_name: routine_name.to_string(),
-        },
-    );
+    events.emit_power_countdown(PowerCountdownEvent {
+        active: true,
+        action: action.to_string(),
+        seconds_total: 30,
+        routine_name: routine_name.to_string(),
+    });
 
     let start = Instant::now();
     let mut cancelled = false;
@@ -1747,16 +1666,12 @@ fn execute_power_action_with_countdown(
         sig.run_now = false;
     }
 
-    emit_event(
-        app,
-        "routine:power_countdown",
-        PowerCountdownEvent {
-            active: false,
-            action: action.to_string(),
-            seconds_total: 30,
-            routine_name: routine_name.to_string(),
-        },
-    );
+    events.emit_power_countdown(PowerCountdownEvent {
+        active: false,
+        action: action.to_string(),
+        seconds_total: 30,
+        routine_name: routine_name.to_string(),
+    });
 
     if cancelled {
         return Ok("Power action cancelled by user".to_string());
@@ -1782,7 +1697,7 @@ fn execute_power_action_with_countdown(
 }
 
 pub fn start_routine_internal(
-    app: Option<AppHandle>,
+    events: EventSink,
     routine_state: &RoutineState,
     runner_state: &RunnerState,
     routine_id: String,
@@ -1852,27 +1767,19 @@ pub fn start_routine_internal(
         });
     }
 
-    emit_event(
-        app.as_ref(),
-        "routine:state",
-        RoutineStateEvent {
-            running: true,
-            routine_id: Some(routine.id.clone()),
-            routine_name: Some(routine.name.clone()),
-            had_failure: false,
-            message: Some(format!("Started routine: {}", routine.name)),
-        },
-    );
-    emit_event(
-        app.as_ref(),
-        "runner:state",
-        RunnerStateEvent {
-            running: true,
-            game: Some(format!("Routine: {}", routine.name)),
-            exit_code: None,
-            message: Some(format!("Started routine: {}", routine.name)),
-        },
-    );
+    events.emit_routine_state(RoutineStateEvent {
+        running: true,
+        routine_id: Some(routine.id.clone()),
+        routine_name: Some(routine.name.clone()),
+        had_failure: false,
+        message: Some(format!("Started routine: {}", routine.name)),
+    });
+    events.emit_runner_state(RunnerStateEvent {
+        running: true,
+        game: Some(format!("Routine: {}", routine.name)),
+        exit_code: None,
+        message: Some(format!("Started routine: {}", routine.name)),
+    });
 
     let active_arc = Arc::clone(&routine_state.active);
     let cancel_flag = Arc::clone(&routine_state.cancel_flag);
@@ -1881,18 +1788,18 @@ pub fn start_routine_internal(
     let runner_active_arc = Arc::clone(&runner_state.active);
 
     thread::spawn(move || {
-        let app_ref = app.as_ref();
+        let events_ref = &events;
         let mut had_failure = false;
         let mut visited: HashSet<String> = HashSet::new();
 
         // Mark all nodes pending initially
         for n in &routine.nodes {
-            emit_node_state(app_ref, &active_arc, &routine.id, &n.id, "pending", None);
+            emit_node_state(events_ref, &active_arc, &routine.id, &n.id, "pending", None);
         }
 
         // Trigger node succeeds immediately
         emit_node_state(
-            app_ref,
+            events_ref,
             &active_arc,
             &routine.id,
             &trigger_node.id,
@@ -1916,7 +1823,7 @@ pub fn start_routine_internal(
             }
             if hops >= 64 || visited.contains(&nid) {
                 emit_log(
-                    app_ref,
+                    events_ref,
                     &routine.name,
                     "[Routine] Cycle or hop limit reached — halting graph traversal.",
                     "stderr",
@@ -1933,7 +1840,7 @@ pub fn start_routine_internal(
             match node.node_type.as_str() {
                 "condition" => {
                     emit_node_state(
-                        app_ref,
+                        events_ref,
                         &active_arc,
                         &routine.id,
                         &node.id,
@@ -1942,13 +1849,13 @@ pub fn start_routine_internal(
                     );
                     let (passed, detail) = evaluate_condition(node);
                     emit_log(
-                        app_ref,
+                        events_ref,
                         &routine.name,
                         format!("[Condition] {detail}"),
                         "stdout",
                     );
                     emit_node_state(
-                        app_ref,
+                        events_ref,
                         &active_arc,
                         &routine.id,
                         &node.id,
@@ -1991,7 +1898,7 @@ pub fn start_routine_internal(
                         || (has_leave_last_action && next_is_terminal_action);
 
                     emit_node_state(
-                        app_ref,
+                        events_ref,
                         &active_arc,
                         &routine.id,
                         &node.id,
@@ -2008,7 +1915,7 @@ pub fn start_routine_internal(
                     );
 
                     let res = run_single_game_step(
-                        app_ref,
+                        events_ref,
                         &runner_active_arc,
                         &child_pid_arc,
                         &cancel_flag,
@@ -2021,7 +1928,7 @@ pub fn start_routine_internal(
                     match res {
                         Ok(()) => {
                             emit_node_state(
-                                app_ref,
+                                events_ref,
                                 &active_arc,
                                 &routine.id,
                                 &node.id,
@@ -2033,13 +1940,13 @@ pub fn start_routine_internal(
                         Err(err) => {
                             had_failure = true;
                             emit_log(
-                                app_ref,
+                                events_ref,
                                 game_id,
                                 format!("[Routine] Step failed: {err}"),
                                 "stderr",
                             );
                             emit_node_state(
-                                app_ref,
+                                events_ref,
                                 &active_arc,
                                 &routine.id,
                                 &node.id,
@@ -2069,7 +1976,7 @@ pub fn start_routine_internal(
                         .unwrap_or(true);
 
                     emit_node_state(
-                        app_ref,
+                        events_ref,
                         &active_arc,
                         &routine.id,
                         &node.id,
@@ -2080,7 +1987,7 @@ pub fn start_routine_internal(
                     match action_type {
                         "close_all" => match cleanup_processes_sync() {
                             Ok(_) => emit_node_state(
-                                app_ref,
+                                events_ref,
                                 &active_arc,
                                 &routine.id,
                                 &node.id,
@@ -2088,7 +1995,7 @@ pub fn start_routine_internal(
                                 Some("Closed all games & bots".to_string()),
                             ),
                             Err(e) => emit_node_state(
-                                app_ref,
+                                events_ref,
                                 &active_arc,
                                 &routine.id,
                                 &node.id,
@@ -2098,7 +2005,7 @@ pub fn start_routine_internal(
                         },
                         "leave_last_open" => {
                             emit_node_state(
-                                app_ref,
+                                events_ref,
                                 &active_arc,
                                 &routine.id,
                                 &node.id,
@@ -2112,7 +2019,7 @@ pub fn start_routine_internal(
                                 .spawn();
                             match res {
                                 Ok(_) => emit_node_state(
-                                    app_ref,
+                                    events_ref,
                                     &active_arc,
                                     &routine.id,
                                     &node.id,
@@ -2120,7 +2027,7 @@ pub fn start_routine_internal(
                                     Some("Locked workstation".to_string()),
                                 ),
                                 Err(e) => emit_node_state(
-                                    app_ref,
+                                    events_ref,
                                     &active_arc,
                                     &routine.id,
                                     &node.id,
@@ -2139,9 +2046,14 @@ pub fn start_routine_internal(
                                         "Shut down PC"
                                     }
                                 );
-                                emit_log(app_ref, &routine.name, format!("[Safety] {msg}"), "stdout");
+                                emit_log(
+                                    events_ref,
+                                    &routine.name,
+                                    format!("[Safety] {msg}"),
+                                    "stdout",
+                                );
                                 emit_node_state(
-                                    app_ref,
+                                    events_ref,
                                     &active_arc,
                                     &routine.id,
                                     &node.id,
@@ -2150,14 +2062,14 @@ pub fn start_routine_internal(
                                 );
                             } else {
                                 match execute_power_action_with_countdown(
-                                    app_ref,
+                                    events_ref,
                                     &power_signal,
                                     &cancel_flag,
                                     action_type,
                                     &routine.name,
                                 ) {
                                     Ok(detail) => emit_node_state(
-                                        app_ref,
+                                        events_ref,
                                         &active_arc,
                                         &routine.id,
                                         &node.id,
@@ -2169,7 +2081,7 @@ pub fn start_routine_internal(
                                         Some(detail),
                                     ),
                                     Err(e) => emit_node_state(
-                                        app_ref,
+                                        events_ref,
                                         &active_arc,
                                         &routine.id,
                                         &node.id,
@@ -2181,7 +2093,7 @@ pub fn start_routine_internal(
                         }
                         _ => {
                             emit_node_state(
-                                app_ref,
+                                events_ref,
                                 &active_arc,
                                 &routine.id,
                                 &node.id,
@@ -2194,7 +2106,8 @@ pub fn start_routine_internal(
                     current_id = None;
                 }
                 _ => {
-                    current_id = find_next_node_id(&routine.edges, &node.id, &["out", "success"], true);
+                    current_id =
+                        find_next_node_id(&routine.edges, &node.id, &["out", "success"], true);
                 }
             }
         }
@@ -2203,7 +2116,7 @@ pub fn start_routine_internal(
         for n in &routine.nodes {
             if !visited.contains(&n.id) {
                 emit_node_state(
-                    app_ref,
+                    events_ref,
                     &active_arc,
                     &routine.id,
                     &n.id,
@@ -2259,33 +2172,25 @@ pub fn start_routine_internal(
             *g = None;
         }
 
-        emit_event(
-            app_ref,
-            "routine:state",
-            RoutineStateEvent {
-                running: false,
-                routine_id: Some(routine.id.clone()),
-                routine_name: Some(routine.name.clone()),
-                had_failure,
-                message: Some(final_msg.clone()),
-            },
-        );
-        emit_event(
-            app_ref,
-            "runner:state",
-            RunnerStateEvent {
-                running: false,
-                game: Some(format!("Routine: {}", routine.name)),
-                exit_code: Some(if was_cancelled {
-                    130
-                } else if had_failure {
-                    1
-                } else {
-                    0
-                }),
-                message: Some(final_msg.clone()),
-            },
-        );
+        events_ref.emit_routine_state(RoutineStateEvent {
+            running: false,
+            routine_id: Some(routine.id.clone()),
+            routine_name: Some(routine.name.clone()),
+            had_failure,
+            message: Some(final_msg.clone()),
+        });
+        events_ref.emit_runner_state(RunnerStateEvent {
+            running: false,
+            game: Some(format!("Routine: {}", routine.name)),
+            exit_code: Some(if was_cancelled {
+                130
+            } else if had_failure {
+                1
+            } else {
+                0
+            }),
+            message: Some(final_msg.clone()),
+        });
         crate::discord_webhook::notify_routine_finished_async(
             routine.name.clone(),
             had_failure,
@@ -2296,16 +2201,6 @@ pub fn start_routine_internal(
     });
 
     Ok(active_info)
-}
-
-#[tauri::command]
-pub fn run_routine(
-    app: AppHandle,
-    routine_state: State<'_, RoutineState>,
-    runner_state: State<'_, RunnerState>,
-    routine_id: String,
-) -> Result<ActiveRoutineRun, String> {
-    start_routine_internal(Some(app), &routine_state, &runner_state, routine_id)
 }
 
 pub fn stop_routine_internal(
@@ -2347,16 +2242,7 @@ pub fn stop_routine_internal(
     Ok(())
 }
 
-#[tauri::command]
-pub fn stop_routine(
-    routine_state: State<'_, RoutineState>,
-    runner_state: State<'_, RunnerState>,
-) -> Result<(), String> {
-    stop_routine_internal(&routine_state, &runner_state)
-}
-
-#[tauri::command]
-pub fn get_active_routine(state: State<'_, RoutineState>) -> Option<ActiveRoutineRun> {
+pub fn get_active_routine_sync(state: &RoutineState) -> Option<ActiveRoutineRun> {
     state.active.lock().ok().and_then(|g| g.clone())
 }
 
@@ -2367,19 +2253,9 @@ pub fn cancel_power_action_internal(state: &RoutineState) -> Result<(), String> 
     Ok(())
 }
 
-#[tauri::command]
-pub fn cancel_power_action(state: State<'_, RoutineState>) -> Result<(), String> {
-    cancel_power_action_internal(&state)
-}
-
 pub fn execute_power_action_now_internal(state: &RoutineState) -> Result<(), String> {
     if let Ok(mut sig) = state.power_signal.lock() {
         sig.run_now = true;
     }
     Ok(())
-}
-
-#[tauri::command]
-pub fn execute_power_action_now(state: State<'_, RoutineState>) -> Result<(), String> {
-    execute_power_action_now_internal(&state)
 }

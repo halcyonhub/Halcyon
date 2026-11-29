@@ -22,6 +22,7 @@ import {
   type FullGameSettings,
   type GenshinGraphicsSettings,
   type HoyoModelGraphicsSettings,
+  type MorimensGraphicsSettings,
 } from "../lib/tauri";
 import { GAMES, cn, type GameId } from "../lib/utils";
 
@@ -239,6 +240,32 @@ const AUDIO_LANGS: SelectOption[] = [
   { value: "cn", label: "中文 (Chinese)" },
   { value: "jp", label: "日本語 (Japanese)" },
   { value: "kr", label: "한국어 (Korean)" },
+];
+
+const MORIMENS_QUALITY: SelectOption[] = [
+  { value: "Low", label: "Low" },
+  { value: "Medium", label: "Medium" },
+  { value: "High", label: "High" },
+  { value: "VeryHigh", label: "Very High" },
+  { value: "Custom", label: "Custom" },
+];
+
+const MORIMENS_TEXT_LANGS: SelectOption[] = [
+  { value: "EN", label: "English" },
+  { value: "CN", label: "简体中文 (Simplified Chinese)" },
+  { value: "TW", label: "繁體中文 (Traditional Chinese)" },
+  { value: "JP", label: "日本語 (Japanese)" },
+  { value: "KR", label: "한국어 (Korean)" },
+  { value: "DE", label: "Deutsch" },
+  { value: "ES", label: "Español" },
+  { value: "FR", label: "Français" },
+  { value: "ID", label: "Bahasa Indonesia" },
+  { value: "IT", label: "Italiano" },
+  { value: "PT", label: "Português" },
+  { value: "RU", label: "Русский" },
+  { value: "TH", label: "ภาษาไทย" },
+  { value: "TR", label: "Türkçe" },
+  { value: "VN", label: "Tiếng Việt" },
 ];
 
 /* ===========================
@@ -471,13 +498,25 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
     );
   };
 
+  const patchMorimens = (p: Partial<MorimensGraphicsSettings>) => {
+    setDraft((prev) =>
+      prev && prev.morimens_graphics
+        ? { ...prev, morimens_graphics: { ...prev.morimens_graphics, ...p } }
+        : prev
+    );
+  };
+
   const handleApply = async () => {
     if (!draft) return;
     setSaving(true);
     try {
       await saveFullGameSettings(draft);
       setInitial(draft);
-      toast.success(`Applied ${meta.shortName} game settings to Windows Registry`);
+      toast.success(
+        gameId === "Morimens"
+          ? `Applied ${meta.shortName} settings to z1_use.cfg & Registry`
+          : `Applied ${meta.shortName} game settings to Windows Registry`
+      );
     } catch (err) {
       toast.error(typeof err === "string" ? err : "Failed to save game settings");
     } finally {
@@ -563,12 +602,18 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
       ? HSR_FPS
       : gameId === "Endfield"
       ? ENDFIELD_FPS
-      : gameId === "Arknights" || gameId === "Nikke"
+      : gameId === "Arknights" || gameId === "Nikke" || gameId === "Morimens"
       ? ARKNIGHTS_FPS
       : ZZZ_FPS;
 
   const textLangOptions =
-    gameId === "GenshinImpact" ? GENSHIN_TEXT_LANGS : STANDARD_TEXT_LANGS;
+    gameId === "GenshinImpact"
+      ? GENSHIN_TEXT_LANGS
+      : gameId === "Morimens"
+      ? MORIMENS_TEXT_LANGS.some((o) => o.value === draft.text_language)
+        ? MORIMENS_TEXT_LANGS
+        : [{ value: draft.text_language, label: draft.text_language }, ...MORIMENS_TEXT_LANGS]
+      : STANDARD_TEXT_LANGS;
 
   return (
     <div className="mt-5 space-y-4 pb-10">
@@ -733,34 +778,36 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-3 pt-1">
-              <GridSelect
-                label="FPS limit"
-                value={String(draft.fps)}
-                options={fpsOptions}
-                onChange={(v) => patch({ fps: Number(v) })}
-              />
-              <div className="flex flex-col justify-end space-y-2 pb-1">
-                {gameId !== "Endfield" && (
-                  <CozyCheck
-                    label="VSync"
-                    checked={draft.vsync}
-                    accent={meta.accent}
-                    onChange={() => patch({ vsync: !draft.vsync })}
-                  />
-                )}
-                {gameId !== "Endfield" && (
-                  <CozyCheck
-                    label="Resizable window"
-                    checked={draft.use_resizable_window}
-                    accent={meta.accent}
-                    onChange={() =>
-                      patch({ use_resizable_window: !draft.use_resizable_window })
-                    }
-                  />
-                )}
+            {gameId !== "Morimens" && (
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <GridSelect
+                  label="FPS limit"
+                  value={String(draft.fps)}
+                  options={fpsOptions}
+                  onChange={(v) => patch({ fps: Number(v) })}
+                />
+                <div className="flex flex-col justify-end space-y-2 pb-1">
+                  {gameId !== "Endfield" && (
+                    <CozyCheck
+                      label="VSync"
+                      checked={draft.vsync}
+                      accent={meta.accent}
+                      onChange={() => patch({ vsync: !draft.vsync })}
+                    />
+                  )}
+                  {gameId !== "Endfield" && (
+                    <CozyCheck
+                      label="Resizable window"
+                      checked={draft.use_resizable_window}
+                      accent={meta.accent}
+                      onChange={() =>
+                        patch({ use_resizable_window: !draft.use_resizable_window })
+                      }
+                    />
+                  )}
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="space-y-2.5 pt-2 border-t border-[var(--border-subtle)]">
               <div className="flex items-center justify-between gap-3">
@@ -1171,6 +1218,32 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
               );
             })()}
 
+            {/* MORIMENS GRAPHICS (z1_use.cfg) */}
+            {gameId === "Morimens" && draft.morimens_graphics && (() => {
+              const mg = draft.morimens_graphics;
+              const qVal = mg.graphic_quality || "Custom";
+              const qOpts = MORIMENS_QUALITY.some((o) => o.value === qVal)
+                ? MORIMENS_QUALITY
+                : [{ value: qVal, label: qVal }, ...MORIMENS_QUALITY];
+              return (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <GridSelect
+                      label="Graphics quality preset"
+                      value={qVal}
+                      options={qOpts}
+                      onChange={(v) => patchMorimens({ graphic_quality: v })}
+                    />
+                  </div>
+
+                  <div className="rounded-xl bg-[var(--bg-sidebar)]/70 p-3.5 text-[12px] leading-relaxed text-[var(--text-muted)]">
+                    {draft.note ||
+                      "Synced directly with Morimens's z1_use.cfg config file alongside Unity display PlayerPrefs. Custom launch flags and process priority boost apply when clicking Play."}
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* NIKKE GRAPHICS NOTE */}
             {gameId === "Nikke" && (
               <div className="rounded-xl bg-[var(--bg-sidebar)]/70 p-4 text-[12.5px] leading-relaxed text-[var(--text-muted)]">
@@ -1280,15 +1353,19 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
 
           <div className="p-5 space-y-3">
             <p className="text-[12px] text-[var(--text-muted)]">
-              Audio voiceover packs are downloaded in-game on next launch if not already installed.
+              {gameId === "Morimens"
+                ? "Updates Morimens's display language in z1_use.cfg; any missing text pack downloads on next launch."
+                : "Audio voiceover packs are downloaded in-game on next launch if not already installed."}
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-[540px]">
-              <GridSelect
-                label="Audio language"
-                value={draft.audio_language}
-                options={AUDIO_LANGS}
-                onChange={(v) => patch({ audio_language: v })}
-              />
+              {gameId !== "Morimens" && (
+                <GridSelect
+                  label="Audio language"
+                  value={draft.audio_language}
+                  options={AUDIO_LANGS}
+                  onChange={(v) => patch({ audio_language: v })}
+                />
+              )}
               {gameId !== "Arknights" && (
                 <GridSelect
                   label="Text language"

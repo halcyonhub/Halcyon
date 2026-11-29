@@ -548,84 +548,74 @@ fn build_game_summary(cache: &StoredPityCache, game: &str) -> GamePitySummary {
     }
 }
 
-#[tauri::command]
-pub async fn get_pity_summary() -> Result<Vec<GamePitySummary>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let cache = load_cache();
-        ["GenshinImpact", "StarRail", "ZenlessZoneZero"]
-            .into_iter()
-            .map(|g| build_game_summary(&cache, g))
-            .collect()
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))
+pub fn get_pity_summary_sync() -> Vec<GamePitySummary> {
+    let cache = load_cache();
+    ["GenshinImpact", "StarRail", "ZenlessZoneZero"]
+        .into_iter()
+        .map(|g| build_game_summary(&cache, g))
+        .collect()
 }
 
-#[tauri::command]
-pub async fn sync_pity_from_webcache(game: String) -> Result<GamePitySummary, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let specs = banner_specs(&game);
-        if specs.is_empty() {
-            return Err(format!("Pity tracker is not supported for {game}"));
+pub fn sync_pity_from_webcache_sync(game: String) -> Result<GamePitySummary, String> {
+    let specs = banner_specs(&game);
+    if specs.is_empty() {
+        return Err(format!("Pity tracker is not supported for {game}"));
+    }
+
+    let data2 = find_webcache_data2(&game)?;
+    let base_url = extract_latest_gacha_url(&data2, &game)?;
+
+    let mut cache = load_cache();
+    let game_entry = cache.pulls.entry(game.clone()).or_default();
+
+    for spec in &specs {
+        let existing = game_entry.entry(spec.key.to_string()).or_default();
+        let known_ids: HashSet<String> = existing.iter().map(|r| r.id.clone()).collect();
+        let mut newly_fetched: Vec<PullRecord> = Vec::new();
+        let mut end_id = "0".to_string();
+
+        // Up to 35 pages (700 pulls) per banner per sync; stops immediately upon hitting cached history
+        for _page in 0..35 {
+            let url = strip_and_rebuild_url(&base_url, spec.gacha_type, &end_id, &game);
+            let records = fetch_gacha_page(&url)?;
+            if records.is_empty() {
+                break;
+            }
+            let mut hit_known = false;
+            for rec in &records {
+                if known_ids.contains(&rec.id) {
+                    hit_known = true;
+                    break;
+                }
+                newly_fetched.push(rec.clone());
+            }
+            if hit_known || records.len() < 20 {
+                break;
+            }
+            if let Some(last) = records.last() {
+                end_id = last.id.clone();
+            } else {
+                break;
+            }
+            thread::sleep(Duration::from_millis(260));
         }
 
-        let data2 = find_webcache_data2(&game)?;
-        let base_url = extract_latest_gacha_url(&data2, &game)?;
-
-        let mut cache = load_cache();
-        let game_entry = cache.pulls.entry(game.clone()).or_default();
-
-        for spec in &specs {
-            let existing = game_entry.entry(spec.key.to_string()).or_default();
-            let known_ids: HashSet<String> = existing.iter().map(|r| r.id.clone()).collect();
-            let mut newly_fetched: Vec<PullRecord> = Vec::new();
-            let mut end_id = "0".to_string();
-
-            // Up to 35 pages (700 pulls) per banner per sync; stops immediately upon hitting cached history
-            for _page in 0..35 {
-                let url = strip_and_rebuild_url(&base_url, spec.gacha_type, &end_id, &game);
-                let records = fetch_gacha_page(&url)?;
-                if records.is_empty() {
-                    break;
-                }
-                let mut hit_known = false;
-                for rec in &records {
-                    if known_ids.contains(&rec.id) {
-                        hit_known = true;
-                        break;
-                    }
-                    newly_fetched.push(rec.clone());
-                }
-                if hit_known || records.len() < 20 {
-                    break;
-                }
-                if let Some(last) = records.last() {
-                    end_id = last.id.clone();
-                } else {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(260));
-            }
-
-            if !newly_fetched.is_empty() {
-                newly_fetched.extend(existing.drain(..));
-                // Deduplicate and keep newest first
-                let mut seen = HashSet::new();
-                newly_fetched.retain(|r| seen.insert(r.id.clone()));
-                newly_fetched.sort_by(|a, b| {
-                    b.id.len()
-                        .cmp(&a.id.len())
-                        .then_with(|| b.id.cmp(&a.id))
-                });
-                *existing = newly_fetched;
-            }
-            thread::sleep(Duration::from_millis(220));
+        if !newly_fetched.is_empty() {
+            newly_fetched.extend(existing.drain(..));
+            // Deduplicate and keep newest first
+            let mut seen = HashSet::new();
+            newly_fetched.retain(|r| seen.insert(r.id.clone()));
+            newly_fetched.sort_by(|a, b| {
+                b.id.len()
+                    .cmp(&a.id.len())
+                    .then_with(|| b.id.cmp(&a.id))
+            });
+            *existing = newly_fetched;
         }
+        thread::sleep(Duration::from_millis(220));
+    }
 
-        cache.synced_at.insert(game.clone(), now_iso_like());
-        save_cache(&cache)?;
-        Ok(build_game_summary(&cache, &game))
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+    cache.synced_at.insert(game.clone(), now_iso_like());
+    save_cache(&cache)?;
+    Ok(build_game_summary(&cache, &game))
 }

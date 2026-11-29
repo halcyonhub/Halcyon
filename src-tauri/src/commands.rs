@@ -1,0 +1,886 @@
+use crate::{
+    arknights_api::{self, ArknightsNotesResponse, ArknightsStatus},
+    bot_config::{self, AutostartStatus},
+    discord_rpc,
+    discord_webhook::{self, WebhookConfig},
+    endfield_api::{self, EndfieldAttendanceResult, EndfieldNotesResponse, EndfieldStatus},
+    game_registry::{self, FullGameSettings, GameDisplayLangSettings},
+    game_tracker::GameRuntimeSnapshot,
+    hoyo_profile::{self, HoyoCharacterDetailResponse, HoyoProfileResponse},
+    hoyolab::{
+        self, EndgameSummaryResponse, HoyolabCheckinResult, HoyolabCheckinStatus,
+        HoyolabNotesResponse, HoyolabStatus, RedeemCodeEntry, RedeemCodeResult,
+    },
+    morimens_api::{self, MorimensNotesResponse, MorimensStatus},
+    nikke_api::{self, NikkeNotesResponse, NikkeStatus},
+    pity_tracker::{self, GamePitySummary},
+    routines::{
+        self, ActiveRoutineRun, OverrideRecoveryReport, RoutineDocument, RoutineDryRunResult,
+        RoutineScheduleStatus,
+    },
+    runner::{
+        self, ActiveRun, BotUpdateInfo, EnvironmentScan, HalcyonUpdateInfo, LogFileContent,
+        RunHistoryResponse, ScheduleInfo, ScreenshotEntry,
+    },
+    setup_manager::{self, PathsConfig, SystemSetupReport},
+    skport_nikke_profile::{
+        ArknightsProfileResponse, EndfieldProfileResponse, NikkeCharacterDetailResponse,
+        NikkeProfileResponse,
+    },
+    ui_state::{self, RemoteAccessStatus},
+    CoreServices,
+};
+use serde_json::Value;
+use std::sync::Arc;
+use tauri::State;
+
+/* ===========================
+   RUNNER COMMANDS
+=========================== */
+
+#[tauri::command]
+pub async fn scan_environment() -> Result<EnvironmentScan, String> {
+    tauri::async_runtime::spawn_blocking(runner::scan_environment_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn get_run_history() -> Result<RunHistoryResponse, String> {
+    tauri::async_runtime::spawn_blocking(runner::get_run_history_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn read_run_log(path: String) -> Result<LogFileContent, String> {
+    tauri::async_runtime::spawn_blocking(move || runner::read_run_log_sync(path))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn read_bot_log(game: String) -> Result<LogFileContent, String> {
+    tauri::async_runtime::spawn_blocking(move || runner::read_bot_log_sync(game))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn open_automation_folder() -> Result<(), String> {
+    runner::open_automation_folder_sync()
+}
+
+#[tauri::command]
+pub async fn launch_bot_updater(
+    game: String,
+    method: Option<String>,
+    mirror: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        runner::launch_bot_updater_sync(game, method, mirror)
+    })
+    .await
+    .map_err(|e| format!("Update task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn set_process_low_priority(low: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || runner::set_process_low_priority_sync(low))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn list_screenshots() -> Result<Vec<ScreenshotEntry>, String> {
+    tauri::async_runtime::spawn_blocking(runner::list_screenshots_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn check_bot_updates() -> Result<Vec<BotUpdateInfo>, String> {
+    tauri::async_runtime::spawn_blocking(runner::check_bot_updates_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn read_screenshot_base64(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || runner::read_screenshot_base64_sync(path))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn capture_desktop_screen_base64() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(runner::capture_desktop_screen_base64_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn launch_game(game: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || runner::launch_game_sync(game))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn get_runner_status(core: State<'_, CoreServices>) -> Option<ActiveRun> {
+    runner::get_runner_status_sync(&core.runner)
+}
+
+#[tauri::command]
+pub fn run_dailies(core: State<'_, CoreServices>, game: String) -> Result<ActiveRun, String> {
+    runner::start_run_internal(core.events.clone(), Arc::clone(&core.runner.active), game)
+}
+
+#[tauri::command]
+pub fn stop_dailies(core: State<'_, CoreServices>) -> Result<(), String> {
+    runner::stop_dailies_internal(&core.events, &core.runner.active)
+}
+
+#[tauri::command]
+pub async fn cleanup_processes() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(runner::cleanup_processes_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_schedule() -> Result<ScheduleInfo, String> {
+    tauri::async_runtime::spawn_blocking(runner::get_schedule_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn set_schedule(mode: String, time: String) -> Result<ScheduleInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || runner::set_schedule_sync(mode, time))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn check_halcyon_update() -> HalcyonUpdateInfo {
+    tauri::async_runtime::spawn_blocking(runner::check_halcyon_update_sync)
+        .await
+        .unwrap_or_else(|_| HalcyonUpdateInfo {
+            current_version: runner::HALCYON_DISPLAY_VERSION.to_string(),
+            latest_version: Some(runner::HALCYON_DISPLAY_VERSION.to_string()),
+            update_available: false,
+            release_url: "https://github.com/zequen/Halcyon/releases".to_string(),
+            release_notes: None,
+            published_at: None,
+            error: Some("Update check failed".to_string()),
+        })
+}
+
+/* ===========================
+   BOT CONFIG & AUTOSTART
+=========================== */
+
+#[tauri::command]
+pub async fn get_bot_config(game: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || bot_config::get_bot_config_sync(&game))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn save_bot_config(game: String, settings: Value) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || bot_config::save_bot_config_sync(&game, settings))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_autostart_status() -> Result<AutostartStatus, String> {
+    tauri::async_runtime::spawn_blocking(bot_config::get_autostart_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn set_autostart(enabled: bool) -> Result<AutostartStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || bot_config::set_autostart_sync(enabled))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+/* ===========================
+   DISCORD RPC & WEBHOOKS
+=========================== */
+
+#[tauri::command]
+pub async fn set_discord_rpc(
+    core: State<'_, CoreServices>,
+    enabled: bool,
+    client_id: Option<String>,
+    details: String,
+    activity_state: String,
+    large_image: Option<String>,
+    large_text: Option<String>,
+    small_image: Option<String>,
+    small_text: Option<String>,
+) -> Result<bool, String> {
+    let rpc = Arc::clone(&core.discord_rpc);
+    tauri::async_runtime::spawn_blocking(move || {
+        discord_rpc::set_discord_rpc_sync(
+            &rpc,
+            enabled,
+            client_id,
+            details,
+            activity_state,
+            large_image,
+            large_text,
+            small_image,
+            small_text,
+        )
+    })
+    .await
+    .map_err(|e| format!("Discord RPC task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn clear_discord_rpc(core: State<'_, CoreServices>) -> Result<(), String> {
+    let rpc = Arc::clone(&core.discord_rpc);
+    tauri::async_runtime::spawn_blocking(move || discord_rpc::clear_discord_rpc_sync(&rpc))
+        .await
+        .map_err(|e| format!("Discord RPC clear task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_webhook_config() -> WebhookConfig {
+    tauri::async_runtime::spawn_blocking(discord_webhook::load_config_sync)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn save_webhook_config(config: WebhookConfig) -> Result<WebhookConfig, String> {
+    tauri::async_runtime::spawn_blocking(move || discord_webhook::save_webhook_config_sync(config))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn test_discord_webhook(url: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || discord_webhook::test_discord_webhook_sync(url))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn send_stamina_alert(
+    game: String,
+    resource_name: String,
+    current: i32,
+    max: i32,
+    recovery_sec: i64,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        discord_webhook::send_stamina_alert_sync(game, resource_name, current, max, recovery_sec)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn send_endgame_alert(
+    game: String,
+    mode_name: String,
+    progress_label: String,
+    hours_left: i64,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        discord_webhook::send_endgame_alert_sync(game, mode_name, progress_label, hours_left)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+/* ===========================
+   GAME REGISTRY SETTINGS
+=========================== */
+
+#[tauri::command]
+pub async fn get_full_game_settings(game: String) -> Result<FullGameSettings, String> {
+    tauri::async_runtime::spawn_blocking(move || game_registry::get_full_game_settings_sync(&game))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn save_full_game_settings(settings: FullGameSettings) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        game_registry::save_full_game_settings_sync(settings)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_game_display_lang(game: String) -> Result<GameDisplayLangSettings, String> {
+    tauri::async_runtime::spawn_blocking(move || game_registry::get_game_display_lang_sync(&game))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn save_game_display_lang(settings: GameDisplayLangSettings) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        game_registry::save_game_display_lang_sync(settings)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+/* ===========================
+   HOYOLAB / PITY
+=========================== */
+
+#[tauri::command]
+pub async fn get_hoyolab_status() -> Result<HoyolabStatus, String> {
+    tauri::async_runtime::spawn_blocking(hoyolab::get_hoyolab_status_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn save_hoyolab_cookie(cookie: String) -> Result<HoyolabStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || hoyolab::save_hoyolab_cookie_sync(cookie))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn set_hoyolab_account(game: String, uid: String) -> Result<HoyolabStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || hoyolab::set_hoyolab_account_sync(game, uid))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn disconnect_hoyolab() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(hoyolab::disconnect_hoyolab_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn fetch_hoyolab_notes() -> Result<HoyolabNotesResponse, String> {
+    tauri::async_runtime::spawn_blocking(hoyolab::fetch_hoyolab_notes_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn get_hoyolab_checkin_status() -> Result<HoyolabCheckinStatus, String> {
+    tauri::async_runtime::spawn_blocking(hoyolab::get_hoyolab_checkin_status_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn claim_hoyolab_checkin(game: String) -> Result<HoyolabCheckinResult, String> {
+    tauri::async_runtime::spawn_blocking(move || hoyolab::claim_hoyolab_checkin_sync(game))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn fetch_hoyolab_endgame() -> Result<EndgameSummaryResponse, String> {
+    tauri::async_runtime::spawn_blocking(hoyolab::fetch_hoyolab_endgame_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn fetch_active_redeem_codes() -> Result<Vec<RedeemCodeEntry>, String> {
+    tauri::async_runtime::spawn_blocking(hoyolab::fetch_active_redeem_codes_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn redeem_hoyolab_code(game: String, code: String) -> Result<RedeemCodeResult, String> {
+    tauri::async_runtime::spawn_blocking(move || hoyolab::redeem_hoyolab_code_sync(game, code))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_pity_summary() -> Result<Vec<GamePitySummary>, String> {
+    tauri::async_runtime::spawn_blocking(pity_tracker::get_pity_summary_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn sync_pity_from_webcache(game: String) -> Result<GamePitySummary, String> {
+    tauri::async_runtime::spawn_blocking(move || pity_tracker::sync_pity_from_webcache_sync(game))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+/* ===========================
+   ENDFIELD / NIKKE / ARKNIGHTS
+=========================== */
+
+#[tauri::command]
+pub async fn get_endfield_status() -> Result<EndfieldStatus, String> {
+    tauri::async_runtime::spawn_blocking(endfield_api::get_endfield_status_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn save_endfield_token(token: String) -> Result<EndfieldStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || endfield_api::save_endfield_token_sync(token))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn set_endfield_account(role_id: String) -> Result<EndfieldStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || endfield_api::set_endfield_account_sync(role_id))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn disconnect_endfield() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(endfield_api::disconnect_endfield_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn fetch_endfield_notes() -> Result<EndfieldNotesResponse, String> {
+    tauri::async_runtime::spawn_blocking(endfield_api::fetch_endfield_notes_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn claim_endfield_attendance() -> Result<EndfieldAttendanceResult, String> {
+    tauri::async_runtime::spawn_blocking(endfield_api::claim_endfield_attendance_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_nikke_status() -> NikkeStatus {
+    tauri::async_runtime::spawn_blocking(nikke_api::get_nikke_status_sync)
+        .await
+        .unwrap_or(NikkeStatus {
+            connected: false,
+            account: None,
+        })
+}
+
+#[tauri::command]
+pub async fn save_nikke_cookie(cookie: String) -> Result<NikkeStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || nikke_api::save_nikke_cookie_sync(cookie))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn disconnect_nikke() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(nikke_api::disconnect_nikke_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn fetch_nikke_notes() -> NikkeNotesResponse {
+    tauri::async_runtime::spawn_blocking(nikke_api::fetch_nikke_notes_sync)
+        .await
+        .unwrap_or(NikkeNotesResponse {
+            connected: false,
+            fetched_at: String::new(),
+            note: None,
+            error: Some("Failed to fetch BlaBlaLink notes".to_string()),
+        })
+}
+
+#[tauri::command]
+pub async fn get_arknights_status() -> ArknightsStatus {
+    tauri::async_runtime::spawn_blocking(arknights_api::get_arknights_status_sync)
+        .await
+        .unwrap_or(ArknightsStatus {
+            connected: false,
+            account: None,
+        })
+}
+
+#[tauri::command]
+pub async fn send_arknights_email_code(
+    email: String,
+    server: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        arknights_api::send_arknights_email_code_sync(email, server)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn verify_arknights_email_code(
+    email: String,
+    code: String,
+    server: Option<String>,
+) -> Result<ArknightsStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        arknights_api::verify_arknights_email_code_sync(email, code, server)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn save_arknights_token(
+    channel_uid: String,
+    token: String,
+    server: Option<String>,
+) -> Result<ArknightsStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        arknights_api::save_arknights_token_sync(channel_uid, token, server)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn disconnect_arknights() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(arknights_api::disconnect_arknights_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn fetch_arknights_notes() -> ArknightsNotesResponse {
+    tauri::async_runtime::spawn_blocking(arknights_api::fetch_arknights_notes_sync)
+        .await
+        .unwrap_or(ArknightsNotesResponse {
+            connected: false,
+            fetched_at: String::new(),
+            note: None,
+            error: Some("Failed to query Arknights status".to_string()),
+        })
+}
+
+/* ===========================
+   SETUP & BACKUP
+=========================== */
+
+#[tauri::command]
+pub async fn get_paths_config() -> PathsConfig {
+    tauri::async_runtime::spawn_blocking(setup_manager::load_paths_config_sync)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn save_paths_config(config: PathsConfig) -> Result<PathsConfig, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        setup_manager::save_and_reload_paths_config_sync(config)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn auto_detect_paths() -> Result<PathsConfig, String> {
+    tauri::async_runtime::spawn_blocking(setup_manager::auto_detect_paths_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn check_system_dependencies() -> SystemSetupReport {
+    tauri::async_runtime::spawn_blocking(setup_manager::check_system_dependencies_sync)
+        .await
+        .unwrap_or(SystemSetupReport {
+            winget_available: false,
+            items: Vec::new(),
+        })
+}
+
+#[tauri::command]
+pub async fn install_dependency(id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || setup_manager::install_dependency_sync(id))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn export_halcyon_backup() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(setup_manager::export_halcyon_backup_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn import_halcyon_backup(json_str: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        setup_manager::import_halcyon_backup_sync(json_str)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+/* ===========================
+   UI STATE & REMOTE ACCESS
+=========================== */
+
+#[tauri::command]
+pub async fn get_ui_state(core: State<'_, CoreServices>) -> Result<Value, String> {
+    let store = core.ui_state.clone();
+    tauri::async_runtime::spawn_blocking(move || store.get_json_value())
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn save_ui_state(core: State<'_, CoreServices>, state: Value) -> Result<(), String> {
+    let store = core.ui_state.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.merge_json_value(state)?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_remote_access_status() -> RemoteAccessStatus {
+    tauri::async_runtime::spawn_blocking(ui_state::query_remote_access_sync)
+        .await
+        .unwrap_or(RemoteAccessStatus {
+            bridge_running: false,
+            bridge_url: format!("http://{}", crate::web_bridge::BRIDGE_ADDR),
+            tailscale_installed: false,
+            tailscale_online: false,
+            tailscale_serve_active: false,
+            tailscale_dns: None,
+            tailscale_ip: None,
+            https_url: None,
+            http_ip_url: None,
+        })
+}
+
+#[tauri::command]
+pub async fn set_tailscale_serve(enabled: bool) -> Result<RemoteAccessStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || ui_state::set_tailscale_serve_sync(enabled))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+/* ===========================
+   ROUTINES
+=========================== */
+
+#[tauri::command]
+pub async fn list_routines() -> Result<Vec<RoutineDocument>, String> {
+    tauri::async_runtime::spawn_blocking(routines::load_routines_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn dry_run_routine(routine: RoutineDocument) -> Result<RoutineDryRunResult, String> {
+    tauri::async_runtime::spawn_blocking(move || routines::dry_run_routine_sync(routine))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn save_routine(routine: RoutineDocument) -> Result<RoutineDocument, String> {
+    tauri::async_runtime::spawn_blocking(move || routines::save_routine_sync(routine))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn delete_routine(id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || routines::delete_routine_sync(id))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_routine_schedule(routine_id: String) -> Result<RoutineScheduleStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || routines::get_routine_schedule_sync(routine_id))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn sync_routine_schedule(routine_id: String) -> Result<RoutineScheduleStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || routines::sync_routine_schedule_sync(routine_id))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn run_routine(
+    core: State<'_, CoreServices>,
+    routine_id: String,
+) -> Result<ActiveRoutineRun, String> {
+    routines::start_routine_internal(
+        core.events.clone(),
+        &core.routines,
+        &core.runner,
+        routine_id,
+    )
+}
+
+#[tauri::command]
+pub fn stop_routine(core: State<'_, CoreServices>) -> Result<(), String> {
+    routines::stop_routine_internal(&core.routines, &core.runner)
+}
+
+#[tauri::command]
+pub fn get_active_routine(core: State<'_, CoreServices>) -> Option<ActiveRoutineRun> {
+    routines::get_active_routine_sync(&core.routines)
+}
+
+#[tauri::command]
+pub async fn recover_interrupted_overrides(
+    core: State<'_, CoreServices>,
+) -> Result<OverrideRecoveryReport, String> {
+    let routines_state = Arc::clone(&core.routines);
+    tauri::async_runtime::spawn_blocking(move || {
+        routines::recover_interrupted_overrides_sync(&routines_state)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn cancel_power_action(core: State<'_, CoreServices>) -> Result<(), String> {
+    routines::cancel_power_action_internal(&core.routines)
+}
+
+#[tauri::command]
+pub fn execute_power_action_now(core: State<'_, CoreServices>) -> Result<(), String> {
+    routines::execute_power_action_now_internal(&core.routines)
+}
+
+/* ===========================
+   MORIMENS (EREMORA) COMMANDS
+=========================== */
+
+#[tauri::command]
+pub async fn get_morimens_status() -> Result<MorimensStatus, String> {
+    tauri::async_runtime::spawn_blocking(morimens_api::get_morimens_status_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn save_morimens_uid(uid: String) -> Result<MorimensStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || morimens_api::save_morimens_uid_sync(uid))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn disconnect_morimens() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(morimens_api::disconnect_morimens_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn fetch_morimens_profile() -> Result<MorimensNotesResponse, String> {
+    tauri::async_runtime::spawn_blocking(morimens_api::fetch_morimens_profile_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+/* ===========================
+   UNIFIED PER-GAME PROFILE COMMANDS
+=========================== */
+
+#[tauri::command]
+pub async fn fetch_hoyo_profile(game: String) -> Result<HoyoProfileResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || hoyo_profile::fetch_hoyo_profile_sync(&game))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn fetch_hoyo_character_detail(
+    game: String,
+    character_id: i64,
+) -> Result<HoyoCharacterDetailResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        hoyo_profile::fetch_hoyo_character_detail_sync(&game, character_id)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn fetch_arknights_profile() -> Result<ArknightsProfileResponse, String> {
+    tauri::async_runtime::spawn_blocking(arknights_api::fetch_arknights_profile_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn fetch_endfield_profile() -> Result<EndfieldProfileResponse, String> {
+    tauri::async_runtime::spawn_blocking(endfield_api::fetch_endfield_profile_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn fetch_nikke_profile() -> Result<NikkeProfileResponse, String> {
+    tauri::async_runtime::spawn_blocking(nikke_api::fetch_nikke_profile_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn fetch_nikke_character_detail(
+    name_code: i64,
+) -> Result<NikkeCharacterDetailResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        nikke_api::fetch_nikke_character_detail_sync(name_code)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))
+}
+
+/* ===========================
+   GAME RUNTIME & PLAYTIME TRACKER
+=========================== */
+
+#[tauri::command]
+pub async fn get_game_runtime_status(
+    core: State<'_, CoreServices>,
+) -> Result<GameRuntimeSnapshot, String> {
+    let tracker = Arc::clone(&core.game_tracker);
+    tauri::async_runtime::spawn_blocking(move || tracker.snapshot())
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn stop_game(
+    core: State<'_, CoreServices>,
+    game: String,
+) -> Result<String, String> {
+    let tracker = Arc::clone(&core.game_tracker);
+    let events = core.events.clone();
+    tauri::async_runtime::spawn_blocking(move || tracker.stop_game(&game, &events))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}

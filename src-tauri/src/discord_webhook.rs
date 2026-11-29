@@ -297,128 +297,101 @@ pub fn notify_routine_finished_async(
     });
 }
 
-#[tauri::command]
-pub async fn get_webhook_config() -> WebhookConfig {
-    tauri::async_runtime::spawn_blocking(load_config_sync)
-        .await
-        .unwrap_or_default()
+pub fn save_webhook_config_sync(mut config: WebhookConfig) -> Result<WebhookConfig, String> {
+    config.url = config.url.trim().to_string();
+    if config.enabled || !config.url.is_empty() {
+        config.url = validate_discord_webhook_url(&config.url)?;
+    }
+    save_config_sync(&config)?;
+    Ok(config)
 }
 
-#[tauri::command]
-pub async fn save_webhook_config(mut config: WebhookConfig) -> Result<WebhookConfig, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        config.url = config.url.trim().to_string();
-        if config.enabled || !config.url.is_empty() {
-            config.url = validate_discord_webhook_url(&config.url)?;
+pub fn test_discord_webhook_sync(url: Option<String>) -> Result<String, String> {
+    let target = match url.filter(|s| !s.trim().is_empty()) {
+        Some(u) => validate_discord_webhook_url(&u)?,
+        None => {
+            let stored = load_config_sync();
+            validate_discord_webhook_url(&stored.url)?
         }
-        save_config_sync(&config)?;
-        Ok(config)
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+    };
+
+    let payload = json!({
+        "username": "Halcyon",
+        "embeds": [{
+            "title": "Halcyon Webhook Connected",
+            "description": "Test notification from Halcyon — daily run completions, routine summaries, and failure alerts will arrive here.",
+            "color": 0x82BE90,
+            "footer": { "text": "Halcyon Automation Hub" }
+        }]
+    });
+    post_webhook_payload(&target, &payload, None)?;
+    Ok("Test message delivered to Discord.".to_string())
 }
 
-#[tauri::command]
-pub async fn test_discord_webhook(url: Option<String>) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let target = match url.filter(|s| !s.trim().is_empty()) {
-            Some(u) => validate_discord_webhook_url(&u)?,
-            None => {
-                let stored = load_config_sync();
-                validate_discord_webhook_url(&stored.url)?
-            }
-        };
-
-        let payload = json!({
-            "username": "Halcyon",
-            "embeds": [{
-                "title": "Halcyon Webhook Connected",
-                "description": "Test notification from Halcyon — daily run completions, routine summaries, and failure alerts will arrive here.",
-                "color": 0x82BE90,
-                "footer": { "text": "Halcyon Automation Hub" }
-            }]
-        });
-        post_webhook_payload(&target, &payload, None)?;
-        Ok("Test message delivered to Discord.".to_string())
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
-}
-
-#[tauri::command]
-pub async fn send_stamina_alert(
+pub fn send_stamina_alert_sync(
     game: String,
     resource_name: String,
     current: i32,
     max: i32,
     recovery_sec: i64,
 ) -> Result<bool, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let cfg = load_config_sync();
-        if !cfg.enabled || cfg.url.trim().is_empty() {
-            return Ok(false);
+    let cfg = load_config_sync();
+    if !cfg.enabled || cfg.url.trim().is_empty() {
+        return Ok(false);
+    }
+    let eta = if recovery_sec <= 0 || current >= max {
+        "Capped now".to_string()
+    } else {
+        let h = recovery_sec / 3600;
+        let m = (recovery_sec % 3600) / 60;
+        if h > 0 {
+            format!("Full in {h}h {m}m")
+        } else {
+            format!("Full in {m}m")
         }
-        let eta = if recovery_sec <= 0 || current >= max {
-            "Capped now".to_string()
-        } else {
-            let h = recovery_sec / 3600;
-            let m = (recovery_sec % 3600) / 60;
-            if h > 0 {
-                format!("Full in {h}h {m}m")
-            } else {
-                format!("Full in {m}m")
-            }
-        };
-        let pct = if max > 0 {
-            ((current as f64 / max as f64) * 100.0).round() as i32
-        } else {
-            100
-        };
-        let payload = json!({
-            "username": "Halcyon",
-            "embeds": [{
-                "title": format!("{game} · {resource_name} near cap"),
-                "description": format!("**{current} / {max}** ({pct}%) — {eta}"),
-                "color": 0xD6B46A,
-                "footer": { "text": "Halcyon Stamina Alert" }
-            }]
-        });
-        post_webhook_payload(&cfg.url, &payload, None)?;
-        Ok(true)
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+    };
+    let pct = if max > 0 {
+        ((current as f64 / max as f64) * 100.0).round() as i32
+    } else {
+        100
+    };
+    let payload = json!({
+        "username": "Halcyon",
+        "embeds": [{
+            "title": format!("{game} · {resource_name} near cap"),
+            "description": format!("**{current} / {max}** ({pct}%) — {eta}"),
+            "color": 0xD6B46A,
+            "footer": { "text": "Halcyon Stamina Alert" }
+        }]
+    });
+    post_webhook_payload(&cfg.url, &payload, None)?;
+    Ok(true)
 }
 
-#[tauri::command]
-pub async fn send_endgame_alert(
+pub fn send_endgame_alert_sync(
     game: String,
     mode_name: String,
     progress_label: String,
     hours_left: i64,
 ) -> Result<bool, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let cfg = load_config_sync();
-        if !cfg.enabled || cfg.url.trim().is_empty() {
-            return Ok(false);
-        }
-        let time_text = if hours_left <= 1 {
-            "Less than 1 hour left".to_string()
-        } else {
-            format!("{hours_left}h left before reset")
-        };
-        let payload = json!({
-            "username": "Halcyon",
-            "embeds": [{
-                "title": format!("{game} · {mode_name} resets soon"),
-                "description": format!("Current progress: **{progress_label}** — {time_text}"),
-                "color": 0xD6B46A,
-                "footer": { "text": "Halcyon Endgame Reset Reminder" }
-            }]
-        });
-        post_webhook_payload(&cfg.url, &payload, None)?;
-        Ok(true)
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+    let cfg = load_config_sync();
+    if !cfg.enabled || cfg.url.trim().is_empty() {
+        return Ok(false);
+    }
+    let time_text = if hours_left <= 1 {
+        "Less than 1 hour left".to_string()
+    } else {
+        format!("{hours_left}h left before reset")
+    };
+    let payload = json!({
+        "username": "Halcyon",
+        "embeds": [{
+            "title": format!("{game} · {mode_name} resets soon"),
+            "description": format!("Current progress: **{progress_label}** — {time_text}"),
+            "color": 0xD6B46A,
+            "footer": { "text": "Halcyon Endgame Reset Reminder" }
+        }]
+    });
+    post_webhook_payload(&cfg.url, &payload, None)?;
+    Ok(true)
 }

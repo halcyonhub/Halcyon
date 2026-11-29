@@ -156,7 +156,8 @@ export type PillPatternId =
   | "Endfield"
   | "FateGrandOrder"
   | "WutheringWaves"
-  | "Nikke";
+  | "Nikke"
+  | "Morimens";
 
 function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.replace("#", "");
@@ -263,6 +264,12 @@ function SidebarPillDitherInner({
             const w1 = Math.exp(-Math.pow((ny - (0.5 + Math.sin(nx * 14) * 0.28)) * 5.2, 2));
             const w2 = Math.exp(-Math.pow((ny - (0.5 + Math.cos(nx * 19) * 0.22)) * 6, 2)) * 0.65;
             field = Math.max(w1, w2) + 0.15;
+          } else if (gameId === "Morimens") {
+            // Eldritch eclipse arcs & silver mist
+            const dist = Math.hypot((nx - 0.77) * 2.2, ny - 0.5);
+            const outer = Math.exp(-Math.pow((dist - 0.38) * 9, 2));
+            const inner = Math.exp(-Math.pow((dist - 0.19) * 11, 2)) * 0.7;
+            field = Math.max(outer, inner) + fbm(c * 0.19 + 4.7, r * 0.19 + 2.3) * 0.38;
           } else {
             // NIKKE: tactical radar reticle + subtle scatter
             const dist = Math.hypot((nx - 0.78) * 2.3, ny - 0.5);

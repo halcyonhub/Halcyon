@@ -5,7 +5,7 @@
 
   <p>
     <a href="https://github.com/zequen/Halcyon/releases/latest">
-      <img src="https://img.shields.io/badge/release-v0.1.5.1-d6b46a?style=flat-square&labelColor=1e1c22" alt="Release v0.1.5.1" />
+      <img src="https://img.shields.io/badge/release-v0.2.0-d6b46a?style=flat-square&labelColor=1e1c22" alt="Release v0.2.0" />
     </a>
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-7E97B8?style=flat-square&labelColor=1e1c22" alt="Windows 10/11" />
     <img src="https://img.shields.io/badge/stack-Tauri%20v2%20%C2%B7%20React%2019%20%C2%B7%20Rust-a696d6?style=flat-square&labelColor=1e1c22" alt="Tauri v2 · React 19 · Rust" />
@@ -85,7 +85,7 @@ Instead of juggling six separate bot folders, Task Scheduler scripts, and compan
 
 ## Quick Start
 
-1. Download **`Halcyon_0.1.5.1_x64-setup.exe`** (recommended) or **`Halcyon_0.1.5.1_x64_en-US.msi`** from the [Releases](https://github.com/zequen/Halcyon/releases) page.
+1. Download **`Halcyon_0.2.0_x64-setup.exe`** (recommended) or **`Halcyon_0.2.0_x64_en-US.msi`** from the [Releases](https://github.com/zequen/Halcyon/releases) page.
 2. Run the installer and launch **Halcyon**.
 3. Complete the **Onboarding Wizard** to select your games, install any missing prerequisites or bots in 1 click, and configure your daily schedule.
 4. *(Optional)* Open **Settings → Game accounts** to link HoYoLAB, SKPort, Yostar Passport, or BlaBlaLink for live stamina, endgame resets, check-ins, and code redemption.

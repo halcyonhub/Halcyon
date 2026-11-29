@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use tauri::{AppHandle, Emitter, State};
+use crate::events::EventSink;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -105,7 +105,7 @@ pub struct ScheduleInfo {
     pub next_run: Option<String>,
 }
 
-pub(crate) fn hidden_cmd(program: &str) -> Command {
+pub fn hidden_cmd(program: &str) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -114,7 +114,7 @@ pub(crate) fn hidden_cmd(program: &str) -> Command {
     cmd
 }
 
-pub(crate) fn resolve_pwsh() -> &'static str {
+pub fn resolve_pwsh() -> &'static str {
     // Prefer pwsh if available on PATH, else fall back to Windows PowerShell
     if hidden_cmd("pwsh.exe")
         .arg("-Version")
@@ -139,14 +139,7 @@ pub(crate) fn now_iso_like() -> String {
     }
 }
 
-#[tauri::command]
-pub async fn scan_environment() -> Result<EnvironmentScan, String> {
-    tauri::async_runtime::spawn_blocking(scan_environment_sync)
-        .await
-        .map_err(|e| format!("Task failed: {e}"))
-}
-
-pub(crate) fn scan_environment_sync() -> EnvironmentScan {
+pub fn scan_environment_sync() -> EnvironmentScan {
     let custom_paths = crate::setup_manager::load_paths_config_sync();
     let defs = [
         (
@@ -197,17 +190,44 @@ pub(crate) fn scan_environment_sync() -> EnvironmentScan {
             r"C:\Automation\bots\NKAS\nkas.exe",
             r"C:\Automation\screenshots\latest_Nikke.png",
         ),
+        (
+            "Morimens",
+            "Morimens",
+            "Launcher",
+            r"D:\SteamLibrary\steamapps\common\Morimens\Morimens.exe",
+            "",
+            "",
+        ),
     ];
 
     let games = defs
         .into_iter()
         .map(|(id, display_name, bot_name, default_game_exe, default_bot_exe, latest_shot)| {
             let override_entry = custom_paths.games.get(id);
-            let game_exe = override_entry
+            let mut game_exe = override_entry
                 .map(|o| o.game_exe.trim())
                 .filter(|s| !s.is_empty())
                 .unwrap_or(default_game_exe)
                 .to_string();
+            if id == "Morimens" && !Path::new(&game_exe).exists() {
+                for drive in ["C:", "D:", "E:", "F:"] {
+                    for rel in [
+                        r"SteamLibrary\steamapps\common\Morimens\Morimens.exe",
+                        r"Program Files (x86)\Steam\steamapps\common\Morimens\Morimens.exe",
+                        r"Steam\steamapps\common\Morimens\Morimens.exe",
+                        r"Games\Morimens\Morimens.exe",
+                    ] {
+                        let cand = format!(r"{drive}\{rel}");
+                        if Path::new(&cand).exists() {
+                            game_exe = cand;
+                            break;
+                        }
+                    }
+                    if Path::new(&game_exe).exists() {
+                        break;
+                    }
+                }
+            }
             let custom_bot = override_entry
                 .map(|o| o.bot_exe.trim())
                 .filter(|s| !s.is_empty());
@@ -268,14 +288,7 @@ fn parse_run_file(path: &Path) -> Option<RunRecord> {
     Some(rec)
 }
 
-#[tauri::command]
-pub async fn get_run_history() -> Result<RunHistoryResponse, String> {
-    tauri::async_runtime::spawn_blocking(get_run_history_sync)
-        .await
-        .map_err(|e| format!("Task failed: {e}"))
-}
-
-fn get_run_history_sync() -> RunHistoryResponse {
+pub fn get_run_history_sync() -> RunHistoryResponse {
     let latest_path = Path::new(LOGS_DIR).join("latest.json");
     let latest = parse_run_file(&latest_path);
 
@@ -320,14 +333,7 @@ fn read_tail_lines(path: &Path, max_lines: usize) -> Result<String, String> {
     Ok(lines[start..].join("\n"))
 }
 
-#[tauri::command]
-pub async fn read_run_log(path: String) -> Result<LogFileContent, String> {
-    tauri::async_runtime::spawn_blocking(move || read_run_log_sync(path))
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?
-}
-
-fn read_run_log_sync(path: String) -> Result<LogFileContent, String> {
+pub fn read_run_log_sync(path: String) -> Result<LogFileContent, String> {
     let target = PathBuf::from(&path);
     if !target.exists() {
         return Err("Log file not found".to_string());
@@ -343,14 +349,7 @@ fn read_run_log_sync(path: String) -> Result<LogFileContent, String> {
     })
 }
 
-#[tauri::command]
-pub async fn read_bot_log(game: String) -> Result<LogFileContent, String> {
-    tauri::async_runtime::spawn_blocking(move || read_bot_log_sync(game))
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?
-}
-
-fn read_bot_log_sync(game: String) -> Result<LogFileContent, String> {
+pub fn read_bot_log_sync(game: String) -> Result<LogFileContent, String> {
     let target: PathBuf = match game.as_str() {
         "GenshinImpact" => {
             let dir = Path::new(r"C:\Automation\bots\BetterGI\BetterGI\log");
@@ -476,8 +475,7 @@ pub struct BotUpdateInfo {
     pub error: Option<String>,
 }
 
-#[tauri::command]
-pub fn open_automation_folder() -> Result<(), String> {
+pub fn open_automation_folder_sync() -> Result<(), String> {
     if !Path::new(AUTOMATION_ROOT).exists() {
         return Err(format!("Folder not found: {AUTOMATION_ROOT}"));
     }
@@ -955,39 +953,29 @@ fn launch_bot_updater_gui_sync(game: String) -> Result<String, String> {
     Ok(format!("Launched {label}"))
 }
 
-#[tauri::command]
-pub async fn launch_bot_updater(
+pub fn launch_bot_updater_sync(
     game: String,
     method: Option<String>,
     mirror: Option<String>,
 ) -> Result<String, String> {
     let use_launcher = method.as_deref() == Some("launcher");
-    tauri::async_runtime::spawn_blocking(move || {
-        if use_launcher {
-            launch_bot_updater_gui_sync(game)
-        } else {
-            update_bot_silent_sync(game, mirror)
-        }
-    })
-    .await
-    .map_err(|e| format!("Update task failed: {e}"))?
+    if use_launcher {
+        launch_bot_updater_gui_sync(game)
+    } else {
+        update_bot_silent_sync(game, mirror)
+    }
 }
 
-#[tauri::command]
-pub async fn set_process_low_priority(low: bool) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let pid = std::process::id();
-        let prio = if low { "BelowNormal" } else { "Normal" };
-        let cmd = format!(
-            "try {{ (Get-Process -Id {pid}).PriorityClass = '{prio}' }} catch {{}}"
-        );
-        let _ = hidden_cmd("powershell.exe")
-            .args(["-NoProfile", "-Command", &cmd])
-            .output();
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+pub fn set_process_low_priority_sync(low: bool) -> Result<(), String> {
+    let pid = std::process::id();
+    let prio = if low { "BelowNormal" } else { "Normal" };
+    let cmd = format!(
+        "try {{ (Get-Process -Id {pid}).PriorityClass = '{prio}' }} catch {{}}"
+    );
+    let _ = hidden_cmd("powershell.exe")
+        .args(["-NoProfile", "-Command", &cmd])
+        .output();
+    Ok(())
 }
 
 fn format_shot_stamp(stem: &str, prefix: &str) -> String {
@@ -1006,14 +994,7 @@ fn format_shot_stamp(stem: &str, prefix: &str) -> String {
     rest.to_string()
 }
 
-#[tauri::command]
-pub async fn list_screenshots() -> Result<Vec<ScreenshotEntry>, String> {
-    tauri::async_runtime::spawn_blocking(list_screenshots_sync)
-        .await
-        .map_err(|e| format!("Task failed: {e}"))
-}
-
-fn list_screenshots_sync() -> Vec<ScreenshotEntry> {
+pub fn list_screenshots_sync() -> Vec<ScreenshotEntry> {
     let prefixes = [
         ("GenshinImpact_", "GenshinImpact"),
         ("StarRail_", "StarRail"),
@@ -1388,14 +1369,7 @@ fn translate_notes_to_en(notes: &str) -> Option<String> {
     Some(joined)
 }
 
-#[tauri::command]
-pub async fn check_bot_updates() -> Result<Vec<BotUpdateInfo>, String> {
-    tauri::async_runtime::spawn_blocking(check_bot_updates_sync)
-        .await
-        .map_err(|e| format!("Task failed: {e}"))
-}
-
-fn check_bot_updates_sync() -> Vec<BotUpdateInfo> {
+pub fn check_bot_updates_sync() -> Vec<BotUpdateInfo> {
     let bots = [
         (
             "GenshinImpact",
@@ -1555,23 +1529,14 @@ fn check_bot_updates_sync() -> Vec<BotUpdateInfo> {
         .collect()
 }
 
-#[tauri::command]
-pub async fn read_screenshot_base64(path: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || read_screenshot_base64_sync(path))
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?
-}
-
-#[tauri::command]
-pub async fn capture_desktop_screen_base64() -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let tmp_file = std::env::temp_dir().join(format!(
-            "halcyon_peek_{}.jpg",
-            std::process::id()
-        ));
-        let escaped_out = tmp_file.to_string_lossy().replace('\'', "''");
-        let script = format!(
-            r#"$ErrorActionPreference = 'Stop'
+pub fn capture_desktop_screen_base64_sync() -> Result<String, String> {
+    let tmp_file = std::env::temp_dir().join(format!(
+        "halcyon_peek_{}.jpg",
+        std::process::id()
+    ));
+    let escaped_out = tmp_file.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        r#"$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -1600,32 +1565,29 @@ try {{
     $bmp.Dispose()
 }}
 "#
-        );
+    );
 
-        let out = hidden_cmd("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
-            .output()
-            .map_err(|e| format!("Failed to capture desktop screen: {e}"))?;
+    let out = hidden_cmd("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .output()
+        .map_err(|e| format!("Failed to capture desktop screen: {e}"))?;
 
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(if err.is_empty() {
-                "Screen capture failed (is the PC unlocked?)".to_string()
-            } else {
-                format!("Screen capture failed: {err}")
-            });
-        }
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "Screen capture failed (is the PC unlocked?)".to_string()
+        } else {
+            format!("Screen capture failed: {err}")
+        });
+    }
 
-        let bytes = fs::read(&tmp_file)
-            .map_err(|e| format!("Failed to read captured screen: {e}"))?;
-        let _ = fs::remove_file(&tmp_file);
-        Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes)))
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+    let bytes = fs::read(&tmp_file)
+        .map_err(|e| format!("Failed to read captured screen: {e}"))?;
+    let _ = fs::remove_file(&tmp_file);
+    Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes)))
 }
 
-fn read_screenshot_base64_sync(path: String) -> Result<String, String> {
+pub fn read_screenshot_base64_sync(path: String) -> Result<String, String> {
     let target = PathBuf::from(&path);
     if !target.exists() {
         return Err("Screenshot file not found".to_string());
@@ -1667,7 +1629,7 @@ fn split_cli_args(raw: &str) -> Vec<String> {
     args
 }
 
-fn launch_game_sync(game: String) -> Result<String, String> {
+pub fn launch_game_sync(game: String) -> Result<String, String> {
     let scan = scan_environment_sync();
     let probe = scan
         .games
@@ -1677,6 +1639,10 @@ fn launch_game_sync(game: String) -> Result<String, String> {
 
     let exe_path = PathBuf::from(&probe.game_exe);
     if !exe_path.exists() {
+        if game == "Morimens" {
+            crate::open_path_or_url("steam://rungameid/3052450")?;
+            return Ok("Launched Morimens via Steam".to_string());
+        }
         return Err(format!(
             "{} executable not found at {}",
             probe.display_name, probe.game_exe
@@ -1736,23 +1702,21 @@ fn launch_game_sync(game: String) -> Result<String, String> {
     Ok(format!("Launched {}", probe.display_name))
 }
 
-#[tauri::command]
-pub async fn launch_game(game: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || launch_game_sync(game))
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?
-}
-
-#[tauri::command]
-pub fn get_runner_status(state: State<'_, RunnerState>) -> Option<ActiveRun> {
+pub fn get_runner_status_sync(state: &RunnerState) -> Option<ActiveRun> {
     state.active.lock().ok().and_then(|guard| guard.clone())
 }
 
 pub fn start_run_internal(
-    app: Option<AppHandle>,
+    events: EventSink,
     active_arc: Arc<Mutex<Option<ActiveRun>>>,
     game: String,
 ) -> Result<ActiveRun, String> {
+    if game == "Morimens" {
+        return Err(
+            "Morimens enforces strict anti-script/bot policies — automated daily runs are disabled for Morimens."
+                .to_string(),
+        );
+    }
     let allowed = [
         "All",
         "GenshinImpact",
@@ -1805,56 +1769,44 @@ pub fn start_run_internal(
         *guard = Some(run_info.clone());
     }
 
-    let start_ev = RunnerStateEvent {
+    events.emit_runner_state(RunnerStateEvent {
         running: true,
         game: Some(game.clone()),
         exit_code: None,
         message: Some(format!("Started {game} dailies")),
-    };
-    if let Some(ref handle) = app {
-        let _ = handle.emit("runner:state", start_ev.clone());
-    }
-    crate::web_bridge::publish_event("runner:state", &start_ev);
+    });
 
     if let Some(stdout) = child.stdout.take() {
-        let app_out = app.clone();
+        let events_out = events.clone();
         let game_out = game.clone();
         thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
-                let ev = RunnerLogEvent {
+                events_out.emit_runner_log(RunnerLogEvent {
                     line,
                     stream: "stdout".to_string(),
                     game: game_out.clone(),
-                };
-                if let Some(ref handle) = app_out {
-                    let _ = handle.emit("runner:log", ev.clone());
-                }
-                crate::web_bridge::publish_event("runner:log", &ev);
+                });
             }
         });
     }
 
     if let Some(stderr) = child.stderr.take() {
-        let app_err = app.clone();
+        let events_err = events.clone();
         let game_err = game.clone();
         thread::spawn(move || {
             let reader = BufReader::new(stderr);
             for line in reader.lines().map_while(Result::ok) {
-                let ev = RunnerLogEvent {
+                events_err.emit_runner_log(RunnerLogEvent {
                     line,
                     stream: "stderr".to_string(),
                     game: game_err.clone(),
-                };
-                if let Some(ref handle) = app_err {
-                    let _ = handle.emit("runner:log", ev.clone());
-                }
-                crate::web_bridge::publish_event("runner:log", &ev);
+                });
             }
         });
     }
 
-    let app_wait = app;
+    let events_wait = events;
     let game_wait = game.clone();
     thread::spawn(move || {
         let exit_code = child.wait().ok().and_then(|s| s.code());
@@ -1866,33 +1818,20 @@ pub fn start_run_internal(
             Some(c) => format!("{game_wait} dailies exited with code {c}"),
             None => format!("{game_wait} dailies stopped"),
         };
-        let end_ev = RunnerStateEvent {
+        events_wait.emit_runner_state(RunnerStateEvent {
             running: false,
             game: Some(game_wait.clone()),
             exit_code,
             message: Some(finish_msg.clone()),
-        };
-        if let Some(ref handle) = app_wait {
-            let _ = handle.emit("runner:state", end_ev.clone());
-        }
-        crate::web_bridge::publish_event("runner:state", &end_ev);
+        });
         crate::discord_webhook::notify_run_finished_async(game_wait, exit_code, finish_msg);
     });
 
     Ok(run_info)
 }
 
-#[tauri::command]
-pub fn run_dailies(
-    app: AppHandle,
-    state: State<'_, RunnerState>,
-    game: String,
-) -> Result<ActiveRun, String> {
-    start_run_internal(Some(app), Arc::clone(&state.active), game)
-}
-
 pub fn stop_dailies_internal(
-    app: Option<&AppHandle>,
+    events: &EventSink,
     active_arc: &Arc<Mutex<Option<ActiveRun>>>,
 ) -> Result<(), String> {
     let active = {
@@ -1907,33 +1846,17 @@ pub fn stop_dailies_internal(
                 .args(["/PID", &run.pid.to_string(), "/T", "/F"])
                 .output();
         }
-        let ev = RunnerStateEvent {
+        events.emit_runner_state(RunnerStateEvent {
             running: false,
             game: Some(run.game),
             exit_code: None,
             message: Some("Run stopped by user".to_string()),
-        };
-        if let Some(handle) = app {
-            let _ = handle.emit("runner:state", ev.clone());
-        }
-        crate::web_bridge::publish_event("runner:state", &ev);
+        });
     }
     Ok(())
 }
 
-#[tauri::command]
-pub fn stop_dailies(app: AppHandle, state: State<'_, RunnerState>) -> Result<(), String> {
-    stop_dailies_internal(Some(&app), &state.active)
-}
-
-#[tauri::command]
-pub async fn cleanup_processes() -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(cleanup_processes_sync)
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?
-}
-
-pub(crate) fn cleanup_processes_sync() -> Result<String, String> {
+pub fn cleanup_processes_sync() -> Result<String, String> {
     if !Path::new(RUNNER_SCRIPT).exists() {
         return Err(format!("Runner script not found at {RUNNER_SCRIPT}"));
     }
@@ -1958,14 +1881,7 @@ pub(crate) fn cleanup_processes_sync() -> Result<String, String> {
     }
 }
 
-#[tauri::command]
-pub async fn get_schedule() -> Result<ScheduleInfo, String> {
-    tauri::async_runtime::spawn_blocking(get_schedule_sync)
-        .await
-        .map_err(|e| format!("Task failed: {e}"))
-}
-
-fn get_schedule_sync() -> ScheduleInfo {
+pub fn get_schedule_sync() -> ScheduleInfo {
     let script = format!(
         r#"
 $activeName = '{TASK_NAME}'
@@ -2027,14 +1943,7 @@ if ($info -and $info.NextRunTime -and $info.NextRunTime.Year -gt 2000) {{
     }
 }
 
-#[tauri::command]
-pub async fn set_schedule(mode: String, time: String) -> Result<ScheduleInfo, String> {
-    tauri::async_runtime::spawn_blocking(move || set_schedule_sync(mode, time))
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?
-}
-
-fn set_schedule_sync(mode: String, time: String) -> Result<ScheduleInfo, String> {
+pub fn set_schedule_sync(mode: String, time: String) -> Result<ScheduleInfo, String> {
     let clean_mode = match mode.as_str() {
         "daily" | "logon" | "manual" => mode.as_str(),
         _ => return Err(format!("Invalid schedule mode: {mode}")),
@@ -2112,13 +2021,14 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.1.5.1";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.2.0";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Halcyon Patch Notes in Updates** — Click the Halcyon card in the Updates tab anytime to view full release notes, with automatic GitHub Releases sync (including private-repo `gh` fallback) and bundled offline notes.
-- **Full-App Cozy Dark Visual Craft Audit** — Replaced all generic Tailwind palette accents (`sky`, `emerald`, `amber`, `rose`, `indigo`, `violet`) across every screen, modal, widget, and Visual Routines node/edge with Halcyon's muted mineral tones (`#82be90`, `#d6b46a`, `#eba5ad`, `#7E97B8`, `#a696d6`).
-- **Unified Controls & Browser Surfaces** — Replaced remaining raw `<select>` and `<input type="checkbox">` inputs with `HalcyonSelect`, Halcyon pill switches, and custom check controls; added warm selection, caret, and `:focus-visible` styling plus keycap-formatted shortcut tooltips.
-- **Optical Alignment & Restraint** — Aligned all sidebar and Command Palette icons/dots onto a single vertical axis, optically centered Play icons and icon+label CTAs, removed one-sided accent bars, and upgraded empty states with Halcyon's quiet ASCII horizon motif."#;
+- **Rich Game Profiles Across All 7 Games** — Dedicated Profile tabs with per-game dossiers, atmospheric backdrops, circular HoYoLAB avatars, and distinct underline sub-navigation (`Summary`, `Roster`/`Crew`/`Agents`, `World & TCG`, `Universe`, `Base & Recruit`, `Depot`).
+- **HoYoLAB Deep Data (GI · HSR · ZZZ)** — Monthly currency ledgers with source breakdown bars and pull estimates, Current vs. Previous endgame cycle comparison, Genius Invokation TCG, Simulated & Divergent Universe, Hollow Zero / Lost Void, and computed per-piece & total **Crit Value (CV)** build ratings.
+- **Arknights, NIKKE & Endfield Deep Integration** — Live Arknights recruitment timers & rare tag highlights, RIIC Base & Mastery training monitor, full searchable roster with resolved module/skin names, and Depot warehouse; NIKKE currencies, Sim Room Overclock, pinned squad, resolved costumes, Manufacturer Recycling Rooms, formatted campaign stages, and lazy-loaded details for all roster units; Endfield Dijiang per-room crew portraits and per-zone exploration breakdowns.
+- **Morimens Support** — Link your Eremora UID to view your Keeper dossier, Awakener showcase, Enlightenment builds, skill decks, and D-Zone / Phantasmal Dive challenge history.
+- **Playtime Tracking & Cozy Dark Polish** — Local playtime tracking per game, compositor-only motion with reduced-motion parity, aligned sidebar footer, and streamlined Cozy Dark-only visual system (alpha light mode removed)."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HalcyonUpdateInfo {
@@ -2192,78 +2102,65 @@ fn fetch_halcyon_release_json() -> Option<serde_json::Value> {
     None
 }
 
-#[tauri::command]
-pub async fn check_halcyon_update() -> HalcyonUpdateInfo {
-    tauri::async_runtime::spawn_blocking(move || {
-        let current = HALCYON_DISPLAY_VERSION.to_string();
-        let fallback_url = "https://github.com/zequen/Halcyon/releases".to_string();
-        let bundled_notes = Some(HALCYON_BUNDLED_NOTES.to_string());
+pub fn check_halcyon_update_sync() -> HalcyonUpdateInfo {
+    let current = HALCYON_DISPLAY_VERSION.to_string();
+    let fallback_url = "https://github.com/zequen/Halcyon/releases".to_string();
+    let bundled_notes = Some(HALCYON_BUNDLED_NOTES.to_string());
 
-        let Some(json) = fetch_halcyon_release_json() else {
-            return HalcyonUpdateInfo {
-                current_version: current.clone(),
-                latest_version: Some(current),
-                update_available: false,
-                release_url: fallback_url,
-                release_notes: bundled_notes,
-                published_at: None,
-                error: None,
-            };
-        };
-
-        let Some(tag) = json
-            .get("tag_name")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-        else {
-            return HalcyonUpdateInfo {
-                current_version: current.clone(),
-                latest_version: Some(current),
-                update_available: false,
-                release_url: fallback_url,
-                release_notes: bundled_notes,
-                published_at: None,
-                error: None,
-            };
-        };
-
-        let latest = tag.trim_start_matches(['v', 'V']).to_string();
-        let update_available = parse_semver_tuple(&latest) > parse_semver_tuple(&current);
-        let release_url = json
-            .get("html_url")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or(fallback_url);
-        let release_notes = json
-            .get("body")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .or(bundled_notes);
-        let published_at = json
-            .get("published_at")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-
-        HalcyonUpdateInfo {
-            current_version: current,
-            latest_version: Some(latest),
-            update_available,
-            release_url,
-            release_notes,
-            published_at,
+    let Some(json) = fetch_halcyon_release_json() else {
+        return HalcyonUpdateInfo {
+            current_version: current.clone(),
+            latest_version: Some(current),
+            update_available: false,
+            release_url: fallback_url,
+            release_notes: bundled_notes,
+            published_at: None,
             error: None,
-        }
-    })
-    .await
-    .unwrap_or_else(|_| HalcyonUpdateInfo {
-        current_version: HALCYON_DISPLAY_VERSION.to_string(),
-        latest_version: Some(HALCYON_DISPLAY_VERSION.to_string()),
-        update_available: false,
-        release_url: "https://github.com/zequen/Halcyon/releases".to_string(),
-        release_notes: Some(HALCYON_BUNDLED_NOTES.to_string()),
-        published_at: None,
-        error: Some("Update check failed".to_string()),
-    })
+        };
+    };
+
+    let Some(tag) = json
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    else {
+        return HalcyonUpdateInfo {
+            current_version: current.clone(),
+            latest_version: Some(current),
+            update_available: false,
+            release_url: fallback_url,
+            release_notes: bundled_notes,
+            published_at: None,
+            error: None,
+        };
+    };
+
+    let latest = tag.trim_start_matches(['v', 'V']).to_string();
+    let update_available = parse_semver_tuple(&latest) > parse_semver_tuple(&current);
+    let release_url = json
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or(fallback_url);
+    let release_notes = json
+        .get("body")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or(bundled_notes);
+    let published_at = json
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    HalcyonUpdateInfo {
+        current_version: current,
+        latest_version: Some(latest),
+        update_available,
+        release_url,
+        release_notes,
+        published_at,
+        error: None,
+    }
 }

@@ -185,6 +185,10 @@ pub struct ArknightsNote {
     pub weekly_orundum_max: i64,
     #[serde(default)]
     pub projected_while_playing: bool,
+    #[serde(default)]
+    pub recruit_has_top_op: bool,
+    #[serde(default)]
+    pub recruit_has_senior_op: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -666,6 +670,8 @@ fn sync_live_account(stored: &StoredArknights) -> Result<(ArknightsAccount, Arkn
     let mut recruit_total = 0i64;
     let mut recruit_active = 0i64;
     let mut recruit_finished = 0i64;
+    let mut recruit_has_top_op = false;
+    let mut recruit_has_senior_op = false;
     if let Some(slots) = user
         .pointer("/recruit/normal/slots")
         .and_then(|v| v.as_object())
@@ -675,6 +681,18 @@ fn sync_live_account(stored: &StoredArknights) -> Result<(ArknightsAccount, Arkn
             // state 0 = locked, 1 = idle, 2 = recruiting, 3 = ready to claim
             if state > 0 {
                 recruit_total += 1;
+            }
+            if state == 1 || state == 2 {
+                if let Some(tags) = slot.get("tags").and_then(|v| v.as_array()) {
+                    for t in tags {
+                        let tid = json_i64(Some(t));
+                        if tid == 11 {
+                            recruit_has_top_op = true;
+                        } else if tid == 14 {
+                            recruit_has_senior_op = true;
+                        }
+                    }
+                }
             }
             if state == 2 {
                 let real_finish = json_i64(slot.get("realFinishTs"));
@@ -693,8 +711,13 @@ fn sync_live_account(stored: &StoredArknights) -> Result<(ArknightsAccount, Arkn
     let labor_base = json_i64(user.pointer("/building/status/labor/value"));
     let labor_max = json_i64(user.pointer("/building/status/labor/maxValue")).max(200);
     let labor_last = json_i64(user.pointer("/building/status/labor/lastUpdateTime"));
+    let labor_buff = user
+        .pointer("/building/status/labor/buffSpeed")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
+        .clamp(0.0, 5.0);
     let drones_gained = if labor_last > 0 {
-        ((now - labor_last).max(0)) / 360
+        ((((now - labor_last).max(0)) as f64) * (1.0 + labor_buff) / 360.0).floor() as i64
     } else {
         0
     };
@@ -735,7 +758,21 @@ fn sync_live_account(stored: &StoredArknights) -> Result<(ArknightsAccount, Arkn
         weekly_orundum_current,
         weekly_orundum_max,
         projected_while_playing: false,
+        recruit_has_top_op,
+        recruit_has_senior_op,
     };
+
+    // Also extract and persist rich ArknightsProfile from the exact same syncData response
+    if let Some(prof) = crate::skport_nikke_profile::parse_arknights_profile(
+        &sync_resp,
+        server_display_name(server),
+        &note.uid,
+    ) {
+        crate::skport_nikke_profile::save_arknights_profile_cache(
+            &prof,
+            &crate::runner::now_iso_like(),
+        );
+    }
 
     Ok((account, note))
 }
@@ -766,268 +803,309 @@ pub(crate) fn fetch_arknights_stamina_sync() -> Result<(i32, i32, String), Strin
 }
 
 /* ===========================
-   TAURI COMMANDS
+   PUBLIC SYNC API
 =========================== */
 
-#[tauri::command]
-pub async fn get_arknights_status() -> ArknightsStatus {
-    tauri::async_runtime::spawn_blocking(|| {
-        let stored = load_stored();
-        let connected = !stored.channel_uid.is_empty() && !stored.token.is_empty();
-        ArknightsStatus {
-            connected,
-            account: if connected { stored.account } else { None },
-        }
-    })
-    .await
-    .unwrap_or(ArknightsStatus {
-        connected: false,
-        account: None,
-    })
+pub fn get_arknights_status_sync() -> ArknightsStatus {
+    let stored = load_stored();
+    let connected = !stored.channel_uid.is_empty() && !stored.token.is_empty();
+    ArknightsStatus {
+        connected,
+        account: if connected { stored.account } else { None },
+    }
 }
 
-#[tauri::command]
-pub async fn send_arknights_email_code(
+pub fn send_arknights_email_code_sync(
     email: String,
     server: Option<String>,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let clean_email = email.trim().to_string();
-        if !clean_email.contains('@') {
-            return Err("Enter a valid Yostar account email address.".to_string());
-        }
-        let srv = normalize_server(server.as_deref());
-        let mut stored = load_stored();
-        stored.server = srv.to_string();
-        stored.email = Some(clean_email.clone());
-        ensure_device_ids(&mut stored);
-        let _ = save_stored(&stored);
+    let clean_email = email.trim().to_string();
+    if !clean_email.contains('@') {
+        return Err("Enter a valid Yostar account email address.".to_string());
+    }
+    let srv = normalize_server(server.as_deref());
+    let mut stored = load_stored();
+    stored.server = srv.to_string();
+    stored.email = Some(clean_email.clone());
+    ensure_device_ids(&mut stored);
+    let _ = save_stored(&stored);
 
-        let body = json!({
-            "Account": clean_email,
-            "Randstr": "",
-            "Ticket": "",
-        });
-        request_yostarplat(srv, "yostar/send-code", &body, &stored.device_id)?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+    let body = json!({
+        "Account": clean_email,
+        "Randstr": "",
+        "Ticket": "",
+    });
+    request_yostarplat(srv, "yostar/send-code", &body, &stored.device_id)?;
+    Ok(())
 }
 
-#[tauri::command]
-pub async fn verify_arknights_email_code(
+pub fn verify_arknights_email_code_sync(
     email: String,
     code: String,
     server: Option<String>,
 ) -> Result<ArknightsStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let clean_email = email.trim().to_string();
-        let clean_code = code.trim().to_string();
-        if clean_email.is_empty() || clean_code.is_empty() {
-            return Err("Enter both your email and the 6-digit verification code.".to_string());
+    let clean_email = email.trim().to_string();
+    let clean_code = code.trim().to_string();
+    if clean_email.is_empty() || clean_code.is_empty() {
+        return Err("Enter both your email and the 6-digit verification code.".to_string());
+    }
+    let srv = normalize_server(server.as_deref());
+    let mut stored = load_stored();
+    stored.server = srv.to_string();
+    stored.email = Some(clean_email.clone());
+    ensure_device_ids(&mut stored);
+
+    // Step 1: yostar/get-auth
+    let auth_resp = request_yostarplat(
+        srv,
+        "yostar/get-auth",
+        &json!({ "Account": clean_email, "Code": clean_code }),
+        &stored.device_id,
+    )?;
+    let email_token = auth_resp
+        .pointer("/Data/Token")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Invalid or expired verification code.".to_string())?
+        .to_string();
+
+    // Step 2: user/login -> permanent (channel_uid, token)
+    let login_resp = request_yostarplat(
+        srv,
+        "user/login",
+        &json!({
+            "CheckAccount": 0,
+            "Geetest": {
+                "CaptchaID": Value::Null,
+                "CaptchaOutput": Value::Null,
+                "GenTime": Value::Null,
+                "LotNumber": Value::Null,
+                "PassToken": Value::Null,
+            },
+            "OpenID": clean_email,
+            "Secret": "",
+            "Token": email_token,
+            "Type": "yostar",
+            "UserName": clean_email,
+        }),
+        &stored.device_id,
+    )?;
+
+    let channel_uid = login_resp
+        .pointer("/Data/UserInfo/ID")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Yostar login did not return a User ID.".to_string())?
+        .to_string();
+    let permanent_token = login_resp
+        .pointer("/Data/UserInfo/Token")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Yostar login did not return a session token.".to_string())?
+        .to_string();
+
+    stored.channel_uid = channel_uid;
+    stored.token = permanent_token;
+
+    // Fetch live profile right away (unless game is currently open)
+    if !is_arknights_running_locally() {
+        if let Ok((account, note)) = sync_live_account(&stored) {
+            stored.account = Some(account);
+            stored.cached_note = Some(note);
+            stored.cached_at = crate::runner::now_iso_like();
         }
-        let srv = normalize_server(server.as_deref());
-        let mut stored = load_stored();
-        stored.server = srv.to_string();
-        stored.email = Some(clean_email.clone());
-        ensure_device_ids(&mut stored);
+    }
+    save_stored(&stored)?;
 
-        // Step 1: yostar/get-auth
-        let auth_resp = request_yostarplat(
-            srv,
-            "yostar/get-auth",
-            &json!({ "Account": clean_email, "Code": clean_code }),
-            &stored.device_id,
-        )?;
-        let email_token = auth_resp
-            .pointer("/Data/Token")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Invalid or expired verification code.".to_string())?
-            .to_string();
-
-        // Step 2: user/login -> permanent (channel_uid, token)
-        let login_resp = request_yostarplat(
-            srv,
-            "user/login",
-            &json!({
-                "CheckAccount": 0,
-                "Geetest": {
-                    "CaptchaID": Value::Null,
-                    "CaptchaOutput": Value::Null,
-                    "GenTime": Value::Null,
-                    "LotNumber": Value::Null,
-                    "PassToken": Value::Null,
-                },
-                "OpenID": clean_email,
-                "Secret": "",
-                "Token": email_token,
-                "Type": "yostar",
-                "UserName": clean_email,
-            }),
-            &stored.device_id,
-        )?;
-
-        let channel_uid = login_resp
-            .pointer("/Data/UserInfo/ID")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Yostar login did not return a User ID.".to_string())?
-            .to_string();
-        let permanent_token = login_resp
-            .pointer("/Data/UserInfo/Token")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Yostar login did not return a session token.".to_string())?
-            .to_string();
-
-        stored.channel_uid = channel_uid;
-        stored.token = permanent_token;
-
-        // Fetch live profile right away (unless game is currently open)
-        if !is_arknights_running_locally() {
-            if let Ok((account, note)) = sync_live_account(&stored) {
-                stored.account = Some(account);
-                stored.cached_note = Some(note);
-                stored.cached_at = crate::runner::now_iso_like();
-            }
-        }
-        save_stored(&stored)?;
-
-        Ok(ArknightsStatus {
-            connected: true,
-            account: stored.account,
-        })
+    Ok(ArknightsStatus {
+        connected: true,
+        account: stored.account,
     })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
 }
 
-#[tauri::command]
-pub async fn save_arknights_token(
+pub fn save_arknights_token_sync(
     channel_uid: String,
     token: String,
     server: Option<String>,
 ) -> Result<ArknightsStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let uid = channel_uid.trim().to_string();
-        let tok = token.trim().to_string();
-        if uid.is_empty() || tok.is_empty() {
-            return Err("Both Yostar UID and Token are required.".to_string());
-        }
-        let srv = normalize_server(server.as_deref());
-        let mut stored = load_stored();
-        stored.server = srv.to_string();
-        stored.channel_uid = uid;
-        stored.token = tok;
-        ensure_device_ids(&mut stored);
+    let uid = channel_uid.trim().to_string();
+    let tok = token.trim().to_string();
+    if uid.is_empty() || tok.is_empty() {
+        return Err("Both Yostar UID and Token are required.".to_string());
+    }
+    let srv = normalize_server(server.as_deref());
+    let mut stored = load_stored();
+    stored.server = srv.to_string();
+    stored.channel_uid = uid;
+    stored.token = tok;
+    ensure_device_ids(&mut stored);
 
-        let (account, note) = sync_live_account(&stored)?;
-        stored.account = Some(account.clone());
-        stored.cached_note = Some(note);
-        stored.cached_at = crate::runner::now_iso_like();
-        save_stored(&stored)?;
+    let (account, note) = sync_live_account(&stored)?;
+    stored.account = Some(account.clone());
+    stored.cached_note = Some(note);
+    stored.cached_at = crate::runner::now_iso_like();
+    save_stored(&stored)?;
 
-        Ok(ArknightsStatus {
-            connected: true,
-            account: Some(account),
-        })
+    Ok(ArknightsStatus {
+        connected: true,
+        account: Some(account),
     })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
 }
 
-#[tauri::command]
-pub async fn disconnect_arknights() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let path = config_path();
-        if path.exists() {
-            fs::remove_file(path)
-                .map_err(|e| format!("Failed to remove Arknights config: {e}"))?;
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+pub fn disconnect_arknights_sync() -> Result<(), String> {
+    let path = config_path();
+    if path.exists() {
+        fs::remove_file(path)
+            .map_err(|e| format!("Failed to remove Arknights config: {e}"))?;
+    }
+    crate::skport_nikke_profile::clear_arknights_profile_cache();
+    Ok(())
 }
 
-#[tauri::command]
-pub async fn fetch_arknights_notes() -> ArknightsNotesResponse {
-    tauri::async_runtime::spawn_blocking(|| {
-        let mut stored = load_stored();
-        if stored.channel_uid.is_empty() || stored.token.is_empty() {
+pub fn fetch_arknights_notes_sync() -> ArknightsNotesResponse {
+    let mut stored = load_stored();
+    if stored.channel_uid.is_empty() || stored.token.is_empty() {
+        return ArknightsNotesResponse {
+            connected: false,
+            fetched_at: String::new(),
+            note: None,
+            error: None,
+        };
+    }
+
+    // Never kick an active Arknights PC client session — project Sanity from last sync instead
+    if is_arknights_running_locally() {
+        if let Some(mut cached) = stored.cached_note.clone() {
+            let (cur, rec) = project_ap(
+                cached.current_ap,
+                cached.max_ap,
+                cached.last_ap_add_time,
+                now_unix_secs(),
+            );
+            cached.current_ap = cur;
+            cached.ap_recovery_sec = rec;
+            cached.projected_while_playing = true;
             return ArknightsNotesResponse {
-                connected: false,
-                fetched_at: String::new(),
-                note: None,
+                connected: true,
+                fetched_at: if stored.cached_at.is_empty() {
+                    crate::runner::now_iso_like()
+                } else {
+                    stored.cached_at
+                },
+                note: Some(cached),
                 error: None,
             };
         }
+        return ArknightsNotesResponse {
+            connected: true,
+            fetched_at: String::new(),
+            note: None,
+            error: Some(
+                "Arknights is currently running — sync paused so your active session is not disconnected."
+                    .to_string(),
+            ),
+        };
+    }
 
-        // Never kick an active Arknights PC client session — project Sanity from last sync instead
-        if is_arknights_running_locally() {
-            if let Some(mut cached) = stored.cached_note.clone() {
-                let (cur, rec) = project_ap(
-                    cached.current_ap,
-                    cached.max_ap,
-                    cached.last_ap_add_time,
-                    now_unix_secs(),
-                );
-                cached.current_ap = cur;
-                cached.ap_recovery_sec = rec;
-                cached.projected_while_playing = true;
-                return ArknightsNotesResponse {
+    match sync_live_account(&stored) {
+        Ok((account, note)) => {
+            let now_str = crate::runner::now_iso_like();
+            stored.account = Some(account);
+            stored.cached_note = Some(note.clone());
+            stored.cached_at = now_str.clone();
+            let _ = save_stored(&stored);
+            ArknightsNotesResponse {
+                connected: true,
+                fetched_at: now_str,
+                note: Some(note),
+                error: None,
+            }
+        }
+        Err(err) => ArknightsNotesResponse {
+            connected: true,
+            fetched_at: stored.cached_at,
+            note: stored.cached_note,
+            error: Some(err),
+        },
+    }
+}
+
+pub fn fetch_arknights_profile_sync() -> crate::skport_nikke_profile::ArknightsProfileResponse {
+    use crate::skport_nikke_profile::{
+        load_arknights_profile_cache, ArknightsProfileResponse,
+    };
+
+    let mut stored = load_stored();
+    if stored.channel_uid.is_empty() || stored.token.is_empty() {
+        return ArknightsProfileResponse {
+            connected: false,
+            fetched_at: String::new(),
+            profile: None,
+            error: None,
+        };
+    }
+
+    // Never kick an active Arknights PC session — serve cached profile when game is open
+    if is_arknights_running_locally() {
+        if let Some((fetched_at, mut profile)) = load_arknights_profile_cache() {
+            profile.cached_while_playing = true;
+            return ArknightsProfileResponse {
+                connected: true,
+                fetched_at,
+                profile: Some(profile),
+                error: None,
+            };
+        }
+        return ArknightsProfileResponse {
+            connected: true,
+            fetched_at: String::new(),
+            profile: None,
+            error: Some(
+                "Arknights is currently running — profile sync is paused so your active session is not disconnected."
+                    .to_string(),
+            ),
+        };
+    }
+
+    match sync_live_account(&stored) {
+        Ok((account, note)) => {
+            let now_str = crate::runner::now_iso_like();
+            stored.account = Some(account);
+            stored.cached_note = Some(note);
+            stored.cached_at = now_str.clone();
+            let _ = save_stored(&stored);
+            if let Some((fetched_at, profile)) = load_arknights_profile_cache() {
+                return ArknightsProfileResponse {
                     connected: true,
-                    fetched_at: if stored.cached_at.is_empty() {
-                        crate::runner::now_iso_like()
-                    } else {
-                        stored.cached_at
-                    },
-                    note: Some(cached),
+                    fetched_at,
+                    profile: Some(profile),
                     error: None,
                 };
             }
-            return ArknightsNotesResponse {
+            ArknightsProfileResponse {
+                connected: true,
+                fetched_at: now_str,
+                profile: None,
+                error: Some("Could not parse Arknights profile from syncData.".to_string()),
+            }
+        }
+        Err(err) => {
+            if let Some((fetched_at, profile)) = load_arknights_profile_cache() {
+                return ArknightsProfileResponse {
+                    connected: true,
+                    fetched_at,
+                    profile: Some(profile),
+                    error: Some(err),
+                };
+            }
+            ArknightsProfileResponse {
                 connected: true,
                 fetched_at: String::new(),
-                note: None,
-                error: Some(
-                    "Arknights is currently running — sync paused so your active session is not disconnected."
-                        .to_string(),
-                ),
-            };
-        }
-
-        match sync_live_account(&stored) {
-            Ok((account, note)) => {
-                let now_str = crate::runner::now_iso_like();
-                stored.account = Some(account);
-                stored.cached_note = Some(note.clone());
-                stored.cached_at = now_str.clone();
-                let _ = save_stored(&stored);
-                ArknightsNotesResponse {
-                    connected: true,
-                    fetched_at: now_str,
-                    note: Some(note),
-                    error: None,
-                }
-            }
-            Err(err) => ArknightsNotesResponse {
-                connected: true,
-                fetched_at: stored.cached_at,
-                note: stored.cached_note,
+                profile: None,
                 error: Some(err),
-            },
+            }
         }
-    })
-    .await
-    .unwrap_or(ArknightsNotesResponse {
-        connected: false,
-        fetched_at: String::new(),
-        note: None,
-        error: Some("Failed to query Arknights status".to_string()),
-    })
+    }
 }
 
 #[cfg(test)]

@@ -398,6 +398,21 @@ impl Default for ArknightsGraphicsSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MorimensGraphicsSettings {
+    pub graphic_quality: String,
+    pub config_file_found: bool,
+}
+
+impl Default for MorimensGraphicsSettings {
+    fn default() -> Self {
+        Self {
+            graphic_quality: "Custom".to_string(),
+            config_file_found: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FullGameSettings {
     pub game: String,
     pub available: bool,
@@ -432,6 +447,8 @@ pub struct FullGameSettings {
     pub hoyo_model_graphics: Option<HoyoModelGraphicsSettings>,
     pub endfield_graphics: Option<EndfieldGraphicsSettings>,
     pub arknights_graphics: Option<ArknightsGraphicsSettings>,
+    #[serde(default)]
+    pub morimens_graphics: Option<MorimensGraphicsSettings>,
 }
 
 fn subkey_for_game(game: &str) -> Result<&'static str, String> {
@@ -442,6 +459,7 @@ fn subkey_for_game(game: &str) -> Result<&'static str, String> {
         "Endfield" => Ok(r"Software\Gryphline\Endfield"),
         "Arknights" => Ok(r"Software\Yostar\Arknights_EN"),
         "Nikke" => Ok(r"Software\com_proximabeta\NIKKE"),
+        "Morimens" => Ok(r"Software\Morimens\忘卻前夜 Morimens"),
         _ => Err(format!("Unsupported game: {game}")),
     }
 }
@@ -576,21 +594,294 @@ fn halcyon_custom_args_path(game: &str) -> PathBuf {
     base.join("Halcyon").join(format!("game_args_{game}.json"))
 }
 
+fn morimens_config_path() -> Option<PathBuf> {
+    let paths = crate::setup_manager::load_paths_config_sync();
+    if let Some(entry) = paths.games.get("Morimens") {
+        let exe = PathBuf::from(entry.game_exe.trim());
+        if let Some(dir) = exe.parent() {
+            let cfg = dir.join("z1_use.cfg");
+            if cfg.exists() {
+                return Some(cfg);
+            }
+            if exe.exists() || dir.exists() {
+                return Some(cfg);
+            }
+        }
+    }
+    for drive in ['C', 'D', 'E', 'F', 'G'] {
+        for rel in [
+            r"SteamLibrary\steamapps\common\Morimens\z1_use.cfg",
+            r"Program Files (x86)\Steam\steamapps\common\Morimens\z1_use.cfg",
+            r"Steam\steamapps\common\Morimens\z1_use.cfg",
+            r"Games\Morimens\z1_use.cfg",
+            r"Morimens\z1_use.cfg",
+        ] {
+            let candidate = PathBuf::from(format!("{drive}:\\{rel}"));
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn parse_morimens_resolution(raw: &str) -> Option<(i32, i32)> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    let (w_str, h_str) = normalized.split_once('x')?;
+    let w: i32 = w_str.trim().parse().ok()?;
+    let h: i32 = h_str.trim().parse().ok()?;
+    if (640..=7680).contains(&w) && (480..=4320).contains(&h) {
+        Some((w, h))
+    } else {
+        None
+    }
+}
+
+fn read_morimens_vol(obj: &serde_json::Map<String, Value>, primary: &str, fallback: &str) -> Option<i32> {
+    obj.get(primary)
+        .or_else(|| obj.get(fallback))
+        .and_then(|v| v.as_f64())
+        .map(|v| (v.round() as i32).clamp(0, 10))
+}
+
+fn apply_morimens_cfg_read(
+    width: &mut i32,
+    height: &mut i32,
+    display_mode: &mut String,
+    master_volume: &mut i32,
+    bgm_volume: &mut i32,
+    sfx_volume: &mut i32,
+    voice_volume: &mut i32,
+    mute_when_minimized: &mut bool,
+    text_language: &mut String,
+    registry_path: &mut String,
+    note: &mut Option<String>,
+) -> MorimensGraphicsSettings {
+    let mut gfx = MorimensGraphicsSettings::default();
+    if let Some(cfg_path) = morimens_config_path() {
+        if let Ok(raw) = fs::read_to_string(&cfg_path) {
+            if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&raw) {
+                gfx.config_file_found = true;
+                *registry_path = cfg_path.to_string_lossy().to_string();
+
+                if let Some(res_str) = obj
+                    .get("SteamSystemSetting_WindowResolution_val")
+                    .and_then(|v| v.as_str())
+                {
+                    if let Some((w, h)) = parse_morimens_resolution(res_str) {
+                        *width = w;
+                        *height = h;
+                    }
+                }
+
+                if let Some(ws) = obj
+                    .get("SteamSystemSetting_WindowSetting_val")
+                    .and_then(|v| v.as_str())
+                {
+                    let lower = ws.trim().to_ascii_lowercase();
+                    if lower.contains("borderless") || lower.contains("fullscreenwindow") {
+                        *display_mode = "borderless".to_string();
+                    } else if lower.contains("full") {
+                        *display_mode = "fullscreen".to_string();
+                    } else if lower.contains("window") {
+                        *display_mode = "windowed".to_string();
+                    }
+                }
+
+                if let Some(q) = obj
+                    .get("SteamSystemSetting_GraphicQuality_val")
+                    .and_then(|v| v.as_str())
+                {
+                    let trimmed = q.trim();
+                    if !trimmed.is_empty() {
+                        gfx.graphic_quality = trimmed.to_string();
+                    }
+                }
+
+                if let Some(v) = read_morimens_vol(&obj, "SteamSystemSetting_Volume_val", "Audio_Main_Vol_val") {
+                    *master_volume = v;
+                }
+                if let Some(v) = read_morimens_vol(&obj, "SteamSystemSetting_Music_val", "Audio_Mus_Vol_val") {
+                    *bgm_volume = v;
+                }
+                if let Some(v) = read_morimens_vol(&obj, "SteamSystemSetting_SoundEffect_val", "Audio_Sfx_Vol_val") {
+                    *sfx_volume = v;
+                }
+                if let Some(v) = read_morimens_vol(&obj, "SteamSystemSetting_Voice_val", "Audio_Voc_Vol_val") {
+                    *voice_volume = v;
+                }
+
+                if let Some(bg_audio) = obj
+                    .get("SteamSystemSetting_WindowNotFocusVoice_val")
+                    .and_then(|v| v.as_str())
+                {
+                    *mute_when_minimized = !bg_audio.eq_ignore_ascii_case("ContinuousSound");
+                }
+
+                if let Some(lang) = obj
+                    .get("SteamSystemSetting_LanguageWord_val")
+                    .and_then(|v| v.as_str())
+                {
+                    let trimmed = lang.trim();
+                    if !trimmed.is_empty() {
+                        *text_language = trimmed.to_ascii_uppercase();
+                    }
+                }
+
+                *note = Some(
+                    "Reads & writes Morimens graphics, audio, display, and language settings in z1_use.cfg alongside Unity display PlayerPrefs."
+                        .to_string(),
+                );
+                return gfx;
+            }
+        }
+    }
+
+    if text_language == "en" {
+        *text_language = "EN".to_string();
+    }
+    *note = Some(
+        "Morimens z1_use.cfg not found in the game folder yet. Launch Morimens once (or check its executable path in Settings) to sync graphics, audio, and language settings."
+            .to_string(),
+    );
+    gfx
+}
+
+fn save_morimens_cfg(s: &FullGameSettings, w: i32, h: i32) -> Result<(), String> {
+    let Some(cfg_path) = morimens_config_path() else {
+        return Ok(());
+    };
+    let mut root: Value = if cfg_path.exists() {
+        let raw = fs::read_to_string(&cfg_path)
+            .map_err(|e| format!("Failed to read Morimens z1_use.cfg: {e}"))?;
+        serde_json::from_str::<Value>(&raw)
+            .map_err(|e| format!("Failed to parse Morimens z1_use.cfg: {e}"))?
+    } else {
+        json!({})
+    };
+
+    if let Some(obj) = root.as_object_mut() {
+        obj.insert(
+            "SteamSystemSetting_WindowResolution_val".to_string(),
+            json!(format!("{w}x{h}")),
+        );
+
+        let existing_ws = obj
+            .get("SteamSystemSetting_WindowSetting_val")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let next_ws = match s.display_mode.as_str() {
+            "windowed" => "Window",
+            "borderless" => {
+                if existing_ws.eq_ignore_ascii_case("Borderless")
+                    || existing_ws.eq_ignore_ascii_case("FullScreenWindow")
+                {
+                    existing_ws
+                } else {
+                    "FullScreen"
+                }
+            }
+            _ => "FullScreen",
+        };
+        obj.insert(
+            "SteamSystemSetting_WindowSetting_val".to_string(),
+            json!(next_ws),
+        );
+
+        if let Some(mg) = &s.morimens_graphics {
+            let q = mg.graphic_quality.trim();
+            if !q.is_empty() {
+                obj.insert(
+                    "SteamSystemSetting_GraphicQuality_val".to_string(),
+                    json!(q),
+                );
+            }
+        }
+
+        // Preserve sub-integer volume precision when the rounded 0..10 value did not change
+        let update_vol = |map: &mut serde_json::Map<String, Value>,
+                          primary: &str,
+                          fallback: &str,
+                          target: i32| {
+            let clamped = target.clamp(0, 10);
+            let existing_primary_same = map
+                .get(primary)
+                .and_then(|v| v.as_f64())
+                .is_some_and(|v| (v.round() as i32).clamp(0, 10) == clamped);
+            if !existing_primary_same {
+                map.insert(primary.to_string(), json!(clamped));
+            }
+            let existing_fallback_same = map
+                .get(fallback)
+                .and_then(|v| v.as_f64())
+                .is_some_and(|v| (v.round() as i32).clamp(0, 10) == clamped);
+            if !existing_fallback_same {
+                map.insert(fallback.to_string(), json!(clamped));
+            }
+        };
+
+        update_vol(obj, "SteamSystemSetting_Volume_val", "Audio_Main_Vol_val", s.master_volume);
+        update_vol(obj, "SteamSystemSetting_Music_val", "Audio_Mus_Vol_val", s.bgm_volume);
+        update_vol(obj, "SteamSystemSetting_SoundEffect_val", "Audio_Sfx_Vol_val", s.sfx_volume);
+        update_vol(obj, "SteamSystemSetting_Voice_val", "Audio_Voc_Vol_val", s.voice_volume);
+
+        let existing_bg = obj
+            .get("SteamSystemSetting_WindowNotFocusVoice_val")
+            .and_then(|v| v.as_str())
+            .unwrap_or("ContinuousSound")
+            .to_string();
+        let next_bg = if !s.mute_when_minimized {
+            "ContinuousSound".to_string()
+        } else if !existing_bg.eq_ignore_ascii_case("ContinuousSound") && !existing_bg.is_empty() {
+            existing_bg
+        } else {
+            "Mute".to_string()
+        };
+        obj.insert(
+            "SteamSystemSetting_WindowNotFocusVoice_val".to_string(),
+            json!(next_bg),
+        );
+
+        let lang = s.text_language.trim();
+        if !lang.is_empty() {
+            obj.insert(
+                "SteamSystemSetting_LanguageWord_val".to_string(),
+                json!(lang.to_ascii_uppercase()),
+            );
+        }
+    }
+
+    let serialized = serde_json::to_string(&root)
+        .map_err(|e| format!("Failed to serialize Morimens z1_use.cfg: {e}"))?;
+    let tmp = cfg_path.with_extension("cfg.tmp");
+    if fs::write(&tmp, &serialized).is_ok() {
+        if fs::rename(&tmp, &cfg_path).is_err() {
+            let _ = fs::remove_file(&tmp);
+            fs::write(&cfg_path, &serialized)
+                .map_err(|e| format!("Failed to write Morimens z1_use.cfg: {e}"))?;
+        }
+    } else {
+        fs::write(&cfg_path, &serialized)
+            .map_err(|e| format!("Failed to write Morimens z1_use.cfg: {e}"))?;
+    }
+    Ok(())
+}
+
 /* ===========================
    READ FULL GAME SETTINGS
 =========================== */
 
 #[cfg(windows)]
-pub(crate) fn get_full_game_settings_sync(game: &str) -> Result<FullGameSettings, String> {
+pub fn get_full_game_settings_sync(game: &str) -> Result<FullGameSettings, String> {
     let subkey = subkey_for_game(game)?;
     let full_reg = format!("HKCU\\{subkey}");
 
     let Some(reg) = win_reg::RegKey::open_read(subkey) else {
-        // NIKKE stores most graphics inside its own client files; still allow Custom Args & Priority Boost
+        // NIKKE stores most graphics inside its own client files; Morimens stores them in z1_use.cfg
         let mut use_custom_args = false;
         let mut custom_args = String::new();
         let mut boost_game_priority = false;
-        if game == "Nikke" {
+        if game == "Nikke" || game == "Morimens" {
             let args_file = halcyon_custom_args_path(game);
             if let Ok(raw) = fs::read_to_string(&args_file) {
                 if let Ok(v) = serde_json::from_str::<Value>(&raw) {
@@ -600,33 +891,65 @@ pub(crate) fn get_full_game_settings_sync(game: &str) -> Result<FullGameSettings
                 }
             }
         }
+        let mut width = 1920;
+        let mut height = 1080;
+        let mut display_mode = "borderless".to_string();
+        let mut master_volume = 10;
+        let mut bgm_volume = 10;
+        let mut sfx_volume = 10;
+        let mut voice_volume = 10;
+        let mut mute_when_minimized = false;
+        let mut text_language = if game == "Morimens" {
+            "EN".to_string()
+        } else {
+            "en".to_string()
+        };
+        let mut registry_path = full_reg.clone();
+        let mut note = Some(if game == "Nikke" {
+            "NIKKE stores in-game graphics inside its client profile. Display flags, custom start-up arguments, and process priority boost are applied directly when clicking Play."
+                .to_string()
+        } else {
+            format!("Registry key not found ({full_reg}). Launch the game once first.")
+        });
+        let morimens_graphics = if game == "Morimens" {
+            Some(apply_morimens_cfg_read(
+                &mut width,
+                &mut height,
+                &mut display_mode,
+                &mut master_volume,
+                &mut bgm_volume,
+                &mut sfx_volume,
+                &mut voice_volume,
+                &mut mute_when_minimized,
+                &mut text_language,
+                &mut registry_path,
+                &mut note,
+            ))
+        } else {
+            None
+        };
         return Ok(FullGameSettings {
             game: game.to_string(),
-            available: game == "Nikke",
-            registry_path: full_reg.clone(),
-            note: Some(if game == "Nikke" {
-                "NIKKE stores in-game graphics inside its client profile. Display flags, custom start-up arguments, and process priority boost are applied directly when clicking Play."
-                    .to_string()
-            } else {
-                format!("Registry key not found ({full_reg}). Launch the game once first.")
-            }),
-            width: 1920,
-            height: 1080,
-            display_mode: "borderless".to_string(),
+            available: game == "Nikke" || game == "Morimens",
+            registry_path,
+            note,
+            width,
+            height,
+            display_mode,
             use_custom_resolution: false,
             use_resizable_window: false,
             vsync: false,
             fps: 60,
             boost_game_priority,
             enable_hdr: false,
-            master_volume: 10,
-            bgm_volume: 10,
-            sfx_volume: 10,
-            voice_volume: 10,
+            master_volume,
+            bgm_volume,
+            sfx_volume,
+            voice_volume,
             full_dynamic_range: true,
             use_surround_sound: false,
-            mute_when_minimized: false,
-            text_language: "en".to_string(),
+            mute_when_minimized,
+            text_language,
             audio_language: "en".to_string(),
             use_custom_args,
             custom_args,
@@ -650,6 +973,7 @@ pub(crate) fn get_full_game_settings_sync(game: &str) -> Result<FullGameSettings
             } else {
                 None
             },
+            morimens_graphics,
         });
     };
 
@@ -730,6 +1054,8 @@ pub(crate) fn get_full_game_settings_sync(game: &str) -> Result<FullGameSettings
     let mut hoyo_model_graphics = None;
     let mut endfield_graphics = None;
     let mut arknights_graphics = None;
+    let mut morimens_graphics = None;
+    let mut registry_path = full_reg;
 
     match game {
         "GenshinImpact" => {
@@ -1097,7 +1423,7 @@ pub(crate) fn get_full_game_settings_sync(game: &str) -> Result<FullGameSettings
                     .to_string(),
             );
         }
-        "Nikke" => {
+        "Nikke" | "Morimens" => {
             let args_file = halcyon_custom_args_path(game);
             if let Ok(raw) = fs::read_to_string(&args_file) {
                 if let Ok(v) = serde_json::from_str::<Value>(&raw) {
@@ -1106,6 +1432,21 @@ pub(crate) fn get_full_game_settings_sync(game: &str) -> Result<FullGameSettings
                     boost_game_priority = v.get("boost_game_priority").and_then(|x| x.as_bool()).unwrap_or(false);
                 }
             }
+            if game == "Morimens" {
+                morimens_graphics = Some(apply_morimens_cfg_read(
+                    &mut width,
+                    &mut height,
+                    &mut display_mode,
+                    &mut master_volume,
+                    &mut bgm_volume,
+                    &mut sfx_volume,
+                    &mut voice_volume,
+                    &mut mute_when_minimized,
+                    &mut text_language,
+                    &mut registry_path,
+                    &mut note,
+                ));
+            }
         }
         _ => {}
     }
@@ -1113,7 +1454,7 @@ pub(crate) fn get_full_game_settings_sync(game: &str) -> Result<FullGameSettings
     Ok(FullGameSettings {
         game: game.to_string(),
         available: true,
-        registry_path: full_reg,
+        registry_path,
         note,
         width: width.clamp(640, 7680),
         height: height.clamp(480, 4320),
@@ -1139,6 +1480,7 @@ pub(crate) fn get_full_game_settings_sync(game: &str) -> Result<FullGameSettings
         hoyo_model_graphics,
         endfield_graphics,
         arknights_graphics,
+        morimens_graphics,
     })
 }
 
@@ -1147,7 +1489,7 @@ pub(crate) fn get_full_game_settings_sync(game: &str) -> Result<FullGameSettings
 =========================== */
 
 #[cfg(windows)]
-fn save_full_game_settings_sync(s: FullGameSettings) -> Result<(), String> {
+pub fn save_full_game_settings_sync(s: FullGameSettings) -> Result<(), String> {
     let subkey = subkey_for_game(&s.game)?;
     let reg = win_reg::RegKey::open_write(subkey)?;
 
@@ -1582,7 +1924,10 @@ fn save_full_game_settings_sync(s: FullGameSettings) -> Result<(), String> {
                 serde_json::to_string_pretty(&payload).unwrap_or_default(),
             );
         }
-        "Nikke" => {
+        "Nikke" | "Morimens" => {
+            if s.game == "Morimens" {
+                save_morimens_cfg(&s, w, h)?;
+            }
             let args_file = halcyon_custom_args_path(&s.game);
             if let Some(parent) = args_file.parent() {
                 let _ = fs::create_dir_all(parent);
@@ -1604,7 +1949,7 @@ fn save_full_game_settings_sync(s: FullGameSettings) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn get_full_game_settings_sync(game: &str) -> Result<FullGameSettings, String> {
+pub fn get_full_game_settings_sync(game: &str) -> Result<FullGameSettings, String> {
     Err(format!("Windows Registry is not available on this OS ({game})"))
 }
 
@@ -1614,60 +1959,35 @@ fn save_full_game_settings_sync(_s: FullGameSettings) -> Result<(), String> {
 }
 
 /* ===========================
-   TAURI COMMANDS
+   PUBLIC SYNC API
 =========================== */
 
-#[tauri::command]
-pub async fn get_full_game_settings(game: String) -> Result<FullGameSettings, String> {
-    tauri::async_runtime::spawn_blocking(move || get_full_game_settings_sync(&game))
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?
-}
-
-#[tauri::command]
-pub async fn save_full_game_settings(settings: FullGameSettings) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || save_full_game_settings_sync(settings))
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?
-}
-
-// Legacy thin wrapper preserved for backward compatibility
-#[tauri::command]
-pub async fn get_game_display_lang(game: String) -> Result<GameDisplayLangSettings, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let full = get_full_game_settings_sync(&game)?;
-        Ok(GameDisplayLangSettings {
-            game: full.game,
-            available: full.available,
-            width: full.width,
-            height: full.height,
-            fullscreen: full.display_mode != "windowed",
-            text_language: full.text_language,
-            audio_language: full.audio_language,
-            note: full.note,
-        })
+pub fn get_game_display_lang_sync(game: &str) -> Result<GameDisplayLangSettings, String> {
+    let full = get_full_game_settings_sync(game)?;
+    Ok(GameDisplayLangSettings {
+        game: full.game,
+        available: full.available,
+        width: full.width,
+        height: full.height,
+        fullscreen: full.display_mode != "windowed",
+        text_language: full.text_language,
+        audio_language: full.audio_language,
+        note: full.note,
     })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
 }
 
-#[tauri::command]
-pub async fn save_game_display_lang(settings: GameDisplayLangSettings) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut full = get_full_game_settings_sync(&settings.game)?;
-        full.width = settings.width;
-        full.height = settings.height;
-        full.display_mode = if settings.fullscreen {
-            "borderless".to_string()
-        } else {
-            "windowed".to_string()
-        };
-        full.text_language = settings.text_language;
-        full.audio_language = settings.audio_language;
-        save_full_game_settings_sync(full)
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
+pub fn save_game_display_lang_sync(settings: GameDisplayLangSettings) -> Result<(), String> {
+    let mut full = get_full_game_settings_sync(&settings.game)?;
+    full.width = settings.width;
+    full.height = settings.height;
+    full.display_mode = if settings.fullscreen {
+        "borderless".to_string()
+    } else {
+        "windowed".to_string()
+    };
+    full.text_language = settings.text_language;
+    full.audio_language = settings.audio_language;
+    save_full_game_settings_sync(full)
 }
 
 #[cfg(test)]
@@ -1676,7 +1996,7 @@ mod tests {
 
     #[test]
     fn test_read_installed_games_settings_smoke() {
-        for g in ["GenshinImpact", "StarRail", "ZenlessZoneZero", "Endfield", "Arknights", "Nikke"] {
+        for g in ["GenshinImpact", "StarRail", "ZenlessZoneZero", "Endfield", "Arknights", "Nikke", "Morimens"] {
             let res = get_full_game_settings_sync(g);
             assert!(res.is_ok(), "Failed to read settings for {g}: {:?}", res);
         }

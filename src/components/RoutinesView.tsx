@@ -94,7 +94,7 @@ import {
   type RoutineScheduleStatus,
   type ScheduleInfo,
 } from "../lib/tauri";
-import { GAMES, GAME_LIST, cn, type GameId } from "../lib/utils";
+import { AUTOMATED_GAME_LIST, GAMES, cn, type GameId } from "../lib/utils";
 
 const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -2581,7 +2581,7 @@ function RoutinesEditorInner({
                           value={gameId}
                           onChange={(v) => updateNodeData(selectedNode.id, { gameId: v })}
                           options={(condType === "stamina"
-                            ? GAME_LIST.filter(
+                            ? AUTOMATED_GAME_LIST.filter(
                                 (g) =>
                                   g.id === "GenshinImpact" ||
                                   g.id === "StarRail" ||
@@ -2589,7 +2589,7 @@ function RoutinesEditorInner({
                                   g.id === "Endfield" ||
                                   g.id === "Arknights"
                               )
-                            : GAME_LIST
+                            : AUTOMATED_GAME_LIST
                           ).map((g) => ({
                             value: g.id,
                             label: g.name,
@@ -2704,7 +2704,7 @@ function RoutinesEditorInner({
                             overrides: {},
                           })
                         }
-                        options={GAME_LIST.map((g) => ({
+                        options={AUTOMATED_GAME_LIST.map((g) => ({
                           value: g.id,
                           label: g.name,
                           sublabel: g.botName,

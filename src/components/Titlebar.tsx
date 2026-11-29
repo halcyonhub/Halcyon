@@ -2,8 +2,6 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Minus,
   X,
-  Sun,
-  Moon,
   Bell,
   Monitor,
   PanelLeftClose,
@@ -19,8 +17,6 @@ import { GAMES, cn, type GameId } from "../lib/utils";
 
 interface TitlebarProps {
   activeRunGame: string | null;
-  resolvedTheme: "dark" | "light";
-  showThemeToggle: boolean;
   minimizeToTrayOnClose: boolean;
   showNavControls?: boolean;
   minimalOverlay?: boolean;
@@ -36,15 +32,12 @@ interface TitlebarProps {
   onToggleSidebar?: () => void;
   onGoBack?: () => void;
   onGoForward?: () => void;
-  onToggleTheme: () => void;
   onClickBrand?: () => void;
   onClickActivePill?: () => void;
 }
 
 export function Titlebar({
   activeRunGame,
-  resolvedTheme,
-  showThemeToggle,
   minimizeToTrayOnClose,
   showNavControls = false,
   minimalOverlay = false,
@@ -60,7 +53,6 @@ export function Titlebar({
   onToggleSidebar,
   onGoBack,
   onGoForward,
-  onToggleTheme,
   onClickBrand,
   onClickActivePill,
 }: TitlebarProps) {
@@ -142,12 +134,12 @@ export function Titlebar({
             onClick={onToggleSidebar}
             aria-label={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
             title={sidebarOpen ? "Collapse sidebar (Ctrl+B)" : "Expand sidebar (Ctrl+B)"}
-            className="btn-press group inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="btn-press inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] transition-colors duration-[150ms] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             {sidebarOpen ? (
-              <PanelLeftClose className="h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-hover:-translate-x-[1px]" />
+              <PanelLeftClose className="h-3.5 w-3.5" />
             ) : (
-              <PanelLeftOpen className="h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-hover:translate-x-[1px]" />
+              <PanelLeftOpen className="h-3.5 w-3.5" />
             )}
           </button>
         )}
@@ -158,10 +150,10 @@ export function Titlebar({
           aria-label="Go to Overview"
           className="btn-press group inline-flex items-center gap-2 rounded-md px-1.5 py-1 hover:bg-[var(--bg-hover)]/80"
         >
-          <span className="inline-flex items-center justify-center transition-transform duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] group-hover:-rotate-12 group-hover:scale-105 text-[var(--text-primary)]">
+          <span className="inline-flex items-center justify-center text-[var(--text-primary)]">
             <HalcyonLogo size={22} framed={false} className="shrink-0" />
           </span>
-          <span className="font-brand text-[13.5px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)] -translate-y-[0.5px] transition-opacity duration-150 group-hover:opacity-100">
+          <span className="font-brand text-[14px] font-semibold leading-none tracking-[-0.025em] text-[var(--text-primary)] -translate-y-[0.5px]">
             Halcyon
           </span>
         </button>
@@ -174,9 +166,9 @@ export function Titlebar({
               onClick={onGoBack}
               aria-label="Back"
               title="Back (Alt+Left)"
-              className="btn-press group inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30 disabled:pointer-events-none"
+              className="btn-press inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] transition-colors duration-[150ms] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30 disabled:pointer-events-none"
             >
-              <ArrowLeft className="h-3.5 w-3.5 transition-transform duration-180 ease-[var(--ease-out)] group-hover:-translate-x-[1.5px]" />
+              <ArrowLeft className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
@@ -184,9 +176,9 @@ export function Titlebar({
               onClick={onGoForward}
               aria-label="Forward"
               title="Forward (Alt+Right)"
-              className="btn-press group inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30 disabled:pointer-events-none"
+              className="btn-press inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] transition-colors duration-[150ms] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30 disabled:pointer-events-none"
             >
-              <ArrowRight className="h-3.5 w-3.5 transition-transform duration-180 ease-[var(--ease-out)] group-hover:translate-x-[1.5px]" />
+              <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
         )}
@@ -206,28 +198,8 @@ export function Titlebar({
         )}
       </div>
 
-      {/* Right: Optional theme toggle + Notification Bell + Locked Window Controls (Minimize & Close only) */}
+      {/* Right: Peek Screen + Notification Bell + Locked Window Controls (Minimize & Close only) */}
       <div className="relative z-10 flex items-center gap-0.5">
-        {showThemeToggle && (
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            aria-label="Toggle theme"
-            title={
-              resolvedTheme === "dark"
-                ? "Switch to light theme (Alpha)"
-                : "Switch to dark theme"
-            }
-            className="btn-press inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            {resolvedTheme === "dark" ? (
-              <Sun className="h-3.5 w-3.5" />
-            ) : (
-              <Moon className="h-3.5 w-3.5" />
-            )}
-          </button>
-        )}
-
         {showNavControls && onPeekScreen && (
           <button
             type="button"
@@ -248,7 +220,7 @@ export function Titlebar({
             aria-label="Notifications"
             title={
               unreadNotifications > 0
-                ? `Notifications (${unreadNotifications} unread · Ctrl+Q)`
+                ? `Notifications (${unreadNotifications} unread, Ctrl+Q)`
                 : "Notifications (Ctrl+Q)"
             }
             className={cn(
@@ -260,7 +232,7 @@ export function Titlebar({
           >
             <Bell className="h-3.5 w-3.5" />
             {unreadNotifications > 0 && (
-              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[#d6b46a] ring-2 ring-[var(--bg-sidebar)]" />
+              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--tone-warning)] ring-2 ring-[var(--bg-sidebar)]" />
             )}
           </button>
         )}

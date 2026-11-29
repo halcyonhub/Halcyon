@@ -57,7 +57,7 @@ export function HoyolabCompactStats({
           {a.current_ap}/{a.max_ap}
         </span>
         {a.recruit_finished > 0 ? (
-          <span className="inline-flex items-center gap-1 text-[#82be90]">
+          <span className="inline-flex items-center gap-1 text-[var(--tone-success)]">
             <CheckCircle2 className="h-3 w-3" />
             {a.recruit_finished} recruit ready
           </span>
@@ -101,7 +101,7 @@ export function HoyolabCompactStats({
         <span
           className={cn(
             "inline-flex items-center gap-1",
-            dailyDone ? "text-[#82be90]" : "text-[var(--text-muted)]"
+            dailyDone ? "text-[var(--tone-success)]" : "text-[var(--text-muted)]"
           )}
         >
           {dailyDone && <CheckCircle2 className="h-3 w-3" />}
@@ -125,11 +125,11 @@ export function HoyolabCompactStats({
         <span
           className={cn(
             "inline-flex items-center gap-1",
-            commDone ? "text-[#82be90]" : "text-[var(--text-muted)]"
+            commDone ? "text-[var(--tone-success)]" : "text-[var(--text-muted)]"
           )}
         >
           {commDone && <CheckCircle2 className="h-3 w-3" />}
-          {g.finished_task_num}/{g.total_task_num} comm.
+          {g.finished_task_num}/{g.total_task_num} tasks
         </span>
       </div>
     );
@@ -147,7 +147,7 @@ export function HoyolabCompactStats({
         <span
           className={cn(
             "inline-flex items-center gap-1",
-            dailyDone ? "text-[#82be90]" : "text-[var(--text-muted)]"
+            dailyDone ? "text-[var(--tone-success)]" : "text-[var(--text-muted)]"
           )}
         >
           {dailyDone && <CheckCircle2 className="h-3 w-3" />}
@@ -169,7 +169,7 @@ export function HoyolabCompactStats({
         <span
           className={cn(
             "inline-flex items-center gap-1",
-            engDone ? "text-[#82be90]" : "text-[var(--text-muted)]"
+            engDone ? "text-[var(--tone-success)]" : "text-[var(--text-muted)]"
           )}
         >
           {engDone && <CheckCircle2 className="h-3 w-3" />}
@@ -283,10 +283,13 @@ export function HoyolabGameBannerStats({
           a.recruit_finished > 0
             ? `${a.recruit_finished} ready`
             : `${recruitBusy} / ${Math.max(1, a.recruit_total)}`,
-        sub:
-          a.recruit_finished > 0
-            ? `${a.recruit_active} still in progress`
-            : "Active recruitment slots",
+        sub: a.recruit_has_top_op
+          ? "Top Operator tag waiting"
+          : a.recruit_has_senior_op
+          ? "Senior Operator tag waiting"
+          : a.recruit_finished > 0
+          ? `${a.recruit_active} still in progress`
+          : "Active recruitment slots",
         pct:
           a.recruit_total > 0
             ? Math.min(100, Math.round((recruitBusy / a.recruit_total) * 100))
@@ -296,7 +299,7 @@ export function HoyolabGameBannerStats({
       {
         label: "RIIC Base Drones",
         value: `${a.base_drones} / ${a.base_drones_max}`,
-        sub: dronesFull ? "Drones full" : `Doctor Lv. ${a.level} · ${a.operator_count} ops`,
+        sub: dronesFull ? "Drones full" : `Doctor Lv. ${a.level}, ${a.operator_count} operators`,
         pct:
           a.base_drones_max > 0
             ? Math.min(100, Math.round((a.base_drones / a.base_drones_max) * 100))
@@ -306,7 +309,7 @@ export function HoyolabGameBannerStats({
       {
         label: "Orundum & LMD",
         value: `${a.orundum.toLocaleString()} Orundum`,
-        sub: `${a.lmd.toLocaleString()} LMD · ${a.originite_prime} OP`,
+        sub: `${a.lmd.toLocaleString()} LMD, ${a.originite_prime} OP`,
         status: a.orundum >= 6000 ? "done" : "partial",
       }
     );
@@ -359,7 +362,7 @@ export function HoyolabGameBannerStats({
       {
         label: "Nikke Roster",
         value: n.nikke_count > 0 ? `${n.nikke_count} Nikkes` : "Synced",
-        sub: n.union_name ? `Union · ${n.union_name}` : `UID ${n.game_uid || "Linked"}`,
+        sub: n.union_name ? `Union: ${n.union_name}` : `UID ${n.game_uid || "Linked"}`,
         status: n.nikke_count > 0 ? "done" : "idle",
       }
     );
@@ -400,7 +403,7 @@ export function HoyolabGameBannerStats({
       {
         label: "Protocol Pass",
         value: `Lv. ${e.bp_level} / ${e.bp_max_level}`,
-        sub: `Auth Lv. ${e.level}${e.world_level > 0 ? ` · World Lv. ${e.world_level}` : ""}`,
+        sub: `Auth Lv. ${e.level}${e.world_level > 0 ? `, World Lv. ${e.world_level}` : ""}`,
         pct:
           e.bp_max_level > 0
             ? Math.min(100, Math.round((e.bp_level / e.bp_max_level) * 100))
@@ -522,7 +525,7 @@ export function HoyolabGameBannerStats({
         : "Recharging power";
     const capacityNote =
       h.current_reserve_stamina > 0
-        ? `${baseCap} · +${h.current_reserve_stamina} reserved`
+        ? `${baseCap} (+${h.current_reserve_stamina} reserved)`
         : `${baseCap} ready`;
 
     primary = {
@@ -705,7 +708,7 @@ export function HoyolabGameBannerStats({
           </div>
 
           <div className="tabular-nums-ui mt-1 flex items-baseline gap-1.5">
-            <span className="text-[22px] font-semibold leading-none tracking-[-0.025em] text-[var(--text-primary)]">
+            <span className="text-[24px] font-semibold leading-none tracking-[-0.03em] text-[var(--text-primary)]">
               {primary.current}
             </span>
             <span className="text-[13px] font-medium text-[var(--text-subtle)]">
@@ -782,9 +785,9 @@ export function HoyolabGameBannerStats({
                   className={cn(
                     "h-1.5 w-1.5 shrink-0 rounded-full",
                     tile.status === "done"
-                      ? "bg-[#82be90]"
+                      ? "bg-[var(--tone-success)]"
                       : tile.status === "partial"
-                      ? "bg-[#d6b46a]/85"
+                      ? "bg-[var(--tone-warning)]/85"
                       : "bg-[var(--text-subtle)]/40"
                   )}
                 />
@@ -817,7 +820,7 @@ export function HoyolabGameBannerStats({
                         width: `${tile.pct}%`,
                         backgroundColor:
                           tile.status === "done"
-                            ? "#82be90"
+                            ? "var(--tone-success)"
                             : tile.status === "partial"
                             ? accent
                             : "transparent",
@@ -830,7 +833,7 @@ export function HoyolabGameBannerStats({
                   className={cn(
                     "tabular-nums-ui text-[12.5px] font-medium min-w-[54px] text-right",
                     tile.status === "done"
-                      ? "text-[#82be90]"
+                      ? "text-[var(--tone-success)]"
                       : tile.status === "partial"
                       ? "text-[var(--text-primary)]"
                       : "text-[var(--text-muted)]"
@@ -878,7 +881,7 @@ export function GameEndgameStrip({
   const accent = GAMES[gameId].accent;
 
   return (
-    <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+    <div className="surface-strip mt-3 rounded-[10px] overflow-hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-hairline)]">
       {filtered.map((mode) => {
         const pct =
           mode.max_progress > 0
@@ -888,7 +891,7 @@ export function GameEndgameStrip({
         return (
           <div
             key={mode.id}
-            className="surface-card rounded-xl px-3.5 py-2.5 flex flex-col justify-between gap-2"
+            className="px-3.5 py-2.5 flex flex-col justify-between gap-2"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
@@ -902,7 +905,7 @@ export function GameEndgameStrip({
               <span
                 className={cn(
                   "tabular-nums-ui shrink-0 text-[12px] font-semibold",
-                  mode.cleared ? "text-[#82be90]" : "text-[var(--text-primary)]"
+                  mode.cleared ? "text-[var(--tone-success)]" : "text-[var(--text-primary)]"
                 )}
               >
                 {mode.progress_label}
@@ -915,7 +918,7 @@ export function GameEndgameStrip({
                   className="h-full rounded-full transition-[width] duration-300"
                   style={{
                     width: `${pct}%`,
-                    backgroundColor: mode.cleared ? "#82be90" : accent,
+                    backgroundColor: mode.cleared ? "var(--tone-success)" : accent,
                   }}
                 />
               </div>
@@ -923,7 +926,7 @@ export function GameEndgameStrip({
                 className={cn(
                   "tabular-nums-ui text-[10.5px]",
                   !mode.cleared && reset.urgent
-                    ? "text-[#d6b46a]"
+                    ? "text-[var(--tone-warning)]"
                     : "text-[var(--text-subtle)]"
                 )}
               >
@@ -987,7 +990,7 @@ export function HoyolabConnectCard({
           </p>
         </div>
         {status?.connected && (
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-[#82be90]">
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-[var(--tone-success)]">
             <CheckCircle2 className="h-3.5 w-3.5" />
             Connected
           </span>
@@ -1059,9 +1062,8 @@ export function HoyolabConnectCard({
                                 UID {acc.uid}
                               </span>
                             </div>
-                            <div className="flex items-center gap-2.5 text-[11.5px] text-[var(--text-muted)] shrink-0">
+                            <div className="tabular-nums-ui flex items-center gap-2.5 text-[11.5px] text-[var(--text-muted)] shrink-0">
                               <span>Lv. {acc.level}</span>
-                              <span className="text-[var(--text-subtle)]">·</span>
                               <span>{acc.region_name || acc.region}</span>
                               {isSelected && (
                                 <span
@@ -1224,7 +1226,7 @@ export function SkportConnectCard({
           </p>
         </div>
         {status?.connected && (
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-[#82be90]">
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-[var(--tone-success)]">
             <CheckCircle2 className="h-3.5 w-3.5" />
             Connected
           </span>
@@ -1276,9 +1278,8 @@ export function SkportConnectCard({
                       UID {acc.role_id}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2.5 text-[11.5px] text-[var(--text-muted)] shrink-0">
+                  <div className="tabular-nums-ui flex items-center gap-2.5 text-[11.5px] text-[var(--text-muted)] shrink-0">
                     <span>Lv. {acc.level}</span>
-                    <span className="text-[var(--text-subtle)]">·</span>
                     <span>{acc.server_name}</span>
                     {isSelected && (
                       <span
@@ -1433,7 +1434,7 @@ export function BlablalinkConnectCard({
           </p>
         </div>
         {status?.connected && (
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-[#82be90]">
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-[var(--tone-success)]">
             <CheckCircle2 className="h-3.5 w-3.5" />
             Connected
           </span>
@@ -1460,12 +1461,9 @@ export function BlablalinkConnectCard({
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2.5 text-[11.5px] text-[var(--text-muted)] shrink-0">
+            <div className="tabular-nums-ui flex items-center gap-2.5 text-[11.5px] text-[var(--text-muted)] shrink-0">
               {status.account.commander_level > 0 && (
-                <>
-                  <span>Lv. {status.account.commander_level}</span>
-                  <span className="text-[var(--text-subtle)]">·</span>
-                </>
+                <span>Lv. {status.account.commander_level}</span>
               )}
               <span>{status.account.server_name}</span>
               <span

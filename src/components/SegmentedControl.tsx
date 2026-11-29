@@ -11,7 +11,8 @@ interface SegmentedControlProps<T extends string> {
   value: T;
   options: readonly SegmentedOption<T>[];
   onChange: (next: T) => void;
-  variant?: "subtle" | "primary";
+  variant?: "subtle" | "primary" | "underline";
+  accentColor?: string;
   fullWidth?: boolean;
   size?: "sm" | "md";
   className?: string;
@@ -22,27 +23,31 @@ export function SegmentedControl<T extends string>({
   options,
   onChange,
   variant = "subtle",
+  accentColor,
   fullWidth = false,
   size = "sm",
   className,
 }: SegmentedControlProps<T>) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const hasMeasuredRef = useRef(false);
   const [indicator, setIndicator] = useState<{
     left: number;
     width: number;
-    ready: boolean;
-  }>({ left: 0, width: 0, ready: false });
+    animate: boolean;
+  }>({ left: 0, width: 0, animate: false });
 
   useLayoutEffect(() => {
     const update = () => {
       const btn = itemRefs.current[value];
       if (!btn) return;
-      setIndicator((prev) => ({
+      const shouldAnimate = hasMeasuredRef.current;
+      hasMeasuredRef.current = true;
+      setIndicator({
         left: btn.offsetLeft,
         width: btn.offsetWidth,
-        ready: prev.ready || true,
-      }));
+        animate: shouldAnimate,
+      });
     };
 
     update();
@@ -53,32 +58,50 @@ export function SegmentedControl<T extends string>({
     return () => ro.disconnect();
   }, [value, options]);
 
+  const isUnderline = variant === "underline";
+
   return (
     <div
       ref={containerRef}
       role="tablist"
       className={cn(
-        "relative inline-flex items-center rounded-lg p-0.5 select-none",
-        variant === "primary" ? "bg-[var(--bg-sidebar)]" : "bg-[var(--bg-sidebar)]/90",
-        fullWidth ? "flex w-full" : "",
+        "relative max-w-full items-center overflow-x-auto no-scrollbar select-none",
+        isUnderline
+          ? "flex w-full gap-1 border-b border-[var(--border-hairline)]"
+          : cn(
+              "inline-flex rounded-lg p-0.5",
+              variant === "primary"
+                ? "bg-[var(--bg-sidebar)]"
+                : "bg-[var(--bg-sidebar)]/90",
+              fullWidth ? "flex w-full" : ""
+            ),
         className
       )}
     >
-      {/* Gliding active highlight pill */}
+      {/* Gliding active highlight pill or underline */}
       {indicator.width > 0 && (
         <span
           aria-hidden="true"
           style={{
             transform: `translate3d(${indicator.left}px, 0, 0)`,
             width: `${indicator.width}px`,
-            transition:
-              "transform 230ms var(--ease-drawer), width 230ms var(--ease-drawer)",
+            backgroundColor: isUnderline
+              ? accentColor || "var(--text-primary)"
+              : undefined,
+            transition: indicator.animate
+              ? "transform 220ms var(--ease-drawer), width 220ms var(--ease-drawer)"
+              : "none",
           }}
           className={cn(
-            "pointer-events-none absolute top-0.5 bottom-0.5 left-0 rounded-md",
-            variant === "primary"
-              ? "bg-[var(--seg-active-bg)] shadow-[inset_0_1px_0_rgba(255,248,235,0.08),0_1px_2px_rgba(0,0,0,0.28)]"
-              : "bg-[var(--bg-hover)] shadow-[inset_0_1px_0_var(--surface-highlight)]"
+            "pointer-events-none absolute left-0",
+            isUnderline
+              ? "bottom-0 h-[2px] rounded-full"
+              : cn(
+                  "top-0.5 bottom-0.5 rounded-md",
+                  variant === "primary"
+                    ? "bg-[var(--seg-active-bg)] shadow-[var(--seg-active-shadow)]"
+                    : "bg-[var(--bg-hover)] shadow-[inset_0_1px_0_var(--surface-highlight)]"
+                )
           )}
         />
       )}
@@ -96,9 +119,14 @@ export function SegmentedControl<T extends string>({
             aria-selected={active}
             onClick={() => onChange(opt.id)}
             className={cn(
-              "btn-press relative z-10 inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors duration-150",
-              fullWidth ? "flex-1" : "",
-              size === "md" ? "h-8 px-3 text-[12.5px]" : "px-3 py-1.5 text-[12px]",
+              "btn-press relative z-10 inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap font-medium transition-colors duration-150",
+              isUnderline
+                ? "px-3 pb-2.5 pt-1 text-[12.5px]"
+                : cn(
+                    "rounded-md",
+                    fullWidth ? "flex-1" : "",
+                    size === "md" ? "h-8 px-3 text-[12.5px]" : "px-3 py-1.5 text-[12px]"
+                  ),
               active
                 ? "text-[var(--text-primary)]"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -110,8 +138,8 @@ export function SegmentedControl<T extends string>({
                 className={cn(
                   "rounded-full px-1.5 py-0.5 text-[9.5px] font-medium leading-none",
                   active
-                    ? "bg-[#d6b46a]/18 text-[#d6b46a]"
-                    : "bg-[#d6b46a]/12 text-[#b89a5a]"
+                    ? "bg-[var(--tone-warning)]/18 text-[var(--tone-warning)]"
+                    : "bg-[var(--tone-warning)]/12 text-[var(--tone-warning)]/85"
                 )}
               >
                 {opt.badge}

@@ -3,7 +3,6 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::State;
 
 pub const DEFAULT_HALCYON_APP_ID: &str = "1575574401481445406";
 
@@ -153,7 +152,7 @@ fn clear_activity(conn: &mut RpcConnection) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn set_discord_rpc_internal(
+pub fn set_discord_rpc_sync(
     state: &DiscordRpcState,
     enabled: bool,
     client_id: Option<String>,
@@ -164,123 +163,85 @@ pub async fn set_discord_rpc_internal(
     small_image: Option<String>,
     small_text: Option<String>,
 ) -> Result<bool, String> {
-    let conn_arc = Arc::clone(&state.conn);
-    tauri::async_runtime::spawn_blocking(move || {
-        let cid = client_id
-            .map(|s| s.trim().to_string())
-            .filter(|s| s.len() >= 17 && s.len() <= 20 && s.chars().all(|c| c.is_ascii_digit()))
-            .unwrap_or_else(|| DEFAULT_HALCYON_APP_ID.to_string());
+    let cid = client_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.len() >= 17 && s.len() <= 20 && s.chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or_else(|| DEFAULT_HALCYON_APP_ID.to_string());
 
-        let mut guard = conn_arc.lock().map_err(|_| "RPC lock poisoned".to_string())?;
+    let mut guard = state
+        .conn
+        .lock()
+        .map_err(|_| "RPC lock poisoned".to_string())?;
 
-        if !enabled {
-            if let Some(mut conn) = guard.take() {
-                let _ = clear_activity(&mut conn);
+    if !enabled {
+        if let Some(mut conn) = guard.take() {
+            let _ = clear_activity(&mut conn);
+        }
+        return Ok(false);
+    }
+
+    // Reconnect if client_id changed or not connected
+    let needs_reconnect = match guard.as_ref() {
+        Some(c) => c.client_id != cid,
+        None => true,
+    };
+
+    if needs_reconnect {
+        if let Some(mut old) = guard.take() {
+            let _ = clear_activity(&mut old);
+        }
+        match open_discord_pipe(&cid) {
+            Ok(c) => *guard = Some(c),
+            Err(_) => {
+                // Discord might simply not be open; return Ok(false) gracefully without spamming errors
+                return Ok(false);
+            }
+        }
+    }
+
+    if let Some(conn) = guard.as_mut() {
+        if send_activity(
+            conn,
+            &details,
+            &activity_state,
+            large_image.as_deref(),
+            large_text.as_deref(),
+            small_image.as_deref(),
+            small_text.as_deref(),
+        )
+        .is_err()
+        {
+            // Try one reconnect in case Discord restarted
+            *guard = None;
+            if let Ok(mut fresh) = open_discord_pipe(&cid) {
+                let ok = send_activity(
+                    &mut fresh,
+                    &details,
+                    &activity_state,
+                    large_image.as_deref(),
+                    large_text.as_deref(),
+                    small_image.as_deref(),
+                    small_text.as_deref(),
+                )
+                .is_ok();
+                if ok {
+                    *guard = Some(fresh);
+                    return Ok(true);
+                }
             }
             return Ok(false);
         }
+        return Ok(true);
+    }
 
-        // Reconnect if client_id changed or not connected
-        let needs_reconnect = match guard.as_ref() {
-            Some(c) => c.client_id != cid,
-            None => true,
-        };
-
-        if needs_reconnect {
-            if let Some(mut old) = guard.take() {
-                let _ = clear_activity(&mut old);
-            }
-            match open_discord_pipe(&cid) {
-                Ok(c) => *guard = Some(c),
-                Err(_) => {
-                    // Discord might simply not be open; return Ok(false) gracefully without spamming errors
-                    return Ok(false);
-                }
-            }
-        }
-
-        if let Some(conn) = guard.as_mut() {
-            if send_activity(
-                conn,
-                &details,
-                &activity_state,
-                large_image.as_deref(),
-                large_text.as_deref(),
-                small_image.as_deref(),
-                small_text.as_deref(),
-            )
-            .is_err()
-            {
-                // Try one reconnect in case Discord restarted
-                *guard = None;
-                if let Ok(mut fresh) = open_discord_pipe(&cid) {
-                    let ok = send_activity(
-                        &mut fresh,
-                        &details,
-                        &activity_state,
-                        large_image.as_deref(),
-                        large_text.as_deref(),
-                        small_image.as_deref(),
-                        small_text.as_deref(),
-                    )
-                    .is_ok();
-                    if ok {
-                        *guard = Some(fresh);
-                        return Ok(true);
-                    }
-                }
-                return Ok(false);
-            }
-            return Ok(true);
-        }
-
-        Ok(false)
-    })
-    .await
-    .map_err(|e| format!("Discord RPC task failed: {e}"))?
+    Ok(false)
 }
 
-#[tauri::command]
-pub async fn set_discord_rpc(
-    state: State<'_, DiscordRpcState>,
-    enabled: bool,
-    client_id: Option<String>,
-    details: String,
-    activity_state: String,
-    large_image: Option<String>,
-    large_text: Option<String>,
-    small_image: Option<String>,
-    small_text: Option<String>,
-) -> Result<bool, String> {
-    set_discord_rpc_internal(
-        &state,
-        enabled,
-        client_id,
-        details,
-        activity_state,
-        large_image,
-        large_text,
-        small_image,
-        small_text,
-    )
-    .await
-}
-
-pub async fn clear_discord_rpc_internal(state: &DiscordRpcState) -> Result<(), String> {
-    let conn_arc = Arc::clone(&state.conn);
-    tauri::async_runtime::spawn_blocking(move || {
-        if let Ok(mut guard) = conn_arc.lock() {
-            if let Some(mut conn) = guard.take() {
-                let _ = clear_activity(&mut conn);
-            }
+pub fn clear_discord_rpc_sync(state: &DiscordRpcState) -> Result<(), String> {
+    if let Ok(mut guard) = state.conn.lock() {
+        if let Some(mut conn) = guard.take() {
+            let _ = clear_activity(&mut conn);
         }
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Discord RPC clear task failed: {e}"))?
-}
-
-#[tauri::command]
-pub async fn clear_discord_rpc(state: State<'_, DiscordRpcState>) -> Result<(), String> {
-    clear_discord_rpc_internal(&state).await
+    }
+    Ok(())
 }

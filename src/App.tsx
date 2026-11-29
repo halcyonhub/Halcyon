@@ -27,7 +27,6 @@ import {
   OverviewView,
   SettingsView,
   type OverviewWidgetInstance,
-  type ThemePreference,
 } from "./components/HubViews";
 import {
   clampWidget,
@@ -85,18 +84,22 @@ import {
   disconnectArknights,
   disconnectEndfield,
   disconnectHoyolab,
+  disconnectMorimens,
   disconnectNikke,
   fetchArknightsNotes,
   fetchEndfieldNotes,
   fetchHoyolabEndgame,
   fetchHoyolabNotes,
+  fetchMorimensProfile,
   fetchNikkeNotes,
   getActiveRoutine,
   getArknightsStatus,
   getAutostartStatus,
   getEndfieldStatus,
+  getGameRuntimeStatus,
   getHoyolabCheckinStatus,
   getHoyolabStatus,
+  getMorimensStatus,
   getNikkeStatus,
   getPitySummary,
   getRunHistory,
@@ -107,6 +110,7 @@ import {
   launchGame,
   listRoutines,
   listScreenshots,
+  onGameRuntime,
   onPowerCountdown,
   onRoutineNodeState,
   onRoutineState,
@@ -121,6 +125,7 @@ import {
   saveArknightsToken,
   saveEndfieldToken,
   saveHoyolabCookie,
+  saveMorimensUid,
   saveNikkeCookie,
   saveUiState,
   scanEnvironment,
@@ -135,6 +140,7 @@ import {
   setProcessLowPriority,
   setWindowSizePreset,
   stopDailies,
+  stopGame,
   stopRoutine,
   syncPityFromWebcache,
   verifyArknightsEmailCode,
@@ -147,10 +153,13 @@ import {
   type EndgameSummaryResponse,
   type EnvironmentScan,
   type GamePitySummary,
+  type GameRuntimeEntry,
   type HalcyonUpdateInfo,
   type HoyolabCheckinStatus,
   type HoyolabNotesResponse,
   type HoyolabStatus,
+  type MorimensNotesResponse,
+  type MorimensStatus,
   type NikkeNotesResponse,
   type NikkeStatus,
   type NodeStateEvent,
@@ -176,11 +185,11 @@ const STORAGE_ONBOARDED = "halcyon.onboarded.v1";
 const STORAGE_GAMES = "halcyon.games.v1";
 const STORAGE_ENDFIELD_MIGRATED = "halcyon.endfield.migrated.v1";
 const STORAGE_AK_NIKKE_MIGRATED = "halcyon.ak_nikke.migrated.v1";
+const STORAGE_MORIMENS_MIGRATED = "halcyon.morimens.migrated.v1";
+const STORAGE_MORIMENS_UI_MIGRATED = "halcyon.morimens.ui_migrated.v1";
 const STORAGE_WIDGETS = "halcyon.overview.grid.v4";
-const STORAGE_THEME = "halcyon.theme.v1";
 const STORAGE_COLLAPSED = "halcyon.sidebar.collapsed.v1";
 const STORAGE_SIDEBAR_OPEN = "halcyon.sidebar.open.v1";
-const STORAGE_STATUS_COLLAPSED = "halcyon.statusCard.collapsed.v1";
 const STORAGE_PREFS = "halcyon.prefs.v1";
 
 function loadPrefs(): AppPreferences {
@@ -224,6 +233,13 @@ function loadEnabledGames(): GameId[] {
             changed = true;
           }
         }
+        if (!localStorage.getItem(STORAGE_MORIMENS_MIGRATED)) {
+          localStorage.setItem(STORAGE_MORIMENS_MIGRATED, "1");
+          if (!next.includes("Morimens")) {
+            next.push("Morimens");
+            changed = true;
+          }
+        }
         if (changed) {
           localStorage.setItem(STORAGE_GAMES, JSON.stringify(next));
         }
@@ -240,6 +256,7 @@ function loadEnabledGames(): GameId[] {
     "Endfield",
     "Arknights",
     "Nikke",
+    "Morimens",
   ];
 }
 
@@ -285,12 +302,6 @@ function loadCollapsedGroups(): Record<string, boolean> {
   return {};
 }
 
-function loadTheme(): ThemePreference {
-  const saved = localStorage.getItem(STORAGE_THEME);
-  if (saved === "dark" || saved === "light" || saved === "system") return saved;
-  return "dark";
-}
-
 function isSameLocalDay(iso?: string | null): boolean {
   if (!iso) return false;
   const d = new Date(iso);
@@ -303,31 +314,11 @@ function isSameLocalDay(iso?: string | null): boolean {
   );
 }
 
-function computeNextScheduleLabel(schedule: ScheduleInfo | null): string {
-  if (!schedule) return "Checking schedule...";
-  if (schedule.mode === "manual") return "Manual runs only";
-  if (schedule.mode === "logon") return "Runs at sign-in";
-  const [hh, mm] = (schedule.time || "04:00").split(":").map(Number);
-  if (Number.isNaN(hh) || Number.isNaN(mm)) return `Daily at ${schedule.time}`;
-  const now = new Date();
-  const next = new Date(now);
-  next.setHours(hh, mm, 0, 0);
-  if (next.getTime() <= now.getTime()) {
-    next.setDate(next.getDate() + 1);
-  }
-  const diffMin = Math.max(1, Math.round((next.getTime() - now.getTime()) / 60000));
-  const h = Math.floor(diffMin / 60);
-  const m = diffMin % 60;
-  return `Next · ${schedule.time} (in ${h}h ${m}m)`;
-}
-
 function isComingSoonPage(p: CommandPage): p is ComingSoonGameId {
   return p in COMING_SOON_GAMES;
 }
 
 export default function App() {
-  const [theme, setTheme] = useState<ThemePreference>(loadTheme);
-  const [resolvedTheme, setResolvedTheme] = useState<"dark" | "light">("dark");
   const [onboarded, setOnboarded] = useState<boolean>(
     () => !isTauriEnv() || localStorage.getItem(STORAGE_ONBOARDED) === "true"
   );
@@ -372,9 +363,6 @@ export default function App() {
   }, [overviewWidgets]);
   const [collapsedGroups, setCollapsedGroups] =
     useState<Record<string, boolean>>(loadCollapsedGroups);
-  const [statusCollapsed, setStatusCollapsed] = useState<boolean>(
-    () => localStorage.getItem(STORAGE_STATUS_COLLAPSED) === "true"
-  );
   const [prefs, setPrefs] = useState<AppPreferences>(loadPrefs);
   const [activeRunGame, setActiveRunGame] = useState<string | null>(null);
   const effectiveVisualPrefs = useMemo(
@@ -520,6 +508,14 @@ export default function App() {
   const [nikkeStatus, setNikkeStatus] = useState<NikkeStatus | null>(null);
   const [nikkeNotes, setNikkeNotes] = useState<NikkeNotesResponse | null>(null);
   const [nikkeSyncing, setNikkeSyncing] = useState(false);
+  const [morimensStatus, setMorimensStatus] = useState<MorimensStatus | null>(null);
+  const [morimensProfile, setMorimensProfile] = useState<MorimensNotesResponse | null>(null);
+  const [morimensSyncing, setMorimensSyncing] = useState(false);
+  const [gameRuntimeMap, setGameRuntimeMap] = useState<Record<string, GameRuntimeEntry>>({});
+  const [runtimeSyncedAtMs, setRuntimeSyncedAtMs] = useState<number>(() => Date.now());
+  const [runtimeNowMs, setRuntimeNowMs] = useState<number>(() => Date.now());
+  const [launchingGame, setLaunchingGame] = useState<GameId | null>(null);
+  const [stoppingGame, setStoppingGame] = useState<GameId | null>(null);
   const [arknightsStatus, setArknightsStatus] = useState<ArknightsStatus | null>(null);
   const [arknightsNotes, setArknightsNotes] = useState<ArknightsNotesResponse | null>(null);
   const [arknightsSyncing, setArknightsSyncing] = useState(false);
@@ -546,6 +542,8 @@ export default function App() {
   const [hoveredGame, setHoveredGame] = useState<HoveredSidebarGame | null>(null);
   const hoverOpenTimerRef = useRef<number | null>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
+  const sidebarRailRef = useRef<HTMLDivElement | null>(null);
+  const sidebarScrollRef = useRef<HTMLDivElement | null>(null);
   const sidebarNavRef = useRef<HTMLElement | null>(null);
   const sidebarItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [sidebarPill, setSidebarPill] = useState<{
@@ -595,7 +593,7 @@ export default function App() {
 
   useLayoutEffect(() => {
     const updatePill = () => {
-      const nav = sidebarNavRef.current;
+      const rail = sidebarRailRef.current;
       const btn = sidebarItemRefs.current[page];
       // Hide selection pill immediately if the active page's sidebar group is collapsed
       const isHubPage =
@@ -604,12 +602,13 @@ export default function App() {
         page === "history";
       const isGamePage = page in GAMES;
       const isSoonPage = isComingSoonPage(page);
+      const isFooterPage = page === "updates" || page === "settings";
       const groupCollapsed =
-        (isHubPage && Boolean(collapsedGroups.hub)) ||
-        (isGamePage && Boolean(collapsedGroups.games)) ||
-        (isSoonPage && Boolean(collapsedGroups.comingSoon));
+        (isHubPage && sidebarOpen && Boolean(collapsedGroups.hub)) ||
+        (isGamePage && sidebarOpen && Boolean(collapsedGroups.games)) ||
+        (isSoonPage && (!sidebarOpen || Boolean(collapsedGroups.comingSoon)));
 
-      if (!nav || !btn || !sidebarOpen || groupCollapsed) {
+      if (!rail || !btn || groupCollapsed) {
         setSidebarPill((p) => (p.visible ? { ...p, visible: false } : p));
         return;
       }
@@ -618,63 +617,48 @@ export default function App() {
         setSidebarPill((p) => (p.visible ? { ...p, visible: false } : p));
         return;
       }
-      const navRect = nav.getBoundingClientRect();
+      // Hide pill cleanly if a scrollable middle item is scrolled out of the viewport
+      if (!isFooterPage && sidebarScrollRef.current) {
+        const scrollRect = sidebarScrollRef.current.getBoundingClientRect();
+        if (
+          btnRect.bottom <= scrollRect.top + 2 ||
+          btnRect.top >= scrollRect.bottom - 2
+        ) {
+          setSidebarPill((p) => (p.visible ? { ...p, visible: false } : p));
+          return;
+        }
+      }
+      const railRect = rail.getBoundingClientRect();
       setSidebarPill({
-        top: btnRect.top - navRect.top,
+        top: btnRect.top - railRect.top,
         height: btnRect.height,
         visible: true,
       });
     };
 
     updatePill();
-    // Re-measure after collapsible-grid transition settles if a group was toggled
+    const rail = sidebarRailRef.current;
+    const nav = sidebarNavRef.current;
+    const scrollEl = sidebarScrollRef.current;
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(updatePill);
+      if (rail) ro.observe(rail);
+      if (nav) ro.observe(nav);
+    }
+    scrollEl?.addEventListener("scroll", updatePill, { passive: true });
+    // Re-measure after collapsible-grid transition settles if a group or rail was toggled
     const t = window.setTimeout(updatePill, 240);
-    return () => window.clearTimeout(t);
+    return () => {
+      window.clearTimeout(t);
+      scrollEl?.removeEventListener("scroll", updatePill);
+      ro?.disconnect();
+    };
   }, [page, sidebarOpen, collapsedGroups, enabledGames, onboarded]);
 
-  const hasMountedThemeRef = useRef(false);
-
   useEffect(() => {
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => {
-      const next: "dark" | "light" =
-        theme === "system" ? (mq.matches ? "dark" : "light") : theme;
-      const root = document.documentElement;
-      const prev = root.dataset.theme;
-      const shouldAnimateTheme =
-        hasMountedThemeRef.current &&
-        prev !== next &&
-        root.dataset.reduceMotion !== "true" &&
-        !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-      const commit = () => {
-        setResolvedTheme(next);
-        root.dataset.theme = next;
-      };
-
-      if (shouldAnimateTheme) {
-        const docWithVT = document as Document & {
-          startViewTransition?: (cb: () => void) => unknown;
-        };
-        if (typeof docWithVT.startViewTransition === "function") {
-          docWithVT.startViewTransition(commit);
-        } else {
-          root.dataset.themeTransitioning = "true";
-          commit();
-          window.setTimeout(() => {
-            delete root.dataset.themeTransitioning;
-          }, 290);
-        }
-      } else {
-        commit();
-      }
-      hasMountedThemeRef.current = true;
-    };
-    apply();
-    localStorage.setItem(STORAGE_THEME, theme);
-    mq.addEventListener("change", apply);
-    return () => mq.removeEventListener("change", apply);
-  }, [theme]);
+    document.documentElement.dataset.theme = "dark";
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -842,22 +826,10 @@ export default function App() {
     toast.message("Reset keyboard shortcuts to defaults");
   }, []);
 
-  const handleToggleTheme = () => {
-    setTheme(resolvedTheme === "dark" ? "light" : "dark");
-  };
-
   const toggleGroup = (key: string) => {
     setCollapsedGroups((prev) => {
       const next = { ...prev, [key]: !prev[key] };
       localStorage.setItem(STORAGE_COLLAPSED, JSON.stringify(next));
-      return next;
-    });
-  };
-
-  const toggleStatusCollapsed = () => {
-    setStatusCollapsed((prev) => {
-      const next = !prev;
-      localStorage.setItem(STORAGE_STATUS_COLLAPSED, String(next));
       return next;
     });
   };
@@ -960,6 +932,31 @@ export default function App() {
     }
   }, []);
 
+  const refreshMorimensProfile = useCallback(async (silent = true) => {
+    setMorimensSyncing(true);
+    try {
+      const res = await fetchMorimensProfile();
+      setMorimensProfile(res);
+      if (res.error && !silent) {
+        toast.error(res.error);
+      } else if (!silent && res.connected) {
+        toast.success("Synced Morimens profile via Eremora");
+      }
+    } catch (err) {
+      if (!silent) {
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : typeof err === "string"
+            ? err
+            : "Could not sync Morimens profile"
+        );
+      }
+    } finally {
+      setMorimensSyncing(false);
+    }
+  }, []);
+
   const refreshArknightsNotes = useCallback(async (silent = true) => {
     setArknightsSyncing(true);
     try {
@@ -992,17 +989,15 @@ export default function App() {
             localStorage.setItem(STORAGE_WIDGETS, JSON.stringify(norm));
           }
           if (Array.isArray(saved.enabledGames) && saved.enabledGames.length > 0) {
-            const g = saved.enabledGames as GameId[];
+            const g = [...(saved.enabledGames as GameId[])];
+            if (!localStorage.getItem(STORAGE_MORIMENS_UI_MIGRATED)) {
+              localStorage.setItem(STORAGE_MORIMENS_UI_MIGRATED, "1");
+              if (!g.includes("Morimens")) {
+                g.push("Morimens");
+              }
+            }
             setEnabledGames(g);
             localStorage.setItem(STORAGE_GAMES, JSON.stringify(g));
-          }
-          if (
-            saved.theme === "dark" ||
-            saved.theme === "light" ||
-            saved.theme === "system"
-          ) {
-            setTheme(saved.theme);
-            localStorage.setItem(STORAGE_THEME, saved.theme);
           }
           if (saved.prefs && typeof saved.prefs === "object") {
             const merged = {
@@ -1042,14 +1037,14 @@ export default function App() {
       saveUiState({
         widgets: overviewWidgets,
         enabledGames,
-        theme,
+        theme: "dark",
         prefs,
         collapsedGroups,
         shortcuts,
       }).catch(() => {});
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [overviewWidgets, enabledGames, theme, prefs, collapsedGroups, shortcuts]);
+  }, [overviewWidgets, enabledGames, prefs, collapsedGroups, shortcuts]);
 
   const refreshData = useCallback(async () => {
     try {
@@ -1064,6 +1059,7 @@ export default function App() {
         efStatus,
         nkStatus,
         akStatus,
+        moriStatus,
         routineList,
         activeRout,
       ] = await Promise.all([
@@ -1077,6 +1073,7 @@ export default function App() {
         getEndfieldStatus(),
         getNikkeStatus(),
         getArknightsStatus(),
+        getMorimensStatus(),
         listRoutines(),
         getActiveRoutine(),
       ]);
@@ -1090,6 +1087,7 @@ export default function App() {
       setEndfieldStatus(efStatus);
       setNikkeStatus(nkStatus);
       setArknightsStatus(akStatus);
+      setMorimensStatus(moriStatus);
       setRoutines(routineList);
       setActiveRoutineId(activeRout?.routineId ?? null);
       getPitySummary()
@@ -1107,6 +1105,9 @@ export default function App() {
       if (akStatus.connected) {
         refreshArknightsNotes(true);
       }
+      if (moriStatus.connected) {
+        refreshMorimensProfile(true);
+      }
     } finally {
       setInitialLoading(false);
     }
@@ -1115,6 +1116,7 @@ export default function App() {
     refreshEndfieldNotes,
     refreshNikkeNotes,
     refreshArknightsNotes,
+    refreshMorimensProfile,
   ]);
 
   const handleToggleAutostart = async (enabled: boolean) => {
@@ -1161,11 +1163,57 @@ export default function App() {
   };
 
   const handleLaunchGame = async (target: GameId) => {
+    setLaunchingGame(target);
     try {
       const msg = await launchGame(target);
       toast.success(msg);
+      // Poll runtime status promptly so the button flips to Running / Close quickly
+      window.setTimeout(() => {
+        getGameRuntimeStatus()
+          .then((snap) => {
+            setGameRuntimeMap(snap.games);
+            setRuntimeSyncedAtMs(Date.now());
+            if (snap.games[target]?.running) {
+              setLaunchingGame((cur) => (cur === target ? null : cur));
+            }
+          })
+          .catch(() => {});
+      }, 1600);
+      window.setTimeout(() => {
+        setLaunchingGame((cur) => (cur === target ? null : cur));
+      }, 8000);
     } catch (err) {
-      toast.error(typeof err === "string" ? err : `Could not launch ${GAMES[target].name}`);
+      setLaunchingGame((cur) => (cur === target ? null : cur));
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : typeof err === "string"
+          ? err
+          : `Could not launch ${GAMES[target].name}`
+      );
+    }
+  };
+
+  const handleStopGame = async (target: GameId) => {
+    setStoppingGame(target);
+    try {
+      const msg = await stopGame(target);
+      toast.message(msg);
+      const snap = await getGameRuntimeStatus().catch(() => null);
+      if (snap) {
+        setGameRuntimeMap(snap.games);
+        setRuntimeSyncedAtMs(Date.now());
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : typeof err === "string"
+          ? err
+          : `Could not close ${GAMES[target].name}`
+      );
+    } finally {
+      setStoppingGame((cur) => (cur === target ? null : cur));
     }
   };
 
@@ -1661,6 +1709,43 @@ export default function App() {
     }
   };
 
+  const handleConnectMorimens = async (uid: string) => {
+    try {
+      const st = await saveMorimensUid(uid);
+      setMorimensStatus(st);
+      toast.success(
+        `Linked Morimens profile${st.account?.name ? ` (${st.account.name})` : ""}`
+      );
+      refreshMorimensProfile(true);
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : typeof err === "string"
+          ? err
+          : "Could not link Morimens UID"
+      );
+      throw err;
+    }
+  };
+
+  const handleDisconnectMorimens = async () => {
+    try {
+      await disconnectMorimens();
+      setMorimensStatus({ connected: false, account: null });
+      setMorimensProfile(null);
+      toast.message("Disconnected Morimens profile");
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : typeof err === "string"
+          ? err
+          : "Could not disconnect Morimens"
+      );
+    }
+  };
+
   const handleSendArknightsCode = async (email: string, server: string) => {
     try {
       await sendArknightsEmailCode(email, server);
@@ -1717,6 +1802,77 @@ export default function App() {
       toast.error(err instanceof Error ? err.message : String(err));
     }
   };
+
+  // Live game process watcher & playtime sync (Steam / Collapse style)
+  useEffect(() => {
+    let mounted = true;
+    let unlisten: (() => void) | null = null;
+
+    const applySnapshot = (games: Record<string, GameRuntimeEntry>) => {
+      if (!mounted) return;
+      setGameRuntimeMap(games);
+      setRuntimeSyncedAtMs(Date.now());
+      setRuntimeNowMs(Date.now());
+      setLaunchingGame((cur) => (cur && games[cur]?.running ? null : cur));
+      setStoppingGame((cur) => (cur && !games[cur]?.running ? null : cur));
+    };
+
+    getGameRuntimeStatus()
+      .then((snap) => applySnapshot(snap.games))
+      .catch(() => {});
+
+    onGameRuntime((snap) => applySnapshot(snap.games))
+      .then((fn) => {
+        if (mounted) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+
+    const pollId = window.setInterval(() => {
+      if (!document.hidden) {
+        getGameRuntimeStatus()
+          .then((snap) => applySnapshot(snap.games))
+          .catch(() => {});
+      }
+    }, 15_000);
+
+    return () => {
+      mounted = false;
+      window.clearInterval(pollId);
+      unlisten?.();
+    };
+  }, []);
+
+  const anyGameRunning = useMemo(
+    () => Object.values(gameRuntimeMap).some((g) => g.running),
+    [gameRuntimeMap]
+  );
+
+  useEffect(() => {
+    if (!anyGameRunning) return;
+    const id = window.setInterval(() => {
+      setRuntimeNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [anyGameRunning]);
+
+  const liveGameRuntime = useMemo<Record<string, GameRuntimeEntry>>(() => {
+    const extraSecs = Math.max(0, Math.floor((runtimeNowMs - runtimeSyncedAtMs) / 1000));
+    if (extraSecs === 0 || !anyGameRunning) return gameRuntimeMap;
+    const out: Record<string, GameRuntimeEntry> = {};
+    for (const [k, entry] of Object.entries(gameRuntimeMap)) {
+      out[k] = entry.running
+        ? {
+            ...entry,
+            current_session_secs: entry.current_session_secs + extraSecs,
+            total_seconds: entry.total_seconds + extraSecs,
+            today_seconds: entry.today_seconds + extraSecs,
+            week_seconds: entry.week_seconds + extraSecs,
+          }
+        : entry;
+    }
+    return out;
+  }, [gameRuntimeMap, runtimeNowMs, runtimeSyncedAtMs, anyGameRunning]);
 
   // Periodic gentle HoYoLAB sync every 15 minutes when connected
   useEffect(() => {
@@ -2211,32 +2367,24 @@ export default function App() {
   }, [history]);
 
   const sidebarGames = GAME_LIST.filter((g) => enabledGames.includes(g.id));
-  const completedTodayCount = sidebarGames.filter(
-    (g) => todayStatusByGame[g.id] === "success"
-  ).length;
-  const progressPct =
-    sidebarGames.length > 0
-      ? Math.round((completedTodayCount / sidebarGames.length) * 100)
-      : 0;
   const updatesCount = updates?.filter((u) => u.update_available).length ?? 0;
 
   return (
     <VisualPrefsContext.Provider value={effectiveVisualPrefs}>
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <Toaster
-        theme={resolvedTheme}
+        theme="dark"
         position="bottom-right"
         closeButton
         icons={{
-          success: <CheckCircle2 className="h-4 w-4 text-[#82be90]" />,
-          warning: <AlertTriangle className="h-4 w-4 text-[#d6b46a]" />,
-          error: <XCircle className="h-4 w-4 text-[#eba5ad]" />,
-          info: <Info className="h-4 w-4 text-[#7E97B8]" />,
+          success: <CheckCircle2 className="h-4 w-4 text-[var(--tone-success)]" />,
+          warning: <AlertTriangle className="h-4 w-4 text-[var(--tone-warning)]" />,
+          error: <XCircle className="h-4 w-4 text-[var(--tone-error)]" />,
+          info: <Info className="h-4 w-4 text-[var(--tone-info)]" />,
         }}
         toastOptions={{
           style: {
             background: "var(--bg-surface)",
-            border: "1px solid rgba(255, 248, 235, 0.08)",
             color: "var(--text-primary)",
           },
         }}
@@ -2244,8 +2392,6 @@ export default function App() {
 
       <Titlebar
         activeRunGame={activeRunGame}
-        resolvedTheme={resolvedTheme}
-        showThemeToggle={prefs.showThemeToggleInTitlebar}
         minimizeToTrayOnClose={prefs.minimizeToTrayOnClose}
         showNavControls={onboarded}
         minimalOverlay={!onboarded}
@@ -2263,7 +2409,6 @@ export default function App() {
         }}
         onGoBack={handleGoBack}
         onGoForward={handleGoForward}
-        onToggleTheme={handleToggleTheme}
         onPeekScreen={onboarded ? handlePeekScreen : undefined}
         peekingScreen={peekingScreen}
         onClickBrand={() => {
@@ -2283,11 +2428,11 @@ export default function App() {
           }
         />
       ) : (
-        <div className="flex flex-1 min-h-0">
-          {/* Linear-style Left Sidebar: smoothly morphs between 232px full sidebar and 56px icon rail */}
+        <div className="relative flex flex-1 min-h-0 bg-[var(--bg-sidebar)]">
+          {/* Stationary sidebar underneath: main page curtains smoothly over it between 232px and 56px icon rail */}
           <aside
             className={cn(
-              "sidebar-shell relative shrink-0 overflow-hidden border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]",
+              "sidebar-shell relative z-0 shrink-0 overflow-hidden bg-[var(--bg-sidebar)]",
               sidebarOpen ? "w-[232px]" : "w-[56px]",
               dashboardArrive ? "animate-sidebar-arrive" : ""
             )}
@@ -2298,593 +2443,559 @@ export default function App() {
               className="pointer-events-none absolute inset-x-0 bottom-0 h-32 w-full"
             />
 
-            {!sidebarOpen ? (
-              /* Collapsed 56px Icon Rail */
-              <div className="relative z-10 flex h-full w-[56px] flex-col items-center justify-between py-2.5">
-                <div className="flex flex-col items-center gap-1.5 overflow-y-auto px-1">
-                  <button
-                    type="button"
-                    onClick={() => setCmdOpen(true)}
-                    title="Quick actions (Ctrl+K)"
-                    aria-label="Quick actions"
-                    className="btn-press group inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                  >
-                    <Search className="h-4 w-4 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110" />
-                  </button>
+            {/* Unified stationary 232px sidebar: every icon sits in the exact left 12px..44px lane so expanding/collapsing morphs seamlessly with zero jump */}
+            <div
+              ref={sidebarRailRef}
+              className="relative z-10 flex h-full w-[232px] flex-col justify-between px-3 py-2.5 overflow-hidden"
+            >
+              {/* Single gliding active selection highlight pill covering Hub, Games, Updates & Settings */}
+              <span
+                aria-hidden="true"
+                style={{
+                  transform: `translate3d(0, ${sidebarPill.top}px, 0)`,
+                  height: `${sidebarPill.height}px`,
+                  width: sidebarOpen
+                    ? page === "settings"
+                      ? "170px"
+                      : "208px"
+                    : "32px",
+                  opacity: sidebarPill.visible ? 1 : 0,
+                  transition:
+                    "transform 220ms var(--ease-drawer), height 220ms var(--ease-drawer), width 220ms var(--ease-drawer), opacity 160ms var(--ease-out)",
+                }}
+                className="pointer-events-none absolute left-3 top-0 z-0 rounded-lg bg-[var(--bg-hover)]"
+              />
 
-                  <button
-                    type="button"
-                    onClick={handleOpenFolder}
-                    title="Open C:\Automation folder"
-                    aria-label="Open C:\Automation folder"
-                    className="btn-press group mb-1 inline-flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                  >
-                    <FolderOpen className="h-4 w-4 transition-transform duration-200 ease-[var(--ease-out)] group-hover:-rotate-6 group-hover:scale-105" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPage("overview")}
-                    title="Overview"
-                    aria-label="Overview"
-                    className={cn(
-                      "btn-press group inline-flex h-9 w-9 items-center justify-center rounded-xl",
-                      page === "overview"
-                        ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                        : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                    )}
-                  >
-                    <LayoutGrid className="h-4 w-4 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPage("routines")}
-                    title="Routines"
-                    aria-label="Routines"
-                    className={cn(
-                      "btn-press group relative inline-flex h-9 w-9 items-center justify-center rounded-xl",
-                      page === "routines"
-                        ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                        : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                    )}
-                  >
-                    <Workflow className="h-4 w-4 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110" />
-                    {activeRoutineId && (
-                      <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[#7E97B8]" />
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPage("history")}
-                    title="History"
-                    aria-label="History"
-                    className={cn(
-                      "btn-press group inline-flex h-9 w-9 items-center justify-center rounded-xl",
-                      page === "history"
-                        ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                        : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                    )}
-                  >
-                    <History className="h-4 w-4 transition-transform duration-250 ease-[var(--ease-out)] group-hover:-rotate-45" />
-                  </button>
-
-                  <div className="my-1 h-px w-6 bg-[var(--border-hairline)]" />
-
-                  {/* Active game monogram tiles */}
-                  {sidebarGames.map((game) => {
-                    const active = page === game.id;
-                    const isRunningThis =
-                      activeRunGame === game.id || activeRunGame === "All";
-                    const todayStatus = todayStatusByGame[game.id];
-                    const mono =
-                      game.id === "GenshinImpact"
-                        ? "GI"
-                        : game.id === "StarRail"
-                        ? "SR"
-                        : game.id === "Endfield"
-                        ? "EF"
-                        : game.id === "Arknights"
-                        ? "AK"
-                        : game.id === "Nikke"
-                        ? "NK"
-                        : "ZZ";
-
-                    return (
-                      <button
-                        key={game.id}
-                        type="button"
-                        onClick={() => {
-                          clearHoverTimers();
-                          setHoveredGame(null);
-                          setPage(game.id);
-                        }}
-                        onMouseEnter={(e) =>
-                          handleSidebarGameEnter(
-                            { kind: "active", id: game.id },
-                            e.currentTarget
-                          )
-                        }
-                        onMouseLeave={handleSidebarGameLeave}
-                        aria-label={game.name}
-                        className={cn(
-                          "btn-press group relative inline-flex h-9 w-9 items-center justify-center rounded-xl border text-[11px] font-semibold tracking-[-0.02em]",
-                          active
-                            ? "border-[var(--border-strong)] bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                            : "border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                        )}
-                      >
-                        <span
-                          className="font-mono-tech transition-transform duration-180 ease-[var(--ease-out)] group-hover:scale-105"
-                          style={{ color: active || isRunningThis ? game.accent : undefined }}
-                        >
-                          {mono}
-                        </span>
-                        <span
-                          className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full"
-                          style={{
-                            backgroundColor: isRunningThis
-                              ? game.accent
-                              : todayStatus === "success"
-                              ? "#82be90"
-                              : todayStatus === "failed"
-                              ? "#d6b46a"
-                              : game.accent,
-                            opacity: active || isRunningThis || todayStatus ? 1 : 0.45,
-                          }}
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Bottom utility rail icons */}
-                <div className="flex flex-col items-center gap-1 border-t border-[var(--border-subtle)] pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setPage("settings")}
-                    title="Settings"
-                    aria-label="Settings"
-                    className={cn(
-                      "btn-press group inline-flex h-9 w-9 items-center justify-center rounded-xl",
-                      page === "settings"
-                        ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                        : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                    )}
-                  >
-                    <SettingsIcon className="h-4 w-4 transition-transform duration-300 ease-[var(--ease-out)] group-hover:rotate-45" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPage("updates")}
-                    title={
-                      updatesCount > 0
-                        ? `Updates (${updatesCount} available)`
-                        : "Updates"
-                    }
-                    aria-label="Updates"
-                    className={cn(
-                      "btn-press group relative inline-flex h-9 w-9 items-center justify-center rounded-xl",
-                      page === "updates"
-                        ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                        : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                    )}
-                  >
-                    <ArrowDownCircle className="h-4 w-4 transition-transform duration-200 ease-[var(--ease-out)] group-hover:translate-y-[1.5px]" />
-                    {updatesCount > 0 && (
-                      <span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-[#d6b46a]" />
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={activeRunGame !== null}
-                    onClick={handleCleanup}
-                    title="Clean up leftover game & bot processes"
-                    aria-label="Clean up leftover processes"
-                    className="btn-press group inline-flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-35"
-                  >
-                    <Trash2 className="h-4 w-4 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-105" />
-                  </button>
-                </div>
-              </div>
-            ) : (
-            <div className="relative flex h-full w-[232px] flex-col justify-between px-2.5 py-2.5 overflow-hidden">
-
-            <div className="relative z-10 flex flex-col min-h-0 overflow-y-auto pr-0.5">
-              {/* Top Quick Action: Search + Open Automation Folder right beside it */}
-              <div className="mb-3 flex shrink-0 items-center gap-1.5">
+              {/* Top: Search + Open Automation folder (folder curtains under <main> when collapsed) */}
+              <div className="relative z-10 mb-2.5 flex shrink-0 items-center">
                 <button
                   type="button"
                   onClick={() => setCmdOpen(true)}
-                  className="btn-press group flex h-8 flex-1 min-w-0 items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[12px] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  title={!sidebarOpen ? "Quick actions (Ctrl+K)" : undefined}
+                  aria-label="Quick actions"
+                  className={cn(
+                    "btn-press flex h-8 shrink-0 items-center overflow-hidden rounded-lg border text-[12px] text-[var(--text-muted)] transition-[width,background-color,border-color,color] duration-[220ms] ease-[var(--ease-drawer)] hover:text-[var(--text-primary)]",
+                    sidebarOpen
+                      ? "w-[170px] border-[var(--border-hairline)] bg-[var(--bg-surface)] pr-2 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
+                      : "w-8 border-transparent bg-transparent hover:bg-[var(--bg-elevated)]"
+                  )}
                 >
-                  <span className="flex items-center gap-2 min-w-0">
-                    <Search className="h-3.5 w-3.5 shrink-0 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110" />
-                    <span className="truncate">Search...</span>
+                  <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                    <Search className="h-3.5 w-3.5" />
                   </span>
-                  <kbd className="font-mono-tech shrink-0 rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-subtle)]">
-                    Ctrl+K
-                  </kbd>
+                  <span
+                    className={cn(
+                      "flex flex-1 min-w-0 items-center justify-between gap-2 transition-opacity duration-150",
+                      sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+                    )}
+                  >
+                    <span className="truncate">Search...</span>
+                    <kbd className="font-mono-tech shrink-0 rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-subtle)]">
+                      Ctrl+K
+                    </kbd>
+                  </span>
                 </button>
                 <button
                   type="button"
                   onClick={handleOpenFolder}
+                  tabIndex={sidebarOpen ? 0 : -1}
+                  aria-hidden={!sidebarOpen}
                   title="Open C:\Automation folder"
                   aria-label="Open C:\Automation folder"
-                  className="btn-press group inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  className={cn(
+                    "btn-press ml-1.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)] transition-opacity duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
+                    sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+                  )}
                 >
-                  <FolderOpen className="h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-hover:-rotate-6 group-hover:scale-105" />
+                  <FolderOpen className="h-3.5 w-3.5" />
                 </button>
               </div>
 
-              <nav ref={sidebarNavRef} className="relative space-y-3.5">
-                {/* Gliding active selection highlight pill */}
-                <span
-                  aria-hidden="true"
-                  style={{
-                    transform: `translate3d(0, ${sidebarPill.top}px, 0)`,
-                    height: `${sidebarPill.height}px`,
-                    opacity: sidebarPill.visible ? 1 : 0,
-                    transition:
-                      "transform 230ms var(--ease-drawer), height 230ms var(--ease-drawer), opacity 160ms var(--ease-out)",
-                  }}
-                  className="pointer-events-none absolute inset-x-0 top-0 z-0 rounded-lg bg-[var(--bg-hover)]"
-                />
-
-                {/* Hub */}
-                <div className="relative z-10">
-                  <button
-                    type="button"
-                    onClick={() => toggleGroup("hub")}
-                    className="group flex w-full items-center justify-between px-2.5 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
-                  >
-                    <span>Hub</span>
-                    <ChevronDown
-                      className={cn(
-                        "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
-                        collapsedGroups.hub ? "-rotate-90" : ""
-                      )}
-                    />
-                  </button>
-                  <div className="collapsible-grid" data-open={!collapsedGroups.hub}>
-                    <div className="space-y-0.5">
-                      <button
-                        ref={(el) => {
-                          sidebarItemRefs.current["overview"] = el;
-                        }}
-                        type="button"
-                        onClick={() => setPage("overview")}
-                        className={cn(
-                          "btn-press group flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px]",
-                          page === "overview"
-                            ? "text-[var(--text-primary)] font-medium"
-                            : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
-                        )}
-                      >
-                        <span className="inline-flex w-4 shrink-0 items-center justify-center">
-                          <LayoutGrid className="h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110" />
-                        </span>
-                        <span>Overview</span>
-                      </button>
-
-                      <button
-                        ref={(el) => {
-                          sidebarItemRefs.current["routines"] = el;
-                        }}
-                        type="button"
-                        onClick={() => setPage("routines")}
-                        className={cn(
-                          "btn-press group flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px]",
-                          page === "routines"
-                            ? "text-[var(--text-primary)] font-medium"
-                            : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
-                        )}
-                      >
-                        <span className="flex items-center gap-2">
-                          <span className="inline-flex w-4 shrink-0 items-center justify-center">
-                            <Workflow className="h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110" />
+              {/* Scrollable middle navigation: Hub, Games, Coming soon */}
+              <div
+                ref={sidebarScrollRef}
+                className={cn(
+                  "relative z-10 flex flex-1 flex-col min-h-0 overflow-y-auto",
+                  sidebarOpen ? "pr-0.5" : "no-scrollbar"
+                )}
+              >
+                <nav ref={sidebarNavRef} className="relative space-y-2.5">
+                  {/* Hub */}
+                  <div className="relative z-10">
+                    <div className="collapsible-grid" data-open={sidebarOpen}>
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => toggleGroup("hub")}
+                          tabIndex={sidebarOpen ? 0 : -1}
+                          className="group flex w-[208px] items-center justify-between px-2 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
+                        >
+                          <span>Hub</span>
+                          <ChevronDown
+                            className={cn(
+                              "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
+                              collapsedGroups.hub ? "-rotate-90" : ""
+                            )}
+                          />
+                        </button>
+                      </div>
+                    </div>
+                    <div
+                      className="collapsible-grid"
+                      data-open={!sidebarOpen || !collapsedGroups.hub}
+                    >
+                      <div className="space-y-1">
+                        <button
+                          ref={(el) => {
+                            sidebarItemRefs.current["overview"] = el;
+                          }}
+                          type="button"
+                          onClick={() => setPage("overview")}
+                          title={!sidebarOpen ? "Overview" : undefined}
+                          aria-label="Overview"
+                          className={cn(
+                            "btn-press flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
+                            sidebarOpen ? "w-[208px] pr-2.5" : "w-8",
+                            page === "overview"
+                              ? "text-[var(--text-primary)] font-medium"
+                              : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                          )}
+                        >
+                          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                            <LayoutGrid className="h-[15px] w-[15px]" />
                           </span>
-                          <span>Routines</span>
-                        </span>
-                        {activeRoutineId && (
-                          <ThinkingOrb variant="braille" color="#7E97B8" />
-                        )}
-                      </button>
-
-                      <button
-                        ref={(el) => {
-                          sidebarItemRefs.current["history"] = el;
-                        }}
-                        type="button"
-                        onClick={() => setPage("history")}
-                        className={cn(
-                          "btn-press group flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px]",
-                          page === "history"
-                            ? "text-[var(--text-primary)] font-medium"
-                            : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
-                        )}
-                      >
-                        <span className="inline-flex w-4 shrink-0 items-center justify-center">
-                          <History className="h-3.5 w-3.5 transition-transform duration-250 ease-[var(--ease-out)] group-hover:-rotate-45" />
-                        </span>
-                        <span>History</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Games */}
-                <div className="relative z-10">
-                  <button
-                    type="button"
-                    onClick={() => toggleGroup("games")}
-                    className="group flex w-full items-center justify-between px-2.5 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
-                  >
-                    <span>Games</span>
-                    <ChevronDown
-                      className={cn(
-                        "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
-                        collapsedGroups.games ? "-rotate-90" : ""
-                      )}
-                    />
-                  </button>
-                  <div className="collapsible-grid" data-open={!collapsedGroups.games}>
-                    <div className="space-y-0.5">
-                      {sidebarGames.map((game) => {
-                        const active = page === game.id;
-                        const isRunningThis =
-                          activeRunGame === game.id || activeRunGame === "All";
-                        const todayStatus = todayStatusByGame[game.id];
-
-                        return (
-                          <button
-                            key={game.id}
-                            ref={(el) => {
-                              sidebarItemRefs.current[game.id] = el;
-                            }}
-                            type="button"
-                            onClick={() => {
-                              clearHoverTimers();
-                              setHoveredGame(null);
-                              setPage(game.id);
-                            }}
-                            onMouseEnter={(e) =>
-                              handleSidebarGameEnter(
-                                { kind: "active", id: game.id },
-                                e.currentTarget
-                              )
-                            }
-                            onMouseLeave={handleSidebarGameLeave}
+                          <span
                             className={cn(
-                              "btn-press relative overflow-hidden flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px]",
-                              active
-                                ? "text-[var(--text-primary)] font-medium"
-                                : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                              "truncate transition-opacity duration-150",
+                              sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
                             )}
                           >
-                            {active && (
-                              <SidebarPillDither
-                                gameId={game.id}
-                                accent={game.accent}
-                                className="pointer-events-none absolute inset-0 h-full w-full"
-                              />
+                            Overview
+                          </span>
+                        </button>
+
+                        <button
+                          ref={(el) => {
+                            sidebarItemRefs.current["routines"] = el;
+                          }}
+                          type="button"
+                          onClick={() => setPage("routines")}
+                          title={!sidebarOpen ? "Routines" : undefined}
+                          aria-label="Routines"
+                          className={cn(
+                            "btn-press flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
+                            sidebarOpen ? "w-[208px] pr-2.5" : "w-8",
+                            page === "routines"
+                              ? "text-[var(--text-primary)] font-medium"
+                              : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                          )}
+                        >
+                          <span className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                            <Workflow className="h-[15px] w-[15px]" />
+                            {activeRoutineId && !sidebarOpen && (
+                              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--tone-info)]" />
                             )}
-
-                            <span className="relative z-10 flex items-center gap-2 truncate">
-                              <span className="inline-flex w-4 shrink-0 items-center justify-center">
-                                <span
-                                  className="h-2 w-2 rounded-full"
-                                  style={{
-                                    backgroundColor:
-                                      active || isRunningThis
-                                        ? game.accent
-                                        : "var(--border-strong)",
-                                  }}
-                                />
-                              </span>
-                              <span className="truncate">{game.name}</span>
-                            </span>
-
-                            <span className="relative z-10 shrink-0 ml-1.5 flex items-center">
-                              {isRunningThis ? (
-                                <ThinkingOrb variant="braille" color={game.accent} />
-                              ) : todayStatus === "success" ? (
-                                <Check
-                                  className="h-3.5 w-3.5 text-[#82be90]"
-                                  aria-label="Completed today"
-                                />
-                              ) : todayStatus === "failed" ? (
-                                <AlertCircle
-                                  className="h-3.5 w-3.5 text-[#d6b46a]"
-                                  aria-label="Needs attention"
-                                />
-                              ) : null}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Coming soon */}
-                <div className="relative z-10">
-                  <button
-                    type="button"
-                    onClick={() => toggleGroup("comingSoon")}
-                    className="group flex w-full items-center justify-between px-2.5 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
-                  >
-                    <span>Coming soon</span>
-                    <ChevronDown
-                      className={cn(
-                        "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
-                        collapsedGroups.comingSoon ? "-rotate-90" : ""
-                      )}
-                    />
-                  </button>
-                  <div className="collapsible-grid" data-open={!collapsedGroups.comingSoon}>
-                    <div className="space-y-0.5">
-                      {COMING_SOON_LIST.map((game) => {
-                        const active = page === game.id;
-                        return (
-                          <button
-                            key={game.id}
-                            ref={(el) => {
-                              sidebarItemRefs.current[game.id] = el;
-                            }}
-                            type="button"
-                            onClick={() => {
-                              clearHoverTimers();
-                              setHoveredGame(null);
-                              setPage(game.id);
-                            }}
-                            onMouseEnter={(e) =>
-                              handleSidebarGameEnter(
-                                { kind: "comingSoon", id: game.id },
-                                e.currentTarget
-                              )
-                            }
-                            onMouseLeave={handleSidebarGameLeave}
+                          </span>
+                          <span
                             className={cn(
-                              "btn-press relative overflow-hidden flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px]",
-                              active
-                                ? "text-[var(--text-primary)] font-medium"
-                                : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                              "flex flex-1 min-w-0 items-center justify-between gap-2 transition-opacity duration-150",
+                              sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
                             )}
                           >
-                            {active && (
-                              <SidebarPillDither
-                                gameId={game.id}
-                                accent={game.accent}
-                                className="pointer-events-none absolute inset-0 h-full w-full"
-                              />
+                            <span className="truncate">Routines</span>
+                            {activeRoutineId && (
+                              <ThinkingOrb variant="braille" color="#7E97B8" />
                             )}
+                          </span>
+                        </button>
 
-                            <span className="relative z-10 flex items-center gap-2 truncate">
-                              <span className="inline-flex w-4 shrink-0 items-center justify-center">
-                                <span
-                                  className="h-1.5 w-1.5 rounded-full opacity-80"
-                                  style={{
-                                    backgroundColor: active
-                                      ? game.accent
-                                      : "var(--border-strong)",
-                                  }}
-                                />
-                              </span>
-                              <span className="truncate">{game.name}</span>
-                            </span>
-                          </button>
-                        );
-                      })}
+                        <button
+                          ref={(el) => {
+                            sidebarItemRefs.current["history"] = el;
+                          }}
+                          type="button"
+                          onClick={() => setPage("history")}
+                          title={!sidebarOpen ? "History" : undefined}
+                          aria-label="History"
+                          className={cn(
+                            "btn-press flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
+                            sidebarOpen ? "w-[208px] pr-2.5" : "w-8",
+                            page === "history"
+                              ? "text-[var(--text-primary)] font-medium"
+                              : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                          )}
+                        >
+                          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                            <History className="h-[15px] w-[15px]" />
+                          </span>
+                          <span
+                            className={cn(
+                              "truncate transition-opacity duration-150",
+                              sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+                            )}
+                          >
+                            History
+                          </span>
+                        </button>
+                      </div>
                     </div>
                   </div>
-                </div>
 
-              </nav>
-            </div>
-
-            {/* Bottom: Completely Collapsible Status Card + Settings & Quick Utilities */}
-            <div className="relative z-10 space-y-2 pt-2">
-              <div>
-                <button
-                  type="button"
-                  onClick={toggleStatusCollapsed}
-                  className="group flex w-full items-center justify-between px-2.5 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
-                >
-                  <span>Today</span>
-                  <ChevronDown
+                  {/* Subtle hairline separator visible in collapsed rail between Hub and Games */}
+                  <div
+                    aria-hidden="true"
                     className={cn(
-                      "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
-                      statusCollapsed ? "-rotate-90" : ""
+                      "h-px bg-[var(--border-hairline)] transition-[width,opacity,margin] duration-[200ms] ease-[var(--ease-out)]",
+                      sidebarOpen ? "my-0 w-0 opacity-0" : "my-1.5 w-8 opacity-100"
                     )}
                   />
-                </button>
 
-                <div className="collapsible-grid" data-open={!statusCollapsed}>
-                  <div>
-                    <div className="surface-card rounded-xl p-2.5 transition-colors duration-150">
-                      <div className="flex items-center justify-between text-[11.5px]">
-                        <span className="tabular-nums-ui font-medium text-[var(--text-primary)]">
-                          {completedTodayCount}/{sidebarGames.length} completed today
-                        </span>
-                        <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-                          {progressPct}%
-                        </span>
+                  {/* Games — dot glides smoothly to corner badge while monogram fades in on collapse */}
+                  <div className="relative z-10">
+                    <div className="collapsible-grid" data-open={sidebarOpen}>
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => toggleGroup("games")}
+                          tabIndex={sidebarOpen ? 0 : -1}
+                          className="group flex w-[208px] items-center justify-between px-2 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
+                        >
+                          <span>Games</span>
+                          <ChevronDown
+                            className={cn(
+                              "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
+                              collapsedGroups.games ? "-rotate-90" : ""
+                            )}
+                          />
+                        </button>
                       </div>
-                      <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                        <div
-                          className="h-full rounded-full bg-[#82be90] transition-[width] duration-300 ease-[var(--ease-out)]"
-                          style={{ width: `${progressPct}%` }}
-                        />
-                      </div>
-                      <div className="mt-2 text-[11px] text-[var(--text-muted)] truncate">
-                        {computeNextScheduleLabel(schedule)}
+                    </div>
+                    <div
+                      className="collapsible-grid"
+                      data-open={!sidebarOpen || !collapsedGroups.games}
+                    >
+                      <div className="space-y-1">
+                        {sidebarGames.map((game) => {
+                          const active = page === game.id;
+                          const isBotRunningThis =
+                            activeRunGame === game.id || activeRunGame === "All";
+                          const isGameOpenThis = Boolean(liveGameRuntime[game.id]?.running);
+                          const isRunningThis = isBotRunningThis || isGameOpenThis;
+                          const todayStatus = todayStatusByGame[game.id];
+                          const mono =
+                            game.id === "GenshinImpact"
+                              ? "GI"
+                              : game.id === "StarRail"
+                              ? "SR"
+                              : game.id === "Endfield"
+                              ? "EF"
+                              : game.id === "Arknights"
+                              ? "AK"
+                              : game.id === "Nikke"
+                              ? "NK"
+                              : game.id === "Morimens"
+                              ? "MR"
+                              : "ZZ";
+
+                          return (
+                            <button
+                              key={game.id}
+                              ref={(el) => {
+                                sidebarItemRefs.current[game.id] = el;
+                              }}
+                              type="button"
+                              onClick={() => {
+                                clearHoverTimers();
+                                setHoveredGame(null);
+                                setPage(game.id);
+                              }}
+                              onMouseEnter={(e) =>
+                                handleSidebarGameEnter(
+                                  { kind: "active", id: game.id },
+                                  e.currentTarget
+                                )
+                              }
+                              onMouseLeave={handleSidebarGameLeave}
+                              aria-label={game.name}
+                              className={cn(
+                                "btn-press relative flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
+                                sidebarOpen ? "w-[208px] pr-2.5" : "w-8",
+                                active
+                                  ? "text-[var(--text-primary)] font-medium"
+                                  : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                              )}
+                            >
+                              {active && (
+                                <SidebarPillDither
+                                  gameId={game.id}
+                                  accent={game.accent}
+                                  className="pointer-events-none absolute inset-0 h-full w-full"
+                                />
+                              )}
+
+                              {/* Anchored 32x32 morphing slot: center dot <-> monogram + corner status dot */}
+                              <span className="relative z-10 inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                                <span
+                                  aria-hidden={sidebarOpen}
+                                  className={cn(
+                                    "font-mono-tech text-[10.5px] font-semibold leading-none tracking-[-0.02em] transition-[opacity,transform] duration-[200ms] ease-[var(--ease-out)]",
+                                    sidebarOpen
+                                      ? "opacity-0 scale-75"
+                                      : "opacity-100 scale-100"
+                                  )}
+                                  style={{
+                                    color: active || isRunningThis ? game.accent : undefined,
+                                  }}
+                                >
+                                  {mono}
+                                </span>
+                                <span
+                                  className="pointer-events-none absolute h-2 w-2 rounded-full transition-[transform,background-color,opacity] duration-[220ms] ease-[var(--ease-drawer)]"
+                                  style={{
+                                    transform: sidebarOpen
+                                      ? "translate3d(0, 0, 0) scale(1)"
+                                      : "translate3d(10px, -10px, 0) scale(0.75)",
+                                    backgroundColor: sidebarOpen
+                                      ? active || isRunningThis
+                                        ? game.accent
+                                        : "var(--border-strong)"
+                                      : isRunningThis
+                                      ? game.accent
+                                      : todayStatus === "success"
+                                      ? "var(--tone-success)"
+                                      : todayStatus === "failed"
+                                      ? "var(--tone-warning)"
+                                      : game.accent,
+                                    opacity: sidebarOpen
+                                      ? 1
+                                      : active || isRunningThis || todayStatus
+                                      ? 1
+                                      : 0.5,
+                                  }}
+                                />
+                              </span>
+
+                              <span
+                                className={cn(
+                                  "relative z-10 flex flex-1 min-w-0 items-center justify-between gap-1.5 transition-opacity duration-150",
+                                  sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+                                )}
+                              >
+                                <span className="truncate">{game.name}</span>
+                                <span className="shrink-0 flex items-center">
+                                  {isRunningThis ? (
+                                    <ThinkingOrb variant="braille" color={game.accent} />
+                                  ) : todayStatus === "success" ? (
+                                    <Check
+                                      className="h-3.5 w-3.5 text-[var(--tone-success)]"
+                                      aria-label="Completed today"
+                                    />
+                                  ) : todayStatus === "failed" ? (
+                                    <AlertCircle
+                                      className="h-3.5 w-3.5 text-[var(--tone-warning)]"
+                                      aria-label="Needs attention"
+                                    />
+                                  ) : null}
+                                </span>
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   </div>
+
+                  {/* Coming soon — smoothly folds away in collapsed icon rail */}
+                  <div className="collapsible-grid relative z-10" data-open={sidebarOpen}>
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => toggleGroup("comingSoon")}
+                        tabIndex={sidebarOpen ? 0 : -1}
+                        className="group flex w-[208px] items-center justify-between px-2 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
+                      >
+                        <span>Coming soon</span>
+                        <ChevronDown
+                          className={cn(
+                            "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
+                            collapsedGroups.comingSoon ? "-rotate-90" : ""
+                          )}
+                        />
+                      </button>
+                      <div
+                        className="collapsible-grid"
+                        data-open={!collapsedGroups.comingSoon}
+                      >
+                        <div className="space-y-0.5">
+                          {COMING_SOON_LIST.map((game) => {
+                            const active = page === game.id;
+                            return (
+                              <button
+                                key={game.id}
+                                ref={(el) => {
+                                  sidebarItemRefs.current[game.id] = el;
+                                }}
+                                type="button"
+                                tabIndex={sidebarOpen ? 0 : -1}
+                                onClick={() => {
+                                  clearHoverTimers();
+                                  setHoveredGame(null);
+                                  setPage(game.id);
+                                }}
+                                onMouseEnter={(e) =>
+                                  handleSidebarGameEnter(
+                                    { kind: "comingSoon", id: game.id },
+                                    e.currentTarget
+                                  )
+                                }
+                                onMouseLeave={handleSidebarGameLeave}
+                                className={cn(
+                                  "btn-press relative overflow-hidden flex h-8 w-[208px] items-center rounded-lg pr-2.5 text-[12.5px]",
+                                  active
+                                    ? "text-[var(--text-primary)] font-medium"
+                                    : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                                )}
+                              >
+                                {active && (
+                                  <SidebarPillDither
+                                    gameId={game.id}
+                                    accent={game.accent}
+                                    className="pointer-events-none absolute inset-0 h-full w-full"
+                                  />
+                                )}
+                                <span className="relative z-10 inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                                  <span
+                                    className="h-1.5 w-1.5 rounded-full opacity-80"
+                                    style={{
+                                      backgroundColor: active
+                                        ? game.accent
+                                        : "var(--border-strong)",
+                                    }}
+                                  />
+                                </span>
+                                <span className="relative z-10 truncate">{game.name}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </nav>
+              </div>
+
+              {/* Bottom: Unified Updates & Settings Rail */}
+              <div className="relative z-10 shrink-0 pt-2">
+                {/* Morphing bottom divider */}
+                <div
+                  aria-hidden="true"
+                  className={cn(
+                    "mb-2 h-px bg-[var(--border-subtle)] transition-[width] duration-[220ms] ease-[var(--ease-drawer)]",
+                    sidebarOpen ? "w-[208px]" : "w-8"
+                  )}
+                />
+
+                <div className="space-y-1">
+                  {/* Updates — stays anchored in the left 32px lane & participates in gliding sidebarPill */}
+                  <button
+                    ref={(el) => {
+                      sidebarItemRefs.current["updates"] = el;
+                    }}
+                    type="button"
+                    onClick={() => setPage("updates")}
+                    title={
+                      !sidebarOpen
+                        ? updatesCount > 0
+                          ? `Updates (${updatesCount} available)`
+                          : "Updates"
+                        : undefined
+                    }
+                    aria-label="Updates"
+                    className={cn(
+                      "btn-press relative z-10 flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
+                      sidebarOpen ? "w-[208px]" : "w-8",
+                      page === "updates"
+                        ? "text-[var(--text-primary)] font-medium"
+                        : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                    )}
+                  >
+                    <span className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                      <ArrowDownCircle className="h-[15px] w-[15px]" />
+                      {!sidebarOpen && updatesCount > 0 && (
+                        <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--tone-warning)]" />
+                      )}
+                    </span>
+                    <span
+                      className={cn(
+                        "flex flex-1 min-w-0 items-center justify-between transition-opacity duration-150",
+                        sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+                      )}
+                    >
+                      <span className="truncate">Updates</span>
+                      {updatesCount > 0 && (
+                        <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                          <span className="tabular-nums-ui inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-md bg-[var(--tone-warning)]/14 px-1 text-[10.5px] font-medium leading-none text-[var(--tone-warning)]">
+                            {updatesCount}
+                          </span>
+                        </span>
+                      )}
+                    </span>
+                  </button>
+
+                  {/* Settings (anchored at left & participates in gliding sidebarPill) + Cleanup (curtains under <main> when collapsed) */}
+                  <div className="flex items-center">
+                    <button
+                      ref={(el) => {
+                        sidebarItemRefs.current["settings"] = el;
+                      }}
+                      type="button"
+                      onClick={() => setPage("settings")}
+                      title={!sidebarOpen ? "Settings" : undefined}
+                      aria-label="Settings"
+                      className={cn(
+                        "btn-press relative z-10 flex h-8 shrink-0 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
+                        sidebarOpen ? "w-[170px] pr-2.5" : "w-8",
+                        page === "settings"
+                          ? "text-[var(--text-primary)] font-medium"
+                          : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                      )}
+                    >
+                      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                        <SettingsIcon className="h-[15px] w-[15px]" />
+                      </span>
+                      <span
+                        className={cn(
+                          "truncate transition-opacity duration-150",
+                          sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+                        )}
+                      >
+                        Settings
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={activeRunGame !== null}
+                      onClick={handleCleanup}
+                      tabIndex={sidebarOpen ? 0 : -1}
+                      aria-hidden={!sidebarOpen}
+                      title="Clean up leftover game & bot processes"
+                      aria-label="Clean up leftover processes"
+                      className={cn(
+                        "btn-press ml-1.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition-opacity duration-150 hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-35",
+                        sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+                      )}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
               </div>
-
-              <div className="flex items-center gap-1 border-t border-[var(--border-subtle)] pt-2">
-                <button
-                  type="button"
-                  onClick={() => setPage("settings")}
-                  className={cn(
-                    "btn-press group flex flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px]",
-                    page === "settings"
-                      ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
-                      : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                  )}
-                >
-                  <span className="inline-flex w-4 shrink-0 items-center justify-center">
-                    <SettingsIcon className="h-3.5 w-3.5 transition-transform duration-300 ease-[var(--ease-out)] group-hover:rotate-45" />
-                  </span>
-                  <span>Settings</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setPage("updates")}
-                  title={
-                    updatesCount > 0
-                      ? `Updates (${updatesCount} available)`
-                      : "Updates"
-                  }
-                  aria-label="Updates"
-                  className={cn(
-                    "btn-press group relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg",
-                    page === "updates"
-                      ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                      : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                  )}
-                >
-                  <ArrowDownCircle className="h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-hover:translate-y-[1.5px]" />
-                  {updatesCount > 0 && (
-                    <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[#d6b46a]" />
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  disabled={activeRunGame !== null}
-                  onClick={handleCleanup}
-                  title="Clean up leftover game & bot processes"
-                  aria-label="Clean up leftover processes"
-                  className="btn-press group inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-35"
-                >
-                  <Trash2 className="h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-105" />
-                </button>
-              </div>
             </div>
-            </div>
-            )}
           </aside>
 
-          {/* Main Content */}
-          <main className="flex flex-1 min-w-0 flex-col bg-[var(--bg-canvas)]">
+          {/* Main Content — elevated curtain sheet that slides smoothly over the stationary sidebar */}
+          <main className="sidebar-curtain-page relative z-10 flex flex-1 min-w-0 flex-col border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
             {page === "overview" && (
               <OverviewView
                 enabledGames={enabledGames}
@@ -2914,6 +3025,7 @@ export default function App() {
                 endfieldSyncing={endfieldSyncing}
                 onRefreshEndfield={() => refreshEndfieldNotes(false)}
                 nikkeNotes={nikkeNotes}
+                morimensProfile={morimensProfile}
                 arknightsNotes={arknightsNotes}
                 arknightsSyncing={arknightsSyncing}
                 onRefreshArknights={() => refreshArknightsNotes(false)}
@@ -2921,6 +3033,11 @@ export default function App() {
                 activeRunGame={activeRunGame}
                 logs={logs}
                 onRun={handleRun}
+                onLaunchGame={handleLaunchGame}
+                onStopGame={handleStopGame}
+                gameRuntime={liveGameRuntime}
+                launchingGame={launchingGame}
+                stoppingGame={stoppingGame}
                 onRunRoutine={handleRunRoutine}
                 onOpenRoutines={() => setPage("routines")}
                 onOpenSettings={() => setPage("settings")}
@@ -2962,7 +3079,8 @@ export default function App() {
               page === "ZenlessZoneZero" ||
               page === "Endfield" ||
               page === "Arknights" ||
-              page === "Nikke") && (
+              page === "Nikke" ||
+              page === "Morimens") && (
               <GameDetailView
                 gameId={page}
                 scan={scan}
@@ -2985,6 +3103,11 @@ export default function App() {
                 nikkeNotes={nikkeNotes}
                 nikkeSyncing={nikkeSyncing}
                 onRefreshNikke={() => refreshNikkeNotes(false)}
+                morimensProfile={morimensProfile}
+                morimensSyncing={morimensSyncing}
+                onConnectMorimens={handleConnectMorimens}
+                onDisconnectMorimens={handleDisconnectMorimens}
+                onRefreshMorimens={() => refreshMorimensProfile(false)}
                 arknightsNotes={arknightsNotes}
                 arknightsSyncing={arknightsSyncing}
                 onRefreshArknights={() => refreshArknightsNotes(false)}
@@ -2992,6 +3115,10 @@ export default function App() {
                 logs={logs}
                 onRun={handleRun}
                 onLaunchGame={handleLaunchGame}
+                onStopGame={handleStopGame}
+                gameRuntime={liveGameRuntime[page] ?? null}
+                isLaunchingGame={launchingGame === page}
+                isStoppingGame={stoppingGame === page}
                 onStop={handleStop}
                 onOpenScreenshot={(src, label, filePath, gallery) =>
                   setLightbox({
@@ -3004,6 +3131,7 @@ export default function App() {
                 }
                 onViewRunLog={handleViewRunLog}
                 onViewBotLog={handleViewBotLog}
+                onOpenSettings={() => setPage("settings")}
               />
             )}
 
@@ -3048,9 +3176,6 @@ export default function App() {
 
             {page === "settings" && (
               <SettingsView
-                theme={theme}
-                resolvedTheme={resolvedTheme}
-                onChangeTheme={setTheme}
                 prefs={prefs}
                 onChangePrefs={handleChangePrefs}
                 onChangeWindowSize={handleChangeWindowSize}
@@ -3081,6 +3206,11 @@ export default function App() {
                 onConnectNikke={handleConnectNikke}
                 onDisconnectNikke={handleDisconnectNikke}
                 onRefreshNikke={() => refreshNikkeNotes(false)}
+                morimensStatus={morimensStatus}
+                morimensSyncing={morimensSyncing}
+                onConnectMorimens={handleConnectMorimens}
+                onDisconnectMorimens={handleDisconnectMorimens}
+                onRefreshMorimens={() => refreshMorimensProfile(false)}
                 arknightsStatus={arknightsStatus}
                 arknightsSyncing={arknightsSyncing}
                 onSendArknightsCode={handleSendArknightsCode}
@@ -3125,7 +3255,13 @@ export default function App() {
           hoyolabNotes={hoyolabNotes}
           endfieldNotes={endfieldNotes}
           nikkeNotes={nikkeNotes}
+          morimensProfile={morimensProfile}
           arknightsNotes={arknightsNotes}
+          runtime={
+            hoveredGame.kind === "active"
+              ? liveGameRuntime[hoveredGame.id]
+              : undefined
+          }
           isRunning={
             hoveredGame.kind === "active" &&
             (activeRunGame === hoveredGame.id || activeRunGame === "All")
@@ -3146,14 +3282,12 @@ export default function App() {
           enabledGames={enabledGames}
           routines={routines}
           activeRunGame={activeRunGame}
-          resolvedTheme={resolvedTheme}
           onNavigate={setPage}
           onRun={handleRun}
           onRunRoutine={handleRunRoutine}
           onStop={handleStop}
           onCleanup={handleCleanup}
           onOpenFolder={handleOpenFolder}
-          onToggleTheme={handleToggleTheme}
           onReplayOnboarding={handleReplayOnboarding}
         />
       )}
@@ -3181,7 +3315,6 @@ export default function App() {
           canGoForward={canGoForward}
           isRunning={activeRunGame !== null}
           sidebarOpen={sidebarOpen}
-          resolvedTheme={resolvedTheme}
           lowPerfMode={prefs.lowPerformanceMode}
           onGoBack={handleGoBack}
           onGoForward={handleGoForward}
@@ -3194,7 +3327,6 @@ export default function App() {
           onRunDefault={handleRunDefaultRoutine}
           onStop={handleStop}
           onToggleSidebar={handleToggleSidebar}
-          onToggleTheme={handleToggleTheme}
           onToggleLowPerf={() =>
             handleChangePrefs({ lowPerformanceMode: !prefs.lowPerformanceMode })
           }
@@ -3287,7 +3419,7 @@ export default function App() {
         >
           <div className="relative flex flex-col items-center">
             <span
-              className="boot-veil-ring pointer-events-none absolute -inset-6 rounded-full border border-[rgba(224,226,236,0.32)]"
+              className="boot-veil-ring pointer-events-none absolute -inset-6 rounded-full border border-[var(--border-strong)]"
               style={{ borderRadius: "50%" }}
             />
             <div className="boot-veil-logo">
