@@ -6,7 +6,7 @@ use crate::{
     endfield_api::{self, EndfieldAttendanceResult, EndfieldNotesResponse, EndfieldStatus},
     game_registry::{self, FullGameSettings, GameDisplayLangSettings},
     game_tracker::GameRuntimeSnapshot,
-    hoyo_profile::{self, HoyoCharacterDetailResponse, HoyoProfileResponse},
+    hoyo_profile::{self, HoyoCharacterDetailResponse, HoyoLedgersBundle, HoyoProfileResponse},
     hoyolab::{
         self, EndgameSummaryResponse, HoyolabCheckinResult, HoyolabCheckinStatus,
         HoyolabNotesResponse, HoyolabStatus, RedeemCodeEntry, RedeemCodeResult,
@@ -24,8 +24,8 @@ use crate::{
     },
     setup_manager::{self, PathsConfig, SystemSetupReport},
     skport_nikke_profile::{
-        ArknightsProfileResponse, EndfieldProfileResponse, NikkeCharacterDetailResponse,
-        NikkeProfileResponse,
+        self, ArknightsProfile, ArknightsProfileResponse, EndfieldProfileResponse,
+        NikkeCharacterDetailResponse, NikkeProfileResponse,
     },
     ui_state::{self, RemoteAccessStatus},
     CoreServices,
@@ -843,10 +843,26 @@ pub async fn fetch_hoyo_character_detail(
 }
 
 #[tauri::command]
+pub async fn fetch_hoyo_ledgers() -> Result<HoyoLedgersBundle, String> {
+    tauri::async_runtime::spawn_blocking(hoyo_profile::fetch_hoyo_ledgers)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
 pub async fn fetch_arknights_profile() -> Result<ArknightsProfileResponse, String> {
     tauri::async_runtime::spawn_blocking(arknights_api::fetch_arknights_profile_sync)
         .await
         .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn get_cached_arknights_profile() -> Result<Option<ArknightsProfile>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        skport_nikke_profile::load_arknights_profile_cache().map(|(_, profile)| profile)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))
 }
 
 #[tauri::command]

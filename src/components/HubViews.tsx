@@ -23,6 +23,8 @@ import {
   Star,
   Bell,
   ArrowDownCircle,
+  ArrowUpRight,
+  History,
   Monitor,
   Radio,
   Plus,
@@ -42,13 +44,14 @@ import {
   GRID_COLS,
   GRID_GAP,
   GRID_ROW_HEIGHT,
-  clampWidget,
-  dedupeGridWidgets,
+  OVERVIEW_LAYOUT_PRESETS,
   findNextFreeSlot,
   getGridRowCount,
   moveGridWidget,
+  normalizeGridLayout,
+  placeWidgetAt,
   resizeGridWidget,
-  resolveGridCollisions,
+  type GridWidgetItem,
 } from "../lib/overviewGrid";
 import type { AppPreferences, WindowSizePreset } from "../lib/preferences";
 import inteyvatImg from "../assets/inteyvat.png";
@@ -66,7 +69,6 @@ import { HalcyonLogo } from "./HalcyonLogo";
 import { SegmentedControl } from "./SegmentedControl";
 import { getRoutineColor, getRoutineIconComponent } from "../lib/routineIcons";
 import {
-  AddWidgetModal,
   BotHealthWidget,
   DEFAULT_OVERVIEW_WIDGETS,
   DailyCheckinsWidget,
@@ -78,9 +80,35 @@ import {
   StaminaTrackerWidget,
   TodayProgressWidget,
   WIDGET_CATALOG,
+  widgetIcon,
   type OverviewWidgetId,
   type OverviewWidgetInstance,
+  type QuickNoteItem,
+  type ServerRegionKey,
 } from "./OverviewWidgets";
+import {
+  ActionQueueWidget,
+  ArknightsRiicWidget,
+  AutomationOpsWidget,
+  CurrencyLedgerWidget,
+  DailyRadarWidget,
+  LaunchDockWidget,
+  LiveScreenWidget,
+  PlaytimePulseWidget,
+} from "./widgets/NewOverviewWidgets";
+import {
+  WidgetCalmState,
+  WidgetFrame,
+  formatEtaShort,
+} from "./widgets/WidgetPrimitives";
+import {
+  WidgetPickerModal,
+  type WidgetPickerReadiness,
+} from "./widgets/WidgetPickerModal";
+import {
+  WidgetConfigPopover,
+  widgetHasConfig,
+} from "./widgets/WidgetConfigPopover";
 import { PathsAndSetupCard } from "./PathsSetupCard";
 import {
   GamePitySection,
@@ -109,6 +137,7 @@ import {
   exportHalcyonBackup,
   getBotConfig,
   importHalcyonBackup,
+  openAutomationFolder,
   readScreenshotBase64,
   setSchedule,
   type ArknightsNotesResponse,
@@ -211,11 +240,15 @@ function anchorFor(id: GameId): "bottom-right" | "center" {
 function ScreenshotThumb({
   path,
   label,
+  relativeTime,
+  status,
   onOpen,
   className,
 }: {
   path: string | null | undefined;
   label: string;
+  relativeTime?: string | null;
+  status?: "success" | "failed" | null;
   onOpen: (src: string, label: string, filePath?: string | null) => void;
   className?: string;
 }) {
@@ -283,8 +316,28 @@ function ScreenshotThumb({
         alt={label}
         className="h-full w-full object-cover opacity-95 transition-opacity duration-150 group-hover:opacity-100"
       />
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent px-2.5 py-2 text-left">
-        <span className="text-[11px] font-medium text-[#ece7df]">{label}</span>
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 bg-gradient-to-t from-black/85 via-black/35 to-transparent px-2.5 py-2 text-left">
+        <span className="flex min-w-0 items-center gap-1.5">
+          {status && (
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{
+                backgroundColor:
+                  status === "success"
+                    ? "var(--tone-success)"
+                    : "var(--tone-error)",
+              }}
+            />
+          )}
+          <span className="truncate text-[11px] font-medium text-[#ece7df]">
+            {label}
+          </span>
+        </span>
+        {relativeTime && (
+          <span className="tabular-nums-ui shrink-0 text-[10px] text-[#ece7df]/75">
+            {relativeTime}
+          </span>
+        )}
       </div>
     </button>
   );
@@ -333,8 +386,15 @@ interface OverviewViewProps {
   arknightsSyncing?: boolean;
   onRefreshArknights?: () => void;
   routines: RoutineDocument[];
+  activeRoutineId?: string | null;
   activeRunGame: string | null;
   logs: RunnerLogEvent[];
+  serverRegion?: ServerRegionKey;
+  onServerRegionChange?: (region: ServerRegionKey) => void;
+  quickNotes?: QuickNoteItem[];
+  onChangeQuickNotes?: (next: QuickNoteItem[]) => void;
+  autoClaimDailyCheckins?: boolean;
+  halcyonUpdateAvailable?: string | null;
   onRun: (target: "All" | GameId) => void;
   onLaunchGame: (target: GameId) => void;
   onStopGame?: (target: GameId) => void;
@@ -342,9 +402,13 @@ interface OverviewViewProps {
   launchingGame?: GameId | null;
   stoppingGame?: GameId | null;
   onRunRoutine: (id: string) => void;
+  onStopRoutine?: () => void;
   onOpenRoutines: () => void;
+  onOpenHistory?: () => void;
   onOpenSettings: () => void;
   onOpenUpdates: () => void;
+  onLaunchUpdater?: (game: GameId) => void;
+  onApplyLayoutPreset?: (presetId: string) => void;
   onStop: () => void;
   onCleanup: () => void;
   onSelectGame: (id: GameId) => void;
@@ -390,8 +454,15 @@ export function OverviewView({
   arknightsSyncing,
   onRefreshArknights,
   routines,
+  activeRoutineId,
   activeRunGame,
   logs,
+  serverRegion,
+  onServerRegionChange,
+  quickNotes,
+  onChangeQuickNotes,
+  autoClaimDailyCheckins,
+  halcyonUpdateAvailable,
   onRun,
   onLaunchGame,
   onStopGame,
@@ -399,9 +470,13 @@ export function OverviewView({
   launchingGame,
   stoppingGame,
   onRunRoutine,
+  onStopRoutine,
   onOpenRoutines,
+  onOpenHistory,
   onOpenSettings,
   onOpenUpdates,
+  onLaunchUpdater,
+  onApplyLayoutPreset,
   onStop,
   onCleanup: _onCleanup,
   onSelectGame,
@@ -411,38 +486,121 @@ export function OverviewView({
   void _onCleanup;
   const [editMode, setEditMode] = useState(false);
   const [galleryOpen, setGalleryOpen] = useState(false);
+  const [targetSlot, setTargetSlot] = useState<{ x: number; y: number } | null>(
+    null
+  );
 
-  // Defensively ensure every widget has valid finite grid coordinates (handles HMR seamlessly)
+  const getWidgetLimits = (id: OverviewWidgetId) =>
+    WIDGET_CATALOG.find((c) => c.id === id);
+
+  // Defensively ensure every widget has valid finite grid coordinates & catalog clamping while preserving config
   const safeWidgets = useMemo(() => {
-    const valid = widgets.every(
-      (w) =>
-        typeof w?.x === "number" &&
-        typeof w?.y === "number" &&
-        typeof w?.w === "number" &&
-        typeof w?.h === "number" &&
-        !Number.isNaN(w.x) &&
-        !Number.isNaN(w.y) &&
-        !Number.isNaN(w.w) &&
-        !Number.isNaN(w.h)
-    );
-    if (valid) return dedupeGridWidgets(widgets);
-    const rebuilt: OverviewWidgetInstance[] = [];
-    for (const raw of widgets) {
-      if (!raw?.id || rebuilt.some((r) => r.id === raw.id)) continue;
-      const meta = WIDGET_CATALOG.find((c) => c.id === raw.id);
-      if (!meta) continue;
-      const slot = findNextFreeSlot(rebuilt, meta.defaultW, meta.defaultH);
-      rebuilt.push(
-        clampWidget(
-          { id: raw.id, x: slot.x, y: slot.y, w: meta.defaultW, h: meta.defaultH },
-          meta
-        )
-      );
-    }
-    return rebuilt.length > 0
-      ? resolveGridCollisions(rebuilt)
-      : DEFAULT_OVERVIEW_WIDGETS;
+    const normalized = normalizeGridLayout(widgets, getWidgetLimits);
+    return normalized.length > 0 ? normalized : DEFAULT_OVERVIEW_WIDGETS;
   }, [widgets]);
+
+  const activeWidgetIds = useMemo(
+    () => new Set<string>(safeWidgets.map((w) => w.id)),
+    [safeWidgets]
+  );
+
+  const pickerPresets = useMemo(
+    () =>
+      OVERVIEW_LAYOUT_PRESETS.map((p) => ({
+        id: p.id,
+        name: p.name,
+        description: p.description,
+        count: p.widgets.length,
+      })),
+    []
+  );
+
+  const readinessMap = useMemo<Partial<Record<string, WidgetPickerReadiness>>>(
+    () => {
+      const hoyoReady = Boolean(hoyolabNotes?.connected);
+      const skportReady = Boolean(endfieldNotes?.connected);
+      const akReady = Boolean(arknightsNotes?.connected);
+      const nikkeReady = Boolean(nikkeNotes?.connected);
+      const moriReady = Boolean(morimensProfile?.connected);
+      const anyStamina = hoyoReady || skportReady || akReady;
+      const anyCheckin = hoyoReady || skportReady;
+      const anyEndgame =
+        Boolean(endgameSummary?.connected) || hoyoReady || akReady || moriReady;
+      const anyCurrency = hoyoReady || akReady || nikkeReady;
+      const anyPity = (pitySummary ?? []).some((p) => p.total_pulls > 0);
+
+      const map: Partial<Record<string, WidgetPickerReadiness>> = {
+        action_queue:
+          anyStamina || history.runs.length > 0
+            ? { ready: true, label: "Live ready" }
+            : { ready: false, label: "Needs linked account" },
+        stamina_tracker: anyStamina
+          ? { ready: true, label: "Live ready" }
+          : { ready: false, label: "Needs HoYoLAB / SKPort / AK" },
+        endgame_tracker: anyEndgame
+          ? { ready: true, label: "Live ready" }
+          : { ready: false, label: "Needs HoYoLAB / AK / Morimens" },
+        daily_checkins: anyCheckin
+          ? { ready: true, label: "Live ready" }
+          : { ready: false, label: "Needs HoYoLAB / SKPort" },
+        redeem_codes: hoyoReady
+          ? { ready: true, label: "Live ready" }
+          : { ready: false, label: "Needs HoYoLAB" },
+        pity_tracker: anyPity
+          ? { ready: true, label: "Cache synced" }
+          : { ready: false, label: "Sync webcache" },
+        daily_radar: anyStamina
+          ? { ready: true, label: "Live ready" }
+          : { ready: false, label: "Needs HoYoLAB / SKPort / AK" },
+        currency_ledger: anyCurrency
+          ? { ready: true, label: "Live ready" }
+          : { ready: false, label: "Needs HoYoLAB / AK / NIKKE" },
+        arknights_riic: akReady
+          ? { ready: true, label: "Live ready" }
+          : { ready: false, label: "Needs Yostar Passport" },
+        launch_dock: { ready: true, label: "Ready" },
+        playtime_pulse: { ready: true, label: "Ready" },
+        quick_routines: { ready: true, label: "Ready" },
+        reset_countdowns: { ready: true, label: "Ready" },
+        today_progress: { ready: true, label: "Ready" },
+        bot_health: { ready: true, label: "Ready" },
+        captures: { ready: true, label: "Ready" },
+        recent_runs: { ready: true, label: "Ready" },
+        automation_ops: { ready: true, label: "Ready" },
+        live_screen: { ready: true, label: "Ready" },
+        quick_notes: { ready: true, label: "Ready" },
+      };
+
+      for (const [wid, gid] of Object.entries(GAME_WIDGET_TO_ID)) {
+        if (!gid) continue;
+        const probe = scan?.games.find((g) => g.id === gid);
+        const meta = GAMES[gid];
+        if (meta.launcherOnly) {
+          map[wid] =
+            moriReady || probe?.game_detected
+              ? { ready: true, label: moriReady ? "Live ready" : "Detected" }
+              : { ready: false, label: "Link Morimens UID" };
+        } else {
+          map[wid] = probe?.bot_detected
+            ? { ready: true, label: "Bot ready" }
+            : { ready: false, label: `Needs ${meta.botName}` };
+        }
+      }
+
+      return map;
+    },
+    [
+      hoyolabNotes?.connected,
+      endfieldNotes?.connected,
+      arknightsNotes?.connected,
+      nikkeNotes?.connected,
+      morimensProfile?.connected,
+      endgameSummary?.connected,
+      pitySummary,
+      history.runs.length,
+      scan,
+    ]
+  );
 
   const gridContainerRef = useRef<HTMLDivElement | null>(null);
   const [gridWidth, setGridWidth] = useState<number>(920);
@@ -527,13 +685,69 @@ export function OverviewView({
     ? "Scheduled at sign-in"
     : "Manual runs only";
 
-  const handleAddWidget = (id: OverviewWidgetId) => {
+  const handleAddWidget = (
+    rawId: string,
+    slot?: { x: number; y: number } | null
+  ) => {
+    const id = rawId as OverviewWidgetId;
     if (safeWidgets.some((w) => w.id === id)) return;
     const meta = WIDGET_CATALOG.find((c) => c.id === id);
     const w = meta?.defaultW ?? 3;
     const h = meta?.defaultH ?? 1;
-    const slot = findNextFreeSlot(safeWidgets, w, h);
-    onChangeWidgets([...safeWidgets, { id, x: slot.x, y: slot.y, w, h }]);
+    const resolvedSlot = slot ?? targetSlot;
+    if (resolvedSlot) {
+      onChangeWidgets(
+        placeWidgetAt(
+          safeWidgets,
+          { id, x: resolvedSlot.x, y: resolvedSlot.y, w, h },
+          getWidgetLimits
+        )
+      );
+      setTargetSlot(null);
+    } else {
+      const free = findNextFreeSlot(safeWidgets, w, h);
+      onChangeWidgets([...safeWidgets, { id, x: free.x, y: free.y, w, h }]);
+    }
+  };
+
+  const handleAddMultipleWidgets = (ids: string[]) => {
+    let current = [...safeWidgets];
+    let added = false;
+    for (const rawId of ids) {
+      const id = rawId as OverviewWidgetId;
+      if (current.some((w) => w.id === id)) continue;
+      const meta = WIDGET_CATALOG.find((c) => c.id === id);
+      const w = meta?.defaultW ?? 3;
+      const h = meta?.defaultH ?? 1;
+      const free = findNextFreeSlot(current, w, h);
+      current = [...current, { id, x: free.x, y: free.y, w, h }];
+      added = true;
+    }
+    if (added) {
+      onChangeWidgets(current);
+    }
+  };
+
+  const handleUpdateWidgetConfig = (
+    id: OverviewWidgetId,
+    nextCfg: Record<string, unknown>
+  ) => {
+    onChangeWidgets(
+      safeWidgets.map((w) => (w.id === id ? { ...w, config: nextCfg } : w))
+    );
+  };
+
+  const handleApplyPreset = (presetId: string) => {
+    if (onApplyLayoutPreset) {
+      onApplyLayoutPreset(presetId);
+    } else {
+      const preset = OVERVIEW_LAYOUT_PRESETS.find((p) => p.id === presetId);
+      if (preset) {
+        onChangeWidgets(normalizeGridLayout(preset.widgets, getWidgetLimits));
+      }
+    }
+    setTargetSlot(null);
+    setGalleryOpen(false);
   };
 
   const handleRemoveWidget = (id: OverviewWidgetId) => {
@@ -628,13 +842,12 @@ export function OverviewView({
           );
           onChangeWidgetsRef.current(next);
         } else {
-          const meta = WIDGET_CATALOG.find((c) => c.id === st.id);
           const next = resizeGridWidget(
             widgetsRef.current,
             st.id,
             st.targetW,
             st.targetH,
-            meta
+            getWidgetLimits
           );
           onChangeWidgetsRef.current(next);
         }
@@ -653,7 +866,13 @@ export function OverviewView({
     };
   }, [editMode]);
 
-  const renderWidgetBody = (id: OverviewWidgetId) => {
+  const renderWidgetBody = (
+    item: GridWidgetItem,
+    cols: number,
+    rows: number
+  ) => {
+    const id = item.id;
+    const config = item.config;
     const mappedGameId = GAME_WIDGET_TO_ID[id];
     if (mappedGameId) {
       const game = GAMES[mappedGameId];
@@ -681,6 +900,159 @@ export function OverviewView({
       const isStoppingThis = stoppingGame === game.id;
       const ok = last?.status === "success";
       const failed = last && last.status !== "success";
+      const quickAction = config?.quickAction === "launch" ? "launch" : "run";
+      const isExpanded = rows >= 2;
+
+      // Connected stamina info for bottom hairline micro-bar & expanded telemetry
+      let staminaInfo: {
+        label: string;
+        cur: number;
+        max: number;
+        recoverySec: number;
+      } | null = null;
+      let extraCue: string | null = null;
+
+      if (game.id === "GenshinImpact" && hoyolabNotes?.connected && hoyolabNotes.genshin) {
+        const g = hoyolabNotes.genshin;
+        staminaInfo = {
+          label: "Resin",
+          cur: g.current_resin,
+          max: g.max_resin,
+          recoverySec: g.resin_recovery_time,
+        };
+        extraCue = g.transformer_ready
+          ? "Transformer ready"
+          : `${g.finished_task_num}/${g.total_task_num} commissions · ${g.current_expedition_num}/${g.max_expedition_num} exp`;
+      } else if (game.id === "StarRail" && hoyolabNotes?.connected && hoyolabNotes.star_rail) {
+        const h = hoyolabNotes.star_rail;
+        staminaInfo = {
+          label: "Trailblaze Power",
+          cur: h.current_stamina,
+          max: h.max_stamina,
+          recoverySec: h.stamina_recover_time,
+        };
+        extraCue =
+          h.current_reserve_stamina > 0
+            ? `+${h.current_reserve_stamina} reserve · ${h.current_train_score}/${h.max_train_score} training`
+            : `${h.current_train_score}/${h.max_train_score} training · ${h.accepted_epedition_num}/${h.total_expedition_num} assign`;
+      } else if (game.id === "ZenlessZoneZero" && hoyolabNotes?.connected && hoyolabNotes.zzz) {
+        const z = hoyolabNotes.zzz;
+        staminaInfo = {
+          label: "Battery Charge",
+          cur: z.energy_current,
+          max: z.energy_max,
+          recoverySec: z.energy_restore_sec,
+        };
+        extraCue = `${z.vitality_current}/${z.vitality_max} daily · ${z.bounty_num}/${z.bounty_total} bounties`;
+      } else if (game.id === "Endfield" && endfieldNotes?.connected && endfieldNotes.note) {
+        const e = endfieldNotes.note;
+        staminaInfo = {
+          label: "Sanity",
+          cur: e.current_sanity,
+          max: e.max_sanity,
+          recoverySec: e.sanity_recovery_sec,
+        };
+        extraCue = `${e.daily_activation}/${e.max_daily_activation} daily · BP Lv.${e.bp_level}`;
+      } else if (game.id === "Arknights" && arknightsNotes?.connected && arknightsNotes.note) {
+        const a = arknightsNotes.note;
+        staminaInfo = {
+          label: "Sanity",
+          cur: a.current_ap,
+          max: a.max_ap,
+          recoverySec: a.ap_recovery_sec,
+        };
+        extraCue = `Drones ${a.base_drones}/${a.base_drones_max} · ${a.recruit_finished} recruit ready`;
+      } else if (game.id === "Nikke" && nikkeNotes?.connected && nikkeNotes.note) {
+        extraCue = `Outpost Lv.${nikkeNotes.note.outpost_level} · Synchro Lv.${nikkeNotes.note.synchro_level}`;
+      } else if (game.id === "Morimens" && morimensProfile?.connected && morimensProfile.profile) {
+        extraCue = `Keeper Lv.${morimensProfile.profile.level} · ${morimensProfile.profile.collection_count.toLocaleString()} collected`;
+      }
+
+      const staminaPct =
+        staminaInfo && staminaInfo.max > 0
+          ? Math.min(100, Math.round((staminaInfo.cur / staminaInfo.max) * 100))
+          : null;
+      const staminaNearCap = staminaPct !== null && staminaPct >= 85;
+
+      const akRareTag =
+        game.id === "Arknights" && arknightsNotes?.connected && arknightsNotes.note
+          ? arknightsNotes.note.recruit_has_top_op
+            ? "Top Op"
+            : arknightsNotes.note.recruit_has_senior_op
+            ? "Senior Op"
+            : null
+          : null;
+
+      const renderLaunchOrStopButton = (isSecondary: boolean) =>
+        isGameOpen ? (
+          <button
+            type="button"
+            disabled={isStoppingThis}
+            onClick={(e) => {
+              e.stopPropagation();
+              onStopGame?.(game.id);
+            }}
+            title={`Close ${game.name}`}
+            aria-label={`Close ${game.name}`}
+            className={cn(
+              "btn-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] text-[var(--danger-text)] hover:bg-[var(--danger-hover)] disabled:opacity-45",
+              isSecondary ? "transition-opacity duration-150" : ""
+            )}
+          >
+            <Square className="h-3 w-3 fill-current" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={isLaunchingThis}
+            onClick={(e) => {
+              e.stopPropagation();
+              onLaunchGame(game.id);
+            }}
+            title={`Launch ${game.name}`}
+            aria-label={`Launch ${game.name}`}
+            className={cn(
+              "btn-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-opacity duration-150 disabled:opacity-45",
+              isSecondary
+                ? "bg-[var(--bg-sidebar)]/85 text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] group-hover:opacity-100 focus-visible:opacity-100"
+                : "bg-[var(--bg-elevated)]/95 text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)]"
+            )}
+          >
+            {isLaunchingThis ? (
+              <ThinkingOrb variant="braille" color={game.accent} />
+            ) : (
+              <Gamepad2
+                className="h-3.5 w-3.5"
+                style={isSecondary ? undefined : { color: game.accent }}
+              />
+            )}
+          </button>
+        );
+
+      const renderRunBotButton = (isSecondary: boolean) => (
+        <button
+          type="button"
+          disabled={isRunning}
+          onClick={(e) => {
+            e.stopPropagation();
+            onRun(game.id);
+          }}
+          title={`Run ${game.shortName} dailies`}
+          aria-label={`Run ${game.shortName} dailies`}
+          className={cn(
+            "btn-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-opacity duration-150 disabled:opacity-35",
+            isSecondary
+              ? "bg-[var(--bg-sidebar)]/85 text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] group-hover:opacity-100 focus-visible:opacity-100"
+              : "bg-[var(--bg-elevated)]/95 text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)]"
+          )}
+        >
+          {isThisRunning ? (
+            <ThinkingOrb variant="braille" color={game.accent} />
+          ) : (
+            <Play className="h-3 w-3 translate-x-[0.5px] fill-current" />
+          )}
+        </button>
+      );
 
       return (
         <div
@@ -719,74 +1091,89 @@ export function OverviewView({
                 <div className="flex items-center gap-2">
                   <span
                     className="h-2 w-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: game.accent }}
+                    style={{
+                      backgroundColor: isGameOpen
+                        ? "var(--tone-success)"
+                        : game.accent,
+                    }}
                   />
                   <span className="text-[14px] font-medium text-[var(--text-primary)] truncate">
                     {game.name}
                   </span>
                 </div>
-                <div className="mt-1 text-[12px] text-[var(--text-muted)] truncate">
-                  {game.launcherOnly
-                    ? probe?.game_detected
-                      ? "Direct launcher"
-                      : "Steam launcher"
-                    : `${game.botName}${probe && !probe.bot_detected ? " (not found)" : ""}`}
+                <div className="mt-1 flex items-center gap-2 text-[12px] text-[var(--text-muted)]">
+                  <span className="truncate">
+                    {game.launcherOnly
+                      ? probe?.game_detected
+                        ? "Direct launcher"
+                        : "Steam launcher"
+                      : `${game.botName}${probe && !probe.bot_detected ? " (not found)" : ""}`}
+                  </span>
+                  {isGameOpen && !game.launcherOnly && (
+                    <span className="tabular-nums-ui inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--tone-success)]/14 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-success)] backdrop-blur-sm">
+                      <span>Playing</span>
+                      <span>{formatSessionClock(runtime?.current_session_secs ?? 0)}</span>
+                    </span>
+                  )}
                 </div>
               </div>
 
-              {game.launcherOnly ? (
-                isGameOpen ? (
-                  <button
-                    type="button"
-                    disabled={isStoppingThis}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onStopGame?.(game.id);
-                    }}
-                    title={`Close ${game.name}`}
-                    className="btn-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] text-[var(--danger-text)] hover:bg-[var(--danger-hover)] disabled:opacity-45"
-                  >
-                    <Square className="h-3 w-3 fill-current" />
-                  </button>
+              <div className="flex shrink-0 items-center gap-1">
+                {game.launcherOnly ? (
+                  renderLaunchOrStopButton(false)
+                ) : quickAction === "launch" ? (
+                  <>
+                    {renderRunBotButton(true)}
+                    {renderLaunchOrStopButton(false)}
+                  </>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={isLaunchingThis}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onLaunchGame(game.id);
-                    }}
-                    title={`Launch ${game.name}`}
-                    className="btn-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[var(--bg-elevated)]/95 text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                  >
-                    {isLaunchingThis ? (
-                      <ThinkingOrb variant="braille" color={game.accent} />
-                    ) : (
-                      <Gamepad2 className="h-3.5 w-3.5" style={{ color: game.accent }} />
-                    )}
-                  </button>
-                )
-              ) : (
-                <button
-                  type="button"
-                  disabled={isRunning}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onRun(game.id);
-                  }}
-                  title={`Run ${game.shortName} dailies`}
-                  className="btn-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[var(--bg-elevated)]/95 text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
-                >
-                  {isThisRunning ? (
-                    <ThinkingOrb variant="braille" color={game.accent} />
-                  ) : (
-                    <Play className="h-3 w-3 translate-x-[0.5px] fill-current" />
-                  )}
-                </button>
-              )}
+                  <>
+                    {renderLaunchOrStopButton(true)}
+                    {renderRunBotButton(false)}
+                  </>
+                )}
+              </div>
             </div>
 
-            <div className="mt-8 flex items-end justify-between gap-2">
+            {/* Expanded telemetry details when stretched to 2 rows (non-duplicate, borderless hairline) */}
+            {isExpanded && (staminaInfo || extraCue || (runtime && runtime.total_seconds > 0)) && (
+              <div className="my-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-y border-[var(--border-subtle)] py-2.5 text-[11.5px]">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                  {staminaInfo && (
+                    <span className="tabular-nums-ui text-[var(--text-secondary)]">
+                      <span className="text-[var(--text-muted)]">{staminaInfo.label}:</span>{" "}
+                      <span
+                        className={cn(
+                          "font-medium",
+                          staminaNearCap
+                            ? "text-[var(--tone-warning)]"
+                            : "text-[var(--text-primary)]"
+                        )}
+                      >
+                        {staminaInfo.recoverySec <= 0
+                          ? "Full"
+                          : `Full in ${formatEtaShort(staminaInfo.recoverySec)}`}
+                      </span>
+                    </span>
+                  )}
+                  {extraCue && (
+                    <span className="tabular-nums-ui truncate text-[var(--text-muted)]">
+                      {extraCue}
+                    </span>
+                  )}
+                </div>
+                {runtime && runtime.total_seconds > 0 && (
+                  <span className="tabular-nums-ui shrink-0 text-[11px] text-[var(--text-subtle)]">
+                    {runtime.today_seconds > 0
+                      ? `${formatPlaytime(runtime.today_seconds)} today · `
+                      : ""}
+                    {formatPlaytime(runtime.total_seconds)} total
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div className="mt-auto flex items-end justify-between gap-2 pt-3">
               <div className="min-w-0">
                 {game.launcherOnly ? (
                   <>
@@ -891,94 +1278,274 @@ export function OverviewView({
                 )}
               </div>
 
-              {(() => {
-                let ci: { signed: boolean; onClaim?: () => Promise<void> } | null = null;
-                if (
-                  game.id === "GenshinImpact" &&
-                  hoyolabCheckin?.connected &&
-                  hoyolabCheckin.genshin
-                ) {
-                  ci = {
-                    signed: hoyolabCheckin.genshin.signed,
-                    onClaim: onClaimHoyolabCheckin
-                      ? () => onClaimHoyolabCheckin("GenshinImpact")
-                      : undefined,
-                  };
-                } else if (
-                  game.id === "StarRail" &&
-                  hoyolabCheckin?.connected &&
-                  hoyolabCheckin.star_rail
-                ) {
-                  ci = {
-                    signed: hoyolabCheckin.star_rail.signed,
-                    onClaim: onClaimHoyolabCheckin
-                      ? () => onClaimHoyolabCheckin("StarRail")
-                      : undefined,
-                  };
-                } else if (
-                  game.id === "ZenlessZoneZero" &&
-                  hoyolabCheckin?.connected &&
-                  hoyolabCheckin.zzz
-                ) {
-                  ci = {
-                    signed: hoyolabCheckin.zzz.signed,
-                    onClaim: onClaimHoyolabCheckin
-                      ? () => onClaimHoyolabCheckin("ZenlessZoneZero")
-                      : undefined,
-                  };
-                } else if (
-                  game.id === "Endfield" &&
-                  endfieldNotes?.connected &&
-                  endfieldNotes.note
-                ) {
-                  ci = {
-                    signed: endfieldNotes.note.attendance_done,
-                    onClaim: onClaimEndfieldAttendance,
-                  };
-                }
-                if (!ci) return null;
-                if (ci.signed) {
-                  return (
-                    <span
-                      title="Daily web check-in claimed"
-                      className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-[var(--tone-success)]/14 px-2 text-[10px] font-medium text-[var(--tone-success)] backdrop-blur-sm"
-                    >
-                      <CheckCircle2 className="h-2.5 w-2.5" />
-                      <span>Checked in</span>
-                    </span>
-                  );
-                }
-                if (!ci.onClaim) return null;
-                const claiming =
-                  claimingCheckinGame === game.id || claimingCheckinGame === "All";
-                return (
-                  <button
-                    type="button"
-                    disabled={Boolean(claimingCheckinGame)}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void ci?.onClaim?.();
-                    }}
-                    title={`Claim ${game.shortName} daily web check-in`}
-                    className="btn-press inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-[var(--bg-elevated)]/95 px-2 text-[10.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+              <div className="flex shrink-0 items-center gap-1.5">
+                {akRareTag && (
+                  <span
+                    title={`${akRareTag} recruitment tag spotted in Arknights`}
+                    className="inline-flex h-5 shrink-0 items-center rounded-full bg-[var(--tone-warning)]/16 px-2 text-[10px] font-medium text-[var(--tone-warning)] backdrop-blur-sm"
                   >
-                    <CalendarCheck className="h-3 w-3 text-[var(--tone-success)]" />
-                    <span>{claiming ? "Claiming..." : "Check in"}</span>
-                  </button>
-                );
-              })()}
+                    {akRareTag}
+                  </span>
+                )}
+
+                {(() => {
+                  let ci: { signed: boolean; onClaim?: () => Promise<void> } | null = null;
+                  if (
+                    game.id === "GenshinImpact" &&
+                    hoyolabCheckin?.connected &&
+                    hoyolabCheckin.genshin
+                  ) {
+                    ci = {
+                      signed: hoyolabCheckin.genshin.signed,
+                      onClaim: onClaimHoyolabCheckin
+                        ? () => onClaimHoyolabCheckin("GenshinImpact")
+                        : undefined,
+                    };
+                  } else if (
+                    game.id === "StarRail" &&
+                    hoyolabCheckin?.connected &&
+                    hoyolabCheckin.star_rail
+                  ) {
+                    ci = {
+                      signed: hoyolabCheckin.star_rail.signed,
+                      onClaim: onClaimHoyolabCheckin
+                        ? () => onClaimHoyolabCheckin("StarRail")
+                        : undefined,
+                    };
+                  } else if (
+                    game.id === "ZenlessZoneZero" &&
+                    hoyolabCheckin?.connected &&
+                    hoyolabCheckin.zzz
+                  ) {
+                    ci = {
+                      signed: hoyolabCheckin.zzz.signed,
+                      onClaim: onClaimHoyolabCheckin
+                        ? () => onClaimHoyolabCheckin("ZenlessZoneZero")
+                        : undefined,
+                    };
+                  } else if (
+                    game.id === "Endfield" &&
+                    endfieldNotes?.connected &&
+                    endfieldNotes.note
+                  ) {
+                    ci = {
+                      signed: endfieldNotes.note.attendance_done,
+                      onClaim: onClaimEndfieldAttendance,
+                    };
+                  }
+                  if (!ci) return null;
+                  if (ci.signed) {
+                    return (
+                      <span
+                        title="Daily web check-in claimed"
+                        className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-[var(--tone-success)]/14 px-2 text-[10px] font-medium text-[var(--tone-success)] backdrop-blur-sm"
+                      >
+                        <CheckCircle2 className="h-2.5 w-2.5" />
+                        <span>Checked in</span>
+                      </span>
+                    );
+                  }
+                  if (!ci.onClaim) return null;
+                  const claiming =
+                    claimingCheckinGame === game.id || claimingCheckinGame === "All";
+                  return (
+                    <button
+                      type="button"
+                      disabled={Boolean(claimingCheckinGame)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void ci?.onClaim?.();
+                      }}
+                      title={`Claim ${game.shortName} daily web check-in`}
+                      className="btn-press inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-[var(--bg-elevated)]/95 px-2 text-[10.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                    >
+                      <CalendarCheck className="h-3 w-3 text-[var(--tone-success)]" />
+                      <span>{claiming ? "Claiming..." : "Check in"}</span>
+                    </button>
+                  );
+                })()}
+              </div>
             </div>
           </div>
         </div>
       );
     }
 
+    if (id === "action_queue") {
+      return (
+        <ActionQueueWidget
+          cols={cols}
+          rows={rows}
+          config={config}
+          enabledGames={enabledGames}
+          hoyolabNotes={hoyolabNotes}
+          hoyolabCheckin={hoyolabCheckin}
+          claimingCheckinGame={claimingCheckinGame}
+          onClaimHoyolabCheckin={onClaimHoyolabCheckin}
+          onClaimEndfieldAttendance={onClaimEndfieldAttendance}
+          onClaimAllCheckins={onClaimAllCheckins}
+          endfieldNotes={endfieldNotes}
+          arknightsNotes={arknightsNotes}
+          morimensProfile={morimensProfile}
+          endgameSummary={endgameSummary}
+          history={history}
+          isRunning={isRunning}
+          onSelectGame={onSelectGame}
+          onRunGame={(g) => onRun(g)}
+          onViewRunLog={onViewRunLog}
+          onOpenRedeemCodes={() => {
+            if (!safeWidgets.some((w) => w.id === "redeem_codes")) {
+              handleAddWidget("redeem_codes");
+            } else {
+              const el = document.querySelector('[data-widget-id="redeem_codes"]');
+              el?.scrollIntoView({ behavior: "smooth", block: "center" });
+            }
+          }}
+        />
+      );
+    }
+
+    if (id === "launch_dock") {
+      return (
+        <LaunchDockWidget
+          cols={cols}
+          rows={rows}
+          config={config}
+          enabledGames={enabledGames}
+          hoyolabNotes={hoyolabNotes}
+          endfieldNotes={endfieldNotes}
+          arknightsNotes={arknightsNotes}
+          nikkeNotes={nikkeNotes}
+          morimensProfile={morimensProfile}
+          gameRuntime={gameRuntime}
+          activeRunGame={activeRunGame}
+          launchingGame={launchingGame}
+          stoppingGame={stoppingGame}
+          onSelectGame={onSelectGame}
+          onRunGame={(g) => onRun(g)}
+          onLaunchGame={onLaunchGame}
+          onStopGame={onStopGame}
+        />
+      );
+    }
+
+    if (id === "playtime_pulse") {
+      return (
+        <PlaytimePulseWidget
+          cols={cols}
+          rows={rows}
+          config={config}
+          gameRuntime={gameRuntime}
+          enabledGames={enabledGames}
+          launchingGame={launchingGame}
+          stoppingGame={stoppingGame}
+          onLaunchGame={onLaunchGame}
+          onStopGame={onStopGame}
+          onSelectGame={onSelectGame}
+        />
+      );
+    }
+
+    if (id === "daily_radar") {
+      return (
+        <DailyRadarWidget
+          cols={cols}
+          rows={rows}
+          config={config}
+          hoyolabNotes={hoyolabNotes}
+          endfieldNotes={endfieldNotes}
+          arknightsNotes={arknightsNotes}
+          enabledGames={enabledGames}
+          onSelectGame={onSelectGame}
+          onRefreshNotes={() => {
+            if (hoyolabNotes?.connected) onRefreshHoyolab();
+            if (endfieldNotes?.connected) onRefreshEndfield?.();
+            if (arknightsNotes?.connected) onRefreshArknights?.();
+          }}
+          refreshingNotes={
+            hoyolabSyncing || Boolean(endfieldSyncing) || Boolean(arknightsSyncing)
+          }
+          onOpenSettings={onOpenSettings}
+        />
+      );
+    }
+
+    if (id === "currency_ledger") {
+      return (
+        <CurrencyLedgerWidget
+          cols={cols}
+          rows={rows}
+          config={config}
+          enabledGames={enabledGames}
+          hoyolabConnected={Boolean(hoyolabNotes?.connected)}
+          arknightsNotes={arknightsNotes}
+          nikkeNotes={nikkeNotes}
+          onSelectGame={onSelectGame}
+          onOpenSettings={onOpenSettings}
+        />
+      );
+    }
+
+    if (id === "arknights_riic") {
+      return (
+        <ArknightsRiicWidget
+          cols={cols}
+          rows={rows}
+          config={config}
+          arknightsNotes={arknightsNotes}
+          isRunning={isRunning}
+          onRunGame={(g) => onRun(g)}
+          onSelectGame={onSelectGame}
+          onOpenSettings={onOpenSettings}
+        />
+      );
+    }
+
+    if (id === "automation_ops") {
+      return (
+        <AutomationOpsWidget
+          cols={cols}
+          rows={rows}
+          config={config}
+          isRunning={isRunning}
+          schedule={schedule}
+          hoyolabNotes={hoyolabNotes}
+          endfieldNotes={endfieldNotes}
+          arknightsNotes={arknightsNotes}
+          onOpenSettings={onOpenSettings}
+        />
+      );
+    }
+
+    if (id === "live_screen") {
+      return (
+        <LiveScreenWidget
+          cols={cols}
+          rows={rows}
+          config={config}
+          isRunning={isRunning}
+          activeRunGame={activeRunGame}
+          onStopDailies={onStop}
+          onOpenLightbox={(src, label, timestamp) =>
+            onOpenScreenshot(src, label, null, {
+              items: [{ src, label, timestamp: timestamp ?? undefined }],
+              initialIndex: 0,
+            })
+          }
+        />
+      );
+    }
+
     if (id === "stamina_tracker") {
       return (
         <StaminaTrackerWidget
+          cols={cols}
+          rows={rows}
+          config={config}
           notes={hoyolabNotes}
           endfieldNotes={endfieldNotes}
           arknightsNotes={arknightsNotes}
+          enabledGames={enabledGames}
           syncing={hoyolabSyncing || Boolean(endfieldSyncing) || Boolean(arknightsSyncing)}
           onRefresh={() => {
             if (hoyolabNotes?.connected) onRefreshHoyolab();
@@ -986,6 +1553,7 @@ export function OverviewView({
             if (arknightsNotes?.connected) onRefreshArknights?.();
           }}
           onOpenSettings={onOpenSettings}
+          onSelectGame={onSelectGame}
         />
       );
     }
@@ -993,14 +1561,20 @@ export function OverviewView({
     if (id === "endgame_tracker") {
       return (
         <EndgameTrackerWidget
+          cols={cols}
+          rows={rows}
+          config={config}
           endgame={endgameSummary}
           arknightsNotes={arknightsNotes}
+          morimensProfile={morimensProfile}
+          enabledGames={enabledGames}
           syncing={_endgameSyncing || Boolean(arknightsSyncing)}
           onRefresh={() => {
             onRefreshEndgame?.();
             if (arknightsNotes?.connected) onRefreshArknights?.();
           }}
           onOpenSettings={onOpenSettings}
+          onSelectGame={onSelectGame}
         />
       );
     }
@@ -1008,13 +1582,18 @@ export function OverviewView({
     if (id === "daily_checkins") {
       return (
         <DailyCheckinsWidget
+          cols={cols}
+          rows={rows}
+          config={config}
           hoyolabCheckin={hoyolabCheckin}
           endfieldNotes={endfieldNotes}
           claimingGame={claimingCheckinGame}
+          autoClaimEnabled={autoClaimDailyCheckins}
           onClaimHoyolab={onClaimHoyolabCheckin}
           onClaimEndfield={onClaimEndfieldAttendance}
           onClaimAll={onClaimAllCheckins}
           onOpenSettings={onOpenSettings}
+          onSelectGame={onSelectGame}
         />
       );
     }
@@ -1022,6 +1601,9 @@ export function OverviewView({
     if (id === "redeem_codes") {
       return (
         <RedeemCodesWidget
+          cols={cols}
+          rows={rows}
+          config={config}
           connected={Boolean(hoyolabNotes?.connected)}
           onOpenSettings={onOpenSettings}
         />
@@ -1031,8 +1613,13 @@ export function OverviewView({
     if (id === "pity_tracker") {
       return (
         <PityTrackerWidget
+          cols={cols}
+          rows={rows}
+          config={config}
           summaries={pitySummary ?? []}
           syncingGame={syncingPityGame ?? null}
+          enabledGames={enabledGames}
+          onSelectGame={onSelectGame}
           onSync={async (g) => {
             if (onSyncPity) await onSyncPity(g);
           }}
@@ -1043,178 +1630,357 @@ export function OverviewView({
     if (id === "quick_routines") {
       return (
         <QuickRoutinesWidget
+          cols={cols}
+          rows={rows}
+          config={config}
           routines={routines}
           isRunning={isRunning}
+          activeRoutineId={activeRoutineId}
           onRunRoutine={onRunRoutine}
+          onStopRoutine={onStopRoutine}
           onOpenRoutines={onOpenRoutines}
         />
       );
     }
 
     if (id === "reset_countdowns") {
-      return <ResetCountdownsWidget />;
+      return (
+        <ResetCountdownsWidget
+          cols={cols}
+          rows={rows}
+          config={config}
+          serverRegion={serverRegion}
+          onServerRegionChange={onServerRegionChange}
+        />
+      );
     }
 
     if (id === "today_progress") {
       return (
-        <TodayProgressWidget enabledGames={enabledGames} history={history} />
+        <TodayProgressWidget
+          cols={cols}
+          rows={rows}
+          config={config}
+          enabledGames={enabledGames}
+          history={history}
+          hoyolabNotes={hoyolabNotes}
+          endfieldNotes={endfieldNotes}
+          gameRuntime={gameRuntime}
+          onRunGame={(g) => onRun(g)}
+          onRunRemaining={(pending) => {
+            if (pending.length === 1) onRun(pending[0]);
+            else onRun("All");
+          }}
+          onSelectGame={onSelectGame}
+        />
       );
     }
 
     if (id === "bot_health") {
       return (
         <BotHealthWidget
+          cols={cols}
+          rows={rows}
+          config={config}
           scan={scan}
           updates={updates}
+          enabledGames={enabledGames}
+          halcyonUpdateAvailable={halcyonUpdateAvailable}
           onOpenUpdates={onOpenUpdates}
+          onOpenSettings={onOpenSettings}
+          onLaunchUpdater={onLaunchUpdater}
         />
       );
     }
 
     if (id === "quick_notes") {
-      return <QuickNotesWidget />;
+      return (
+        <QuickNotesWidget
+          cols={cols}
+          rows={rows}
+          config={config}
+          items={quickNotes}
+          onChangeItems={onChangeQuickNotes}
+        />
+      );
     }
 
     if (id === "captures") {
-      const captureEntries = activeGames.map((game) => {
+      const automatedActive = activeGames.filter((g) => !g.launcherOnly);
+      const captureEntries = automatedActive.map((game) => {
         const probe = scan?.games.find((g) => g.id === game.id);
         const last = latestResultFor(game.id);
         const shot = last?.screenshot_path ?? probe?.latest_screenshot ?? null;
         const parsed =
           parseCaptureTimestamp(shot) ??
           parseCaptureTimestamp(history.latest?.timestamp);
+        const status: "success" | "failed" | null = last
+          ? last.status === "success"
+            ? "success"
+            : "failed"
+          : null;
         return {
           game,
           shot,
           timestamp: parsed ? formatCaptureDateTime(parsed) : null,
+          relativeTime: parsed
+            ? formatRelativeTimestamp(parsed.toISOString())
+            : null,
+          status,
         };
       });
       const validCaptures = captureEntries.filter((e) => Boolean(e.shot));
+      const useHorizontalStrip =
+        cols >= 6 && rows === 1 && validCaptures.length > 4;
+      const gridColsClass =
+        cols <= 3
+          ? "grid-cols-2"
+          : cols <= 5
+          ? "grid-cols-3"
+          : validCaptures.length <= 2
+          ? "grid-cols-2"
+          : validCaptures.length === 3
+          ? "grid-cols-3"
+          : "grid-cols-4";
 
       return (
-        <div className="surface-card h-full flex flex-col rounded-xl p-4 overflow-hidden">
-          <div className="flex items-center justify-between mb-2.5 shrink-0">
-            <h2 className="text-[13px] font-medium text-[var(--text-primary)]">
-              Latest completion captures
-            </h2>
-            {history.latest?.timestamp && (
-              <span className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
-                {formatClockTime(history.latest.timestamp)}
+        <WidgetFrame
+          title="Latest completion captures"
+          icon={<ImageIcon />}
+          badge={
+            validCaptures.length > 0 ? (
+              <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+                {validCaptures.length}
               </span>
-            )}
-          </div>
-
-          <div className="grid flex-1 min-h-0 grid-cols-1 md:grid-cols-3 gap-3">
-            {captureEntries.map(({ game, shot }) => (
-              <ScreenshotThumb
-                key={game.id}
-                path={shot}
-                label={game.name}
-                onOpen={(loadedSrc, lbl, fp) => {
-                  const initialIndex = Math.max(
-                    0,
-                    validCaptures.findIndex((c) => c.shot === shot)
-                  );
-                  const items: LightboxItem[] = validCaptures.map((c, idx) => ({
-                    src: idx === initialIndex ? loadedSrc : undefined,
-                    label: c.game.name,
-                    timestamp: c.timestamp,
-                    filePath: c.shot,
-                  }));
-                  onOpenScreenshot(loadedSrc, lbl, fp, {
-                    items,
-                    initialIndex,
-                  });
-                }}
-                className="h-full w-full min-h-[96px]"
-              />
-            ))}
-          </div>
-        </div>
+            ) : null
+          }
+          actions={
+            <button
+              type="button"
+              onClick={() => void openAutomationFolder().catch(() => {})}
+              title="Open C:\Automation folder"
+              className="btn-press inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            >
+              <FolderOpen className="h-3 w-3" />
+              <span>Open folder</span>
+            </button>
+          }
+        >
+          {validCaptures.length === 0 ? (
+            <WidgetCalmState
+              title="No captures yet"
+              subtitle="Completion screenshots appear here after automated runs finish"
+            />
+          ) : useHorizontalStrip ? (
+            <div className="flex flex-1 min-h-0 gap-2.5 overflow-x-auto pb-0.5">
+              {validCaptures.map(
+                ({ game, shot, relativeTime, status }) => (
+                  <ScreenshotThumb
+                    key={game.id}
+                    path={shot}
+                    label={game.shortName}
+                    relativeTime={relativeTime}
+                    status={status}
+                    onOpen={(loadedSrc, lbl, fp) => {
+                      const initialIndex = Math.max(
+                        0,
+                        validCaptures.findIndex((c) => c.shot === shot)
+                      );
+                      const items: LightboxItem[] = validCaptures.map(
+                        (c, idx) => ({
+                          src: idx === initialIndex ? loadedSrc : undefined,
+                          label: c.game.name,
+                          timestamp: c.timestamp,
+                          filePath: c.shot,
+                        })
+                      );
+                      onOpenScreenshot(loadedSrc, lbl, fp, {
+                        items,
+                        initialIndex,
+                      });
+                    }}
+                    className="h-full w-[220px] shrink-0 min-h-[92px]"
+                  />
+                )
+              )}
+            </div>
+          ) : (
+            <div
+              className={cn(
+                "grid flex-1 min-h-0 gap-2.5 overflow-y-auto pr-0.5",
+                gridColsClass
+              )}
+            >
+              {validCaptures.map(
+                ({ game, shot, relativeTime, status }) => (
+                  <ScreenshotThumb
+                    key={game.id}
+                    path={shot}
+                    label={cols <= 3 ? game.shortName : game.name}
+                    relativeTime={relativeTime}
+                    status={status}
+                    onOpen={(loadedSrc, lbl, fp) => {
+                      const initialIndex = Math.max(
+                        0,
+                        validCaptures.findIndex((c) => c.shot === shot)
+                      );
+                      const items: LightboxItem[] = validCaptures.map(
+                        (c, idx) => ({
+                          src: idx === initialIndex ? loadedSrc : undefined,
+                          label: c.game.name,
+                          timestamp: c.timestamp,
+                          filePath: c.shot,
+                        })
+                      );
+                      onOpenScreenshot(loadedSrc, lbl, fp, {
+                        items,
+                        initialIndex,
+                      });
+                    }}
+                    className="h-full w-full min-h-[92px]"
+                  />
+                )
+              )}
+            </div>
+          )}
+        </WidgetFrame>
       );
     }
 
+    const compactRuns = cols <= 4;
+
     return (
-      <div className="surface-card h-full flex flex-col rounded-xl overflow-hidden">
-        <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-2.5 shrink-0">
-          <h2 className="text-[13px] font-medium text-[var(--text-primary)]">
-            Recent runs
-          </h2>
-          <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-            {history.runs.length} total
-          </span>
-        </div>
-        <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]">
-          {initialLoading ? (
-            [0, 1, 2].map((n) => (
-              <div key={n} className="flex items-center justify-between px-4 py-3.5">
-                <div className="skeleton-box h-3.5 w-52 rounded" />
-                <div className="skeleton-box h-3.5 w-28 rounded" />
+      <WidgetFrame
+        title="Recent runs"
+        icon={<History />}
+        badge={
+          history.runs.length > 0 ? (
+            <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+              {history.runs.length} total
+            </span>
+          ) : null
+        }
+        actions={
+          onOpenHistory ? (
+            <button
+              type="button"
+              onClick={onOpenHistory}
+              className="btn-press inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            >
+              <span>View all</span>
+              <ArrowUpRight className="h-3 w-3" />
+            </button>
+          ) : null
+        }
+        bodyClassName="-mx-1.5"
+      >
+        {initialLoading ? (
+          <div className="divide-y divide-[var(--border-subtle)] px-1.5">
+            {[0, 1, 2].map((n) => (
+              <div key={n} className="flex items-center justify-between py-3">
+                <div className="skeleton-box h-3.5 w-48 rounded" />
+                <div className="skeleton-box h-3.5 w-24 rounded" />
               </div>
-            ))
-          ) : history.runs.length === 0 ? (
-            <div className="px-4 py-8 text-center text-[12.5px] text-[var(--text-subtle)]">
-              No run history found in C:\Automation\logs yet.
-            </div>
-          ) : (
-            history.runs.slice(0, 8).map((run, idx) => {
+            ))}
+          </div>
+        ) : history.runs.length === 0 ? (
+          <WidgetCalmState
+            title="No run history yet"
+            subtitle="Completed daily and routine runs from C:\Automation\logs appear here"
+          />
+        ) : (
+          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[var(--border-subtle)] px-1.5 pr-1">
+            {history.runs.slice(0, 20).map((run, idx) => {
               const totalSec = run.results.reduce(
                 (acc, r) => acc + (r.duration_sec ?? 0),
                 0
               );
-              const passed = run.results.filter((r) => r.status === "success").length;
+              const passed = run.results.filter(
+                (r) => r.status === "success"
+              ).length;
               const total = run.results.length;
               const allOk = run.exit_code === 0 && passed === total;
 
               return (
                 <div
                   key={`${run.timestamp ?? idx}-${idx}`}
-                  className="row-interactive flex items-center justify-between px-4 py-2.5 text-[12.5px]"
+                  className="row-interactive flex items-center justify-between gap-2.5 rounded-md px-2 py-2 text-[12px]"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     {allOk ? (
                       <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--tone-success)]" />
                     ) : (
-                      <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--tone-warning)]" />
+                      <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--tone-error)]" />
                     )}
-                    <span className="text-[var(--text-primary)] truncate">
-                      {run.results.length > 0
-                        ? run.results
-                            .map((r) =>
-                              r.game in GAMES
-                                ? GAMES[r.game as GameId].shortName
-                                : r.display_name || r.game
-                            )
-                            .join(", ")
-                        : run.mode || "Daily run"}
-                    </span>
-                    <span className="text-[var(--text-subtle)] shrink-0">
-                      {passed}/{total} completed
-                    </span>
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                      {run.results.length > 0 ? (
+                        run.results.map((r, rIdx) => {
+                          const okRes = r.status === "success";
+                          const short =
+                            r.game in GAMES
+                              ? GAMES[r.game as GameId].shortName
+                              : r.display_name || r.game;
+                          return (
+                            <span
+                              key={`${r.game}-${rIdx}`}
+                              className={cn(
+                                "inline-flex items-center gap-1 text-[12px]",
+                                okRes
+                                  ? "text-[var(--text-primary)]"
+                                  : "text-[var(--tone-error)] font-medium"
+                              )}
+                            >
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                style={{
+                                  backgroundColor: okRes
+                                    ? "var(--tone-success)"
+                                    : "var(--tone-error)",
+                                }}
+                              />
+                              <span>{short}</span>
+                            </span>
+                          );
+                        })
+                      ) : (
+                        <span className="truncate text-[var(--text-primary)]">
+                          {run.mode || "Daily run"}
+                        </span>
+                      )}
+                    </div>
+                    {!compactRuns && total > 0 && (
+                      <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)] shrink-0">
+                        {passed}/{total}
+                      </span>
+                    )}
                   </div>
 
-                  <div className="flex items-center gap-3 shrink-0">
-                    <div className="flex items-center gap-3.5 text-[11.5px] text-[var(--text-muted)]">
-                      <span className="tabular-nums-ui">{formatDuration(totalSec)}</span>
-                      <span className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <div className="flex items-center gap-2.5 text-[11px] text-[var(--text-muted)]">
+                      {!compactRuns && (
+                        <span className="tabular-nums-ui">
+                          {formatDuration(totalSec)}
+                        </span>
+                      )}
+                      <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
                         {formatClockTime(run.timestamp)}
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => onViewRunLog(run)}
-                      className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      className="btn-press inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                     >
                       <Terminal className="h-3 w-3" />
-                      <span>View logs</span>
+                      <span>{compactRuns ? "Log" : "View logs"}</span>
                     </button>
                   </div>
                 </div>
               );
-            })
-          )}
-        </div>
-      </div>
+            })}
+          </div>
+        )}
+      </WidgetFrame>
     );
   };
 
@@ -1267,7 +2033,10 @@ export function OverviewView({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setGalleryOpen(true)}
+            onClick={() => {
+              setTargetSlot(null);
+              setGalleryOpen(true);
+            }}
             className="btn-press inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[12.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -1404,7 +2173,10 @@ export function OverviewView({
 
           <button
             type="button"
-            onClick={() => setGalleryOpen(true)}
+            onClick={() => {
+              setTargetSlot(null);
+              setGalleryOpen(true);
+            }}
             className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[11.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
           >
             <Plus className="h-3 w-3" />
@@ -1478,23 +2250,53 @@ export function OverviewView({
               style={{ height: `${canvasHeight}px` }}
               className="relative w-full transition-[height] duration-200 ease-[var(--ease-out)]"
             >
-              {/* Visible dotted set-grid slots in Edit Mode */}
+              {/* Visible dotted set-grid slots in Edit Mode (unoccupied slots accept "+ Add here") */}
               {editMode &&
                 Array.from({ length: totalRows * GRID_COLS }).map((_, idx) => {
                   const col = idx % GRID_COLS;
                   const row = Math.floor(idx / GRID_COLS);
+                  const occupied = safeWidgets.some(
+                    (w) =>
+                      col >= w.x &&
+                      col < w.x + w.w &&
+                      row >= w.y &&
+                      row < w.y + w.h
+                  );
+                  const slotStyle = {
+                    left: `${col * stepX}px`,
+                    top: `${row * stepY}px`,
+                    width: `${colW}px`,
+                    height: `${GRID_ROW_HEIGHT}px`,
+                  };
+
+                  if (occupied || interaction) {
+                    return (
+                      <div
+                        key={`slot-${col}-${row}`}
+                        aria-hidden="true"
+                        style={slotStyle}
+                        className="pointer-events-none absolute rounded-xl border border-dashed border-[var(--border-hairline)]/80 bg-[var(--bg-surface)]/20"
+                      />
+                    );
+                  }
+
                   return (
-                    <div
+                    <button
                       key={`slot-${col}-${row}`}
-                      aria-hidden="true"
-                      style={{
-                        left: `${col * stepX}px`,
-                        top: `${row * stepY}px`,
-                        width: `${colW}px`,
-                        height: `${GRID_ROW_HEIGHT}px`,
+                      type="button"
+                      onClick={() => {
+                        setTargetSlot({ x: col, y: row });
+                        setGalleryOpen(true);
                       }}
-                      className="pointer-events-none absolute rounded-xl border border-dashed border-[var(--border-hairline)]/80 bg-[var(--bg-surface)]/20"
-                    />
+                      title={`Add widget at column ${col + 1}, row ${row + 1}`}
+                      style={slotStyle}
+                      className="btn-press group/slot absolute z-10 flex items-center justify-center rounded-xl border border-dashed border-[var(--border-hairline)]/80 bg-[var(--bg-surface)]/20 text-[var(--text-subtle)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]/55 hover:text-[var(--text-primary)]"
+                    >
+                      <span className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-sidebar)]/85 px-2 py-1 text-[11px] font-medium opacity-0 shadow-sm transition-opacity duration-150 group-hover/slot:opacity-100 group-focus-visible/slot:opacity-100">
+                        <Plus className="h-3 w-3" />
+                        <span>Add here</span>
+                      </span>
+                    </button>
                   );
                 })}
 
@@ -1556,6 +2358,7 @@ export function OverviewView({
                 return (
                   <div
                     key={w.id}
+                    data-widget-id={w.id}
                     onPointerDown={(e) => {
                       if (!editMode || e.button !== 0) return;
                       if ((e.target as HTMLElement).closest("button, [data-resize-handle]")) {
@@ -1601,20 +2404,32 @@ export function OverviewView({
                         : "z-10"
                     )}
                   >
-                    {/* iOS-style corner remove button (never overlaps widget title!) */}
+                    {/* Top-right Edit Mode controls: per-widget options popover + remove button */}
                     {editMode && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleRemoveWidget(w.id);
-                        }}
-                        title="Remove widget"
-                        aria-label="Remove widget"
-                        className="btn-press absolute -right-2 -top-2 z-30 inline-flex h-6 w-6 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-sidebar)] text-[var(--text-muted)] shadow-md hover:border-[var(--danger-border)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger-text)]"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
+                      <div className="absolute -right-2 -top-2 z-30 flex items-center gap-1">
+                        {widgetHasConfig(w.id) && (
+                          <WidgetConfigPopover
+                            widgetId={w.id}
+                            config={w.config}
+                            onChange={(nextCfg) =>
+                              handleUpdateWidgetConfig(w.id, nextCfg)
+                            }
+                            triggerClassName="h-6 w-6 rounded-full border border-[var(--border-strong)] bg-[var(--bg-sidebar)] text-[var(--text-muted)] shadow-md hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRemoveWidget(w.id);
+                          }}
+                          title="Remove widget"
+                          aria-label="Remove widget"
+                          className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-sidebar)] text-[var(--text-muted)] shadow-md hover:border-[var(--danger-border)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger-text)]"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
                     )}
 
                     {/* Subtle size badge in edit mode (bottom-left) */}
@@ -1669,7 +2484,7 @@ export function OverviewView({
                         editMode ? "pointer-events-none select-none" : ""
                       )}
                     >
-                      {renderWidgetBody(w.id)}
+                      {renderWidgetBody(w, displayW, displayH)}
                     </div>
                   </div>
                 );
@@ -1680,7 +2495,10 @@ export function OverviewView({
             {(editMode || safeWidgets.length === 0) && (
               <button
                 type="button"
-                onClick={() => setGalleryOpen(true)}
+                onClick={() => {
+                  setTargetSlot(null);
+                  setGalleryOpen(true);
+                }}
                 className="btn-press mt-4 flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/50 py-5 text-[13px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
               >
                 <Plus className="h-4 w-4" />
@@ -1691,14 +2509,26 @@ export function OverviewView({
         );
       })()}
 
-      {/* Intuitive Widget Gallery Modal */}
-      <AddWidgetModal
+      {/* Revamped Widget Picker Modal */}
+      <WidgetPickerModal
         open={galleryOpen}
-        activeWidgets={safeWidgets}
+        onClose={() => {
+          setGalleryOpen(false);
+          setTargetSlot(null);
+        }}
+        catalog={WIDGET_CATALOG}
+        activeWidgetIds={activeWidgetIds}
+        enabledGames={enabledGames}
+        readinessMap={readinessMap}
+        targetSlot={targetSlot}
+        presets={pickerPresets}
         onAdd={handleAddWidget}
-        onRemove={handleRemoveWidget}
-        onResetDefaults={() => onChangeWidgets(DEFAULT_OVERVIEW_WIDGETS)}
-        onClose={() => setGalleryOpen(false)}
+        onAddMultiple={handleAddMultipleWidgets}
+        onApplyPreset={handleApplyPreset}
+        renderIcon={(wid, accent) => {
+          const Icon = widgetIcon(wid);
+          return <Icon className="h-4 w-4" style={{ color: accent }} />;
+        }}
       />
       </div>
     </div>

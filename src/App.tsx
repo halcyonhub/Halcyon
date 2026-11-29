@@ -20,7 +20,13 @@ import { Toaster, toast } from "sonner";
 import { Titlebar } from "./components/Titlebar";
 import { Onboarding } from "./components/Onboarding";
 import { HalcyonLogo } from "./components/HalcyonLogo";
-import { gameIdToWidgetId } from "./components/OverviewWidgets";
+import {
+  WIDGET_CATALOG,
+  gameIdToWidgetId,
+  type OverviewWidgetId,
+  type QuickNoteItem,
+  type ServerRegionKey,
+} from "./components/OverviewWidgets";
 import {
   DEFAULT_OVERVIEW_WIDGETS,
   GameDetailView,
@@ -29,9 +35,8 @@ import {
   type OverviewWidgetInstance,
 } from "./components/HubViews";
 import {
-  clampWidget,
-  dedupeGridWidgets,
-  resolveGridCollisions,
+  OVERVIEW_LAYOUT_PRESETS,
+  normalizeGridLayout,
 } from "./lib/overviewGrid";
 import { RoutinesView } from "./components/RoutinesView";
 import { PowerCountdownModal } from "./components/PowerCountdownModal";
@@ -108,6 +113,7 @@ import {
   getUiState,
   isTauriEnv,
   getWebhookConfig,
+  launchBotUpdater,
   launchGame,
   listRoutines,
   listScreenshots,
@@ -194,6 +200,108 @@ const STORAGE_WIDGETS = "halcyon.overview.grid.v4";
 const STORAGE_COLLAPSED = "halcyon.sidebar.collapsed.v1";
 const STORAGE_SIDEBAR_OPEN = "halcyon.sidebar.open.v1";
 const STORAGE_PREFS = "halcyon.prefs.v1";
+const STORAGE_SERVER_REGION = "halcyon.widget.serverRegion";
+const STORAGE_SERVER_REGION_LEGACY = "halcyon_server_region";
+const STORAGE_QUICK_NOTES = "halcyon.widget.checklist.v1";
+const STORAGE_QUICK_NOTES_LEGACY = "halcyon_quick_notes";
+const STORAGE_NOTES_UI_MIGRATED = "halcyon.quickNotes.ui_migrated.v1";
+const STORAGE_REGION_UI_MIGRATED = "halcyon.serverRegion.ui_migrated.v1";
+
+const DEFAULT_QUICK_NOTES: QuickNoteItem[] = [
+  {
+    id: "1",
+    text: "Check weekly bosses before Monday reset",
+    done: false,
+    weekly: true,
+  },
+  {
+    id: "2",
+    text: "Spend HoYoLAB overflow resin / battery",
+    done: false,
+  },
+];
+
+function getWidgetLimits(id: OverviewWidgetId) {
+  return WIDGET_CATALOG.find((c) => c.id === id);
+}
+
+function normalizeServerRegion(raw: unknown): ServerRegionKey {
+  if (typeof raw !== "string") return "Asia";
+  const lower = raw.trim().toLowerCase();
+  if (lower === "na" || lower === "america" || lower === "us") return "NA";
+  if (lower === "eu" || lower === "europe") return "EU";
+  return "Asia";
+}
+
+function serverRegionStorageAlias(region: ServerRegionKey): string {
+  if (region === "NA") return "america";
+  if (region === "EU") return "europe";
+  return "asia";
+}
+
+function loadLocalServerRegion(): ServerRegionKey | null {
+  try {
+    const raw =
+      localStorage.getItem(STORAGE_SERVER_REGION) ??
+      localStorage.getItem(STORAGE_SERVER_REGION_LEGACY);
+    if (raw) return normalizeServerRegion(raw);
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function loadServerRegion(): ServerRegionKey {
+  return loadLocalServerRegion() ?? "Asia";
+}
+
+function sanitizeQuickNotes(raw: unknown): QuickNoteItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: QuickNoteItem[] = [];
+  for (const item of raw) {
+    if (
+      item &&
+      typeof item === "object" &&
+      typeof (item as QuickNoteItem).id === "string" &&
+      typeof (item as QuickNoteItem).text === "string"
+    ) {
+      const rec = item as QuickNoteItem;
+      const next: QuickNoteItem = {
+        id: rec.id,
+        text: rec.text,
+        done: Boolean(rec.done),
+      };
+      if (typeof rec.game === "string" && rec.game in GAMES) {
+        next.game = rec.game as GameId;
+      }
+      if (typeof rec.weekly === "boolean") {
+        next.weekly = rec.weekly;
+      }
+      out.push(next);
+    }
+  }
+  return out;
+}
+
+function loadLocalQuickNotes(): QuickNoteItem[] | null {
+  try {
+    const raw =
+      localStorage.getItem(STORAGE_QUICK_NOTES) ??
+      localStorage.getItem(STORAGE_QUICK_NOTES_LEGACY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return sanitizeQuickNotes(parsed);
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function loadQuickNotes(): QuickNoteItem[] {
+  return loadLocalQuickNotes() ?? DEFAULT_QUICK_NOTES;
+}
 
 function loadPrefs(): AppPreferences {
   try {
@@ -276,11 +384,20 @@ function normalizeGridWidgets(list: unknown): OverviewWidgetInstance[] {
       typeof (item as OverviewWidgetInstance).w === "number" &&
       typeof (item as OverviewWidgetInstance).h === "number"
     ) {
-      valid.push(clampWidget(item as OverviewWidgetInstance));
+      const raw = item as OverviewWidgetInstance;
+      const cfg =
+        raw.config && typeof raw.config === "object" && !Array.isArray(raw.config)
+          ? { ...raw.config }
+          : undefined;
+      valid.push(
+        cfg !== undefined
+          ? { id: raw.id, x: raw.x, y: raw.y, w: raw.w, h: raw.h, config: cfg }
+          : { id: raw.id, x: raw.x, y: raw.y, w: raw.w, h: raw.h }
+      );
     }
   }
   if (valid.length === 0) return DEFAULT_OVERVIEW_WIDGETS;
-  return resolveGridCollisions(dedupeGridWidgets(valid));
+  return normalizeGridLayout(valid, getWidgetLimits);
 }
 
 function loadOverviewWidgets(): OverviewWidgetInstance[] {
@@ -367,6 +484,8 @@ export default function App() {
   const [collapsedGroups, setCollapsedGroups] =
     useState<Record<string, boolean>>(loadCollapsedGroups);
   const [prefs, setPrefs] = useState<AppPreferences>(loadPrefs);
+  const [serverRegion, setServerRegion] = useState<ServerRegionKey>(loadServerRegion);
+  const [quickNotes, setQuickNotes] = useState<QuickNoteItem[]>(loadQuickNotes);
   const [activeRunGame, setActiveRunGame] = useState<string | null>(null);
   const effectiveVisualPrefs = useMemo(
     () => resolveVisualPrefs(prefs, activeRunGame !== null),
@@ -845,11 +964,45 @@ export default function App() {
     });
   };
 
-  const handleChangeWidgets = (next: OverviewWidgetInstance[]) => {
-    const clean = resolveGridCollisions(dedupeGridWidgets(next));
+  const handleChangeWidgets = useCallback((next: OverviewWidgetInstance[]) => {
+    const clean = normalizeGridLayout(next, getWidgetLimits);
     setOverviewWidgets(clean);
     localStorage.setItem(STORAGE_WIDGETS, JSON.stringify(clean));
-  };
+  }, []);
+
+  const handleApplyLayoutPreset = useCallback(
+    (presetId: string) => {
+      const preset = OVERVIEW_LAYOUT_PRESETS.find((p) => p.id === presetId);
+      if (!preset) return;
+      const clean = normalizeGridLayout(preset.widgets, getWidgetLimits);
+      setOverviewWidgets(clean);
+      localStorage.setItem(STORAGE_WIDGETS, JSON.stringify(clean));
+      toast.success(`Applied "${preset.name}" layout`);
+    },
+    []
+  );
+
+  const handleServerRegionChange = useCallback((next: ServerRegionKey) => {
+    const normalized = normalizeServerRegion(next);
+    setServerRegion(normalized);
+    try {
+      localStorage.setItem(
+        STORAGE_SERVER_REGION,
+        serverRegionStorageAlias(normalized)
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleChangeQuickNotes = useCallback((next: QuickNoteItem[]) => {
+    setQuickNotes(next);
+    try {
+      localStorage.setItem(STORAGE_QUICK_NOTES, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const refreshEndgameSummary = useCallback(async () => {
     setEndgameSyncing(true);
@@ -1023,6 +1176,153 @@ export default function App() {
             setShortcuts(sc);
             saveShortcuts(sc);
           }
+
+          // Hydrate & migrate serverRegion from ui_state.json
+          const rawSavedRegion =
+            saved.serverRegion ?? saved.server_region ?? undefined;
+          const localRegion = loadLocalServerRegion();
+          const regionMigrated =
+            localStorage.getItem(STORAGE_REGION_UI_MIGRATED) === "1";
+          if (typeof rawSavedRegion === "string" && rawSavedRegion.trim()) {
+            const remoteRegion = normalizeServerRegion(rawSavedRegion);
+            if (!regionMigrated && remoteRegion === "Asia" && localRegion && localRegion !== "Asia") {
+              localStorage.setItem(STORAGE_REGION_UI_MIGRATED, "1");
+              setServerRegion(localRegion);
+              saveUiState({ serverRegion: localRegion }).catch(() => {});
+            } else {
+              if (!regionMigrated) {
+                localStorage.setItem(STORAGE_REGION_UI_MIGRATED, "1");
+              }
+              setServerRegion(remoteRegion);
+              try {
+                localStorage.setItem(
+                  STORAGE_SERVER_REGION,
+                  serverRegionStorageAlias(remoteRegion)
+                );
+              } catch {
+                // ignore
+              }
+            }
+          } else if (localRegion) {
+            localStorage.setItem(STORAGE_REGION_UI_MIGRATED, "1");
+            setServerRegion(localRegion);
+            saveUiState({ serverRegion: localRegion }).catch(() => {});
+          }
+
+          // Hydrate & migrate quickNotes from ui_state.json (preserving local game/weekly metadata)
+          const rawSavedNotes =
+            saved.quickNotes ?? saved.quick_notes ?? undefined;
+          const localNotes = loadLocalQuickNotes();
+          const localMetaById = new Map<string, QuickNoteItem>();
+          if (localNotes) {
+            for (const ln of localNotes) {
+              localMetaById.set(ln.id, ln);
+            }
+          }
+          const notesMigrated =
+            localStorage.getItem(STORAGE_NOTES_UI_MIGRATED) === "1";
+
+          const serializeQuickNotes = (list: QuickNoteItem[]) =>
+            list.map(({ id, text, done, game, weekly }) => ({
+              id,
+              text,
+              done,
+              ...(game ? { game } : {}),
+              ...(typeof weekly === "boolean" ? { weekly } : {}),
+            }));
+
+          const applyMondayWeeklyReset = (
+            list: QuickNoteItem[]
+          ): { next: QuickNoteItem[]; changed: boolean } => {
+            try {
+              const now = new Date();
+              const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+              const day = d.getDay();
+              d.setDate(d.getDate() + (day === 0 ? -6 : 1 - day));
+              const currentKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+              const weekStorageKey = "halcyon.widget.checklist.weekKey";
+              const prevKey = localStorage.getItem(weekStorageKey);
+              localStorage.setItem(weekStorageKey, currentKey);
+              if (prevKey && prevKey !== currentKey && list.some((it) => it.weekly && it.done)) {
+                return {
+                  next: list.map((it) => (it.weekly && it.done ? { ...it, done: false } : it)),
+                  changed: true,
+                };
+              }
+            } catch {
+              // ignore storage errors
+            }
+            return { next: list, changed: false };
+          };
+
+          if (Array.isArray(rawSavedNotes)) {
+            const sanitizedRemote = sanitizeQuickNotes(rawSavedNotes);
+            const isRustDefaultSeed =
+              sanitizedRemote.length === 2 &&
+              sanitizedRemote[0].id === "1" &&
+              sanitizedRemote[1].id === "2" &&
+              !sanitizedRemote[0].done &&
+              !sanitizedRemote[1].done &&
+              sanitizedRemote[0].text === "Check weekly bosses before Monday reset";
+
+            if (
+              !notesMigrated &&
+              localNotes &&
+              localNotes.length > 0 &&
+              (sanitizedRemote.length === 0 || isRustDefaultSeed)
+            ) {
+              localStorage.setItem(STORAGE_NOTES_UI_MIGRATED, "1");
+              const { next: finalNotes } = applyMondayWeeklyReset(localNotes);
+              setQuickNotes(finalNotes);
+              saveUiState({
+                quickNotes: serializeQuickNotes(finalNotes),
+              }).catch(() => {});
+            } else {
+              if (!notesMigrated) {
+                localStorage.setItem(STORAGE_NOTES_UI_MIGRATED, "1");
+              }
+              const mergedNotes = sanitizedRemote.map((item) => {
+                const localMeta = localMetaById.get(item.id);
+                const merged: QuickNoteItem = { ...item };
+                if (localMeta?.game && !merged.game) {
+                  merged.game = localMeta.game;
+                }
+                if (typeof localMeta?.weekly === "boolean" && merged.weekly === undefined) {
+                  merged.weekly = localMeta.weekly;
+                } else if (
+                  merged.weekly === undefined &&
+                  merged.id === "1" &&
+                  merged.text === "Check weekly bosses before Monday reset"
+                ) {
+                  merged.weekly = true;
+                }
+                return merged;
+              });
+              const { next: finalNotes, changed: weeklyChanged } =
+                applyMondayWeeklyReset(mergedNotes);
+              setQuickNotes(finalNotes);
+              try {
+                localStorage.setItem(
+                  STORAGE_QUICK_NOTES,
+                  JSON.stringify(finalNotes)
+                );
+              } catch {
+                // ignore
+              }
+              if (weeklyChanged) {
+                saveUiState({
+                  quickNotes: serializeQuickNotes(finalNotes),
+                }).catch(() => {});
+              }
+            }
+          } else if (!notesMigrated && localNotes && localNotes.length > 0) {
+            localStorage.setItem(STORAGE_NOTES_UI_MIGRATED, "1");
+            const { next: finalNotes } = applyMondayWeeklyReset(localNotes);
+            setQuickNotes(finalNotes);
+            saveUiState({
+              quickNotes: serializeQuickNotes(finalNotes),
+            }).catch(() => {});
+          }
         }
         uiStateHydratedRef.current = true;
       })
@@ -1044,10 +1344,26 @@ export default function App() {
         prefs,
         collapsedGroups,
         shortcuts,
+        serverRegion,
+        quickNotes: quickNotes.map(({ id, text, done, game, weekly }) => ({
+          id,
+          text,
+          done,
+          ...(game ? { game } : {}),
+          ...(typeof weekly === "boolean" ? { weekly } : {}),
+        })),
       }).catch(() => {});
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [overviewWidgets, enabledGames, prefs, collapsedGroups, shortcuts]);
+  }, [
+    overviewWidgets,
+    enabledGames,
+    prefs,
+    collapsedGroups,
+    shortcuts,
+    serverRegion,
+    quickNotes,
+  ]);
 
   const refreshData = useCallback(async () => {
     try {
@@ -2112,6 +2428,40 @@ export default function App() {
     }
   }, []);
 
+  const handleLaunchBotUpdater = useCallback(
+    async (game: GameId) => {
+      const meta = GAMES[game];
+      const method = prefs.botUpdateMethod;
+      const mirror =
+        prefs.botUpdateMirror === "custom"
+          ? prefs.customMirrorUrl
+          : prefs.botUpdateMirror;
+      const toastId = toast.loading(
+        method === "launcher"
+          ? `Launching ${meta.botName} updater...`
+          : `Updating ${meta.botName} silently via Git / GitHub...`
+      );
+      try {
+        const msg = await launchBotUpdater(game, method, mirror);
+        toast.success(msg, { id: toastId });
+        if (method === "silent") {
+          handleCheckUpdates();
+        }
+      } catch (err) {
+        toast.error(
+          typeof err === "string" ? err : `Could not update ${meta.botName}`,
+          { id: toastId }
+        );
+      }
+    },
+    [
+      prefs.botUpdateMethod,
+      prefs.botUpdateMirror,
+      prefs.customMirrorUrl,
+      handleCheckUpdates,
+    ]
+  );
+
   // Silent background check on launch if enabled so Titlebar pill appears automatically
   useEffect(() => {
     if (onboarded && prefs.checkUpdatesOnLaunch && updates === null && !checkingUpdates) {
@@ -3134,9 +3484,24 @@ export default function App() {
                 launchingGame={launchingGame}
                 stoppingGame={stoppingGame}
                 onRunRoutine={handleRunRoutine}
+                activeRoutineId={activeRoutineId}
+                onStopRoutine={handleStop}
+                serverRegion={serverRegion}
+                onServerRegionChange={handleServerRegionChange}
+                quickNotes={quickNotes}
+                onChangeQuickNotes={handleChangeQuickNotes}
+                autoClaimDailyCheckins={prefs.autoClaimDailyCheckins}
+                halcyonUpdateAvailable={
+                  halcyonUpdate?.update_available
+                    ? halcyonUpdate.latest_version
+                    : null
+                }
                 onOpenRoutines={() => setPage("routines")}
+                onOpenHistory={() => setPage("history")}
                 onOpenSettings={() => setPage("settings")}
                 onOpenUpdates={() => setPage("updates")}
+                onLaunchUpdater={handleLaunchBotUpdater}
+                onApplyLayoutPreset={handleApplyLayoutPreset}
                 onStop={handleStop}
                 onCleanup={handleCleanup}
                 onSelectGame={(id) => setPage(id)}

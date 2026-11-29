@@ -33,7 +33,9 @@ use crate::game_registry::{
     get_full_game_settings_sync, get_game_display_lang_sync, save_full_game_settings_sync,
     save_game_display_lang_sync,
 };
-use crate::hoyo_profile::{fetch_hoyo_character_detail_sync, fetch_hoyo_profile_sync};
+use crate::hoyo_profile::{
+    fetch_hoyo_character_detail_sync, fetch_hoyo_ledgers, fetch_hoyo_profile_sync,
+};
 use crate::hoyolab::{
     claim_hoyolab_checkin_sync, disconnect_hoyolab_sync, fetch_active_redeem_codes_sync,
     fetch_hoyolab_endgame_sync, fetch_hoyolab_notes_sync, get_hoyolab_checkin_status_sync,
@@ -67,6 +69,7 @@ use crate::setup_manager::{
     import_halcyon_backup_sync, install_dependency_sync, load_paths_config_sync,
     save_and_reload_paths_config_sync,
 };
+use crate::skport_nikke_profile::load_arknights_profile_cache;
 use crate::startup::CoreServices;
 use crate::ui_state::{query_remote_access_sync, set_tailscale_serve_sync};
 
@@ -568,7 +571,11 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
                 .ok_or_else(|| "Missing required argument: characterId".to_string())?;
             val_json(fetch_hoyo_character_detail_sync(&game, cid))
         }
+        "fetch_hoyo_ledgers" => to_json(fetch_hoyo_ledgers()),
         "fetch_arknights_profile" => val_json(fetch_arknights_profile_sync()),
+        "get_cached_arknights_profile" => {
+            val_json(load_arknights_profile_cache().map(|(_, profile)| profile))
+        }
         "fetch_endfield_profile" => val_json(fetch_endfield_profile_sync()),
         "fetch_nikke_profile" => val_json(fetch_nikke_profile_sync()),
         "fetch_nikke_character_detail" => {

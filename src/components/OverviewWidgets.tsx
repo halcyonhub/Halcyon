@@ -1,44 +1,80 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Gamepad2,
-  Sparkles,
-  Workflow,
-  Timer,
-  CheckCircle2,
-  ShieldCheck,
-  Image as ImageIcon,
-  History,
-  StickyNote,
-  Plus,
-  Check,
-  X,
-  Play,
-  Star,
-  RefreshCw,
+  Activity,
   ArrowUpRight,
-  RotateCcw,
-  Trash2,
+  BatteryCharging,
   CalendarCheck,
-  Trophy,
+  Camera,
+  Check,
+  CheckCircle2,
+  Coins,
+  Compass,
+  Crosshair,
+  Factory,
+  Gamepad2,
   Gift,
+  Hexagon,
+  History,
+  Image as ImageIcon,
+  Inbox,
+  Moon,
+  Orbit,
+  Play,
+  Plus,
+  Radar,
+  RefreshCw,
+  Repeat,
+  Rocket,
+  RotateCcw,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  Star,
+  StickyNote,
+  Target,
+  Timer,
+  Trash2,
+  Trophy,
+  Workflow,
+  X,
+  Zap,
+  type LucideIcon,
 } from "lucide-react";
 import { DitherTexture } from "./DitherTexture";
 import { SegmentedControl } from "./SegmentedControl";
 import { ThinkingOrb } from "./ThinkingOrb";
+import {
+  WidgetCalmState,
+  WidgetFrame,
+  formatEtaShort,
+  type WidgetConfigProps,
+  type WidgetSizeProps,
+} from "./widgets/WidgetPrimitives";
 import { getRoutineColor, getRoutineIconComponent } from "../lib/routineIcons";
 import type { GridWidgetItem } from "../lib/overviewGrid";
 import type {
   ArknightsNotesResponse,
   BotUpdateInfo,
   EndfieldNotesResponse,
+  EndgameModeEntry,
   EndgameSummaryResponse,
   EnvironmentScan,
+  GameRuntimeEntry,
   HoyolabCheckinStatus,
   HoyolabNotesResponse,
+  MorimensNotesResponse,
   RoutineDocument,
   RunHistoryResponse,
 } from "../lib/tauri";
-import { GAMES, GAME_LIST, cn, formatDuration, type GameId } from "../lib/utils";
+import {
+  AUTOMATED_GAME_LIST,
+  GAMES,
+  GAME_LIST,
+  cn,
+  formatDuration,
+  type GameId,
+} from "../lib/utils";
 
 export type OverviewWidgetId =
   | "game_genshin"
@@ -59,15 +95,29 @@ export type OverviewWidgetId =
   | "bot_health"
   | "captures"
   | "recent_runs"
-  | "quick_notes";
+  | "quick_notes"
+  | "action_queue"
+  | "launch_dock"
+  | "playtime_pulse"
+  | "daily_radar"
+  | "currency_ledger"
+  | "arknights_riic"
+  | "automation_ops"
+  | "live_screen";
 
 export type OverviewWidgetInstance = GridWidgetItem;
+
+export type WidgetCategory =
+  | "Game Cards"
+  | "Live Account"
+  | "Automation"
+  | "Desk & Timers";
 
 export interface WidgetCatalogEntry {
   id: OverviewWidgetId;
   title: string;
   description: string;
-  category: "Games & Stats" | "Automation" | "Utilities";
+  category: WidgetCategory;
   defaultW: number;
   defaultH: number;
   minW: number;
@@ -75,6 +125,7 @@ export interface WidgetCatalogEntry {
   minH: number;
   maxH: number;
   accent: string;
+  isNew?: boolean;
 }
 
 export const GAME_WIDGET_TO_ID: Partial<Record<OverviewWidgetId, GameId>> = {
@@ -98,11 +149,13 @@ export function gameIdToWidgetId(gameId: GameId): OverviewWidgetId {
 }
 
 export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
+  // Game Cards
   {
     id: "game_genshin",
     title: "Genshin Impact",
-    description: "BetterGI game widget with Braille art, HoYoLAB resin, last run status, and quick launch.",
-    category: "Games & Stats",
+    description:
+      "BetterGI game widget with Braille art, HoYoLAB resin, last run status, and quick launch.",
+    category: "Game Cards",
     defaultW: 2,
     defaultH: 1,
     minW: 2,
@@ -114,8 +167,9 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   {
     id: "game_hsr",
     title: "Honkai: Star Rail",
-    description: "March7thAssistant game widget with Braille art, Trailblaze Power, status, and quick launch.",
-    category: "Games & Stats",
+    description:
+      "March7thAssistant game widget with Braille art, Trailblaze Power, status, and quick launch.",
+    category: "Game Cards",
     defaultW: 2,
     defaultH: 1,
     minW: 2,
@@ -127,8 +181,9 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   {
     id: "game_zzz",
     title: "Zenless Zone Zero",
-    description: "OneDragon game widget with Braille art, Battery Charge, status, and quick launch.",
-    category: "Games & Stats",
+    description:
+      "OneDragon game widget with Braille art, Battery Charge, status, and quick launch.",
+    category: "Game Cards",
     defaultW: 2,
     defaultH: 1,
     minW: 2,
@@ -140,8 +195,9 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   {
     id: "game_endfield",
     title: "Arknights: Endfield",
-    description: "MaaEnd game widget with Braille art, SKPort Sanity, status, and quick launch.",
-    category: "Games & Stats",
+    description:
+      "MaaEnd game widget with Braille art, SKPort Sanity, status, and quick launch.",
+    category: "Game Cards",
     defaultW: 2,
     defaultH: 1,
     minW: 2,
@@ -153,8 +209,9 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   {
     id: "game_arknights",
     title: "Arknights",
-    description: "MAA game widget with Braille art, last run status, and quick launch.",
-    category: "Games & Stats",
+    description:
+      "MAA game widget with Braille art, live Sanity, RIIC base & recruitment status, and quick launch.",
+    category: "Game Cards",
     defaultW: 2,
     defaultH: 1,
     minW: 2,
@@ -166,8 +223,9 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   {
     id: "game_nikke",
     title: "Goddess of Victory: NIKKE",
-    description: "NIKKEAutoScript game widget with Braille art, last run status, and quick launch.",
-    category: "Games & Stats",
+    description:
+      "NIKKEAutoScript game widget with Braille art, last run status, and quick launch.",
+    category: "Game Cards",
     defaultW: 2,
     defaultH: 1,
     minW: 2,
@@ -179,8 +237,9 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   {
     id: "game_morimens",
     title: "Morimens",
-    description: "Launcher-only Morimens card with live Eremora Keeper summary and quick Play button.",
-    category: "Games & Stats",
+    description:
+      "Launcher-only Morimens card with live Eremora Keeper summary and quick Play button.",
+    category: "Game Cards",
     defaultW: 2,
     defaultH: 1,
     minW: 2,
@@ -189,11 +248,29 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxH: 2,
     accent: GAMES.Morimens.accent,
   },
+
+  // Live Account
+  {
+    id: "action_queue",
+    title: "Action queue",
+    description:
+      "Priority inbox for failed runs, near-cap stamina, unclaimed check-ins, rare recruitment tags, and expiring endgame.",
+    category: "Live Account",
+    defaultW: 6,
+    defaultH: 1,
+    minW: 3,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#d6b46a",
+    isNew: true,
+  },
   {
     id: "stamina_tracker",
     title: "Stamina, resin & sanity",
-    description: "Live Resin, Trailblaze Power, Battery Charge, and Endfield/Arknights Sanity progress bars with recovery timers.",
-    category: "Games & Stats",
+    description:
+      "Live Resin, Trailblaze Power, Battery Charge, and Endfield/Arknights Sanity progress bars with recovery timers.",
+    category: "Live Account",
     defaultW: 3,
     defaultH: 2,
     minW: 2,
@@ -205,8 +282,9 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   {
     id: "endgame_tracker",
     title: "Endgame & resets",
-    description: "Live Spiral Abyss, Imaginarium Theater, MoC, Pure Fiction, Apocalyptic Shadow, Shiyu, Deadly Assault & Annihilation clear progress and reset timers.",
-    category: "Games & Stats",
+    description:
+      "Live Spiral Abyss, Imaginarium Theater, MoC, Pure Fiction, Apocalyptic Shadow, Shiyu, Annihilation & Morimens challenge progress.",
+    category: "Live Account",
     defaultW: 3,
     defaultH: 2,
     minW: 2,
@@ -218,8 +296,9 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   {
     id: "daily_checkins",
     title: "Daily web check-ins",
-    description: "One-click HoYoLAB (Genshin, Star Rail, ZZZ) and SKPort (Endfield) daily attendance claims.",
-    category: "Games & Stats",
+    description:
+      "One-click HoYoLAB (Genshin, Star Rail, ZZZ) and SKPort (Endfield) daily attendance claims.",
+    category: "Live Account",
     defaultW: 3,
     defaultH: 1,
     minW: 2,
@@ -229,10 +308,70 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     accent: "#82be90",
   },
   {
+    id: "pity_tracker",
+    title: "Banner pity",
+    description:
+      "Live 5★ / S-Rank pity counts and 50/50 status synced from your local PC game webcache.",
+    category: "Live Account",
+    defaultW: 3,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#a696d6",
+  },
+  {
+    id: "daily_radar",
+    title: "Daily radar",
+    description:
+      "Passive timers and side chores across Genshin, Star Rail, ZZZ, Endfield, and Arknights.",
+    category: "Live Account",
+    defaultW: 3,
+    defaultH: 2,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 3,
+    accent: "#6db8ae",
+    isNew: true,
+  },
+  {
+    id: "currency_ledger",
+    title: "Currency ledger",
+    description:
+      "Monthly HoYoLAB income with pull equivalents alongside your Arknights and NIKKE currency stash.",
+    category: "Live Account",
+    defaultW: 3,
+    defaultH: 2,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#d6b46a",
+    isNew: true,
+  },
+  {
+    id: "arknights_riic",
+    title: "Arknights RIIC & recruit",
+    description:
+      "Live RIIC base drones, mastery training, operator fatigue, and all four public recruitment slots.",
+    category: "Live Account",
+    defaultW: 3,
+    defaultH: 2,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: GAMES.Arknights.accent,
+    isNew: true,
+  },
+  {
     id: "redeem_codes",
     title: "Redeem codes",
-    description: "Active livestream & promo codes with 1-click HoYoLAB redemption for Genshin, Star Rail, and ZZZ.",
-    category: "Utilities",
+    description:
+      "Active livestream & promo codes with 1-click HoYoLAB redemption for Genshin, Star Rail, and ZZZ.",
+    category: "Live Account",
     defaultW: 3,
     defaultH: 2,
     minW: 2,
@@ -241,23 +380,28 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxH: 3,
     accent: "#d6b46a",
   },
+
+  // Automation
   {
-    id: "pity_tracker",
-    title: "Banner pity",
-    description: "Live 5★ / S-Rank pity counts and 50/50 status synced from your local PC game webcache.",
-    category: "Games & Stats",
-    defaultW: 3,
+    id: "launch_dock",
+    title: "Quick launch",
+    description:
+      "Compact all-games command dock with live stamina readouts, session clocks, and instant Play / Run controls.",
+    category: "Automation",
+    defaultW: 6,
     defaultH: 1,
-    minW: 2,
+    minW: 3,
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#a696d6",
+    accent: "#75a3cf",
+    isNew: true,
   },
   {
     id: "quick_routines",
     title: "Quick routines",
-    description: "One-click launch cards for your saved Visual Routines and weekly presets.",
+    description:
+      "One-click launch cards for your saved Visual Routines and weekly presets.",
     category: "Automation",
     defaultW: 3,
     defaultH: 1,
@@ -268,52 +412,14 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     accent: "#a696d6",
   },
   {
-    id: "reset_countdowns",
-    title: "Server resets",
-    description: "Live countdowns to daily & weekly resets across Asia, America, and Europe servers.",
-    category: "Utilities",
-    defaultW: 3,
-    defaultH: 1,
-    minW: 2,
-    maxW: 6,
-    minH: 1,
-    maxH: 2,
-    accent: "#6db8ae",
-  },
-  {
     id: "today_progress",
     title: "Today's completion",
-    description: "At-a-glance daily completion ring, total automation time today, and per-game badges.",
-    category: "Games & Stats",
-    defaultW: 3,
-    defaultH: 1,
-    minW: 2,
-    maxW: 6,
-    minH: 1,
-    maxH: 2,
-    accent: "#82be90",
-  },
-  {
-    id: "bot_health",
-    title: "Bot health & updates",
-    description: "Checks installed bots, runner script availability, and pending bot updates.",
+    description:
+      "At-a-glance daily completion ring, total automation time today, and per-game badges.",
     category: "Automation",
     defaultW: 3,
     defaultH: 1,
     minW: 2,
-    maxW: 6,
-    minH: 1,
-    maxH: 2,
-    accent: "#d6b46a",
-  },
-  {
-    id: "captures",
-    title: "Latest completion captures",
-    description: "Most recent completion screenshots from Genshin, Star Rail, and ZZZ.",
-    category: "Games & Stats",
-    defaultW: 6,
-    defaultH: 1,
-    minW: 3,
     maxW: 6,
     minH: 1,
     maxH: 2,
@@ -322,7 +428,8 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
   {
     id: "recent_runs",
     title: "Recent runs",
-    description: "History feed of your latest daily & routine executions with instant log access.",
+    description:
+      "History feed of your latest daily & routine executions with instant log access.",
     category: "Automation",
     defaultW: 6,
     defaultH: 2,
@@ -333,10 +440,100 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     accent: "#9e9890",
   },
   {
+    id: "captures",
+    title: "Latest completion captures",
+    description:
+      "Most recent completion screenshots from all your automated games.",
+    category: "Automation",
+    defaultW: 6,
+    defaultH: 1,
+    minW: 3,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#82be90",
+  },
+  {
+    id: "bot_health",
+    title: "Bot health & updates",
+    description:
+      "Checks installed bots, runner script availability, and pending bot updates.",
+    category: "Automation",
+    defaultW: 3,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#d6b46a",
+  },
+  {
+    id: "automation_ops",
+    title: "Automation ops",
+    description:
+      "Live schedule status, Tailscale remote toggle, Discord quiet controls, stamina digest, and process cleanup.",
+    category: "Automation",
+    defaultW: 3,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#82be90",
+    isNew: true,
+  },
+  {
+    id: "live_screen",
+    title: "Live screen",
+    description:
+      "On-demand or timed desktop snapshot preview to check running bots locally or over Tailscale.",
+    category: "Automation",
+    defaultW: 3,
+    defaultH: 2,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 3,
+    accent: "#75a3cf",
+    isNew: true,
+  },
+
+  // Desk & Timers
+  {
+    id: "playtime_pulse",
+    title: "Playtime",
+    description:
+      "Live active session clocks, today / 7d / all-time playtime bars, and 7-day activity sparklines.",
+    category: "Desk & Timers",
+    defaultW: 3,
+    defaultH: 2,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#82be90",
+    isNew: true,
+  },
+  {
+    id: "reset_countdowns",
+    title: "Server resets",
+    description:
+      "Live countdowns to daily & weekly resets across Asia, America, and Europe servers.",
+    category: "Desk & Timers",
+    defaultW: 3,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: "#6db8ae",
+  },
+  {
     id: "quick_notes",
     title: "Farming checklist",
-    description: "Quick persistent checklist for domains, weekly bosses, and banner pull goals.",
-    category: "Utilities",
+    description:
+      "Quick persistent checklist for domains, weekly bosses, and banner pull goals.",
+    category: "Desk & Timers",
     defaultW: 3,
     defaultH: 1,
     minW: 2,
@@ -357,18 +554,29 @@ export const DEFAULT_OVERVIEW_WIDGETS: OverviewWidgetInstance[] = [
   { id: "recent_runs", x: 0, y: 3, w: 6, h: 2 },
 ];
 
-export function widgetIcon(id: OverviewWidgetId) {
+export function widgetIcon(
+  id: OverviewWidgetId | string,
+  _accent?: string
+): LucideIcon {
   switch (id) {
     case "game_genshin":
+      return Compass;
     case "game_hsr":
+      return Orbit;
     case "game_zzz":
+      return Zap;
     case "game_endfield":
+      return Hexagon;
     case "game_arknights":
+      return Crosshair;
     case "game_nikke":
+      return Target;
     case "game_morimens":
-      return Gamepad2;
+      return Moon;
+    case "action_queue":
+      return Inbox;
     case "stamina_tracker":
-      return Sparkles;
+      return BatteryCharging;
     case "endgame_tracker":
       return Trophy;
     case "daily_checkins":
@@ -377,6 +585,14 @@ export function widgetIcon(id: OverviewWidgetId) {
       return Gift;
     case "pity_tracker":
       return Sparkles;
+    case "daily_radar":
+      return Radar;
+    case "currency_ledger":
+      return Coins;
+    case "arknights_riic":
+      return Factory;
+    case "launch_dock":
+      return Rocket;
     case "quick_routines":
       return Workflow;
     case "reset_countdowns":
@@ -389,13 +605,21 @@ export function widgetIcon(id: OverviewWidgetId) {
       return ImageIcon;
     case "recent_runs":
       return History;
+    case "automation_ops":
+      return SlidersHorizontal;
+    case "live_screen":
+      return Camera;
+    case "playtime_pulse":
+      return Activity;
     case "quick_notes":
       return StickyNote;
+    default:
+      return Gamepad2;
   }
 }
 
 /* ===========================
-   INTUITIVE ADD WIDGET GALLERY MODAL
+   INTUITIVE ADD WIDGET GALLERY MODAL (Backwards-compatible)
 =========================== */
 
 interface AddWidgetModalProps {
@@ -415,7 +639,7 @@ export function AddWidgetModal({
   onResetDefaults,
   onClose,
 }: AddWidgetModalProps) {
-  const [cat, setCat] = useState<"All" | "Games & Stats" | "Automation" | "Utilities">("All");
+  const [cat, setCat] = useState<"All" | WidgetCategory>("All");
 
   useEffect(() => {
     if (!open) return;
@@ -440,7 +664,7 @@ export function AddWidgetModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="animate-modal-enter surface-card relative flex max-h-[82vh] w-full max-w-[680px] flex-col overflow-hidden rounded-2xl bg-[var(--bg-sidebar)] shadow-[var(--shadow-modal)]"
+        className="animate-modal-enter surface-card relative flex max-h-[82vh] w-full max-w-[740px] flex-col overflow-hidden rounded-2xl bg-[var(--bg-sidebar)] shadow-[var(--shadow-modal)]"
       >
         <DitherTexture
           variant="sidebar"
@@ -474,9 +698,10 @@ export function AddWidgetModal({
             variant="primary"
             options={[
               { id: "All", label: "All" },
-              { id: "Games & Stats", label: "Games & Stats" },
+              { id: "Game Cards", label: "Game Cards" },
+              { id: "Live Account", label: "Live Account" },
               { id: "Automation", label: "Automation" },
-              { id: "Utilities", label: "Utilities" },
+              { id: "Desk & Timers", label: "Desk & Timers" },
             ]}
           />
           <button
@@ -493,7 +718,7 @@ export function AddWidgetModal({
         <div className="flex-1 overflow-y-auto p-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {filtered.map((item) => {
-              const Icon = widgetIcon(item.id);
+              const Icon = widgetIcon(item.id, item.accent);
               const isAdded = activeSet.has(item.id);
               return (
                 <button
@@ -516,8 +741,15 @@ export function AddWidgetModal({
                         <Icon className="h-4 w-4" />
                       </span>
                       <div className="min-w-0">
-                        <div className="text-[13px] font-medium text-[var(--text-primary)] truncate">
-                          {item.title}
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+                            {item.title}
+                          </span>
+                          {item.isNew && (
+                            <span className="shrink-0 rounded-full bg-[var(--tone-info)]/14 px-1.5 py-0.25 text-[9.5px] font-medium text-[var(--tone-info)]">
+                              New
+                            </span>
+                          )}
                         </div>
                         <div className="mt-0.5 flex items-center gap-2 text-[10.5px] text-[var(--text-subtle)]">
                           <span>{item.category}</span>
@@ -564,187 +796,351 @@ export function AddWidgetModal({
 }
 
 /* ===========================
-   INDIVIDUAL NEW WIDGETS
+   1. STAMINA TRACKER WIDGET
 =========================== */
 
 function formatRecoveryEta(sec: number): string {
   if (sec <= 0) return "Full";
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);
-  return h > 0 ? `${h}h ${m}m to full` : `${m}m to full`;
+  if (h > 0) return `${h}h ${m}m to full`;
+  return m > 0 ? `${m}m to full` : "<1m to full";
 }
 
-export function StaminaTrackerWidget({
-  notes,
-  endfieldNotes,
-  arknightsNotes,
-  syncing,
-  onRefresh,
-  onOpenSettings,
-}: {
+export interface StaminaTrackerWidgetProps
+  extends WidgetSizeProps,
+    WidgetConfigProps {
   notes: HoyolabNotesResponse | null;
   endfieldNotes?: EndfieldNotesResponse | null;
   arknightsNotes?: ArknightsNotesResponse | null;
+  enabledGames?: GameId[];
   syncing: boolean;
   onRefresh: () => void;
   onOpenSettings: () => void;
-}) {
+  onSelectGame?: (g: GameId) => void;
+}
+
+export function StaminaTrackerWidget({
+  cols = 3,
+  rows = 2,
+  config,
+  notes,
+  endfieldNotes,
+  arknightsNotes,
+  enabledGames,
+  syncing,
+  onRefresh,
+  onOpenSettings,
+  onSelectGame,
+}: StaminaTrackerWidgetProps) {
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  // Reset live ETA drift whenever fresh data arrives
+  useEffect(() => {
+    setElapsedSec(0);
+  }, [
+    notes?.fetched_at,
+    endfieldNotes?.fetched_at,
+    arknightsNotes?.fetched_at,
+    notes?.genshin?.resin_recovery_time,
+    notes?.star_rail?.stamina_recover_time,
+    notes?.zzz?.energy_restore_sec,
+    endfieldNotes?.note?.sanity_recovery_sec,
+    arknightsNotes?.note?.ap_recovery_sec,
+  ]);
+
   const anyConnected = Boolean(
     notes?.connected || endfieldNotes?.connected || arknightsNotes?.connected
   );
-  if (!anyConnected) {
-    return (
-      <div className="surface-card rounded-xl p-4 flex flex-col justify-between h-full">
-        <div className="flex items-center justify-between">
-          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-            Stamina, resin &amp; sanity
-          </h3>
-        </div>
-        <div className="my-4 text-center">
-          <p className="text-[12px] text-[var(--text-muted)]">
-            Connect HoYoLAB, SKPort, or Yostar Passport in Settings to see live Resin, Trailblaze Power, Battery Charge, and Sanity here.
-          </p>
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="btn-press mt-2.5 inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--bg-hover)] px-3 text-[11.5px] text-[var(--text-primary)] hover:brightness-110"
-          >
-            <span>Open Integrations</span>
-            <ArrowUpRight className="h-3 w-3" />
-          </button>
-        </div>
-      </div>
-    );
-  }
 
-  const rows = [
-    notes?.genshin && {
-      id: "GenshinImpact" as GameId,
-      label: "Original Resin",
-      cur: notes.genshin.current_resin,
-      max: notes.genshin.max_resin,
-      eta: formatRecoveryEta(notes.genshin.resin_recovery_time),
-      extra: `${notes.genshin.finished_task_num}/${notes.genshin.total_task_num} tasks`,
-    },
-    notes?.star_rail && {
-      id: "StarRail" as GameId,
-      label: "Trailblaze Power",
-      cur: notes.star_rail.current_stamina,
-      max: notes.star_rail.max_stamina,
-      eta: formatRecoveryEta(notes.star_rail.stamina_recover_time),
-      extra: `${notes.star_rail.current_train_score}/${notes.star_rail.max_train_score} training`,
-    },
-    notes?.zzz && {
-      id: "ZenlessZoneZero" as GameId,
-      label: "Battery Charge",
-      cur: notes.zzz.energy_current,
-      max: notes.zzz.energy_max,
-      eta: formatRecoveryEta(notes.zzz.energy_restore_sec),
-      extra: `${notes.zzz.vitality_current}/${notes.zzz.vitality_max} daily`,
-    },
-    endfieldNotes?.note && {
-      id: "Endfield" as GameId,
-      label: "Sanity",
-      cur: endfieldNotes.note.current_sanity,
-      max: endfieldNotes.note.max_sanity,
-      eta: formatRecoveryEta(endfieldNotes.note.sanity_recovery_sec),
-      extra: `${endfieldNotes.note.daily_activation}/${endfieldNotes.note.max_daily_activation} daily`,
-    },
-    arknightsNotes?.note && {
-      id: "Arknights" as GameId,
-      label: "Sanity",
-      cur: arknightsNotes.note.current_ap,
-      max: arknightsNotes.note.max_ap,
-      eta: formatRecoveryEta(arknightsNotes.note.ap_recovery_sec),
-      extra:
-        arknightsNotes.note.recruit_finished > 0
-          ? `${arknightsNotes.note.recruit_finished} recruit ready`
-          : `Lv.${arknightsNotes.note.level}`,
-    },
-  ].filter(Boolean) as Array<{
-    id: GameId;
-    label: string;
-    cur: number;
-    max: number;
-    eta: string;
-    extra: string;
-  }>;
+  // Live 1-minute client-side tick decrementing remaining ETA seconds cleanly
+  useEffect(() => {
+    if (!anyConnected) return;
+    const id = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 60);
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [anyConnected]);
+
+  const sortMode = config?.sort === "game" ? "game" : "soonest";
+  const showExtras = config?.showExtras !== false;
+
+  const entries = useMemo(() => {
+    const enabledSet = enabledGames ? new Set(enabledGames) : null;
+    const list: Array<{
+      id: GameId;
+      order: number;
+      label: string;
+      cur: number;
+      max: number;
+      recoverySec: number;
+      extra: string;
+      extraHighlight: boolean;
+    }> = [];
+
+    if (notes?.genshin && (!enabledSet || enabledSet.has("GenshinImpact"))) {
+      const g = notes.genshin;
+      list.push({
+        id: "GenshinImpact",
+        order: 0,
+        label: "Original Resin",
+        cur: g.current_resin,
+        max: g.max_resin,
+        recoverySec: Math.max(0, g.resin_recovery_time - elapsedSec),
+        extra: g.transformer_ready
+          ? "Transformer ready"
+          : `${g.finished_task_num}/${g.total_task_num} tasks`,
+        extraHighlight: Boolean(g.transformer_ready),
+      });
+    }
+
+    if (notes?.star_rail && (!enabledSet || enabledSet.has("StarRail"))) {
+      const h = notes.star_rail;
+      const hasReserve = h.current_reserve_stamina > 0;
+      list.push({
+        id: "StarRail",
+        order: 1,
+        label: "Trailblaze Power",
+        cur: h.current_stamina,
+        max: h.max_stamina,
+        recoverySec: Math.max(0, h.stamina_recover_time - elapsedSec),
+        extra: hasReserve
+          ? `+${h.current_reserve_stamina} reserve`
+          : `${h.current_train_score}/${h.max_train_score} training`,
+        extraHighlight: h.current_reserve_stamina >= 240,
+      });
+    }
+
+    if (notes?.zzz && (!enabledSet || enabledSet.has("ZenlessZoneZero"))) {
+      const z = notes.zzz;
+      list.push({
+        id: "ZenlessZoneZero",
+        order: 2,
+        label: "Battery Charge",
+        cur: z.energy_current,
+        max: z.energy_max,
+        recoverySec: Math.max(0, z.energy_restore_sec - elapsedSec),
+        extra: `${z.vitality_current}/${z.vitality_max} daily`,
+        extraHighlight: false,
+      });
+    }
+
+    if (endfieldNotes?.note && (!enabledSet || enabledSet.has("Endfield"))) {
+      const e = endfieldNotes.note;
+      list.push({
+        id: "Endfield",
+        order: 3,
+        label: "Sanity",
+        cur: e.current_sanity,
+        max: e.max_sanity,
+        recoverySec: Math.max(0, e.sanity_recovery_sec - elapsedSec),
+        extra: `${e.daily_activation}/${e.max_daily_activation} daily`,
+        extraHighlight: false,
+      });
+    }
+
+    if (arknightsNotes?.note && (!enabledSet || enabledSet.has("Arknights"))) {
+      const a = arknightsNotes.note;
+      const rareTag = Boolean(a.recruit_has_top_op || a.recruit_has_senior_op);
+      list.push({
+        id: "Arknights",
+        order: 4,
+        label: "Sanity",
+        cur: a.current_ap,
+        max: a.max_ap,
+        recoverySec: Math.max(0, a.ap_recovery_sec - elapsedSec),
+        extra: a.recruit_has_top_op
+          ? "Top Op tag"
+          : a.recruit_has_senior_op
+          ? "Senior Op tag"
+          : a.recruit_finished > 0
+          ? `${a.recruit_finished} recruit ready`
+          : `Lv.${a.level}`,
+        extraHighlight: rareTag,
+      });
+    }
+
+    if (sortMode === "soonest") {
+      list.sort((a, b) => {
+        if (a.recoverySec !== b.recoverySec) {
+          return a.recoverySec - b.recoverySec;
+        }
+        const aPct = a.cur / Math.max(1, a.max);
+        const bPct = b.cur / Math.max(1, b.max);
+        if (aPct !== bPct) return bPct - aPct;
+        return a.order - b.order;
+      });
+    } else {
+      list.sort((a, b) => a.order - b.order);
+    }
+
+    return list;
+  }, [notes, endfieldNotes, arknightsNotes, enabledGames, elapsedSec, sortMode]);
+
+  const twoCol = cols >= 4 && entries.length > 1;
+  const compact = rows === 1;
 
   return (
-    <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
-      <div className="flex items-center justify-between mb-3 shrink-0">
-        <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-          Stamina, resin &amp; sanity
-        </h3>
-        <button
-          type="button"
-          onClick={onRefresh}
-          disabled={syncing}
-          title="Refresh HoYoLAB notes"
-          className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+    <WidgetFrame
+      title="Stamina, resin & sanity"
+      icon={<BatteryCharging />}
+      actions={
+        anyConnected ? (
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={syncing}
+            title="Refresh stamina & notes"
+            aria-label="Refresh stamina & notes"
+            className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+          >
+            <RefreshCw className={cn("h-3 w-3", syncing ? "animate-spin" : "")} />
+          </button>
+        ) : null
+      }
+    >
+      {!anyConnected ? (
+        <WidgetCalmState
+          title="No game accounts linked"
+          subtitle="Connect HoYoLAB, SKPort, or Yostar Passport in Settings to see live Resin, Trailblaze Power, Battery Charge, and Sanity."
+          action={
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="btn-press inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <span>Open Integrations</span>
+              <ArrowUpRight className="h-3 w-3" />
+            </button>
+          }
+        />
+      ) : entries.length === 0 ? (
+        <WidgetCalmState
+          title="No stamina sources active"
+          subtitle="Enable a linked game or refresh notes to see recovery timers."
+        />
+      ) : (
+        <div
+          className={cn(
+            "flex-1 min-h-0 overflow-y-auto pr-0.5",
+            twoCol
+              ? cn("grid grid-cols-2 content-start gap-x-4", compact ? "gap-y-1.5" : "gap-y-2.5")
+              : compact
+              ? "space-y-1.5"
+              : "space-y-2"
+          )}
         >
-          <RefreshCw className={cn("h-3 w-3", syncing ? "animate-spin" : "")} />
-        </button>
-      </div>
+          {entries.map((r) => {
+            const meta = GAMES[r.id];
+            const pct = Math.min(100, Math.round((r.cur / Math.max(1, r.max)) * 100));
+            const isFull = r.cur >= r.max || r.recoverySec <= 0;
+            const isNearCap = pct >= 85 || isFull;
+            const eta = formatRecoveryEta(r.recoverySec);
 
-      <div className="space-y-2 flex-1 overflow-y-auto pr-0.5">
-        {rows.map((r) => {
-          const meta = GAMES[r.id];
-          const pct = Math.min(100, Math.round((r.cur / Math.max(1, r.max)) * 100));
-          return (
-            <div key={r.id}>
-              <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                <span className="flex items-center gap-1.5 font-medium text-[var(--text-primary)] min-w-0">
-                  <span
-                    className="h-1.5 w-1.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: meta.accent }}
+            const inner = (
+              <>
+                <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                  <span className="flex items-center gap-1.5 font-medium text-[var(--text-primary)] min-w-0">
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: meta.accent }}
+                    />
+                    <span className="truncate">{meta.shortName}</span>
+                    {showExtras && (
+                      <span
+                        className={cn(
+                          "tabular-nums-ui text-[10.5px] font-normal truncate",
+                          r.extraHighlight
+                            ? "text-[var(--tone-warning)]"
+                            : "text-[var(--text-subtle)]"
+                        )}
+                      >
+                        {r.extra}
+                      </span>
+                    )}
+                  </span>
+                  <span className="tabular-nums-ui inline-flex shrink-0 items-baseline gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                    <span
+                      className={cn(
+                        "font-medium",
+                        isNearCap ? "text-[var(--tone-warning)]" : "text-[var(--text-primary)]"
+                      )}
+                    >
+                      {r.cur}/{r.max}
+                    </span>
+                    <span
+                      className={cn(
+                        "text-[10px]",
+                        isFull
+                          ? "font-medium text-[var(--tone-warning)]"
+                          : "text-[var(--text-subtle)]"
+                      )}
+                    >
+                      {compact && !isFull ? formatEtaShort(r.recoverySec) : eta}
+                    </span>
+                  </span>
+                </div>
+                <div className="relative mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-sidebar)]">
+                  <div
+                    className="h-full rounded-full transition-[width] duration-300"
+                    style={{ width: `${pct}%`, backgroundColor: meta.accent }}
                   />
-                  <span className="truncate">{meta.shortName}</span>
-                  <span className="tabular-nums-ui text-[10.5px] font-normal text-[var(--text-subtle)] truncate">
-                    {r.extra}
-                  </span>
-                </span>
-                <span className="tabular-nums-ui shrink-0 text-[11px] text-[var(--text-secondary)]">
-                  <span className="font-medium">{r.cur}/{r.max}</span>
-                  <span className="ml-1.5 text-[10px] text-[var(--text-subtle)]">
-                    {r.eta}
-                  </span>
-                </span>
+                </div>
+              </>
+            );
+
+            return onSelectGame ? (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => onSelectGame(r.id)}
+                className="row-interactive block w-full rounded-md px-1.5 py-1 text-left"
+              >
+                {inner}
+              </button>
+            ) : (
+              <div key={r.id} className="px-0.5 py-0.5">
+                {inner}
               </div>
-              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-sidebar)]">
-                <div
-                  className="h-full rounded-full transition-[width] duration-300"
-                  style={{ width: `${pct}%`, backgroundColor: meta.accent }}
-                />
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </div>
+            );
+          })}
+        </div>
+      )}
+    </WidgetFrame>
   );
 }
 
-export function QuickRoutinesWidget({
-  routines,
-  isRunning,
-  onRunRoutine,
-  onOpenRoutines,
-}: {
+/* ===========================
+   2. QUICK ROUTINES WIDGET
+=========================== */
+
+export interface QuickRoutinesWidgetProps
+  extends WidgetSizeProps,
+    WidgetConfigProps {
   routines: RoutineDocument[];
   isRunning: boolean;
+  activeRoutineId?: string | null;
   onRunRoutine: (id: string) => void;
+  onStopRoutine?: () => void;
   onOpenRoutines: () => void;
-}) {
+}
+
+export function QuickRoutinesWidget({
+  cols = 3,
+  routines,
+  isRunning,
+  activeRoutineId,
+  onRunRoutine,
+  onStopRoutine,
+  onOpenRoutines,
+}: QuickRoutinesWidgetProps) {
+  const twoCol = cols >= 4 && routines.length > 1;
+
   return (
-    <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
-      <div className="flex items-center justify-between mb-2 shrink-0">
-        <div className="flex items-center gap-2">
-          <Workflow className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-            Quick routines
-          </h3>
-        </div>
+    <WidgetFrame
+      title="Quick routines"
+      icon={<Workflow />}
+      actions={
         <button
           type="button"
           onClick={onOpenRoutines}
@@ -753,82 +1149,179 @@ export function QuickRoutinesWidget({
           <span>Open builder</span>
           <ArrowUpRight className="h-3 w-3" />
         </button>
-      </div>
-
-      {/* Flattened rows directly inside container — no nested bordered cards */}
-      <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)] -mx-1.5">
-        {routines.slice(0, 4).map((r) => {
-          const trig = r.nodes.find((n) => n.type === "trigger");
-          const mode = (trig?.data?.mode as string) || "manual";
-          const time = (trig?.data?.time as string) || "04:00";
-          const gameCount = r.nodes.filter((n) => n.type === "game").length;
-          const RIcon = getRoutineIconComponent(r.icon);
-          const rColor = getRoutineColor(r.color);
-          return (
-            <div
-              key={r.id}
-              className="flex items-center justify-between gap-2 rounded-lg px-2 py-2 transition-colors hover:bg-[var(--bg-hover)]/65"
+      }
+    >
+      {routines.length === 0 ? (
+        <WidgetCalmState
+          title="No routines saved"
+          subtitle="Chain dailies, claims, and power actions in the visual routine builder."
+          action={
+            <button
+              type="button"
+              onClick={onOpenRoutines}
+              className="btn-press inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-                  style={{
-                    backgroundColor: `${rColor}1a`,
-                    color: rColor,
-                  }}
-                >
-                  <RIcon className="h-3.5 w-3.5" />
-                </span>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
-                      {r.name}
-                    </span>
-                    {r.isDefault && (
-                      <Star className="h-3 w-3 shrink-0 text-[var(--tone-warning)] fill-[var(--tone-warning)]" />
-                    )}
-                  </div>
-                  <div className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-                    {gameCount} game{gameCount === 1 ? "" : "s"},{" "}
-                    {mode === "manual"
-                      ? "manual"
-                      : mode === "logon"
-                      ? "at sign-in"
-                      : `daily at ${time}`}
+              <span>Open builder</span>
+              <ArrowUpRight className="h-3 w-3" />
+            </button>
+          }
+        />
+      ) : (
+        <div
+          className={cn(
+            "flex-1 min-h-0 overflow-y-auto -mx-1.5 px-1.5 pr-1",
+            twoCol
+              ? "grid grid-cols-2 content-start gap-x-3"
+              : "divide-y divide-[var(--border-subtle)]"
+          )}
+        >
+          {routines.map((r) => {
+            const trig = r.nodes.find((n) => n.type === "trigger");
+            const mode = (trig?.data?.mode as string) || "manual";
+            const time = (trig?.data?.time as string) || "04:00";
+            const RIcon = getRoutineIconComponent(r.icon);
+            const rColor = getRoutineColor(r.color);
+            const isActive = Boolean(activeRoutineId && activeRoutineId === r.id);
+
+            const routineGames: GameId[] = [];
+            for (const node of r.nodes) {
+              if (node.type !== "game") continue;
+              const gid = (node.data?.gameId ?? node.data?.game) as
+                | GameId
+                | undefined;
+              if (gid && gid in GAMES && !routineGames.includes(gid)) {
+                routineGames.push(gid);
+              }
+            }
+
+            const scheduleText =
+              mode === "manual"
+                ? "Manual"
+                : mode === "logon"
+                ? "At sign-in"
+                : `Daily ${time}`;
+
+            return (
+              <div
+                key={r.id}
+                className={cn(
+                  "row-interactive flex items-center justify-between gap-2 rounded-lg px-2 py-2",
+                  twoCol ? "border-b border-[var(--border-subtle)]" : ""
+                )}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                    style={{
+                      backgroundColor: `${rColor}1a`,
+                      color: rColor,
+                    }}
+                  >
+                    <RIcon className="h-3.5 w-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                        {r.name}
+                      </span>
+                      {r.isDefault && (
+                        <Star className="h-3 w-3 shrink-0 text-[var(--tone-warning)] fill-[var(--tone-warning)]" />
+                      )}
+                    </div>
+                    <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-subtle)]">
+                      {routineGames.length > 0 && (
+                        <span
+                          className="inline-flex items-center gap-1 shrink-0"
+                          title={routineGames
+                            .map((gid) => GAMES[gid].shortName)
+                            .join(", ")}
+                        >
+                          {routineGames.map((gid) => (
+                            <span
+                              key={gid}
+                              className="h-1.5 w-1.5 rounded-full"
+                              style={{ backgroundColor: GAMES[gid].accent }}
+                            />
+                          ))}
+                        </span>
+                      )}
+                      <span className="tabular-nums-ui truncate">
+                        {scheduleText}
+                      </span>
+                    </div>
                   </div>
                 </div>
+
+                {isActive ? (
+                  onStopRoutine ? (
+                    <button
+                      type="button"
+                      onClick={onStopRoutine}
+                      className="btn-press inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] px-2.5 text-[11.5px] font-medium text-[var(--danger-text)] hover:bg-[var(--danger-hover)]"
+                    >
+                      <Square className="h-2.5 w-2.5 fill-current" />
+                      <span>Stop</span>
+                    </button>
+                  ) : (
+                    <span className="inline-flex h-6 shrink-0 items-center rounded-full bg-[var(--tone-info)]/14 px-2 text-[10.5px] font-medium text-[var(--tone-info)]">
+                      Running
+                    </span>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isRunning}
+                    onClick={() => onRunRoutine(r.id)}
+                    className="btn-press inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-[var(--bg-elevated)] pl-2 pr-2.5 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                  >
+                    <Play className="h-2.5 w-2.5 translate-x-[0.5px] fill-current" />
+                    <span>Run</span>
+                  </button>
+                )}
               </div>
-              <button
-                type="button"
-                disabled={isRunning}
-                onClick={() => onRunRoutine(r.id)}
-                className="btn-press inline-flex h-7 items-center gap-1 rounded-md bg-[var(--bg-elevated)] pl-2 pr-2.5 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
-              >
-                <Play className="h-2.5 w-2.5 translate-x-[0.5px] fill-current" />
-                <span>Run</span>
-              </button>
-            </div>
-          );
-        })}
-      </div>
-    </div>
+            );
+          })}
+        </div>
+      )}
+    </WidgetFrame>
   );
 }
 
-const SERVER_OFFSETS: Record<string, { label: string; utcOffsetHours: number }> = {
-  asia: { label: "Asia / SAR", utcOffsetHours: 8 },
-  america: { label: "America", utcOffsetHours: -5 },
-  europe: { label: "Europe", utcOffsetHours: 1 },
+/* ===========================
+   3. SERVER RESET COUNTDOWNS WIDGET
+=========================== */
+
+export type ServerRegionKey = "Asia" | "NA" | "EU";
+
+const SERVER_OFFSETS: Record<
+  ServerRegionKey,
+  { label: string; utcOffsetHours: number; storageAlias: string }
+> = {
+  Asia: { label: "Asia / SAR", utcOffsetHours: 8, storageAlias: "asia" },
+  NA: { label: "America", utcOffsetHours: -5, storageAlias: "america" },
+  EU: { label: "Europe", utcOffsetHours: 1, storageAlias: "europe" },
 };
 
-function computeResetRemaining(utcOffsetHours: number) {
-  // HoYo daily reset is 04:00 server time; weekly reset is Monday 04:00 server time
+function parseServerRegion(raw: string | null | undefined): ServerRegionKey {
+  if (raw === "NA" || raw === "america") return "NA";
+  if (raw === "EU" || raw === "europe") return "EU";
+  return "Asia";
+}
+
+function formatLocalClockShort(date: Date): string {
+  return date.toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function computeResetRemaining(utcOffsetHours: number, resetHour = 4) {
   const nowMs = Date.now();
   const offsetMs = utcOffsetHours * 3600 * 1000;
   const serverNow = new Date(nowMs + offsetMs);
 
   const nextDaily = new Date(serverNow);
-  nextDaily.setUTCHours(4, 0, 0, 0);
+  nextDaily.setUTCHours(resetHour, 0, 0, 0);
   if (nextDaily.getTime() <= serverNow.getTime()) {
     nextDaily.setUTCDate(nextDaily.getUTCDate() + 1);
   }
@@ -836,8 +1329,9 @@ function computeResetRemaining(utcOffsetHours: number) {
     0,
     Math.floor((nextDaily.getTime() - serverNow.getTime()) / 1000)
   );
+  const dailyUtcDate = new Date(nextDaily.getTime() - offsetMs);
 
-  // Weekly: Monday (1) 04:00 server time
+  // Weekly: Monday (1) at resetHour server time
   const nextWeekly = new Date(nextDaily);
   const dow = nextWeekly.getUTCDay(); // 0=Sun, 1=Mon
   const daysToMon = (8 - dow) % 7;
@@ -848,6 +1342,7 @@ function computeResetRemaining(utcOffsetHours: number) {
     0,
     Math.floor((nextWeekly.getTime() - serverNow.getTime()) / 1000)
   );
+  const weeklyUtcDate = new Date(nextWeekly.getTime() - offsetMs);
 
   const fmtHms = (s: number) => {
     const h = Math.floor(s / 3600);
@@ -860,7 +1355,10 @@ function computeResetRemaining(utcOffsetHours: number) {
 
   return {
     daily: fmtHms(dailyDiffSec),
+    dailySec: dailyDiffSec,
+    dailyLocal: `${formatLocalClockShort(dailyUtcDate)} local`,
     weekly: `${wDays}d ${wHours}h`,
+    weeklyLocal: `${weeklyUtcDate.toLocaleDateString(undefined, { weekday: "short" })} ${formatLocalClockShort(weeklyUtcDate)}`,
   };
 }
 
@@ -928,12 +1426,22 @@ export function RollingCounter({
   );
 }
 
-export function ResetCountdownsWidget() {
-  const [region, setRegion] = useState<"asia" | "america" | "europe">(() => {
-    const saved = localStorage.getItem("halcyon.widget.serverRegion");
-    if (saved === "asia" || saved === "america" || saved === "europe") return saved;
-    return "asia";
-  });
+export interface ResetCountdownsWidgetProps
+  extends WidgetSizeProps,
+    WidgetConfigProps {
+  serverRegion?: ServerRegionKey;
+  onServerRegionChange?: (r: ServerRegionKey) => void;
+}
+
+export function ResetCountdownsWidget({
+  cols = 3,
+  rows = 1,
+  serverRegion,
+  onServerRegionChange,
+}: ResetCountdownsWidgetProps = {}) {
+  const [localRegion, setLocalRegion] = useState<ServerRegionKey>(() =>
+    parseServerRegion(localStorage.getItem("halcyon.widget.serverRegion"))
+  );
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
@@ -942,74 +1450,181 @@ export function ResetCountdownsWidget() {
   }, []);
 
   void tick;
-  const info = SERVER_OFFSETS[region];
-  const { daily, weekly } = computeResetRemaining(info.utcOffsetHours);
+  const activeRegion = serverRegion ?? localRegion;
+  const info = SERVER_OFFSETS[activeRegion];
+  const { daily, dailyLocal, weekly, weeklyLocal } = computeResetRemaining(
+    info.utcOffsetHours,
+    4
+  );
+
+  const handleRegionChange = (next: ServerRegionKey) => {
+    setLocalRegion(next);
+    try {
+      localStorage.setItem(
+        "halcyon.widget.serverRegion",
+        SERVER_OFFSETS[next].storageAlias
+      );
+    } catch {
+      // ignore storage errors
+    }
+    onServerRegionChange?.(next);
+  };
+
+  const narrow = cols <= 2;
+  const showSecondary = rows >= 2;
+  const akReset = showSecondary ? computeResetRemaining(-7, 4) : null;
+  const nikkeReset = showSecondary ? computeResetRemaining(9, 5) : null;
 
   return (
-    <div className="surface-card rounded-xl p-4 h-full flex flex-col justify-between">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Timer className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-            Server resets
-          </h3>
-        </div>
+    <WidgetFrame
+      title="Server resets"
+      icon={<Timer />}
+      actions={
         <SegmentedControl
           size="sm"
-          value={region}
-          onChange={(r) => {
-            setRegion(r);
-            localStorage.setItem("halcyon.widget.serverRegion", r);
-          }}
+          value={activeRegion}
+          onChange={handleRegionChange}
           options={[
-            { id: "asia", label: "Asia" },
-            { id: "america", label: "NA" },
-            { id: "europe", label: "EU" },
+            { id: "Asia", label: "Asia" },
+            { id: "NA", label: "NA" },
+            { id: "EU", label: "EU" },
           ]}
         />
-      </div>
-
-      {/* Flattened 2-column split separated by a quiet divider — no nested bordered boxes */}
-      <div className="my-2 grid grid-cols-2 divide-x divide-[var(--border-hairline)] rounded-lg bg-[var(--bg-sidebar)]/70 py-3">
-        <div className="px-3.5">
+      }
+      bodyClassName="justify-between gap-2 overflow-y-auto"
+    >
+      {/* Flattened split separated by a quiet hairline — stacks cleanly at 2 cols */}
+      <div
+        className={cn(
+          "rounded-lg bg-[var(--bg-sidebar)]/70",
+          narrow
+            ? "grid grid-cols-1 divide-y divide-[var(--border-hairline)] py-1.5"
+            : "grid grid-cols-2 divide-x divide-[var(--border-hairline)] py-2.5"
+        )}
+      >
+        <div className={cn(narrow ? "px-3 py-1.5" : "px-3.5")}>
           <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
             <span>Daily reset</span>
-            <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
+            <span className="font-mono-tech text-[10px] text-[var(--text-subtle)]">
               04:00
             </span>
           </div>
-          <div className="mt-1 text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+          <div
+            className={cn(
+              "mt-0.5 font-semibold tracking-[-0.02em] text-[var(--text-primary)]",
+              narrow ? "text-[17px]" : "text-[20px]"
+            )}
+          >
             <RollingCounter value={daily} />
           </div>
+          <div className="tabular-nums-ui mt-0.5 text-[10.5px] text-[var(--text-subtle)]">
+            {dailyLocal}
+          </div>
         </div>
-        <div className="px-3.5">
+
+        <div className={cn(narrow ? "px-3 py-1.5" : "px-3.5")}>
           <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
             <span>Weekly reset</span>
-            <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
+            <span className="font-mono-tech text-[10px] text-[var(--text-subtle)]">
               Mon
             </span>
           </div>
-          <div className="mt-1 text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+          <div
+            className={cn(
+              "mt-0.5 font-semibold tracking-[-0.02em] text-[var(--text-primary)]",
+              narrow ? "text-[17px]" : "text-[20px]"
+            )}
+          >
             <RollingCounter value={weekly} />
+          </div>
+          <div className="tabular-nums-ui mt-0.5 text-[10.5px] text-[var(--text-subtle)]">
+            {weeklyLocal}
           </div>
         </div>
       </div>
 
-      <div className="text-[11px] text-[var(--text-subtle)]">
-        {info.label} servers — Genshin, Star Rail, ZZZ, Endfield
-        {region === "asia" ? " (NIKKE matches)" : ""}
+      {showSecondary && akReset && nikkeReset && (
+        <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-hairline)] pt-1.5">
+          {[
+            {
+              game: GAMES.Arknights,
+              label: "Arknights (EN)",
+              tz: "UTC-7",
+              reset: akReset,
+            },
+            {
+              game: GAMES.Nikke,
+              label: "NIKKE",
+              tz: "UTC+9",
+              reset: nikkeReset,
+            },
+          ].map((sec) => (
+            <div
+              key={sec.game.id}
+              className="flex items-center justify-between gap-2 py-1.5 text-[11.5px]"
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: sec.game.accent }}
+                />
+                <span className="truncate font-medium text-[var(--text-secondary)]">
+                  {sec.label}
+                </span>
+                <span className="font-mono-tech text-[10px] text-[var(--text-subtle)]">
+                  {sec.tz}
+                </span>
+              </span>
+              <span className="tabular-nums-ui shrink-0 text-[11px] text-[var(--text-secondary)]">
+                <span className="font-medium text-[var(--text-primary)]">
+                  {formatEtaShort(sec.reset.dailySec)}
+                </span>
+                <span className="ml-1.5 text-[10px] text-[var(--text-subtle)]">
+                  {sec.reset.dailyLocal}
+                </span>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="truncate text-[10.5px] text-[var(--text-subtle)]">
+        {info.label} — Genshin, Star Rail, ZZZ, Endfield
+        {activeRegion === "Asia" ? " (NIKKE matches)" : ""}
       </div>
-    </div>
+    </WidgetFrame>
   );
 }
 
-export function TodayProgressWidget({
-  enabledGames,
-  history,
-}: {
+/* ===========================
+   4. TODAY'S COMPLETION WIDGET
+=========================== */
+
+export interface TodayProgressWidgetProps
+  extends WidgetSizeProps,
+    WidgetConfigProps {
   enabledGames: GameId[];
   history: RunHistoryResponse;
-}) {
+  hoyolabNotes?: HoyolabNotesResponse | null;
+  endfieldNotes?: EndfieldNotesResponse | null;
+  gameRuntime?: Record<string, GameRuntimeEntry>;
+  onRunGame?: (g: GameId) => void;
+  onRunRemaining?: (games: GameId[]) => void;
+  onSelectGame?: (g: GameId) => void;
+}
+
+export function TodayProgressWidget({
+  cols = 3,
+  rows = 1,
+  enabledGames,
+  history,
+  hoyolabNotes,
+  endfieldNotes,
+  gameRuntime,
+  onRunGame,
+  onRunRemaining,
+  onSelectGame,
+}: TodayProgressWidgetProps) {
   const now = new Date();
   const isToday = (iso?: string | null) => {
     if (!iso) return false;
@@ -1033,262 +1648,691 @@ export function TodayProgressWidget({
     }
   }
 
-  const activeList = GAME_LIST.filter((g) => enabledGames.includes(g.id));
-  const doneCount = activeList.filter((g) => todayMap[g.id]?.ok).length;
-  const totalSec = Object.values(todayMap).reduce((s, x) => s + (x?.sec ?? 0), 0);
+  // Merge live HoYoLAB / SKPort completion signals so manual clears count as Done
+  const isManualDailyDone = (id: GameId): boolean => {
+    if (id === "GenshinImpact" && hoyolabNotes?.genshin) {
+      const g = hoyolabNotes.genshin;
+      return g.total_task_num > 0 && g.finished_task_num >= g.total_task_num;
+    }
+    if (id === "StarRail" && hoyolabNotes?.star_rail) {
+      const h = hoyolabNotes.star_rail;
+      return h.max_train_score > 0 && h.current_train_score >= h.max_train_score;
+    }
+    if (id === "ZenlessZoneZero" && hoyolabNotes?.zzz) {
+      const z = hoyolabNotes.zzz;
+      return z.vitality_max > 0 && z.vitality_current >= z.vitality_max;
+    }
+    if (id === "Endfield" && endfieldNotes?.note) {
+      const e = endfieldNotes.note;
+      return (
+        e.max_daily_activation > 0 &&
+        e.daily_activation >= e.max_daily_activation
+      );
+    }
+    return false;
+  };
+
+  // Exclude launcherOnly games (Morimens) from the bot denominator
+  const automatedList = AUTOMATED_GAME_LIST.filter((g) =>
+    enabledGames.includes(g.id)
+  );
+  const items = automatedList.map((g) => {
+    const run = todayMap[g.id];
+    const manualDone = isManualDailyDone(g.id);
+    const done = Boolean(run?.ok || manualDone);
+    const check = Boolean(!done && run && !run.ok);
+    return { meta: g, done, check, manualDone: !run?.ok && manualDone };
+  });
+
+  const doneCount = items.filter((i) => i.done).length;
+  const pendingGames = items.filter((i) => !i.done).map((i) => i.meta.id);
+  const totalSec = Object.values(todayMap).reduce(
+    (s, x) => s + (x?.sec ?? 0),
+    0
+  );
   const pct =
-    activeList.length > 0 ? Math.round((doneCount / activeList.length) * 100) : 0;
+    items.length > 0 ? Math.round((doneCount / items.length) * 100) : 0;
+
+  const morimensPlayedToday = Boolean(
+    enabledGames.includes("Morimens") &&
+      ((gameRuntime?.Morimens?.today_seconds ?? 0) > 0 ||
+        gameRuntime?.Morimens?.running)
+  );
+
+  const compactGrid = rows === 1 || cols >= 4;
 
   return (
-    <div className="surface-card rounded-xl p-4 h-full flex flex-col justify-between">
-      <div className="flex items-center justify-between mb-2">
-        <div className="flex items-center gap-2">
-          <CheckCircle2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-            Today&apos;s completion
-          </h3>
-        </div>
-        <span className="tabular-nums-ui text-[11.5px] text-[var(--text-muted)]">
-          {totalSec > 0 ? formatDuration(totalSec) : "0s"}
-        </span>
-      </div>
-
-      <div className="flex items-center gap-4">
-        <div className="relative flex h-14 w-14 shrink-0 items-center justify-center">
-          <svg className="h-14 w-14 -rotate-90" viewBox="0 0 48 48">
-            <circle
-              cx="24"
-              cy="24"
-              r="20"
-              fill="none"
-              stroke="var(--bg-sidebar)"
-              strokeWidth="4"
-            />
-            <circle
-              cx="24"
-              cy="24"
-              r="20"
-              fill="none"
-              stroke="var(--tone-success)"
-              strokeWidth="4"
-              strokeLinecap="round"
-              strokeDasharray={`${(pct / 100) * 125.6} 125.6`}
-            />
-          </svg>
-          <span className="tabular-nums-ui absolute text-[12px] font-semibold text-[var(--text-primary)]">
-            {pct}%
+    <WidgetFrame
+      title="Today's completion"
+      icon={<CheckCircle2 />}
+      badge={
+        totalSec > 0 ? (
+          <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+            {formatDuration(totalSec)}
           </span>
-        </div>
+        ) : null
+      }
+      actions={
+        onRunRemaining && pendingGames.length > 0 ? (
+          <button
+            type="button"
+            onClick={() => onRunRemaining(pendingGames)}
+            className="btn-press inline-flex h-6 items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2 text-[11px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)]"
+          >
+            <Play className="h-2.5 w-2.5 fill-current" />
+            <span>Run pending</span>
+          </button>
+        ) : null
+      }
+    >
+      {items.length === 0 ? (
+        <WidgetCalmState
+          title="No automated games enabled"
+          subtitle="Turn on games in Settings to track daily completion progress."
+        />
+      ) : (
+        <div className="flex min-h-0 flex-1 items-center gap-3.5">
+          <div className="relative flex h-14 w-14 shrink-0 items-center justify-center">
+            <svg className="h-14 w-14 -rotate-90" viewBox="0 0 48 48">
+              <circle
+                cx="24"
+                cy="24"
+                r="20"
+                fill="none"
+                stroke="var(--bg-sidebar)"
+                strokeWidth="4"
+              />
+              <circle
+                cx="24"
+                cy="24"
+                r="20"
+                fill="none"
+                stroke="var(--tone-success)"
+                strokeWidth="4"
+                strokeLinecap="round"
+                strokeDasharray={`${(pct / 100) * 125.6} 125.6`}
+              />
+            </svg>
+            <span className="tabular-nums-ui absolute text-[12px] font-semibold text-[var(--text-primary)]">
+              {pct}%
+            </span>
+          </div>
 
-        <div className="min-w-0 flex-1 space-y-1.5">
-          {activeList.map((g) => {
-            const st = todayMap[g.id];
-            return (
-              <div
-                key={g.id}
-                className="flex items-center justify-between text-[11.5px]"
-              >
-                <span className="flex items-center gap-1.5 text-[var(--text-secondary)] truncate">
-                  <span
-                    className="h-1.5 w-1.5 rounded-full"
-                    style={{ backgroundColor: g.accent }}
-                  />
-                  <span>{g.shortName}</span>
-                </span>
-                <span
+          <div className="min-w-0 flex-1 min-h-0 max-h-full overflow-y-auto pr-0.5">
+            <div
+              className={cn(
+                compactGrid ? "grid grid-cols-2 gap-1.5" : "divide-y divide-[var(--border-subtle)]"
+              )}
+            >
+              {items.map(({ meta, done, check }) => {
+                const statusLabel = done ? "Done" : check ? "Check" : "Pending";
+                const handleClick = () => {
+                  if (!done && !check && onRunGame) {
+                    onRunGame(meta.id);
+                  } else {
+                    onSelectGame?.(meta.id);
+                  }
+                };
+                const clickable = Boolean((!done && !check && onRunGame) || onSelectGame);
+
+                if (compactGrid) {
+                  return (
+                    <button
+                      key={meta.id}
+                      type="button"
+                      disabled={!clickable}
+                      onClick={handleClick}
+                      title={
+                        !done && !check && onRunGame
+                          ? `Run ${meta.shortName} dailies`
+                          : meta.name
+                      }
+                      className={cn(
+                        "row-interactive flex items-center justify-between gap-1.5 rounded-md bg-[var(--bg-sidebar)]/60 px-2 py-1 text-left text-[11px] disabled:cursor-default",
+                        clickable ? "cursor-pointer" : ""
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: meta.accent }}
+                        />
+                        <span className="truncate">{meta.shortName}</span>
+                      </span>
+                      <span
+                        className={cn(
+                          "shrink-0 text-[10.5px] font-medium",
+                          done
+                            ? "text-[var(--tone-success)]"
+                            : check
+                            ? "text-[var(--tone-warning)]"
+                            : "text-[var(--text-subtle)]"
+                        )}
+                      >
+                        {statusLabel}
+                      </span>
+                    </button>
+                  );
+                }
+
+                return (
+                  <button
+                    key={meta.id}
+                    type="button"
+                    disabled={!clickable}
+                    onClick={handleClick}
+                    className="row-interactive flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-left text-[11.5px] disabled:cursor-default"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: meta.accent }}
+                      />
+                      <span className="truncate">{meta.shortName}</span>
+                    </span>
+                    <span
+                      className={cn(
+                        "shrink-0 text-[11px] font-medium",
+                        done
+                          ? "text-[var(--tone-success)]"
+                          : check
+                          ? "text-[var(--tone-warning)]"
+                          : "text-[var(--text-subtle)]"
+                      )}
+                    >
+                      {statusLabel}
+                    </span>
+                  </button>
+                );
+              })}
+
+              {morimensPlayedToday && (
+                <button
+                  type="button"
+                  disabled={!onSelectGame}
+                  onClick={() => onSelectGame?.("Morimens")}
                   className={cn(
-                    "text-[11px]",
-                    st?.ok
-                      ? "text-[var(--tone-success)]"
-                      : st
-                      ? "text-[var(--tone-warning)]"
-                      : "text-[var(--text-subtle)]"
+                    "row-interactive flex items-center justify-between gap-1.5 rounded-md text-left disabled:cursor-default",
+                    compactGrid
+                      ? "bg-[var(--bg-sidebar)]/40 px-2 py-1 text-[11px]"
+                      : "w-full px-1.5 py-1.5 text-[11.5px]"
                   )}
                 >
-                  {st?.ok ? "Done" : st ? "Check" : "Pending"}
-                </span>
-              </div>
-            );
-          })}
+                  <span className="flex min-w-0 items-center gap-1.5 text-[var(--text-muted)]">
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: GAMES.Morimens.accent }}
+                    />
+                    <span className="truncate">Morimens</span>
+                  </span>
+                  <span className="shrink-0 text-[10.5px] text-[var(--tone-info)]">
+                    Played
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
         </div>
-      </div>
-    </div>
+      )}
+    </WidgetFrame>
   );
 }
 
-export function BotHealthWidget({
-  scan,
-  updates,
-  onOpenUpdates,
-}: {
+/* ===========================
+   5. BOT HEALTH & UPDATES WIDGET
+=========================== */
+
+export interface BotHealthWidgetProps
+  extends WidgetSizeProps,
+    WidgetConfigProps {
   scan: EnvironmentScan | null;
   updates: BotUpdateInfo[] | null;
+  enabledGames?: GameId[];
+  halcyonUpdateAvailable?: string | null;
   onOpenUpdates: () => void;
-}) {
-  const availUpdates = updates?.filter((u) => u.update_available).length ?? 0;
+  onOpenSettings?: () => void;
+  onLaunchUpdater?: (game: GameId) => void;
+}
+
+export function BotHealthWidget({
+  cols = 3,
+  scan,
+  updates,
+  enabledGames,
+  halcyonUpdateAvailable,
+  onOpenUpdates,
+  onOpenSettings,
+  onLaunchUpdater,
+}: BotHealthWidgetProps) {
+  const bots = useMemo(() => {
+    if (!enabledGames) return AUTOMATED_GAME_LIST;
+    const enabledSet = new Set(enabledGames);
+    return AUTOMATED_GAME_LIST.filter((g) => enabledSet.has(g.id));
+  }, [enabledGames]);
+
+  const availUpdates = useMemo(() => {
+    const botIds = new Set(bots.map((b) => b.id));
+    return (
+      updates?.filter(
+        (u) => u.update_available && botIds.has(u.id as GameId)
+      ).length ?? 0
+    );
+  }, [updates, bots]);
+
+  const twoCol = cols >= 3 && bots.length > 2;
 
   return (
-    <div className="surface-card rounded-xl p-4 h-full flex flex-col justify-between overflow-hidden">
-      <div className="flex items-center justify-between mb-2 shrink-0">
-        <div className="flex items-center gap-2">
-          <ShieldCheck className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-            Bot health &amp; updates
-          </h3>
-        </div>
+    <WidgetFrame
+      title="Bot health & updates"
+      icon={<ShieldCheck />}
+      badge={
+        halcyonUpdateAvailable ? (
+          <button
+            type="button"
+            onClick={onOpenUpdates}
+            title={`Halcyon ${halcyonUpdateAvailable} available`}
+            className="btn-press font-mono-tech inline-flex items-center rounded-full bg-[var(--tone-info)]/14 px-2 py-0.5 text-[10px] font-medium text-[var(--tone-info)] hover:bg-[var(--tone-info)]/22"
+          >
+            Halcyon {halcyonUpdateAvailable}
+          </button>
+        ) : scan && !scan.runner_script_found ? (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            disabled={!onOpenSettings}
+            title="Automation runner script missing — open Paths in Settings"
+            className="btn-press inline-flex items-center rounded-full bg-[var(--tone-warning)]/14 px-2 py-0.5 text-[10px] font-medium text-[var(--tone-warning)] disabled:cursor-default"
+          >
+            Runner missing
+          </button>
+        ) : null
+      }
+      actions={
         <button
           type="button"
           onClick={onOpenUpdates}
           className="btn-press inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
         >
-          <span>{availUpdates > 0 ? `${availUpdates} update${availUpdates === 1 ? "" : "s"}` : "Updates"}</span>
+          <span>
+            {availUpdates > 0
+              ? `${availUpdates} update${availUpdates === 1 ? "" : "s"}`
+              : "Updates"}
+          </span>
           <ArrowUpRight className="h-3 w-3" />
         </button>
-      </div>
+      }
+    >
+      {bots.length === 0 ? (
+        <WidgetCalmState
+          title="No bots enabled"
+          subtitle="Enable automated games in Settings to monitor bot health."
+        />
+      ) : (
+        <div
+          className={cn(
+            "flex-1 min-h-0 overflow-y-auto pr-0.5",
+            twoCol
+              ? "grid grid-cols-2 content-start gap-x-3"
+              : "divide-y divide-[var(--border-subtle)]"
+          )}
+        >
+          {bots.map((g) => {
+            const probe = scan?.games.find((p) => p.id === g.id);
+            const upd = updates?.find((u) => u.id === g.id);
+            const missing = Boolean(probe && !probe.bot_detected);
+            const hasUpdate = Boolean(probe?.bot_detected && upd?.update_available);
 
-      {/* Flattened divider rows — no nested bordered boxes */}
-      <div className="divide-y divide-[var(--border-subtle)]">
-        {GAME_LIST.map((g) => {
-          const probe = scan?.games.find((p) => p.id === g.id);
-          const upd = updates?.find((u) => u.id === g.id);
-          return (
-            <div
-              key={g.id}
-              className="flex items-center justify-between py-2 text-[12px]"
-            >
-              <span className="flex items-center gap-2 text-[var(--text-primary)]">
-                <span
-                  className="h-1.5 w-1.5 rounded-full"
-                  style={{ backgroundColor: g.accent }}
-                />
-                <span>{g.botName}</span>
-              </span>
-              <span
+            const handleRowClick = () => {
+              if (missing && onOpenSettings) {
+                onOpenSettings();
+              } else if (hasUpdate) {
+                if (onLaunchUpdater) onLaunchUpdater(g.id);
+                else onOpenUpdates();
+              }
+            };
+            const interactive = Boolean(
+              (missing && onOpenSettings) || hasUpdate
+            );
+
+            return (
+              <button
+                key={g.id}
+                type="button"
+                disabled={!interactive}
+                onClick={handleRowClick}
+                title={
+                  missing
+                    ? "Bot not found — open Settings to configure path"
+                    : hasUpdate
+                    ? `Update ${g.botName} to ${upd?.latest_version ?? "latest"}`
+                    : `${g.botName} ready`
+                }
                 className={cn(
-                  "text-[11px]",
-                  !probe?.bot_detected
-                    ? "text-[var(--tone-error)]"
-                    : upd?.update_available
-                    ? "text-[var(--tone-warning)]"
-                    : "text-[var(--tone-success)]"
+                  "flex w-full items-center justify-between gap-2 py-1.5 px-1 text-left text-[11.5px] rounded-md disabled:cursor-default",
+                  interactive ? "row-interactive cursor-pointer" : "",
+                  twoCol ? "border-b border-[var(--border-subtle)]" : ""
                 )}
               >
-                {!probe
-                  ? "Scanning..."
-                  : !probe.bot_detected
-                  ? "Missing"
-                  : upd?.update_available
-                  ? `Update ${upd.latest_version ?? ""}`
-                  : "Ready"}
-              </span>
-            </div>
-          );
-        })}
-      </div>
-    </div>
+                <span className="flex min-w-0 items-center gap-1.5 text-[var(--text-primary)]">
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: g.accent }}
+                  />
+                  <span className="truncate">{g.botName}</span>
+                </span>
+                <span
+                  className={cn(
+                    "shrink-0 text-[11px] font-medium",
+                    !probe
+                      ? "text-[var(--text-subtle)]"
+                      : missing
+                      ? "text-[var(--tone-error)]"
+                      : hasUpdate
+                      ? "text-[var(--tone-warning)]"
+                      : "text-[var(--tone-success)]"
+                  )}
+                >
+                  {!probe
+                    ? "Scanning..."
+                    : missing
+                    ? "Missing"
+                    : hasUpdate
+                    ? `Update ${upd?.latest_version ?? ""}`.trim()
+                    : "Ready"}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </WidgetFrame>
   );
 }
 
-interface ChecklistItem {
+/* ===========================
+   6. QUICK NOTES / FARMING CHECKLIST WIDGET
+=========================== */
+
+export interface QuickNoteItem {
   id: string;
   text: string;
   done: boolean;
+  game?: GameId;
+  weekly?: boolean;
+}
+
+export interface QuickNotesWidgetProps
+  extends WidgetSizeProps,
+    WidgetConfigProps {
+  items?: QuickNoteItem[];
+  onChangeItems?: (next: QuickNoteItem[]) => void;
 }
 
 const STORAGE_NOTES = "halcyon.widget.checklist.v1";
+const STORAGE_NOTES_MIGRATED = "halcyon.widget.checklist.migrated.v1";
+const STORAGE_NOTES_WEEK_KEY = "halcyon.widget.checklist.lastWeekKey.v1";
 
-export function QuickNotesWidget() {
-  const [items, setItems] = useState<ChecklistItem[]>(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_NOTES);
-      if (raw) return JSON.parse(raw) as ChecklistItem[];
-    } catch {
-      // ignore
+const DEFAULT_NOTES: QuickNoteItem[] = [
+  {
+    id: "1",
+    text: "Check weekly bosses before Monday reset",
+    done: false,
+    weekly: true,
+  },
+  {
+    id: "2",
+    text: "Spend HoYoLAB overflow resin / battery",
+    done: false,
+  },
+];
+
+function getMondayWeekKey(date = new Date()): string {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const day = d.getDay(); // 0=Sun, 1=Mon
+  const diffToMon = day === 0 ? -6 : 1 - day;
+  d.setDate(d.getDate() + diffToMon);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function readLegacyNotes(): QuickNoteItem[] | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_NOTES);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter(
+        (x): x is QuickNoteItem =>
+          Boolean(x && typeof x === "object" && typeof x.id === "string" && typeof x.text === "string")
+      );
     }
-    return [
-      { id: "1", text: "Check weekly bosses before Monday reset", done: false },
-      { id: "2", text: "Spend HoYoLAB overflow resin / battery", done: false },
-    ];
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+const GAME_TAG_CYCLE: Array<GameId | undefined> = [
+  undefined,
+  ...GAME_LIST.map((g) => g.id),
+];
+
+export function QuickNotesWidget({
+  items: controlledItems,
+  onChangeItems,
+}: QuickNotesWidgetProps = {}) {
+  const isControlled = controlledItems !== undefined && Boolean(onChangeItems);
+
+  const [localItems, setLocalItems] = useState<QuickNoteItem[]>(() => {
+    return readLegacyNotes() ?? DEFAULT_NOTES;
   });
   const [draft, setDraft] = useState("");
+  const [draftGame, setDraftGame] = useState<GameId | undefined>(undefined);
+  const migratedRef = useRef(false);
+  const weeklyCheckedRef = useRef(false);
 
-  const persist = (next: ChecklistItem[]) => {
-    setItems(next);
-    localStorage.setItem(STORAGE_NOTES, JSON.stringify(next));
+  const items = isControlled ? controlledItems! : localItems;
+
+  const persist = (next: QuickNoteItem[]) => {
+    if (isControlled) {
+      onChangeItems!(next);
+    } else {
+      setLocalItems(next);
+    }
+    try {
+      localStorage.setItem(STORAGE_NOTES, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
   };
+
+  // One-time localStorage migration into ui_state.json when parent starts managing items
+  useEffect(() => {
+    if (!isControlled || migratedRef.current) return;
+    migratedRef.current = true;
+    try {
+      if (localStorage.getItem(STORAGE_NOTES_MIGRATED) === "1") return;
+      if (controlledItems!.length === 0) {
+        const legacy = readLegacyNotes();
+        if (legacy && legacy.length > 0) {
+          onChangeItems!(legacy);
+        }
+      }
+      localStorage.setItem(STORAGE_NOTES_MIGRATED, "1");
+    } catch {
+      // ignore storage errors
+    }
+  }, [isControlled, controlledItems, onChangeItems]);
+
+  // Weekly Monday auto-uncheck for items flagged with weekly: true (uncontrolled mode only;
+  // when controlled by App.tsx, App runs the weekly reset after async ui_state hydration).
+  useEffect(() => {
+    if (isControlled || weeklyCheckedRef.current) return;
+    weeklyCheckedRef.current = true;
+    try {
+      const currentKey = getMondayWeekKey();
+      const prevKey = localStorage.getItem(STORAGE_NOTES_WEEK_KEY);
+      if (prevKey && prevKey !== currentKey) {
+        const hasCheckedWeekly = items.some((it) => it.weekly && it.done);
+        if (hasCheckedWeekly) {
+          const reset = items.map((it) =>
+            it.weekly && it.done ? { ...it, done: false } : it
+          );
+          setLocalItems(reset);
+          localStorage.setItem(STORAGE_NOTES, JSON.stringify(reset));
+        }
+      }
+      localStorage.setItem(STORAGE_NOTES_WEEK_KEY, currentKey);
+    } catch {
+      // ignore storage errors
+    }
+  }, [items, isControlled]);
+
+  const doneCount = items.filter((i) => i.done).length;
 
   const addItem = () => {
     const t = draft.trim();
     if (!t) return;
-    persist([...items, { id: String(Date.now()), text: t, done: false }]);
+    const nextItem: QuickNoteItem = {
+      id: String(Date.now()),
+      text: t,
+      done: false,
+      ...(draftGame ? { game: draftGame } : {}),
+    };
+    persist([...items, nextItem]);
     setDraft("");
   };
 
-  return (
-    <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
-      <div className="flex items-center justify-between mb-2 shrink-0">
-        <div className="flex items-center gap-2">
-          <StickyNote className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-            Farming checklist
-          </h3>
-        </div>
-        <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-          {items.filter((i) => i.done).length}/{items.length}
-        </span>
-      </div>
+  const cycleDraftGame = () => {
+    const idx = GAME_TAG_CYCLE.indexOf(draftGame);
+    const next = GAME_TAG_CYCLE[(idx + 1) % GAME_TAG_CYCLE.length];
+    setDraftGame(next);
+  };
 
-      <div className="flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto pr-0.5">
-        {items.map((item) => (
-          <div
-            key={item.id}
-            className="group flex items-center justify-between gap-2 py-1.5 text-[12px]"
+  return (
+    <WidgetFrame
+      title="Farming checklist"
+      icon={<StickyNote />}
+      badge={
+        items.length > 0 ? (
+          <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+            {doneCount}/{items.length}
+          </span>
+        ) : null
+      }
+      actions={
+        doneCount > 0 ? (
+          <button
+            type="button"
+            onClick={() => persist(items.filter((x) => !x.done))}
+            className="btn-press text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
           >
-            <button
-              type="button"
-              role="checkbox"
-              aria-checked={item.done}
-              onClick={() =>
-                persist(
-                  items.map((x) =>
-                    x.id === item.id ? { ...x, done: !x.done } : x
-                  )
-                )
-              }
-              className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
-            >
-              <span
-                className={cn(
-                  "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors duration-150",
-                  item.done
-                    ? "border-[var(--tone-success)] bg-[var(--tone-success)] text-[#131215]"
-                    : "border-[var(--border-strong)] bg-[var(--bg-sidebar)] group-hover:border-[var(--text-muted)]"
-                )}
+            Clear done
+          </button>
+        ) : null
+      }
+    >
+      {items.length === 0 ? (
+        <WidgetCalmState
+          title="Checklist clear"
+          subtitle="Add a farming goal, weekly boss, or pull reminder below."
+          className="py-2"
+        />
+      ) : (
+        <div className="flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto pr-0.5">
+          {items.map((item) => {
+            const gameMeta = item.game && item.game in GAMES ? GAMES[item.game] : null;
+            return (
+              <div
+                key={item.id}
+                className="group flex items-center justify-between gap-2 py-1.5 text-[12px]"
               >
-                {item.done && <Check className="h-2.5 w-2.5 stroke-[3]" />}
-              </span>
-              <span
-                className={cn(
-                  "truncate",
-                  item.done
-                    ? "line-through text-[var(--text-subtle)]"
-                    : "text-[var(--text-secondary)]"
-                )}
-              >
-                {item.text}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => persist(items.filter((x) => x.id !== item.id))}
-              aria-label="Remove item"
-              className="opacity-0 group-hover:opacity-100 text-[var(--text-subtle)] hover:text-[var(--tone-error)]"
-            >
-              <Trash2 className="h-3 w-3" />
-            </button>
-          </div>
-        ))}
-      </div>
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={item.done}
+                  onClick={() =>
+                    persist(
+                      items.map((x) =>
+                        x.id === item.id ? { ...x, done: !x.done } : x
+                      )
+                    )
+                  }
+                  className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                >
+                  <span
+                    className={cn(
+                      "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors duration-150",
+                      item.done
+                        ? "border-[var(--tone-success)] bg-[var(--tone-success)] text-[#131215]"
+                        : "border-[var(--border-strong)] bg-[var(--bg-sidebar)] group-hover:border-[var(--text-muted)]"
+                    )}
+                  >
+                    {item.done && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                  </span>
+                  {gameMeta && (
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: gameMeta.accent }}
+                      title={gameMeta.shortName}
+                    />
+                  )}
+                  <span
+                    className={cn(
+                      "truncate",
+                      item.done
+                        ? "line-through text-[var(--text-subtle)]"
+                        : "text-[var(--text-secondary)]"
+                    )}
+                  >
+                    {item.text}
+                  </span>
+                </button>
+
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      persist(
+                        items.map((x) =>
+                          x.id === item.id ? { ...x, weekly: !x.weekly } : x
+                        )
+                      )
+                    }
+                    title={
+                      item.weekly
+                        ? "Resets every Monday (click to disable)"
+                        : "Repeat weekly on Monday"
+                    }
+                    aria-label={
+                      item.weekly
+                        ? "Disable weekly Monday reset"
+                        : "Enable weekly Monday reset"
+                    }
+                    className={cn(
+                      "btn-press inline-flex h-5 w-5 items-center justify-center rounded transition-opacity",
+                      item.weekly
+                        ? "text-[var(--tone-info)] opacity-100"
+                        : "text-[var(--text-subtle)] opacity-0 group-hover:opacity-100 hover:text-[var(--text-primary)]"
+                    )}
+                  >
+                    <Repeat className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      persist(items.filter((x) => x.id !== item.id))
+                    }
+                    aria-label="Remove item"
+                    className="btn-press inline-flex h-5 w-5 items-center justify-center rounded opacity-0 group-hover:opacity-100 text-[var(--text-subtle)] hover:text-[var(--tone-error)]"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       <form
         onSubmit={(e) => {
@@ -1297,45 +2341,115 @@ export function QuickNotesWidget() {
         }}
         className="mt-2 flex items-center gap-1.5 shrink-0"
       >
+        <button
+          type="button"
+          onClick={cycleDraftGame}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setDraftGame(undefined);
+          }}
+          title={
+            draftGame
+              ? `Tagged: ${GAMES[draftGame].shortName} (click to cycle, right-click to clear)`
+              : "Tag with a game color (click to cycle)"
+          }
+          aria-label="Cycle game tag"
+          className="btn-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-sidebar)] hover:bg-[var(--bg-hover)]"
+        >
+          <span
+            className={cn(
+              "h-2 w-2 rounded-full transition-colors",
+              draftGame ? "" : "border border-[var(--border-strong)]"
+            )}
+            style={
+              draftGame
+                ? { backgroundColor: GAMES[draftGame].accent }
+                : undefined
+            }
+          />
+        </button>
         <input
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder="Add farming goal..."
-          className="h-7 flex-1 rounded-lg bg-[var(--bg-sidebar)] px-2.5 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:ring-1 focus:ring-[var(--border-strong)]"
+          placeholder={
+            draftGame
+              ? `Add ${GAMES[draftGame].shortName} goal...`
+              : "Add farming goal..."
+          }
+          className="h-7 min-w-0 flex-1 rounded-lg bg-[var(--bg-sidebar)] px-2.5 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:ring-1 focus:ring-[var(--border-strong)]"
         />
         <button
           type="submit"
           aria-label="Add checklist item"
-          className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          className="btn-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <Plus className="h-3.5 w-3.5" />
         </button>
       </form>
-    </div>
+    </WidgetFrame>
   );
 }
 
+/* ===========================
+   7. DAILY WEB CHECK-INS WIDGET
+=========================== */
+
+function computeWebCheckinResetSec(): number {
+  // HoYoLAB & SKPort daily check-in resets at 00:00 UTC+8
+  const nowMs = Date.now();
+  const offsetMs = 8 * 3600 * 1000;
+  const serverNow = new Date(nowMs + offsetMs);
+  const nextMidnight = new Date(serverNow);
+  nextMidnight.setUTCHours(24, 0, 0, 0);
+  return Math.max(
+    0,
+    Math.floor((nextMidnight.getTime() - serverNow.getTime()) / 1000)
+  );
+}
+
+export interface DailyCheckinsWidgetProps
+  extends WidgetSizeProps,
+    WidgetConfigProps {
+  hoyolabCheckin?: HoyolabCheckinStatus | null;
+  endfieldNotes?: EndfieldNotesResponse | null;
+  claimingGame?: string | null;
+  autoClaimEnabled?: boolean;
+  onClaimHoyolab?: (
+    game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero"
+  ) => Promise<void>;
+  onClaimEndfield?: () => Promise<void>;
+  onClaimAll?: () => Promise<void>;
+  onOpenSettings: () => void;
+  onSelectGame?: (g: GameId) => void;
+}
+
 export function DailyCheckinsWidget({
+  cols = 3,
+  rows = 1,
   hoyolabCheckin,
   endfieldNotes,
   claimingGame,
+  autoClaimEnabled,
   onClaimHoyolab,
   onClaimEndfield,
   onClaimAll,
   onOpenSettings,
-}: {
-  hoyolabCheckin?: HoyolabCheckinStatus | null;
-  endfieldNotes?: EndfieldNotesResponse | null;
-  claimingGame?: string | null;
-  onClaimHoyolab?: (game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero") => Promise<void>;
-  onClaimEndfield?: () => Promise<void>;
-  onClaimAll?: () => Promise<void>;
-  onOpenSettings: () => void;
-}) {
-  const rows: Array<{
+  onSelectGame,
+}: DailyCheckinsWidgetProps) {
+  const [resetTick, setResetTick] = useState(0);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setResetTick((t) => t + 1), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  void resetTick;
+
+  const checkinRows: Array<{
     id: "GenshinImpact" | "StarRail" | "ZenlessZoneZero" | "Endfield";
     label: string;
+    shortName: string;
     source: string;
     accent: string;
     connected: boolean;
@@ -1346,16 +2460,20 @@ export function DailyCheckinsWidget({
     {
       id: "GenshinImpact",
       label: "Genshin Impact",
+      shortName: GAMES.GenshinImpact.shortName,
       source: "HoYoLAB",
       accent: GAMES.GenshinImpact.accent,
       connected: Boolean(hoyolabCheckin?.connected && hoyolabCheckin.genshin),
       signed: Boolean(hoyolabCheckin?.genshin?.signed),
       totalDays: hoyolabCheckin?.genshin?.total_days ?? 0,
-      onClaim: onClaimHoyolab ? () => onClaimHoyolab("GenshinImpact") : undefined,
+      onClaim: onClaimHoyolab
+        ? () => onClaimHoyolab("GenshinImpact")
+        : undefined,
     },
     {
       id: "StarRail",
       label: "Honkai: Star Rail",
+      shortName: GAMES.StarRail.shortName,
       source: "HoYoLAB",
       accent: GAMES.StarRail.accent,
       connected: Boolean(hoyolabCheckin?.connected && hoyolabCheckin.star_rail),
@@ -1366,16 +2484,20 @@ export function DailyCheckinsWidget({
     {
       id: "ZenlessZoneZero",
       label: "Zenless Zone Zero",
+      shortName: GAMES.ZenlessZoneZero.shortName,
       source: "HoYoLAB",
       accent: GAMES.ZenlessZoneZero.accent,
       connected: Boolean(hoyolabCheckin?.connected && hoyolabCheckin.zzz),
       signed: Boolean(hoyolabCheckin?.zzz?.signed),
       totalDays: hoyolabCheckin?.zzz?.total_days ?? 0,
-      onClaim: onClaimHoyolab ? () => onClaimHoyolab("ZenlessZoneZero") : undefined,
+      onClaim: onClaimHoyolab
+        ? () => onClaimHoyolab("ZenlessZoneZero")
+        : undefined,
     },
     {
       id: "Endfield",
       label: "Arknights: Endfield",
+      shortName: GAMES.Endfield.shortName,
       source: "SKPort",
       accent: GAMES.Endfield.accent,
       connected: Boolean(endfieldNotes?.connected && endfieldNotes.note),
@@ -1385,30 +2507,38 @@ export function DailyCheckinsWidget({
     },
   ];
 
-  const connectedRows = rows.filter((r) => r.connected);
+  const connectedRows = checkinRows.filter((r) => r.connected);
   const pendingCount = connectedRows.filter((r) => !r.signed).length;
   const anyClaiming = Boolean(claimingGame);
+  const allClaimed = connectedRows.length > 0 && pendingCount === 0;
+  const nextResetSec = computeWebCheckinResetSec();
 
   return (
-    <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
-      <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <CalendarCheck className="h-3.5 w-3.5 text-[var(--tone-success)] shrink-0" />
-          <h3 className="text-[13px] font-medium text-[var(--text-primary)] truncate">
-            Daily web check-ins
-          </h3>
-        </div>
-
-        {connectedRows.length > 0 && pendingCount > 0 && onClaimAll ? (
+    <WidgetFrame
+      title="Daily web check-ins"
+      icon={<CalendarCheck />}
+      badge={
+        autoClaimEnabled ? (
+          <span className="inline-flex items-center rounded-full bg-[var(--bg-sidebar)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+            Auto-claim on
+          </span>
+        ) : null
+      }
+      actions={
+        connectedRows.length > 0 && pendingCount > 0 && onClaimAll ? (
           <button
             type="button"
             disabled={anyClaiming}
             onClick={() => void onClaimAll()}
             className="btn-press inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-[var(--btn-primary-bg)] px-2.5 text-[11px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
           >
-            <span>{claimingGame === "All" ? "Claiming..." : `Claim all (${pendingCount})`}</span>
+            <span>
+              {claimingGame === "All"
+                ? "Claiming..."
+                : `Claim all (${pendingCount})`}
+            </span>
           </button>
-        ) : connectedRows.length > 0 && pendingCount === 0 ? (
+        ) : allClaimed ? (
           <span className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-success)]/12 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-success)] shrink-0">
             <Check className="h-2.5 w-2.5" />
             <span>All claimed</span>
@@ -1421,33 +2551,162 @@ export function DailyCheckinsWidget({
           >
             Connect
           </button>
-        )}
-      </div>
-
+        )
+      }
+    >
       {connectedRows.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center text-center px-2">
-          <p className="text-[12px] text-[var(--text-muted)]">
-            Connect HoYoLAB or SKPort in Settings for 1-click daily web rewards.
-          </p>
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="btn-press mt-2.5 inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-          >
-            <span>Open Game Accounts</span>
-            <ArrowUpRight className="h-3 w-3" />
-          </button>
+        <WidgetCalmState
+          title="No check-in accounts linked"
+          subtitle="Connect HoYoLAB or SKPort in Settings for 1-click daily web rewards."
+          action={
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="btn-press inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <span>Open Game Accounts</span>
+              <ArrowUpRight className="h-3 w-3" />
+            </button>
+          }
+        />
+      ) : allClaimed ? (
+        /* Serene all-claimed streak summary */
+        <div className="flex min-h-0 flex-1 flex-col justify-between gap-2 overflow-y-auto">
+          <div className="surface-strip flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2.5">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              {connectedRows.map((row, idx) => (
+                <button
+                  key={row.id}
+                  type="button"
+                  disabled={!onSelectGame}
+                  onClick={() => onSelectGame?.(row.id)}
+                  title={`${row.label} — Day ${row.totalDays}`}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 text-[11.5px] disabled:cursor-default",
+                    onSelectGame ? "hover:text-[var(--text-primary)]" : ""
+                  )}
+                >
+                  {idx > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="text-[var(--text-subtle)] -ml-1"
+                    >
+                      ·
+                    </span>
+                  )}
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: row.accent }}
+                  />
+                  <span className="tabular-nums-ui font-medium text-[var(--text-primary)]">
+                    {idx === 0 ? `Day ${row.totalDays}` : `${row.totalDays}`}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <span className="tabular-nums-ui text-[10.5px] text-[var(--text-subtle)]">
+              Next reset in {formatEtaShort(nextResetSec)}
+            </span>
+          </div>
+
+          {rows >= 2 ? (
+            <div className="divide-y divide-[var(--border-subtle)]">
+              {connectedRows.map((row) => (
+                <button
+                  key={row.id}
+                  type="button"
+                  disabled={!onSelectGame}
+                  onClick={() => onSelectGame?.(row.id)}
+                  className="row-interactive flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-left text-[11.5px] disabled:cursor-default"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: row.accent }}
+                    />
+                    <span className="truncate font-medium text-[var(--text-secondary)]">
+                      {row.label}
+                    </span>
+                  </span>
+                  <span className="tabular-nums-ui shrink-0 text-[11px] text-[var(--tone-success)]">
+                    Day {row.totalDays}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="truncate text-[11px] text-[var(--text-subtle)]">
+              {connectedRows.map((r) => r.shortName).join(" · ")} signed in today
+            </div>
+          )}
         </div>
-      ) : (
-        <div className="flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto pr-0.5 flex flex-col justify-center">
+      ) : rows === 1 ? (
+        /* Crisp 2×2 compact pill grid at rows === 1 — zero scroll clipping */
+        <div className="grid flex-1 min-h-0 grid-cols-2 content-center gap-1.5">
           {connectedRows.map((row) => {
             const busy = claimingGame === row.id || claimingGame === "All";
             return (
               <div
                 key={row.id}
-                className="flex items-center justify-between gap-2 py-1.5 text-[12px]"
+                className="flex items-center justify-between gap-1.5 rounded-lg bg-[var(--bg-sidebar)]/70 px-2.5 py-1.5 text-[11.5px]"
               >
-                <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  disabled={!onSelectGame}
+                  onClick={() => onSelectGame?.(row.id)}
+                  className="flex min-w-0 items-center gap-1.5 text-left disabled:cursor-default"
+                >
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: row.accent }}
+                  />
+                  <span className="truncate font-medium text-[var(--text-secondary)]">
+                    {row.shortName}
+                  </span>
+                  {cols >= 3 && row.totalDays > 0 && (
+                    <span className="tabular-nums-ui shrink-0 text-[10px] text-[var(--text-subtle)]">
+                      D{row.totalDays}
+                    </span>
+                  )}
+                </button>
+
+                {row.signed ? (
+                  <span
+                    title="Signed in"
+                    className="inline-flex shrink-0 items-center text-[var(--tone-success)]"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={anyClaiming || !row.onClaim}
+                    onClick={() => row.onClaim && void row.onClaim()}
+                    className="btn-press inline-flex h-5 shrink-0 items-center rounded bg-[var(--bg-elevated)] px-1.5 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                  >
+                    {busy ? "..." : "Claim"}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        /* Spacious scrollable list at rows >= 2 (no justify-center clipping) */
+        <div className="flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto pr-0.5">
+          {connectedRows.map((row) => {
+            const busy = claimingGame === row.id || claimingGame === "All";
+            return (
+              <div
+                key={row.id}
+                className="flex items-center justify-between gap-2 py-2 text-[12px]"
+              >
+                <button
+                  type="button"
+                  disabled={!onSelectGame}
+                  onClick={() => onSelectGame?.(row.id)}
+                  className="flex items-center gap-2 min-w-0 text-left disabled:cursor-default"
+                >
                   <span
                     className="h-1.5 w-1.5 shrink-0 rounded-full"
                     style={{ backgroundColor: row.accent }}
@@ -1460,7 +2719,7 @@ export function DailyCheckinsWidget({
                       Day {row.totalDays}
                     </span>
                   )}
-                </div>
+                </button>
 
                 {row.signed ? (
                   <span className="inline-flex items-center gap-1 text-[11px] text-[var(--tone-success)] shrink-0">
@@ -1482,9 +2741,13 @@ export function DailyCheckinsWidget({
           })}
         </div>
       )}
-    </div>
+    </WidgetFrame>
   );
 }
+
+/* ===========================
+   8. ENDGAME & RESETS WIDGET
+=========================== */
 
 export function formatEndgameResetCountdown(endTimeSec: number): {
   label: string;
@@ -1509,6 +2772,28 @@ export function formatEndgameResetCountdown(endTimeSec: number): {
   return { label: `${mins}m left`, urgent: true };
 }
 
+function arknightsResetUtcOffset(serverName?: string | null): number {
+  const s = (serverName ?? "").toLowerCase();
+  if (
+    s.includes("jp") ||
+    s.includes("japan") ||
+    s.includes("kr") ||
+    s.includes("korea")
+  ) {
+    return 9;
+  }
+  if (
+    s.includes("cn") ||
+    s.includes("china") ||
+    s.includes("tw") ||
+    s.includes("taiwan") ||
+    s.includes("bili")
+  ) {
+    return 8;
+  }
+  return -7; // EN / Global (UTC-7)
+}
+
 function nextMondayResetUnixSec(utcOffsetHours: number): number {
   const nowMs = Date.now();
   const offsetMs = utcOffsetHours * 3600_000;
@@ -1531,90 +2816,221 @@ function nextMondayResetUnixSec(utcOffsetHours: number): number {
   return Math.floor((target.getTime() - offsetMs) / 1000);
 }
 
-export function EndgameTrackerWidget({
-  endgame,
-  arknightsNotes,
-  syncing,
-  onRefresh,
-  onOpenSettings,
-}: {
+export interface EndgameTrackerWidgetProps
+  extends WidgetSizeProps,
+    WidgetConfigProps {
   endgame?: EndgameSummaryResponse | null;
   arknightsNotes?: ArknightsNotesResponse | null;
+  morimensProfile?: MorimensNotesResponse | null;
+  enabledGames?: GameId[];
   syncing?: boolean;
   onRefresh?: () => void;
   onOpenSettings: () => void;
-}) {
-  const combinedModes = [...(endgame?.modes ?? [])];
-  if (
-    arknightsNotes?.connected &&
-    arknightsNotes.note &&
-    (arknightsNotes.note.weekly_orundum_max ?? 0) > 0
-  ) {
-    const cur = arknightsNotes.note.weekly_orundum_current ?? 0;
-    const max = arknightsNotes.note.weekly_orundum_max ?? 1800;
-    combinedModes.push({
-      id: "ak_annihilation",
-      game: "Arknights",
-      name: "Weekly Annihilation",
-      progress: cur,
-      max_progress: max,
-      progress_label: `${cur} / ${max}`,
-      detail: "Orundum weekly cap",
-      end_time: nextMondayResetUnixSec(-7),
-      cleared: cur >= max,
+  onSelectGame?: (g: GameId) => void;
+}
+
+export function EndgameTrackerWidget({
+  cols = 3,
+  config,
+  endgame,
+  arknightsNotes,
+  morimensProfile,
+  enabledGames,
+  syncing,
+  onRefresh,
+  onOpenSettings,
+  onSelectGame,
+}: EndgameTrackerWidgetProps) {
+  const [filter, setFilter] = useState<"all" | "pending">(() =>
+    config?.filter === "pending" ? "pending" : "all"
+  );
+
+  useEffect(() => {
+    if (config?.filter === "all" || config?.filter === "pending") {
+      setFilter(config.filter);
+    }
+  }, [config?.filter]);
+
+  const combinedModes = useMemo<EndgameModeEntry[]>(() => {
+    const enabledSet = enabledGames ? new Set(enabledGames) : null;
+    const list: EndgameModeEntry[] = [];
+
+    for (const m of endgame?.modes ?? []) {
+      if (enabledSet && !enabledSet.has(m.game)) continue;
+      list.push(m);
+    }
+
+    if (
+      arknightsNotes?.connected &&
+      arknightsNotes.note &&
+      (arknightsNotes.note.weekly_orundum_max ?? 0) > 0 &&
+      (!enabledSet || enabledSet.has("Arknights"))
+    ) {
+      const cur = arknightsNotes.note.weekly_orundum_current ?? 0;
+      const max = arknightsNotes.note.weekly_orundum_max ?? 1800;
+      const utcOffset = arknightsResetUtcOffset(arknightsNotes.note.server_name);
+      list.push({
+        id: "ak_annihilation",
+        game: "Arknights",
+        name: "Weekly Annihilation",
+        progress: cur,
+        max_progress: max,
+        progress_label: `${cur} / ${max}`,
+        detail: "Orundum weekly cap",
+        end_time: nextMondayResetUnixSec(utcOffset),
+        cleared: cur >= max,
+      });
+    }
+
+    if (
+      morimensProfile?.connected &&
+      morimensProfile.profile?.challenges &&
+      (!enabledSet || enabledSet.has("Morimens"))
+    ) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      for (const ch of morimensProfile.profile.challenges) {
+        const endTime =
+          ch.end_time > 0
+            ? ch.end_time
+            : ch.ends_in > 0
+            ? nowSec + ch.ends_in
+            : 0;
+        const hasScore = ch.latest_score != null && ch.latest_score > 0;
+        const maxProg =
+          ch.career_best && ch.career_best > 0
+            ? ch.career_best
+            : hasScore
+            ? ch.latest_score!
+            : 1;
+        list.push({
+          id: `morimens_${ch.id}`,
+          game: "Morimens",
+          name: ch.name,
+          progress: ch.latest_score ?? 0,
+          max_progress: maxProg,
+          progress_label: hasScore
+            ? ch.latest_score!.toLocaleString()
+            : ch.latest_label || "Pending",
+          detail:
+            hasScore && ch.latest_label
+              ? ch.latest_label
+              : ch.subtitle || "Morimens challenge",
+          end_time: endTime,
+          cleared: hasScore,
+        });
+      }
+    }
+
+    // Uncleared modes first sorted by soonest reset; cleared modes below sorted by soonest reset
+    list.sort((a, b) => {
+      if (a.cleared !== b.cleared) return a.cleared ? 1 : -1;
+      const aEnd = a.end_time > 0 ? a.end_time : Number.MAX_SAFE_INTEGER;
+      const bEnd = b.end_time > 0 ? b.end_time : Number.MAX_SAFE_INTEGER;
+      return aEnd - bEnd;
     });
-  }
+
+    return list;
+  }, [endgame, arknightsNotes, morimensProfile, enabledGames]);
+
+  const clearedCount = combinedModes.filter((m) => m.cleared).length;
+  const visibleModes =
+    filter === "pending"
+      ? combinedModes.filter((m) => !m.cleared)
+      : combinedModes;
+
+  const showBar = cols >= 3;
+  const twoCol = cols >= 5 && visibleModes.length > 1;
 
   return (
-    <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
-      <div className="flex items-center justify-between gap-2 mb-2.5 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <Trophy className="h-3.5 w-3.5 text-[var(--tone-warning)] shrink-0" />
-          <h3 className="text-[13px] font-medium text-[var(--text-primary)] truncate">
-            Endgame &amp; resets
-          </h3>
-        </div>
-        {onRefresh && (
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={onRefresh}
-            title="Refresh endgame status"
-            className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-          >
-            <RefreshCw className={cn("h-3 w-3", syncing ? "animate-spin" : "")} />
-          </button>
-        )}
-      </div>
-
+    <WidgetFrame
+      title="Endgame & resets"
+      icon={<Trophy />}
+      badge={
+        combinedModes.length > 0 ? (
+          <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+            {clearedCount}/{combinedModes.length} cleared
+          </span>
+        ) : null
+      }
+      actions={
+        <>
+          {combinedModes.length > 0 && (
+            <SegmentedControl
+              size="sm"
+              value={filter}
+              onChange={setFilter}
+              options={[
+                { id: "all", label: "All" },
+                { id: "pending", label: "Pending" },
+              ]}
+            />
+          )}
+          {onRefresh && (
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={onRefresh}
+              title="Refresh endgame status"
+              aria-label="Refresh endgame status"
+              className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <RefreshCw className={cn("h-3 w-3", syncing ? "animate-spin" : "")} />
+            </button>
+          )}
+        </>
+      }
+    >
       {combinedModes.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center text-center px-2">
-          <p className="text-[12px] text-[var(--text-muted)]">
-            Connect HoYoLAB or Yostar Passport to track Spiral Abyss, MoC, Pure Fiction, Shiyu Defense &amp; reset timers.
-          </p>
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="btn-press mt-2.5 inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-          >
-            <span>Open Game Accounts</span>
-            <ArrowUpRight className="h-3 w-3" />
-          </button>
-        </div>
+        <WidgetCalmState
+          title="No endgame cycles tracked"
+          subtitle="Connect HoYoLAB, Yostar Passport, or Morimens to track Spiral Abyss, MoC, Pure Fiction, Shiyu Defense & challenges."
+          action={
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="btn-press inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <span>Open Game Accounts</span>
+              <ArrowUpRight className="h-3 w-3" />
+            </button>
+          }
+        />
+      ) : visibleModes.length === 0 ? (
+        <WidgetCalmState
+          title="All endgame cleared"
+          subtitle="Every tracked cycle is complete until the next reset."
+          action={
+            <button
+              type="button"
+              onClick={() => setFilter("all")}
+              className="btn-press inline-flex h-7 items-center rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              Show all ({combinedModes.length})
+            </button>
+          }
+        />
       ) : (
-        <div className="flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto pr-0.5">
-          {combinedModes.map((mode) => {
+        <div
+          className={cn(
+            "flex-1 min-h-0 overflow-y-auto pr-0.5",
+            twoCol
+              ? "grid grid-cols-2 content-start gap-x-4"
+              : "divide-y divide-[var(--border-subtle)]"
+          )}
+        >
+          {visibleModes.map((mode) => {
             const meta = GAMES[mode.game];
             const reset = formatEndgameResetCountdown(mode.end_time);
             const pct =
               mode.max_progress > 0
-                ? Math.min(100, Math.round((mode.progress / mode.max_progress) * 100))
+                ? Math.min(
+                    100,
+                    Math.round((mode.progress / mode.max_progress) * 100)
+                  )
                 : 0;
-            return (
-              <div
-                key={mode.id}
-                className="flex items-center justify-between gap-2.5 py-2 text-[11.5px]"
-              >
+
+            const rowContent = (
+              <>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
                     <span
@@ -1641,20 +3057,22 @@ export function EndgameTrackerWidget({
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  <div className="hidden sm:block h-1.5 w-10 overflow-hidden rounded-full bg-[var(--bg-sidebar)]">
-                    <div
-                      className="h-full rounded-full"
-                      style={{
-                        width: `${pct}%`,
-                        backgroundColor: mode.cleared
-                          ? "var(--tone-success)"
-                          : meta?.accent ?? "var(--tone-warning)",
-                      }}
-                    />
-                  </div>
+                  {showBar && (
+                    <div className="h-1.5 w-10 overflow-hidden rounded-full bg-[var(--bg-sidebar)]">
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${pct}%`,
+                          backgroundColor: mode.cleared
+                            ? "var(--tone-success)"
+                            : meta?.accent ?? "var(--tone-warning)",
+                        }}
+                      />
+                    </div>
+                  )}
                   <span
                     className={cn(
-                      "tabular-nums-ui text-[11px] font-medium min-w-[66px] text-right",
+                      "tabular-nums-ui text-[11px] font-medium min-w-[60px] text-right",
                       mode.cleared
                         ? "text-[var(--tone-success)]"
                         : "text-[var(--text-secondary)]"
@@ -1663,12 +3081,36 @@ export function EndgameTrackerWidget({
                     {mode.progress_label}
                   </span>
                 </div>
+              </>
+            );
+
+            return onSelectGame ? (
+              <button
+                key={mode.id}
+                type="button"
+                onClick={() => onSelectGame(mode.game)}
+                className={cn(
+                  "row-interactive flex w-full items-center justify-between gap-2.5 rounded-md px-1.5 py-2 text-left text-[11.5px]",
+                  twoCol ? "border-b border-[var(--border-subtle)]" : ""
+                )}
+              >
+                {rowContent}
+              </button>
+            ) : (
+              <div
+                key={mode.id}
+                className={cn(
+                  "flex items-center justify-between gap-2.5 py-2 text-[11.5px]",
+                  twoCol ? "border-b border-[var(--border-subtle)]" : ""
+                )}
+              >
+                {rowContent}
               </div>
             );
           })}
         </div>
       )}
-    </div>
+    </WidgetFrame>
   );
 }
 

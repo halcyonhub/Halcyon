@@ -631,6 +631,11 @@ export interface MorimensNotesResponse {
   error: string | null;
 }
 
+export interface DailyPlaytime {
+  date: string;
+  seconds: number;
+}
+
 export interface GameRuntimeEntry {
   game: GameId;
   running: boolean;
@@ -642,6 +647,7 @@ export interface GameRuntimeEntry {
   week_seconds: number;
   last_played_at: number | null;
   sessions: number;
+  recent_days?: DailyPlaytime[];
 }
 
 export interface GameRuntimeSnapshot {
@@ -728,6 +734,15 @@ export interface StaminaDigestEntry {
   current: number;
   max: number;
   recovery_sec: number;
+}
+
+export interface OverviewWidgetInstance {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  config?: Record<string, unknown>;
 }
 
 export interface RemoteAccessStatus {
@@ -1802,6 +1817,15 @@ export interface HoyoMonthlyLedger {
   breakdown: HoyoLedgerSource[];
 }
 
+export interface HoyoLedgersBundle {
+  connected: boolean;
+  fetched_at: string;
+  genshin: HoyoMonthlyLedger | null;
+  star_rail: HoyoMonthlyLedger | null;
+  zzz: HoyoMonthlyLedger | null;
+  errors: string[];
+}
+
 export interface HoyoTcgSummary {
   level: number;
   avatar_cards_gained: number;
@@ -2386,8 +2410,16 @@ export async function fetchHoyoCharacterDetail(
   });
 }
 
+export async function fetchHoyoLedgers(): Promise<HoyoLedgersBundle> {
+  return callBackend<HoyoLedgersBundle>("fetch_hoyo_ledgers");
+}
+
 export async function fetchArknightsProfile(): Promise<ArknightsProfileResponse> {
   return callBackend<ArknightsProfileResponse>("fetch_arknights_profile");
+}
+
+export async function getCachedArknightsProfile(): Promise<ArknightsProfile | null> {
+  return callBackend<ArknightsProfile | null>("get_cached_arknights_profile");
 }
 
 export async function fetchEndfieldProfile(): Promise<EndfieldProfileResponse> {

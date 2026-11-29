@@ -49,6 +49,12 @@ struct ActiveSession {
     pids: Vec<u32>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DailyPlaytime {
+    pub date: String,
+    pub seconds: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameRuntimeEntry {
     pub game: String,
@@ -61,6 +67,8 @@ pub struct GameRuntimeEntry {
     pub week_seconds: u64,
     pub last_played_at: Option<u64>,
     pub sessions: u64,
+    #[serde(default)]
+    pub recent_days: Vec<DailyPlaytime>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -521,6 +529,24 @@ fn build_snapshot(
                     .sum()
             })
             .unwrap_or(0);
+        let recent_days: Vec<DailyPlaytime> = week_keys
+            .iter()
+            .rev()
+            .map(|date| {
+                let stored = rec
+                    .and_then(|r| r.daily_seconds.get(date).copied())
+                    .unwrap_or(0);
+                let seconds = if date == today {
+                    stored.saturating_add(unflushed)
+                } else {
+                    stored
+                };
+                DailyPlaytime {
+                    date: date.clone(),
+                    seconds,
+                }
+            })
+            .collect();
 
         games.insert(
             (*id).to_string(),
@@ -539,6 +565,7 @@ fn build_snapshot(
                     rec.and_then(|r| r.last_played_at)
                 },
                 sessions: rec.map(|r| r.sessions).unwrap_or(0),
+                recent_days,
             },
         );
     }
@@ -567,5 +594,63 @@ mod tests {
         for (id, _, _) in TRACKED_GAMES {
             assert!(snap.games.contains_key(*id), "missing {id}");
         }
+    }
+
+    #[test]
+    fn snapshot_recent_days_is_oldest_to_newest_with_live_today_seconds() {
+        let week_keys = vec![
+            "2026-11-30".to_string(),
+            "2026-11-29".to_string(),
+            "2026-11-28".to_string(),
+            "2026-11-27".to_string(),
+            "2026-11-26".to_string(),
+            "2026-11-25".to_string(),
+            "2026-11-24".to_string(),
+        ];
+        let mut daily_seconds = BTreeMap::new();
+        daily_seconds.insert("2026-11-24".to_string(), 600);
+        daily_seconds.insert("2026-11-28".to_string(), 1200);
+        daily_seconds.insert("2026-11-30".to_string(), 180);
+
+        let mut store = PlaytimeStoreFile::default();
+        store.games.insert(
+            "GenshinImpact".to_string(),
+            GamePlaytimeRecord {
+                total_seconds: 1980,
+                sessions: 3,
+                last_played_at: Some(1_000),
+                daily_seconds,
+            },
+        );
+        let mut active = HashMap::new();
+        active.insert(
+            "GenshinImpact".to_string(),
+            ActiveSession {
+                started_at: 900,
+                last_flushed_at: 960,
+                pids: vec![1234],
+            },
+        );
+        let inner = TrackerInner {
+            store,
+            active,
+            store_path: PathBuf::from("unused.json"),
+        };
+
+        let snap = build_snapshot(&inner, 1_005, "2026-11-30", &week_keys);
+        let gi = snap.games.get("GenshinImpact").expect("gi entry");
+        assert_eq!(gi.recent_days.len(), 7);
+        assert_eq!(gi.recent_days[0].date, "2026-11-24");
+        assert_eq!(gi.recent_days[0].seconds, 600);
+        assert_eq!(gi.recent_days[4].date, "2026-11-28");
+        assert_eq!(gi.recent_days[4].seconds, 1200);
+        assert_eq!(gi.recent_days[6].date, "2026-11-30");
+        // 180 stored + 45 unflushed (1005 - 960) = 225, matching today_seconds without double counting
+        assert_eq!(gi.recent_days[6].seconds, 225);
+        assert_eq!(gi.today_seconds, 225);
+        assert_eq!(
+            gi.recent_days.iter().map(|d| d.seconds).sum::<u64>(),
+            gi.week_seconds
+        );
     }
 }

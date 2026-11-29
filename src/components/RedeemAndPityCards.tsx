@@ -1,10 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Check,
+  Copy,
+  Eye,
+  EyeOff,
   Gift,
+  Plus,
   RefreshCw,
   Sparkles,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -19,11 +24,18 @@ import { GAMES, cn, formatRelativeTimestamp, type GameId } from "../lib/utils";
 import { HalcyonSelect } from "./HalcyonSelect";
 
 type HoyoGameId = "GenshinImpact" | "StarRail" | "ZenlessZoneZero";
+type PityBannerKey = "character" | "weapon" | "standard";
 
 const HOYO_GAMES: HoyoGameId[] = [
   "GenshinImpact",
   "StarRail",
   "ZenlessZoneZero",
+];
+
+const PITY_BANNER_TABS: { key: PityBannerKey; label: string; shortLabel: string; title: string }[] = [
+  { key: "character", label: "Char", shortLabel: "Char", title: "Character / Exclusive Event" },
+  { key: "weapon", label: "Weapon", shortLabel: "Wpn", title: "Weapon / Light Cone / W-Engine" },
+  { key: "standard", label: "Std", shortLabel: "Std", title: "Standard / Stellar / Stable" },
 ];
 
 const REDEEMED_STORAGE_KEY = "halcyon.redeemedCodes.v1";
@@ -52,17 +64,50 @@ function saveRedeemedSet(set: Set<string>) {
   }
 }
 
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const el = document.createElement("textarea");
+    el.value = text;
+    el.setAttribute("readonly", "");
+    el.style.position = "fixed";
+    el.style.opacity = "0";
+    document.body.appendChild(el);
+    el.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(el);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 /* ===========================
    1-CLICK REDEEM CODES WIDGET
 =========================== */
 
+export interface RedeemCodesWidgetProps {
+  connected: boolean;
+  onOpenSettings: () => void;
+  cols?: number;
+  rows?: number;
+  config?: Record<string, unknown>;
+}
+
 export function RedeemCodesWidget({
   connected,
   onOpenSettings,
-}: {
-  connected: boolean;
-  onOpenSettings: () => void;
-}) {
+  cols,
+  rows,
+  config,
+}: RedeemCodesWidgetProps) {
   const [codes, setCodes] = useState<RedeemCodeEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [redeemed, setRedeemed] = useState<Set<string>>(loadRedeemedSet);
@@ -70,8 +115,35 @@ export function RedeemCodesWidget({
     Record<string, "redeemed" | "submitted" | "already" | "manual">
   >({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [batchProgress, setBatchProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
   const [customGame, setCustomGame] = useState<HoyoGameId>("GenshinImpact");
   const [customCode, setCustomCode] = useState("");
+  const [hideClaimed, setHideClaimed] = useState<boolean>(() =>
+    Boolean(config?.hideClaimed)
+  );
+  const [customFormOpen, setCustomFormOpen] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const isNarrow = cols !== undefined && cols <= 2;
+  const isCompact = rows === 1 || isNarrow;
+
+  useEffect(() => {
+    if (typeof config?.hideClaimed === "boolean") {
+      setHideClaimed(config.hideClaimed);
+    }
+  }, [config?.hideClaimed]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const persistRedeemed = (next: Set<string>) => {
     const arr = Array.from(next).slice(-120);
@@ -153,6 +225,23 @@ export function RedeemCodesWidget({
     });
   };
 
+  const handleCopyCode = async (key: string, code: string) => {
+    const ok = await copyTextToClipboard(code);
+    if (!ok) {
+      toast.error("Could not copy code to clipboard");
+      return;
+    }
+    setCopiedKey(key);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedKey((cur) => (cur === key ? null : cur));
+      copyTimerRef.current = null;
+    }, 1500);
+    toast.message(`Copied ${code}`);
+  };
+
   const handleRedeemOne = async (game: HoyoGameId, code: string) => {
     const clean = code.trim();
     if (!clean) return;
@@ -184,39 +273,64 @@ export function RedeemCodesWidget({
     }
   };
 
-  const unredeemed = codes.filter(
-    (c) => !redeemed.has(`${c.game}:${c.code.toUpperCase()}`)
+  const sortedCodes = useMemo(() => {
+    const entries = codes.map((entry, idx) => {
+      const key = `${entry.game}:${entry.code.toUpperCase()}`;
+      return { entry, key, isDone: redeemed.has(key), idx };
+    });
+    entries.sort((a, b) => {
+      if (a.isDone !== b.isDone) return a.isDone ? 1 : -1;
+      return a.idx - b.idx;
+    });
+    return entries;
+  }, [codes, redeemed]);
+
+  const unredeemed = useMemo(
+    () => sortedCodes.filter((c) => !c.isDone).map((c) => c.entry),
+    [sortedCodes]
+  );
+
+  const visibleCodes = useMemo(
+    () => (hideClaimed ? sortedCodes.filter((c) => !c.isDone) : sortedCodes),
+    [sortedCodes, hideClaimed]
   );
 
   const handleRedeemAll = async () => {
-    if (unredeemed.length === 0) return;
+    const queue = [...unredeemed];
+    if (queue.length === 0) return;
     setBusyKey("__all__");
+    setBatchProgress({ current: 1, total: queue.length });
     let okCount = 0;
     let alreadyCount = 0;
     let errCount = 0;
-    for (let i = 0; i < unredeemed.length; i++) {
-      const entry = unredeemed[i];
-      const key = `${entry.game}:${entry.code.toUpperCase()}`;
-      try {
-        const res = await redeemHoyolabCode(entry.game, entry.code);
-        const isAsync =
-          entry.game === "StarRail" || entry.game === "ZenlessZoneZero";
-        if (res.already_claimed) {
-          markRedeemed(key, "already");
-          alreadyCount += 1;
-        } else {
-          markRedeemed(key, isAsync ? "submitted" : "redeemed");
-          okCount += 1;
+    try {
+      for (let i = 0; i < queue.length; i++) {
+        setBatchProgress({ current: i + 1, total: queue.length });
+        const entry = queue[i];
+        const key = `${entry.game}:${entry.code.toUpperCase()}`;
+        try {
+          const res = await redeemHoyolabCode(entry.game, entry.code);
+          const isAsync =
+            entry.game === "StarRail" || entry.game === "ZenlessZoneZero";
+          if (res.already_claimed) {
+            markRedeemed(key, "already");
+            alreadyCount += 1;
+          } else {
+            markRedeemed(key, isAsync ? "submitted" : "redeemed");
+            okCount += 1;
+          }
+        } catch {
+          errCount += 1;
         }
-      } catch {
-        errCount += 1;
+        // HoYoLAB enforces ~5s cooldown between consecutive cdkey calls
+        if (i < queue.length - 1) {
+          await new Promise((r) => setTimeout(r, 5200));
+        }
       }
-      // HoYoLAB enforces ~5s cooldown between consecutive cdkey calls
-      if (i < unredeemed.length - 1) {
-        await new Promise((r) => setTimeout(r, 5200));
-      }
+    } finally {
+      setBatchProgress(null);
+      setBusyKey(null);
     }
-    setBusyKey(null);
     if (okCount > 0) {
       toast.success(
         `Submitted ${okCount} code${okCount === 1 ? "" : "s"}${
@@ -230,6 +344,8 @@ export function RedeemCodesWidget({
     }
   };
 
+  const showCustomForm = !isCompact || customFormOpen;
+
   return (
     <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
       <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
@@ -239,21 +355,67 @@ export function RedeemCodesWidget({
             Redeem codes
           </h3>
           {unredeemed.length > 0 && (
-            <span className="tabular-nums-ui rounded-full bg-[var(--tone-warning)]/14 px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-warning)]">
+            <span className="tabular-nums-ui rounded-full bg-[var(--tone-warning)]/14 px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-warning)] shrink-0">
               {unredeemed.length}
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {connected && unredeemed.length > 0 && (
+        <div className="flex items-center gap-1 shrink-0">
+          {connected && (codes.length > 0 || hideClaimed) && (
+            <button
+              type="button"
+              onClick={() => setHideClaimed((v) => !v)}
+              title={hideClaimed ? "Show claimed codes" : "Hide claimed codes"}
+              aria-pressed={hideClaimed}
+              className={cn(
+                "btn-press inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[10.5px] font-medium transition-colors",
+                hideClaimed
+                  ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)]"
+                  : "text-[var(--text-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              )}
+            >
+              {hideClaimed ? (
+                <Eye className="h-3 w-3 shrink-0" />
+              ) : (
+                <EyeOff className="h-3 w-3 shrink-0" />
+              )}
+              {!isNarrow && <span>Hide claimed</span>}
+            </button>
+          )}
+          {connected && isCompact && (
+            <button
+              type="button"
+              onClick={() => setCustomFormOpen((v) => !v)}
+              title={customFormOpen ? "Hide custom code input" : "Redeem a custom code"}
+              aria-expanded={customFormOpen}
+              className={cn(
+                "btn-press inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-[10.5px] font-medium transition-colors",
+                customFormOpen
+                  ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)]"
+                  : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              )}
+            >
+              {customFormOpen ? (
+                <X className="h-3 w-3 shrink-0" />
+              ) : (
+                <Plus className="h-3 w-3 shrink-0" />
+              )}
+              {!isNarrow && <span>Custom</span>}
+            </button>
+          )}
+          {connected && (unredeemed.length > 0 || busyKey === "__all__") && (
             <button
               type="button"
               disabled={Boolean(busyKey)}
               onClick={() => void handleRedeemAll()}
-              className="btn-press inline-flex h-6 items-center rounded-md bg-[var(--btn-primary-bg)] px-2 text-[10.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
+              className="btn-press tabular-nums-ui inline-flex h-6 items-center rounded-md bg-[var(--btn-primary-bg)] px-2 text-[10.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
             >
-              {busyKey === "__all__" ? "Redeeming..." : "Redeem all"}
+              {busyKey === "__all__"
+                ? batchProgress
+                  ? `Redeeming ${batchProgress.current}/${batchProgress.total}…`
+                  : "Redeeming…"
+                : "Redeem all"}
             </button>
           )}
           <button
@@ -284,7 +446,7 @@ export function RedeemCodesWidget({
         </div>
       ) : (
         <>
-          <div className="flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto pr-0.5">
+          <div className="flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto overflow-x-hidden pr-0.5">
             {codes.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-6 text-center">
                 <span className="font-mono-tech text-[10px] text-[var(--text-subtle)] opacity-60">
@@ -294,16 +456,34 @@ export function RedeemCodesWidget({
                   {loading ? "Checking active codes..." : "No active codes right now."}
                 </span>
               </div>
+            ) : visibleCodes.length === 0 ? (
+              <div className="flex flex-col items-center justify-center py-5 text-center">
+                <span className="font-mono-tech text-[10px] text-[var(--text-subtle)] opacity-60">
+                  ·  ∘  ┄┄┄┄┄  ∘  ·
+                </span>
+                <span className="mt-1 text-[11.5px] text-[var(--text-subtle)]">
+                  All active codes claimed.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setHideClaimed(false)}
+                  className="btn-press mt-1.5 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  Show claimed
+                </button>
+              </div>
             ) : (
-              codes.map((entry) => {
-                const key = `${entry.game}:${entry.code.toUpperCase()}`;
-                const isDone = redeemed.has(key);
+              visibleCodes.map(({ entry, key, isDone }) => {
                 const isBusy = busyKey === key || busyKey === "__all__";
+                const isCopied = copiedKey === key;
                 const meta = GAMES[entry.game];
                 return (
                   <div
                     key={key}
-                    className="flex items-center justify-between gap-2 py-1.5 text-[11.5px]"
+                    className={cn(
+                      "flex items-center justify-between gap-2 py-1.5 text-[11.5px]",
+                      isDone ? "opacity-75" : ""
+                    )}
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
@@ -311,9 +491,21 @@ export function RedeemCodesWidget({
                           className="h-1.5 w-1.5 shrink-0 rounded-full"
                           style={{ backgroundColor: meta.accent }}
                         />
-                        <span className="font-mono-tech text-[11.5px] font-medium text-[var(--text-primary)] truncate">
-                          {entry.code}
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyCode(key, entry.code)}
+                          title={`Copy ${entry.code}`}
+                          className="group/code inline-flex items-center gap-1 min-w-0 rounded px-0.5 -mx-0.5 text-left hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-strong)]"
+                        >
+                          <span className="font-mono-tech text-[11.5px] font-medium text-[var(--text-primary)] truncate">
+                            {entry.code}
+                          </span>
+                          {isCopied ? (
+                            <Check className="h-2.5 w-2.5 shrink-0 text-[var(--tone-success)]" />
+                          ) : (
+                            <Copy className="h-2.5 w-2.5 shrink-0 text-[var(--text-subtle)] opacity-0 transition-opacity group-hover/code:opacity-100" />
+                          )}
+                        </button>
                         <span className="text-[10px] text-[var(--text-subtle)] shrink-0">
                           {meta.shortName}
                         </span>
@@ -380,41 +572,52 @@ export function RedeemCodesWidget({
             )}
           </div>
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!customCode.trim()) return;
-              const code = customCode.trim();
-              setCustomCode("");
-              void handleRedeemOne(customGame, code);
-            }}
-            className="mt-2 flex items-center gap-1.5 shrink-0"
-          >
-            <HalcyonSelect
-              value={customGame}
-              searchable={false}
-              onChange={(v) => setCustomGame(v as HoyoGameId)}
-              options={HOYO_GAMES.map((g) => ({
-                value: g,
-                label: GAMES[g].shortName,
-              }))}
-              className="w-[100px] sm:w-[100px] shrink-0"
-            />
-            <input
-              type="text"
-              value={customCode}
-              onChange={(e) => setCustomCode(e.target.value.toUpperCase())}
-              placeholder="Paste code..."
-              className="font-mono-tech h-8 flex-1 min-w-0 rounded-lg bg-[var(--bg-sidebar)] px-2.5 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none border border-[var(--border-hairline)] focus:border-[var(--border-strong)]"
-            />
-            <button
-              type="submit"
-              disabled={!customCode.trim() || Boolean(busyKey)}
-              className="btn-press inline-flex h-8 shrink-0 items-center rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+          {showCustomForm && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!customCode.trim()) return;
+                const code = customCode.trim();
+                setCustomCode("");
+                void handleRedeemOne(customGame, code);
+              }}
+              className="mt-2 flex items-center gap-1.5 shrink-0"
             >
-              Redeem
-            </button>
-          </form>
+              <HalcyonSelect
+                value={customGame}
+                searchable={false}
+                onChange={(v) => setCustomGame(v as HoyoGameId)}
+                options={HOYO_GAMES.map((g) => ({
+                  value: g,
+                  label: GAMES[g].shortName,
+                }))}
+                className={
+                  isNarrow
+                    ? "w-[78px] shrink-0"
+                    : "w-[100px] sm:w-[100px] shrink-0"
+                }
+              />
+              <input
+                type="text"
+                value={customCode}
+                onChange={(e) => setCustomCode(e.target.value.toUpperCase())}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && isCompact) {
+                    setCustomFormOpen(false);
+                  }
+                }}
+                placeholder="Paste code..."
+                className="font-mono-tech h-8 flex-1 min-w-0 rounded-lg bg-[var(--bg-sidebar)] px-2.5 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none border border-[var(--border-hairline)] focus:border-[var(--border-strong)]"
+              />
+              <button
+                type="submit"
+                disabled={!customCode.trim() || Boolean(busyKey)}
+                className="btn-press inline-flex h-8 shrink-0 items-center rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                Redeem
+              </button>
+            </form>
+          )}
         </>
       )}
     </div>
@@ -425,9 +628,12 @@ export function RedeemCodesWidget({
    PITY / PULL COUNTER (DETAIL + WIDGET)
 =========================== */
 
+function softPityThreshold(hardPity: number): number {
+  return hardPity <= 80 ? 63 : 74;
+}
+
 function pityTone(pity: number, hardPity: number): string {
-  const soft = hardPity <= 80 ? 63 : 74;
-  if (pity >= soft) return "text-[#d6b46a]";
+  if (pity >= softPityThreshold(hardPity)) return "text-[#d6b46a]";
   return "text-[var(--text-primary)]";
 }
 
@@ -435,6 +641,11 @@ function pullBadgeTone(pity: number, hardPity: number): string {
   if (pity <= 35) return "text-[#82be90] bg-[#82be90]/12";
   if (pity >= (hardPity <= 80 ? 66 : 75)) return "text-[#eba5ad] bg-[#eba5ad]/12";
   return "text-[var(--text-secondary)] bg-[var(--bg-elevated)]";
+}
+
+function parseBannerKey(raw: unknown): PityBannerKey {
+  if (raw === "weapon" || raw === "standard" || raw === "character") return raw;
+  return "character";
 }
 
 export function GamePitySection({
@@ -502,10 +713,10 @@ export function GamePitySection({
           {summary!.banners
             .filter((b) => b.total_pulls > 0 || b.key === "character")
             .map((b) => {
-              const pct = Math.min(
-                100,
-                Math.round((b.current_pity / Math.max(1, b.hard_pity)) * 100)
-              );
+              const hard = Math.max(1, b.hard_pity);
+              const soft = softPityThreshold(hard);
+              const pct = Math.min(100, Math.round((b.current_pity / hard) * 100));
+              const softPct = Math.min(98, Math.max(2, (soft / hard) * 100));
               return (
                 <div
                   key={b.key}
@@ -549,16 +760,24 @@ export function GamePitySection({
                       </span>
                     </div>
 
-                    <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-canvas)]/80">
-                      <div
-                        className="h-full rounded-full transition-[width] duration-300"
-                        style={{
-                          width: `${pct}%`,
-                          backgroundColor:
-                            b.current_pity >= (b.hard_pity <= 80 ? 63 : 74)
-                              ? "#d6b46a"
-                              : accent,
-                        }}
+                    <div
+                      className="relative mt-2 h-1.5 w-full rounded-full bg-[var(--bg-canvas)]/80"
+                      title={`Soft pity at ${soft}/${b.hard_pity}`}
+                    >
+                      <div className="h-full w-full overflow-hidden rounded-full">
+                        <div
+                          className="h-full rounded-full transition-[width] duration-300"
+                          style={{
+                            width: `${pct}%`,
+                            backgroundColor:
+                              b.current_pity >= soft ? "#d6b46a" : accent,
+                          }}
+                        />
+                      </div>
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute top-[-1px] bottom-[-1px] w-px bg-[var(--text-subtle)]/55"
+                        style={{ left: `${softPct}%` }}
                       />
                     </div>
                   </div>
@@ -593,49 +812,193 @@ export function GamePitySection({
   );
 }
 
+export interface PityTrackerWidgetProps {
+  summaries: GamePitySummary[];
+  syncingGame: string | null;
+  onSync: (game: HoyoGameId) => Promise<void>;
+  cols?: number;
+  rows?: number;
+  enabledGames?: GameId[];
+  config?: Record<string, unknown>;
+  onSelectGame?: (g: GameId) => void;
+}
+
 export function PityTrackerWidget({
   summaries,
   syncingGame,
   onSync,
-}: {
-  summaries: GamePitySummary[];
-  syncingGame: string | null;
-  onSync: (game: HoyoGameId) => Promise<void>;
-}) {
-  const rows = HOYO_GAMES.map((gid) => {
-    const s = summaries.find((x) => x.game === gid);
-    const charBanner = s?.banners.find((b) => b.key === "character");
-    return {
-      gid,
-      meta: GAMES[gid],
-      total: s?.total_pulls ?? 0,
-      pity: charBanner?.current_pity ?? 0,
-      hard: charBanner?.hard_pity ?? 90,
-      guaranteed: charBanner?.guaranteed ?? false,
-      lastFive: charBanner?.recent_five_stars[0] ?? null,
-    };
-  });
+  cols,
+  rows,
+  enabledGames,
+  config,
+  onSelectGame,
+}: PityTrackerWidgetProps) {
+  const [bannerKey, setBannerKey] = useState<PityBannerKey>(() =>
+    parseBannerKey(config?.defaultBanner)
+  );
+  const [syncingAll, setSyncingAll] = useState(false);
+
+  useEffect(() => {
+    if (config?.defaultBanner !== undefined) {
+      setBannerKey(parseBannerKey(config.defaultBanner));
+    }
+  }, [config?.defaultBanner]);
+
+  const displayedGames = useMemo<HoyoGameId[]>(() => {
+    if (!enabledGames || enabledGames.length === 0) return HOYO_GAMES;
+    const filtered = HOYO_GAMES.filter((g) => enabledGames.includes(g));
+    return filtered.length > 0 ? filtered : HOYO_GAMES;
+  }, [enabledGames]);
+
+  const isNarrow = cols !== undefined && cols <= 2;
+  const isTall = rows !== undefined && rows >= 2;
+  const isWide = cols !== undefined && cols >= 4;
+  const isRoomy = isTall || isWide;
+
+  const rowsData = useMemo(
+    () =>
+      displayedGames.map((gid) => {
+        const s = summaries.find((x) => x.game === gid);
+        const banner = s?.banners.find((b) => b.key === bannerKey);
+        const defaultHard = bannerKey === "weapon" ? 80 : 90;
+        const showGuaranteeBadge =
+          bannerKey === "character" ||
+          (bannerKey === "weapon" &&
+            (gid === "StarRail" ||
+              gid === "ZenlessZoneZero" ||
+              Boolean(banner?.guaranteed)));
+        return {
+          gid,
+          meta: GAMES[gid],
+          gameTotal: s?.total_pulls ?? 0,
+          bannerTotal: banner?.total_pulls ?? 0,
+          pity: banner?.current_pity ?? 0,
+          hard: banner?.hard_pity ?? defaultHard,
+          avgPity: banner?.avg_pity ?? null,
+          guaranteed: banner?.guaranteed ?? false,
+          showGuaranteeBadge,
+          lastFive: banner?.recent_five_stars[0] ?? null,
+        };
+      }),
+    [displayedGames, summaries, bannerKey]
+  );
+
+  const anySyncing = syncingAll || Boolean(syncingGame);
+
+  const handleSyncAll = async () => {
+    if (anySyncing) return;
+    setSyncingAll(true);
+    try {
+      for (const gid of displayedGames) {
+        await onSync(gid);
+      }
+    } finally {
+      setSyncingAll(false);
+    }
+  };
 
   return (
     <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
-      <div className="flex items-center justify-between gap-2 mb-2.5 shrink-0">
-        <div className="flex items-center gap-2">
-          <Sparkles className="h-3.5 w-3.5 text-[#a696d6]" />
-          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
+      <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Sparkles className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" />
+          <h3 className="text-[13px] font-medium text-[var(--text-primary)] truncate">
             Banner pity
           </h3>
         </div>
-        <span className="text-[10.5px] text-[var(--text-subtle)]">
-          Character Event
-        </span>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div
+            role="tablist"
+            aria-label="Banner type"
+            className="inline-flex items-center rounded-md bg-[var(--bg-sidebar)] p-0.5 border border-[var(--border-hairline)]"
+          >
+            {PITY_BANNER_TABS.map((tab) => {
+              const active = bannerKey === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  title={tab.title}
+                  onClick={() => setBannerKey(tab.key)}
+                  className={cn(
+                    "btn-press rounded px-1.5 py-0.5 text-[10px] font-medium leading-none transition-colors",
+                    active
+                      ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)]"
+                      : "text-[var(--text-subtle)] hover:text-[var(--text-primary)]"
+                  )}
+                >
+                  {isNarrow ? tab.shortLabel : tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            disabled={anySyncing}
+            onClick={() => void handleSyncAll()}
+            title="Sync all enabled games from local webcache"
+            className={cn(
+              "btn-press inline-flex h-6 items-center justify-center gap-1 rounded-md text-[10.5px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40",
+              isNarrow ? "w-6" : "px-1.5"
+            )}
+          >
+            <RefreshCw
+              className={cn("h-3 w-3 shrink-0", syncingAll ? "animate-spin" : "")}
+            />
+            {!isNarrow && <span>Sync all</span>}
+          </button>
+        </div>
       </div>
 
-      <div className="flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto flex flex-col justify-center">
-        {rows.map((r) => {
-          const pct = Math.min(100, Math.round((r.pity / r.hard) * 100));
+      <div className="flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto overflow-x-hidden pr-0.5">
+        {rowsData.map((r) => {
+          const hard = Math.max(1, r.hard);
+          const soft = softPityThreshold(hard);
+          const pct = Math.min(100, Math.round((r.pity / hard) * 100));
+          const softPct = Math.min(98, Math.max(2, (soft / hard) * 100));
           const busy = syncingGame === r.gid;
+          const hasBannerPulls = r.bannerTotal > 0;
+          const isSynced = r.gameTotal > 0;
+          const clickable = Boolean(onSelectGame);
+
+          const metaText =
+            isRoomy && hasBannerPulls
+              ? [
+                  r.lastFive ? `Last: ${r.lastFive.name} · ${r.lastFive.pity}` : null,
+                  r.avgPity != null && r.avgPity > 0
+                    ? `Avg ${r.avgPity.toFixed(1)}`
+                    : null,
+                ].filter(Boolean)
+              : [];
+
           return (
-            <div key={r.gid} className="py-2">
+            <div
+              key={r.gid}
+              role={clickable ? "button" : undefined}
+              tabIndex={clickable ? 0 : undefined}
+              onClick={clickable ? () => onSelectGame?.(r.gid) : undefined}
+              onKeyDown={
+                clickable
+                  ? (e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelectGame?.(r.gid);
+                      }
+                    }
+                  : undefined
+              }
+              className={cn(
+                "rounded-md px-1.5",
+                isTall ? "py-2.5" : "py-1.5",
+                clickable
+                  ? "row-interactive cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-strong)]"
+                  : ""
+              )}
+            >
               <div className="flex items-center justify-between gap-2 text-[11.5px]">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span
@@ -645,7 +1008,7 @@ export function PityTrackerWidget({
                   <span className="font-medium text-[var(--text-primary)] truncate">
                     {r.meta.shortName}
                   </span>
-                  {r.total > 0 && (
+                  {hasBannerPulls && r.showGuaranteeBadge && (
                     <span
                       className={cn(
                         "rounded-full px-1.5 py-0.5 text-[9.5px] font-medium shrink-0",
@@ -659,15 +1022,32 @@ export function PityTrackerWidget({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  {r.total > 0 ? (
+                {isWide && !isTall && metaText.length > 0 && (
+                  <div className="tabular-nums-ui flex items-center gap-2 min-w-0 text-[10.5px] text-[var(--text-subtle)] truncate">
+                    {metaText.map((part, idx) => (
+                      <span
+                        key={idx}
+                        className={idx === 0 ? "truncate" : "shrink-0"}
+                      >
+                        {part}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {hasBannerPulls ? (
                     <span
                       className={cn(
                         "tabular-nums-ui text-[11.5px] font-semibold",
-                        pityTone(r.pity, r.hard)
+                        pityTone(r.pity, hard)
                       )}
                     >
-                      {r.pity}/{r.hard}
+                      {r.pity}/{hard}
+                    </span>
+                  ) : isSynced ? (
+                    <span className="text-[10.5px] text-[var(--text-subtle)]">
+                      No pulls
                     </span>
                   ) : (
                     <span className="text-[10.5px] text-[var(--text-subtle)]">
@@ -676,25 +1056,49 @@ export function PityTrackerWidget({
                   )}
                   <button
                     type="button"
-                    disabled={Boolean(syncingGame)}
-                    onClick={() => void onSync(r.gid)}
+                    disabled={anySyncing}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void onSync(r.gid);
+                    }}
                     title={`Sync ${r.meta.shortName} pulls from game webcache`}
                     className="btn-press inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
                   >
-                    <RefreshCw className={cn("h-2.5 w-2.5", busy ? "animate-spin" : "")} />
+                    <RefreshCw
+                      className={cn("h-2.5 w-2.5", busy ? "animate-spin" : "")}
+                    />
                   </button>
                 </div>
               </div>
 
-              {r.total > 0 && (
-                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-sidebar)]">
-                  <div
-                    className="h-full rounded-full transition-[width] duration-300"
-                    style={{
-                      width: `${pct}%`,
-                      backgroundColor: r.pity >= 74 ? "#d6b46a" : r.meta.accent,
-                    }}
+              {hasBannerPulls && (
+                <div
+                  className="relative mt-1.5 h-1.5 w-full rounded-full bg-[var(--bg-sidebar)]"
+                  title={`Soft pity at ${soft}/${hard}`}
+                >
+                  <div className="h-full w-full overflow-hidden rounded-full">
+                    <div
+                      className="h-full rounded-full transition-[width] duration-300"
+                      style={{
+                        width: `${pct}%`,
+                        backgroundColor: r.pity >= soft ? "#d6b46a" : r.meta.accent,
+                      }}
+                    />
+                  </div>
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-[-1px] bottom-[-1px] w-px bg-[var(--text-subtle)]/55"
+                    style={{ left: `${softPct}%` }}
                   />
+                </div>
+              )}
+
+              {isTall && metaText.length > 0 && (
+                <div className="tabular-nums-ui mt-1.5 flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-subtle)]">
+                  <span className="truncate">{r.lastFive ? `Last: ${r.lastFive.name} · ${r.lastFive.pity}` : ""}</span>
+                  {r.avgPity != null && r.avgPity > 0 && (
+                    <span className="shrink-0">Avg {r.avgPity.toFixed(1)}</span>
+                  )}
                 </div>
               )}
             </div>

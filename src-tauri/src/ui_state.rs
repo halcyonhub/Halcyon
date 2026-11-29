@@ -70,6 +70,7 @@ fn default_overview_widgets() -> Vec<OverviewWidgetInstance> {
             y: 0,
             w: 2,
             h: 1,
+            config: None,
         },
         OverviewWidgetInstance {
             id: "game_hsr".to_string(),
@@ -77,6 +78,7 @@ fn default_overview_widgets() -> Vec<OverviewWidgetInstance> {
             y: 0,
             w: 2,
             h: 1,
+            config: None,
         },
         OverviewWidgetInstance {
             id: "game_zzz".to_string(),
@@ -84,6 +86,7 @@ fn default_overview_widgets() -> Vec<OverviewWidgetInstance> {
             y: 0,
             w: 2,
             h: 1,
+            config: None,
         },
         OverviewWidgetInstance {
             id: "quick_routines".to_string(),
@@ -91,6 +94,7 @@ fn default_overview_widgets() -> Vec<OverviewWidgetInstance> {
             y: 1,
             w: 3,
             h: 1,
+            config: None,
         },
         OverviewWidgetInstance {
             id: "reset_countdowns".to_string(),
@@ -98,6 +102,7 @@ fn default_overview_widgets() -> Vec<OverviewWidgetInstance> {
             y: 1,
             w: 3,
             h: 1,
+            config: None,
         },
         OverviewWidgetInstance {
             id: "captures".to_string(),
@@ -105,6 +110,7 @@ fn default_overview_widgets() -> Vec<OverviewWidgetInstance> {
             y: 2,
             w: 6,
             h: 1,
+            config: None,
         },
         OverviewWidgetInstance {
             id: "recent_runs".to_string(),
@@ -112,6 +118,7 @@ fn default_overview_widgets() -> Vec<OverviewWidgetInstance> {
             y: 3,
             w: 6,
             h: 2,
+            config: None,
         },
     ]
 }
@@ -122,11 +129,15 @@ fn default_quick_notes() -> Vec<ChecklistItem> {
             id: "1".to_string(),
             text: "Check weekly bosses before Monday reset".to_string(),
             done: false,
+            game: None,
+            weekly: Some(true),
         },
         ChecklistItem {
             id: "2".to_string(),
             text: "Spend HoYoLAB overflow resin / battery".to_string(),
             done: false,
+            game: None,
+            weekly: None,
         },
     ]
 }
@@ -169,7 +180,7 @@ pub enum ThemePreference {
     System,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct OverviewWidgetInstance {
     pub id: String,
@@ -177,6 +188,8 @@ pub struct OverviewWidgetInstance {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<serde_json::Value>,
 }
 
 impl Default for OverviewWidgetInstance {
@@ -187,6 +200,7 @@ impl Default for OverviewWidgetInstance {
             y: 0,
             w: 2,
             h: 1,
+            config: None,
         }
     }
 }
@@ -210,6 +224,10 @@ pub struct ChecklistItem {
     pub id: String,
     pub text: String,
     pub done: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekly: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -990,5 +1008,31 @@ mod tests {
         if let Some(parent) = path.parent() {
             let _ = fs::remove_dir_all(parent);
         }
+    }
+
+    #[test]
+    fn overview_widget_config_is_backwards_compatible_and_roundtrips() {
+        let legacy_json = r#"{"id":"game_genshin","x":0,"y":0,"w":2,"h":1}"#;
+        let legacy: OverviewWidgetInstance =
+            serde_json::from_str(legacy_json).expect("parses legacy widget without config");
+        assert_eq!(legacy.config, None);
+        let serialized_legacy = serde_json::to_string(&legacy).expect("serializes legacy widget");
+        assert!(
+            !serialized_legacy.contains("config"),
+            "None config should be omitted on serialization"
+        );
+
+        let configured = OverviewWidgetInstance {
+            id: "playtime".to_string(),
+            x: 0,
+            y: 1,
+            w: 3,
+            h: 1,
+            config: Some(json!({ "range": "7d", "compact": true })),
+        };
+        let encoded = serde_json::to_string(&configured).expect("serializes configured widget");
+        let decoded: OverviewWidgetInstance =
+            serde_json::from_str(&encoded).expect("deserializes configured widget");
+        assert_eq!(configured, decoded);
     }
 }

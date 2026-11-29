@@ -10,6 +10,7 @@ export interface GridWidgetItem {
   y: number; // 0 .. N
   w: number; // 1 .. GRID_COLS
   h: number; // 1 .. 4
+  config?: Record<string, unknown>;
 }
 
 export interface GridConstraints {
@@ -19,6 +20,115 @@ export interface GridConstraints {
   maxW: number;
   minH: number;
   maxH: number;
+}
+
+export type GridLimitsInput =
+  | Partial<GridConstraints>
+  | ((id: OverviewWidgetId) => Partial<GridConstraints> | undefined)
+  | Partial<Record<OverviewWidgetId, Partial<GridConstraints>>>;
+
+export interface OverviewLayoutPreset {
+  id: "balanced" | "daily_command" | "compact_focus";
+  name: string;
+  description: string;
+  widgets: GridWidgetItem[];
+}
+
+type KnownPresetWidgetId =
+  | OverviewWidgetId
+  | "action_queue"
+  | "launch_dock"
+  | "playtime_pulse"
+  | "daily_radar"
+  | "currency_ledger"
+  | "arknights_riic"
+  | "automation_ops"
+  | "live_screen";
+
+function presetItem(
+  id: KnownPresetWidgetId,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  config?: Record<string, unknown>
+): GridWidgetItem {
+  return config
+    ? { id: id as OverviewWidgetId, x, y, w, h, config: { ...config } }
+    : { id: id as OverviewWidgetId, x, y, w, h };
+}
+
+export const OVERVIEW_LAYOUT_PRESETS: OverviewLayoutPreset[] = [
+  {
+    id: "balanced",
+    name: "Balanced Hub",
+    description:
+      "Game cards up top with live stamina, endgame timers, server resets, daily check-ins, and recent runs.",
+    widgets: [
+      presetItem("game_genshin", 0, 0, 2, 1),
+      presetItem("game_hsr", 2, 0, 2, 1),
+      presetItem("game_zzz", 4, 0, 2, 1),
+      presetItem("stamina_tracker", 0, 1, 3, 2),
+      presetItem("endgame_tracker", 3, 1, 3, 2),
+      presetItem("reset_countdowns", 0, 3, 3, 1),
+      presetItem("daily_checkins", 3, 3, 3, 1),
+      presetItem("recent_runs", 0, 4, 6, 2),
+    ],
+  },
+  {
+    id: "daily_command",
+    name: "Daily Command",
+    description:
+      "Action queue and quick launch dock paired with stamina, side chores radar, banner pity, and automation controls.",
+    widgets: [
+      presetItem("action_queue", 0, 0, 6, 1),
+      presetItem("launch_dock", 0, 1, 6, 1),
+      presetItem("stamina_tracker", 0, 2, 3, 2),
+      presetItem("daily_radar", 3, 2, 3, 2),
+      presetItem("pity_tracker", 0, 4, 3, 1),
+      presetItem("automation_ops", 3, 4, 3, 1),
+    ],
+  },
+  {
+    id: "compact_focus",
+    name: "Compact Focus",
+    description:
+      "Streamlined command strip with quick launch dock, action queue, server resets, endgame progress, and playtime.",
+    widgets: [
+      presetItem("launch_dock", 0, 0, 6, 1),
+      presetItem("action_queue", 0, 1, 3, 1),
+      presetItem("reset_countdowns", 3, 1, 3, 1),
+      presetItem("endgame_tracker", 0, 2, 3, 2),
+      presetItem("playtime_pulse", 3, 2, 3, 2),
+    ],
+  },
+];
+
+function cloneWidget(item: GridWidgetItem): GridWidgetItem {
+  return item.config !== undefined
+    ? { ...item, config: { ...item.config } }
+    : { id: item.id, x: item.x, y: item.y, w: item.w, h: item.h };
+}
+
+function resolveLimits(
+  id: OverviewWidgetId,
+  limits?: GridLimitsInput
+): Partial<GridConstraints> | undefined {
+  if (!limits) return undefined;
+  if (typeof limits === "function") return limits(id);
+  if (
+    "minW" in limits ||
+    "maxW" in limits ||
+    "minH" in limits ||
+    "maxH" in limits ||
+    "defaultW" in limits ||
+    "defaultH" in limits
+  ) {
+    return limits as Partial<GridConstraints>;
+  }
+  return (
+    limits as Partial<Record<OverviewWidgetId, Partial<GridConstraints>>>
+  )[id];
 }
 
 export function rectsOverlap(a: GridWidgetItem, b: GridWidgetItem): boolean {
@@ -32,17 +142,20 @@ export function rectsOverlap(a: GridWidgetItem, b: GridWidgetItem): boolean {
 
 export function clampWidget(
   item: GridWidgetItem,
-  limits?: Partial<GridConstraints>
+  limits?: GridLimitsInput
 ): GridWidgetItem {
-  const minW = limits?.minW ?? 2;
-  const maxW = Math.min(GRID_COLS, limits?.maxW ?? GRID_COLS);
-  const minH = limits?.minH ?? 1;
-  const maxH = limits?.maxH ?? 3;
+  const lim = resolveLimits(item.id, limits);
+  const minW = lim?.minW ?? 2;
+  const maxW = Math.min(GRID_COLS, lim?.maxW ?? GRID_COLS);
+  const minH = lim?.minH ?? 1;
+  const maxH = lim?.maxH ?? 3;
   const w = Math.max(minW, Math.min(maxW, Math.round(item.w)));
   const h = Math.max(minH, Math.min(maxH, Math.round(item.h)));
   const x = Math.max(0, Math.min(GRID_COLS - w, Math.round(item.x)));
   const y = Math.max(0, Math.round(item.y));
-  return { id: item.id, x, y, w, h };
+  return item.config !== undefined
+    ? { id: item.id, x, y, w, h, config: { ...item.config } }
+    : { id: item.id, x, y, w, h };
 }
 
 export function dedupeGridWidgets(items: GridWidgetItem[]): GridWidgetItem[] {
@@ -51,7 +164,7 @@ export function dedupeGridWidgets(items: GridWidgetItem[]): GridWidgetItem[] {
   for (const item of items) {
     if (!item?.id || seen.has(item.id)) continue;
     seen.add(item.id);
-    out.push({ ...item });
+    out.push(cloneWidget(item));
   }
   return out;
 }
@@ -64,7 +177,7 @@ export function resolveGridCollisions(
   items: GridWidgetItem[],
   pinnedId?: OverviewWidgetId
 ): GridWidgetItem[] {
-  const list = dedupeGridWidgets(items).map((it) => ({ ...it }));
+  const list = dedupeGridWidgets(items);
   const sorted = [...list].sort((a, b) => {
     if (a.id === pinnedId) return -1;
     if (b.id === pinnedId) return 1;
@@ -74,7 +187,7 @@ export function resolveGridCollisions(
 
   const placed: GridWidgetItem[] = [];
   for (const item of sorted) {
-    const cur = { ...item };
+    const cur = cloneWidget(item);
     let guard = 0;
     while (placed.some((p) => rectsOverlap(cur, p)) && guard < 100) {
       // Jump directly below the lowest overlapping item
@@ -92,6 +205,46 @@ export function resolveGridCollisions(
 
   // Return in consistent top-to-bottom, left-to-right order
   return placed.sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x));
+}
+
+export const resolveCollisions = resolveGridCollisions;
+
+/**
+ * Compact widgets upward to close empty vertical gaps without creating overlaps.
+ */
+export function packGrid(items: GridWidgetItem[]): GridWidgetItem[] {
+  const sorted = dedupeGridWidgets(items).sort((a, b) =>
+    a.y !== b.y ? a.y - b.y : a.x - b.x
+  );
+  const placed: GridWidgetItem[] = [];
+  for (const item of sorted) {
+    const cur = cloneWidget(item);
+    let y = 0;
+    while (placed.some((p) => rectsOverlap({ ...cur, y }, p)) && y < 200) {
+      y += 1;
+    }
+    cur.y = y;
+    placed.push(cur);
+  }
+  return placed.sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x));
+}
+
+/**
+ * Insert or move a widget to its requested coordinates (clamped to limits) and
+ * push any overlapping widgets cleanly downward while keeping `widget` pinned.
+ */
+export function placeWidgetAt(
+  items: GridWidgetItem[],
+  widget: GridWidgetItem,
+  limits?: GridLimitsInput
+): GridWidgetItem[] {
+  const clean = dedupeGridWidgets(items);
+  const clamped = clampWidget(widget, limits);
+  const exists = clean.some((it) => it.id === clamped.id);
+  const next = exists
+    ? clean.map((it) => (it.id === clamped.id ? clamped : it))
+    : [...clean, clamped];
+  return resolveGridCollisions(next, clamped.id);
 }
 
 /**
@@ -114,7 +267,7 @@ export function moveGridWidget(
   if (clampedX === current.x && clampedY === current.y) return clean;
 
   const candidate: GridWidgetItem = {
-    ...current,
+    ...cloneWidget(current),
     x: clampedX,
     y: clampedY,
   };
@@ -130,8 +283,12 @@ export function moveGridWidget(
   ) {
     const target = overlapping[0];
     const swapped = clean.map((it) => {
-      if (it.id === movedId) return { ...it, x: target.x, y: target.y };
-      if (it.id === target.id) return { ...it, x: current.x, y: current.y };
+      if (it.id === movedId) {
+        return { ...cloneWidget(it), x: target.x, y: target.y };
+      }
+      if (it.id === target.id) {
+        return { ...cloneWidget(it), x: current.x, y: current.y };
+      }
       return it;
     });
     return resolveGridCollisions(swapped, movedId);
@@ -149,15 +306,66 @@ export function resizeGridWidget(
   resizedId: OverviewWidgetId,
   newW: number,
   newH: number,
-  limits?: Partial<GridConstraints>
+  limits?: GridLimitsInput
 ): GridWidgetItem[] {
   const clean = dedupeGridWidgets(items);
   const next = clean.map((it) =>
     it.id === resizedId
-      ? clampWidget({ ...it, w: newW, h: newH }, limits)
+      ? clampWidget({ ...cloneWidget(it), w: newW, h: newH }, limits)
       : it
   );
   return resolveGridCollisions(next, resizedId);
+}
+
+export const resizeWidget = resizeGridWidget;
+
+/**
+ * Deduplicate, repair any invalid coordinates, clamp every widget against optional
+ * per-widget constraints, and resolve collisions while preserving widget `config`.
+ */
+export function normalizeGridLayout(
+  items: GridWidgetItem[],
+  limits?: GridLimitsInput
+): GridWidgetItem[] {
+  const seen = new Set<string>();
+  const normalized: GridWidgetItem[] = [];
+
+  for (const raw of items) {
+    if (!raw?.id || seen.has(raw.id)) continue;
+    seen.add(raw.id);
+    const lim = resolveLimits(raw.id, limits);
+    const hasCoords =
+      typeof raw.x === "number" &&
+      typeof raw.y === "number" &&
+      typeof raw.w === "number" &&
+      typeof raw.h === "number" &&
+      Number.isFinite(raw.x) &&
+      Number.isFinite(raw.y) &&
+      Number.isFinite(raw.w) &&
+      Number.isFinite(raw.h);
+
+    if (hasCoords) {
+      normalized.push(clampWidget(raw, lim));
+    } else {
+      const w = lim?.defaultW ?? 3;
+      const h = lim?.defaultH ?? 1;
+      const slot = findNextFreeSlot(normalized, w, h);
+      normalized.push(
+        clampWidget(
+          {
+            ...cloneWidget(raw),
+            x: slot.x,
+            y: slot.y,
+            w,
+            h,
+          },
+          lim
+        )
+      );
+    }
+  }
+
+  return resolveGridCollisions(normalized);
 }
 
 /**

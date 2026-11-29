@@ -251,6 +251,16 @@ pub struct HoyoMonthlyLedger {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoyoLedgersBundle {
+    pub connected: bool,
+    pub fetched_at: String,
+    pub genshin: Option<HoyoMonthlyLedger>,
+    pub star_rail: Option<HoyoMonthlyLedger>,
+    pub zzz: Option<HoyoMonthlyLedger>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HoyoTcgSummary {
     pub level: i32,
     pub avatar_cards_gained: i32,
@@ -4225,4 +4235,117 @@ pub fn fetch_hoyo_character_detail_sync(
             error: Some("On-demand character detail is already bundled for this game.".to_string()),
         },
     }
+}
+
+fn eval_ledger_response(
+    game_label: &str,
+    resp: Result<Value, String>,
+    parser: fn(Result<Value, String>) -> Option<HoyoMonthlyLedger>,
+    errors: &mut Vec<String>,
+) -> Option<HoyoMonthlyLedger> {
+    match resp {
+        Ok(val) => match unwrap_hoyo_data(&val) {
+            Ok(_) => parser(Ok(val)),
+            Err(e) => {
+                errors.push(format!("{game_label}: {e}"));
+                None
+            }
+        },
+        Err(e) => {
+            errors.push(format!("{game_label}: {e}"));
+            None
+        }
+    }
+}
+
+/// Fetch only the 3 HoYoLAB monthly ledger endpoints (Genshin, HSR, ZZZ) in parallel.
+/// Does not query character rosters, endgame cycles, or Enka.Network.
+pub fn fetch_hoyo_ledgers() -> Result<HoyoLedgersBundle, String> {
+    let fetched_at = now_iso_like();
+    let Some(stored) = load_stored() else {
+        return Ok(HoyoLedgersBundle {
+            connected: false,
+            fetched_at,
+            genshin: None,
+            star_rail: None,
+            zzz: None,
+            errors: Vec::new(),
+        });
+    };
+    let cookie = stored.cookie.trim();
+    if cookie.is_empty() {
+        return Ok(HoyoLedgersBundle {
+            connected: false,
+            fetched_at,
+            genshin: None,
+            star_rail: None,
+            zzz: None,
+            errors: Vec::new(),
+        });
+    }
+
+    let gi_acc = resolve_account(&stored, "GenshinImpact");
+    let hsr_acc = resolve_account(&stored, "StarRail");
+    let zzz_acc = resolve_account(&stored, "ZenlessZoneZero");
+
+    let (gi_res, hsr_res, zzz_res) = thread::scope(|s| {
+        let h_gi = gi_acc.map(|acc| {
+            let uid = acc.uid.as_str();
+            let region = acc.region.as_str();
+            s.spawn(move || {
+                let url = format!(
+                    "https://sg-hk4e-api.hoyolab.com/event/ysledgeros/month_info?month=0&lang=en-us&uid={uid}&region={region}"
+                );
+                hoyolab_get(&url, cookie)
+            })
+        });
+
+        let h_hsr = hsr_acc.map(|acc| {
+            let uid = acc.uid.as_str();
+            let region = acc.region.as_str();
+            s.spawn(move || {
+                let url = format!(
+                    "https://sg-public-api.hoyolab.com/event/srledger/month_info?uid={uid}&region={region}&month=&lang=en-us"
+                );
+                hoyolab_get(&url, cookie)
+            })
+        });
+
+        let h_zzz = zzz_acc.map(|acc| {
+            let uid = acc.uid.as_str();
+            let region = acc.region.as_str();
+            s.spawn(move || {
+                let url = format!(
+                    "https://sg-public-api.hoyolab.com/event/nap_ledger/month_info?uid={uid}&region={region}&month=&lang=en-us"
+                );
+                hoyolab_get(&url, cookie)
+            })
+        });
+
+        (
+            h_gi.map(|h| h.join().unwrap_or_else(|_| Err("Ledger task panicked".into()))),
+            h_hsr.map(|h| h.join().unwrap_or_else(|_| Err("Ledger task panicked".into()))),
+            h_zzz.map(|h| h.join().unwrap_or_else(|_| Err("Ledger task panicked".into()))),
+        )
+    });
+
+    let mut errors = Vec::new();
+    let genshin = gi_res.and_then(|res| {
+        eval_ledger_response("Genshin Impact", res, parse_gi_ledger, &mut errors)
+    });
+    let star_rail = hsr_res.and_then(|res| {
+        eval_ledger_response("Honkai: Star Rail", res, parse_hsr_ledger, &mut errors)
+    });
+    let zzz = zzz_res.and_then(|res| {
+        eval_ledger_response("Zenless Zone Zero", res, parse_zzz_ledger, &mut errors)
+    });
+
+    Ok(HoyoLedgersBundle {
+        connected: true,
+        fetched_at,
+        genshin,
+        star_rail,
+        zzz,
+        errors,
+    })
 }
