@@ -1,6 +1,6 @@
 # Halcyon Performance & Footprint Study
 
-This document explains the architectural measurements and comparisons summarized on the [Halcyon website](https://zequen.github.io/Halcyon/).
+This document explains the architectural measurements and comparisons summarized on the [Halcyon website](https://halcyonhub.github.io/).
 
 ---
 

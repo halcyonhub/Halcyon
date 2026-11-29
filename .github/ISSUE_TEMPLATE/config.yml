@@ -1,11 +1,11 @@
 blank_issues_enabled: false
 contact_links:
   - name: Halcyon Website & Performance Study
-    url: https://zequen.github.io/Halcyon/
+    url: https://halcyonhub.github.io/
     about: Feature overview, FAQ, and native footprint breakdown.
   - name: Upstream Bot Issues
-    url: https://github.com/zequen/Halcyon/blob/main/THIRD_PARTY_NOTICES.md
+    url: https://github.com/halcyonhub/Halcyon/blob/main/THIRD_PARTY_NOTICES.md
     about: Report bot-specific gameplay/OCR issues directly to BetterGI, March7thAssistant, OneDragon, MaaEnd, MAA, or NKAS.
   - name: Report a Security Vulnerability
-    url: https://github.com/zequen/Halcyon/blob/main/SECURITY.md
+    url: https://github.com/halcyonhub/Halcyon/blob/main/SECURITY.md
     about: Do not open a public issue for security bugs — follow our private reporting process.

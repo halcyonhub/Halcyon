@@ -16,6 +16,8 @@ Halcyon **does not** bundle or redistribute the source code of these automation 
 | **MaaEnd** | Arknights: Endfield | **AGPL-3.0** | [MaaEnd/MaaEnd](https://github.com/MaaEnd/MaaEnd) |
 | **MAA** (`MaaAssistantArknights`) | Arknights | **AGPL-3.0** | [MaaAssistantArknights/MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights) |
 | **NIKKEAutoScript** (`NKAS`) | Goddess of Victory: NIKKE | **GPL-3.0** | [megumiss/NIKKEAutoScript](https://github.com/megumiss/NIKKEAutoScript) |
+| **MaaFramework** *(underlying framework)* | Arknights / Endfield ecosystem | **LGPL-3.0** | [MaaXYZ/MaaFramework](https://github.com/MaaXYZ/MaaFramework) |
+| **ok-wuthering-waves** *(roadmap)* | Wuthering Waves | **GPL-3.0** | [ok-oldking/ok-wuthering-waves](https://github.com/ok-oldking/ok-wuthering-waves) |
 
 *(Note: **Morimens** is supported as a direct game launcher and profile companion only — no automation bot is integrated.)*
 

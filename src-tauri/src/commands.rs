@@ -170,7 +170,7 @@ pub async fn check_halcyon_update() -> HalcyonUpdateInfo {
             current_version: runner::HALCYON_DISPLAY_VERSION.to_string(),
             latest_version: Some(runner::HALCYON_DISPLAY_VERSION.to_string()),
             update_available: false,
-            release_url: "https://github.com/zequen/Halcyon/releases".to_string(),
+            release_url: "https://github.com/halcyonhub/Halcyon/releases".to_string(),
             release_notes: None,
             published_at: None,
             error: Some("Update check failed".to_string()),

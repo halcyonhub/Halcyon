@@ -2071,7 +2071,7 @@ fn fetch_halcyon_release_json() -> Option<serde_json::Value> {
             "Accept: application/vnd.github+json",
             "-H",
             "User-Agent: Halcyon-Hub",
-            "https://api.github.com/repos/zequen/Halcyon/releases/latest",
+            "https://api.github.com/repos/halcyonhub/Halcyon/releases/latest",
         ])
         .output()
     {
@@ -2085,7 +2085,7 @@ fn fetch_halcyon_release_json() -> Option<serde_json::Value> {
 
     // Fallback for private repositories when GitHub CLI is authenticated locally
     if let Ok(o) = hidden_cmd("gh")
-        .args(["api", "repos/zequen/Halcyon/releases/latest"])
+        .args(["api", "repos/halcyonhub/Halcyon/releases/latest"])
         .output()
     {
         if o.status.success() {
@@ -2103,7 +2103,7 @@ fn fetch_halcyon_release_json() -> Option<serde_json::Value> {
 
 pub fn check_halcyon_update_sync() -> HalcyonUpdateInfo {
     let current = HALCYON_DISPLAY_VERSION.to_string();
-    let fallback_url = "https://github.com/zequen/Halcyon/releases".to_string();
+    let fallback_url = "https://github.com/halcyonhub/Halcyon/releases".to_string();
     let bundled_notes = Some(HALCYON_BUNDLED_NOTES.to_string());
 
     let Some(json) = fetch_halcyon_release_json() else {

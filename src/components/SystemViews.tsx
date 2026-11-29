@@ -842,7 +842,7 @@ export function ScheduleView({
    UPDATES VIEW
 =========================== */
 
-const HALCYON_GITHUB_URL = "https://github.com/zequen/Halcyon";
+const HALCYON_GITHUB_URL = "https://github.com/halcyonhub/Halcyon";
 
 function renderInlineMarkdown(
   text: string,
