@@ -1370,7 +1370,7 @@ export function ProfileSkeleton({
     <div className="space-y-5">
       <div className="surface-card-lifted overflow-hidden rounded-xl">
         <div className="flex items-center gap-4 p-5">
-          <div className="skeleton-box h-16 w-16 rounded-xl shrink-0" />
+          <div className="skeleton-box h-16 w-16 rounded-full shrink-0" />
           <div className="flex-1 space-y-2">
             <div className="skeleton-box h-5 w-44 rounded-md" />
             <div className="skeleton-box h-3.5 w-64 rounded-md" />
@@ -1384,6 +1384,13 @@ export function ProfileSkeleton({
             </div>
           ))}
         </div>
+      </div>
+
+      {/* Inner profile underline tab bar skeleton */}
+      <div className="flex items-center gap-5 border-b border-[var(--border-hairline)] pb-2.5 px-1">
+        <div className="skeleton-box h-3.5 w-16 rounded" />
+        <div className="skeleton-box h-3.5 w-16 rounded" />
+        <div className="skeleton-box h-3.5 w-14 rounded" />
       </div>
 
       <div

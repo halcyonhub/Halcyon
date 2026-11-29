@@ -696,6 +696,13 @@ export interface ArknightsNotesResponse {
   error: string | null;
 }
 
+export type WebhookPreviewKind =
+  | "daily_run"
+  | "routine"
+  | "failure"
+  | "stamina"
+  | "endgame";
+
 export interface WebhookConfig {
   enabled: boolean;
   url: string;
@@ -704,6 +711,23 @@ export interface WebhookConfig {
   notify_on_failure: boolean;
   mention_on_failure: string;
   include_screenshot: boolean;
+  stamina_cooldown_hours: number;
+  batch_stamina_alerts: boolean;
+  suppress_notifications: boolean;
+  compact_mode: boolean;
+  quiet_hours_enabled: boolean;
+  quiet_start: string;
+  quiet_end: string;
+  muted_games: string[];
+}
+
+export interface StaminaDigestEntry {
+  game_id: string;
+  game: string;
+  resource_name: string;
+  current: number;
+  max: number;
+  recovery_sec: number;
 }
 
 export interface RemoteAccessStatus {
@@ -1323,6 +1347,12 @@ export async function sendStaminaAlert(params: {
   return callBackend<boolean>("send_stamina_alert", params);
 }
 
+export async function sendStaminaDigest(
+  entries: StaminaDigestEntry[]
+): Promise<boolean> {
+  return callBackend<boolean>("send_stamina_digest", { entries });
+}
+
 export async function sendEndgameAlert(params: {
   game: string;
   modeName: string;
@@ -1517,8 +1547,16 @@ export async function saveWebhookConfig(
   return callBackend<WebhookConfig>("save_webhook_config", { config });
 }
 
-export async function testDiscordWebhook(url?: string): Promise<string> {
-  return callBackend<string>("test_discord_webhook", { url: url ?? null });
+export async function testDiscordWebhook(
+  url?: string,
+  kind?: WebhookPreviewKind,
+  config?: WebhookConfig
+): Promise<string> {
+  return callBackend<string>("test_discord_webhook", {
+    url: url ?? null,
+    kind: kind ?? null,
+    config: config ?? null,
+  });
 }
 
 export async function getUiState(): Promise<Record<string, unknown> | null> {

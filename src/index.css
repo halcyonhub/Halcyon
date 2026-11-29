@@ -413,6 +413,28 @@ textarea:focus-visible,
   }
 }
 
+@keyframes settingsEnterDown {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes settingsEnterUp {
+  from {
+    opacity: 0;
+    transform: translateY(-7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @keyframes profileReveal {
   from {
     opacity: 0;
@@ -434,6 +456,14 @@ textarea:focus-visible,
 
 .animate-tab-enter-fade {
   animation: tabFadeOnly 140ms var(--ease-out) both;
+}
+
+.animate-settings-enter-down {
+  animation: settingsEnterDown 170ms var(--ease-out) both;
+}
+
+.animate-settings-enter-up {
+  animation: settingsEnterUp 170ms var(--ease-out) both;
 }
 
 .profile-stagger-item {
@@ -596,6 +626,8 @@ textarea:focus-visible,
   .animate-tab-enter-right,
   .animate-tab-enter-left,
   .animate-tab-enter-fade,
+  .animate-settings-enter-down,
+  .animate-settings-enter-up,
   .profile-stagger-item,
   .animate-modal-enter,
   .animate-popover-enter,
@@ -633,6 +665,8 @@ textarea:focus-visible,
 :root[data-reduce-motion="true"] .animate-tab-enter-right,
 :root[data-reduce-motion="true"] .animate-tab-enter-left,
 :root[data-reduce-motion="true"] .animate-tab-enter-fade,
+:root[data-reduce-motion="true"] .animate-settings-enter-down,
+:root[data-reduce-motion="true"] .animate-settings-enter-up,
 :root[data-reduce-motion="true"] .profile-stagger-item,
 :root[data-reduce-motion="true"] .animate-modal-enter,
 :root[data-reduce-motion="true"] .animate-popover-enter,

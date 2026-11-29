@@ -11,7 +11,6 @@ import {
   type HoyoProfileResponse,
   type NikkeProfileResponse,
 } from "../../lib/tauri";
-import { GameEndgameStrip } from "../HoyolabWidgets";
 import { GenshinProfileView } from "./GenshinProfileView";
 import { StarRailProfileView } from "./StarRailProfileView";
 import { ZzzProfileView } from "./ZzzProfileView";
@@ -137,10 +136,7 @@ export function GameProfileTab({
   // Skeleton only on initial cold load (stale-while-revalidate preserves loaded view during refresh)
   if (!entry && loading) {
     return (
-      <div className="mt-4 space-y-5">
-        {gameModes.length > 0 && (
-          <GameEndgameStrip gameId={gameId} modes={endgameModes} />
-        )}
+      <div className="mt-4 pb-6">
         <ProfileSkeleton
           endgameCols={gameId === "ZenlessZoneZero" ? 2 : gameId === "StarRail" ? 4 : 3}
           rosterCols={gameId === "Nikke" ? 5 : gameId === "Arknights" ? 3 : 4}
@@ -151,10 +147,7 @@ export function GameProfileTab({
 
   if (error && !entry) {
     return (
-      <div className="mt-4 space-y-4">
-        {gameModes.length > 0 && (
-          <GameEndgameStrip gameId={gameId} modes={endgameModes} />
-        )}
+      <div className="mt-4 pb-6">
         <ProfileEmptyState
           variant="error"
           title={`Couldn't load ${GAMES[gameId].name} profile`}
@@ -176,10 +169,7 @@ export function GameProfileTab({
     const res = entry?.hoyo;
     if (!res || !res.connected) {
       return (
-        <div className="mt-4 space-y-4">
-          {gameModes.length > 0 && (
-            <GameEndgameStrip gameId={gameId} modes={endgameModes} />
-          )}
+        <div className="mt-4 pb-6">
           <ProfileEmptyState
             variant="disconnected"
             title="Connect HoYoLAB to view your profile"
@@ -191,10 +181,7 @@ export function GameProfileTab({
     }
     if (!res.profile) {
       return (
-        <div className="mt-4 space-y-4">
-          {gameModes.length > 0 && (
-            <GameEndgameStrip gameId={gameId} modes={endgameModes} />
-          )}
+        <div className="mt-4 pb-6">
           <ProfileEmptyState
             variant="error"
             title={`${GAMES[gameId].shortName} profile unavailable`}

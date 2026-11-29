@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Play,
   Square,
@@ -36,6 +36,7 @@ import {
   Wrench,
   Download,
   Upload,
+  ShieldCheck,
 } from "lucide-react";
 import {
   GRID_COLS,
@@ -2606,8 +2607,8 @@ function SettingSwitchRow({
   return (
     <div
       className={cn(
-        "flex items-center justify-between gap-4 px-5 py-3 transition-opacity duration-150",
-        disabled ? "opacity-45" : ""
+        "flex items-center justify-between gap-4 px-5 py-3 transition-[background-color,opacity] duration-150",
+        disabled ? "opacity-45" : "hover:bg-[var(--bg-elevated)]/35"
       )}
     >
       <div className="min-w-0 flex-1">
@@ -2623,13 +2624,13 @@ function SettingSwitchRow({
               aria-label={`Why ${title} is important`}
               aria-expanded={noteOpen}
               className={cn(
-                "btn-press inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10.5px] font-medium leading-none transition-colors duration-150",
+                "btn-press inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-medium leading-none transition-colors duration-150",
                 noteOpen
-                  ? "border-[#d6b46a]/35 bg-[#d6b46a]/14 text-[#d6b46a]"
-                  : "border-[#d6b46a]/22 bg-[#d6b46a]/8 text-[#d6b46a]/85 hover:border-[#d6b46a]/35 hover:bg-[#d6b46a]/14"
+                  ? "border-[#d6b46a]/28 bg-[#d6b46a]/10 text-[#d6b46a]"
+                  : "border-[#d6b46a]/20 bg-[#d6b46a]/6 text-[#d6b46a]/80 hover:border-[#d6b46a]/30 hover:bg-[#d6b46a]/12"
               )}
             >
-              <Info className="h-3 w-3" />
+              <ShieldCheck className="h-3 w-3 shrink-0" />
               <span>Important</span>
             </button>
           )}
@@ -2787,6 +2788,7 @@ export function SettingsView({
   const [savingAutostart, setSavingAutostart] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [effectsSubmenuOpen, setEffectsSubmenuOpen] = useState(true);
+  const [rpcAppIdsOpen, setRpcAppIdsOpen] = useState(false);
   type SettingsCategoryId =
     | "appearance"
     | "behavior"
@@ -2799,8 +2801,57 @@ export function SettingsView({
     | "maintenance"
     | "performance"
     | "about";
+  const categoryOrder: readonly SettingsCategoryId[] = [
+    "appearance",
+    "behavior",
+    "shortcuts",
+    "accounts",
+    "discord",
+    "remote",
+    "games_paths",
+    "schedule",
+    "maintenance",
+    "performance",
+    "about",
+  ];
   const [activeCategory, setActiveCategory] =
     useState<SettingsCategoryId>("appearance");
+  const prevCategoryRef = useRef<SettingsCategoryId>("appearance");
+  const paneDirectionRef = useRef<"down" | "up" | "fade">("fade");
+  const paneScrollRef = useRef<HTMLDivElement | null>(null);
+  const navListRef = useRef<HTMLDivElement | null>(null);
+  const navItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const hasMeasuredRailPillRef = useRef(false);
+  const [railPill, setRailPill] = useState<{
+    top: number;
+    height: number;
+    visible: boolean;
+    animate: boolean;
+  }>({ top: 0, height: 0, visible: false, animate: false });
+
+  const selectCategory = (next: SettingsCategoryId) => {
+    if (searchQuery) {
+      paneDirectionRef.current = "fade";
+      setSearchQuery("");
+    } else if (next !== activeCategory) {
+      const prevIdx = categoryOrder.indexOf(prevCategoryRef.current);
+      const nextIdx = categoryOrder.indexOf(next);
+      paneDirectionRef.current =
+        prevIdx >= 0 && nextIdx >= 0 && prevIdx !== nextIdx
+          ? nextIdx > prevIdx
+            ? "down"
+            : "up"
+          : "fade";
+    }
+    prevCategoryRef.current = next;
+    setActiveCategory(next);
+  };
+
+  useEffect(() => {
+    if (paneScrollRef.current) {
+      paneScrollRef.current.scrollTop = 0;
+    }
+  }, [activeCategory]);
 
   useEffect(() => {
     if (schedule) {
@@ -3010,7 +3061,7 @@ export function SettingsView({
     "arknights yostar passport sanity doctor recruitment orundum lmd drones email code token sync"
   );
   const showWebhookSection = matches(
-    "discord webhook notifications alerts embed screenshot failure routine ping channel"
+    "discord webhook notifications alerts embed screenshot failure routine ping channel quiet hours silent cooldown digest compact preview mute"
   );
   const showRemoteAccessSection = matches(
     "remote access tailscale phone mobile safari web bridge https url"
@@ -3172,6 +3223,44 @@ export function SettingsView({
 
   const activeMeta = categoryMeta[activeCategory];
 
+  useLayoutEffect(() => {
+    const updateRailPill = () => {
+      const listEl = navListRef.current;
+      const btn = navItemRefs.current[activeCategory];
+      if (!listEl || !btn || isSearching) {
+        setRailPill((prev) =>
+          prev.visible ? { ...prev, visible: false, animate: true } : prev
+        );
+        return;
+      }
+      const listRect = listEl.getBoundingClientRect();
+      const btnRect = btn.getBoundingClientRect();
+      const shouldAnimate = hasMeasuredRailPillRef.current;
+      hasMeasuredRailPillRef.current = true;
+      setRailPill({
+        top: btnRect.top - listRect.top,
+        height: btnRect.height,
+        visible: true,
+        animate: shouldAnimate,
+      });
+    };
+
+    updateRailPill();
+    const listEl = navListRef.current;
+    if (!listEl || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateRailPill);
+    ro.observe(listEl);
+    return () => ro.disconnect();
+  }, [activeCategory, isSearching]);
+
+  const paneAnimClass = isSearching
+    ? "animate-tab-enter-fade"
+    : paneDirectionRef.current === "down"
+    ? "animate-settings-enter-down"
+    : paneDirectionRef.current === "up"
+    ? "animate-settings-enter-up"
+    : "animate-tab-enter-fade";
+
   return (
     <div className="flex flex-1 min-h-0 overflow-hidden animate-panel-enter">
       {/* Left Settings Category Rail (Discord / T3 Code style) */}
@@ -3187,14 +3276,14 @@ export function SettingsView({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search settings..."
-              className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] pl-8 pr-7 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+              className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] pl-8 pr-7 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none transition-colors duration-150 focus:border-[var(--border-strong)]"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery("")}
                 aria-label="Clear settings search"
-                className="btn-press absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="btn-press animate-tab-enter-fade absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -3202,39 +3291,64 @@ export function SettingsView({
           </div>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-2.5 py-3 space-y-4">
-          {navGroups.map((g) => (
-            <div key={g.group}>
-              <div className="px-2.5 pb-1 text-[11px] font-medium text-[var(--text-subtle)]">
-                {g.group}
+        <nav className="flex-1 overflow-y-auto px-2.5 py-3">
+          <div ref={navListRef} className="relative space-y-4">
+            {/* Gliding active category highlight pill */}
+            {railPill.height > 0 && (
+              <span
+                aria-hidden="true"
+                style={{
+                  transform: `translate3d(0, ${railPill.top}px, 0)`,
+                  height: `${railPill.height}px`,
+                  opacity: railPill.visible ? 1 : 0,
+                  transition: railPill.animate
+                    ? "transform 220ms var(--ease-drawer), height 220ms var(--ease-drawer), opacity 160ms var(--ease-out)"
+                    : "none",
+                }}
+                className="pointer-events-none absolute inset-x-0 top-0 z-0 rounded-lg bg-[var(--bg-hover)] shadow-[inset_0_1px_0_var(--surface-highlight)]"
+              />
+            )}
+
+            {navGroups.map((g) => (
+              <div key={g.group} className="relative z-10">
+                <div className="px-2.5 pb-1 text-[11px] font-medium text-[var(--text-subtle)]">
+                  {g.group}
+                </div>
+                <div className="space-y-0.5">
+                  {g.items.map((item) => {
+                    const Icon = item.icon;
+                    const selected = !isSearching && activeCategory === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        ref={(el) => {
+                          navItemRefs.current[item.id] = el;
+                        }}
+                        type="button"
+                        onClick={() => selectCategory(item.id)}
+                        className={cn(
+                          "btn-press relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors duration-150",
+                          selected
+                            ? "font-medium text-[var(--text-primary)]"
+                            : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]"
+                        )}
+                      >
+                        <Icon
+                          className={cn(
+                            "h-3.5 w-3.5 shrink-0 transition-colors duration-150",
+                            selected
+                              ? "text-[var(--text-primary)]"
+                              : "text-[var(--text-muted)]"
+                          )}
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="space-y-0.5">
-                {g.items.map((item) => {
-                  const Icon = item.icon;
-                  const selected = !isSearching && activeCategory === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveCategory(item.id);
-                        if (searchQuery) setSearchQuery("");
-                      }}
-                      className={cn(
-                        "btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors",
-                        selected
-                          ? "bg-[var(--bg-hover)] font-medium text-[var(--text-primary)]"
-                          : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]"
-                      )}
-                    >
-                      <Icon className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </nav>
 
         <div className="border-t border-[var(--border-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-2">
@@ -3253,8 +3367,14 @@ export function SettingsView({
       </aside>
 
       {/* Right Focused Category Pane */}
-      <div className="flex-1 min-w-0 overflow-y-auto px-7 py-6">
-        <div className="max-w-[760px] pb-10 space-y-5">
+      <div
+        ref={paneScrollRef}
+        className="flex-1 min-w-0 overflow-y-auto px-7 py-6"
+      >
+        <div
+          key={isSearching ? "search" : activeCategory}
+          className={cn("max-w-[760px] pb-10 space-y-5", paneAnimClass)}
+        >
           <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
             <div>
               <h1 className="text-[20px] font-medium tracking-[-0.025em] text-[var(--text-primary)]">
@@ -3279,7 +3399,7 @@ export function SettingsView({
           </div>
 
           {!hasAnyMatch && (
-            <div className="surface-card rounded-xl px-5 py-10 text-center">
+            <div className="surface-card animate-tab-enter-fade rounded-xl px-5 py-10 text-center">
               <p className="text-[13px] text-[var(--text-muted)]">
                 No settings match{" "}
                 <span className="text-[var(--text-primary)]">
@@ -3337,8 +3457,8 @@ export function SettingsView({
               {(!isSearching || showAutostartRow) && (
                 <SettingSwitchRow
                   title="Start Halcyon with Windows (elevated)"
-                  desc="Registers the HalcyonAutostart Task Scheduler entry so Halcyon launches automatically at sign-in with administrator privileges and no UAC prompt."
-                  importantNote="Why this is important: BetterGI, March7thAssistant, and OneDragon all need administrator privileges to send automated inputs to games and manage Windows Task Scheduler. Turning this on lets Halcyon start elevated silently at sign-in so scheduled dailies, bot updates, and one-click runs work reliably without UAC popups blocking them."
+                  desc="Starts Halcyon automatically at Windows sign-in with admin permission — no popups."
+                  importantNote={`Games block automated clicks unless bots run as administrator. Turning this on lets Halcyon start with admin permission automatically at sign-in, so your scheduled dailies and one-click runs won't get stuck waiting on a Windows "Yes / No" popup.`}
                   checked={autostart?.enabled ?? false}
                   disabled={savingAutostart}
                   onToggle={async () => {
@@ -3386,7 +3506,7 @@ export function SettingsView({
                 </div>
               )}
               {(!isSearching || showUpdateSourceRow) && (
-                <>
+                <div>
                   <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
                     <div className="min-w-0 flex-1">
                       <div className="text-[13px] font-medium text-[var(--text-primary)]">
@@ -3409,43 +3529,55 @@ export function SettingsView({
                       ]}
                     />
                   </div>
-                  {prefs.botUpdateMethod === "silent" && (
-                    <div className="space-y-2.5 px-5 py-3.5 bg-[var(--bg-canvas)]/35">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
-                            Repository download CDN / mirror
+                  <div
+                    className="collapsible-grid"
+                    data-open={prefs.botUpdateMethod === "silent"}
+                  >
+                    <div>
+                      <div className="border-t border-[var(--border-subtle)] px-5 py-3.5 bg-[var(--bg-canvas)]/35">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                              Repository download CDN / mirror
+                            </div>
+                            <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                              Route bot archive downloads &amp; git fetches through a mirror if GitHub is slow or blocked.
+                            </div>
                           </div>
-                          <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
-                            Route bot archive downloads &amp; git fetches through a mirror if GitHub is slow or blocked.
+                          <SegmentedControl
+                            size="sm"
+                            variant="primary"
+                            value={prefs.botUpdateMirror}
+                            onChange={(v) => onChangePrefs({ botUpdateMirror: v })}
+                            options={[
+                              { id: "github", label: "GitHub" },
+                              { id: "ghproxy", label: "Cloudflare Proxy" },
+                              { id: "custom", label: "Custom" },
+                            ]}
+                          />
+                        </div>
+                        <div
+                          className="collapsible-grid"
+                          data-open={prefs.botUpdateMirror === "custom"}
+                        >
+                          <div>
+                            <div className="pt-2.5">
+                              <input
+                                type="text"
+                                value={prefs.customMirrorUrl}
+                                onChange={(e) =>
+                                  onChangePrefs({ customMirrorUrl: e.target.value })
+                                }
+                                placeholder="https://mirror.example.com"
+                                className="font-mono-tech h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none transition-colors duration-150 focus:border-[var(--border-strong)]"
+                              />
+                            </div>
                           </div>
                         </div>
-                        <SegmentedControl
-                          size="sm"
-                          variant="primary"
-                          value={prefs.botUpdateMirror}
-                          onChange={(v) => onChangePrefs({ botUpdateMirror: v })}
-                          options={[
-                            { id: "github", label: "GitHub" },
-                            { id: "ghproxy", label: "Cloudflare Proxy" },
-                            { id: "custom", label: "Custom" },
-                          ]}
-                        />
                       </div>
-                      {prefs.botUpdateMirror === "custom" && (
-                        <input
-                          type="text"
-                          value={prefs.customMirrorUrl}
-                          onChange={(e) =>
-                            onChangePrefs({ customMirrorUrl: e.target.value })
-                          }
-                          placeholder="https://mirror.example.com"
-                          className="font-mono-tech h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
-                        />
-                      )}
                     </div>
-                  )}
-                </>
+                  </div>
+                </div>
               )}
             </section>
           )}
@@ -3714,42 +3846,72 @@ export function SettingsView({
                     onChangePrefs({ discordRpcShowIdle: !prefs.discordRpcShowIdle })
                   }
                 />
-                {prefs.discordRpcEnabled && (
-                  <div className="px-5 py-3 bg-[var(--bg-canvas)]/25 space-y-2.5 text-[11.5px] text-[var(--text-muted)]">
+              </div>
+              <div
+                className="collapsible-grid"
+                data-open={prefs.discordRpcEnabled}
+              >
+                <div>
+                  <div className="border-t border-[var(--border-subtle)] px-5 py-3 bg-[var(--bg-canvas)]/25 space-y-2 text-[11.5px] text-[var(--text-muted)]">
                     <div>
                       Supports all 6 games (Genshin, Star Rail, ZZZ, Endfield, Arknights, NIKKE) &mdash; shows active game &amp; bot status automatically whenever Discord is open on this PC.
                     </div>
-                    <details className="group">
-                      <summary className="cursor-pointer select-none text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
-                        Optional per-game Discord App IDs (Endfield, Arknights, NIKKE)
-                      </summary>
-                      <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        {(["Endfield", "Arknights", "Nikke"] as const).map((gid) => (
-                          <div key={gid} className="space-y-1">
-                            <label className="block text-[11px] text-[var(--text-subtle)]">
-                              {GAMES[gid].shortName} App ID
-                            </label>
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              value={prefs.discordRpcGameClientIds?.[gid] ?? ""}
-                              onChange={(e) =>
-                                onChangePrefs({
-                                  discordRpcGameClientIds: {
-                                    ...(prefs.discordRpcGameClientIds ?? {}),
-                                    [gid]: e.target.value.trim(),
-                                  },
-                                })
-                              }
-                              placeholder="Default Halcyon app"
-                              className="font-mono-tech h-7.5 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
-                            />
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => setRpcAppIdsOpen((o) => !o)}
+                        aria-expanded={rpcAppIdsOpen}
+                        className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)] transition-colors duration-150 hover:text-[var(--text-primary)]"
+                      >
+                        <ChevronDown
+                          className={cn(
+                            "h-3 w-3 text-[var(--text-subtle)] transition-transform duration-200 ease-[var(--ease-out)]",
+                            rpcAppIdsOpen ? "" : "-rotate-90"
+                          )}
+                        />
+                        <span>
+                          Optional per-game Discord App IDs (Endfield, Arknights, NIKKE)
+                        </span>
+                      </button>
+                      <div
+                        className="collapsible-grid"
+                        data-open={rpcAppIdsOpen}
+                      >
+                        <div>
+                          <div className="pt-2.5 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            {(["Endfield", "Arknights", "Nikke"] as const).map(
+                              (gid) => (
+                                <div key={gid} className="space-y-1">
+                                  <label className="block text-[11px] text-[var(--text-subtle)]">
+                                    {GAMES[gid].shortName} App ID
+                                  </label>
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    value={
+                                      prefs.discordRpcGameClientIds?.[gid] ?? ""
+                                    }
+                                    onChange={(e) =>
+                                      onChangePrefs({
+                                        discordRpcGameClientIds: {
+                                          ...(prefs.discordRpcGameClientIds ??
+                                            {}),
+                                          [gid]: e.target.value.trim(),
+                                        },
+                                      })
+                                    }
+                                    placeholder="Default Halcyon app"
+                                    className="font-mono-tech h-7.5 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none transition-colors duration-150 focus:border-[var(--border-strong)]"
+                                  />
+                                </div>
+                              )
+                            )}
                           </div>
-                        ))}
+                        </div>
                       </div>
-                    </details>
+                    </div>
                   </div>
-                )}
+                </div>
               </div>
             </section>
           )}
@@ -3786,7 +3948,7 @@ export function SettingsView({
                   return (
                     <div
                       key={game.id}
-                      className="flex items-center justify-between px-5 py-3"
+                      className="flex items-center justify-between px-5 py-3 transition-colors duration-150 hover:bg-[var(--bg-elevated)]/35"
                     >
                       <div className="min-w-0 pr-4">
                         <div className="flex flex-wrap items-center gap-2">
@@ -3814,18 +3976,18 @@ export function SettingsView({
                         aria-checked={enabled}
                         onClick={() => onToggleGame(game.id)}
                         className={cn(
-                          "btn-press relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150",
+                          "btn-press group/sw relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150",
                           enabled
-                            ? "border-[var(--switch-on-bg)] bg-[var(--switch-on-bg)]"
-                            : "border-[var(--border-strong)] bg-[var(--bg-sidebar)]"
+                            ? "border-[var(--switch-on-bg)] bg-[var(--switch-on-bg)] hover:brightness-105"
+                            : "border-[var(--border-strong)] bg-[var(--bg-sidebar)] hover:border-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
                         )}
                       >
                         <span
                           className={cn(
-                            "inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150",
+                            "switch-thumb inline-block h-3.5 w-3.5 rounded-full group-hover/sw:scale-105",
                             enabled
                               ? "translate-x-[18px] bg-[var(--switch-thumb-on)]"
-                              : "translate-x-[2px] bg-[var(--text-subtle)]"
+                              : "translate-x-[2px] bg-[var(--text-subtle)] group-hover/sw:bg-[var(--text-secondary)]"
                           )}
                         />
                       </button>
@@ -3872,19 +4034,21 @@ export function SettingsView({
                 ]}
               />
 
-              {mode === "daily" && (
-                <div className="mt-3 flex items-center justify-between rounded-lg bg-[var(--bg-sidebar)] px-3.5 py-2">
-                  <span className="text-[12.5px] text-[var(--text-secondary)]">
-                    Run time
-                  </span>
-                  <input
-                    type="time"
-                    value={time}
-                    onChange={(e) => setTime(e.target.value)}
-                    className="tabular-nums-ui rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12.5px] text-[var(--text-primary)] outline-none"
-                  />
+              <div className="collapsible-grid" data-open={mode === "daily"}>
+                <div>
+                  <div className="mt-3 flex items-center justify-between rounded-lg bg-[var(--bg-sidebar)] px-3.5 py-2">
+                    <span className="text-[12.5px] text-[var(--text-secondary)]">
+                      Run time
+                    </span>
+                    <input
+                      type="time"
+                      value={time}
+                      onChange={(e) => setTime(e.target.value)}
+                      className="tabular-nums-ui rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12.5px] text-[var(--text-primary)] outline-none transition-colors duration-150 focus:border-[var(--border-strong)]"
+                    />
+                  </div>
                 </div>
-              )}
+              </div>
 
               <div className="mt-4 flex justify-end">
                 <button
@@ -4106,32 +4270,39 @@ export function SettingsView({
                   </button>
 
                   <div className="collapsible-grid" data-open={effectiveSubmenuOpen}>
-                    <div className="border-t border-[var(--border-hairline)] divide-y divide-[var(--border-subtle)] bg-[var(--bg-canvas)]/25">
-                      {prefs.lowPerformanceMode && (
-                        <div className="px-5 py-2.5 text-[11.5px] text-[var(--text-muted)] bg-[var(--bg-elevated)]/45">
-                          These options are automatically switched off while{" "}
-                          <span className="font-medium text-[var(--text-primary)]">
-                            Low performance mode
-                          </span>{" "}
-                          is enabled. Turn it off above to customize them individually.
+                    <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/25">
+                      <div
+                        className="collapsible-grid"
+                        data-open={prefs.lowPerformanceMode}
+                      >
+                        <div>
+                          <div className="border-b border-[var(--border-subtle)] px-5 py-2.5 text-[11.5px] text-[var(--text-muted)] bg-[var(--bg-elevated)]/45">
+                            These options are automatically switched off while{" "}
+                            <span className="font-medium text-[var(--text-primary)]">
+                              Low performance mode
+                            </span>{" "}
+                            is enabled. Turn it off above to customize them individually.
+                          </div>
                         </div>
-                      )}
-                      {(isSearching ? matchedVisualEffects : visualEffectItems).map(
-                        (item) => (
-                          <SettingSwitchRow
-                            key={item.key}
-                            title={item.title}
-                            desc={item.desc}
-                            checked={prefs.lowPerformanceMode ? false : item.value}
-                            impact={item.impact}
-                            disabled={prefs.lowPerformanceMode}
-                            overriddenLabel="Auto off"
-                            onToggle={() =>
-                              onChangePrefs({ [item.key]: !item.value })
-                            }
-                          />
-                        )
-                      )}
+                      </div>
+                      <div className="divide-y divide-[var(--border-subtle)]">
+                        {(isSearching ? matchedVisualEffects : visualEffectItems).map(
+                          (item) => (
+                            <SettingSwitchRow
+                              key={item.key}
+                              title={item.title}
+                              desc={item.desc}
+                              checked={prefs.lowPerformanceMode ? false : item.value}
+                              impact={item.impact}
+                              disabled={prefs.lowPerformanceMode}
+                              overriddenLabel="Auto off"
+                              onToggle={() =>
+                                onChangePrefs({ [item.key]: !item.value })
+                              }
+                            />
+                          )
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>

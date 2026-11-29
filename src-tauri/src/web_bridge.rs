@@ -20,7 +20,8 @@ use crate::bot_config::{
 use crate::discord_rpc::{clear_discord_rpc_sync, set_discord_rpc_sync};
 use crate::discord_webhook::{
     load_config_sync as load_webhook_config_sync, save_webhook_config_sync,
-    send_endgame_alert_sync, send_stamina_alert_sync, test_discord_webhook_sync,
+    send_endgame_alert_sync, send_stamina_alert_sync, send_stamina_digest_sync,
+    test_discord_webhook_sync, StaminaDigestEntry, WebhookConfig,
 };
 use crate::endfield_api::{
     claim_endfield_attendance_sync, disconnect_endfield_sync, fetch_endfield_notes_sync,
@@ -615,7 +616,22 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         }
         "test_discord_webhook" => {
             let url = opt_str(&args, &["url"]);
-            to_json(test_discord_webhook_sync(url))
+            let kind = opt_str(&args, &["kind"]);
+            let cfg_override: Option<WebhookConfig> = args
+                .get("config")
+                .filter(|v| !v.is_null())
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok());
+            to_json(test_discord_webhook_sync(url, kind, cfg_override))
+        }
+        "send_stamina_digest" => {
+            let raw = args
+                .get("entries")
+                .cloned()
+                .ok_or_else(|| "Missing required argument: entries".to_string())?;
+            let entries: Vec<StaminaDigestEntry> = serde_json::from_value(raw)
+                .map_err(|e| format!("Invalid stamina digest entries: {e}"))?;
+            to_json(send_stamina_digest_sync(entries))
         }
         "send_stamina_alert" => {
             let game = req_str(&args, &["game"])?;

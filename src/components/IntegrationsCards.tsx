@@ -1,19 +1,23 @@
 import { useEffect, useState } from "react";
 import {
+  BellOff,
   BellRing,
   Check,
   CheckCircle2,
   ChevronDown,
   Copy,
   Globe,
+  Image as ImageIcon,
   Link2,
   Mail,
+  Moon,
   RefreshCw,
   Send,
   ShieldCheck,
   Unlink,
 } from "lucide-react";
 import { toast } from "sonner";
+import discordAvatarImg from "../assets/discord-avatar.png";
 import {
   getRemoteAccessStatus,
   getWebhookConfig,
@@ -23,9 +27,11 @@ import {
   type ArknightsStatus,
   type RemoteAccessStatus,
   type WebhookConfig,
+  type WebhookPreviewKind,
 } from "../lib/tauri";
-import { GAMES, cn } from "../lib/utils";
+import { GAMES, cn, type GameId } from "../lib/utils";
 import { SegmentedControl } from "./SegmentedControl";
+import { SecretField } from "./SecretField";
 
 /* ===========================
    ARKNIGHTS (YOSTAR PASSPORT) CONNECT CARD
@@ -267,32 +273,36 @@ export function ArknightsConnectCard({
             <span>Or connect with existing Yostar UID &amp; Token</span>
           </button>
 
-          {tokenOpen && (
-            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-1">
-              <input
-                type="text"
-                value={channelUid}
-                onChange={(e) => setChannelUid(e.target.value)}
-                placeholder="Yostar UID"
-                className="font-mono-tech h-8 w-[140px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
-              />
-              <input
-                type="password"
-                value={tokenInput}
-                onChange={(e) => setTokenInput(e.target.value)}
-                placeholder="Yostar Token"
-                className="font-mono-tech h-8 flex-1 min-w-[160px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
-              />
-              <button
-                type="button"
-                disabled={savingToken || !channelUid.trim() || !tokenInput.trim()}
-                onClick={handleSaveToken}
-                className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
-              >
-                <span>{savingToken ? "Saving..." : "Connect"}</span>
-              </button>
+          <div className="collapsible-grid" data-open={tokenOpen}>
+            <div>
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-1.5">
+                <input
+                  type="text"
+                  value={channelUid}
+                  onChange={(e) => setChannelUid(e.target.value)}
+                  placeholder="Yostar UID"
+                  className="font-mono-tech h-8 w-[140px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+                />
+                <SecretField
+                  size="sm"
+                  kind="token"
+                  value={tokenInput}
+                  onChange={setTokenInput}
+                  placeholder="Yostar Token"
+                  ariaLabel="Yostar Token"
+                  className="flex-1 min-w-[160px]"
+                />
+                <button
+                  type="button"
+                  disabled={savingToken || !channelUid.trim() || !tokenInput.trim()}
+                  onClick={handleSaveToken}
+                  className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+                >
+                  <span>{savingToken ? "Saving..." : "Connect"}</span>
+                </button>
+              </div>
             </div>
-          )}
+          </div>
         </div>
       )}
     </section>
@@ -338,6 +348,519 @@ function InlineSwitch({
   );
 }
 
+const WEBHOOK_ALERT_GAMES: GameId[] = [
+  "GenshinImpact",
+  "StarRail",
+  "ZenlessZoneZero",
+  "Endfield",
+  "Arknights",
+];
+
+const PREVIEW_TABS: readonly { id: WebhookPreviewKind; label: string }[] = [
+  { id: "daily_run", label: "Daily run" },
+  { id: "routine", label: "Routine" },
+  { id: "failure", label: "Failure" },
+  { id: "stamina", label: "Stamina" },
+  { id: "endgame", label: "Reset" },
+];
+
+function formatCooldownFooter(hours: number): string {
+  if (hours === 0) return "Reminds once per cap";
+  if (hours === 24) return "Reminds once a day";
+  return `Reminds every ${hours}h`;
+}
+
+function DiscordEmbedPreview({
+  kind,
+  cfg,
+}: {
+  kind: WebhookPreviewKind;
+  cfg: WebhookConfig;
+}) {
+  const accent =
+    kind === "failure"
+      ? "#EBA5AD"
+      : kind === "stamina"
+      ? "#D6B46A"
+      : kind === "endgame"
+      ? "#A696D6"
+      : "#82BE90";
+
+  const authorLabel =
+    kind === "daily_run"
+      ? "Daily run"
+      : kind === "routine"
+      ? "Visual routine"
+      : kind === "failure"
+      ? "Needs attention"
+      : kind === "stamina"
+      ? cfg.batch_stamina_alerts
+        ? "Stamina digest"
+        : "Stamina watch"
+      : "Reset radar";
+
+  const footerText =
+    kind === "daily_run"
+      ? "Automated run"
+      : kind === "routine"
+      ? cfg.compact_mode
+        ? "3 steps"
+        : "3 steps in pipeline"
+      : kind === "failure"
+      ? cfg.compact_mode
+        ? "Open History → Run log in Halcyon"
+        : "Halcyon run guard"
+      : kind === "stamina"
+      ? cfg.batch_stamina_alerts
+        ? `Bundled digest · ${formatCooldownFooter(cfg.stamina_cooldown_hours)}`
+        : cfg.compact_mode
+        ? formatCooldownFooter(cfg.stamina_cooldown_hours)
+        : cfg.suppress_notifications
+        ? "Silent delivery"
+        : "Stamina alerts"
+      : "Endgame reminder";
+
+  const showMention = kind === "failure" && cfg.mention_on_failure.trim().length > 0;
+
+  return (
+    <div className="rounded-xl border border-[var(--border-hairline)] bg-[#191a1e] px-4 py-3.5">
+      <div className="flex items-start gap-3">
+        {/* Circular Halcyon Discord PFP */}
+        <img
+          src={discordAvatarImg}
+          alt="Halcyon webhook avatar"
+          className="h-9 w-9 shrink-0 rounded-full object-cover ring-1 ring-white/10"
+        />
+
+        <div className="min-w-0 flex-1">
+          {/* Discord sender header */}
+          <div className="flex flex-wrap items-center gap-1.5 leading-none">
+            <span className="text-[13px] font-medium text-[#f2f3f5]">Halcyon</span>
+            <span className="rounded-[3px] bg-[#5865f2] px-1 py-[2px] text-[9px] font-semibold tracking-wide text-white">
+              APP
+            </span>
+            <span className="text-[10.5px] text-[#80848e]">Today at 10:24 PM</span>
+            {cfg.suppress_notifications && (
+              <span className="inline-flex items-center gap-1 rounded bg-white/6 px-1.5 py-0.5 text-[10px] text-[#949ba4]">
+                <BellOff className="h-2.5 w-2.5" />
+                <span>@silent</span>
+              </span>
+            )}
+            {cfg.quiet_hours_enabled && (
+              <span className="inline-flex items-center gap-1 rounded bg-white/6 px-1.5 py-0.5 text-[10px] text-[#949ba4]">
+                <Moon className="h-2.5 w-2.5" />
+                <span>
+                  Quiet {cfg.quiet_start}–{cfg.quiet_end}
+                </span>
+              </span>
+            )}
+          </div>
+
+          {showMention && (
+            <div className="mt-1.5 text-[12px] text-[#dbdee1]">
+              <span className="rounded bg-[#5865f2]/28 px-1 py-0.5 font-medium text-[#c9cdfb]">
+                {cfg.mention_on_failure.trim()}
+              </span>
+            </div>
+          )}
+
+          {/* Discord Embed Container */}
+          <div
+            key={`${kind}-${cfg.compact_mode ? "c" : "r"}-${cfg.batch_stamina_alerts ? "b" : "s"}`}
+            className="animate-tab-enter-fade mt-2 max-w-[468px] overflow-hidden rounded-[6px] bg-[#232429] border border-white/[0.04]"
+            style={{ borderLeft: `3.5px solid ${accent}` }}
+          >
+            <div className="px-3.5 py-2.5 space-y-2 text-[12px] text-[#dbdee1]">
+              <div className="text-[11px] font-medium text-[#b5bac1]">
+                {authorLabel}
+              </div>
+
+              {kind === "daily_run" && (
+                <>
+                  <div className="text-[14px] font-semibold tracking-[-0.01em] text-[#f2f3f5]">
+                    All 3 games cleared
+                  </div>
+                  {cfg.compact_mode ? (
+                    <div className="space-y-1 text-[11.5px] text-[#dbdee1]">
+                      <div>
+                        ✓ Genshin{" "}
+                        <code className="rounded bg-[#17181c] px-1 py-0.5 font-mono-tech text-[10.5px] text-[#b5bac1]">
+                          4m 10s
+                        </code>
+                        <span className="mx-1.5 text-[#6d717a]">·</span>✓ Star Rail{" "}
+                        <code className="rounded bg-[#17181c] px-1 py-0.5 font-mono-tech text-[10.5px] text-[#b5bac1]">
+                          3m 24s
+                        </code>
+                        <span className="mx-1.5 text-[#6d717a]">·</span>✓ ZZZ{" "}
+                        <code className="rounded bg-[#17181c] px-1 py-0.5 font-mono-tech text-[10.5px] text-[#b5bac1]">
+                          4m 08s
+                        </code>
+                      </div>
+                      <div className="text-[10.5px] text-[#80848e]">
+                        Finished in 11m 42s
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="space-y-0.5 text-[11.5px] text-[#b5bac1]">
+                        <div>
+                          Finished in <strong className="text-[#f2f3f5]">11m 42s</strong>
+                        </div>
+                        {cfg.include_screenshot && (
+                          <div className="text-[10.5px] text-[#80848e]">
+                            Completion capture attached below
+                          </div>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 pt-0.5">
+                        {[
+                          { g: "Genshin Impact", d: "4m 10s" },
+                          { g: "Honkai: Star Rail", d: "3m 24s" },
+                          { g: "Zenless Zone Zero", d: "4m 08s" },
+                        ].map((row) => (
+                          <div key={row.g} className="min-w-0">
+                            <div className="truncate text-[11px] font-semibold text-[#f2f3f5]">
+                              {row.g}
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-1 text-[11px] text-[#82BE90]">
+                              <span>✓</span>
+                              <code className="rounded bg-[#17181c] px-1 py-0.5 font-mono-tech text-[10px] text-[#b5bac1]">
+                                {row.d}
+                              </code>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="collapsible-grid" data-open={cfg.include_screenshot}>
+                        <div>
+                          <div className="mt-1 flex items-center justify-between gap-2 rounded-md border border-white/[0.06] bg-gradient-to-r from-[#1a1b20] via-[#1f2027] to-[#1a1b20] px-3 py-2.5 text-[11px] text-[#949ba4]">
+                            <span className="flex items-center gap-2 min-w-0">
+                              <ImageIcon className="h-3.5 w-3.5 shrink-0 text-[#82BE90]" />
+                              <span className="truncate font-mono-tech text-[10.5px] text-[#b5bac1]">
+                                latest_GenshinImpact.png
+                              </span>
+                            </span>
+                            <span className="shrink-0 text-[10px] text-[#80848e]">
+                              1920×1080
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+
+              {kind === "routine" && (
+                <>
+                  <div className="text-[14px] font-semibold tracking-[-0.01em] text-[#f2f3f5]">
+                    Daily Commissions
+                  </div>
+                  {cfg.compact_mode ? (
+                    <div className="space-y-1 text-[11.5px] text-[#dbdee1]">
+                      <div>
+                        <span className="text-[#82BE90]">✓</span> Genshin
+                        <span className="mx-1.5 text-[#6d717a]">→</span>
+                        <span className="text-[#82BE90]">✓</span> Star Rail
+                        <span className="mx-1.5 text-[#6d717a]">→</span>
+                        <span className="text-[#82BE90]">✓</span> ZZZ
+                      </div>
+                      <div className="text-[10.5px] text-[#80848e]">
+                        All 3 steps finished in 11m 42s
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2 text-[11.5px] text-[#b5bac1]">
+                      <div>
+                        All 3 steps finished in{" "}
+                        <strong className="text-[#f2f3f5]">11m 42s</strong>.
+                      </div>
+                      <div className="space-y-1">
+                        {[
+                          { n: "01", g: "Genshin Impact", d: "4m 10s" },
+                          { n: "02", g: "Honkai: Star Rail", d: "3m 24s" },
+                          { n: "03", g: "Zenless Zone Zero", d: "4m 08s" },
+                        ].map((row) => (
+                          <div key={row.n} className="flex items-center gap-2">
+                            <code className="rounded bg-[#17181c] px-1 py-0.5 font-mono-tech text-[10px] text-[#949ba4]">
+                              {row.n}
+                            </code>
+                            <span className="text-[#82BE90]">✓</span>
+                            <strong className="text-[#f2f3f5]">{row.g}</strong>
+                            <span className="text-[#6d717a]">—</span>
+                            <span className="tabular-nums-ui text-[#b5bac1]">{row.d}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {kind === "failure" && (
+                <>
+                  {!cfg.compact_mode && (
+                    <div className="text-[14px] font-semibold tracking-[-0.01em] text-[#f2f3f5]">
+                      Genshin Impact (BetterGI) stopped early
+                    </div>
+                  )}
+                  {cfg.compact_mode ? (
+                    <div className="space-y-1.5 text-[11.5px] text-[#dbdee1]">
+                      <div>
+                        <strong className="text-[#f2f3f5]">
+                          Genshin Impact (BetterGI)
+                        </strong>{" "}
+                        stopped early after <strong className="text-[#f2f3f5]">46s</strong> (
+                        <code className="rounded bg-[#17181c] px-1 py-0.5 font-mono-tech text-[10.5px]">
+                          code 1
+                        </code>
+                        )
+                      </div>
+                      <div className="border-l-2 border-[#4e5058] pl-2.5 text-[11px] text-[#b5bac1]">
+                        window focus lost during domain run
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="text-[11.5px] text-[#b5bac1]">
+                        Exited with{" "}
+                        <code className="rounded bg-[#17181c] px-1 py-0.5 font-mono-tech text-[10.5px] text-[#dbdee1]">
+                          code 1
+                        </code>{" "}
+                        after <strong className="text-[#f2f3f5]">46s</strong>.
+                      </div>
+                      <pre className="m-0 overflow-x-auto rounded bg-[#17181c] px-2.5 py-2 font-mono-tech text-[10.5px] leading-relaxed text-[#dbdee1] whitespace-pre-wrap">
+                        window focus lost during domain run
+                      </pre>
+                      <div className="grid grid-cols-2 gap-2 pt-0.5">
+                        <div>
+                          <div className="text-[11px] font-semibold text-[#f2f3f5]">
+                            Bot / step
+                          </div>
+                          <div className="text-[11px] text-[#b5bac1]">
+                            Genshin Impact (BetterGI)
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] font-semibold text-[#f2f3f5]">
+                            Diagnostics
+                          </div>
+                          <div className="text-[11px] text-[#b5bac1]">
+                            History → Run log
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+
+              {kind === "stamina" &&
+                (cfg.batch_stamina_alerts ? (
+                  <>
+                    <div className="text-[14px] font-semibold tracking-[-0.01em] text-[#f2f3f5]">
+                      1 capped · 2 nearly full
+                    </div>
+                    <div
+                      className={cn(
+                        "text-[11.5px] text-[#b5bac1]",
+                        cfg.compact_mode ? "space-y-1.5" : "space-y-2.5"
+                      )}
+                    >
+                      {[
+                        {
+                          g: "Genshin Impact",
+                          short: "Genshin",
+                          r: "Original Resin",
+                          bar: "▰▰▰▰▰▰▰▰  200/200",
+                          cBar: "▰▰▰▰▰▰  200/200",
+                          eta: "Capped",
+                          capped: true,
+                        },
+                        {
+                          g: "Honkai: Star Rail",
+                          short: "Star Rail",
+                          r: "Trailblaze Power",
+                          bar: "▰▰▰▰▰▰▰▱  282/300",
+                          cBar: "▰▰▰▰▰▱  282/300",
+                          eta: "Full in 2 hours",
+                          capped: false,
+                        },
+                        {
+                          g: "Arknights",
+                          short: "Arknights",
+                          r: "Sanity",
+                          bar: "▰▰▰▰▰▰▰▱  196/210",
+                          cBar: "▰▰▰▰▰▱  196/210",
+                          eta: "Full in 1 hour",
+                          capped: false,
+                        },
+                      ].map((row) => (
+                        <div key={row.g}>
+                          {cfg.compact_mode ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <code className="rounded bg-[#17181c] px-1.5 py-0.5 font-mono-tech text-[10.5px] text-[#d6b46a]">
+                                {row.cBar}
+                              </code>
+                              <strong className="text-[#f2f3f5]">{row.short}</strong>
+                              <span
+                                className={
+                                  row.capped
+                                    ? "font-semibold text-[#f2f3f5]"
+                                    : "text-[#949ba4]"
+                                }
+                              >
+                                · {row.eta}
+                              </span>
+                            </div>
+                          ) : (
+                            <>
+                              <div>
+                                <strong className="text-[#f2f3f5]">{row.g}</strong>
+                                <span className="text-[#949ba4]"> · {row.r}</span>
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                                <code className="rounded bg-[#17181c] px-1.5 py-0.5 font-mono-tech text-[10.5px] text-[#d6b46a]">
+                                  {row.bar}
+                                </code>
+                                <span
+                                  className={
+                                    row.capped
+                                      ? "font-semibold text-[#f2f3f5]"
+                                      : "text-[#949ba4]"
+                                  }
+                                >
+                                  · {row.eta}
+                                </span>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {!cfg.compact_mode && (
+                      <div className="text-[14px] font-semibold tracking-[-0.01em] text-[#f2f3f5]">
+                        Original Resin nearly full
+                      </div>
+                    )}
+                    <div className="text-[11.5px] text-[#b5bac1] space-y-1">
+                      {cfg.compact_mode && (
+                        <div>
+                          <strong className="text-[#f2f3f5]">Genshin Impact</strong> · Original Resin
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <code className="rounded bg-[#17181c] px-1.5 py-0.5 font-mono-tech text-[11px] text-[#d6b46a]">
+                          ▰▰▰▰▰▰▰▰▰▱  192/200
+                        </code>
+                        {cfg.compact_mode ? (
+                          <span>· Full in 1 hour</span>
+                        ) : (
+                          <span className="text-[#949ba4]">(96%)</span>
+                        )}
+                      </div>
+                      {!cfg.compact_mode && (
+                        <div className="text-[10.5px] text-[#80848e]">
+                          Genshin Impact · Full in 1 hour
+                        </div>
+                      )}
+                    </div>
+                    {!cfg.compact_mode && (
+                      <div className="grid grid-cols-2 gap-2 pt-0.5">
+                        <div>
+                          <div className="text-[11px] font-semibold text-[#f2f3f5]">
+                            Full at
+                          </div>
+                          <div className="text-[11px] text-[#b5bac1]">
+                            11:28 PM (in 1 hour)
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] font-semibold text-[#f2f3f5]">
+                            Cadence
+                          </div>
+                          <div className="text-[11px] text-[#b5bac1]">
+                            {formatCooldownFooter(cfg.stamina_cooldown_hours)}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ))}
+
+              {kind === "endgame" && (
+                <>
+                  {!cfg.compact_mode && (
+                    <div className="text-[14px] font-semibold tracking-[-0.01em] text-[#f2f3f5]">
+                      Memory of Chaos resets soon
+                    </div>
+                  )}
+                  <div className="text-[11.5px] text-[#b5bac1]">
+                    {cfg.compact_mode ? (
+                      <div className="space-y-1">
+                        <div>
+                          <strong className="text-[#f2f3f5]">Memory of Chaos</strong>{" "}
+                          (Star Rail) resets{" "}
+                          <span className="rounded bg-white/8 px-1 py-0.5 text-[#dbdee1]">
+                            in 18 hours
+                          </span>
+                        </div>
+                        <div className="text-[10.5px] text-[#80848e]">
+                          Progress: <strong className="text-[#b5bac1]">33 / 36★</strong> · Rewards unclaimed
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-0.5">
+                        <div>
+                          <strong className="text-[#f2f3f5]">Honkai: Star Rail</strong> · Resets{" "}
+                          <span className="rounded bg-white/8 px-1 py-0.5 text-[#dbdee1]">
+                            in 18 hours
+                          </span>
+                        </div>
+                        <div className="text-[10.5px] text-[#80848e]">
+                          Unclaimed cycle rewards are still available
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  {!cfg.compact_mode && (
+                    <div className="grid grid-cols-2 gap-2 pt-0.5">
+                      <div>
+                        <div className="text-[11px] font-semibold text-[#f2f3f5]">
+                          Current progress
+                        </div>
+                        <div className="text-[11.5px] font-semibold text-[#f2f3f5]">
+                          33 / 36★
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] font-semibold text-[#f2f3f5]">
+                          Deadline
+                        </div>
+                        <div className="text-[11px] text-[#b5bac1]">
+                          Mon, Nov 30, 4:00 AM
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* Discord Embed Footer */}
+              <div className="pt-1 text-[10px] text-[#80848e]">
+                {footerText} • Today at 10:24 PM
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function DiscordWebhookCard() {
   const [cfg, setCfg] = useState<WebhookConfig>({
     enabled: false,
@@ -347,16 +870,35 @@ export function DiscordWebhookCard() {
     notify_on_failure: true,
     mention_on_failure: "",
     include_screenshot: true,
+    stamina_cooldown_hours: 0,
+    batch_stamina_alerts: true,
+    suppress_notifications: false,
+    compact_mode: false,
+    quiet_hours_enabled: false,
+    quiet_start: "23:00",
+    quiet_end: "08:00",
+    muted_games: [],
   });
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
+  const [testingKind, setTestingKind] = useState<WebhookPreviewKind | null>(null);
+  const [previewKind, setPreviewKind] = useState<WebhookPreviewKind>("daily_run");
   const [dirty, setDirty] = useState(false);
 
   useEffect(() => {
     getWebhookConfig()
       .then((res) => {
-        setCfg(res);
+        setCfg({
+          ...res,
+          stamina_cooldown_hours: res.stamina_cooldown_hours ?? 0,
+          batch_stamina_alerts: res.batch_stamina_alerts ?? true,
+          suppress_notifications: res.suppress_notifications ?? false,
+          compact_mode: res.compact_mode ?? false,
+          quiet_hours_enabled: res.quiet_hours_enabled ?? false,
+          quiet_start: res.quiet_start || "23:00",
+          quiet_end: res.quiet_end || "08:00",
+          muted_games: Array.isArray(res.muted_games) ? res.muted_games : [],
+        });
         setLoaded(true);
       })
       .catch(() => setLoaded(true));
@@ -367,12 +909,23 @@ export function DiscordWebhookCard() {
     setDirty(true);
   };
 
+  const toggleMutedGame = (gameId: GameId) => {
+    const exists = cfg.muted_games.includes(gameId);
+    const next = exists
+      ? cfg.muted_games.filter((g) => g !== gameId)
+      : [...cfg.muted_games, gameId];
+    update({ muted_games: next });
+  };
+
   const handleSave = async () => {
     setSaving(true);
     try {
       const saved = await saveWebhookConfig(cfg);
       setCfg(saved);
       setDirty(false);
+      window.dispatchEvent(
+        new CustomEvent("halcyon:webhook-config-updated", { detail: saved })
+      );
       toast.success("Saved Discord webhook settings");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -381,17 +934,20 @@ export function DiscordWebhookCard() {
     }
   };
 
-  const handleTest = async () => {
-    setTesting(true);
+  const handleTest = async (kind: WebhookPreviewKind) => {
+    setTestingKind(kind);
     try {
-      const msg = await testDiscordWebhook(cfg.url.trim() || undefined);
+      const msg = await testDiscordWebhook(cfg.url.trim() || undefined, kind, cfg);
       toast.success(msg);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
-      setTesting(false);
+      setTestingKind(null);
     }
   };
+
+  const activePreviewLabel =
+    PREVIEW_TABS.find((t) => t.id === previewKind)?.label ?? "Daily run";
 
   return (
     <section className="surface-card rounded-xl overflow-hidden">
@@ -402,7 +958,7 @@ export function DiscordWebhookCard() {
             <span>Discord webhook notifications</span>
           </h2>
           <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-            Send rich run summaries, routine results, failure alerts, and completion captures straight to a Discord channel.
+            Send styled run summaries, routine results, failure alerts, and stamina digests straight to a Discord channel.
           </p>
         </div>
         {loaded && (
@@ -418,15 +974,51 @@ export function DiscordWebhookCard() {
           <label className="block text-[11.5px] font-medium text-[var(--text-secondary)]">
             Webhook URL
           </label>
-          <input
-            type="password"
+          <SecretField
+            kind="webhook"
             value={cfg.url}
-            onChange={(e) => update({ url: e.target.value })}
+            onChange={(url) => update({ url })}
             placeholder="https://discord.com/api/webhooks/..."
-            className="font-mono-tech h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+            ariaLabel="Discord Webhook URL"
+            className="w-full"
           />
         </div>
 
+        {/* Live Discord Embed Preview + Per-Type Test Trigger */}
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                Live Discord preview
+              </span>
+              <SegmentedControl
+                size="sm"
+                variant="subtle"
+                value={previewKind}
+                onChange={setPreviewKind}
+                options={PREVIEW_TABS}
+              />
+            </div>
+
+            <button
+              type="button"
+              disabled={testingKind !== null || !cfg.url.trim()}
+              onClick={() => handleTest(previewKind)}
+              className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <Send className="h-3 w-3" />
+              <span>
+                {testingKind === previewKind
+                  ? "Sending..."
+                  : `Test ${activePreviewLabel.toLowerCase()}`}
+              </span>
+            </button>
+          </div>
+
+          <DiscordEmbedPreview kind={previewKind} cfg={cfg} />
+        </div>
+
+        {/* Event triggers */}
         <div className="divide-y divide-[var(--border-hairline)] rounded-lg bg-[var(--bg-canvas)]/35 px-3.5">
           <div className="flex items-center justify-between gap-3 py-2.5">
             <div>
@@ -470,6 +1062,163 @@ export function DiscordWebhookCard() {
           </div>
         </div>
 
+        {/* Cadence, Quiet Mode & Style */}
+        <div className="space-y-1.5">
+          <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+            Cadence, quiet mode &amp; style
+          </div>
+          <div className="divide-y divide-[var(--border-hairline)] rounded-lg bg-[var(--bg-canvas)]/35 px-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="text-[12.5px] text-[var(--text-primary)]">
+                  Stamina reminder frequency
+                </div>
+                <div className="text-[11.5px] text-[var(--text-muted)]">
+                  How often a maxed or near-cap game is allowed to notify you again.
+                </div>
+              </div>
+              <SegmentedControl
+                size="sm"
+                variant="primary"
+                value={String(cfg.stamina_cooldown_hours)}
+                onChange={(v) => update({ stamina_cooldown_hours: Number(v) })}
+                options={[
+                  { id: "0", label: "Once per cap" },
+                  { id: "6", label: "6h" },
+                  { id: "12", label: "12h" },
+                  { id: "24", label: "Daily" },
+                ]}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-2.5">
+              <div>
+                <div className="text-[12.5px] text-[var(--text-primary)]">
+                  Bundle stamina alerts into one digest
+                </div>
+                <div className="text-[11.5px] text-[var(--text-muted)]">
+                  Combines multiple capped games into a single clean message instead of separate pings.
+                </div>
+              </div>
+              <InlineSwitch
+                checked={cfg.batch_stamina_alerts}
+                onToggle={() => update({ batch_stamina_alerts: !cfg.batch_stamina_alerts })}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-2.5">
+              <div>
+                <div className="text-[12.5px] text-[var(--text-primary)]">
+                  Silent delivery (@silent)
+                </div>
+                <div className="text-[11.5px] text-[var(--text-muted)]">
+                  Posts to Discord without triggering phone or desktop notification sounds.
+                </div>
+              </div>
+              <InlineSwitch
+                checked={cfg.suppress_notifications}
+                onToggle={() => update({ suppress_notifications: !cfg.suppress_notifications })}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-2.5">
+              <div>
+                <div className="text-[12.5px] text-[var(--text-primary)]">
+                  Compact embed style
+                </div>
+                <div className="text-[11.5px] text-[var(--text-muted)]">
+                  Uses slimmer single-block embeds instead of multi-column field grids.
+                </div>
+              </div>
+              <InlineSwitch
+                checked={cfg.compact_mode}
+                onToggle={() => update({ compact_mode: !cfg.compact_mode })}
+              />
+            </div>
+
+            <div className="py-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-1.5 text-[12.5px] text-[var(--text-primary)]">
+                    <Moon className="h-3 w-3 text-[var(--text-muted)]" />
+                    <span>Quiet hours</span>
+                  </div>
+                  <div className="text-[11.5px] text-[var(--text-muted)]">
+                    Pauses Discord webhook alerts during your sleep or focus window (local PC time).
+                  </div>
+                </div>
+                <InlineSwitch
+                  checked={cfg.quiet_hours_enabled}
+                  onToggle={() => update({ quiet_hours_enabled: !cfg.quiet_hours_enabled })}
+                />
+              </div>
+              <div className="collapsible-grid" data-open={cfg.quiet_hours_enabled}>
+                <div>
+                  <div className="mt-2.5 flex flex-wrap items-center gap-3 rounded-lg bg-[var(--bg-sidebar)]/80 px-3 py-2 text-[11.5px] text-[var(--text-secondary)]">
+                    <label className="flex items-center gap-2">
+                      <span className="text-[var(--text-muted)]">From</span>
+                      <input
+                        type="time"
+                        value={cfg.quiet_start}
+                        onChange={(e) => update({ quiet_start: e.target.value })}
+                        className="tabular-nums-ui rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                      />
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <span className="text-[var(--text-muted)]">Until</span>
+                      <input
+                        type="time"
+                        value={cfg.quiet_end}
+                        onChange={(e) => update({ quiet_end: e.target.value })}
+                        className="tabular-nums-ui rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                      />
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="py-2.5 space-y-2">
+              <div>
+                <div className="text-[12.5px] text-[var(--text-primary)]">
+                  Mute stamina &amp; reset pings per game
+                </div>
+                <div className="text-[11.5px] text-[var(--text-muted)]">
+                  Click any game to silence its Discord stamina and endgame reset notifications.
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {WEBHOOK_ALERT_GAMES.map((gid) => {
+                  const meta = GAMES[gid];
+                  const muted = cfg.muted_games.includes(gid);
+                  return (
+                    <button
+                      key={gid}
+                      type="button"
+                      onClick={() => toggleMutedGame(gid)}
+                      className={cn(
+                        "btn-press inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors duration-150",
+                        muted
+                          ? "border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/60 text-[var(--text-subtle)] line-through"
+                          : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 rounded-full transition-opacity",
+                          muted ? "opacity-30" : "opacity-100"
+                        )}
+                        style={{ backgroundColor: meta.accent }}
+                      />
+                      <span>{meta.shortName}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div className="space-y-1.5">
           <label className="block text-[11.5px] font-medium text-[var(--text-secondary)]">
             Optional failure mention
@@ -479,20 +1228,16 @@ export function DiscordWebhookCard() {
             value={cfg.mention_on_failure}
             onChange={(e) => update({ mention_on_failure: e.target.value })}
             placeholder="Optional ping on failures, e.g. <@123456789012345678>"
-            className="font-mono-tech h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+            className="font-mono-tech h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none transition-colors duration-150 focus:border-[var(--border-strong)]"
           />
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <button
-            type="button"
-            disabled={testing || !cfg.url.trim()}
-            onClick={handleTest}
-            className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
-          >
-            <Send className="h-3 w-3" />
-            <span>{testing ? "Sending test..." : "Send test message"}</span>
-          </button>
+          <span className="text-[11.5px] text-[var(--text-subtle)]">
+            {dirty
+              ? "Unsaved changes — preview & test buttons use your draft settings."
+              : "Circular Halcyon avatar syncs automatically on save or test."}
+          </span>
 
           <button
             type="button"
@@ -582,7 +1327,7 @@ export function RemoteAccessCard() {
         </button>
       </div>
 
-      <div className="divide-y divide-[var(--border-hairline)]">
+      <div>
         <div className="flex items-center justify-between gap-4 px-5 py-3">
           <div>
             <div className="text-[13px] font-medium text-[var(--text-primary)]">
@@ -603,51 +1348,55 @@ export function RemoteAccessCard() {
           />
         </div>
 
-        {status?.https_url && (
-          <div className="px-5 py-3.5 space-y-2 bg-[var(--bg-canvas)]/25">
-            <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-elevated)]/80 px-3 py-2">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-subtle)]">
-                  <ShieldCheck className="h-3 w-3 text-[#82be90]" />
-                  <span>Private Tailscale HTTPS URL</span>
+        <div className="collapsible-grid" data-open={Boolean(status?.https_url)}>
+          <div>
+            {status?.https_url && (
+              <div className="border-t border-[var(--border-hairline)] px-5 py-3.5 space-y-2 bg-[var(--bg-canvas)]/25">
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-elevated)]/80 px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-subtle)]">
+                      <ShieldCheck className="h-3 w-3 text-[#82be90]" />
+                      <span>Private Tailscale HTTPS URL</span>
+                    </div>
+                    <div className="font-mono-tech mt-0.5 text-[12.5px] text-[var(--text-primary)] truncate">
+                      {status.https_url}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(status.https_url!)}
+                    className="btn-press inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    {copiedUrl === status.https_url ? (
+                      <Check className="h-3 w-3 text-[#82be90]" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>{copiedUrl === status.https_url ? "Copied" : "Copy"}</span>
+                  </button>
                 </div>
-                <div className="font-mono-tech mt-0.5 text-[12.5px] text-[var(--text-primary)] truncate">
-                  {status.https_url}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => handleCopy(status.https_url!)}
-                className="btn-press inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                {copiedUrl === status.https_url ? (
-                  <Check className="h-3 w-3 text-[#82be90]" />
-                ) : (
-                  <Copy className="h-3 w-3" />
-                )}
-                <span>{copiedUrl === status.https_url ? "Copied" : "Copy"}</span>
-              </button>
-            </div>
 
-            {status.http_ip_url && (
-              <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)] px-1">
-                <span>
-                  Direct IP fallback:{" "}
-                  <span className="font-mono-tech text-[var(--text-secondary)]">
-                    {status.http_ip_url}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleCopy(status.http_ip_url!)}
-                  className="text-[11px] text-[var(--text-subtle)] hover:text-[var(--text-primary)]"
-                >
-                  {copiedUrl === status.http_ip_url ? "Copied" : "Copy IP"}
-                </button>
+                {status.http_ip_url && (
+                  <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)] px-1">
+                    <span>
+                      Direct IP fallback:{" "}
+                      <span className="font-mono-tech text-[var(--text-secondary)]">
+                        {status.http_ip_url}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(status.http_ip_url!)}
+                      className="btn-press text-[11px] text-[var(--text-subtle)] hover:text-[var(--text-primary)]"
+                    >
+                      {copiedUrl === status.http_ip_url ? "Copied" : "Copy IP"}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
-        )}
+        </div>
       </div>
     </section>
   );

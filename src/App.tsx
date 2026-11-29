@@ -107,6 +107,7 @@ import {
   getSchedule,
   getUiState,
   isTauriEnv,
+  getWebhookConfig,
   launchGame,
   listRoutines,
   listScreenshots,
@@ -132,6 +133,7 @@ import {
   sendArknightsEmailCode,
   sendEndgameAlert,
   sendStaminaAlert,
+  sendStaminaDigest,
   setAutostart,
   setDiscordRpc,
   setEndfieldAccount,
@@ -153,6 +155,7 @@ import {
   type EndgameSummaryResponse,
   type EnvironmentScan,
   type GamePitySummary,
+  type WebhookConfig,
   type GameRuntimeEntry,
   type HalcyonUpdateInfo,
   type HoyolabCheckinStatus,
@@ -1438,12 +1441,47 @@ export default function App() {
     refreshEndfieldNotes,
   ]);
 
-  // Stamina / Sanity Overcap Alert watcher (throttled once per cap cycle per game)
-  const alertedCapMapRef = useRef<Record<string, boolean>>({});
+  // Keep WebhookConfig cached so stamina/endgame watchers respect cooldown, batching & muted games
+  const [webhookCfg, setWebhookCfg] = useState<WebhookConfig | null>(null);
+  useEffect(() => {
+    let active = true;
+    getWebhookConfig()
+      .then((c) => {
+        if (active) setWebhookCfg(c);
+      })
+      .catch(() => {});
+    const onUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<WebhookConfig>).detail;
+      if (detail) setWebhookCfg(detail);
+    };
+    window.addEventListener("halcyon:webhook-config-updated", onUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener("halcyon:webhook-config-updated", onUpdated);
+    };
+  }, []);
+
+  // Stamina / Sanity Overcap Alert watcher (persisted cooldown + optional digest bundling)
   useEffect(() => {
     if (!prefs.staminaAlertsEnabled) return;
     const threshold = Math.max(50, Math.min(100, prefs.staminaAlertThresholdPct ?? 90));
     const resetBelow = Math.max(20, threshold - 10);
+    const cooldownHours = webhookCfg?.stamina_cooldown_hours ?? 0;
+    const cooldownMs = cooldownHours > 0 ? cooldownHours * 3600 * 1000 : 0;
+    const batchDigest = webhookCfg?.batch_stamina_alerts ?? true;
+    const mutedSet = new Set(
+      (webhookCfg?.muted_games ?? []).map((g) => g.toLowerCase())
+    );
+    const nowMs = Date.now();
+
+    type StaminaAlertRecord = { atMs: number; capped: boolean };
+    let records: Record<string, StaminaAlertRecord> = {};
+    try {
+      const raw = localStorage.getItem("halcyon.staminaAlertedAt.v2");
+      if (raw) records = JSON.parse(raw) as Record<string, StaminaAlertRecord>;
+    } catch {
+      records = {};
+    }
 
     const checks: Array<{
       id: GameId;
@@ -1501,29 +1539,80 @@ export default function App() {
       });
     }
 
+    const discordBatch: Array<{
+      game_id: string;
+      game: string;
+      resource_name: string;
+      current: number;
+      max: number;
+      recovery_sec: number;
+    }> = [];
+    let changed = false;
+
     for (const c of checks) {
       if (c.max <= 0) continue;
       const pct = (c.cur / c.max) * 100;
+      const rec = records[c.id];
       if (pct < resetBelow) {
-        alertedCapMapRef.current[c.id] = false;
+        if (rec?.capped) {
+          records[c.id] = { atMs: rec.atMs, capped: false };
+          changed = true;
+        }
         continue;
       }
-      if (pct >= threshold && !alertedCapMapRef.current[c.id]) {
-        alertedCapMapRef.current[c.id] = true;
-        const name = GAMES[c.id].shortName;
+      if (pct >= threshold) {
+        const shouldFire =
+          cooldownMs > 0
+            ? !rec || nowMs - rec.atMs >= cooldownMs
+            : !rec?.capped;
+        if (!shouldFire) continue;
+
+        records[c.id] = { atMs: nowMs, capped: true };
+        changed = true;
+
+        const shortName = GAMES[c.id].shortName;
         pushNotification(
-          `${name} ${c.resource} near cap (${c.cur}/${c.max})`,
+          `${shortName} ${c.resource} near cap (${c.cur}/${c.max})`,
           "warning",
           c.cur >= c.max ? "Stamina is full." : undefined,
           false
         );
-        if (prefs.staminaAlertDiscord) {
-          sendStaminaAlert({
+
+        const isMuted =
+          mutedSet.has(c.id.toLowerCase()) ||
+          mutedSet.has(GAMES[c.id].name.toLowerCase());
+        if (prefs.staminaAlertDiscord && !isMuted) {
+          discordBatch.push({
+            game_id: c.id,
             game: GAMES[c.id].name,
-            resourceName: c.resource,
+            resource_name: c.resource,
             current: c.cur,
             max: c.max,
-            recoverySec: c.recSec,
+            recovery_sec: c.recSec,
+          });
+        }
+      }
+    }
+
+    if (changed) {
+      try {
+        localStorage.setItem("halcyon.staminaAlertedAt.v2", JSON.stringify(records));
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+
+    if (discordBatch.length > 0) {
+      if (batchDigest && discordBatch.length >= 2) {
+        sendStaminaDigest(discordBatch).catch(() => {});
+      } else {
+        for (const item of discordBatch) {
+          sendStaminaAlert({
+            game: item.game,
+            resourceName: item.resource_name,
+            current: item.current,
+            max: item.max,
+            recoverySec: item.recovery_sec,
           }).catch(() => {});
         }
       }
@@ -1532,6 +1621,7 @@ export default function App() {
     prefs.staminaAlertsEnabled,
     prefs.staminaAlertThresholdPct,
     prefs.staminaAlertDiscord,
+    webhookCfg,
     hoyolabNotes,
     endfieldNotes,
     arknightsNotes,
@@ -2422,6 +2512,11 @@ export default function App() {
 
       {!onboarded ? (
         <Onboarding
+          prefs={prefs}
+          autostart={autostart}
+          onApplyPrefs={handleChangePrefs}
+          onAutostartUpdated={setAutostartState}
+          onScheduleUpdated={setSchedule}
           onComplete={handleCompleteOnboarding}
           onLogNotification={(title, kind, detail) =>
             pushNotification(title, kind, detail, false)

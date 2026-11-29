@@ -21,6 +21,7 @@ import type {
   NikkeStatus,
 } from "../lib/tauri";
 import { GAMES, cn, type GameId } from "../lib/utils";
+import { SecretField } from "./SecretField";
 
 function formatRecoverCountdown(seconds: number): string {
   if (!seconds || seconds <= 0) return "Full";
@@ -1112,12 +1113,13 @@ export function HoyolabConnectCard({
       ) : (
         <div className="p-5 space-y-3">
           <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-            <input
-              type="password"
+            <SecretField
+              kind="token"
               value={cookieInput}
-              onChange={(e) => setCookieInput(e.target.value)}
+              onChange={setCookieInput}
               placeholder="Paste HoYoLAB cookie (ltuid_v2=...; ltoken_v2=...;)"
-              className="font-mono-tech h-9 flex-1 min-w-[220px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+              ariaLabel="HoYoLAB cookie"
+              className="flex-1 min-w-[220px]"
             />
             <button
               type="button"
@@ -1334,12 +1336,13 @@ export function SkportConnectCard({
       ) : (
         <div className="p-5 space-y-3">
           <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-            <input
-              type="password"
+            <SecretField
+              kind="token"
               value={tokenInput}
-              onChange={(e) => setTokenInput(e.target.value)}
+              onChange={setTokenInput}
               placeholder="Paste SKPort ACCOUNT_TOKEN (or full skport.com Cookie header)"
-              className="font-mono-tech h-9 flex-1 min-w-[220px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+              ariaLabel="SKPort token"
+              className="flex-1 min-w-[220px]"
             />
             <button
               type="button"
@@ -1503,12 +1506,13 @@ export function BlablalinkConnectCard({
       ) : (
         <div className="p-5 space-y-3">
           <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-            <input
-              type="password"
+            <SecretField
+              kind="token"
               value={cookieInput}
-              onChange={(e) => setCookieInput(e.target.value)}
+              onChange={setCookieInput}
               placeholder="Paste blablalink.com Cookie header (game_token=...; game_openid=...;)"
-              className="font-mono-tech h-9 flex-1 min-w-[220px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+              ariaLabel="BlaBlaLink cookie"
+              className="flex-1 min-w-[220px]"
             />
             <button
               type="button"

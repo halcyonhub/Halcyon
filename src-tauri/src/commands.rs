@@ -2,7 +2,7 @@ use crate::{
     arknights_api::{self, ArknightsNotesResponse, ArknightsStatus},
     bot_config::{self, AutostartStatus},
     discord_rpc,
-    discord_webhook::{self, WebhookConfig},
+    discord_webhook::{self, StaminaDigestEntry, WebhookConfig},
     endfield_api::{self, EndfieldAttendanceResult, EndfieldNotesResponse, EndfieldStatus},
     game_registry::{self, FullGameSettings, GameDisplayLangSettings},
     game_tracker::GameRuntimeSnapshot,
@@ -266,10 +266,16 @@ pub async fn save_webhook_config(config: WebhookConfig) -> Result<WebhookConfig,
 }
 
 #[tauri::command]
-pub async fn test_discord_webhook(url: Option<String>) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || discord_webhook::test_discord_webhook_sync(url))
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?
+pub async fn test_discord_webhook(
+    url: Option<String>,
+    kind: Option<String>,
+    config: Option<WebhookConfig>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        discord_webhook::test_discord_webhook_sync(url, kind, config)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -282,6 +288,15 @@ pub async fn send_stamina_alert(
 ) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         discord_webhook::send_stamina_alert_sync(game, resource_name, current, max, recovery_sec)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn send_stamina_digest(entries: Vec<StaminaDigestEntry>) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        discord_webhook::send_stamina_digest_sync(entries)
     })
     .await
     .map_err(|e| format!("Task failed: {e}"))?

@@ -318,6 +318,7 @@ pub fn run() {
             save_webhook_config,
             test_discord_webhook,
             send_stamina_alert,
+            send_stamina_digest,
             send_endgame_alert,
             get_ui_state,
             save_ui_state,
