@@ -1,6 +1,6 @@
 [package]
 name = "halcyon"
-version = "0.2.2"
+version = "0.3.0"
 description = "Unified Windows gacha launcher and automation hub"
 authors = ["zequen"]
 license = "AGPL-3.0-only"

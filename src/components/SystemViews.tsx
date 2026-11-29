@@ -1250,11 +1250,11 @@ export function UpdatesView({
 
         {/* Halcyon App status card (expandable patch notes just like bot cards) */}
         {(() => {
-          const halcyonVersion = halcyonUpdate?.current_version ?? "0.2.2";
+          const halcyonVersion = halcyonUpdate?.current_version ?? "0.3.0";
           const halcyonLatest = halcyonUpdate?.latest_version ?? halcyonVersion;
           const halcyonNotes =
             halcyonUpdate?.release_notes ||
-            "### Highlights\n- **halcyonhub Org Migration** — Updated the in-app update checker, release links, website, and documentation to point to `halcyonhub/Halcyon`.\n- **Official Game Accent Alignment** — Refreshed Zenless Zone Zero, Arknights, and NIKKE accent colors across overview widgets, profile views, routine icons, and Discord webhook embeds to match their official icons.\n- **Website & README Refresh** — Reworked the landing hero and scroll choreography, synced website accents and Discord/OG embed metadata, and refreshed the README with real app screenshots and Cozy Dark badges.";
+            "### Highlights\n- **Overview Widget Catalog Revamp** — Added 8 new Overview widgets along with an upgraded widget picker modal, per-widget configuration popovers, and refreshed widget primitives.\n- **1-Click In-App Account Sign-In** — Added built-in WebView2 login for HoYoLAB, SKPort, and BlaBlaLink with forgiving cookie/cURL/header parsing, visual manual fallback guides, a unified local-only privacy banner, and dismissible per-game connect prompts.\n- **7-Game Discord Rich Presence Revamp** — Added dedicated Discord App IDs for all 7 games, live HTTPS assets, live gameplay tracking alongside bot runs, opt-in linked profile buttons, and a 1:1 live Rich Presence preview in Settings.\n- **Elevated Windows Release Manifest & UI Polish** — Embedded `requireAdministrator` in Windows release builds, plus fixes for `SecretField`, Stamina widget empty state, and `BrailleArtCanvas`.";
           const halcyonExpanded =
             "__halcyon__" in expandedCards
               ? expandedCards["__halcyon__"]

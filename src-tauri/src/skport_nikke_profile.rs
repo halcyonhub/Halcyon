@@ -443,7 +443,7 @@ fn fetch_json_url_compressed(url: &str) -> Option<Value> {
             "--max-time",
             "20",
             "-H",
-            "User-Agent: Halcyon/0.2.2",
+            "User-Agent: Halcyon/0.3.0",
             url,
         ])
         .output()
@@ -2833,7 +2833,7 @@ fn nikke_catalog_path() -> PathBuf {
 
 fn fetch_json_url(url: &str) -> Option<Value> {
     let out = hidden_cmd("curl.exe")
-        .args(["-sSL", "--max-time", "12", "-H", "User-Agent: Halcyon/0.2.2", url])
+        .args(["-sSL", "--max-time", "12", "-H", "User-Agent: Halcyon/0.3.0", url])
         .output()
         .ok()?;
     if !out.status.success() {

@@ -2021,12 +2021,13 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.2.2";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.3.0";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **halcyonhub Org Migration** — Updated the in-app update checker, release links, website, and documentation to point to `halcyonhub/Halcyon`.
-- **Official Game Accent Alignment** — Refreshed Zenless Zone Zero, Arknights, and NIKKE accent colors across overview widgets, profile views, routine icons, and Discord webhook embeds to match their official icons.
-- **Website & README Refresh** — Reworked the landing hero and scroll choreography, synced website accents and Discord/OG embed metadata, and refreshed the README with real app screenshots and Cozy Dark badges."#;
+- **Overview Widget Catalog Revamp** — Added 8 new Overview widgets along with an upgraded widget picker modal, per-widget configuration popovers, and refreshed widget primitives.
+- **1-Click In-App Account Sign-In** — Added built-in WebView2 login for HoYoLAB, SKPort, and BlaBlaLink with forgiving cookie/cURL/header parsing, visual manual fallback guides, a unified local-only privacy banner, and dismissible per-game connect prompts.
+- **7-Game Discord Rich Presence Revamp** — Added dedicated Discord App IDs for all 7 games (including Endfield, Arknights, NIKKE, and Morimens), live HTTPS assets, live gameplay tracking alongside bot runs, opt-in linked profile buttons (Enka.Network / Eremora), and a 1:1 live Rich Presence preview in Settings -> Discord.
+- **Elevated Windows Release Manifest & UI Polish** — Embedded `requireAdministrator` in Windows release builds for reliable bot orchestration and autostart, plus fixes for `SecretField` plaintext flash/selection leaks, clipped Stamina empty states, and `BrailleArtCanvas` fractional-DPI moiré."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HalcyonUpdateInfo {

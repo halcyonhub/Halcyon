@@ -608,7 +608,7 @@ fn resolve_enka_namecard_url(game: &str, card_id: i64) -> String {
 
     if icons.is_empty() || !icons.contains_key(&id_str) {
         if let Ok(out) = hidden_cmd("curl.exe")
-            .args(["-sSL", "--max-time", "10", "-H", "User-Agent: Halcyon/0.2.2", store_url])
+            .args(["-sSL", "--max-time", "10", "-H", "User-Agent: Halcyon/0.3.0", store_url])
             .output()
         {
             if out.status.success() {
@@ -681,7 +681,7 @@ fn fetch_enka_enrichment(game: &str, uid: &str) -> EnkaEnrichment {
             "--max-time",
             "4",
             "-H",
-            "User-Agent: Halcyon/0.2.2",
+            "User-Agent: Halcyon/0.3.0",
             &url,
         ])
         .output()
