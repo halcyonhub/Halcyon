@@ -46,7 +46,7 @@
 4. *(Optional)* Open **Settings → Game accounts** to connect HoYoLAB, SKPort, Yostar Passport, BlaBlaLink, or your Morimens Eremora UID for live stamina, profiles, endgame timers, web check-ins, and redeem codes.
 
 > [!TIP]
-> Turn on **Settings → Behavior → Start Halcyon with Windows (elevated)** so bots can send inputs cleanly and update your Windows schedule without extra UAC prompts.
+> Halcyon runs as Administrator so bots can send inputs to games and manage Windows schedules cleanly. Turn on **Settings → Behavior → Start Halcyon with Windows** to launch it automatically at sign-in via Task Scheduler with no UAC prompt.
 
 ---
 
@@ -144,7 +144,7 @@ View cohesive in-app dossiers across all seven games without hopping between HoY
 
 - **Anti-annoyance webhook controls:** Stamina repeat cooldown (`0` / `6` / `12` / `24h`), multi-game Stamina Digest batching, local quiet hours, `@silent` delivery, compact mode, per-game alert mutes, and optional failure mentions.
 - **Fresh-PC onboarding:** Auto-detects games and bots across drives (`C:`–`F:`) and installs missing prerequisites (`PowerShell 7`, `7-Zip`, `Git`, `Python 3`) and community bots in one click.
-- **Elevated Windows scheduling:** Clean UAC elevation for daily/sign-in schedules (`HalcyonGachaDailies`) and silent elevated autostart.
+- **Elevated Windows scheduling:** Runs elevated for reliable bot input and silent Task Scheduler sync (`HalcyonGachaDailies`, routines, and UAC-free sign-in autostart).
 - **Silent update checks:** Monitors GitHub Releases for Halcyon and all 6 community bots with auto-translated English patch notes.
 - **History & secret-free backups:** Daily streak, 7-day pass rate, average run duration, structured JSON run logs, capture gallery with keyboard-navigable Lightbox, and `.json` backup export/import.
 

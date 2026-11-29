@@ -3867,7 +3867,7 @@ export function SettingsView({
     matches("behavior preferences", item.title, item.desc, item.keywords)
   );
   const showAutostartRow = matches(
-    "behavior autostart startup windows sign-in logon elevated admin task scheduler launch halcyon"
+    "behavior autostart startup windows sign-in logon webhook alerts scheduled tasks dailies routines launch halcyon"
   );
   const showNotifDeliveryRow = matches(
     "behavior notification delivery quiet tray bell toast popup disturb"
@@ -4286,9 +4286,9 @@ export function SettingsView({
             <section className="surface-card rounded-xl overflow-hidden divide-y divide-[var(--border-subtle)]">
               {(!isSearching || showAutostartRow) && (
                 <SettingSwitchRow
-                  title="Start Halcyon with Windows (elevated)"
-                  desc="Starts Halcyon automatically at Windows sign-in with admin permission — no popups."
-                  importantNote={`Games block automated clicks unless bots run as administrator. Turning this on lets Halcyon start with admin permission automatically at sign-in, so your scheduled dailies and one-click runs won't get stuck waiting on a Windows "Yes / No" popup.`}
+                  title="Start Halcyon with Windows"
+                  desc="Launches Halcyon automatically when you sign in to Windows."
+                  importantNote="Keep this enabled so Halcyon stays ready in the background to send Discord webhook updates (stamina alerts, endgame resets, daily digests), claim daily web check-ins, and run your scheduled tasks and routines automatically."
                   checked={autostart?.enabled ?? false}
                   disabled={savingAutostart}
                   onToggle={async () => {

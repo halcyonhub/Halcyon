@@ -1444,14 +1444,14 @@ export default function App() {
       setAutostartState(updated);
       toast.success(
         updated.enabled
-          ? "Enabled elevated autostart at Windows sign-in"
+          ? "Enabled Windows autostart at sign-in"
           : "Disabled Windows autostart"
       );
     } catch (err) {
       toast.error(
         typeof err === "string"
           ? err
-          : "Run Halcyon as administrator to change elevated autostart"
+          : "Could not update Windows startup setting"
       );
     }
   };

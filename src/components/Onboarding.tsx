@@ -293,7 +293,7 @@ export function Onboarding({
       endgameAlertsEnabled: optSmartAlerts,
     });
 
-    // Apply elevated Windows autostart when it changed from current system state
+    // Apply Windows startup registration when it changed from current system state
     if (
       initialAutostartRef.current === null
         ? enableAutostart
@@ -310,7 +310,7 @@ export function Onboarding({
             ? err.message.trim()
             : "";
         const msg =
-          "Could not update elevated Windows autostart (UAC cancelled or access denied). You can enable it anytime in Settings → Behavior.";
+          "Could not update Windows startup setting. You can enable it anytime in Settings → Behavior.";
         toast.warning("Saved locally · Autostart not updated", {
           description: msg,
         });
@@ -848,7 +848,7 @@ export function Onboarding({
                 </div>
 
                 <div className="mt-4 grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
-                  {/* Left focal card: Elevated Windows Autostart (Important) */}
+                  {/* Left focal card: Start Halcyon with Windows (Important) */}
                   <div className="lg:col-span-5 surface-card-lifted rounded-2xl p-5 flex flex-col justify-between gap-4">
                     <div className="space-y-3">
                       <div className="flex items-center justify-between gap-3">
@@ -859,26 +859,26 @@ export function Onboarding({
                         <OnboardingSwitch
                           checked={enableAutostart}
                           onToggle={() => setEnableAutostart((v) => !v)}
-                          label="Start Halcyon with Windows (elevated)"
+                          label="Start Halcyon with Windows"
                         />
                       </div>
 
                       <div>
                         <div className="text-[15px] font-medium tracking-[-0.015em] text-[var(--text-primary)]">
-                          Start Halcyon with Windows (elevated)
+                          Start Halcyon with Windows
                         </div>
                         <p className="mt-1 text-[12px] leading-relaxed text-[var(--text-muted)]">
-                          Starts Halcyon automatically at Windows sign-in with admin permission — no popups.
+                          Launches Halcyon automatically when you sign in to Windows.
                         </p>
                       </div>
 
                       <div className="rounded-xl border border-[#d6b46a]/22 bg-[#d6b46a]/8 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                        Games block automated clicks unless bots run as administrator. Turning this on lets Halcyon start with admin permission automatically at sign-in, so your scheduled dailies and one-click runs won&apos;t get stuck waiting on a Windows &ldquo;Yes / No&rdquo; popup.
+                        Keep this enabled so Halcyon stays ready in the background to send Discord webhook updates (stamina alerts, endgame resets, daily digests), claim daily web check-ins, and run your scheduled tasks and routines automatically.
                       </div>
                     </div>
 
                     <div className="flex items-center justify-between border-t border-[var(--border-hairline)] pt-3 text-[11px] text-[var(--text-subtle)]">
-                      <span>Windows Task Scheduler</span>
+                      <span>Webhooks &amp; scheduled tasks</span>
                       <span className={enableAutostart ? "text-[#82be90]" : "text-[var(--text-subtle)]"}>
                         {enableAutostart ? "Will enable on finish" : "Skipped"}
                       </span>
