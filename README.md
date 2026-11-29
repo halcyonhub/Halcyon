@@ -37,7 +37,7 @@
   <br />
 
   <a href="https://zequen.github.io/Halcyon/">
-    <img src="./docs/assets/og-card.png" alt="Halcyon — Wake up to finished dailies across 7 gacha games" width="840" />
+    <img src="./.github/assets/hero-showcase.png" alt="Halcyon — Overview Dashboard, Visual Routine Builder, and Unified Game Profiles" width="880" />
   </a>
   <p>
     <sub>
@@ -84,6 +84,12 @@ Halcyon supports **7 games across 5 publishers** — 6 wired for daily bot autom
 ### Visual Routine Builder
 Build multi-game daily and weekly schedules on an interactive node canvas without touching PowerShell or YAML:
 
+<p align="center">
+  <img src="./.github/assets/feature-routines.png" alt="Halcyon Visual Routine Builder chaining 6 games with per-node overrides and end actions" width="860" />
+  <br />
+  <sub><em>Chain 6 automation bots sequentially with per-node config overrides, live stamina branches, dry-run path testing, and automatic shutdown/close actions.</em></sub>
+</p>
+
 - **4 Node Types** — wire **Trigger** (`Manual`, `Schedule` by time & weekdays, or `At Windows sign-in`), **Condition** (local weekday, bot detected/ready, or live **Stamina / Sanity** across Genshin, Star Rail, ZZZ, Endfield, and Arknights), **Game**, and **End Action** (`Close all`, `Leave last open`, `Lock PC`, `Sleep PC`, or `Shut down PC` with a 30-second cancelable countdown that skips automatically on failure).
 - **Per-Node Config Overrides** — temporarily override a game's domain, stage, or weekly tasks (e.g. Divergent Universe on Sundays) with crash-safe config snapshots and automatic recovery on startup if a run is interrupted.
 - **Auto-Layout & Dry-Run** — organize graphs with one click, sync per-routine Windows Task Scheduler jobs (`HalcyonRoutine_<id>`), and simulate which branch would run right now without launching any game.
@@ -91,6 +97,12 @@ Build multi-game daily and weekly schedules on an interactive node canvas withou
 
 ### Unified Game Profiles & Build Inspector
 Replace hopping between HoYoLAB, SKPort, BlaBlaLink, Enka, and Eremora with cohesive, native in-app dossiers across all 7 games:
+
+<p align="center">
+  <img src="./.github/assets/feature-profiles.png" alt="Halcyon Unified Game Profile Dossier with endgame cycles, monthly pull ledger, and character showcase" width="860" />
+  <br />
+  <sub><em>Unified profile dossiers combine HoYoLAB + Enka.Network stats, live endgame reset progress, monthly pull income breakdowns, and character showcases.</em></sub>
+</p>
 
 - **Automatic Crit Value (CV) Scoring** — inspects artifacts, relics, planar ornaments, and drive discs with per-piece and total substat CV tiers across Genshin, Star Rail, and ZZZ.
 - **Monthly Pull Ledgers & Clear Logs** — review monthly currency income breakdowns alongside current and previous endgame clear histories.
@@ -107,6 +119,13 @@ Replace hopping between HoYoLAB, SKPort, BlaBlaLink, Enka, and Eremora with cohe
 </details>
 
 ### Live Telemetry, Endgame, Pity & Rewards
+
+<p align="center">
+  <img src="./.github/assets/feature-overview.png" alt="Halcyon customizable 6-column Overview dashboard with all 7 games, Quick routines, and Server resets" width="860" />
+  <br />
+  <sub><em>Drag-and-resize 6-column Overview grid featuring dithered Braille game cards, live stamina & check-in pills, quick routines, and server reset countdowns.</em></sub>
+</p>
+
 - **Customizable 6-Column Overview Grid** — drag and resize from **19 widgets** (all 7 game cards with dithered Braille art, Stamina/Resin/Sanity, Endgame & Resets, Daily Web Check-ins, Redeem Codes, Banner Pity, Quick Routines, Server Reset Odometers, Today's Completion, Bot Health, Latest Captures, Recent Runs, and Farming Checklist).
 - **9 Live Endgame Trackers** — tracks clear progress and exact reset countdowns for *Spiral Abyss*, *Imaginarium Theater*, *Stygian Onslaught*, *Memory of Chaos*, *Pure Fiction*, *Apocalyptic Shadow*, *Shiyu Defense*, *Deadly Assault*, and *Arknights Weekly Annihilation*.
 - **Auto & 1-Click Web Check-ins** — claim HoYoLAB and SKPort daily attendance automatically once per day or with one click.
@@ -114,6 +133,13 @@ Replace hopping between HoYoLAB, SKPort, BlaBlaLink, Enka, and Eremora with cohe
 - **Local 5★ / S-Rank Pity Counter** — safely reads a temp copy of each HoYo game's local Chromium `webCaches` to compute 5★/4★ pity, 50/50 vs. Guaranteed status, average pity, and pull history cached locally for desktop and mobile.
 
 ### Pre-Launch Game Settings & Playtime Tracking
+
+<p align="center">
+  <img src="./.github/assets/feature-settings.png" alt="Halcyon Pre-Launch Game Settings reading and writing native Windows Registry graphics controls" width="860" />
+  <br />
+  <sub><em>Configure display mode, resolution, FPS caps, HDR, and per-engine graphics via native Windows Registry FFI before launching — with inline playtime tracking.</em></sub>
+</p>
+
 - **Native Windows Registry FFI & Config Sync** — edit display mode, resolution, FPS caps, audio mix, text/voice languages, custom CLI arguments, and per-engine graphics *before* opening a game via native Windows Registry FFI (and `z1_use.cfg` for Morimens), with JSON preset export/import and zero external process spawns:
   - *Genshin:* HDR, Gamma, Render Scale, Global Illumination, Volumetric Fog, 15 text / 4 audio languages
   - *Star Rail:* 120 FPS, NVIDIA DLSS, 11 graphics quality controls
@@ -124,6 +150,13 @@ Replace hopping between HoYoLAB, SKPort, BlaBlaLink, Enka, and Eremora with cohe
 - **Automatic Local Playtime Tracking** — tracks active session clock, today's time, 7-day history, total hours, and session count across all 7 games with 1-click **Play** and **Stop**.
 
 ### Discord Integrations, Setup & Reliability
+
+<p align="center">
+  <img src="./.github/assets/feature-discord.png" alt="Halcyon Discord Webhook Settings with Braille-masked SecretField and 1:1 Live Discord embed preview" width="760" />
+  <br />
+  <sub><em>1:1 Live Discord webhook preview across all 5 embed templates, Braille-masked secret fields, circular Halcyon avatar sync, and quiet-hours controls.</em></sub>
+</p>
+
 - **Discord Rich Presence** — local Discord IPC presence for all 7 games with optional per-game Discord Application IDs.
 - **Redesigned Discord Webhooks** — 5 structured embeds (*Daily run*, *Routine timeline*, *Failure*, *Stamina watch/digest*, and *Reset radar*) with attached completion screenshots, circular Halcyon avatar sync, and a live 1:1 Settings preview.
 
