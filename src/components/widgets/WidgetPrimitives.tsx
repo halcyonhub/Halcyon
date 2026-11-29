@@ -93,25 +93,25 @@ export function WidgetCalmState({
   return (
     <div
       className={cn(
-        "flex flex-1 flex-col items-center justify-center px-3 py-4 text-center",
+        "flex min-h-0 flex-1 flex-col items-center justify-center px-3 py-2 text-center",
         className
       )}
     >
       <div
         aria-hidden="true"
-        className="font-mono-tech select-none text-[11px] tracking-[0.16em] text-[var(--text-subtle)]"
+        className="font-mono-tech select-none text-[10.5px] tracking-[0.16em] text-[var(--text-subtle)]"
       >
         {motif}
       </div>
-      <div className="mt-2 text-[12.5px] font-medium text-[var(--text-secondary)]">
+      <div className="mt-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
         {title}
       </div>
       {subtitle && (
-        <p className="mt-0.5 max-w-[280px] text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+        <p className="mt-0.5 max-w-[300px] text-[11.5px] leading-snug text-[var(--text-muted)]">
           {subtitle}
         </p>
       )}
-      {action && <div className="mt-2.5">{action}</div>}
+      {action && <div className="mt-2">{action}</div>}
     </div>
   );
 }

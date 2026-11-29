@@ -399,7 +399,7 @@ pub fn get_hoyolab_status_sync() -> HoyolabStatus {
 }
 
 pub fn save_hoyolab_cookie_sync(cookie: String) -> Result<HoyolabStatus, String> {
-    let cleaned = cookie.trim().trim_matches('"').to_string();
+    let cleaned = crate::browser_login::extract_cookie_header(&cookie);
     if cleaned.is_empty() {
         return Err("Please paste a valid HoYoLAB cookie string.".to_string());
     }

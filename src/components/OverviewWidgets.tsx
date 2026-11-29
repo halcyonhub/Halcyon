@@ -1002,14 +1002,14 @@ export function StaminaTrackerWidget({
       {!anyConnected ? (
         <WidgetCalmState
           title="No game accounts linked"
-          subtitle="Connect HoYoLAB, SKPort, or Yostar Passport in Settings to see live Resin, Trailblaze Power, Battery Charge, and Sanity."
+          subtitle="Connect HoYoLAB, SKPort, or Yostar Passport to track live Resin, Power, and Sanity."
           action={
             <button
               type="button"
               onClick={onOpenSettings}
               className="btn-press inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
-              <span>Open Integrations</span>
+              <span>Open Game Accounts</span>
               <ArrowUpRight className="h-3 w-3" />
             </button>
           }

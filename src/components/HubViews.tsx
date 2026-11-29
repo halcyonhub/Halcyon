@@ -61,6 +61,7 @@ import endfieldImg from "../assets/endfield.png";
 import arknightsImg from "../assets/arknights.png";
 import nikkeImg from "../assets/nikke.png";
 import morimensImg from "../assets/morimens.png";
+import { GameOverviewConnectBanner } from "./AccountConnectPrimitives";
 import { BrailleArtCanvas } from "./BrailleArtCanvas";
 import { DitherTexture } from "./DitherTexture";
 import { GameSettingsTab } from "./GameSettingsTab";
@@ -2590,6 +2591,9 @@ interface GameDetailViewProps {
   ) => void;
   onViewRunLog: (run: RunRecord) => void;
   onViewBotLog: (gameId: GameId) => void;
+  onConnectHoyolab?: (cookie: string) => Promise<void>;
+  onConnectEndfield?: (token: string) => Promise<void>;
+  onConnectNikke?: (cookie: string) => Promise<void>;
   onOpenSettings?: () => void;
 }
 
@@ -2635,6 +2639,9 @@ export function GameDetailView({
   onOpenScreenshot,
   onViewRunLog,
   onViewBotLog,
+  onConnectHoyolab,
+  onConnectEndfield,
+  onConnectNikke,
   onOpenSettings,
 }: GameDetailViewProps) {
   const [activeTab, setActiveTab] = useState<
@@ -3193,6 +3200,24 @@ export function GameDetailView({
         </ProfileTabPanel>
       ) : (
         <ProfileTabPanel tabKey={`${gameId}-overview`} direction={tabDirection}>
+          {!notesConnected && !meta.launcherOnly && (
+            <GameOverviewConnectBanner
+              gameId={gameId}
+              onDirectConnect={
+                gameId === "Endfield"
+                  ? onConnectEndfield
+                  : gameId === "Nikke"
+                    ? onConnectNikke
+                    : gameId === "GenshinImpact" ||
+                        gameId === "StarRail" ||
+                        gameId === "ZenlessZoneZero"
+                      ? onConnectHoyolab
+                      : undefined
+              }
+              onOpenSettings={onOpenSettings}
+            />
+          )}
+
           <HoyolabGameBannerStats
             gameId={gameId}
             notes={hoyolabNotes}
@@ -3559,6 +3584,7 @@ interface SettingsViewProps {
   onOpenFolder: () => void;
   onCleanup: () => void;
   onReplayOnboarding: () => void;
+  initialCategory?: "appearance" | "accounts";
 }
 
 export function SettingsView({
@@ -3609,6 +3635,7 @@ export function SettingsView({
   onOpenFolder,
   onCleanup,
   onReplayOnboarding,
+  initialCategory = "appearance",
 }: SettingsViewProps) {
   const [mode, setMode] = useState<"daily" | "logon" | "manual">(
     schedule?.mode ?? "daily"
@@ -3645,8 +3672,8 @@ export function SettingsView({
     "about",
   ];
   const [activeCategory, setActiveCategory] =
-    useState<SettingsCategoryId>("appearance");
-  const prevCategoryRef = useRef<SettingsCategoryId>("appearance");
+    useState<SettingsCategoryId>(initialCategory);
+  const prevCategoryRef = useRef<SettingsCategoryId>(initialCategory);
   const paneDirectionRef = useRef<"down" | "up" | "fade">("fade");
   const paneScrollRef = useRef<HTMLDivElement | null>(null);
   const navListRef = useRef<HTMLDivElement | null>(null);
@@ -4445,6 +4472,30 @@ export function SettingsView({
           )}
 
           {/* Game Accounts */}
+          {visible(
+            "accounts",
+            !q ||
+              showHoyolabSection ||
+              showSkportSection ||
+              showArknightsSection ||
+              showBlablalinkSection ||
+              showMorimensSection ||
+              matches("privacy local token cookie password security data server")
+          ) && (
+            <div className="surface-strip flex items-start gap-3 rounded-xl px-4 py-3.5">
+              <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#82be90]/12 text-[#82be90]">
+                <ShieldCheck className="h-4 w-4" />
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                  100% local — nothing ever gets sent to us
+                </div>
+                <p className="m-0 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+                  Halcyon has no backend server, no telemetry, and never collects or stores any of your account info. Sign-in windows connect directly to each game&apos;s official site — Halcyon never sees your password, keeps your session strictly on this PC, and never shares anything with us or any third party.
+                </p>
+              </div>
+            </div>
+          )}
           {visible("accounts", showHoyolabSection) && (
             <HoyolabConnectCard
               status={hoyolabStatus}

@@ -94,13 +94,28 @@ function BrailleArtCanvasInner({
     let baseCanvas: HTMLCanvasElement | null = null;
     let baseTheme = "";
 
-    // Uniform subpixel dot pitch eliminates character-box horizontal/vertical grid seams
-    // ~32% dot fill ratio keeps stippling crisp and lets the dark surface breathe for rich contrast
-    const dotPitch = density === "banner" ? 2.2 : 2.15;
-    const dotSize = density === "banner" ? 1.25 : 1.2;
-    const dotInset = (dotPitch - dotSize) * 0.5;
-    const cellW = dotPitch * 2;
-    const cellH = dotPitch * 4;
+    // Device-pixel-snapped dot metrics (updated in resize() for active dpr) so every dot lands
+    // on identical integer device pixels — completely eliminating fractional-pixel plaid/moiré grids.
+    const targetPitch = density === "banner" ? 2.2 : 2.15;
+    let devicePitch = 2;
+    let deviceDot = 1;
+    let deviceInset = 0;
+    let dotPitch = 2;
+    let cellW = 4;
+    let cellH = 8;
+
+    const updateDotMetrics = (activeDpr: number) => {
+      devicePitch = Math.max(2, Math.round(targetPitch * activeDpr));
+      deviceDot = Math.max(
+        1,
+        Math.min(devicePitch - 1, Math.round(devicePitch * 0.55))
+      );
+      deviceInset = Math.floor((devicePitch - deviceDot) / 2);
+      dotPitch = devicePitch / activeDpr;
+      cellW = dotPitch * 2;
+      cellH = dotPitch * 4;
+    };
+    updateDotMetrics(1);
 
     const drawBrailleMask = (
       targetCtx: CanvasRenderingContext2D,
@@ -108,16 +123,22 @@ function BrailleArtCanvasInner({
       cellX: number,
       cellY: number
     ) => {
+      // Draw directly in integer device pixels to avoid any floating-point subpixel phase drift
+      const baseX = Math.round(cellX * dpr) + deviceInset;
+      const baseY = Math.round(cellY * dpr) + deviceInset;
+      targetCtx.save();
+      targetCtx.setTransform(1, 0, 0, 1, 0, 0);
       for (let dy = 0; dy < 4; dy++) {
-        const py = cellY + dy * dotPitch + dotInset;
+        const py = baseY + dy * devicePitch;
         const rowBits = DOT_BITS[dy];
         if (mask & rowBits[0]) {
-          targetCtx.fillRect(cellX + dotInset, py, dotSize, dotSize);
+          targetCtx.fillRect(baseX, py, deviceDot, deviceDot);
         }
         if (mask & rowBits[1]) {
-          targetCtx.fillRect(cellX + dotPitch + dotInset, py, dotSize, dotSize);
+          targetCtx.fillRect(baseX + devicePitch, py, deviceDot, deviceDot);
         }
       }
+      targetCtx.restore();
     };
 
     const colorForCell = (cell: SampledCell, lift: number, isLightSurface: boolean) => {
@@ -151,12 +172,10 @@ function BrailleArtCanvasInner({
       baseTheme = isLightSurface ? "light" : "dark";
 
       const off = document.createElement("canvas");
-      off.width = Math.max(1, Math.floor(width * dpr));
-      off.height = Math.max(1, Math.floor(height * dpr));
+      off.width = Math.max(1, Math.round(width * dpr));
+      off.height = Math.max(1, Math.round(height * dpr));
       const octx = off.getContext("2d");
       if (!octx) return;
-
-      octx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       for (let i = 0; i < sampledCells.length; i++) {
         const cell = sampledCells[i];
@@ -340,10 +359,11 @@ function BrailleArtCanvasInner({
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
       dpr = highDpiCanvas ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+      updateDotMetrics(dpr);
       width = rect.width;
       height = rect.height;
-      canvas.width = Math.max(1, Math.floor(width * dpr));
-      canvas.height = Math.max(1, Math.floor(height * dpr));
+      canvas.width = Math.max(1, Math.round(width * dpr));
+      canvas.height = Math.max(1, Math.round(height * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (loadedImg) sampleImage();
       if (!shouldAnimate && width > 0 && height > 0) {
@@ -566,9 +586,12 @@ function BrailleArtCanvasInner({
           sampleImage();
         }
 
-        // 1. Single fast blit of the entire pre-rendered static Braille canvas
+        // 1. Single pixel-exact 1:1 blit of the pre-rendered static Braille canvas
         if (baseCanvas) {
-          ctx.drawImage(baseCanvas, 0, 0, width, height);
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.drawImage(baseCanvas, 0, 0);
+          ctx.restore();
         }
 
         if (shouldAnimate) {

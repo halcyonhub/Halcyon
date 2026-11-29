@@ -1,14 +1,11 @@
 import { useState } from "react";
 import {
   CheckCircle2,
-  ChevronDown,
   ChevronRight,
-  Link2,
   RefreshCw,
   Unlink,
   Zap,
 } from "lucide-react";
-import { toast } from "sonner";
 import type {
   ArknightsNotesResponse,
   EndfieldNotesResponse,
@@ -21,7 +18,7 @@ import type {
   NikkeStatus,
 } from "../lib/tauri";
 import { GAMES, cn, type GameId } from "../lib/utils";
-import { SecretField } from "./SecretField";
+import { BrowserAccountConnectFlow } from "./AccountConnectPrimitives";
 
 function formatRecoverCountdown(seconds: number): string {
   if (!seconds || seconds <= 0) return "Full";
@@ -960,25 +957,6 @@ export function HoyolabConnectCard({
   onDisconnect: () => Promise<void>;
   onRefreshNotes: () => void;
 }) {
-  const [cookieInput, setCookieInput] = useState("");
-  const [connecting, setConnecting] = useState(false);
-  const [guideOpen, setGuideOpen] = useState(false);
-
-  const handleConnect = async () => {
-    const trimmed = cookieInput.trim();
-    if (!trimmed) {
-      toast.error("Paste your HoYoLAB cookie string first");
-      return;
-    }
-    setConnecting(true);
-    try {
-      await onConnect(trimmed);
-      setCookieInput("");
-    } finally {
-      setConnecting(false);
-    }
-  };
-
   return (
     <section className="surface-card rounded-xl overflow-hidden">
       <div className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5">
@@ -1111,55 +1089,22 @@ export function HoyolabConnectCard({
           </div>
         </div>
       ) : (
-        <div className="p-5 space-y-3">
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-            <SecretField
-              kind="token"
-              value={cookieInput}
-              onChange={setCookieInput}
-              placeholder="Paste HoYoLAB cookie (ltuid_v2=...; ltoken_v2=...;)"
-              ariaLabel="HoYoLAB cookie"
-              className="flex-1 min-w-[220px]"
-            />
-            <button
-              type="button"
-              disabled={connecting || !cookieInput.trim()}
-              onClick={handleConnect}
-              className="btn-press inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
-            >
-              <Link2 className="h-3.5 w-3.5" />
-              <span>{connecting ? "Connecting..." : "Connect"}</span>
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setGuideOpen((o) => !o)}
-            className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-          >
-            <ChevronDown
-              className={cn(
-                "h-3 w-3 transition-transform duration-150",
-                guideOpen ? "" : "-rotate-90"
-              )}
-            />
-            <span>How to get your HoYoLAB cookie (stored locally only)</span>
-          </button>
-
-          {guideOpen && (
-            <ol className="m-0 list-decimal space-y-1 pl-4 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-              <li>
-                Sign in at <span className="font-mono-tech text-[var(--text-secondary)]">hoyolab.com</span> and make sure Real-Time Notes is enabled in Battle Chronicle.
-              </li>
-              <li>
-                Press <span className="font-mono-tech text-[var(--text-secondary)]">F12</span> → Network tab → refresh the page → click any <span className="font-mono-tech text-[var(--text-secondary)]">hoyolab.com</span> request and copy the full <span className="font-mono-tech text-[var(--text-secondary)]">Cookie</span> header (needs <span className="font-mono-tech">ltuid_v2</span> &amp; <span className="font-mono-tech">ltoken_v2</span>).
-              </li>
-              <li>
-                Paste it above. Halcyon saves it locally in <span className="font-mono-tech">%APPDATA%\Halcyon\hoyolab.json</span> and only sends it to HoYoLAB.
-              </li>
-            </ol>
-          )}
-        </div>
+        <BrowserAccountConnectFlow
+          provider="hoyolab"
+          serviceName="HoYoLAB"
+          accent={GAMES.GenshinImpact.accent}
+          siteUrl="https://www.hoyolab.com/home"
+          siteLabel="hoyolab.com"
+          waitingHint="Sign in inside the HoYoLAB window — Halcyon will detect your account and close it automatically."
+          step1Hint="Make sure Real-Time Notes is enabled inside Battle Chronicle."
+          manualMode="network"
+          devtoolsDomain="hoyolab.com"
+          devtoolsTarget="Cookie"
+          manualPlaceholder="Paste HoYoLAB cookie, Request Headers, or Copy as cURL"
+          manualAriaLabel="HoYoLAB cookie"
+          emptyErrorText="Paste your HoYoLAB cookie first"
+          onConnect={onConnect}
+        />
       )}
     </section>
   );
@@ -1186,26 +1131,8 @@ export function SkportConnectCard({
   onRefreshNotes: () => void;
   onClaimAttendance: () => Promise<void>;
 }) {
-  const [tokenInput, setTokenInput] = useState("");
-  const [connecting, setConnecting] = useState(false);
   const [claiming, setClaiming] = useState(false);
-  const [guideOpen, setGuideOpen] = useState(false);
   const endfieldMeta = GAMES.Endfield;
-
-  const handleConnect = async () => {
-    const trimmed = tokenInput.trim();
-    if (!trimmed) {
-      toast.error("Paste your SKPort ACCOUNT_TOKEN or Cookie string first");
-      return;
-    }
-    setConnecting(true);
-    try {
-      await onConnect(trimmed);
-      setTokenInput("");
-    } finally {
-      setConnecting(false);
-    }
-  };
 
   const handleClaim = async () => {
     setClaiming(true);
@@ -1334,55 +1261,22 @@ export function SkportConnectCard({
           </div>
         </div>
       ) : (
-        <div className="p-5 space-y-3">
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-            <SecretField
-              kind="token"
-              value={tokenInput}
-              onChange={setTokenInput}
-              placeholder="Paste SKPort ACCOUNT_TOKEN (or full skport.com Cookie header)"
-              ariaLabel="SKPort token"
-              className="flex-1 min-w-[220px]"
-            />
-            <button
-              type="button"
-              disabled={connecting || !tokenInput.trim()}
-              onClick={handleConnect}
-              className="btn-press inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
-            >
-              <Link2 className="h-3.5 w-3.5" />
-              <span>{connecting ? "Connecting..." : "Connect"}</span>
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setGuideOpen((o) => !o)}
-            className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-          >
-            <ChevronDown
-              className={cn(
-                "h-3 w-3 transition-transform duration-150",
-                guideOpen ? "" : "-rotate-90"
-              )}
-            />
-            <span>How to get your SKPort ACCOUNT_TOKEN (stored locally only)</span>
-          </button>
-
-          {guideOpen && (
-            <ol className="m-0 list-decimal space-y-1 pl-4 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-              <li>
-                Sign in at <span className="font-mono-tech text-[var(--text-secondary)]">game.skport.com</span> with your Gryphline account.
-              </li>
-              <li>
-                Press <span className="font-mono-tech text-[var(--text-secondary)]">F12</span> → Application (or Storage) → Cookies → <span className="font-mono-tech text-[var(--text-secondary)]">skport.com</span> → copy the <span className="font-mono-tech text-[var(--text-secondary)]">ACCOUNT_TOKEN</span> value (or copy the full <span className="font-mono-tech">Cookie</span> header from Network).
-              </li>
-              <li>
-                Paste it above. Halcyon exchanges it via Gryphline OAuth, auto-discovers your Endfield role, and stores it locally in <span className="font-mono-tech">%APPDATA%\Halcyon\skport.json</span>.
-              </li>
-            </ol>
-          )}
-        </div>
+        <BrowserAccountConnectFlow
+          provider="skport"
+          serviceName="SKPort"
+          accent={endfieldMeta.accent}
+          siteUrl="https://game.skport.com/"
+          siteLabel="game.skport.com"
+          waitingHint="Sign in with your Gryphline account inside the SKPort window — Halcyon will finish connecting automatically."
+          step1Hint="Sign in with your Gryphline account bound to Arknights: Endfield."
+          manualMode="cookies"
+          devtoolsDomain="skport.com"
+          devtoolsTarget="ACCOUNT_TOKEN"
+          manualPlaceholder="Paste ACCOUNT_TOKEN, Cookie header, or Copy as cURL"
+          manualAriaLabel="SKPort token"
+          emptyErrorText="Paste your SKPort ACCOUNT_TOKEN or Cookie string first"
+          onConnect={onConnect}
+        />
       )}
     </section>
   );
@@ -1405,25 +1299,7 @@ export function BlablalinkConnectCard({
   onDisconnect: () => Promise<void>;
   onRefreshNotes: () => void;
 }) {
-  const [cookieInput, setCookieInput] = useState("");
-  const [connecting, setConnecting] = useState(false);
-  const [guideOpen, setGuideOpen] = useState(false);
   const nikkeMeta = GAMES.Nikke;
-
-  const handleConnect = async () => {
-    const trimmed = cookieInput.trim();
-    if (!trimmed) {
-      toast.error("Paste your BlaBlaLink Cookie header first");
-      return;
-    }
-    setConnecting(true);
-    try {
-      await onConnect(trimmed);
-      setCookieInput("");
-    } finally {
-      setConnecting(false);
-    }
-  };
 
   return (
     <section className="surface-card rounded-xl overflow-hidden">
@@ -1504,55 +1380,22 @@ export function BlablalinkConnectCard({
           </div>
         </div>
       ) : (
-        <div className="p-5 space-y-3">
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-            <SecretField
-              kind="token"
-              value={cookieInput}
-              onChange={setCookieInput}
-              placeholder="Paste blablalink.com Cookie header (game_token=...; game_openid=...;)"
-              ariaLabel="BlaBlaLink cookie"
-              className="flex-1 min-w-[220px]"
-            />
-            <button
-              type="button"
-              disabled={connecting || !cookieInput.trim()}
-              onClick={handleConnect}
-              className="btn-press inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
-            >
-              <Link2 className="h-3.5 w-3.5" />
-              <span>{connecting ? "Connecting..." : "Connect"}</span>
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setGuideOpen((o) => !o)}
-            className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-          >
-            <ChevronDown
-              className={cn(
-                "h-3 w-3 transition-transform duration-150",
-                guideOpen ? "" : "-rotate-90"
-              )}
-            />
-            <span>How to get your BlaBlaLink cookie (stored locally only)</span>
-          </button>
-
-          {guideOpen && (
-            <ol className="m-0 list-decimal space-y-1 pl-4 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-              <li>
-                Sign in at <span className="font-mono-tech text-[var(--text-secondary)]">blablalink.com</span> with your Level Infinite Pass and open ShiftyPad once so your NIKKE account is bound.
-              </li>
-              <li>
-                Press <span className="font-mono-tech text-[var(--text-secondary)]">F12</span> → Network tab → refresh → click any <span className="font-mono-tech text-[var(--text-secondary)]">api.blablalink.com</span> request and copy the full <span className="font-mono-tech text-[var(--text-secondary)]">Cookie</span> header (includes <span className="font-mono-tech">game_token</span> &amp; <span className="font-mono-tech">game_openid</span>).
-              </li>
-              <li>
-                Paste it above. Halcyon saves it locally in <span className="font-mono-tech">%APPDATA%\Halcyon\blablalink.json</span> and only sends it to BlaBlaLink.
-              </li>
-            </ol>
-          )}
-        </div>
+        <BrowserAccountConnectFlow
+          provider="blablalink"
+          serviceName="BlaBlaLink"
+          accent={nikkeMeta.accent}
+          siteUrl="https://www.blablalink.com/"
+          siteLabel="blablalink.com"
+          waitingHint="Sign in with your Level Infinite Pass and open ShiftyPad once — Halcyon will connect automatically."
+          step1Hint="Sign in with your Level Infinite Pass and open ShiftyPad once so your NIKKE account is bound."
+          manualMode="network"
+          devtoolsDomain="api.blablalink.com"
+          devtoolsTarget="Cookie"
+          manualPlaceholder="Paste BlaBlaLink cookie, Request Headers, or Copy as cURL"
+          manualAriaLabel="BlaBlaLink cookie"
+          emptyErrorText="Paste your BlaBlaLink cookie first"
+          onConnect={onConnect}
+        />
       )}
     </section>
   );

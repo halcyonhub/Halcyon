@@ -104,13 +104,7 @@ fn now_unix_secs() -> u64 {
 }
 
 fn normalize_cookie(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let stripped = trimmed
-        .strip_prefix("Cookie:")
-        .or_else(|| trimmed.strip_prefix("cookie:"))
-        .unwrap_or(trimmed)
-        .trim();
-    stripped.trim_matches('"').trim().to_string()
+    crate::browser_login::extract_cookie_header(raw)
 }
 
 fn parse_cookie_value(cookie: &str, name: &str) -> Option<String> {

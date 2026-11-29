@@ -1,5 +1,6 @@
 pub mod arknights_api;
 pub mod bot_config;
+pub mod browser_login;
 mod commands;
 pub mod discord_rpc;
 pub mod discord_webhook;
@@ -224,6 +225,9 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() != "main" {
+                    return;
+                }
                 let behavior = window.state::<WindowBehaviorState>();
                 if behavior.minimize_to_tray.load(Ordering::Relaxed) {
                     // Hide to system tray instead of closing
@@ -241,6 +245,8 @@ pub fn run() {
             set_process_low_priority,
             set_discord_rpc,
             clear_discord_rpc,
+            open_account_login,
+            cancel_account_login,
             get_game_display_lang,
             save_game_display_lang,
             get_full_game_settings,

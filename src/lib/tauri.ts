@@ -1317,6 +1317,16 @@ export async function getHoyolabStatus(): Promise<HoyolabStatus> {
   return callBackend<HoyolabStatus>("get_hoyolab_status");
 }
 
+export type AccountLoginProvider = "hoyolab" | "skport" | "blablalink";
+
+export async function openAccountLogin(provider: AccountLoginProvider): Promise<string> {
+  return callBackend<string>("open_account_login", { provider });
+}
+
+export async function cancelAccountLogin(): Promise<void> {
+  return callBackend<void>("cancel_account_login");
+}
+
 export async function saveHoyolabCookie(cookie: string): Promise<HoyolabStatus> {
   return callBackend<HoyolabStatus>("save_hoyolab_cookie", { cookie });
 }

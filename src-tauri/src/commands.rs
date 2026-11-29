@@ -353,6 +353,27 @@ pub async fn save_game_display_lang(settings: GameDisplayLangSettings) -> Result
 }
 
 /* ===========================
+   IN-APP BROWSER ACCOUNT SIGN-IN
+=========================== */
+
+#[tauri::command]
+pub async fn open_account_login(
+    app: tauri::AppHandle,
+    provider: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::browser_login::open_account_login_blocking(app, provider)
+    })
+    .await
+    .map_err(|e| format!("Sign-in task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn cancel_account_login(app: tauri::AppHandle) {
+    crate::browser_login::cancel_account_login_impl(&app);
+}
+
+/* ===========================
    HOYOLAB / PITY
 =========================== */
 

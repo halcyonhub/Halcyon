@@ -3,6 +3,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ClipboardPaste,
   Copy,
   ExternalLink,
   Link2,
@@ -277,27 +278,60 @@ export function MorimensConnectCard({
           </button>
         </div>
       ) : (
-        <div className="p-4 flex flex-wrap items-center gap-2">
-          <input
-            type="text"
-            value={uidInput}
-            onChange={(e) => setUidInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") handleSave();
-            }}
-            aria-label="Morimens UID or Eremora URL"
-            placeholder="Morimens UID (e.g. 101498467) or eremora.com/u/…"
-            className="font-mono-tech h-8.5 flex-1 min-w-[220px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] focus:border-[var(--border-strong)]"
-          />
-          <button
-            type="button"
-            disabled={saving || !uidInput.trim()}
-            onClick={handleSave}
-            className="btn-press btn-tactile inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
-          >
-            <Link2 aria-hidden="true" className="h-3.5 w-3.5" />
-            <span>{saving ? "Linking…" : "Link UID"}</span>
-          </button>
+        <div className="p-5 space-y-2.5">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+            <input
+              type="text"
+              value={uidInput}
+              onChange={(e) => setUidInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") handleSave();
+              }}
+              aria-label="Morimens UID or Eremora URL"
+              placeholder="Morimens UID (e.g. 101498467) or eremora.com/u/…"
+              className="font-mono-tech h-9 flex-1 min-w-[200px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const text = await navigator.clipboard.readText();
+                  if (!text.trim()) {
+                    toast.info("Your clipboard is empty");
+                    return;
+                  }
+                  setUidInput(text.trim());
+                } catch {
+                  toast.error("Couldn't read clipboard — press Ctrl+V instead");
+                }
+              }}
+              title="Paste from clipboard"
+              className="btn-press inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            >
+              <ClipboardPaste aria-hidden="true" className="h-3.5 w-3.5" />
+              <span>Paste</span>
+            </button>
+            <button
+              type="button"
+              disabled={saving || !uidInput.trim()}
+              onClick={handleSave}
+              className="btn-press btn-tactile inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+            >
+              <Link2 aria-hidden="true" className="h-3.5 w-3.5" />
+              <span>{saving ? "Linking…" : "Link UID"}</span>
+            </button>
+          </div>
+          <p className="m-0 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+            <span>Find your numeric UID on your in-game profile card.</span>
+            <button
+              type="button"
+              onClick={() => openExternal("https://eremora.com")}
+              className="inline-flex items-center gap-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              <span>Browse eremora.com</span>
+              <ExternalLink aria-hidden="true" className="h-3 w-3" />
+            </button>
+          </p>
         </div>
       )}
     </section>

@@ -183,8 +183,9 @@ fn percent_decode(input: &str) -> String {
 }
 
 fn extract_account_token(raw: &str) -> String {
-    let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
-    // Accept full Cookie string containing ACCOUNT_TOKEN=... or a bare token
+    let extracted = crate::browser_login::extract_cookie_header(raw);
+    let trimmed = extracted.trim().trim_matches('"').trim_matches('\'');
+    // Accept full Cookie string (or cURL / Request Headers) containing ACCOUNT_TOKEN=... or a bare token
     if trimmed.contains("ACCOUNT_TOKEN=") || trimmed.contains("account_token=") {
         for part in trimmed.split(';') {
             let p = part.trim();

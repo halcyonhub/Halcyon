@@ -539,6 +539,9 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(
     () => localStorage.getItem(STORAGE_SIDEBAR_OPEN) !== "false"
   );
+  const [settingsInitialCategory, setSettingsInitialCategory] = useState<
+    "appearance" | "accounts"
+  >("appearance");
   const sidebarBeforeSettingsRef = useRef<boolean | null>(null);
   const [navState, setNavState] = useState<{
     stack: CommandPage[];
@@ -3394,7 +3397,10 @@ export default function App() {
                         sidebarItemRefs.current["settings"] = el;
                       }}
                       type="button"
-                      onClick={() => setPage("settings")}
+                      onClick={() => {
+                        setSettingsInitialCategory("appearance");
+                        setPage("settings");
+                      }}
                       title={!sidebarOpen ? "Settings" : undefined}
                       aria-label="Settings"
                       className={cn(
@@ -3498,7 +3504,10 @@ export default function App() {
                 }
                 onOpenRoutines={() => setPage("routines")}
                 onOpenHistory={() => setPage("history")}
-                onOpenSettings={() => setPage("settings")}
+                onOpenSettings={() => {
+                  setSettingsInitialCategory("accounts");
+                  setPage("settings");
+                }}
                 onOpenUpdates={() => setPage("updates")}
                 onLaunchUpdater={handleLaunchBotUpdater}
                 onApplyLayoutPreset={handleApplyLayoutPreset}
@@ -3591,7 +3600,13 @@ export default function App() {
                 }
                 onViewRunLog={handleViewRunLog}
                 onViewBotLog={handleViewBotLog}
-                onOpenSettings={() => setPage("settings")}
+                onConnectHoyolab={handleConnectHoyolab}
+                onConnectEndfield={handleConnectEndfield}
+                onConnectNikke={handleConnectNikke}
+                onOpenSettings={() => {
+                  setSettingsInitialCategory("accounts");
+                  setPage("settings");
+                }}
               />
             )}
 
@@ -3686,6 +3701,7 @@ export default function App() {
                 onOpenFolder={handleOpenFolder}
                 onCleanup={handleCleanup}
                 onReplayOnboarding={handleReplayOnboarding}
+                initialCategory={settingsInitialCategory}
               />
             )}
           </main>

@@ -255,10 +255,6 @@ export function ArknightsConnectCard({
             </div>
           )}
 
-          <p className="m-0 text-[11.5px] text-[var(--text-subtle)]">
-            Halcyon exchanges your one-time email code for a local Yostar session token stored only in <span className="font-mono-tech">%APPDATA%\Halcyon\arknights.json</span>.
-          </p>
-
           <button
             type="button"
             onClick={() => setTokenOpen((o) => !o)}
@@ -978,7 +974,7 @@ export function DiscordWebhookCard() {
             kind="webhook"
             value={cfg.url}
             onChange={(url) => update({ url })}
-            placeholder="https://discord.com/api/webhooks/..."
+            placeholder={loaded ? "https://discord.com/api/webhooks/..." : ""}
             ariaLabel="Discord Webhook URL"
             className="w-full"
           />
