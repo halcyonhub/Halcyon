@@ -1,0 +1,42 @@
+name: Feature Request
+description: Suggest an improvement, new companion feature, or game integration
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Feature area
+      options:
+        - New Game / Bot Integration
+        - Visual Routines
+        - Unified Game Profiles
+        - Overview Widgets & Telemetry
+        - Pre-Launch Game Settings
+        - Discord & Remote Access
+        - UI / Quality of Life
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow
+      description: What workflow or pain point would this improve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how you'd like this to work inside Halcyon.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context (optional)
+      description: Links to upstream bot repositories, API docs, or design references.

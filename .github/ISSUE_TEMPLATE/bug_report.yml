@@ -1,0 +1,90 @@
+name: Bug Report
+description: Report a bug in Halcyon (do not report upstream bot bugs here)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy reminder:** Never paste HoYoLAB/BlaBlaLink cookies, SKPort/Yostar tokens, or Discord webhook URLs into an issue.
+        If the issue is inside an upstream automation bot (BetterGI, March7thAssistant, OneDragon, MaaEnd, MAA, or NKAS), please report it on that bot's repository listed in `THIRD_PARTY_NOTICES.md`.
+
+  - type: input
+    id: version
+    attributes:
+      label: Halcyon version
+      description: Found in Settings → About or the installer filename.
+      placeholder: "v0.2.1"
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Windows version
+      placeholder: "Windows 11 24H2 (x64)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - Overview & Widgets
+        - Visual Routines
+        - Game Launcher & Pre-Launch Settings
+        - Unified Game Profiles & CV Scoring
+        - Telemetry, Endgame, Pity & Redeem Codes
+        - Bot Runner, Schedules & Updates
+        - Discord Webhooks & Rich Presence
+        - Remote Access (Tailscale / PWA)
+        - Onboarding, Installer & Backup
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: game
+    attributes:
+      label: Affected game (if applicable)
+      options:
+        - None / App-wide
+        - Genshin Impact (BetterGI)
+        - Honkai: Star Rail (March7thAssistant)
+        - Zenless Zone Zero (OneDragon)
+        - Arknights: Endfield (MaaEnd)
+        - Arknights (MAA)
+        - Goddess of Victory: NIKKE (NIKKEAutoScript)
+        - Morimens
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened & steps to reproduce
+      description: Describe the bug and exact steps to reproduce it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen instead?
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs or screenshots (optional)
+      description: Relevant excerpt from History → View Log or `C:\Automation\logs\`. Remove any tokens, cookies, or webhook URLs first.
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I confirmed no cookies, tokens, or Discord webhook URLs are included in this report.
+          required: true
+        - label: I tested on the latest Halcyon release.
+          required: false
