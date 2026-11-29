@@ -2021,13 +2021,12 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.2.1";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.2.2";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Redesigned Halcyon Brand Mark** — New 1-bit Bayer Grand Ring Macro logo across the desktop app, Windows/installer icons, website, and Discord webhook avatar.
-- **Discord Webhook Overhaul** — Redesigned all 5 embeds (Daily run, Routine timeline, Failure, Stamina watch/digest, Reset radar) with circular Halcyon avatar sync, anti-annoyance controls (cooldown, digest batching, quiet hours, `@silent`, compact mode, per-game mutes), and a live 1:1 Settings preview with per-type test buttons.
-- **Zero-Scroll Onboarding & Morimens Fix** — Streamlined Onboarding Steps 2 & 3 into zero-scroll layouts with pre-enabled essentials (including elevated Windows autostart) and fixed Morimens account verification.
-- **Braille Cipher Secret Fields & Settings Polish** — Added a `SecretField` Braille veil for webhook URLs, tokens, and cookies, plus smoother Settings pane/accordion transitions, a unified `Important` autostart callout, and circular profile loading skeletons."#;
+- **halcyonhub Org Migration** — Updated the in-app update checker, release links, website, and documentation to point to `halcyonhub/Halcyon`.
+- **Official Game Accent Alignment** — Refreshed Zenless Zone Zero, Arknights, and NIKKE accent colors across overview widgets, profile views, routine icons, and Discord webhook embeds to match their official icons.
+- **Website & README Refresh** — Reworked the landing hero and scroll choreography, synced website accents and Discord/OG embed metadata, and refreshed the README with real app screenshots and Cozy Dark badges."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HalcyonUpdateInfo {

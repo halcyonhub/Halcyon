@@ -1250,11 +1250,11 @@ export function UpdatesView({
 
         {/* Halcyon App status card (expandable patch notes just like bot cards) */}
         {(() => {
-          const halcyonVersion = halcyonUpdate?.current_version ?? "0.2.1";
+          const halcyonVersion = halcyonUpdate?.current_version ?? "0.2.2";
           const halcyonLatest = halcyonUpdate?.latest_version ?? halcyonVersion;
           const halcyonNotes =
             halcyonUpdate?.release_notes ||
-            "### Highlights\n- **Redesigned Halcyon Brand Mark** — New 1-bit Bayer Grand Ring Macro logo across the desktop app, icons, website, and Discord webhook avatar.\n- **Discord Webhook Overhaul** — Redesigned all 5 embeds with circular avatar sync, cooldowns, digest batching, quiet hours, `@silent`, compact mode, per-game mutes, and a 1:1 live Settings preview.\n- **Zero-Scroll Onboarding & Secret Fields** — Streamlined Onboarding Steps 2 & 3, fixed Morimens verification, added Braille cipher `SecretField` inputs, and polished Settings transitions.";
+            "### Highlights\n- **halcyonhub Org Migration** — Updated the in-app update checker, release links, website, and documentation to point to `halcyonhub/Halcyon`.\n- **Official Game Accent Alignment** — Refreshed Zenless Zone Zero, Arknights, and NIKKE accent colors across overview widgets, profile views, routine icons, and Discord webhook embeds to match their official icons.\n- **Website & README Refresh** — Reworked the landing hero and scroll choreography, synced website accents and Discord/OG embed metadata, and refreshed the README with real app screenshots and Cozy Dark badges.";
           const halcyonExpanded =
             "__halcyon__" in expandedCards
               ? expandedCards["__halcyon__"]

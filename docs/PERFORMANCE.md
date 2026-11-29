@@ -19,7 +19,7 @@ This document explains the architectural measurements and comparisons summarized
 
 | Metric | Halcyon *(Tauri v2 + Rust)* | Electron Desktop Hubs *(Bundled Chromium)* | HoYoPlay *(Official HoYoverse Launcher)* |
 | :--- | :--- | :--- | :--- |
-| **Hub Footprint *(excl. games & bots)*** | **11.1 MB** NSIS `.exe` (`12.3 MB` MSI) · **16.8 MB** unpacked `halcyon.exe`; uses system WebView2 | **~180 – 350 MB** installed; ships a bundled Chromium + Node.js runtime per app | **~260 – 300+ MB** installed (**1 GB** official minimum free space required); bundles QtWebEngine / CEF |
+| **Hub Footprint *(excl. games & bots)*** | **11.0 MB** NSIS `.exe` (`12.3 MB` MSI) · **16.8 MB** unpacked `halcyon.exe`; uses system WebView2 | **~180 – 350 MB** installed; ships a bundled Chromium + Node.js runtime per app | **~260 – 300+ MB** installed (**1 GB** official minimum free space required); bundles QtWebEngine / CEF |
 | **Tray & Idle Memory (RAM)** | **~33 MB** working set (~4.3 MB private) in tray/headless Rust mode; **0 MB** when closed (Task Scheduler wakes runs); shared WebView2 while window is open | **~150 – 350+ MB** typical idle in tray (bundled Chromium process stays resident) | Multi-process `HYP.exe` + `QtWebEngineProcess` (**~60 – 200+ MB** typical idle in tray) |
 | **Idle Background CPU & Services** | **~0%** idle CPU in tray (lightweight process polls for playtime/RPC) · **0** Windows services · **0 B** cloud telemetry · launches **1 bot at a time** | Persistent Chromium/Node tray process required for background features | Minimizes to system tray by default (`HYP.exe` persists); animated `.webm` banners can add GPU/CPU load |
 | **Startup Speed** | **Sub-second** native Rust shell (no bundled V8/Chromium cold boot) | Multi-second Chromium + V8 cold boot | Multi-second CEF/QtWebEngine cold boot + banner/news feed load |
@@ -30,9 +30,9 @@ This document explains the architectural measurements and comparisons summarized
 
 ## Measured Disk Breakdown (Local Windows 11 x64 Machine)
 
-### Halcyon (`v0.2.1`)
-- `Halcyon_0.2.1_x64-setup.exe` (NSIS installer): **11.08 MB**
-- `Halcyon_0.2.1_x64_en-US.msi` (MSI installer): **12.25 MB**
+### Halcyon (`v0.2.2`)
+- `Halcyon_0.2.2_x64-setup.exe` (NSIS installer): **11.02 MB**
+- `Halcyon_0.2.2_x64_en-US.msi` (MSI installer): **12.25 MB**
 - `halcyon.exe` (release binary): **16.82 MB**
 - `halcyon.exe` idle tray/headless memory (measured live on Windows 11 x64): **32.8 MB** working set / **4.3 MB** private bytes
 
