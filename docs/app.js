@@ -306,7 +306,8 @@
     if (!thumb || !active) return;
     if (instant || prefersReducedMotion) thumb.classList.add("is-instant");
     thumb.style.width = `${active.offsetWidth}px`;
-    thumb.style.transform = `translate3d(${active.offsetLeft}px, 0, 0)`;
+    thumb.style.height = `${active.offsetHeight}px`;
+    thumb.style.transform = `translate3d(${active.offsetLeft}px, ${active.offsetTop}px, 0)`;
     if (instant || prefersReducedMotion) {
       requestAnimationFrame(() => thumb.classList.remove("is-instant"));
     }
@@ -315,6 +316,22 @@
   function syncAllSegControls() {
     document.querySelectorAll(".seg-control").forEach((c) => positionSegThumb(c, true));
   }
+  document.querySelectorAll('.seg-control[role="tablist"]').forEach((seg) => {
+    const tabs = Array.from(seg.querySelectorAll('button[role="tab"]'));
+    tabs.forEach((btn, idx) => {
+      btn.addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft" && e.key !== "Home" && e.key !== "End") return;
+        e.preventDefault();
+        let nextIdx = idx;
+        if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+        else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === "Home") nextIdx = 0;
+        else if (e.key === "End") nextIdx = tabs.length - 1;
+        tabs[nextIdx].focus();
+        tabs[nextIdx].click();
+      });
+    });
+  });
   syncAllSegControls();
   window.addEventListener("resize", syncAllSegControls);
   if (document.fonts && document.fonts.ready) {
@@ -988,6 +1005,31 @@
       ],
       tags: ["Outpost collection", "Sim Room & Tower", "Rookie Arena", "BlaBlaLink sync"],
     },
+    {
+      id: "morimens",
+      name: "Morimens",
+      shortName: "Morimens",
+      bot: "Eremora UID",
+      providerLine: "Live profile via Eremora UID",
+      accent: "#8fb5b0",
+      icon: "./assets/icon-morimens.jpg",
+      banner: "./assets/banner-morimens.jpg",
+      pos: "62% 28%",
+      blurb:
+        "Syncs your Keeper dossier via Eremora UID alongside your automated games, complete with Awakener builds, Enlightenment pips, D-Zone and Phantasmal Dive history, pre-launch settings, and local playtime.",
+      meterLabel: "D-Zone & Phantasmal Dive",
+      meterVal: "Wave 5 · Alert IV",
+      meterPct: 86,
+      meterLeft: "Keeper dossier · Awakener showcase",
+      meterRight: "Eremora synced",
+      tasks: [
+        "Fetches your Keeper profile, Awakener showcase, and Wheel of Destiny setups via Eremora UID",
+        "Displays Enlightenment build pips, realm compositions, and stat breakdowns cleanly",
+        "Tracks D-Zone, Phantasmal Dive, and seasonal challenge cycle history",
+        "Includes pre-launch display/graphics settings, 1-click Play launch, and local playtime tracking",
+      ],
+      tags: ["Eremora UID profile", "Enlightenment builds", "D-Zone & Dive history", "Playtime & settings"],
+    },
   ];
 
   let selectedGameIdx = 0;
@@ -1093,7 +1135,7 @@
               <h3 class="spot-title">${g.fullName || g.name}</h3>
               <div class="spot-bot-line">
                 <i style="background: ${g.accent}"></i>
-                <span>Powered by ${g.bot}</span>
+                <span>${g.providerLine || `Powered by ${g.bot}`}</span>
               </div>
             </div>
           </div>
@@ -1193,7 +1235,7 @@
     spotRefs.icon.src = g.icon;
     spotRefs.title.textContent = g.fullName || g.name;
     spotRefs.botDot.style.background = g.accent;
-    spotRefs.botText.textContent = `Powered by ${g.bot}`;
+    spotRefs.botText.textContent = g.providerLine || `Powered by ${g.bot}`;
     spotRefs.blurb.textContent = g.blurb;
     spotRefs.meterLabel.textContent = g.meterLabel;
     spotRefs.meterNum.textContent = g.meterVal;
@@ -1814,6 +1856,1120 @@
   }
   syncWorkbenchVisuals();
   renderWorkbenchInspector(null);
+
+  /* ========================================================================
+     8A. UNIFIED GAME PROFILES & BUILD INSPECTOR + PRE-LAUNCH SETTINGS & PLAYTIME
+     Mirrors Halcyon's actual DossierHeaderShell, HoyoMonthlyLedgerCard,
+     EndgameCycleGrid, InGameSettingsTab, and GameDetailView components.
+     ======================================================================== */
+  const profilePanelEl = document.getElementById("profile-panel");
+  const profileTabs = Array.from(document.querySelectorAll("[data-profile-game]"));
+  let activeProfileGame = "hoyolab";
+  let hoyoCycleMode = "current"; // "current" | "previous"
+  let nikkeSquadMode = "pinned"; // "pinned" | "top5"
+
+  function wireCopyUidButtons(root) {
+    root?.querySelectorAll("[data-copy-uid]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const uid = btn.getAttribute("data-copy-uid") || "";
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(uid).catch(() => {});
+        }
+        showToast(`Copied UID ${uid}`);
+      });
+    });
+  }
+
+  function renderProfilePanel() {
+    if (!profilePanelEl) return;
+
+    if (activeProfileGame === "hoyolab") {
+      const isCur = hoyoCycleMode === "current";
+      const cycles = isCur
+        ? [
+            { k: "Spiral Abyss", v: "36 / 36★", sub: "Resets in 6d · 12 battles", accent: "var(--sage)", pct: 100 },
+            { k: "MoC · PF · AS", v: "36★ · 12★ · 12★", sub: "Current · Full clear", accent: "var(--violet)", pct: 100 },
+            { k: "Shiyu · Assault", v: "7/7 S · 9★", sub: "Current · 142k pts", accent: "var(--gold)", pct: 100 },
+          ]
+        : [
+            { k: "Spiral Abyss", v: "36 / 36★", sub: "Ended Nov 16 · 12 battles", accent: "var(--sage)", pct: 100 },
+            { k: "MoC · PF · AS", v: "36★ · 12★ · 12★", sub: "Previous · 4 cycles", accent: "var(--violet)", pct: 100 },
+            { k: "Shiyu · Assault", v: "7/7 S · 9★", sub: "Previous · 138k pts", accent: "var(--gold)", pct: 100 },
+          ];
+
+      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--gold)">
+        <div class="dossier-shell">
+          <div class="dossier-wash" aria-hidden="true"></div>
+          <div class="dossier-dither" aria-hidden="true"></div>
+          <div class="dossier-backdrop" aria-hidden="true">
+            <img src="./assets/banner-genshin.jpg" alt="" style="object-position: 50% 30%" />
+          </div>
+          <div class="dossier-top">
+            <div class="dossier-id">
+              <img src="./assets/icon-genshin.jpg" alt="" class="dossier-avatar is-circle" />
+              <div style="min-width: 0">
+                <div class="dossier-name-row">
+                  <span class="dossier-name">Traveler · HoYoLAB</span>
+                  <span class="dossier-badge tabular">AR 60</span>
+                </div>
+                <div class="dossier-meta-row">
+                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="800192481" title="Copy UID">UID 800192481</button>
+                  <span>GI · HSR · ZZZ</span>
+                </div>
+              </div>
+            </div>
+            <button type="button" class="prof-pill-btn" id="prof-hoyo-cycle-btn" aria-pressed="${!isCur}">
+              <span class="prof-pill-dot" aria-hidden="true"></span>
+              <span>${isCur ? "Current cycle" : "Previous cycle"}</span>
+            </button>
+          </div>
+          <div class="dossier-stats tabular">
+            <div class="dossier-stat"><div class="dossier-stat-k">Active days</div><div class="dossier-stat-v">1,148</div></div>
+            <div class="dossier-stat"><div class="dossier-stat-k">Achievements</div><div class="dossier-stat-v">1,312</div></div>
+            <div class="dossier-stat"><div class="dossier-stat-k">Characters</div><div class="dossier-stat-v">76</div></div>
+            <div class="dossier-stat"><div class="dossier-stat-k">Extra modes</div><div class="dossier-stat-v">TCG · DU · Hollow</div></div>
+          </div>
+        </div>
+
+        <div class="ledger-split">
+          <div class="ledger-left">
+            <div class="ledger-head">
+              <span>Monthly income</span>
+              <span class="ledger-pulls tabular">~71 pulls</span>
+            </div>
+            <div class="ledger-big-row">
+              <span class="ledger-big tabular">11,420</span>
+              <span class="ledger-mom tabular">+14% vs last mo</span>
+            </div>
+            <div class="ledger-head">
+              <span>Primogems</span>
+              <span class="tabular">Mora · 11.2M</span>
+            </div>
+          </div>
+          <div class="ledger-right">
+            <div class="ledger-head">
+              <span>Income breakdown</span>
+              <span class="ledger-pulls">By source</span>
+            </div>
+            <div class="prof-ledger-bar" aria-label="Income source breakdown">
+              <span style="width: 34%; background: var(--gold)"></span>
+              <span style="width: 28%; background: var(--sage)"></span>
+              <span style="width: 22%; background: var(--violet)"></span>
+              <span style="width: 16%; background: var(--periwinkle)"></span>
+            </div>
+            <div class="prof-ledger-legend tabular">
+              <span class="prof-legend-item"><i style="background: var(--gold)"></i>Events 34%</span>
+              <span class="prof-legend-item"><i style="background: var(--sage)"></i>Dailies 28%</span>
+              <span class="prof-legend-item"><i style="background: var(--violet)"></i>Endgame 22%</span>
+              <span class="prof-legend-item"><i style="background: var(--periwinkle)"></i>World 16%</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="eg-cards eg-cards--3">
+          ${cycles
+            .map(
+              (c) => `
+            <div class="eg-card" style="--eg-accent: ${c.accent}">
+              <div class="eg-card-k">${c.k}</div>
+              <div class="eg-card-v tabular">${c.v}</div>
+              <div class="eg-card-bar"><i style="width: ${c.pct}%"></i></div>
+              <div class="eg-card-sub">${c.sub}</div>
+            </div>
+          `
+            )
+            .join("")}
+        </div>
+
+        <div class="prof-list">
+          <div class="prof-row is-drawer-accent" style="--row-accent: #d67d6b">
+            <div class="prof-row-main">
+              <div class="prof-row-title">
+                <span>Arlecchino · Whimsy (4pc)</span>
+                <span class="prof-pips" aria-label="Constellation C1">
+                  <span class="prof-pip-row">
+                    ${[1, 2, 3, 4, 5, 6]
+                      .map((n) => `<i class="prof-pip ${n <= 1 ? "is-lit" : ""}" style="--pip-color: #d67d6b"></i>`)
+                      .join("")}
+                  </span>
+                </span>
+              </div>
+              <div class="prof-row-sub tabular">CR 84.2% · CD 216.4% · Auto Crit Value across artifacts, relics &amp; discs</div>
+            </div>
+            <div class="prof-row-right tabular"><span class="prof-cv-pill">234.8 CV</span></div>
+          </div>
+        </div>
+      </div>`;
+
+      wireCopyUidButtons(profilePanelEl);
+      document.getElementById("prof-hoyo-cycle-btn")?.addEventListener("click", () => {
+        hoyoCycleMode = hoyoCycleMode === "current" ? "previous" : "current";
+        renderProfilePanel();
+        document.getElementById("prof-hoyo-cycle-btn")?.focus();
+      });
+      return;
+    }
+
+    if (activeProfileGame === "arknights") {
+      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--periwinkle)">
+        <div class="dossier-shell">
+          <div class="dossier-wash" aria-hidden="true"></div>
+          <div class="dossier-dither" aria-hidden="true"></div>
+          <div class="dossier-backdrop" aria-hidden="true">
+            <img src="./assets/banner-arknights.jpg" alt="" style="object-position: 50% 24%" />
+          </div>
+          <div class="dossier-top">
+            <div class="dossier-id">
+              <img src="./assets/icon-arknights.jpg" alt="" class="dossier-avatar" />
+              <div style="min-width: 0">
+                <div class="dossier-name-row">
+                  <span class="dossier-name">Dr. Rhodes</span>
+                  <span class="dossier-badge tabular">Lv. 120</span>
+                </div>
+                <div class="dossier-meta-row">
+                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="58491024" title="Copy UID">UID 58491024</button>
+                  <span>SKPort synced</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="dossier-stats tabular">
+            <div class="dossier-stat"><div class="dossier-stat-k">Operators</div><div class="dossier-stat-v">248</div></div>
+            <div class="dossier-stat"><div class="dossier-stat-k">Elite 2</div><div class="dossier-stat-v">94</div></div>
+            <div class="dossier-stat"><div class="dossier-stat-k">Outfits</div><div class="dossier-stat-v">68</div></div>
+            <div class="dossier-stat"><div class="dossier-stat-k">Depot</div><div class="dossier-stat-v">412 items</div></div>
+          </div>
+        </div>
+
+        <div class="prof-recruit-grid" aria-label="4-slot Public Recruitment timers">
+          <div class="prof-recruit-slot is-top-slot">
+            <div class="prof-recruit-top">
+              <span class="prof-recruit-slot-id">Slot 1</span>
+              <span class="prof-recruit-time tabular">4h 12m</span>
+            </div>
+            <div class="prof-tag-chips">
+              <span class="prof-tag-chip is-top">Top Operator</span>
+              <span class="prof-tag-chip">Vanguard</span>
+            </div>
+          </div>
+          <div class="prof-recruit-slot is-senior-slot">
+            <div class="prof-recruit-top">
+              <span class="prof-recruit-slot-id">Slot 2</span>
+              <span class="prof-recruit-time tabular">8h 41m</span>
+            </div>
+            <div class="prof-tag-chips">
+              <span class="prof-tag-chip is-senior">Senior Operator</span>
+              <span class="prof-tag-chip">Crowd-Control</span>
+            </div>
+          </div>
+          <div class="prof-recruit-slot">
+            <div class="prof-recruit-top">
+              <span class="prof-recruit-slot-id">Slot 3</span>
+              <span class="prof-recruit-time tabular">1h 05m</span>
+            </div>
+            <div class="prof-tag-chips">
+              <span class="prof-tag-chip is-rare">Fast-Redeploy</span>
+              <span class="prof-tag-chip">Specialist</span>
+            </div>
+          </div>
+          <div class="prof-recruit-slot">
+            <div class="prof-recruit-top">
+              <span class="prof-recruit-slot-id">Slot 4</span>
+              <span class="prof-recruit-time is-ready">Ready to hire</span>
+            </div>
+            <div class="prof-tag-chips">
+              <span class="prof-tag-chip is-rare">Robot</span>
+              <span class="prof-tag-chip">Healing</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="prof-list">
+          <div class="prof-row">
+            <div class="prof-row-main">
+              <div class="prof-row-title"><span>RIIC Base · Drones &amp; Mastery Training</span></div>
+              <div class="prof-row-sub">Training Room · Wiš'adel S3 → M3 (6h 14m) · Dorms rested</div>
+            </div>
+            <div class="prof-row-right tabular" style="color: var(--sage)">184 / 200</div>
+          </div>
+        </div>
+
+        <div class="prof-foot">
+          <span>Resolved <strong>module &amp; skin names</strong> across full roster</span>
+          <span>Searchable Depot</span>
+        </div>
+      </div>`;
+      wireCopyUidButtons(profilePanelEl);
+      return;
+    }
+
+    if (activeProfileGame === "nikke") {
+      const isPinned = nikkeSquadMode === "pinned";
+      const totalCp = isPinned ? "584,920 CP" : "608,440 CP";
+      const rows = isPinned
+        ? [
+            { name: "Cinderella", skin: "Glass Princess", manuf: "Pilgrim", color: "#b496d6", role: "4× Overload · Arena 118k", cp: "118,420 CP" },
+            { name: "Rapi: Red Hood", skin: "Red Flavor", manuf: "Elysion", color: "#7e97b8", role: "4× Overload · Burst III", cp: "115,610 CP" },
+            { name: "Crown", skin: "Naked King", manuf: "Pilgrim", color: "#b496d6", role: "4× Overload · Burst II", cp: "112,950 CP" },
+          ]
+        : [
+            { name: "Red Hood", skin: "Nonsense Red", manuf: "Pilgrim", color: "#b496d6", role: "Top 5 CP · 4× Overload", cp: "124,880 CP" },
+            { name: "Scarlet: Black Shadow", skin: "Longing Flower", manuf: "Pilgrim", color: "#b496d6", role: "Top 5 CP · 4× Overload", cp: "121,340 CP" },
+            { name: "Cinderella", skin: "Glass Princess", manuf: "Pilgrim", color: "#b496d6", role: "Top 5 CP · 4× Overload", cp: "118,420 CP" },
+          ];
+
+      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--ochre)">
+        <div class="dossier-shell">
+          <div class="dossier-wash" aria-hidden="true"></div>
+          <div class="dossier-dither" aria-hidden="true"></div>
+          <div class="dossier-backdrop" aria-hidden="true">
+            <img src="./assets/banner-nikke.jpg" alt="" style="object-position: 50% 24%" />
+          </div>
+          <div class="dossier-top">
+            <div class="dossier-id">
+              <img src="./assets/icon-nikke.jpg" alt="" class="dossier-avatar" />
+              <div style="min-width: 0">
+                <div class="dossier-name-row">
+                  <span class="dossier-name">Commander</span>
+                  <span class="dossier-badge tabular">Sync Lv. 342</span>
+                </div>
+                <div class="dossier-meta-row">
+                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="04928173" title="Copy UID">UID 04928173</button>
+                  <span class="tabular">${totalCp}</span>
+                </div>
+              </div>
+            </div>
+            <button type="button" class="prof-pill-btn" id="prof-nikke-mode-btn" aria-pressed="${!isPinned}">
+              <span class="prof-pill-dot" aria-hidden="true"></span>
+              <span>${isPinned ? "Pinned squad" : "Top 5 CP"}</span>
+            </button>
+          </div>
+          <div class="dossier-stats tabular">
+            <div class="dossier-stat"><div class="dossier-stat-k">Gems</div><div class="dossier-stat-v" style="color: #cf889f">42.8K</div></div>
+            <div class="dossier-stat"><div class="dossier-stat-k">Adv. Vouchers</div><div class="dossier-stat-v" style="color: var(--gold)">45</div></div>
+            <div class="dossier-stat"><div class="dossier-stat-k">Gold Mileage</div><div class="dossier-stat-v" style="color: var(--gold)">185</div></div>
+            <div class="dossier-stat"><div class="dossier-stat-k">Core Dust</div><div class="dossier-stat-v">64.2K</div></div>
+            <div class="dossier-stat"><div class="dossier-stat-k">Credits</div><div class="dossier-stat-v">14.2M</div></div>
+          </div>
+        </div>
+
+        <div class="prof-list">
+          ${rows
+            .map(
+              (r) => `
+            <div class="prof-row is-drawer-accent" style="--row-accent: ${r.color}">
+              <div class="prof-row-main">
+                <div class="prof-row-title">
+                  <span>${r.name} · ${r.skin}</span>
+                </div>
+                <div class="prof-row-sub">${r.manuf} · ${r.role}</div>
+              </div>
+              <div class="prof-row-right tabular" style="color: var(--ochre)">${r.cp}</div>
+            </div>
+          `
+            )
+            .join("")}
+        </div>
+
+        <div class="prof-foot">
+          <span>Sim Room Overclock <strong>Ratio 25</strong> · Outpost <strong>Lv. 286</strong></span>
+          <span>All 5 Manufacturer Recycling Rooms</span>
+        </div>
+      </div>`;
+
+      wireCopyUidButtons(profilePanelEl);
+      document.getElementById("prof-nikke-mode-btn")?.addEventListener("click", () => {
+        nikkeSquadMode = nikkeSquadMode === "pinned" ? "top5" : "pinned";
+        renderProfilePanel();
+        document.getElementById("prof-nikke-mode-btn")?.focus();
+      });
+      return;
+    }
+
+    if (activeProfileGame === "endfield") {
+      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--periwinkle)">
+        <div class="dossier-shell">
+          <div class="dossier-wash" aria-hidden="true"></div>
+          <div class="dossier-dither" aria-hidden="true"></div>
+          <div class="dossier-backdrop" aria-hidden="true">
+            <img src="./assets/banner-endfield.jpg" alt="" style="object-position: 50% 24%" />
+          </div>
+          <div class="dossier-top">
+            <div class="dossier-id">
+              <img src="./assets/icon-endfield.jpg" alt="" class="dossier-avatar" />
+              <div style="min-width: 0">
+                <div class="dossier-name-row">
+                  <span class="dossier-name">Endministrator</span>
+                  <span class="dossier-badge tabular">Auth Lv. 60</span>
+                </div>
+                <div class="dossier-meta-row">
+                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="20481930" title="Copy UID">UID 20481930</button>
+                  <span>World Lv. 6 · SKPort</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="dossier-stats tabular">
+            <div class="dossier-stat"><div class="dossier-stat-k">Operators</div><div class="dossier-stat-v">22</div></div>
+            <div class="dossier-stat"><div class="dossier-stat-k">Valley IV</div><div class="dossier-stat-v" style="color: var(--sage)">94%</div></div>
+            <div class="dossier-stat"><div class="dossier-stat-k">Wuling</div><div class="dossier-stat-v">81%</div></div>
+            <div class="dossier-stat"><div class="dossier-stat-k">Check-in</div><div class="dossier-stat-v">28d claimed</div></div>
+          </div>
+        </div>
+
+        <div class="prof-strip prof-strip--4">
+          <div class="prof-cell">
+            <div class="prof-cell-k">Field squad</div>
+            <div class="prof-cell-v">Perlica</div>
+            <div class="prof-cell-sub tabular">Lv. 80 · Caster</div>
+          </div>
+          <div class="prof-cell">
+            <div class="prof-cell-k">Field squad</div>
+            <div class="prof-cell-v">Chen Qianyu</div>
+            <div class="prof-cell-sub tabular">Lv. 80 · Guard</div>
+          </div>
+          <div class="prof-cell">
+            <div class="prof-cell-k">Field squad</div>
+            <div class="prof-cell-v">Ember</div>
+            <div class="prof-cell-sub tabular">Lv. 80 · Defender</div>
+          </div>
+          <div class="prof-cell">
+            <div class="prof-cell-k">Field squad</div>
+            <div class="prof-cell-v">Lifeng</div>
+            <div class="prof-cell-sub tabular">Lv. 75 · Striker</div>
+          </div>
+        </div>
+
+        <div class="prof-list">
+          <div class="prof-row">
+            <div class="prof-row-main">
+              <div class="prof-row-title"><span>Dijiang · Control Nexus</span></div>
+              <div class="prof-row-sub">Stationed crew: Perlica, Chen Qianyu, Ember</div>
+            </div>
+            <div class="prof-row-right tabular" style="color: var(--sage)">3 / 3 crew</div>
+          </div>
+          <div class="prof-row">
+            <div class="prof-row-main">
+              <div class="prof-row-title"><span>Dijiang · Manufacturing Cabin</span></div>
+              <div class="prof-row-sub">Stationed crew: Wulfgard, Da Pan, Avywenna, Gilberta</div>
+            </div>
+            <div class="prof-row-right tabular" style="color: var(--sage)">4 / 4 crew</div>
+          </div>
+        </div>
+
+        <div class="prof-foot tabular">
+          <span><strong>Valley IV</strong> · 142/150 Chests · 28/30 Puzzles · 12/12 Blackboxes</span>
+          <span>Per-zone breakdown</span>
+        </div>
+      </div>`;
+      wireCopyUidButtons(profilePanelEl);
+      return;
+    }
+
+    // Morimens (mirrors KeeperHeaderCard + EnlightenmentPips diamond pips + D-Zone / Phantasmal Dive)
+    const awakeners = [
+      { name: "Tawil", realm: "Chaos", color: "#d6b46a", build: "Wheel of Destiny · Lv. 80", pips: 3, badge: "E3" },
+      { name: "Thais", realm: "Caro", color: "#cf7d84", build: "Covenant +12 · Lv. 80", pips: 2, badge: "E2" },
+      { name: "Tulu", realm: "Aequor", color: "#75a3cf", build: "Abyssal Pact · Lv. 80", pips: 2, badge: "E2" },
+    ];
+
+    profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--teal)">
+      <div class="dossier-shell">
+        <div class="dossier-wash" aria-hidden="true"></div>
+        <div class="dossier-dither" aria-hidden="true"></div>
+        <div class="dossier-backdrop" aria-hidden="true">
+          <img src="./assets/banner-morimens.jpg" alt="" style="object-position: 62% 24%" />
+        </div>
+        <div class="dossier-top">
+          <div class="dossier-id">
+            <img src="./assets/icon-morimens.jpg" alt="" class="dossier-avatar" />
+            <div style="min-width: 0">
+              <div class="dossier-name-row">
+                <span class="dossier-name">Keeper · Morimens</span>
+                <span class="dossier-badge tabular">Lv. 65</span>
+              </div>
+              <div class="dossier-meta-row">
+                <button type="button" class="dossier-uid-btn mono" data-copy-uid="101498467" title="Copy UID">UID 101498467</button>
+                <span>Eremora lookup · No login</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="dossier-stats tabular">
+          <div class="dossier-stat"><div class="dossier-stat-k">Collection</div><div class="dossier-stat-v">48</div></div>
+          <div class="dossier-stat"><div class="dossier-stat-k">Likes</div><div class="dossier-stat-v">312</div></div>
+          <div class="dossier-stat"><div class="dossier-stat-k">Assists</div><div class="dossier-stat-v">84</div></div>
+        </div>
+      </div>
+
+      <div class="prof-list">
+        ${awakeners
+          .map(
+            (a) => `
+          <div class="prof-row is-drawer-accent" style="--row-accent: ${a.color}">
+            <div class="prof-row-main">
+              <div class="prof-row-title">
+                <span>${a.name} · ${a.realm}</span>
+              </div>
+              <div class="prof-row-sub">${a.build}</div>
+            </div>
+            <div class="prof-row-right">
+              <span class="prof-pips" aria-label="Enlightenment ${a.badge}">
+                <span class="prof-pip-row">
+                  ${[1, 2, 3, 4]
+                    .map((n) => `<i class="prof-pip ${n <= a.pips ? "is-lit" : ""}" style="--pip-color: ${a.color}"></i>`)
+                    .join("")}
+                </span>
+                <span class="prof-pip-lbl tabular" style="--pip-color: ${a.color}">${a.badge}</span>
+              </span>
+            </div>
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+
+      <div class="eg-cards eg-cards--2">
+        <div class="eg-card" style="--eg-accent: var(--gold)">
+          <div class="eg-card-k">D-Zone</div>
+          <div class="eg-card-v tabular">Wave 5 · Alert IV</div>
+          <div class="eg-card-bar"><i style="width: 100%"></i></div>
+          <div class="eg-card-sub">Current cycle cleared</div>
+        </div>
+        <div class="eg-card" style="--eg-accent: #75a3cf">
+          <div class="eg-card-k">Phantasmal Dive</div>
+          <div class="eg-card-v tabular">42,800 pts</div>
+          <div class="eg-card-bar"><i style="width: 88%"></i></div>
+          <div class="eg-card-sub">Full cycle history archived</div>
+        </div>
+      </div>
+    </div>`;
+    wireCopyUidButtons(profilePanelEl);
+  }
+
+  profileTabs.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.getAttribute("data-profile-game") || "hoyolab";
+      if (next === activeProfileGame) return;
+      activeProfileGame = next;
+      const seg = btn.closest(".seg-control");
+      seg?.querySelectorAll("button").forEach((b) => {
+        const on = b === btn;
+        b.classList.toggle("is-on", on);
+        b.setAttribute("aria-selected", String(on));
+      });
+      positionSegThumb(seg, false);
+      renderProfilePanel();
+    });
+  });
+  renderProfilePanel();
+
+  /* Pre-Launch Game Settings (Mirrors InGameSettingsTab per-game capabilities) */
+  const GS_CONFIGS = {
+    hsr: {
+      name: "Honkai: Star Rail",
+      icon: "./assets/icon-hsr.jpg",
+      accent: "#a696d6",
+      regPath: "HKCU\\Software\\Cognosphere\\Star Rail",
+      scope: "12 graphics + DLSS",
+      fps: ["30", "60", "120"],
+      defaultFps: "120",
+      argFlag: "-popupwindow",
+      foot: "4 audio sliders · JP / EN language · Collapse CustomArgs",
+      extraSelect: {
+        label: "NVIDIA DLSS",
+        options: ["Off", "Performance", "Balanced", "Quality"],
+        value: "Quality",
+      },
+      extraSelect2: {
+        label: "Render scale",
+        options: ["0.8", "1.0", "1.2", "1.4", "1.6", "2.0"],
+        value: "1.2",
+      },
+      checks: [
+        { id: "vsync", label: "VSync", on: false },
+        { id: "halfRes", label: "Half-res transparent", on: false },
+        { id: "priority", label: "Boost priority", on: true },
+      ],
+    },
+    genshin: {
+      name: "Genshin Impact",
+      icon: "./assets/icon-genshin.jpg",
+      accent: "#d6b46a",
+      regPath: "HKCU\\Software\\miHoYo\\Genshin Impact",
+      scope: "18 graphics + HDR",
+      fps: ["30", "45", "60"],
+      defaultFps: "60",
+      argFlag: "-popupwindow",
+      foot: "4 audio sliders + Surround · 15 text / 4 voice languages",
+      extraSelect: {
+        label: "Global illumination",
+        options: ["Off", "Medium", "High", "Extreme"],
+        value: "Extreme",
+      },
+      slider: { label: "Gamma", min: 1.4, max: 3.0, step: 0.05, value: 2.2, unit: "" },
+      checks: [
+        { id: "hdr", label: "Enable HDR", on: true },
+        { id: "fog", label: "Volumetric fog", on: true },
+        { id: "bloom", label: "Bloom", on: true },
+      ],
+    },
+    zzz: {
+      name: "Zenless Zone Zero",
+      icon: "./assets/icon-zzz.jpg",
+      accent: "#82be90",
+      regPath: "HKCU\\Software\\miHoYo\\ZenlessZoneZero",
+      scope: "11 graphics + Unlimited FPS",
+      fps: ["30", "60", "Unlimited"],
+      defaultFps: "Unlimited",
+      argFlag: "-popupwindow",
+      foot: "4 audio sliders · JP / EN language · Collapse CustomArgs",
+      extraSelect: {
+        label: "Render scale",
+        options: ["0.8", "1.0", "1.2", "1.4", "1.6"],
+        value: "1.2",
+      },
+      extraSelect2: {
+        label: "Anti-aliasing",
+        options: ["Off", "TAA", "FXAA / SMAA"],
+        value: "TAA",
+      },
+      checks: [
+        { id: "vsync", label: "VSync", on: false },
+        { id: "priority", label: "Boost priority", on: true },
+      ],
+    },
+    endfield: {
+      name: "Arknights: Endfield",
+      icon: "./assets/icon-endfield.jpg",
+      accent: "#7e97b8",
+      regPath: "HKCU\\Software\\Gryphline\\Endfield",
+      scope: "Ultra + Frame Gen",
+      fps: ["30", "60", "120"],
+      defaultFps: "120",
+      argFlag: "-window-mode borderless",
+      foot: "4 audio sliders + Spatial audio · Voice & text language",
+      extraSelect: {
+        label: "Frame generation",
+        options: ["Off", "Low / 2×", "Balanced", "On (Default)"],
+        value: "Balanced",
+      },
+      extraSelect2: {
+        label: "Overall quality",
+        options: ["Medium", "High", "Very High", "Ultra"],
+        value: "Ultra",
+      },
+      checks: [
+        { id: "ca", label: "Chromatic aberration", on: false },
+        { id: "triggers", label: "Adaptive triggers", on: true },
+      ],
+    },
+    arknights: {
+      name: "Arknights (PC Client)",
+      icon: "./assets/icon-arknights.jpg",
+      accent: "#eba5ad",
+      regPath: "HKCU\\Software\\Hypergryph\\Arknights",
+      scope: "Performance + Display",
+      fps: ["30", "60", "120"],
+      defaultFps: "120",
+      argFlag: "-popupwindow",
+      foot: "BGM / SFX / Voice sliders · Audio language · Unity CLI flags",
+      extraSelect: {
+        label: "Performance mode",
+        options: ["Low", "Medium", "High"],
+        value: "High",
+      },
+      checks: [
+        { id: "aa", label: "Anti-aliasing", on: true },
+        { id: "bloom", label: "Bloom effects", on: true },
+        { id: "pauseVid", label: "Pause video when minimized", on: true },
+      ],
+    },
+    morimens: {
+      name: "Morimens",
+      icon: "./assets/icon-morimens.jpg",
+      accent: "#8fb5b0",
+      regPath: "z1_use.cfg & HKCU\\Software\\BIAV\\Morimens",
+      scope: "z1_use.cfg + 15 languages",
+      fps: null,
+      defaultFps: null,
+      argFlag: "-screen-fullscreen 0",
+      foot: "4 audio sliders · Mute when minimized · z1_use.cfg synced",
+      extraSelect: {
+        label: "Graphics preset (z1_use.cfg)",
+        options: ["Low", "Medium", "High", "Very High", "Custom"],
+        value: "Very High",
+      },
+      extraSelect2: {
+        label: "Display language",
+        options: ["English", "日本語 (Japanese)", "简体中文", "한국어"],
+        value: "English",
+      },
+      note: "Synced directly with Morimens's z1_use.cfg alongside Unity display PlayerPrefs, priority boost, and custom CLI flags.",
+    },
+    nikke: {
+      name: "NIKKE",
+      icon: "./assets/icon-nikke.jpg",
+      accent: "#d49a6a",
+      regPath: "Unity CLI flags & Halcyon launcher profile",
+      scope: "Display & CLI flags",
+      fps: ["30", "60", "120"],
+      defaultFps: "120",
+      argFlag: "-popupwindow",
+      foot: "Applied automatically when launching via Halcyon's Play button",
+      checks: [
+        { id: "vsync", label: "VSync", on: false },
+        { id: "priority", label: "Boost game priority", on: true },
+      ],
+      note: "NIKKE keeps in-game graphics and audio inside its own client config. Halcyon manages resolution, display mode, Unity CLI start-up flags, and process priority boost.",
+    },
+  };
+
+  const gsPaneEl = document.getElementById("pane-game-settings");
+  const gsGameSel = document.getElementById("gs-game-select");
+  const gsIconEl = document.getElementById("gs-game-icon");
+  const gsRegPathEl = document.getElementById("gs-reg-path");
+  const gsScopeBadgeEl = document.getElementById("gs-scope-badge");
+  const gsDynamicGrid = document.getElementById("gs-dynamic-grid");
+  const gsDirtyPill = document.getElementById("gs-dirty-pill");
+  const gsApplyBtn = document.getElementById("gs-apply-btn");
+  const gsArgsEl = document.getElementById("gs-args-preview");
+  const gsFootNoteEl = document.getElementById("gs-foot-note");
+  const gsExportBtn = document.getElementById("gs-export-btn");
+
+  const gsState = {
+    game: "hsr",
+    mode: "Borderless",
+    fps: "120",
+    res: "2560x1440",
+    extra1: "Quality",
+    extra2: "1.2",
+    sliderVal: 2.2,
+    checks: {},
+    dirty: false,
+  };
+
+  function setGsDirty(dirty) {
+    gsState.dirty = dirty;
+    if (gsDirtyPill) gsDirtyPill.hidden = !dirty;
+    if (gsApplyBtn) {
+      gsApplyBtn.disabled = !dirty;
+      gsApplyBtn.classList.toggle("is-dirty", dirty);
+    }
+  }
+
+  function updateGsFooterArgs() {
+    const cfg = GS_CONFIGS[gsState.game] || GS_CONFIGS.hsr;
+    const res = (gsState.res || "2560x1440").split("x");
+    const modeFlag = gsState.mode === "Fullscreen" ? "-screen-fullscreen 1" : cfg.argFlag;
+    if (gsArgsEl) {
+      gsArgsEl.textContent = `${modeFlag} -screen-width ${res[0]} -screen-height ${res[1]}`;
+    }
+  }
+
+  function renderGameSettingsGrid() {
+    if (!gsDynamicGrid) return;
+    const cfg = GS_CONFIGS[gsState.game] || GS_CONFIGS.hsr;
+
+    const cells = [];
+    // 1) Display mode (all 7 games)
+    cells.push(`
+      <div class="gs-cell">
+        <span class="gs-label">Display mode</span>
+        <div class="seg-control seg-control--full" id="gs-mode-seg" role="tablist" aria-label="Display mode">
+          <span class="seg-thumb" aria-hidden="true"></span>
+          ${["Windowed", "Borderless", "Fullscreen"]
+            .map((m) => `<button type="button" role="tab" aria-selected="${m === gsState.mode}" class="${m === gsState.mode ? "is-on" : ""}" data-gs-mode="${m}">${m}</button>`)
+            .join("")}
+        </div>
+      </div>
+    `);
+
+    // 2) FPS cap (all except Morimens) OR Resolution if Morimens
+    if (cfg.fps) {
+      cells.push(`
+        <div class="gs-cell">
+          <span class="gs-label">FPS limit</span>
+          <div class="seg-control seg-control--full" id="gs-fps-seg" role="tablist" aria-label="FPS limit">
+            <span class="seg-thumb" aria-hidden="true"></span>
+            ${cfg.fps
+              .map((f) => `<button type="button" role="tab" aria-selected="${f === gsState.fps}" class="${f === gsState.fps ? "is-on" : ""}" data-gs-fps="${f}">${f}</button>`)
+              .join("")}
+          </div>
+        </div>
+      `);
+    } else {
+      cells.push(`
+        <div class="gs-cell">
+          <label class="gs-label" for="gs-res-select">Resolution</label>
+          <select id="gs-res-select" class="wbi-select">
+            ${["1920x1080", "2560x1440", "3440x1440", "3840x2160"]
+              .map((r) => `<option value="${r}" ${r === gsState.res ? "selected" : ""}>${r.replace("x", " × ")}</option>`)
+              .join("")}
+          </select>
+        </div>
+      `);
+    }
+
+    // 3) Per-game primary engine control
+    if (cfg.extraSelect) {
+      cells.push(`
+        <div class="gs-cell">
+          <label class="gs-label" for="gs-extra1-select">${cfg.extraSelect.label}</label>
+          <select id="gs-extra1-select" class="wbi-select">
+            ${cfg.extraSelect.options
+              .map((opt) => `<option value="${opt}" ${opt === gsState.extra1 ? "selected" : ""}>${opt}</option>`)
+              .join("")}
+          </select>
+        </div>
+      `);
+    } else {
+      cells.push(`
+        <div class="gs-cell">
+          <label class="gs-label" for="gs-res-select">Resolution</label>
+          <select id="gs-res-select" class="wbi-select">
+            ${["1920x1080", "2560x1440", "3440x1440", "3840x2160"]
+              .map((r) => `<option value="${r}" ${r === gsState.res ? "selected" : ""}>${r.replace("x", " × ")}</option>`)
+              .join("")}
+          </select>
+        </div>
+      `);
+    }
+
+    // 4) Per-game secondary engine control (slider, 2nd select, or resolution)
+    if (cfg.slider) {
+      const pct = Math.round(((gsState.sliderVal - cfg.slider.min) / (cfg.slider.max - cfg.slider.min)) * 100);
+      cells.push(`
+        <div class="gs-cell">
+          <div class="gs-slider-head">
+            <label class="gs-label" for="gs-gamma-slider">${cfg.slider.label}</label>
+            <span class="gs-val-chip tabular" id="gs-gamma-val">${gsState.sliderVal.toFixed(2)}</span>
+          </div>
+          <div class="cozy-slider">
+            <div class="cozy-slider-track"><i id="gs-gamma-fill" style="width: ${pct}%"></i></div>
+            <input type="range" id="gs-gamma-slider" min="${cfg.slider.min}" max="${cfg.slider.max}" step="${cfg.slider.step}" value="${gsState.sliderVal}" />
+          </div>
+        </div>
+      `);
+    } else if (cfg.extraSelect2) {
+      cells.push(`
+        <div class="gs-cell">
+          <label class="gs-label" for="gs-extra2-select">${cfg.extraSelect2.label}</label>
+          <select id="gs-extra2-select" class="wbi-select">
+            ${cfg.extraSelect2.options
+              .map((opt) => `<option value="${opt}" ${opt === gsState.extra2 ? "selected" : ""}>${opt}</option>`)
+              .join("")}
+          </select>
+        </div>
+      `);
+    } else if (cfg.fps && cfg.extraSelect) {
+      cells.push(`
+        <div class="gs-cell">
+          <label class="gs-label" for="gs-res-select">Resolution</label>
+          <select id="gs-res-select" class="wbi-select">
+            ${["1920x1080", "2560x1440", "3440x1440", "3840x2160"]
+              .map((r) => `<option value="${r}" ${r === gsState.res ? "selected" : ""}>${r.replace("x", " × ")}</option>`)
+              .join("")}
+          </select>
+        </div>
+      `);
+    }
+
+    // 5) Checkboxes row (full width)
+    if (cfg.checks && cfg.checks.length > 0) {
+      cells.push(`
+        <div class="gs-cell is-span-2">
+          <div class="gs-check-group">
+            ${cfg.checks
+              .map((c) => {
+                const on = Boolean(gsState.checks[c.id]);
+                return `
+                  <button type="button" class="gs-check-btn" data-gs-check="${c.id}" aria-pressed="${on}">
+                    <span class="gs-check-box" aria-hidden="true">${on ? "✓" : ""}</span>
+                    <span>${c.label}</span>
+                  </button>
+                `;
+              })
+              .join("")}
+          </div>
+        </div>
+      `);
+    }
+
+    // 6) Client config transparency note (Morimens / NIKKE)
+    if (cfg.note) {
+      cells.push(`
+        <div class="gs-cell is-span-2">
+          <div class="gs-note-box">${cfg.note}</div>
+        </div>
+      `);
+    }
+
+    gsDynamicGrid.innerHTML = cells.join("");
+
+    // Wire dynamic controls
+    const modeSeg = document.getElementById("gs-mode-seg");
+    const fpsSeg = document.getElementById("gs-fps-seg");
+    if (modeSeg) {
+      const mTabs = Array.from(modeSeg.querySelectorAll("[data-gs-mode]"));
+      mTabs.forEach((btn, idx) => {
+        btn.addEventListener("click", () => {
+          const val = btn.getAttribute("data-gs-mode") || "Borderless";
+          if (val === gsState.mode) return;
+          gsState.mode = val;
+          mTabs.forEach((b) => {
+            const on = b === btn;
+            b.classList.toggle("is-on", on);
+            b.setAttribute("aria-selected", String(on));
+          });
+          positionSegThumb(modeSeg, false);
+          setGsDirty(true);
+          updateGsFooterArgs();
+        });
+        btn.addEventListener("keydown", (e) => {
+          if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+          e.preventDefault();
+          const n = (idx + (e.key === "ArrowRight" ? 1 : -1) + mTabs.length) % mTabs.length;
+          mTabs[n].focus();
+          mTabs[n].click();
+        });
+      });
+      positionSegThumb(modeSeg, true);
+    }
+
+    if (fpsSeg) {
+      const fTabs = Array.from(fpsSeg.querySelectorAll("[data-gs-fps]"));
+      fTabs.forEach((btn, idx) => {
+        btn.addEventListener("click", () => {
+          const val = btn.getAttribute("data-gs-fps") || cfg.defaultFps;
+          if (val === gsState.fps) return;
+          gsState.fps = val;
+          fTabs.forEach((b) => {
+            const on = b === btn;
+            b.classList.toggle("is-on", on);
+            b.setAttribute("aria-selected", String(on));
+          });
+          positionSegThumb(fpsSeg, false);
+          setGsDirty(true);
+        });
+        btn.addEventListener("keydown", (e) => {
+          if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+          e.preventDefault();
+          const n = (idx + (e.key === "ArrowRight" ? 1 : -1) + fTabs.length) % fTabs.length;
+          fTabs[n].focus();
+          fTabs[n].click();
+        });
+      });
+      positionSegThumb(fpsSeg, true);
+    }
+
+    document.getElementById("gs-res-select")?.addEventListener("change", (e) => {
+      gsState.res = e.target.value;
+      setGsDirty(true);
+      updateGsFooterArgs();
+    });
+    document.getElementById("gs-extra1-select")?.addEventListener("change", (e) => {
+      gsState.extra1 = e.target.value;
+      setGsDirty(true);
+    });
+    document.getElementById("gs-extra2-select")?.addEventListener("change", (e) => {
+      gsState.extra2 = e.target.value;
+      setGsDirty(true);
+    });
+    const gammaEl = document.getElementById("gs-gamma-slider");
+    gammaEl?.addEventListener("input", () => {
+      const v = Number(gammaEl.value);
+      gsState.sliderVal = v;
+      const valChip = document.getElementById("gs-gamma-val");
+      const fillEl = document.getElementById("gs-gamma-fill");
+      if (valChip) valChip.textContent = v.toFixed(2);
+      if (fillEl && cfg.slider) {
+        const pct = Math.round(((v - cfg.slider.min) / (cfg.slider.max - cfg.slider.min)) * 100);
+        fillEl.style.width = `${pct}%`;
+      }
+      setGsDirty(true);
+    });
+
+    gsDynamicGrid.querySelectorAll("[data-gs-check]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-gs-check");
+        if (!id) return;
+        gsState.checks[id] = !gsState.checks[id];
+        btn.setAttribute("aria-pressed", String(gsState.checks[id]));
+        const box = btn.querySelector(".gs-check-box");
+        if (box) box.textContent = gsState.checks[id] ? "✓" : "";
+        setGsDirty(true);
+      });
+    });
+  }
+
+  function loadGameSettingsProfile(key) {
+    const cfg = GS_CONFIGS[key] || GS_CONFIGS.hsr;
+    gsState.game = key;
+    gsState.mode = "Borderless";
+    gsState.fps = cfg.defaultFps;
+    gsState.extra1 = cfg.extraSelect?.value || "";
+    gsState.extra2 = cfg.extraSelect2?.value || "";
+    gsState.sliderVal = cfg.slider?.value ?? 2.2;
+    gsState.checks = {};
+    (cfg.checks || []).forEach((c) => {
+      gsState.checks[c.id] = c.on;
+    });
+
+    if (gsPaneEl) gsPaneEl.style.setProperty("--gs-accent", cfg.accent);
+    if (gsIconEl) gsIconEl.src = cfg.icon;
+    if (gsRegPathEl) gsRegPathEl.textContent = cfg.regPath;
+    if (gsScopeBadgeEl) gsScopeBadgeEl.textContent = cfg.scope;
+    if (gsFootNoteEl) gsFootNoteEl.textContent = cfg.foot;
+    setGsDirty(false);
+    renderGameSettingsGrid();
+    updateGsFooterArgs();
+  }
+
+  gsGameSel?.addEventListener("change", () => loadGameSettingsProfile(gsGameSel.value));
+  gsApplyBtn?.addEventListener("click", () => {
+    const cfg = GS_CONFIGS[gsState.game] || GS_CONFIGS.hsr;
+    setGsDirty(false);
+    const fpsPart = gsState.fps ? ` · ${gsState.fps} FPS` : "";
+    showToast(`Applied ${cfg.name} settings (${gsState.mode}${fpsPart}).`);
+  });
+  gsExportBtn?.addEventListener("click", () => {
+    const cfg = GS_CONFIGS[gsState.game] || GS_CONFIGS.hsr;
+    showToast(`Exported ${cfg.name} settings backup JSON.`);
+  });
+  loadGameSettingsProfile("hsr");
+
+  const PLAYTIME_GAMES = [
+    { id: "hsr", name: "Honkai: Star Rail", icon: "./assets/icon-hsr.jpg", banner: "./assets/banner-hsr.jpg", pos: "50% 40%", accent: "#a696d6", hours: "142.4h", today: "42m", week: "6h 15m", ratio: 0.72, last: "Today" },
+    { id: "genshin", name: "Genshin Impact", icon: "./assets/icon-genshin.jpg", banner: "./assets/banner-genshin.jpg", pos: "50% 30%", accent: "#d6b46a", hours: "318.6h", today: "1h 10m", week: "5h 40m", ratio: 1.0, last: "Yesterday" },
+    { id: "zzz", name: "Zenless Zone Zero", icon: "./assets/icon-zzz.jpg", banner: "./assets/banner-zzz.jpg", pos: "55% 22%", accent: "#82be90", hours: "86.2h", today: "25m", week: "4h 05m", ratio: 0.44, last: "2d ago" },
+    { id: "morimens", name: "Morimens", icon: "./assets/icon-morimens.jpg", banner: "./assets/banner-morimens.jpg", pos: "62% 28%", accent: "#8fb5b0", hours: "29.5h", today: "55m", week: "2h 42m", ratio: 0.24, last: "Today" },
+  ];
+  const PLAYTIME_WEEK = [
+    { day: "Mon", h: 42 },
+    { day: "Tue", h: 68 },
+    { day: "Wed", h: 35 },
+    { day: "Thu", h: 80 },
+    { day: "Fri", h: 56 },
+    { day: "Sat", h: 95 },
+    { day: "Sun", h: 72, today: true },
+  ];
+  let runningPlaytimeId = "hsr";
+  let focusedPlaytimeId = "hsr";
+  const ptHeroEl = document.getElementById("pt-hero");
+  const ptListEl = document.getElementById("pt-list");
+  const ptBarsEl = document.getElementById("pt-bars");
+
+  function renderPlaytimePane() {
+    const heroGame = PLAYTIME_GAMES.find((g) => g.id === focusedPlaytimeId) || PLAYTIME_GAMES[0];
+    const heroRunning = runningPlaytimeId === heroGame.id;
+
+    if (ptHeroEl) {
+      ptHeroEl.style.setProperty("--pt-accent", heroGame.accent);
+      ptHeroEl.innerHTML = `
+        <div class="pt-hero-bg" aria-hidden="true">
+          <img src="${heroGame.banner}" alt="" style="object-position: ${heroGame.pos}" />
+        </div>
+        <div class="pt-hero-top">
+          <div class="pt-hero-id">
+            <img src="${heroGame.icon}" alt="" class="pt-hero-icon" />
+            <div>
+              <div class="pt-hero-title">${heroGame.name}</div>
+              <div class="pt-hero-sub" id="pt-live-sub">${heroRunning ? `Playing now · Live session timer active` : "Ready to launch · Local playtime tracker"}</div>
+            </div>
+          </div>
+          <button type="button" class="pt-hero-btn ${heroRunning ? "is-playing" : ""}" id="pt-hero-play-btn">
+            <span>${heroRunning ? "Playing" : "Play"}</span>
+          </button>
+        </div>
+        <div class="pt-telemetry tabular">
+          <span>Playtime <strong>${heroGame.hours}</strong></span>
+          <span>Today <strong>${heroGame.today}</strong></span>
+          <span>7d <strong>${heroGame.week}</strong></span>
+          <span>Last played <strong>${heroRunning ? "Now" : heroGame.last}</strong></span>
+        </div>
+      `;
+      document.getElementById("pt-hero-play-btn")?.addEventListener("click", () => {
+        if (runningPlaytimeId === heroGame.id) {
+          runningPlaytimeId = null;
+          showToast(`Session logged locally for ${heroGame.name}.`);
+        } else {
+          runningPlaytimeId = heroGame.id;
+          showToast(`Launched ${heroGame.name} with pre-launch settings & live timer.`);
+        }
+        renderPlaytimePane();
+        document.getElementById("pt-hero-play-btn")?.focus();
+      });
+    }
+
+    if (ptListEl) {
+      ptListEl.innerHTML = PLAYTIME_GAMES.map((g) => {
+        const isRun = g.id === runningPlaytimeId;
+        return `
+          <div class="pt-row ${isRun ? "is-running" : ""}">
+            <img src="${g.icon}" alt="" class="pt-icon" />
+            <div class="pt-mid">
+              <div class="pt-row-top">
+                <span class="pt-name">${g.name}</span>
+                <span class="pt-hours tabular">${g.hours} · ${isRun ? "Now" : g.last}</span>
+              </div>
+              <div class="pt-bar"><i style="--pt-ratio: ${g.ratio}; background: ${g.accent}"></i></div>
+            </div>
+            <button type="button" class="pt-play-btn ${isRun ? "is-running" : ""}" data-pt-play="${g.id}" aria-pressed="${isRun}">
+              ${isRun ? "Playing" : "Play"}
+            </button>
+          </div>
+        `;
+      }).join("");
+
+      ptListEl.querySelectorAll("[data-pt-play]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const id = btn.getAttribute("data-pt-play");
+          const game = PLAYTIME_GAMES.find((x) => x.id === id);
+          if (!game) return;
+          focusedPlaytimeId = id;
+          if (runningPlaytimeId === id) {
+            runningPlaytimeId = null;
+            showToast(`Session logged locally for ${game.name}.`);
+          } else {
+            runningPlaytimeId = id;
+            showToast(`Launched ${game.name} with pre-launch settings & live timer.`);
+          }
+          renderPlaytimePane();
+          ptListEl.querySelector(`[data-pt-play="${id}"]`)?.focus();
+        });
+      });
+    }
+
+    if (ptBarsEl && ptBarsEl.children.length === 0) {
+      ptBarsEl.innerHTML = PLAYTIME_WEEK.map(
+        (d) => `<span class="pt-day ${d.today ? "is-today" : ""}" title="${d.day}"><i class="pt-day-bar" style="height: ${Math.round((d.h / 100) * 24)}px"></i></span>`
+      ).join("");
+    }
+  }
+  renderPlaytimePane();
+
+  const paneGameSettings = document.getElementById("pane-game-settings");
+  const panePlaytime = document.getElementById("pane-playtime");
+  const deskTabs = Array.from(document.querySelectorAll("[data-desk-tab]"));
+  deskTabs.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.getAttribute("data-desk-tab");
+      const seg = btn.closest(".seg-control");
+      seg?.querySelectorAll("button").forEach((b) => {
+        const on = b === btn;
+        b.classList.toggle("is-on", on);
+        b.setAttribute("aria-selected", String(on));
+      });
+      positionSegThumb(seg, false);
+      if (paneGameSettings) paneGameSettings.hidden = tab !== "settings";
+      if (panePlaytime) panePlaytime.hidden = tab !== "playtime";
+      if (tab === "settings") {
+        positionSegThumb(document.getElementById("gs-mode-seg"), true);
+        positionSegThumb(document.getElementById("gs-fps-seg"), true);
+      }
+    });
+  });
 
   /* ========================================================================
      8. PITY +10 SANDBOX, TAP-TO-CLAIM CHECK-INS/CODES, MULTI-FRAME PHONE PEEK

@@ -6,7 +6,7 @@
     <title>Halcyon: Wake up to finished gacha dailies</title>
     <meta
       name="description"
-      content="A lightweight Windows hub for Genshin, Star Rail, ZZZ, Endfield, Arknights, and NIKKE with visual routines, live stamina and 5★ pity, daily web check-ins, and 1-click redeem codes."
+      content="A lightweight Windows hub for Genshin, Star Rail, ZZZ, Endfield, Arknights, NIKKE, and Morimens with daily bot automation, visual routines, unified game profiles, pre-launch settings, playtime tracking, and 5★ pity."
     />
     <meta name="theme-color" content="#d6b46a" />
 
@@ -17,22 +17,22 @@
     <meta property="og:title" content="Halcyon: Wake up to finished dailies" />
     <meta
       property="og:description"
-      content="A lightweight Windows hub for 6 gacha games with visual routines, live stamina and 5★ pity, auto web check-ins, 1-click redeem codes, and Discord summaries."
+      content="A lightweight Windows hub for 7 gacha games with daily bot automation, visual routines, unified game profiles & CV build scoring, pre-launch settings, playtime tracking, and 1-click redeem codes."
     />
-    <meta property="og:image" content="https://zequen.github.io/Halcyon/assets/og-card.png" />
+    <meta property="og:image" content="https://zequen.github.io/Halcyon/assets/og-card.png?v=0.2.0" />
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="Halcyon: Wake up to finished dailies. Cozy dark Windows hub for 6 gacha games." />
+    <meta property="og:image:alt" content="Halcyon: Wake up to finished dailies. Cozy dark Windows hub for 7 gacha games." />
 
     <!-- Twitter / X Large Image Card (also enables large banner embed in Discord) -->
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Halcyon: Wake up to finished dailies" />
     <meta
       name="twitter:description"
-      content="Visual routines, live stamina and 5★ pity, daily web check-ins, and 1-click redeem codes in one lightweight Windows hub."
+      content="Daily bot automation, visual routines, unified game profiles, pre-launch settings, playtime tracking, and 1-click redeem codes in one lightweight Windows hub."
     />
-    <meta name="twitter:image" content="https://zequen.github.io/Halcyon/assets/og-card.png" />
+    <meta name="twitter:image" content="https://zequen.github.io/Halcyon/assets/og-card.png?v=0.2.0" />
 
     <link rel="icon" type="image/svg+xml" href="./halcyon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -152,7 +152,7 @@
           <div class="container mobile-menu-body">
             <a href="#games" style="--i: 0">Supported games</a>
             <a href="#routines" style="--i: 1">Visual routine builder</a>
-            <a href="#features" style="--i: 2">Check-ins, codes &amp; pity</a>
+            <a href="#features" style="--i: 2">Profiles, settings &amp; pity</a>
             <a href="#performance" style="--i: 3">Performance</a>
             <a href="#faq" style="--i: 4">FAQ</a>
             <div class="mobile-menu-cta" style="--i: 5">
@@ -194,7 +194,7 @@
 
             <p class="hero-desc hero-stagger" style="--d: 55ms">
               One lightweight Windows hub for your open-source gacha bots, visual routines,
-              live stamina, banner pity, and daily check-ins.
+              unified game profiles, pre-launch settings, banner pity, and daily check-ins.
             </p>
 
             <div class="hero-actions hero-stagger" style="--d: 105ms">
@@ -276,15 +276,16 @@
             <div>
               <h2 id="games-heading" class="section-title">All your worlds, one cozy desk.</h2>
               <p class="section-sub">
-                Pick any game to see what Halcyon automates, tracks, and configures using the
-                open-source community bots you already trust.
+                7 supported games in one hub: 6 automated daily with the open-source community bots
+                you already trust, and all 7 wired with live profiles, pre-launch settings, and
+                local playtime tracking.
               </p>
             </div>
           </div>
 
           <div class="games-browser">
             <div class="game-dock" id="game-grid" role="tablist" aria-label="Supported games">
-              <!-- Rendered by app.js as a tactile 6-game icon dock -->
+              <!-- Rendered by app.js as a tactile 7-game icon dock -->
             </div>
 
             <div class="spotlight-stage" id="game-spotlight" role="tabpanel" aria-live="polite">
@@ -433,14 +434,118 @@
             <div>
               <h2 id="features-heading" class="section-title">Everything you check before logging in.</h2>
               <p class="section-sub">
-                Banner pity, 9 endgame timers, daily web check-ins, livestream redeem codes, and Discord
-                updates live together in one quiet window.
+                Beyond running your dailies, Halcyon replaces juggling HoYoLAB, SKPort, BlaBlaLink,
+                and Enka with unified game profiles, pre-launch settings, local playtime tracking,
+                banner pity, and one-click check-ins.
               </p>
             </div>
           </div>
 
           <div class="companion-chapters">
-            <!-- Chapter 1: 5★ Pity & 9 Endgame Timers -->
+            <!-- Chapter 1: Unified Game Profiles & Build Inspector (v0.2.0) -->
+            <article class="companion-chapter">
+              <div class="chapter-copy">
+                <h3>Unified game profiles &amp; build inspector.</h3>
+                <p>
+                  Stop jumping between HoYoLAB, SKPort, BlaBlaLink, and Enka. Inspect monthly pull
+                  income, automatic Crit Value builds, Arknights recruitment &amp; RIIC drones,
+                  NIKKE squads, Endfield Dijiang crews, and Morimens Keepers in one desktop dossier.
+                </p>
+
+                <div class="seg-control seg-control--lg seg-control--wrap" data-seg="profiles" role="tablist" aria-label="Unified game profile preview">
+                  <span class="seg-thumb" aria-hidden="true"></span>
+                  <button type="button" class="is-on" role="tab" aria-selected="true" data-profile-game="hoyolab">HoYoLAB</button>
+                  <button type="button" role="tab" aria-selected="false" data-profile-game="arknights">Arknights</button>
+                  <button type="button" role="tab" aria-selected="false" data-profile-game="nikke">NIKKE</button>
+                  <button type="button" role="tab" aria-selected="false" data-profile-game="endfield">Endfield</button>
+                  <button type="button" role="tab" aria-selected="false" data-profile-game="morimens">Morimens</button>
+                </div>
+              </div>
+
+              <div class="chapter-stage">
+                <div class="profile-panel" id="profile-panel" aria-live="polite">
+                  <!-- Rendered interactively by app.js -->
+                </div>
+              </div>
+            </article>
+
+            <!-- Chapter 2: Pre-Launch Game Settings & Automatic Playtime Tracking (Reversed) -->
+            <article class="companion-chapter is-reversed">
+              <div class="chapter-copy">
+                <h3>Pre-launch game settings &amp; local playtime tracking.</h3>
+                <p>
+                  Adjust display mode, resolution, audio, language, and per-engine graphics controls
+                  before launching (like Genshin HDR &amp; Global Illumination, 120 FPS + DLSS in Star
+                  Rail, Unlimited FPS in ZZZ, or Frame Gen in Endfield), with JSON preset export and
+                  automatic local playtime tracking across all 7 games.
+                </p>
+
+                <div class="seg-control seg-control--lg" data-seg="desk" role="tablist" aria-label="Pre-launch settings or playtime tracking">
+                  <span class="seg-thumb" aria-hidden="true"></span>
+                  <button type="button" class="is-on" role="tab" aria-selected="true" data-desk-tab="settings">Game settings</button>
+                  <button type="button" role="tab" aria-selected="false" data-desk-tab="playtime">Playtime &amp; launch</button>
+                </div>
+              </div>
+
+              <div class="chapter-stage">
+                <!-- Pre-Launch Game Settings Pane (mirrors Halcyon InGameSettingsTab per-game controls) -->
+                <div class="desk-pane" id="pane-game-settings">
+                  <div class="gs-action-bar">
+                    <div class="gs-reg-wrap">
+                      <img src="./assets/icon-hsr.jpg" alt="" class="gs-game-icon" id="gs-game-icon" />
+                      <select id="gs-game-select" class="wbi-select gs-select" aria-label="Select game for settings preview">
+                        <option value="hsr">Honkai: Star Rail</option>
+                        <option value="genshin">Genshin Impact</option>
+                        <option value="zzz">Zenless Zone Zero</option>
+                        <option value="endfield">Arknights: Endfield</option>
+                        <option value="arknights">Arknights</option>
+                        <option value="morimens">Morimens</option>
+                        <option value="nikke">NIKKE</option>
+                      </select>
+                      <span class="gs-dirty-pill" id="gs-dirty-pill" hidden>Unsaved</span>
+                    </div>
+                    <div class="gs-action-btns">
+                      <button type="button" class="gs-ghost-btn" id="gs-export-btn">Export</button>
+                      <button type="button" class="gs-apply-btn" id="gs-apply-btn" disabled>Apply settings</button>
+                    </div>
+                  </div>
+
+                  <div class="gs-reg-bar">
+                    <span class="gs-reg-path mono" id="gs-reg-path">HKCU\Software\Cognosphere\Star Rail</span>
+                    <span class="gs-scope-badge" id="gs-scope-badge">12 graphics + DLSS</span>
+                  </div>
+
+                  <div class="gs-grid" id="gs-dynamic-grid">
+                    <!-- Rendered per game by app.js to match InGameSettingsTab.tsx -->
+                  </div>
+
+                  <div class="gs-foot">
+                    <span class="mono gs-args" id="gs-args-preview">-popupwindow -screen-width 2560 -screen-height 1440</span>
+                    <span class="gs-foot-note" id="gs-foot-note">Master/BGM/SFX/Voice · JP / EN</span>
+                  </div>
+                </div>
+
+                <!-- Automatic Local Playtime & 1-Click Play Pane (mirrors Halcyon GameDetailView Hero) -->
+                <div class="desk-pane" id="pane-playtime" hidden>
+                  <div class="pt-hero" id="pt-hero">
+                    <!-- Populated by app.js to mirror Halcyon's GameDetailView header + telemetry strip -->
+                  </div>
+
+                  <div class="pt-list" id="pt-list">
+                    <!-- Populated interactively by app.js -->
+                  </div>
+
+                  <div class="pt-history">
+                    <span class="pt-history-label">Daily session history (7d · 18h 42m total)</span>
+                    <div class="pt-bars" id="pt-bars" aria-label="7-day playtime history">
+                      <!-- Populated by app.js -->
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            <!-- Chapter 3: 5★ Pity & 9 Endgame Timers -->
             <article class="companion-chapter">
               <div class="chapter-copy">
                 <h3>Never lose track of your pulls or endgame resets.</h3>
@@ -464,7 +569,7 @@
               </div>
             </article>
 
-            <!-- Chapter 2: Daily Web Check-ins & 1-Click Redeem Codes (Reversed on desktop) -->
+            <!-- Chapter 4: Daily Web Check-ins & 1-Click Redeem Codes (Reversed on desktop) -->
             <article class="companion-chapter is-reversed">
               <div class="chapter-copy">
                 <h3>Claim web logins &amp; livestream codes in one click.</h3>
@@ -509,7 +614,7 @@
               </div>
             </article>
 
-            <!-- Chapter 3: Discord Completion Cards & Private Tailscale Phone Peek -->
+            <!-- Chapter 5: Discord Completion Cards & Private Tailscale Phone Peek -->
             <article class="companion-chapter">
               <div class="chapter-copy">
                 <h3>Wake up to a clean summary, or peek from your phone.</h3>
@@ -585,19 +690,19 @@
             <div>
               <h2 id="perf-heading" class="section-title">Stays completely out of your way.</h2>
               <p class="section-sub">
-                Built natively in Rust with zero bundled Chromium browser, zero idle RAM or
-                CPU drain when closed, and only one community bot running at a time.
+                Built natively in Rust with zero bundled Chromium browser, a light tray footprint
+                (~33 MB in tray, 0 MB when closed), and only one community bot running at a time.
               </p>
             </div>
           </div>
 
           <div class="perf-bars-grid" id="perf-bars">
-            <!-- Metric 1: Disk Storage -->
+            <!-- Metric 1: Hub Overhead -->
             <div class="perf-bar-block" style="--col-d: 0ms">
               <div class="perf-bar-head">
-                <span class="perf-hero-stat tabular" data-count-to="9.5" data-count-suffix=" MB">9.5 MB</span>
-                <span class="perf-bar-title">Installer &amp; disk storage</span>
-                <span class="perf-bar-unit">Compact native setup footprint</span>
+                <span class="perf-hero-stat tabular" data-count-to="10.8" data-count-suffix=" MB">10.8 MB</span>
+                <span class="perf-bar-title">Hub overhead (no Chromium)</span>
+                <span class="perf-bar-unit">App size only, excl. games &amp; bots</span>
               </div>
               <div class="perf-track-list">
                 <div class="perf-track-row is-halcyon" style="--row-d: 0ms">
@@ -606,21 +711,21 @@
                       <svg width="16" height="16" viewBox="0 0 32 32" aria-hidden="true"><use href="#halcyon-mark" /></svg>
                       <span>Halcyon</span>
                     </span>
-                    <span class="tabular">9.5 MB setup · 14.4 MB app</span>
+                    <span class="tabular">10.8 MB setup · 16.5 MB app</span>
                   </div>
-                  <div class="perf-track"><i style="--pct: 0.04"></i></div>
+                  <div class="perf-track"><i style="--pct: 0.06"></i></div>
                 </div>
                 <div class="perf-track-row" style="--row-d: 55ms">
                   <div class="perf-track-meta">
-                    <span>HoYoPlay launcher</span>
-                    <span class="tabular">~300 MB (1 GB min)</span>
+                    <span>Electron hubs</span>
+                    <span class="tabular">~180 to 350 MB</span>
                   </div>
-                  <div class="perf-track"><i style="--pct: 0.34"></i></div>
+                  <div class="perf-track"><i style="--pct: 0.72"></i></div>
                 </div>
                 <div class="perf-track-row" style="--row-d: 105ms">
                   <div class="perf-track-meta">
-                    <span>6 standalone bots</span>
-                    <span class="tabular">~8.6 GB disk*</span>
+                    <span>HoYoPlay launcher</span>
+                    <span class="tabular">~300 MB (1 GB min)</span>
                   </div>
                   <div class="perf-track"><i style="--pct: 1"></i></div>
                 </div>
@@ -630,9 +735,9 @@
             <!-- Metric 2: Memory (RAM) -->
             <div class="perf-bar-block" style="--col-d: 90ms">
               <div class="perf-bar-head">
-                <span class="perf-hero-stat tabular">0 MB</span>
-                <span class="perf-bar-title">Idle background memory</span>
-                <span class="perf-bar-unit">RAM usage when closed</span>
+                <span class="perf-hero-stat tabular">~33 MB</span>
+                <span class="perf-bar-title">Tray &amp; idle memory</span>
+                <span class="perf-bar-unit">Rust tray daemon (0 MB closed)</span>
               </div>
               <div class="perf-track-list">
                 <div class="perf-track-row is-halcyon" style="--row-d: 0ms">
@@ -641,23 +746,23 @@
                       <svg width="16" height="16" viewBox="0 0 32 32" aria-hidden="true"><use href="#halcyon-mark" /></svg>
                       <span>Halcyon</span>
                     </span>
-                    <span class="tabular">0 MB (Task Scheduler)</span>
+                    <span class="tabular">~33 MB tray · 0 MB closed</span>
                   </div>
-                  <div class="perf-track"><i style="--pct: 0.02"></i></div>
+                  <div class="perf-track"><i style="--pct: 0.14"></i></div>
                 </div>
                 <div class="perf-track-row" style="--row-d: 55ms">
                   <div class="perf-track-meta">
                     <span>HoYoPlay (tray)</span>
                     <span class="tabular">~60 to 200+ MB</span>
                   </div>
-                  <div class="perf-track"><i style="--pct: 0.56"></i></div>
+                  <div class="perf-track"><i style="--pct: 0.62"></i></div>
                 </div>
                 <div class="perf-track-row" style="--row-d: 105ms">
                   <div class="perf-track-meta">
-                    <span>Open bot GUIs</span>
-                    <span class="tabular">WPF + Qt + Electron</span>
+                    <span>Electron hubs</span>
+                    <span class="tabular">~150 to 350+ MB</span>
                   </div>
-                  <div class="perf-track"><i style="--pct: 0.92"></i></div>
+                  <div class="perf-track"><i style="--pct: 0.94"></i></div>
                 </div>
               </div>
             </div>
@@ -665,9 +770,9 @@
             <!-- Metric 3: CPU & Background Services -->
             <div class="perf-bar-block" style="--col-d: 170ms">
               <div class="perf-bar-head">
-                <span class="perf-hero-stat tabular">0%</span>
-                <span class="perf-bar-title">Background CPU &amp; services</span>
-                <span class="perf-bar-unit">Idle CPU load &amp; daemons</span>
+                <span class="perf-hero-stat tabular">~0%</span>
+                <span class="perf-bar-title">Idle background CPU</span>
+                <span class="perf-bar-unit">Tray polls &amp; sequential runs</span>
               </div>
               <div class="perf-track-list">
                 <div class="perf-track-row is-halcyon" style="--row-d: 0ms">
@@ -676,9 +781,9 @@
                       <svg width="16" height="16" viewBox="0 0 32 32" aria-hidden="true"><use href="#halcyon-mark" /></svg>
                       <span>Halcyon</span>
                     </span>
-                    <span class="tabular">0 services · 1 bot at a time</span>
+                    <span class="tabular">~0% idle · 1 bot at a time</span>
                   </div>
-                  <div class="perf-track"><i style="--pct: 0.02"></i></div>
+                  <div class="perf-track"><i style="--pct: 0.04"></i></div>
                 </div>
                 <div class="perf-track-row" style="--row-d: 55ms">
                   <div class="perf-track-meta">
@@ -689,17 +794,17 @@
                 </div>
                 <div class="perf-track-row" style="--row-d: 105ms">
                   <div class="perf-track-meta">
-                    <span>Manual multi-bot</span>
-                    <span class="tabular">Up to 6 updaters</span>
+                    <span>Open bot GUIs</span>
+                    <span class="tabular">WPF + Qt + Electron</span>
                   </div>
-                  <div class="perf-track"><i style="--pct: 0.86"></i></div>
+                  <div class="perf-track"><i style="--pct: 0.88"></i></div>
                 </div>
               </div>
             </div>
           </div>
 
           <p class="perf-footnote">
-            * Halcyon is a 9.5 MB native Windows hub written in Rust that runs whichever community bots you enable sequentially rather than replacing their disk space.
+            * Measures Halcyon's own native Rust desktop hub footprint (uses Windows WebView2 instead of bundling Chromium). Your games, launchers, and whichever optional community bots you enable stay in their own folders.
             <a
               href="#performance"
               data-release-role="repo"
@@ -803,9 +908,10 @@
               <div class="faq-panel" inert>
                 <div class="faq-panel-inner">
                   <p>
-                    Yes! Pick only the games you play during setup (and hide or add games anytime). Even if you only
-                    play Genshin or Star Rail, you still get the searchable domain picker, visual routine builder,
-                    live stamina &amp; pity tracking, auto check-ins, and 1-click redeem codes.
+                    Yes! Pick only the games you play during setup (and hide or add any of the 7 supported
+                    titles anytime). Even if you only play one game, or a profile-tracked title like Morimens,
+                    you still get unified game profiles, pre-launch game settings, local playtime tracking,
+                    visual routines, live stamina &amp; pity, auto check-ins, and 1-click redeem codes.
                   </p>
                 </div>
               </div>
@@ -819,9 +925,11 @@
               <div class="faq-panel" inert>
                 <div class="faq-panel-inner">
                   <p>
-                    Halcyon checks for bot updates automatically, snaps a completion screenshot when a run ends, and
-                    writes a crash-safe backup before any routine override so your original bot config restores cleanly
-                    even after a reboot. If any game fails, scheduled PC sleep/shutdown is automatically canceled.
+                    Halcyon checks for Halcyon and community bot updates automatically with auto-translated
+                    English release notes so you can see upstream changelogs at a glance. It also snaps a
+                    completion screenshot when a run ends, writes a crash-safe backup before any routine
+                    override so your original bot config restores cleanly after a reboot, and automatically
+                    cancels scheduled PC sleep or shutdown if any game fails.
                   </p>
                 </div>
               </div>
@@ -882,8 +990,8 @@
             <span
               data-release-meta
               data-released-text="Halcyon v0.2.0 · 10.8 MB NSIS Installer · Windows 10 / 11 (x64) · AGPL-3.0"
-              data-unreleased-text="Unreleased preview · 9.5 MB NSIS Installer · Windows 10 / 11 (x64) · AGPL-3.0"
-            >Unreleased preview · 9.5 MB NSIS Installer · Windows 10 / 11 (x64) · AGPL-3.0</span>
+              data-unreleased-text="Unreleased preview · 10.8 MB NSIS Installer · Windows 10 / 11 (x64) · AGPL-3.0"
+            >Unreleased preview · 10.8 MB NSIS Installer · Windows 10 / 11 (x64) · AGPL-3.0</span>
             <a
               class="download-meta-link"
               href="#download"
@@ -908,7 +1016,7 @@
             </a>
             <p>
               A calm, open-source Windows hub for everyday gacha players. Not affiliated with HoYoverse,
-              Hypergryph, Gryphline, or Shift Up.
+              Hypergryph, Gryphline, Shift Up, or B.I.A.V. Studio.
             </p>
           </div>
 
