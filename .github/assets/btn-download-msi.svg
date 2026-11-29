@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="246" height="54" viewBox="0 0 246 54" fill="none" role="img" aria-label="MSI Installer (.msi) — v0.2.1 · Windows x64 · 12.3 MB">
+  <defs>
+    <linearGradient id="darkBg" x1="0" y1="0" x2="0" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#24212a"/>
+      <stop offset="100%" stop-color="#19171e"/>
+    </linearGradient>
+    <linearGradient id="darkBorder" x1="0" y1="0" x2="0" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff8eb" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#fff8eb" stop-opacity="0.07"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.75" y="0.75" width="244.5" height="52.5" rx="11" fill="url(#darkBg)" stroke="url(#darkBorder)" stroke-width="1.5"/>
+  <g transform="translate(19, 16)" stroke="#c5beb4" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M11 2.2l7.5 4.2v8.8L11 19.4l-7.5-4.2V6.4L11 2.2z"/>
+    <path d="M11 19.4v-8.8"/>
+    <path d="M18.5 6.4L11 10.6 3.5 6.4"/>
+  </g>
+  <text x="52" y="24.5" fill="#ece7df" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="650" letter-spacing="-0.2">MSI Installer (.msi)</text>
+  <text x="52" y="40.5" fill="#9e9890" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500">v0.2.1 · Windows x64 · 12.3 MB</text>
+</svg>

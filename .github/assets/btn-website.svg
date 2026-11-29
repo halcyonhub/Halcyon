@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="214" height="54" viewBox="0 0 214 54" fill="none" role="img" aria-label="Live Preview — zequen.github.io">
+  <defs>
+    <linearGradient id="siteBg" x1="0" y1="0" x2="0" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#24212a"/>
+      <stop offset="100%" stop-color="#19171e"/>
+    </linearGradient>
+    <linearGradient id="siteBorder" x1="0" y1="0" x2="0" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff8eb" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#fff8eb" stop-opacity="0.07"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.75" y="0.75" width="212.5" height="52.5" rx="11" fill="url(#siteBg)" stroke="url(#siteBorder)" stroke-width="1.5"/>
+  <g transform="translate(19, 16)" stroke="#c5beb4" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="11" cy="11" r="8.2"/>
+    <path d="M3.2 11h15.6"/>
+    <path d="M11 2.8a12.5 12.5 0 0 1 3.3 8.2A12.5 12.5 0 0 1 11 19.2a12.5 12.5 0 0 1-3.3-8.2A12.5 12.5 0 0 1 11 2.8z"/>
+  </g>
+  <text x="52" y="24.5" fill="#ece7df" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="650" letter-spacing="-0.2">Live Preview</text>
+  <text x="52" y="40.5" fill="#9e9890" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500">zequen.github.io</text>
+</svg>

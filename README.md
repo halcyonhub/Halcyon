@@ -1,15 +1,11 @@
 <div align="center">
-  <img src="./public/halcyon.svg" alt="Halcyon Logo" width="84" height="84" />
-  <h1>Halcyon</h1>
-  <p><strong>Wake up to finished dailies.</strong></p>
-  <p>
-    A lightweight, native Windows hub for automated gacha dailies, visual routines,
-    unified game profiles, pre-launch settings, banner pity, and private phone control.
-  </p>
+  <a href="https://zequen.github.io/Halcyon/">
+    <img src="./.github/assets/hero-showcase.png" alt="Halcyon — Native Windows hub for gacha dailies, visual routines, unified profiles, and live telemetry" width="900" />
+  </a>
 
   <p>
     <a href="https://github.com/zequen/Halcyon/releases/latest">
-      <img src="https://img.shields.io/badge/release-v0.2.1-d6b46a?style=flat-square&labelColor=1e1c22" alt="Release v0.2.1" />
+      <img src="https://img.shields.io/badge/release-v0.2.1-d7d0c5?style=flat-square&labelColor=1e1c22" alt="Release v0.2.1" />
     </a>
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-7E97B8?style=flat-square&labelColor=1e1c22" alt="Windows 10/11" />
     <a href="./docs/PERFORMANCE.md">
@@ -24,7 +20,7 @@
   </p>
 
   <p>
-    <a href="#at-a-glance">Overview</a> ·
+    <a href="#why-halcyon">Why Halcyon</a> ·
     <a href="#supported-games">Supported Games</a> ·
     <a href="#features">Features</a> ·
     <a href="#native-footprint">Footprint</a> ·
@@ -33,30 +29,17 @@
     <a href="#security--privacy">Security</a> ·
     <a href="#building-from-source">Development</a>
   </p>
-
-  <br />
-
-  <a href="https://zequen.github.io/Halcyon/">
-    <img src="./.github/assets/hero-showcase.png" alt="Halcyon — Overview Dashboard, Visual Routine Builder, and Unified Game Profiles" width="880" />
-  </a>
-  <p>
-    <sub>
-      Built with <strong>Tauri v2</strong>, <strong>Rust</strong>, and <strong>React 19</strong> ·
-      <a href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.2.1_x64-setup.exe">Download Setup (.exe)</a> ·
-      <a href="https://zequen.github.io/Halcyon/">Explore interactive preview</a>
-    </sub>
-  </p>
 </div>
 
 ---
 
-## At a Glance
+## Why Halcyon?
 
-**Halcyon** unifies your community automation bots, live account telemetry, character build dossiers, pre-launch game settings, and Windows scheduling into one calm desktop app — with zero bundled Chromium and no cloud backend.
+Named after the calm days when the sea is still, **Halcyon** replaces scattered bot folders, brittle Task Scheduler scripts, and a pile of companion apps with a single, quiet **11.1 MB native Windows hub** built with **Tauri v2**, **Rust**, and **React 19** — zero bundled Chromium and no cloud backend.
 
 | Automate | Inspect | Tune & Launch | Monitor Anywhere |
 | :--- | :--- | :--- | :--- |
-| Chain **6 community bots** sequentially on a visual node canvas with live stamina conditions, per-routine overrides, and safe PC sleep. | View **7 unified game profiles**, Crit Value (CV) build scoring, monthly pull ledgers, **9 endgame timers**, and local 5★ pity. | Adjust display, FPS caps, DLSS/HDR, audio, and languages before launching, with automatic **playtime tracking** across all 7 games. | Control runs and peek your PC screen from your phone over private **Tailscale HTTPS**, or wake up to rich **Discord webhook** summaries. |
+| Chain **6 community bots** sequentially on a visual node canvas with live stamina conditions, per-routine overrides, and safe PC sleep. | View **7 unified game profiles**, Crit Value (CV) build scoring, monthly pull ledgers, **9 endgame timers**, and local 5★ pity. | Adjust display, FPS caps, DLSS/HDR, audio, and languages before launching, with automatic **playtime tracking** across all 7 games. | Control runs and peek your PC screen from your phone over private **Tailscale HTTPS**, or receive rich **Discord webhook** summaries. |
 
 ---
 
@@ -87,7 +70,7 @@ Build multi-game daily and weekly schedules on an interactive node canvas withou
 <p align="center">
   <img src="./.github/assets/feature-routines.png" alt="Halcyon Visual Routine Builder chaining 6 games with per-node overrides and end actions" width="860" />
   <br />
-  <sub><em>Chain 6 automation bots sequentially with per-node config overrides, live stamina branches, dry-run path testing, and automatic shutdown/close actions.</em></sub>
+  <sub><em>Chain 6 automation bots sequentially with per-node config overrides, live stamina branches, dry-run path testing, and automatic close/sleep actions.</em></sub>
 </p>
 
 - **4 Node Types** — wire **Trigger** (`Manual`, `Schedule` by time & weekdays, or `At Windows sign-in`), **Condition** (local weekday, bot detected/ready, or live **Stamina / Sanity** across Genshin, Star Rail, ZZZ, Endfield, and Arknights), **Game**, and **End Action** (`Close all`, `Leave last open`, `Lock PC`, `Sleep PC`, or `Shut down PC` with a 30-second cancelable countdown that skips automatically on failure).
@@ -118,7 +101,7 @@ Replace hopping between HoYoLAB, SKPort, BlaBlaLink, Enka, and Eremora with cohe
 
 </details>
 
-### Live Telemetry, Endgame, Pity & Rewards
+### Overview Dashboard, Live Telemetry & Rewards
 
 <p align="center">
   <img src="./.github/assets/feature-overview.png" alt="Halcyon customizable 6-column Overview dashboard with all 7 games, Quick routines, and Server resets" width="860" />
@@ -128,37 +111,33 @@ Replace hopping between HoYoLAB, SKPort, BlaBlaLink, Enka, and Eremora with cohe
 
 - **Customizable 6-Column Overview Grid** — drag and resize from **19 widgets** (all 7 game cards with dithered Braille art, Stamina/Resin/Sanity, Endgame & Resets, Daily Web Check-ins, Redeem Codes, Banner Pity, Quick Routines, Server Reset Odometers, Today's Completion, Bot Health, Latest Captures, Recent Runs, and Farming Checklist).
 - **9 Live Endgame Trackers** — tracks clear progress and exact reset countdowns for *Spiral Abyss*, *Imaginarium Theater*, *Stygian Onslaught*, *Memory of Chaos*, *Pure Fiction*, *Apocalyptic Shadow*, *Shiyu Defense*, *Deadly Assault*, and *Arknights Weekly Annihilation*.
-- **Auto & 1-Click Web Check-ins** — claim HoYoLAB and SKPort daily attendance automatically once per day or with one click.
-- **1-Click Redeem Codes** — fetches active promo and livestream codes for Genshin, Star Rail, and ZZZ with rate-limited **Redeem all** plus a custom code input.
+- **Auto & 1-Click Web Check-ins + Redeem Codes** — claim HoYoLAB and SKPort daily attendance automatically once per day, and redeem active Genshin, Star Rail, and ZZZ livestream/promo codes with rate-limited **Redeem all**.
 - **Local 5★ / S-Rank Pity Counter** — safely reads a temp copy of each HoYo game's local Chromium `webCaches` to compute 5★/4★ pity, 50/50 vs. Guaranteed status, average pity, and pull history cached locally for desktop and mobile.
 
-### Pre-Launch Game Settings & Playtime Tracking
+### Pre-Launch Settings, Playtime & Discord Alerts
 
-<p align="center">
-  <img src="./.github/assets/feature-settings.png" alt="Halcyon Pre-Launch Game Settings reading and writing native Windows Registry graphics controls" width="860" />
-  <br />
-  <sub><em>Configure display mode, resolution, FPS caps, HDR, and per-engine graphics via native Windows Registry FFI before launching — with inline playtime tracking.</em></sub>
-</p>
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="./.github/assets/feature-settings.png" alt="Halcyon Pre-Launch Game Settings reading and writing native Windows Registry graphics controls" />
+      <br />
+      <sub><strong>Pre-Launch Game Settings &amp; Playtime</strong> — edit display, FPS caps, HDR/DLSS, and graphics via native Windows Registry FFI before launching.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="./.github/assets/feature-discord.png" alt="Halcyon Discord Webhook Settings with Braille-masked SecretField and 1:1 Live Discord embed preview" />
+      <br />
+      <sub><strong>Discord Webhooks &amp; Live Preview</strong> — 5 structured embeds, completion captures, Braille-masked secrets, and anti-annoyance quiet hours.</sub>
+    </td>
+  </tr>
+</table>
 
-- **Native Windows Registry FFI & Config Sync** — edit display mode, resolution, FPS caps, audio mix, text/voice languages, custom CLI arguments, and per-engine graphics *before* opening a game via native Windows Registry FFI (and `z1_use.cfg` for Morimens), with JSON preset export/import and zero external process spawns:
+- **Native Windows Registry FFI & Config Sync** — tune display mode, resolution, FPS caps, audio mix, languages, CLI flags, and per-engine graphics *before* opening a game via native Windows Registry FFI (and `z1_use.cfg` for Morimens), with JSON preset export/import:
   - *Genshin:* HDR, Gamma, Render Scale, Global Illumination, Volumetric Fog, 15 text / 4 audio languages
-  - *Star Rail:* 120 FPS, NVIDIA DLSS, 11 graphics quality controls
-  - *ZZZ:* Unlimited FPS & full graphics controls
+  - *Star Rail:* 120 FPS, NVIDIA DLSS, 11 graphics quality controls · *ZZZ:* Unlimited FPS & full graphics controls
   - *Endfield:* 120 FPS, Frame Generation, quality presets, controller motion aiming & adaptive triggers
-  - *Arknights:* 120 FPS, Performance Rate, AA & Bloom
-  - *Morimens:* Graphic quality (`z1_use.cfg`) & 15 text languages · *NIKKE:* Display & custom CLI args
+  - *Arknights:* 120 FPS, Performance Rate, AA & Bloom · *Morimens:* Graphic quality (`z1_use.cfg`) & 15 text languages · *NIKKE:* Display & custom CLI args
 - **Automatic Local Playtime Tracking** — tracks active session clock, today's time, 7-day history, total hours, and session count across all 7 games with 1-click **Play** and **Stop**.
-
-### Discord Integrations, Setup & Reliability
-
-<p align="center">
-  <img src="./.github/assets/feature-discord.png" alt="Halcyon Discord Webhook Settings with Braille-masked SecretField and 1:1 Live Discord embed preview" width="760" />
-  <br />
-  <sub><em>1:1 Live Discord webhook preview across all 5 embed templates, Braille-masked secret fields, circular Halcyon avatar sync, and quiet-hours controls.</em></sub>
-</p>
-
-- **Discord Rich Presence** — local Discord IPC presence for all 7 games with optional per-game Discord Application IDs.
-- **Redesigned Discord Webhooks** — 5 structured embeds (*Daily run*, *Routine timeline*, *Failure*, *Stamina watch/digest*, and *Reset radar*) with attached completion screenshots, circular Halcyon avatar sync, and a live 1:1 Settings preview.
+- **Discord Rich Presence & Webhooks** — local Discord IPC presence across all 7 games plus 5 structured webhook embeds (*Daily run*, *Routine timeline*, *Failure*, *Stamina watch/digest*, *Reset radar*) with attached completion screenshots, circular avatar sync, and a 1:1 Settings preview.
 
 <details>
 <summary><strong>Anti-annoyance webhook controls, guided setup & maintenance tools</strong></summary>
@@ -189,7 +168,21 @@ Built natively in Rust (`lto = true`, `strip = true`, `opt-level = 3`) using Win
 
 ## Quick Start
 
-1. Download **[`Halcyon_0.2.1_x64-setup.exe`](https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.2.1_x64-setup.exe)** *(recommended, 11.1 MB)* or **[`Halcyon_0.2.1_x64_en-US.msi`](https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.2.1_x64_en-US.msi)** *(12.3 MB)* from [GitHub Releases](https://github.com/zequen/Halcyon/releases/latest).
+<p align="center">
+  <a href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.2.1_x64-setup.exe">
+    <img src="./.github/assets/btn-download-exe.svg" alt="Download Setup (.exe) — v0.2.1 · Windows x64 · 11.1 MB" />
+  </a>
+  &nbsp;
+  <a href="https://github.com/zequen/Halcyon/releases/latest/download/Halcyon_0.2.1_x64_en-US.msi">
+    <img src="./.github/assets/btn-download-msi.svg" alt="MSI Installer (.msi) — v0.2.1 · Windows x64 · 12.3 MB" />
+  </a>
+  &nbsp;
+  <a href="https://zequen.github.io/Halcyon/">
+    <img src="./.github/assets/btn-website.svg" alt="Live Preview — zequen.github.io" />
+  </a>
+</p>
+
+1. Download **`Halcyon_0.2.1_x64-setup.exe`** *(recommended)* or **`Halcyon_0.2.1_x64_en-US.msi`** above (or browse [all GitHub Releases](https://github.com/zequen/Halcyon/releases)).
 2. Run the installer and launch **Halcyon**.
 3. Follow the **Onboarding Wizard** to pick your games, auto-detect existing installs or download missing bots in 1 click, and choose your daily schedule.
 4. *(Optional)* Open **Settings → Game accounts** to link HoYoLAB, SKPort, Yostar Passport, BlaBlaLink, or your Morimens Eremora UID for live stamina, profiles, endgame timers, check-ins, and redeem codes.
