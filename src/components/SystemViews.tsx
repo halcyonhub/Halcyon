@@ -1250,11 +1250,11 @@ export function UpdatesView({
 
         {/* Halcyon App status card (expandable patch notes just like bot cards) */}
         {(() => {
-          const halcyonVersion = halcyonUpdate?.current_version ?? "0.2.0";
+          const halcyonVersion = halcyonUpdate?.current_version ?? "0.2.1";
           const halcyonLatest = halcyonUpdate?.latest_version ?? halcyonVersion;
           const halcyonNotes =
             halcyonUpdate?.release_notes ||
-            "### Highlights\n- **Rich Game Profiles Across All 7 Games** — HoYoLAB ledgers, previous endgame cycles, Crit Value scoring, Arknights base/recruitment/depot, NIKKE currencies/overclock/costumes, Endfield Dijiang crew & exploration, and Morimens Keeper dossiers.\n- **Playtime Tracking & Cozy Dark Polish** — Local playtime tracking, smooth compositor-only motion, aligned sidebar footer, and streamlined Cozy Dark-only styling.";
+            "### Highlights\n- **Redesigned Halcyon Brand Mark** — New 1-bit Bayer Grand Ring Macro logo across the desktop app, icons, website, and Discord webhook avatar.\n- **Discord Webhook Overhaul** — Redesigned all 5 embeds with circular avatar sync, cooldowns, digest batching, quiet hours, `@silent`, compact mode, per-game mutes, and a 1:1 live Settings preview.\n- **Zero-Scroll Onboarding & Secret Fields** — Streamlined Onboarding Steps 2 & 3, fixed Morimens verification, added Braille cipher `SecretField` inputs, and polished Settings transitions.";
           const halcyonExpanded =
             "__halcyon__" in expandedCards
               ? expandedCards["__halcyon__"]

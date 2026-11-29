@@ -2021,14 +2021,13 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.2.0";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.2.1";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Rich Game Profiles Across All 7 Games** — Dedicated Profile tabs with per-game dossiers, atmospheric backdrops, circular HoYoLAB avatars, and distinct underline sub-navigation (`Summary`, `Roster`/`Crew`/`Agents`, `World & TCG`, `Universe`, `Base & Recruit`, `Depot`).
-- **HoYoLAB Deep Data (GI · HSR · ZZZ)** — Monthly currency ledgers with source breakdown bars and pull estimates, Current vs. Previous endgame cycle comparison, Genius Invokation TCG, Simulated & Divergent Universe, Hollow Zero / Lost Void, and computed per-piece & total **Crit Value (CV)** build ratings.
-- **Arknights, NIKKE & Endfield Deep Integration** — Live Arknights recruitment timers & rare tag highlights, RIIC Base & Mastery training monitor, full searchable roster with resolved module/skin names, and Depot warehouse; NIKKE currencies, Sim Room Overclock, pinned squad, resolved costumes, Manufacturer Recycling Rooms, formatted campaign stages, and lazy-loaded details for all roster units; Endfield Dijiang per-room crew portraits and per-zone exploration breakdowns.
-- **Morimens Support** — Link your Eremora UID to view your Keeper dossier, Awakener showcase, Enlightenment builds, skill decks, and D-Zone / Phantasmal Dive challenge history.
-- **Playtime Tracking & Cozy Dark Polish** — Local playtime tracking per game, compositor-only motion with reduced-motion parity, aligned sidebar footer, and streamlined Cozy Dark-only visual system (alpha light mode removed)."#;
+- **Redesigned Halcyon Brand Mark** — New 1-bit Bayer Grand Ring Macro logo across the desktop app, Windows/installer icons, website, and Discord webhook avatar.
+- **Discord Webhook Overhaul** — Redesigned all 5 embeds (Daily run, Routine timeline, Failure, Stamina watch/digest, Reset radar) with circular Halcyon avatar sync, anti-annoyance controls (cooldown, digest batching, quiet hours, `@silent`, compact mode, per-game mutes), and a live 1:1 Settings preview with per-type test buttons.
+- **Zero-Scroll Onboarding & Morimens Fix** — Streamlined Onboarding Steps 2 & 3 into zero-scroll layouts with pre-enabled essentials (including elevated Windows autostart) and fixed Morimens account verification.
+- **Braille Cipher Secret Fields & Settings Polish** — Added a `SecretField` Braille veil for webhook URLs, tokens, and cookies, plus smoother Settings pane/accordion transitions, a unified `Important` autostart callout, and circular profile loading skeletons."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HalcyonUpdateInfo {
