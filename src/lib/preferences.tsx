@@ -22,6 +22,7 @@ export interface AppPreferences {
   // Discord Rich Presence & Stamina Alerts
   discordRpcEnabled: boolean;
   discordRpcShowGame: boolean;
+  discordRpcShowAccountDetails: boolean;
   discordRpcShowIdle: boolean;
   discordRpcClientId: string;
   discordRpcGameClientIds?: Partial<Record<string, string>>;
@@ -61,7 +62,8 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
 
   discordRpcEnabled: true,
   discordRpcShowGame: true,
-  discordRpcShowIdle: true,
+  discordRpcShowAccountDetails: false,
+  discordRpcShowIdle: false,
   discordRpcClientId: "",
   staminaAlertsEnabled: false,
   staminaAlertThresholdPct: 90,

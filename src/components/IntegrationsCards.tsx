@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Copy,
+  Gamepad2,
   Globe,
   Image as ImageIcon,
   Link2,
@@ -19,6 +20,8 @@ import {
 import { toast } from "sonner";
 import discordAvatarImg from "../assets/discord-avatar.png";
 import {
+  DISCORD_RPC_APPS,
+  DISCORD_RPC_GAME_ASSETS,
   getRemoteAccessStatus,
   getWebhookConfig,
   saveWebhookConfig,
@@ -29,7 +32,7 @@ import {
   type WebhookConfig,
   type WebhookPreviewKind,
 } from "../lib/tauri";
-import { GAMES, cn, type GameId } from "../lib/utils";
+import { GAME_LIST, GAMES, cn, type GameId } from "../lib/utils";
 import { SegmentedControl } from "./SegmentedControl";
 import { SecretField } from "./SecretField";
 
@@ -1246,6 +1249,292 @@ export function DiscordWebhookCard() {
         </div>
       </div>
     </section>
+  );
+}
+
+/* ===========================
+   DISCORD RICH PRESENCE LIVE PREVIEW
+=========================== */
+
+type RpcPreviewMode = "automating" | "playing" | "idle";
+
+const RPC_PREVIEW_MODES: Array<{ id: RpcPreviewMode; label: string }> = [
+  { id: "automating", label: "Automating" },
+  { id: "playing", label: "Playing" },
+  { id: "idle", label: "Idle" },
+];
+
+export function DiscordRpcPreview({
+  enabled,
+  showGame,
+  showAccountDetails,
+  showIdle,
+}: {
+  enabled: boolean;
+  showGame: boolean;
+  showAccountDetails: boolean;
+  showIdle: boolean;
+}) {
+  const [mode, setMode] = useState<RpcPreviewMode>("automating");
+  const [selectedGame, setSelectedGame] = useState<GameId>("GenshinImpact");
+  const [imgFailedFor, setImgFailedFor] = useState<string | null>(null);
+
+  const selectableGames =
+    mode === "automating"
+      ? GAME_LIST.filter((g) => !g.launcherOnly)
+      : GAME_LIST;
+
+  const activeGameId: GameId =
+    mode === "automating" && GAMES[selectedGame].launcherOnly
+      ? "GenshinImpact"
+      : selectedGame;
+  const meta = GAMES[activeGameId];
+  const usesSharedHalcyonApp =
+    (DISCORD_RPC_APPS[activeGameId] as string) === DISCORD_RPC_APPS.Halcyon;
+  const discordAppName: Record<GameId, string> = {
+    GenshinImpact: "Genshin Impact",
+    StarRail: "Honkai Star Rail",
+    ZenlessZoneZero: "Zenless Zone Zero",
+    Endfield: "Arknights Endfield",
+    Arknights: "Arknights",
+    Nikke: "Goddess of Victory NIKKE",
+    Morimens: "Morimens",
+  };
+  const sampleAccountOverlay: Record<
+    GameId,
+    { identity: string; hasProfileButton: boolean }
+  > = {
+    GenshinImpact: {
+      identity: "Traveler · AR 60",
+      hasProfileButton: true,
+    },
+    StarRail: {
+      identity: "Trailblazer · TL 70",
+      hasProfileButton: true,
+    },
+    ZenlessZoneZero: {
+      identity: "Proxy · IK 60",
+      hasProfileButton: true,
+    },
+    Endfield: {
+      identity: "Endministrator · Lv. 45",
+      hasProfileButton: false,
+    },
+    Arknights: {
+      identity: "Dr. Kal'tsit · Lv. 120",
+      hasProfileButton: false,
+    },
+    Nikke: {
+      identity: "Commander · Lv. 320",
+      hasProfileButton: false,
+    },
+    Morimens: {
+      identity: "Keeper · Lv. 65",
+      hasProfileButton: true,
+    },
+  };
+
+  // Determine whether this state would actually be visible on Discord with current toggles
+  const isHidden =
+    !enabled ||
+    (mode === "idle" && !showIdle) ||
+    (mode === "playing" && !showGame && !showIdle);
+
+  // Mirror exact fields from App.tsx syncRpc()
+  let appTitle = "Halcyon";
+  let details = "Idle in Halcyon";
+  let stateLine = "Ready for daily routines";
+  let largeImageUrl: string = discordAvatarImg;
+  let largeText = "Halcyon";
+  let showSmallBadge = false;
+  let showProfileButton = false;
+  let elapsed = "04:12";
+
+  if (mode === "automating") {
+    if (showGame) {
+      const sample = sampleAccountOverlay[activeGameId];
+      appTitle = usesSharedHalcyonApp ? "Halcyon" : discordAppName[activeGameId];
+      details = usesSharedHalcyonApp
+        ? `${meta.name} · Automating dailies`
+        : "Automating dailies";
+      stateLine = showAccountDetails ? sample.identity : meta.botName;
+      largeImageUrl = DISCORD_RPC_GAME_ASSETS[activeGameId];
+      largeText = showAccountDetails ? sample.identity : meta.name;
+      showSmallBadge = true;
+      showProfileButton = showAccountDetails && sample.hasProfileButton;
+      elapsed = "03:24";
+    } else {
+      appTitle = "Halcyon";
+      details = "Automating dailies";
+      stateLine = "";
+      largeImageUrl = discordAvatarImg;
+      largeText = "Halcyon";
+      showSmallBadge = false;
+      elapsed = "03:24";
+    }
+  } else if (mode === "playing") {
+    if (showGame) {
+      const sample = sampleAccountOverlay[activeGameId];
+      appTitle = usesSharedHalcyonApp ? "Halcyon" : discordAppName[activeGameId];
+      details = showAccountDetails
+        ? sample.identity
+        : usesSharedHalcyonApp
+          ? `Playing ${meta.name}`
+          : "In-game";
+      stateLine = "";
+      largeImageUrl = DISCORD_RPC_GAME_ASSETS[activeGameId];
+      largeText = showAccountDetails ? sample.identity : meta.name;
+      showSmallBadge = true;
+      showProfileButton = showAccountDetails && sample.hasProfileButton;
+      elapsed = "28:15";
+    } else {
+      // Falls back to idle when showGame is off
+      appTitle = "Halcyon";
+      details = "Idle in Halcyon";
+      stateLine = "Ready for daily routines";
+      largeImageUrl = discordAvatarImg;
+      largeText = "Halcyon";
+      showSmallBadge = false;
+      elapsed = "12:04";
+    }
+  }
+
+  const effectiveLargeSrc =
+    imgFailedFor === largeImageUrl ? discordAvatarImg : largeImageUrl;
+
+  return (
+    <div className="space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+            Live Discord preview
+          </span>
+          <SegmentedControl
+            size="sm"
+            variant="subtle"
+            value={mode}
+            onChange={(v) => setMode(v as RpcPreviewMode)}
+            options={RPC_PREVIEW_MODES}
+          />
+        </div>
+
+        {isHidden && (
+          <span className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10.5px] text-[var(--text-subtle)]">
+            {!enabled
+              ? "Hidden (RPC off)"
+              : mode === "idle"
+                ? "Hidden (Idle RPC off)"
+                : "Hidden (Game & Idle off)"}
+          </span>
+        )}
+      </div>
+
+      {/* Compact game picker when previewing Automating or Playing */}
+      {mode !== "idle" && showGame && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {selectableGames.map((g) => {
+            const active = g.id === activeGameId;
+            return (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => setSelectedGame(g.id)}
+                style={
+                  active
+                    ? {
+                        borderColor: `${g.accent}66`,
+                        backgroundColor: `${g.accent}18`,
+                        color: "var(--text-primary)",
+                      }
+                    : undefined
+                }
+                className={cn(
+                  "btn-press inline-flex h-6 items-center gap-1.5 rounded-md border px-2 text-[11px] transition-colors duration-150",
+                  active
+                    ? "font-medium"
+                    : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-secondary)]"
+                )}
+              >
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: g.accent }}
+                />
+                <span>{g.shortName}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* 1:1 Discord Profile Activity Card mockup */}
+      <div
+        className={cn(
+          "rounded-xl border border-white/[0.06] bg-[#1e1f22] p-3.5 text-left shadow-inner transition-opacity duration-150",
+          isHidden ? "opacity-50" : "opacity-100"
+        )}
+      >
+        <div className="rounded-lg bg-[#232428] p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-[#b5bac1]">
+              Playing
+            </span>
+            <span className="text-[10px] text-[#80848e]">
+              Discord profile activity
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3.5">
+            {/* Large artwork + optional circular Halcyon corner badge */}
+            <div className="relative h-16 w-16 shrink-0">
+              <img
+                src={effectiveLargeSrc}
+                alt={largeText}
+                title={largeText}
+                onError={() => setImgFailedFor(largeImageUrl)}
+                className="h-16 w-16 rounded-lg object-cover bg-[#111214]"
+              />
+              {showSmallBadge && (
+                <img
+                  src={discordAvatarImg}
+                  alt="Halcyon Automation Hub"
+                  title="Halcyon Automation Hub"
+                  className="absolute -bottom-1 -right-1 h-6 w-6 rounded-full object-cover ring-[3px] ring-[#232428] bg-[#131215]"
+                />
+              )}
+            </div>
+
+            {/* Activity text stack */}
+            <div className="min-w-0 flex-1 space-y-0.5 leading-snug">
+              <div className="truncate text-[13.5px] font-semibold text-[#f2f3f5]">
+                {appTitle}
+              </div>
+              {details && (
+                <div className="truncate text-[12px] text-[#dbdee1]">
+                  {details}
+                </div>
+              )}
+              {stateLine && (
+                <div className="truncate text-[12px] text-[#b5bac1]">
+                  {stateLine}
+                </div>
+              )}
+              <div className="tabular-nums-ui flex items-center gap-1 pt-0.5 text-[11.5px] font-medium text-[#23a55a]">
+                <Gamepad2 className="h-3.5 w-3.5 shrink-0" />
+                <span>{elapsed}</span>
+              </div>
+            </div>
+          </div>
+
+          {showProfileButton && (
+            <div className="mt-2.5">
+              <div className="flex h-8 w-full items-center justify-center rounded-md bg-[#4e5058] text-[12px] font-medium text-[#f2f3f5] select-none">
+                View Profile
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 

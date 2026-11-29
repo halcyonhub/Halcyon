@@ -759,6 +759,9 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
             let large_text = opt_str(&args, &["largeText", "large_text"]);
             let small_image = opt_str(&args, &["smallImage", "small_image"]);
             let small_text = opt_str(&args, &["smallText", "small_text"]);
+            let buttons = args
+                .get("buttons")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
             to_json(set_discord_rpc_sync(
                 &ctx.core.discord_rpc,
                 enabled,
@@ -769,6 +772,7 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
                 large_text,
                 small_image,
                 small_text,
+                buttons,
             ))
         }
         "clear_discord_rpc" => to_json(clear_discord_rpc_sync(&ctx.core.discord_rpc)),

@@ -224,6 +224,7 @@ pub async fn set_discord_rpc(
     large_text: Option<String>,
     small_image: Option<String>,
     small_text: Option<String>,
+    buttons: Option<Vec<discord_rpc::RpcButton>>,
 ) -> Result<bool, String> {
     let rpc = Arc::clone(&core.discord_rpc);
     tauri::async_runtime::spawn_blocking(move || {
@@ -237,6 +238,7 @@ pub async fn set_discord_rpc(
             large_text,
             small_image,
             small_text,
+            buttons,
         )
     })
     .await

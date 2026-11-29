@@ -262,7 +262,9 @@ pub struct AppPreferences {
     pub discord_rpc_enabled: bool,
     #[serde(default = "default_true")]
     pub discord_rpc_show_game: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
+    pub discord_rpc_show_account_details: bool,
+    #[serde(default)]
     pub discord_rpc_show_idle: bool,
     #[serde(default)]
     pub discord_rpc_client_id: String,
@@ -324,7 +326,8 @@ impl Default for AppPreferences {
             shortcuts_enabled: true,
             discord_rpc_enabled: true,
             discord_rpc_show_game: true,
-            discord_rpc_show_idle: true,
+            discord_rpc_show_account_details: false,
+            discord_rpc_show_idle: false,
             discord_rpc_client_id: String::new(),
             discord_rpc_game_client_ids: BTreeMap::new(),
             stamina_alerts_enabled: false,

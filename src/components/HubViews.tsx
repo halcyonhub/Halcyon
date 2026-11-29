@@ -130,6 +130,7 @@ import {
 } from "./MorimensProfileView";
 import {
   ArknightsConnectCard,
+  DiscordRpcPreview,
   DiscordWebhookCard,
   RemoteAccessCard,
 } from "./IntegrationsCards";
@@ -3645,7 +3646,6 @@ export function SettingsView({
   const [savingAutostart, setSavingAutostart] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [effectsSubmenuOpen, setEffectsSubmenuOpen] = useState(true);
-  const [rpcAppIdsOpen, setRpcAppIdsOpen] = useState(false);
   type SettingsCategoryId =
     | "appearance"
     | "behavior"
@@ -4711,7 +4711,7 @@ export function SettingsView({
                 />
                 <SettingSwitchRow
                   title="Show current game / routine on Discord status"
-                  desc="Displays the active game or routine name while automation runs."
+                  desc="Displays the active game or routine while you play or run automation."
                   checked={prefs.discordRpcShowGame}
                   disabled={!prefs.discordRpcEnabled}
                   onToggle={() =>
@@ -4719,8 +4719,20 @@ export function SettingsView({
                   }
                 />
                 <SettingSwitchRow
+                  title="Show linked account details on Discord"
+                  desc="Opt-in: displays your in-game name & level and adds a View Profile button (Enka.Network / Eremora) when that game's account is connected."
+                  checked={prefs.discordRpcShowAccountDetails}
+                  disabled={!prefs.discordRpcEnabled || !prefs.discordRpcShowGame}
+                  onToggle={() =>
+                    onChangePrefs({
+                      discordRpcShowAccountDetails:
+                        !prefs.discordRpcShowAccountDetails,
+                    })
+                  }
+                />
+                <SettingSwitchRow
                   title="Show RPC when idling"
-                  desc="Keep a quiet Halcyon idle status visible on Discord when no routine is running."
+                  desc='Keep a Halcyon idle status visible on Discord when no game or routine is running. Note: turning this on will show "Playing Halcyon" all the time while Halcyon runs in the system tray.'
                   checked={prefs.discordRpcShowIdle}
                   disabled={!prefs.discordRpcEnabled}
                   onToggle={() =>
@@ -4733,63 +4745,15 @@ export function SettingsView({
                 data-open={prefs.discordRpcEnabled}
               >
                 <div>
-                  <div className="border-t border-[var(--border-subtle)] px-5 py-3 bg-[var(--bg-canvas)]/25 space-y-2 text-[11.5px] text-[var(--text-muted)]">
-                    <div>
-                      Supports all 6 games (Genshin, Star Rail, ZZZ, Endfield, Arknights, NIKKE) &mdash; shows active game &amp; bot status automatically whenever Discord is open on this PC.
-                    </div>
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => setRpcAppIdsOpen((o) => !o)}
-                        aria-expanded={rpcAppIdsOpen}
-                        className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)] transition-colors duration-150 hover:text-[var(--text-primary)]"
-                      >
-                        <ChevronDown
-                          className={cn(
-                            "h-3 w-3 text-[var(--text-subtle)] transition-transform duration-200 ease-[var(--ease-out)]",
-                            rpcAppIdsOpen ? "" : "-rotate-90"
-                          )}
-                        />
-                        <span>
-                          Optional per-game Discord App IDs (Endfield, Arknights, NIKKE)
-                        </span>
-                      </button>
-                      <div
-                        className="collapsible-grid"
-                        data-open={rpcAppIdsOpen}
-                      >
-                        <div>
-                          <div className="pt-2.5 grid grid-cols-1 sm:grid-cols-3 gap-2">
-                            {(["Endfield", "Arknights", "Nikke"] as const).map(
-                              (gid) => (
-                                <div key={gid} className="space-y-1">
-                                  <label className="block text-[11px] text-[var(--text-subtle)]">
-                                    {GAMES[gid].shortName} App ID
-                                  </label>
-                                  <input
-                                    type="text"
-                                    inputMode="numeric"
-                                    value={
-                                      prefs.discordRpcGameClientIds?.[gid] ?? ""
-                                    }
-                                    onChange={(e) =>
-                                      onChangePrefs({
-                                        discordRpcGameClientIds: {
-                                          ...(prefs.discordRpcGameClientIds ??
-                                            {}),
-                                          [gid]: e.target.value.trim(),
-                                        },
-                                      })
-                                    }
-                                    placeholder="Default Halcyon app"
-                                    className="font-mono-tech h-7.5 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none transition-colors duration-150 focus:border-[var(--border-strong)]"
-                                  />
-                                </div>
-                              )
-                            )}
-                          </div>
-                        </div>
-                      </div>
+                  <div className="border-t border-[var(--border-subtle)] px-5 py-4 bg-[var(--bg-canvas)]/25 space-y-3">
+                    <DiscordRpcPreview
+                      enabled={prefs.discordRpcEnabled}
+                      showGame={prefs.discordRpcShowGame}
+                      showAccountDetails={prefs.discordRpcShowAccountDetails}
+                      showIdle={prefs.discordRpcShowIdle}
+                    />
+                    <div className="text-[11.5px] text-[var(--text-muted)]">
+                      Supports all 7 games (Genshin, Star Rail, ZZZ, Endfield, Arknights, NIKKE, Morimens) &mdash; shows active game &amp; bot status automatically whenever Discord is open on this PC.
                     </div>
                   </div>
                 </div>

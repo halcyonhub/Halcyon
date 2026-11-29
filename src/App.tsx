@@ -86,6 +86,7 @@ import {
   clearDiscordRpc,
   DISCORD_RPC_APPS,
   DISCORD_RPC_GAME_ASSETS,
+  DISCORD_RPC_HALCYON_ICON,
   disconnectArknights,
   disconnectEndfield,
   disconnectHoyolab,
@@ -818,8 +819,8 @@ export default function App() {
     ).catch(() => {});
   }, [prefs.lowerResourceUsageDuringRun, activeRunGame]);
 
-  // Resolve the currently executing game (direct run or active game node inside a routine)
-  const activeRpcGameId = useMemo<GameId | null>(() => {
+  // Resolve the currently automated game (direct bot run or active game node inside a routine)
+  const activeBotRpcGameId = useMemo<GameId | null>(() => {
     if (activeRunGame && activeRunGame in GAMES) {
       return activeRunGame as GameId;
     }
@@ -840,7 +841,17 @@ export default function App() {
     return null;
   }, [activeRunGame, activeRoutineId, routines, liveNodeStates]);
 
-  // Discord Rich Presence sync (supports all 6 games + per-game custom App IDs + auto-reconnect)
+  // Resolve any tracked game currently being played (covers all 7 games including launcher-only Morimens)
+  const activePlayingRpcGameId = useMemo<GameId | null>(() => {
+    for (const g of GAME_LIST) {
+      if (gameRuntimeMap[g.id]?.running) {
+        return g.id;
+      }
+    }
+    return null;
+  }, [gameRuntimeMap]);
+
+  // Discord Rich Presence sync (supports all 7 games + live playing + per-game custom App IDs + auto-reconnect)
   useEffect(() => {
     if (!prefs.discordRpcEnabled) {
       clearDiscordRpc().catch(() => {});
@@ -851,27 +862,166 @@ export default function App() {
       ? prefs.discordRpcClientId.trim()
       : "";
 
+    const resolveAccountOverlay = (
+      gid: GameId
+    ): {
+      identity?: string;
+      largeText?: string;
+      buttons?: Array<{ label: string; url: string }>;
+    } => {
+      if (!prefs.discordRpcShowAccountDetails) return {};
+      const meta = GAMES[gid];
+
+      const pickHoyolabAccount = (gameKey: string) => {
+        if (!hoyolabStatus?.connected) return null;
+        const selectedUid = hoyolabStatus.selected_uids?.[gameKey];
+        const matching = hoyolabStatus.accounts.filter((a) => a.game === gameKey);
+        return (
+          matching.find((a) => a.uid === selectedUid) ?? matching[0] ?? null
+        );
+      };
+
+      if (gid === "GenshinImpact") {
+        const acc = pickHoyolabAccount("GenshinImpact");
+        if (!acc) return {};
+        const lv = acc.level > 0 ? `AR ${acc.level}` : "";
+        const identity = [acc.nickname, lv].filter(Boolean).join(" · ");
+        return {
+          identity: identity || undefined,
+          largeText: identity || meta.name,
+          buttons: acc.uid
+            ? [{ label: "View Profile", url: `https://enka.network/u/${acc.uid}` }]
+            : undefined,
+        };
+      }
+
+      if (gid === "StarRail") {
+        const acc = pickHoyolabAccount("StarRail");
+        if (!acc) return {};
+        const lv = acc.level > 0 ? `TL ${acc.level}` : "";
+        const identity = [acc.nickname, lv].filter(Boolean).join(" · ");
+        return {
+          identity: identity || undefined,
+          largeText: identity || meta.name,
+          buttons: acc.uid
+            ? [{ label: "View Profile", url: `https://enka.network/hsr/${acc.uid}` }]
+            : undefined,
+        };
+      }
+
+      if (gid === "ZenlessZoneZero") {
+        const acc = pickHoyolabAccount("ZenlessZoneZero");
+        if (!acc) return {};
+        const lv = acc.level > 0 ? `IK ${acc.level}` : "";
+        const identity = [acc.nickname, lv].filter(Boolean).join(" · ");
+        return {
+          identity: identity || undefined,
+          largeText: identity || meta.name,
+          buttons: acc.uid
+            ? [{ label: "View Profile", url: `https://enka.network/zzz/${acc.uid}` }]
+            : undefined,
+        };
+      }
+
+      if (gid === "Endfield") {
+        const n = endfieldNotes?.connected ? endfieldNotes.note : null;
+        const acc = endfieldStatus?.connected
+          ? endfieldStatus.accounts.find(
+              (a) => a.role_id === endfieldStatus.selected_role_id
+            ) ?? endfieldStatus.accounts[0] ?? null
+          : null;
+        if (!n && !acc) return {};
+        const levelVal = n?.level || acc?.level || 0;
+        const lv = levelVal > 0 ? `Lv. ${levelVal}` : "";
+        const nick = n?.nickname || acc?.nickname || "";
+        const identity = [nick, lv].filter(Boolean).join(" · ");
+        return {
+          identity: identity || undefined,
+          largeText: identity || meta.name,
+        };
+      }
+
+      if (gid === "Arknights") {
+        const n = arknightsNotes?.connected ? arknightsNotes.note : null;
+        const acc = arknightsStatus?.connected ? arknightsStatus.account : null;
+        if (!n && !acc) return {};
+        const levelVal = n?.level || acc?.level || 0;
+        const lv = levelVal > 0 ? `Lv. ${levelVal}` : "";
+        const nick = n?.nickname || acc?.nickname || "";
+        const doctor = nick ? `Dr. ${nick}` : "";
+        const identity = [doctor, lv].filter(Boolean).join(" · ");
+        return {
+          identity: identity || undefined,
+          largeText: identity || meta.name,
+        };
+      }
+
+      if (gid === "Nikke") {
+        const n = nikkeNotes?.connected ? nikkeNotes.note : null;
+        const acc = nikkeStatus?.connected ? nikkeStatus.account : null;
+        if (!n && !acc) return {};
+        const cmdLv = n?.commander_level || acc?.commander_level || 0;
+        const lv = cmdLv > 0 ? `Lv. ${cmdLv}` : "";
+        const nick = n?.nickname || acc?.nickname || "";
+        const identity = [nick, lv].filter(Boolean).join(" · ");
+        return {
+          identity: identity || undefined,
+          largeText: identity || meta.name,
+        };
+      }
+
+      if (gid === "Morimens") {
+        const p = morimensProfile?.connected ? morimensProfile.profile : null;
+        const acc = morimensStatus?.connected ? morimensStatus.account : null;
+        if (!p && !acc) return {};
+        const levelVal = p?.level || acc?.level || 0;
+        const lv = levelVal > 0 ? `Lv. ${levelVal}` : "";
+        const nick = p?.name || acc?.name || "";
+        const uid = p?.uid || acc?.uid || "";
+        const identity = [nick, lv].filter(Boolean).join(" · ");
+        return {
+          identity: identity || undefined,
+          largeText: identity || meta.name,
+          buttons: uid
+            ? [{ label: "View Profile", url: `https://eremora.com/u/${uid}` }]
+            : undefined,
+        };
+      }
+
+      return {};
+    };
+
     const syncRpc = () => {
-      if (activeRpcGameId && prefs.discordRpcShowGame) {
-        const meta = GAMES[activeRpcGameId];
-        const perGameCustom = prefs.discordRpcGameClientIds?.[activeRpcGameId]?.trim() ?? "";
+      const targetGameId = activeBotRpcGameId ?? activePlayingRpcGameId;
+      const isAutomatingGame = activeBotRpcGameId !== null;
+
+      if (targetGameId && prefs.discordRpcShowGame) {
+        const meta = GAMES[targetGameId];
+        const perGameCustom = prefs.discordRpcGameClientIds?.[targetGameId]?.trim() ?? "";
         const validPerGame = /^\d{17,20}$/.test(perGameCustom) ? perGameCustom : "";
         const resolvedClientId =
-          validPerGame || customOverride || DISCORD_RPC_APPS[activeRpcGameId];
+          validPerGame || customOverride || DISCORD_RPC_APPS[targetGameId];
         const usesSharedHalcyonApp = resolvedClientId === DISCORD_RPC_APPS.Halcyon;
+        const accountOverlay = resolveAccountOverlay(targetGameId);
+        const details = isAutomatingGame
+          ? usesSharedHalcyonApp
+            ? `${meta.name} · Automating dailies`
+            : "Automating dailies"
+          : accountOverlay.identity ??
+            (usesSharedHalcyonApp ? `Playing ${meta.name}` : "In-game");
+        const activityState = isAutomatingGame
+          ? accountOverlay.identity ?? meta.botName
+          : "";
         setDiscordRpc({
           enabled: true,
           clientId: resolvedClientId,
-          details: usesSharedHalcyonApp
-            ? `${meta.name} · Automating dailies`
-            : "Automating dailies",
-          activityState: `${meta.botName} · Halcyon`,
-          largeImage: usesSharedHalcyonApp
-            ? "halcyon_logo"
-            : DISCORD_RPC_GAME_ASSETS[activeRpcGameId],
-          largeText: meta.name,
-          smallImage: "halcyon_logo",
-          smallText: "Halcyon Automation Hub",
+          details,
+          activityState,
+          largeImage: DISCORD_RPC_GAME_ASSETS[targetGameId],
+          largeText: accountOverlay.largeText ?? meta.name,
+          smallImage: DISCORD_RPC_HALCYON_ICON,
+          smallText: "Halcyon",
+          buttons: accountOverlay.buttons,
         }).catch(() => {});
       } else if (activeRunGame || activeRoutineId) {
         const activeRoutine = activeRoutineId
@@ -888,9 +1038,9 @@ export default function App() {
           enabled: true,
           clientId: customOverride || DISCORD_RPC_APPS.Halcyon,
           details: prefs.discordRpcShowGame ? `Running ${label}` : "Automating dailies",
-          activityState: "Managed by Halcyon",
-          largeImage: "halcyon_logo",
-          largeText: "Halcyon Automation Hub",
+          activityState: "",
+          largeImage: DISCORD_RPC_HALCYON_ICON,
+          largeText: "Halcyon",
         }).catch(() => {});
       } else if (prefs.discordRpcShowIdle) {
         setDiscordRpc({
@@ -898,7 +1048,7 @@ export default function App() {
           clientId: customOverride || DISCORD_RPC_APPS.Halcyon,
           details: "Idle in Halcyon",
           activityState: "Ready for daily routines",
-          largeImage: "halcyon_logo",
+          largeImage: DISCORD_RPC_HALCYON_ICON,
           largeText: "Halcyon Automation Hub",
         }).catch(() => {});
       } else {
@@ -912,12 +1062,24 @@ export default function App() {
   }, [
     prefs.discordRpcEnabled,
     prefs.discordRpcShowGame,
+    prefs.discordRpcShowAccountDetails,
     prefs.discordRpcShowIdle,
     prefs.discordRpcClientId,
     prefs.discordRpcGameClientIds,
     activeRunGame,
     activeRoutineId,
-    activeRpcGameId,
+    activeBotRpcGameId,
+    activePlayingRpcGameId,
+    hoyolabStatus,
+    hoyolabNotes,
+    endfieldStatus,
+    endfieldNotes,
+    arknightsStatus,
+    arknightsNotes,
+    nikkeStatus,
+    nikkeNotes,
+    morimensStatus,
+    morimensProfile,
     routines,
   ]);
 

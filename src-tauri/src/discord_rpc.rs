@@ -1,3 +1,4 @@
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -5,6 +6,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_HALCYON_APP_ID: &str = "1575574401481445406";
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RpcButton {
+    pub label: String,
+    pub url: String,
+}
 
 struct RpcConnection {
     pipe: File,
@@ -89,6 +96,7 @@ fn send_activity(
     large_text: Option<&str>,
     small_image: Option<&str>,
     small_text: Option<&str>,
+    buttons: Option<&[RpcButton]>,
 ) -> Result<(), String> {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -96,12 +104,16 @@ fn send_activity(
         .unwrap_or_else(|_| "1".to_string());
 
     let mut activity = json!({
-        "details": details,
-        "state": state_text,
         "timestamps": {
             "start": conn.session_start
         }
     });
+    if !details.trim().is_empty() {
+        activity["details"] = json!(details.trim());
+    }
+    if !state_text.trim().is_empty() {
+        activity["state"] = json!(state_text.trim());
+    }
 
     let mut assets = serde_json::Map::new();
     if let Some(li) = large_image.filter(|s| !s.trim().is_empty()) {
@@ -118,6 +130,24 @@ fn send_activity(
     }
     if !assets.is_empty() {
         activity["assets"] = Value::Object(assets);
+    }
+
+    if let Some(btns) = buttons {
+        let valid: Vec<Value> = btns
+            .iter()
+            .filter(|b| !b.label.trim().is_empty() && b.url.trim().starts_with("https://"))
+            .take(2)
+            .map(|b| {
+                let label: String = b.label.trim().chars().take(32).collect();
+                json!({
+                    "label": label,
+                    "url": b.url.trim(),
+                })
+            })
+            .collect();
+        if !valid.is_empty() {
+            activity["buttons"] = Value::Array(valid);
+        }
     }
 
     let payload = json!({
@@ -162,6 +192,7 @@ pub fn set_discord_rpc_sync(
     large_text: Option<String>,
     small_image: Option<String>,
     small_text: Option<String>,
+    buttons: Option<Vec<RpcButton>>,
 ) -> Result<bool, String> {
     let cid = client_id
         .map(|s| s.trim().to_string())
@@ -208,6 +239,7 @@ pub fn set_discord_rpc_sync(
             large_text.as_deref(),
             small_image.as_deref(),
             small_text.as_deref(),
+            buttons.as_deref(),
         )
         .is_err()
         {
@@ -222,6 +254,7 @@ pub fn set_discord_rpc_sync(
                     large_text.as_deref(),
                     small_image.as_deref(),
                     small_text.as_deref(),
+                    buttons.as_deref(),
                 )
                 .is_ok();
                 if ok {

@@ -1134,21 +1134,29 @@ export const DISCORD_RPC_APPS = {
   GenshinImpact: "1575577444734210178",
   StarRail: "1575578430056046643",
   ZenlessZoneZero: "1575577892874748016",
-  Endfield: "1575574401481445406",
-  Arknights: "1575574401481445406",
-  Nikke: "1575574401481445406",
-  Morimens: "1575574401481445406",
+  Endfield: "1576647200505593916",
+  Arknights: "1576647540227448934",
+  Nikke: "1576647666266407192",
+  Morimens: "1576647725943103670",
 } as const;
 
+export const DISCORD_RPC_HALCYON_ICON =
+  "https://halcyonhub.github.io/assets/icon-halcyon.png";
+
 export const DISCORD_RPC_GAME_ASSETS: Record<GameId, string> = {
-  GenshinImpact: "genshin",
-  StarRail: "hsr",
-  ZenlessZoneZero: "zzz",
-  Endfield: "endfield",
-  Arknights: "arknights",
-  Nikke: "nikke",
-  Morimens: "morimens",
+  GenshinImpact: "https://halcyonhub.github.io/assets/icon-genshin.jpg",
+  StarRail: "https://halcyonhub.github.io/assets/icon-hsr.jpg",
+  ZenlessZoneZero: "https://halcyonhub.github.io/assets/icon-zzz.jpg",
+  Endfield: "https://halcyonhub.github.io/assets/icon-endfield.jpg",
+  Arknights: "https://halcyonhub.github.io/assets/icon-arknights.jpg",
+  Nikke: "https://halcyonhub.github.io/assets/icon-nikke.jpg",
+  Morimens: "https://halcyonhub.github.io/assets/icon-morimens.jpg",
 };
+
+export interface DiscordRpcButton {
+  label: string;
+  url: string;
+}
 
 export async function setDiscordRpc(params: {
   enabled: boolean;
@@ -1159,6 +1167,7 @@ export async function setDiscordRpc(params: {
   largeText?: string;
   smallImage?: string;
   smallText?: string;
+  buttons?: DiscordRpcButton[];
 }): Promise<boolean> {
   return callBackend<boolean>("set_discord_rpc", {
     enabled: params.enabled,
@@ -1169,6 +1178,7 @@ export async function setDiscordRpc(params: {
     largeText: params.largeText || null,
     smallImage: params.smallImage || null,
     smallText: params.smallText || null,
+    buttons: params.buttons && params.buttons.length > 0 ? params.buttons : null,
   });
 }
 
