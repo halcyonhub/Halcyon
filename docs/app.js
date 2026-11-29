@@ -180,14 +180,25 @@
 
   const heroCanvasEl = document.getElementById("hero-sky-canvas");
   let scrollRafPending = false;
+  let lastScrollY = window.scrollY;
 
   function applyScrollFrame() {
     scrollRafPending = false;
     const y = window.scrollY;
+    const dy = y - lastScrollY;
     if (topbar) {
-      topbar.classList.toggle("is-top", y < 20);
+      const atTop = y < 24;
+      topbar.classList.toggle("is-top", atTop);
+      if (atTop || topbar.classList.contains("is-open")) {
+        topbar.classList.remove("is-hidden");
+      } else if (y > 320 && dy > 6) {
+        topbar.classList.add("is-hidden");
+      } else if (dy < -4) {
+        topbar.classList.remove("is-hidden");
+      }
     }
-    if (heroCanvasEl && !prefersReducedMotion && y < 960) {
+    lastScrollY = y;
+    if (heroCanvasEl && !prefersReducedMotion && y < 1080) {
       heroCanvasEl.style.transform = `translate3d(0, ${(y * 0.14).toFixed(1)}px, 0)`;
     }
     if (y < 240) {
@@ -229,8 +240,33 @@
   }
 
   /* ========================================================================
-     2. PROGRESSIVE SCROLL REVEALS, CHOREOGRAPHED PERF BARS & CTA GLOW GUARD
+     2. GRANULAR STAGGERED SCROLL REVEALS, CHOREOGRAPHED PERF BARS & CTA GLOW
      ======================================================================== */
+  // Promote key child blocks into staggered .reveal elements so content cascades fluidly on scroll
+  const autoRevealTargets = [
+    ".section-head",
+    ".games-browser",
+    ".soon-row",
+    ".workbench",
+    ".companion-chapter",
+    ".perf-bars-grid",
+    ".perf-footnote",
+    ".step-col",
+    ".faq-head",
+    ".faq-item",
+    ".download-content",
+  ];
+  document.querySelectorAll(".container.reveal").forEach((c) => c.classList.remove("reveal"));
+  document.querySelectorAll("section").forEach((sec) => {
+    let idx = 0;
+    sec.querySelectorAll(autoRevealTargets.join(",")).forEach((el) => {
+      if (el.closest(".hero")) return;
+      el.classList.add("reveal");
+      el.style.setProperty("--i", String(Math.min(idx, 5)));
+      idx += 1;
+    });
+  });
+
   const revealEls = Array.from(document.querySelectorAll(".reveal"));
   const perfBlocks = Array.from(document.querySelectorAll(".perf-bar-block"));
   const glowCtaEl = document.querySelector(".glow-cta-wrap");
@@ -1299,6 +1335,18 @@
   renderGameGrid();
   initSpotlight();
 
+  // Wire hero desktop sidebar rail game buttons -> jump smoothly to #games and select that game
+  document.querySelectorAll("[data-jump-game]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.getAttribute("data-jump-game"));
+      if (Number.isFinite(idx)) selectGame(idx);
+      document.getElementById("games")?.scrollIntoView({
+        behavior: prefersReducedMotion ? "auto" : "smooth",
+        block: "start",
+      });
+    });
+  });
+
   /* ========================================================================
      7. INTERACTIVE VISUAL ROUTINE WORKBENCH (ZERO-TEARDOWN + INLINE DRAWER)
      ======================================================================== */
@@ -1909,11 +1957,11 @@
               <img src="./assets/icon-genshin.jpg" alt="" class="dossier-avatar is-circle" />
               <div style="min-width: 0">
                 <div class="dossier-name-row">
-                  <span class="dossier-name">Traveler · HoYoLAB</span>
+                  <span class="dossier-name">Traveler</span>
                   <span class="dossier-badge tabular">AR 60</span>
                 </div>
                 <div class="dossier-meta-row">
-                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="800192481" title="Copy UID">UID 800192481</button>
+                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="800000001" title="Copy UID">UID 800000001</button>
                   <span>GI · HSR · ZZZ</span>
                 </div>
               </div>
@@ -2023,11 +2071,11 @@
               <img src="./assets/icon-arknights.jpg" alt="" class="dossier-avatar" />
               <div style="min-width: 0">
                 <div class="dossier-name-row">
-                  <span class="dossier-name">Dr. Rhodes</span>
+                  <span class="dossier-name">Doctor</span>
                   <span class="dossier-badge tabular">Lv. 120</span>
                 </div>
                 <div class="dossier-meta-row">
-                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="58491024" title="Copy UID">UID 58491024</button>
+                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="10000001" title="Copy UID">UID 10000001</button>
                   <span>SKPort synced</span>
                 </div>
               </div>
@@ -2134,7 +2182,7 @@
                   <span class="dossier-badge tabular">Sync Lv. 342</span>
                 </div>
                 <div class="dossier-meta-row">
-                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="04928173" title="Copy UID">UID 04928173</button>
+                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="00000001" title="Copy UID">UID 00000001</button>
                   <span class="tabular">${totalCp}</span>
                 </div>
               </div>
@@ -2203,7 +2251,7 @@
                   <span class="dossier-badge tabular">Auth Lv. 60</span>
                 </div>
                 <div class="dossier-meta-row">
-                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="20481930" title="Copy UID">UID 20481930</button>
+                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="10000001" title="Copy UID">UID 10000001</button>
                   <span>World Lv. 6 · SKPort</span>
                 </div>
               </div>
@@ -2285,11 +2333,11 @@
             <img src="./assets/icon-morimens.jpg" alt="" class="dossier-avatar" />
             <div style="min-width: 0">
               <div class="dossier-name-row">
-                <span class="dossier-name">Keeper · Morimens</span>
+                <span class="dossier-name">Keeper</span>
                 <span class="dossier-badge tabular">Lv. 65</span>
               </div>
               <div class="dossier-meta-row">
-                <button type="button" class="dossier-uid-btn mono" data-copy-uid="101498467" title="Copy UID">UID 101498467</button>
+                <button type="button" class="dossier-uid-btn mono" data-copy-uid="100000001" title="Copy UID">UID 100000001</button>
                 <span>Eremora lookup · No login</span>
               </div>
             </div>
