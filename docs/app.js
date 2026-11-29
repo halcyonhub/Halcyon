@@ -714,8 +714,8 @@
   const HERO_STAMINA = [
     { id: "genshin", name: "Genshin Impact", icon: "./assets/icon-genshin.jpg", accent: "#d6b46a", cur: 148, max: 200, after: 28, unit: "Resin", task: "Farming Whimsy Domain..." },
     { id: "hsr", name: "Honkai: Star Rail", icon: "./assets/icon-hsr.jpg", accent: "#a696d6", cur: 214, max: 300, after: 14, unit: "Power", task: "Clearing Cavern of Corrosion..." },
-    { id: "zzz", name: "Zenless Zone Zero", icon: "./assets/icon-zzz.jpg", accent: "#82be90", cur: 182, max: 240, after: 22, unit: "Battery", task: "Coffee, scratch card & HIA..." },
-    { id: "endfield", name: "Arknights: Endfield", icon: "./assets/icon-endfield.jpg", accent: "#7e97b8", cur: 205, max: 240, after: 45, unit: "Sanity", task: "Collecting factory output..." },
+    { id: "zzz", name: "Zenless Zone Zero", icon: "./assets/icon-zzz.jpg", accent: "#e08e52", cur: 182, max: 240, after: 22, unit: "Battery", task: "Coffee, scratch card & HIA..." },
+    { id: "endfield", name: "Arknights: Endfield", icon: "./assets/icon-endfield.jpg", accent: "#cfc96c", cur: 205, max: 240, after: 45, unit: "Sanity", task: "Collecting factory output..." },
   ];
 
   const staminaListEl = document.getElementById("hero-stamina-list");
@@ -949,7 +949,7 @@
       name: "Zenless Zone Zero",
       shortName: "ZZZ",
       bot: "OneDragon",
-      accent: "#82be90",
+      accent: "#e08e52",
       icon: "./assets/icon-zzz.jpg",
       banner: "./assets/banner-zzz.jpg",
       pos: "55% 22%",
@@ -973,7 +973,7 @@
       name: "Arknights: Endfield",
       shortName: "Endfield",
       bot: "MaaEnd",
-      accent: "#7e97b8",
+      accent: "#cfc96c",
       icon: "./assets/icon-endfield.jpg",
       banner: "./assets/banner-endfield.jpg",
       pos: "50% 45%",
@@ -997,7 +997,7 @@
       name: "Arknights",
       shortName: "Arknights",
       bot: "MAA",
-      accent: "#eba5ad",
+      accent: "#62a8dc",
       icon: "./assets/icon-arknights.jpg",
       banner: "./assets/banner-arknights.jpg",
       pos: "50% 48%",
@@ -1022,7 +1022,7 @@
       shortName: "NIKKE",
       fullName: "GODDESS OF VICTORY: NIKKE",
       bot: "NIKKEAutoScript",
-      accent: "#d49a6a",
+      accent: "#e07589",
       icon: "./assets/icon-nikke.jpg",
       banner: "./assets/banner-nikke.jpg",
       pos: "50% 28%",
@@ -1935,14 +1935,14 @@
       const isCur = hoyoCycleMode === "current";
       const cycles = isCur
         ? [
-            { k: "Spiral Abyss", v: "36 / 36★", sub: "Resets in 6d · 12 battles", accent: "var(--sage)", pct: 100 },
+            { k: "Spiral Abyss", v: "36 / 36★", sub: "Resets in 6d · 12 battles", accent: "var(--gold)", pct: 100 },
             { k: "MoC · PF · AS", v: "36★ · 12★ · 12★", sub: "Current · Full clear", accent: "var(--violet)", pct: 100 },
-            { k: "Shiyu · Assault", v: "7/7 S · 9★", sub: "Current · 142k pts", accent: "var(--gold)", pct: 100 },
+            { k: "Shiyu · Assault", v: "7/7 S · 9★", sub: "Current · 142k pts", accent: "var(--zzz-accent)", pct: 100 },
           ]
         : [
-            { k: "Spiral Abyss", v: "36 / 36★", sub: "Ended Nov 16 · 12 battles", accent: "var(--sage)", pct: 100 },
+            { k: "Spiral Abyss", v: "36 / 36★", sub: "Ended Nov 16 · 12 battles", accent: "var(--gold)", pct: 100 },
             { k: "MoC · PF · AS", v: "36★ · 12★ · 12★", sub: "Previous · 4 cycles", accent: "var(--violet)", pct: 100 },
-            { k: "Shiyu · Assault", v: "7/7 S · 9★", sub: "Previous · 138k pts", accent: "var(--gold)", pct: 100 },
+            { k: "Shiyu · Assault", v: "7/7 S · 9★", sub: "Previous · 138k pts", accent: "var(--zzz-accent)", pct: 100 },
           ];
 
       profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--gold)">
@@ -2059,7 +2059,7 @@
     }
 
     if (activeProfileGame === "arknights") {
-      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--periwinkle)">
+      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--ak-prts)">
         <div class="dossier-shell">
           <div class="dossier-wash" aria-hidden="true"></div>
           <div class="dossier-dither" aria-hidden="true"></div>
@@ -2166,7 +2166,7 @@
             { name: "Cinderella", skin: "Glass Princess", manuf: "Pilgrim", color: "#b496d6", role: "Top 5 CP · 4× Overload", cp: "118,420 CP" },
           ];
 
-      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--ochre)">
+      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--nikke-accent)">
         <div class="dossier-shell">
           <div class="dossier-wash" aria-hidden="true"></div>
           <div class="dossier-dither" aria-hidden="true"></div>
@@ -2212,7 +2212,7 @@
                 </div>
                 <div class="prof-row-sub">${r.manuf} · ${r.role}</div>
               </div>
-              <div class="prof-row-right tabular" style="color: var(--ochre)">${r.cp}</div>
+              <div class="prof-row-right tabular" style="color: var(--nikke-accent)">${r.cp}</div>
             </div>
           `
             )
@@ -2235,7 +2235,7 @@
     }
 
     if (activeProfileGame === "endfield") {
-      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--periwinkle)">
+      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--ef-ochre)">
         <div class="dossier-shell">
           <div class="dossier-wash" aria-hidden="true"></div>
           <div class="dossier-dither" aria-hidden="true"></div>
@@ -2465,7 +2465,7 @@
     zzz: {
       name: "Zenless Zone Zero",
       icon: "./assets/icon-zzz.jpg",
-      accent: "#82be90",
+      accent: "#e08e52",
       regPath: "HKCU\\Software\\miHoYo\\ZenlessZoneZero",
       scope: "11 graphics + Unlimited FPS",
       fps: ["30", "60", "Unlimited"],
@@ -2490,7 +2490,7 @@
     endfield: {
       name: "Arknights: Endfield",
       icon: "./assets/icon-endfield.jpg",
-      accent: "#7e97b8",
+      accent: "#cfc96c",
       regPath: "HKCU\\Software\\Gryphline\\Endfield",
       scope: "Ultra + Frame Gen",
       fps: ["30", "60", "120"],
@@ -2515,7 +2515,7 @@
     arknights: {
       name: "Arknights (PC Client)",
       icon: "./assets/icon-arknights.jpg",
-      accent: "#eba5ad",
+      accent: "#62a8dc",
       regPath: "HKCU\\Software\\Hypergryph\\Arknights",
       scope: "Performance + Display",
       fps: ["30", "60", "120"],
@@ -2558,7 +2558,7 @@
     nikke: {
       name: "NIKKE",
       icon: "./assets/icon-nikke.jpg",
-      accent: "#d49a6a",
+      accent: "#e07589",
       regPath: "Unity CLI flags & Halcyon launcher profile",
       scope: "Display & CLI flags",
       fps: ["30", "60", "120"],
@@ -2890,7 +2890,7 @@
   const PLAYTIME_GAMES = [
     { id: "hsr", name: "Honkai: Star Rail", icon: "./assets/icon-hsr.jpg", banner: "./assets/banner-hsr.jpg", pos: "50% 40%", accent: "#a696d6", hours: "142.4h", today: "42m", week: "6h 15m", ratio: 0.72, last: "Today" },
     { id: "genshin", name: "Genshin Impact", icon: "./assets/icon-genshin.jpg", banner: "./assets/banner-genshin.jpg", pos: "50% 30%", accent: "#d6b46a", hours: "318.6h", today: "1h 10m", week: "5h 40m", ratio: 1.0, last: "Yesterday" },
-    { id: "zzz", name: "Zenless Zone Zero", icon: "./assets/icon-zzz.jpg", banner: "./assets/banner-zzz.jpg", pos: "55% 22%", accent: "#82be90", hours: "86.2h", today: "25m", week: "4h 05m", ratio: 0.44, last: "2d ago" },
+    { id: "zzz", name: "Zenless Zone Zero", icon: "./assets/icon-zzz.jpg", banner: "./assets/banner-zzz.jpg", pos: "55% 22%", accent: "#e08e52", hours: "86.2h", today: "25m", week: "4h 05m", ratio: 0.44, last: "2d ago" },
     { id: "morimens", name: "Morimens", icon: "./assets/icon-morimens.jpg", banner: "./assets/banner-morimens.jpg", pos: "62% 28%", accent: "#8fb5b0", hours: "29.5h", today: "55m", week: "2h 42m", ratio: 0.24, last: "Today" },
   ];
   const PLAYTIME_WEEK = [
@@ -3067,7 +3067,7 @@
       tierLabel: "S-Rank",
       guarText: "Guaranteed S-Rank",
       activeText: "50/50 Active",
-      accent: "#82be90",
+      accent: "#e08e52",
       endgame: [
         { name: "Shiyu Defense", score: "7 / 7 S", time: "Resets in 9d" },
         { name: "Deadly Assault", score: "9 / 9★", time: "Resets in 5d" },
