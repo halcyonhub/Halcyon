@@ -217,7 +217,7 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
         label: "Gems",
         value: formatCompactNum(totalGems),
         title: `Total: ${totalGems.toLocaleString()} (Free ${c.free_gems.toLocaleString()} · Paid ${c.paid_gems.toLocaleString()})`,
-        accent: "var(--nikke-tetra)",
+        accent: "var(--nikke-accent)",
       },
       {
         label: "Adv. Vouchers",
@@ -496,7 +496,7 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
                                 className={cn(
                                   "tabular-nums-ui rounded px-1.5 py-0.5 text-[10px] font-semibold",
                                   eq.is_overload
-                                    ? "bg-[var(--nikke-tetra)]/18 text-[var(--nikke-tetra)]"
+                                    ? "bg-[var(--nikke-accent)]/18 text-[var(--nikke-accent)]"
                                     : "bg-[var(--bg-elevated)] text-[var(--text-muted)]"
                                 )}
                               >
@@ -588,10 +588,10 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
         avatarUrl={profile.avatar_url || profile.top_squad[0]?.avatar_url}
         avatarFallbackSrc={profile.top_squad[0]?.avatar_url}
         avatarFallback="NK"
-        accentColor="var(--nikke-tetra)"
+        accentColor="var(--nikke-accent)"
         badges={
           <>
-            <span className="tabular-nums-ui rounded-md bg-[var(--nikke-tetra)]/16 px-2 py-0.5 text-[11px] font-medium text-[var(--nikke-tetra)]">
+            <span className="tabular-nums-ui rounded-md bg-[var(--nikke-accent)]/16 px-2 py-0.5 text-[11px] font-medium text-[var(--nikke-accent)]">
               Commander Lv. {profile.commander_level}
             </span>
             {profile.union_name && (
@@ -640,7 +640,7 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
       {profile.roster.length > 0 && (
         <SegmentedControl
           variant="underline"
-          accentColor="var(--nikke-tetra)"
+          accentColor="var(--nikke-accent)"
           value={activeTab}
           options={[
             { id: "overview", label: "Summary" },
@@ -692,7 +692,7 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
                   {towerCells.length > 0 && (
                     <div className="p-4 space-y-2.5">
                       <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
-                        <Building aria-hidden="true" className="h-3.5 w-3.5 text-[var(--nikke-tetra)]" />
+                        <Building aria-hidden="true" className="h-3.5 w-3.5 text-[var(--nikke-accent)]" />
                         <span>Tribe &amp; Manufacturer Towers</span>
                       </div>
                       <div

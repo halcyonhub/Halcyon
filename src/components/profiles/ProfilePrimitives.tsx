@@ -68,7 +68,7 @@ export function getNikkeManufacturerPalette(m: string): AccentPalette {
   if (k.includes("tetr")) return { cssVar: "var(--nikke-tetra)", bright: "#cf889f", label: "Tetra" };
   if (k.includes("pilg")) return { cssVar: "var(--nikke-pilgrim)", bright: "#b496d6", label: "Pilgrim" };
   if (k.includes("abno")) return { cssVar: "var(--nikke-abnormal)", bright: "#7fb5a6", label: "Abnormal" };
-  return { cssVar: "var(--nikke-tetra)", bright: "#cf7d84", label: m || "Ark" };
+  return { cssVar: "var(--nikke-accent)", bright: "#e07589", label: m || "Ark" };
 }
 
 export function formatEndgameCountdown(endUnix: number): {
@@ -1080,7 +1080,7 @@ function accentHueGroup(accentColor: string): string {
   if (k.includes("lightning") || k.includes("electro") || k.includes("ether")) return "purple";
   if (k.includes("success") || k.includes("anemo") || k.includes("dendro")) return "green";
   if (k.includes("hydro") || k.includes("ice") || k.includes("prts")) return "blue";
-  if (k.includes("pyro") || k.includes("fire")) return "red";
+  if (k.includes("pyro") || k.includes("fire") || k.includes("zzz-accent") || k.includes("nikke-accent")) return "red";
   return "";
 }
 

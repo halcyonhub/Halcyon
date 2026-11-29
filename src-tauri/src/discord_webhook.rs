@@ -288,10 +288,10 @@ fn game_color(name_or_id: &str) -> u32 {
     match canonical_game_key(name_or_id) {
         "genshinimpact" => 0xD6B46A,   // Warm gold
         "starrail" => 0xA696D6,        // Soft lavender
-        "zenlesszonezero" => 0x82BE90, // Muted sage
+        "zenlesszonezero" => 0xE08E52, // Warm tangerine orange
         "endfield" => 0xCFC96C,        // Warm ochre
-        "arknights" => 0x75A3CF,       // Slate blue
-        "nikke" => 0xCF7D84,           // Dusty rose
+        "arknights" => 0x62A8DC,       // Cerulean blue
+        "nikke" => 0xE07589,           // Crimson rose pink
         "morimens" => 0x8FB5B0,        // Mist teal
         _ => 0xD7D0C5,                 // Warm cream
     }

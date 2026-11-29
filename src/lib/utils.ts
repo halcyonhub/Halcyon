@@ -49,8 +49,8 @@ export const GAMES: Record<GameId, GameMeta> = {
     name: "Zenless Zone Zero",
     shortName: "ZZZ",
     botName: "OneDragon",
-    accent: "#82be90",
-    accentSoft: "rgba(130, 190, 144, 0.14)",
+    accent: "#e08e52",
+    accentSoft: "rgba(224, 142, 82, 0.14)",
     tagline: "Scratch card, coffee, video store, and battery charge",
   },
   Endfield: {
@@ -67,8 +67,8 @@ export const GAMES: Record<GameId, GameMeta> = {
     name: "Arknights",
     shortName: "Arknights",
     botName: "MAA",
-    accent: "#75a3cf",
-    accentSoft: "rgba(117, 163, 207, 0.14)",
+    accent: "#62a8dc",
+    accentSoft: "rgba(98, 168, 220, 0.14)",
     tagline: "Sanity farming, base rotation, public recruitment, and IS via MAA",
   },
   Nikke: {
@@ -76,8 +76,8 @@ export const GAMES: Record<GameId, GameMeta> = {
     name: "Goddess of Victory: NIKKE",
     shortName: "NIKKE",
     botName: "NIKKEAutoScript",
-    accent: "#cf7d84",
-    accentSoft: "rgba(207, 125, 132, 0.14)",
+    accent: "#e07589",
+    accentSoft: "rgba(224, 117, 137, 0.14)",
     tagline: "Outpost dispatch, Advise, Simulation Room, Tribe Tower, and Arena",
   },
   Morimens: {

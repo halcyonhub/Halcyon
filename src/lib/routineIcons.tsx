@@ -48,14 +48,14 @@ export const ROUTINE_ICONS: Array<{ id: RoutineIconId; label: string; Icon: Luci
 ];
 
 export const ROUTINE_PRESET_COLORS: string[] = [
-  "#7E97B8", // Dusty Periwinkle
+  "#62a8dc", // Arknights Cerulean
   "#d6b46a", // Genshin Gold
   "#a696d6", // Star Rail Violet
-  "#82be90", // ZZZ Sage
+  "#82be90", // Mineral Sage
   "#6ba8a9", // Mineral Teal
-  "#d49a6a", // Warm Ochre
+  "#e08e52", // ZZZ Orange
   "#d48ca8", // Muted Plum Rose
-  "#eba5ad", // Dusty Rose
+  "#e07589", // NIKKE Rose Pink
 ];
 
 export function getRoutineIconComponent(id?: string | null): LucideIcon {

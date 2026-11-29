@@ -109,7 +109,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#d6b46a",
+    accent: GAMES.GenshinImpact.accent,
   },
   {
     id: "game_hsr",
@@ -122,7 +122,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#a696d6",
+    accent: GAMES.StarRail.accent,
   },
   {
     id: "game_zzz",
@@ -135,7 +135,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#82be90",
+    accent: GAMES.ZenlessZoneZero.accent,
   },
   {
     id: "game_endfield",
@@ -148,7 +148,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#cfc96c",
+    accent: GAMES.Endfield.accent,
   },
   {
     id: "game_arknights",
@@ -161,7 +161,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#72b7c9",
+    accent: GAMES.Arknights.accent,
   },
   {
     id: "game_nikke",
@@ -174,7 +174,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#d68496",
+    accent: GAMES.Nikke.accent,
   },
   {
     id: "game_morimens",
@@ -187,7 +187,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxW: 6,
     minH: 1,
     maxH: 2,
-    accent: "#8fb5b0",
+    accent: GAMES.Morimens.accent,
   },
   {
     id: "stamina_tracker",

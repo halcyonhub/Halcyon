@@ -153,7 +153,7 @@ export function ZzzProfileView({
         endTime: c.end_time,
         isPrevious: cyclePeriod === "previous",
         accentColor:
-          c.id === "deadly_assault" ? "var(--zzz-fire)" : "var(--tone-success)",
+          c.id === "deadly_assault" ? "var(--zzz-fire)" : "var(--zzz-accent)",
         secondaryMetric:
           c.total_score && c.total_score > 0
             ? `${c.total_score.toLocaleString()} pts`
@@ -175,7 +175,7 @@ export function ZzzProfileView({
       progressLabel: m.progress_label,
       cleared: m.cleared,
       endTime: m.end_time,
-      accentColor: "var(--tone-success)",
+      accentColor: "var(--zzz-accent)",
       hasDetails: false,
     }));
   }, [sourceCycles, cyclePeriod, fallbackModes]);
@@ -299,7 +299,7 @@ export function ZzzProfileView({
                         <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
                           {selectedAgent.weapon.name}
                         </span>
-                        <span className="tabular-nums-ui shrink-0 text-[11px] font-medium text-[var(--tone-success)]">
+                        <span className="tabular-nums-ui shrink-0 text-[11px] font-medium text-[var(--zzz-accent)]">
                           Lv. {selectedAgent.weapon.level} · U
                           {selectedAgent.weapon.refinement}
                         </span>
@@ -334,7 +334,7 @@ export function ZzzProfileView({
                     <span className="font-medium text-[var(--text-secondary)]">
                       Core skill
                     </span>
-                    <span className="tabular-nums-ui text-[11px] font-semibold text-[var(--tone-success)]">
+                    <span className="tabular-nums-ui text-[11px] font-semibold text-[var(--zzz-accent)]">
                       Rank {coreSkill.display_level}
                     </span>
                   </div>
@@ -347,7 +347,7 @@ export function ZzzProfileView({
                           className={cn(
                             "tabular-nums-ui flex h-7 items-center justify-center rounded-md text-[11px] font-semibold",
                             unlocked
-                              ? "bg-[var(--tone-success)]/16 text-[var(--tone-success)]"
+                              ? "bg-[var(--zzz-accent)]/16 text-[var(--zzz-accent)]"
                               : "bg-[var(--bg-recessed)] text-[var(--text-muted)] opacity-55"
                           )}
                         >
@@ -398,7 +398,7 @@ export function ZzzProfileView({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
-                    <Disc3 aria-hidden="true" className="h-3.5 w-3.5 text-[var(--tone-success)]" />
+                    <Disc3 aria-hidden="true" className="h-3.5 w-3.5 text-[var(--zzz-accent)]" />
                     <span>Drive Discs</span>
                   </span>
                   {selectedAgent.set_bonuses.map((sb) => (
@@ -407,7 +407,7 @@ export function ZzzProfileView({
                       className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]"
                     >
                       {sb.name}{" "}
-                      <span className="tabular-nums-ui font-medium text-[var(--tone-success)]">
+                      <span className="tabular-nums-ui font-medium text-[var(--zzz-accent)]">
                         {sb.count}pc
                       </span>
                     </span>
@@ -495,7 +495,7 @@ export function ZzzProfileView({
                                   {disc.set_name || disc.name}
                                 </div>
                                 {disc.main_stat && (
-                                  <div className="tabular-nums-ui text-[10.5px] text-[var(--tone-success)] truncate">
+                                  <div className="tabular-nums-ui text-[10.5px] text-[var(--zzz-accent)] truncate">
                                     {disc.main_stat.name} {disc.main_stat.value}
                                   </div>
                                 )}
@@ -565,13 +565,13 @@ export function ZzzProfileView({
         uid={profile.player.uid}
         avatarUrl={profile.player.avatar_url}
         avatarShape="circle"
-        accentColor="var(--tone-success)"
+        accentColor="var(--zzz-accent)"
         backdropUrl={profile.player.banner_url || undefined}
         backdropFit="banner"
         ditherCorner
         badges={
           <>
-            <span className="tabular-nums-ui rounded-md bg-[var(--tone-success)]/15 px-2 py-0.5 text-[11px] font-medium text-[var(--tone-success)]">
+            <span className="tabular-nums-ui rounded-md bg-[var(--zzz-accent)]/15 px-2 py-0.5 text-[11px] font-medium text-[var(--zzz-accent)]">
               IK Lv. {profile.player.level}
             </span>
             {profile.player.world_level_name && (
@@ -611,7 +611,7 @@ export function ZzzProfileView({
       {/* Profile Sub-navigation */}
       <SegmentedControl
         variant="underline"
-        accentColor="var(--tone-success)"
+        accentColor="var(--zzz-accent)"
         value={effectiveTab}
         options={tabOptions}
         onChange={(next) => {
@@ -674,7 +674,7 @@ export function ZzzProfileView({
                   accentColor={
                     activeCycle?.id === "deadly_assault"
                       ? "var(--zzz-fire)"
-                      : "var(--tone-success)"
+                      : "var(--zzz-accent)"
                   }
                   onClose={() => setExpandedCycleId(null)}
                 >
@@ -771,7 +771,7 @@ export function ZzzProfileView({
             {profile.ledger && (
               <HoyoMonthlyLedgerCard
                 ledger={profile.ledger}
-                accentColor="var(--tone-success)"
+                accentColor="var(--zzz-accent)"
               />
             )}
 
@@ -1018,7 +1018,7 @@ export function ZzzProfileView({
                         </div>
                       </div>
                     </div>
-                    <span className="font-display tabular-nums-ui text-[20px] font-semibold text-[var(--tone-success)]">
+                    <span className="font-display tabular-nums-ui text-[20px] font-semibold text-[var(--zzz-accent)]">
                       Lv. {hollow.license_level}
                       {hollow.license_max_level > 0 && (
                         <span className="text-[12px] font-normal text-[var(--text-muted)]">
@@ -1036,7 +1036,7 @@ export function ZzzProfileView({
                     className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]"
                   >
                     <div
-                      className="h-full rounded-full bg-[var(--tone-success)] transition-[width] duration-300"
+                      className="h-full rounded-full bg-[var(--zzz-accent)] transition-[width] duration-300"
                       style={{ width: `${licensePct}%` }}
                     />
                   </div>
