@@ -6,11 +6,16 @@ interface HalcyonLogoProps {
   framed?: boolean;
 }
 
-interface PixelRect {
+interface PixelRun {
   x: number;
   y: number;
-  s: number;
-  op?: number;
+  w: number;
+}
+
+interface LogoGeometry {
+  gridSize: number;
+  primary: PixelRun[];
+  secondary: PixelRun[];
 }
 
 const BAYER4 = [
@@ -20,135 +25,190 @@ const BAYER4 = [
   [15, 7, 13, 5],
 ] as const;
 
-const RING_CX = 16;
-const RING_CY = 16;
-const RING_RX = 12.6;
-const RING_RY = 4.2;
-const RING_RAD = (-24 * Math.PI) / 180;
-const RING_COS = Math.cos(RING_RAD);
-const RING_SIN = Math.sin(RING_RAD);
-
-function isNearFrontRing(px: number, py: number, threshold: number): boolean {
-  const dx = px - RING_CX;
-  const dy = py - RING_CY;
-  const lx = dx * RING_COS + dy * RING_SIN;
-  const ly = -dx * RING_SIN + dy * RING_COS;
-  if (ly < -0.25) return false;
-  let minD2 = Infinity;
-  for (let i = 0; i <= 48; i++) {
-    const theta = (i / 48) * Math.PI;
-    const ex = RING_RX * Math.cos(theta);
-    const ey = RING_RY * Math.sin(theta);
-    const d2 = (lx - ex) * (lx - ex) + (ly - ey) * (ly - ey);
-    if (d2 < minD2) minD2 = d2;
+function insideRoundedBox(x: number, y: number, n: number): boolean {
+  const ux = Math.abs(x - (n - 1) / 2);
+  const uy = Math.abs(y - (n - 1) / 2);
+  const half = n * 0.45;
+  const corner = n * 0.22;
+  if (ux > half || uy > half) return false;
+  if (ux > half - corner && uy > half - corner) {
+    return Math.hypot(ux - (half - corner), uy - (half - corner)) <= corner;
   }
-  return minD2 < threshold * threshold;
+  return true;
 }
 
-function buildOrbPixels(step: number, orbR: number): PixelRect[] {
-  const cx = 16;
-  const cy = 16;
-  const len = Math.hypot(-0.55, -0.55, 0.63);
-  const lx = -0.55 / len;
-  const ly = -0.55 / len;
-  const lz = 0.63 / len;
-  const knockoutRadius = step * 1.42;
+function evalRingPlane(
+  x: number,
+  y: number,
+  cx: number,
+  cy: number,
+  orbR: number,
+  tiltDeg: number,
+  flatten: number
+): { ringR: number; ly: number } {
+  const rad = (tiltDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = x - cx;
+  const dy = y - cy;
+  const lx = dx * cos + dy * sin;
+  const ly = -dx * sin + dy * cos;
+  const ringY = ly / flatten;
+  const ringR = Math.hypot(lx, ringY) / orbR;
+  return { ringR, ly };
+}
 
-  const rects: PixelRect[] = [];
-  const x0 = cx - orbR - step;
-  const x1 = cx + orbR + step;
-  const y0 = cy - orbR - step;
-  const y1 = cy + orbR + step;
-  const s = Number((step + 0.06).toFixed(2));
+function buildGrandRingMacro(compact: boolean, framed: boolean): LogoGeometry {
+  const n = compact ? 24 : 48;
+  const grid: number[][] = Array.from({ length: n }, () => Array<number>(n).fill(0));
 
-  let gy = 0;
-  for (let y = y0; y <= y1; y += step, gy++) {
-    let gx = 0;
-    for (let x = x0; x <= x1; x += step, gx++) {
-      const pcx = x + step * 0.5;
-      const pcy = y + step * 0.5;
-      const dx = (pcx - cx) / orbR;
-      const dy = (pcy - cy) / orbR;
-      const d2 = dx * dx + dy * dy;
-      if (d2 > 1.0) continue;
-      if (isNearFrontRing(pcx, pcy, knockoutRadius)) continue;
+  const cx = n * 0.46;
+  const cy = n * 0.51;
+  const orbR = n * 0.3;
 
-      const nz = Math.sqrt(Math.max(0, 1.0 - d2));
-      const raw = dx * lx + dy * ly + nz * lz;
-      const lum = Math.max(0, Math.min(1, Math.pow(Math.max(0, raw + 0.1), 1.02)));
-      const threshold = (BAYER4[gy & 3][gx & 3] + 0.5) / 16.0;
+  const lLen = Math.hypot(-0.62, -0.58, 0.53);
+  const lx = -0.62 / lLen;
+  const ly = -0.58 / lLen;
+  const lz = 0.53 / lLen;
 
-      if (lum >= 0.68 || lum > threshold) {
-        rects.push({
-          x: Number(x.toFixed(2)),
-          y: Number(y.toFixed(2)),
-          s,
-        });
+  const stars: ReadonlyArray<readonly [number, number, number]> = compact
+    ? [[19, 5, 1]]
+    : [
+        [37, 9, 1],
+        [36, 9, 2],
+        [38, 9, 2],
+        [37, 8, 2],
+        [37, 10, 2],
+        [10, 9, 2],
+        [38, 37, 2],
+      ];
+
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      if (!framed && !insideRoundedBox(x, y, n)) continue;
+
+      const dx = x - cx;
+      const dy = y - cy;
+      const rn = Math.hypot(dx, dy) / orbR;
+      const rp = evalRingPlane(x, y, cx, cy, orbR, -28, 0.32);
+      const b4 = (BAYER4[y & 3][x & 3] + 0.5) / 16;
+      const isFront = rp.ly >= -0.4;
+
+      // Sweeping front Cassini twin-band ring
+      if (isFront && rp.ringR >= 1.32 && rp.ringR <= 2.65) {
+        if (rp.ringR >= 1.48 && rp.ringR <= 1.88) {
+          const edge = Math.min((rp.ringR - 1.48) / 0.08, (1.88 - rp.ringR) / 0.08);
+          const lum = Math.min(1, 0.58 + edge * 0.55);
+          if (lum > b4) grid[y][x] = 1;
+          continue;
+        }
+        if (rp.ringR > 1.88 && rp.ringR < 2.04) {
+          // Cassini division gap
+          continue;
+        }
+        if (rp.ringR >= 2.04 && rp.ringR <= 2.58) {
+          const t = (rp.ringR - 2.04) / 0.54;
+          const lum = Math.pow(1 - t, 0.8) * 0.8;
+          if (lum > b4) {
+            grid[y][x] = 1;
+          } else if (!compact && lum > 0.2 && ((x + y) & 1) === 0) {
+            grid[y][x] = 2;
+          }
+          continue;
+        }
+        // Clean eclipse breathing gap between orb and front ring
+        if (rn <= 1.0) continue;
+      }
+
+      // 1-bit Bayer crescent sphere
+      if (rn <= 1.0) {
+        const nx = dx / orbR;
+        const ny = dy / orbR;
+        const nz = Math.sqrt(Math.max(0, 1 - rn * rn));
+        const ndl = nx * lx + ny * ly + nz * lz;
+        let lum = Math.pow(Math.max(0, Math.min(1, (ndl + 0.14) / 0.96)), 1.18);
+        if (rn > 0.87 && ndl > 0.05) lum = Math.max(lum, 0.82);
+
+        if (lum > b4) {
+          grid[y][x] = 1;
+        } else if (!compact && rn > 0.9 && ndl <= 0.05 && ((x + y) & 1) === 0 && (x & 1) === 0) {
+          grid[y][x] = 2;
+        }
+        continue;
+      }
+
+      // Muted 1-bit dithered back ring with matching Cassini gap
+      if (!isFront && rp.ringR >= 1.48 && rp.ringR <= 2.45) {
+        if (rp.ringR > 1.88 && rp.ringR < 2.04) continue;
+        const lum = rp.ringR <= 1.88 ? 0.45 : 0.24;
+        if (lum > b4) grid[y][x] = 2;
       }
     }
   }
-  return rects;
-}
 
-function buildRingPixels(step: number, half: "front" | "back", boldFront: boolean): PixelRect[] {
-  const rects: PixelRect[] = [];
-  const seen = new Set<string>();
-  const count = 120;
-  const s = Number((half === "front" ? step * (boldFront ? 1.18 : 1.06) : step * 0.96).toFixed(2));
-  const op = half === "front" ? 1 : 0.48;
-
-  for (let i = 0; i < count; i++) {
-    const theta = (i / count) * Math.PI * 2;
-    const isFront = Math.sin(theta) >= 0;
-    if ((half === "front" && !isFront) || (half === "back" && isFront)) continue;
-    if (half === "back" && !boldFront && i % 4 === 1) continue;
-
-    const lx = RING_RX * Math.cos(theta);
-    const ly = RING_RY * Math.sin(theta);
-    const x = RING_CX + lx * RING_COS - ly * RING_SIN;
-    const y = RING_CY + lx * RING_SIN + ly * RING_COS;
-    const gx = Math.round(x / step);
-    const gy = Math.round(y / step);
-    const key = `${gx},${gy}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-
-    rects.push({
-      x: Number((gx * step - step * 0.5).toFixed(2)),
-      y: Number((gy * step - step * 0.5).toFixed(2)),
-      s,
-      op,
-    });
+  for (const [sx, sy, val] of stars) {
+    if (sx < n && sy < n && (framed || insideRoundedBox(sx, sy, n)) && grid[sy][sx] === 0) {
+      grid[sy][sx] = val;
+    }
   }
-  return rects;
+
+  const primary: PixelRun[] = [];
+  const secondary: PixelRun[] = [];
+
+  for (let y = 0; y < n; y++) {
+    let x = 0;
+    while (x < n) {
+      const val = grid[y][x];
+      if (val === 0) {
+        x++;
+        continue;
+      }
+      let w = 1;
+      while (x + w < n && grid[y][x + w] === val) w++;
+      (val === 1 ? primary : secondary).push({ x, y, w });
+      x += w;
+    }
+  }
+
+  return { gridSize: n, primary, secondary };
 }
 
-const STANDARD_GEOM = {
-  orb: buildOrbPixels(0.96, 8.4),
-  back: buildRingPixels(0.96, "back", false),
-  front: buildRingPixels(0.96, "front", false),
-};
-
-const COMPACT_GEOM = {
-  orb: buildOrbPixels(1.5, 8.6),
-  back: buildRingPixels(1.5, "back", true),
-  front: buildRingPixels(1.5, "front", true),
-};
+const STANDARD_FRAMED = buildGrandRingMacro(false, true);
+const STANDARD_UNFRAMED = buildGrandRingMacro(false, false);
+const COMPACT_FRAMED = buildGrandRingMacro(true, true);
+const COMPACT_UNFRAMED = buildGrandRingMacro(true, false);
 
 export function HalcyonLogo({ size = 18, className, framed = true }: HalcyonLogoProps) {
   const uid = useId();
   const bgId = `${uid}-bg`;
   const borderId = `${uid}-border`;
   const glowId = `${uid}-glow`;
+  const clipId = `${uid}-clip`;
+
   const compact = size <= 24;
-  const geom = compact ? COMPACT_GEOM : STANDARD_GEOM;
+  const geom = compact
+    ? framed
+      ? COMPACT_FRAMED
+      : COMPACT_UNFRAMED
+    : framed
+      ? STANDARD_FRAMED
+      : STANDARD_UNFRAMED;
+
+  const n = geom.gridSize;
+  const pad = n * 0.045;
+  const boxSize = n - pad * 2;
+  const rx = n * 0.235;
+  const strokeWidth = compact ? n * 0.044 : n * 0.032;
+  const glowCx = n * 0.42;
+  const glowCy = n * 0.46;
+  const glowR = n * 0.44;
   const ink = framed ? "#eee9e1" : "currentColor";
 
   return (
     <svg
       width={size}
       height={size}
-      viewBox={framed ? "0 0 32 32" : "2 2 28 28"}
+      viewBox={`0 0 ${n} ${n}`}
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       shapeRendering="crispEdges"
@@ -157,55 +217,78 @@ export function HalcyonLogo({ size = 18, className, framed = true }: HalcyonLogo
     >
       {framed && (
         <defs>
-          <linearGradient id={bgId} x1="16" y1="1" x2="16" y2="31" gradientUnits="userSpaceOnUse">
+          <linearGradient id={bgId} x1="0" y1="0" x2="0" y2={n} gradientUnits="userSpaceOnUse">
             <stop stopColor="#1d1b23" />
             <stop offset="1" stopColor="#100f14" />
           </linearGradient>
-          <linearGradient id={borderId} x1="16" y1="1" x2="16" y2="31" gradientUnits="userSpaceOnUse">
-            <stop stopColor="#3c3847" />
+          <linearGradient id={borderId} x1="0" y1="0" x2="0" y2={n} gradientUnits="userSpaceOnUse">
+            <stop stopColor="#3f3b4b" />
             <stop offset="1" stopColor="#1d1b23" />
           </linearGradient>
-          <radialGradient id={glowId} cx="15.5" cy="15.5" r="11.5" gradientUnits="userSpaceOnUse">
-            <stop stopColor="#ece7df" stopOpacity="0.12" />
+          <radialGradient id={glowId} cx={glowCx} cy={glowCy} r={glowR} gradientUnits="userSpaceOnUse">
+            <stop stopColor="#ece7df" stopOpacity="0.13" />
             <stop offset="1" stopColor="#ece7df" stopOpacity="0" />
           </radialGradient>
+          <clipPath id={clipId}>
+            <rect
+              x={pad + strokeWidth * 0.5}
+              y={pad + strokeWidth * 0.5}
+              width={boxSize - strokeWidth}
+              height={boxSize - strokeWidth}
+              rx={rx - strokeWidth * 0.5}
+            />
+          </clipPath>
         </defs>
       )}
 
       {framed && (
         <>
           <rect
-            x="1.5"
-            y="1.5"
-            width="29"
-            height="29"
-            rx="7.5"
+            x={pad}
+            y={pad}
+            width={boxSize}
+            height={boxSize}
+            rx={rx}
             fill={`url(#${bgId})`}
-            stroke={`url(#${borderId})`}
-            strokeWidth={compact ? "1.45" : "1.05"}
             shapeRendering="geometricPrecision"
           />
-          <circle cx="15.5" cy="15.5" r="11.5" fill={`url(#${glowId})`} shapeRendering="geometricPrecision" />
+          <circle
+            cx={glowCx}
+            cy={glowCy}
+            r={glowR}
+            fill={`url(#${glowId})`}
+            clipPath={`url(#${clipId})`}
+            shapeRendering="geometricPrecision"
+          />
         </>
       )}
 
-      <g fill={ink}>
-        {geom.back.map((p, i) => (
-          <rect key={i} x={p.x} y={p.y} width={p.s} height={p.s} opacity={p.op} />
-        ))}
+      <g clipPath={framed ? `url(#${clipId})` : undefined}>
+        <g fill={ink} opacity="0.4">
+          {geom.secondary.map((r, i) => (
+            <rect key={i} x={r.x} y={r.y} width={r.w} height="1" />
+          ))}
+        </g>
+        <g fill={ink}>
+          {geom.primary.map((r, i) => (
+            <rect key={i} x={r.x} y={r.y} width={r.w} height="1" />
+          ))}
+        </g>
       </g>
 
-      <g fill={ink}>
-        {geom.orb.map((p, i) => (
-          <rect key={i} x={p.x} y={p.y} width={p.s} height={p.s} />
-        ))}
-      </g>
-
-      <g fill={ink}>
-        {geom.front.map((p, i) => (
-          <rect key={i} x={p.x} y={p.y} width={p.s} height={p.s} opacity={p.op} />
-        ))}
-      </g>
+      {framed && (
+        <rect
+          x={pad}
+          y={pad}
+          width={boxSize}
+          height={boxSize}
+          rx={rx}
+          fill="none"
+          stroke={`url(#${borderId})`}
+          strokeWidth={strokeWidth}
+          shapeRendering="geometricPrecision"
+        />
+      )}
     </svg>
   );
 }
