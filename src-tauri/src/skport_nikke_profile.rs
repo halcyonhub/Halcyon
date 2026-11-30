@@ -447,7 +447,7 @@ fn ak_format_module_code(t1: &str, t2: Option<&str>) -> Option<String> {
 }
 
 fn fetch_typed_json_stream<T: DeserializeOwned>(url: &str) -> Option<T> {
-    crate::http_client::get_json_stream(url, &[("User-Agent", "Halcyon/0.4.0")], 20).ok()
+    crate::http_client::get_json_stream(url, &[("User-Agent", "Halcyon/0.4.1")], 20).ok()
 }
 
 #[derive(Deserialize)]
@@ -3087,7 +3087,7 @@ fn nikke_catalog_path() -> PathBuf {
 }
 
 fn fetch_json_url(url: &str) -> Option<Value> {
-    let resp = crate::http_client::get(url, &[("User-Agent", "Halcyon/0.4.0")], 12).ok()?;
+    let resp = crate::http_client::get(url, &[("User-Agent", "Halcyon/0.4.1")], 12).ok()?;
     if !resp.is_success() {
         return None;
     }

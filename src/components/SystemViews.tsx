@@ -1323,11 +1323,11 @@ export function UpdatesView({
 
         {/* Halcyon App status card (expandable patch notes just like bot cards) */}
         {(() => {
-          const halcyonVersion = halcyonUpdate?.current_version ?? "0.4.0";
+          const halcyonVersion = halcyonUpdate?.current_version ?? "0.4.1";
           const halcyonLatest = halcyonUpdate?.latest_version ?? halcyonVersion;
           const halcyonNotes =
             halcyonUpdate?.release_notes ||
-            "### Highlights\n- **Wuthering Waves Hub** — Kuro Global PC SDK auth + WebView2 GeeTest v4 sign-in, live Waveplates/exploration telemetry, local `Client.log` Convene pity tracker, Overview widgets, and Discord RPC.\n- **Fate/Grand Order (Alpha) & MaaFgo Battle Skill Maker** — MaaFgo automation support, visual 3-turn Battle Plan / Skill Maker editor, live bot install progress toasts, and FGO profile & roster views.\n- **Art-Directed Profiles & Custom Game Icons** — Redesigned character inspectors, custom per-game energy & element icons, unified 5-column portrait galleries, and `.chrome-dither` surfaces.\n- **Major Performance & Architecture Overhaul** — Pooled `ureq` + Win32 FFI replacing `curl.exe`/PowerShell spawns, `@hugeicons/react` migration, Rolldown code-splitting, `React.lazy`, and WebP assets.";
+            "### Highlights\n- **1-Click In-App Self-Updater** — Added a direct **Update** button on the Halcyon card in **Updates** with live download progress, PE validation, and automatic handoff to the NSIS installer.\n- **Alt+F4 Always Quits Full Process** — Pressing `Alt+F4` now cleanly clears Discord RPC, flushes UI state, and exits the entire Halcyon process even when **Minimize to tray on close** is enabled.";
           const halcyonExpanded =
             "__halcyon__" in expandedCards
               ? expandedCards["__halcyon__"]

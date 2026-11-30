@@ -3457,13 +3457,11 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.4.0";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.4.1";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Wuthering Waves Hub** — Added full Wuthering Waves integration with Kuro Global PC SDK auth + WebView2 GeeTest v4 sign-in, live Waveplates/Crystal Solvent/exploration telemetry, local `Client.log` Convene pity tracker, Overview widgets, and dedicated Discord RPC.
-- **Fate/Grand Order (Alpha) & MaaFgo Battle Skill Maker** — Added the FGO hub with MaaFgo automation support, a visual 3-turn Battle Plan / Skill Maker editor, live bot install progress toasts, and FGO profile & roster views (expanding Halcyon to 9 supported games).
-- **Art-Directed Profiles & Custom Game Icons** — Redesigned character inspectors with player-priority stat hierarchies across all games, added custom per-game energy icons and authentic element/attribute emblems, unified 5-column portrait galleries, and refreshed `.chrome-dither` card surfaces.
-- **Major Performance & Architecture Overhaul** — Replaced `curl.exe` and PowerShell spawns with pooled `ureq` (`rustls` + `gzip`) and Win32 FFI, bounded SSE/IPC channels and caches, migrated icons to `@hugeicons/react`, added Vite Rolldown code-splitting, `React.lazy` routes, WebP asset optimization, and hardened WebView2 login & GitHub release update fallbacks."#;
+- **1-Click In-App Self-Updater** — Added a direct **Update** button on the Halcyon card in **Updates** that streams the latest NSIS installer from GitHub Releases with live download progress (`MB`, `%`, speed), verifies the PE executable, launches the installer, and cleanly exits Halcyon to apply updates in place.
+- **Alt+F4 Always Quits Full Process** — Pressing `Alt+F4` now cleanly clears Discord RPC, flushes UI state, and exits the entire Halcyon process (matching Discord), even when **Minimize to tray on close** is enabled."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HalcyonUpdateInfo {
