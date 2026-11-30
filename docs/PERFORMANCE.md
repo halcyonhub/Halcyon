@@ -8,7 +8,7 @@ This document explains the architectural measurements and comparisons summarized
 
 **Halcyon** is built natively with **Tauri v2**, **Rust** (`lto = true`, `strip = true`, `opt-level = 3`), and **React 19** on top of Windows' built-in Microsoft Edge WebView2 runtime:
 
-- **No bundled browser or Python runtime:** Unlike Electron or QtWebEngine/CEF launchers, Halcyon reuses the OS-provided WebView2 component rather than shipping an embedded Chromium runtime.
+- **No bundled browser or shell-spawn overhead:** Unlike Electron or QtWebEngine/CEF launchers, Halcyon reuses the OS-provided WebView2 component and runs pooled native Rust HTTP (`ureq` with `rustls` + gzip) plus direct Win32 FFI instead of spawning `curl.exe` or PowerShell subprocesses.
 - **Light tray footprint & zero closed overhead:** In headless/tray mode (for live playtime tracking, Discord RPC, or Tailscale Serve), Halcyon's native Rust process uses **~33 MB working set (~4.3 MB private bytes)** and **~0% idle CPU**. If you close Halcyon completely, Windows Task Scheduler (`HalcyonGachaDailies`) still wakes your scheduled morning runs with **0 MB RAM / 0% CPU**.
 - **Sequential bot execution:** Halcyon orchestrates whichever open-source community bots you choose to enable, launching **one bot at a time** and cleaning up processes cleanly before moving to the next game.
 - **No cloud telemetry:** All tokens, cookies, schedules, and screenshots stay strictly on your PC (`%APPDATA%\Halcyon`), and the optional remote phone bridge binds strictly to loopback (`127.0.0.1:1422`) behind your private Tailscale tailnet.
@@ -24,7 +24,7 @@ This document explains the architectural measurements and comparisons summarized
 | **Idle Background CPU & Services** | **~0%** idle CPU in tray (lightweight process polls for playtime/RPC) · **0** Windows services · **0** cloud telemetry · launches **1 bot at a time** | Persistent Chromium/Node tray process required for background features | Minimizes to system tray by default (`HYP.exe` persists); animated `.webm` banners can add GPU/CPU load |
 | **Startup Speed** | **Sub-second** native Rust shell (no bundled V8/Chromium cold boot) | Multi-second Chromium + V8 cold boot | Multi-second CEF/QtWebEngine cold boot + banner/news feed load |
 | **Daily Setup & Maintenance** | **1 hub**, searchable domain/stage pickers, visual routine builder, pre-launch game settings, crash-safe config backups, 1-click updates with auto-translated release notes | Often single-game or manually scripted | Manual game launches only; zero daily automation, scheduling, or bot management |
-| **Game & Companion Coverage** | **7 games across 5 publishers** (6 automated + 7 with live profiles, playtime tracking, and pre-launch settings; +2 planned) · unified build/CV inspector, live stamina, 9 endgame timers, local 5★ pity, auto web check-ins, 1-click redeem codes, Discord & Tailscale | Varies by tool | HoYoverse PC titles only · no live Resin/Power dashboard, pity counter, or check-ins |
+| **Game & Companion Coverage** | **9 games across 7 publishers** (7 automated including Fate/Grand Order Alpha + 9 with live profiles, playtime tracking, and launch settings) · unified build/CV inspector, live stamina & Waveplates, 9 endgame timers, local 5★ & Convene pity, MaaFgo Battle Skill Maker, auto web check-ins, 1-click redeem codes, Discord & Tailscale | Varies by tool | HoYoverse PC titles only · no live Resin/Power dashboard, pity counter, or check-ins |
 
 ---
 
@@ -40,6 +40,7 @@ Halcyon is an orchestrator and **does not replace** your game launchers or which
 | **MAA** | Arknights | C++ / WPF / Assets |
 | **MaaEnd** | Arknights: Endfield | Native / OCR Assets |
 | **NIKKEAutoScript** | GODDESS OF VICTORY: NIKKE | Python / PyWebIO |
+| **MaaFgo (Alpha)** | Fate/Grand Order | MAA / Avalonia |
 
 ---
 

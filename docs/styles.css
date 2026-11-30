@@ -41,6 +41,8 @@
   --ef-ochre: #cfc96c;
   --ak-prts: #62a8dc;
   --nikke-accent: #e07589;
+  --wuwa-accent: #6db8ae;
+  --fgo-accent: #86a0d4;
 
   --radius-sm: 10px;
   --radius-md: 16px;
@@ -928,7 +930,7 @@ html.has-reveal .hero-stage-wrap {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 10px;
+  padding: 4px 10px;
   border-radius: 7px;
   text-align: left;
   font-size: var(--text-sm);
@@ -1178,7 +1180,7 @@ html.has-reveal .hero-stage-wrap {
   align-items: center;
   gap: 13px;
   flex: 1;
-  padding: 13px 22px;
+  padding: 11px 22px;
   border-bottom: 1px solid var(--border-hairline);
   transition: background-color 180ms ease;
 }
@@ -1220,12 +1222,28 @@ html.has-reveal .hero-stage-wrap {
   gap: 8px;
 }
 .cc-row-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.cc-alpha-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(134, 160, 212, 0.16);
+  color: var(--fgo-accent);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.25;
+  flex-shrink: 0;
 }
 .cc-row-val {
   font-size: var(--text-sm);
@@ -1457,8 +1475,8 @@ html.has-reveal .reveal.is-in {
   position: relative;
   isolation: isolate;
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(9, minmax(0, 1fr));
+  gap: 7px;
 }
 
 .game-dock-thumb {
@@ -1497,8 +1515,8 @@ html.has-reveal .reveal.is-in {
   z-index: 1;
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 10px 9px;
+  gap: 7px;
+  padding: 9px 7px;
   border-radius: 13px;
   text-align: left;
   background: rgba(23, 21, 26, 0.62);
@@ -1524,9 +1542,9 @@ html.has-reveal .reveal.is-in {
 }
 
 .game-dock-icon {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
   object-fit: cover;
   border: 1px solid rgba(255, 248, 235, 0.16);
   flex-shrink: 0;
@@ -4571,9 +4589,9 @@ html.has-reveal .perf-bar-block:not(.is-block-in) .perf-track i {
     border-bottom: 0;
   }
 
-  /* Tablet Game Dock: balanced 4+3 grid for 7 games */
+  /* Tablet Game Dock: balanced 3x3 grid for 9 games */
   .game-dock {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
@@ -4606,24 +4624,24 @@ html.has-reveal .perf-bar-block:not(.is-block-in) .perf-track i {
 }
 
 @media (max-width: 720px) {
-  /* Crisp 7-icon centered dock on phones: all 7 games visible at once with zero side-scrolling */
+  /* Crisp 9-icon centered dock on phones: all 9 games visible at once with zero side-scrolling */
   .game-dock {
-    grid-template-columns: repeat(7, minmax(0, 1fr));
-    gap: 6px;
+    grid-template-columns: repeat(9, minmax(0, 1fr));
+    gap: 4px;
   }
   .game-dock-btn {
     justify-content: center;
-    padding: 6px 2px 9px;
-    border-radius: 11px;
+    padding: 5px 2px 8px;
+    border-radius: 10px;
   }
   .game-dock-thumb::after {
-    left: 8px;
-    right: 8px;
+    left: 6px;
+    right: 6px;
   }
   .game-dock-icon {
-    width: 36px;
-    height: 36px;
-    border-radius: 9px;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
   }
   .game-dock-meta {
     display: none;
@@ -4632,12 +4650,12 @@ html.has-reveal .perf-bar-block:not(.is-block-in) .perf-track i {
 
 @media (max-width: 420px) {
   .game-dock {
-    gap: 4px;
+    gap: 3px;
   }
   .game-dock-icon {
-    width: 32px;
-    height: 32px;
-    border-radius: 8px;
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
   }
 }
 

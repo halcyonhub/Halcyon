@@ -6,7 +6,7 @@
     <title>Halcyon · Windows Gacha Hub</title>
     <meta
       name="description"
-      content="Automate daily bots, run visual routines, and track live profiles, builds, and banner pity across 7 gacha games in one lightweight Windows hub."
+      content="Automate daily bots, run visual routines, and track live profiles, builds, and banner pity across 9 gacha games in one lightweight Windows hub."
     />
     <meta name="theme-color" content="#d7d0c5" />
 
@@ -17,22 +17,22 @@
     <meta property="og:title" content="Halcyon · Windows Gacha Hub" />
     <meta
       property="og:description"
-      content="Automate daily bots, run visual routines, and track live profiles, builds, and banner pity across 7 games."
+      content="Automate daily bots, run visual routines, and track live profiles, builds, and banner pity across 9 games."
     />
-    <meta property="og:image" content="https://halcyonhub.github.io/assets/og-card.png?v=0.3.1" />
+    <meta property="og:image" content="https://halcyonhub.github.io/assets/og-card.png?v=0.3.2" />
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="Halcyon: Wake up to finished dailies. Cozy dark Windows hub for 7 gacha games." />
+    <meta property="og:image:alt" content="Halcyon: Wake up to finished dailies. Cozy dark Windows hub for 9 gacha games." />
 
     <!-- Twitter / X Large Image Card (also enables large banner embed in Discord) -->
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Halcyon · Windows Gacha Hub" />
     <meta
       name="twitter:description"
-      content="Automate daily bots, run visual routines, and track live profiles, builds, and banner pity across 7 games."
+      content="Automate daily bots, run visual routines, and track live profiles, builds, and banner pity across 9 games."
     />
-    <meta name="twitter:image" content="https://halcyonhub.github.io/assets/og-card.png?v=0.3.1" />
+    <meta name="twitter:image" content="https://halcyonhub.github.io/assets/og-card.png?v=0.3.2" />
 
     <link rel="icon" type="image/svg+xml" href="./halcyon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -248,7 +248,7 @@
                     </div>
 
                     <div class="hw-rail-games">
-                      <span class="hw-rail-heading">7 Games</span>
+                      <span class="hw-rail-heading">9 Games</span>
                       <button type="button" class="hw-rail-game" data-jump-game="0"><img src="./assets/icon-genshin.jpg" alt="" /><span>Genshin</span></button>
                       <button type="button" class="hw-rail-game" data-jump-game="1"><img src="./assets/icon-hsr.jpg" alt="" /><span>Star Rail</span></button>
                       <button type="button" class="hw-rail-game" data-jump-game="2"><img src="./assets/icon-zzz.jpg" alt="" /><span>ZZZ</span></button>
@@ -256,6 +256,8 @@
                       <button type="button" class="hw-rail-game" data-jump-game="4"><img src="./assets/icon-arknights.jpg" alt="" /><span>Arknights</span></button>
                       <button type="button" class="hw-rail-game" data-jump-game="5"><img src="./assets/icon-nikke.jpg" alt="" /><span>NIKKE</span></button>
                       <button type="button" class="hw-rail-game" data-jump-game="6"><img src="./assets/icon-morimens.jpg" alt="" /><span>Morimens</span></button>
+                      <button type="button" class="hw-rail-game" data-jump-game="7"><img src="./assets/icon-wuwa.jpg" alt="" /><span>WuWa</span></button>
+                      <button type="button" class="hw-rail-game" data-jump-game="8"><img src="./assets/icon-fgo.jpg" alt="" /><span>FGO</span></button>
                     </div>
                   </nav>
 
@@ -326,33 +328,20 @@
             <div>
               <h2 id="games-heading" class="section-title">All your worlds, one cozy desk.</h2>
               <p class="section-sub">
-                7 supported games in one hub: 6 automated daily with the open-source community bots
-                you already trust, and all 7 wired with live profiles, pre-launch settings, and
-                local playtime tracking.
+                9 supported games in one hub: 7 automated daily with the open-source community bots
+                you already trust (including Fate/Grand Order in Alpha with MaaFgo), and all 9 wired
+                with live profiles, launch settings, and local playtime tracking.
               </p>
             </div>
           </div>
 
           <div class="games-browser">
             <div class="game-dock" id="game-grid" role="tablist" aria-label="Supported games">
-              <!-- Rendered by app.js as a tactile 7-game icon dock -->
+              <!-- Rendered by app.js as a tactile 9-game icon dock -->
             </div>
 
             <div class="spotlight-stage" id="game-spotlight" role="tabpanel" aria-live="polite">
               <!-- Rendered interactively by app.js -->
-            </div>
-          </div>
-
-          <div class="soon-row">
-            <span class="soon-label">In the works next</span>
-            <div class="soon-list">
-              <div class="soon-item">
-                <img src="./assets/icon-fgo.jpg" alt="" class="soon-icon" loading="lazy" />
-                <div>
-                  <div class="soon-name">Fate/Grand Order</div>
-                  <div class="soon-note">AP tracker &amp; farming routines</div>
-                </div>
-              </div>
             </div>
           </div>
         </div>
@@ -478,26 +467,29 @@
               <h2 id="features-heading" class="section-title">Everything you check before logging in.</h2>
               <p class="section-sub">
                 Beyond running your dailies, Halcyon replaces juggling HoYoLAB, SKPort, BlaBlaLink,
-                and Enka with unified game profiles, pre-launch settings, local playtime tracking,
-                banner pity, and one-click check-ins.
+                Kuro Pass, Rayshift, and Enka with unified game profiles, pre-launch settings, local
+                playtime tracking, banner pity, and one-click check-ins.
               </p>
             </div>
           </div>
 
           <div class="companion-chapters">
-            <!-- Chapter 1: Unified Game Profiles & Build Inspector (v0.2.0) -->
+            <!-- Chapter 1: Unified Game Profiles & Build Inspector -->
             <article class="companion-chapter">
               <div class="chapter-copy">
                 <h3>Unified game profiles &amp; build inspector.</h3>
                 <p>
-                  Stop jumping between HoYoLAB, SKPort, BlaBlaLink, and Enka. Inspect monthly pull
-                  income, automatic Crit Value builds, Arknights recruitment &amp; RIIC drones,
-                  NIKKE squads, Endfield Dijiang crews, and Morimens Keepers in one desktop dossier.
+                  Stop jumping between HoYoLAB, SKPort, BlaBlaLink, Kuro Pass, Rayshift, and Enka.
+                  Inspect monthly pull income, automatic Crit Value builds, Waveplates &amp; Convene
+                  history, FGO Support Lists &amp; MaaFgo battle plans, Arknights RIIC drones, NIKKE
+                  squads, Endfield Dijiang crews, and Morimens Keepers in one desktop dossier.
                 </p>
 
                 <div class="seg-control seg-control--lg seg-control--wrap" data-seg="profiles" role="tablist" aria-label="Unified game profile preview">
                   <span class="seg-thumb" aria-hidden="true"></span>
                   <button type="button" class="is-on" role="tab" aria-selected="true" data-profile-game="hoyolab">HoYoLAB</button>
+                  <button type="button" role="tab" aria-selected="false" data-profile-game="wuwa">WuWa</button>
+                  <button type="button" role="tab" aria-selected="false" data-profile-game="fgo">FGO</button>
                   <button type="button" role="tab" aria-selected="false" data-profile-game="arknights">Arknights</button>
                   <button type="button" role="tab" aria-selected="false" data-profile-game="nikke">NIKKE</button>
                   <button type="button" role="tab" aria-selected="false" data-profile-game="endfield">Endfield</button>
@@ -519,8 +511,9 @@
                 <p>
                   Adjust display mode, resolution, audio, language, and per-engine graphics controls
                   before launching (like Genshin HDR &amp; Global Illumination, 120 FPS + DLSS in Star
-                  Rail, Unlimited FPS in ZZZ, or Frame Gen in Endfield), with JSON preset export and
-                  automatic local playtime tracking across all 7 games.
+                  Rail, Unlimited FPS in ZZZ, Frame Gen in Endfield, or Unreal &amp; emulator CLI flags
+                  for WuWa and FGO), with JSON preset export and automatic local playtime tracking across
+                  all 9 games.
                 </p>
 
                 <div class="seg-control seg-control--lg" data-seg="desk" role="tablist" aria-label="Pre-launch settings or playtime tracking">
@@ -544,6 +537,8 @@
                         <option value="arknights">Arknights</option>
                         <option value="morimens">Morimens</option>
                         <option value="nikke">NIKKE</option>
+                        <option value="wuwa">Wuthering Waves</option>
+                        <option value="fgo">Fate/Grand Order</option>
                       </select>
                       <span class="gs-dirty-pill" id="gs-dirty-pill" hidden>Unsaved</span>
                     </div>
@@ -588,20 +583,22 @@
               </div>
             </article>
 
-            <!-- Chapter 3: 5★ Pity & 9 Endgame Timers -->
+            <!-- Chapter 3: 5★ Pity & Endgame Timers -->
             <article class="companion-chapter">
               <div class="chapter-copy">
                 <h3>Never lose track of your pulls or endgame resets.</h3>
                 <p>
-                  Watch your 5★ and S-Rank pity climb toward soft pity from local game history, and keep
-                  9 endgame reset timers across 4 games in one glance with zero third-party cloud uploads.
+                  Watch your 5★ and S-Rank pity climb toward soft pity from local game history (HoYo
+                  webCaches and Wuthering Waves Client.log), and keep endgame reset timers across your
+                  games in one glance with zero third-party cloud uploads.
                 </p>
 
-                <div class="seg-control seg-control--lg" data-seg="pity" role="tablist" aria-label="Pity preview game">
+                <div class="seg-control seg-control--lg seg-control--wrap" data-seg="pity" role="tablist" aria-label="Pity preview game">
                   <span class="seg-thumb" aria-hidden="true"></span>
                   <button type="button" class="is-on" role="tab" aria-selected="true" data-pity-game="genshin">Genshin</button>
                   <button type="button" role="tab" aria-selected="false" data-pity-game="hsr">Star Rail</button>
                   <button type="button" role="tab" aria-selected="false" data-pity-game="zzz">ZZZ</button>
+                  <button type="button" role="tab" aria-selected="false" data-pity-game="wuwa">WuWa</button>
                 </div>
               </div>
 
@@ -733,8 +730,9 @@
             <div>
               <h2 id="perf-heading" class="section-title">Stays completely out of your way.</h2>
               <p class="section-sub">
-                Built natively in Rust with zero bundled Chromium browser, a light tray footprint
-                (~33 MB in tray, 0 MB when closed), and only one community bot running at a time.
+                Built natively in Rust with pooled rustls HTTP, direct Win32 FFI, zero bundled
+                Chromium browser, a light tray footprint (~33 MB in tray, 0 MB when closed), and
+                only one community bot running at a time.
               </p>
             </div>
           </div>
@@ -923,7 +921,7 @@
                     inject DLLs, read game memory, or tamper with anti-cheat drivers, and it reads official
                     companion endpoints for stamina and profiles. For automation, Halcyon caters mainly to routine
                     dailies using open-source computer-vision assistants (BetterGI, March7thAssistant, OneDragon,
-                    MAA, MaaEnd, and NIKKEAutoScript) rather than cheats or combat exploits.
+                    MAA, MaaEnd, NIKKEAutoScript, and MaaFgo in Alpha) rather than cheats or combat exploits.
                   </p>
                   <p>
                     In practice, most real ban waves target memory hacks, DLL/file mods, blocked x86 emulators,
@@ -959,10 +957,11 @@
               <div class="faq-panel" inert>
                 <div class="faq-panel-inner">
                   <p>
-                    Yes! Pick only the games you play during setup (and hide or add any of the 7 supported
-                    titles anytime). Even if you only play one game, or a profile-tracked title like Morimens,
-                    you still get unified game profiles, pre-launch game settings, local playtime tracking,
-                    visual routines, live stamina &amp; pity, auto check-ins, and 1-click redeem codes.
+                    Yes! Pick only the games you play during setup (and hide or add any of the 9 supported
+                    titles anytime). Even if you only play one game, or a launcher-only title like Morimens
+                    or Wuthering Waves, you still get unified game profiles, pre-launch game settings, local
+                    playtime tracking, visual routines, live stamina &amp; pity, auto check-ins, and 1-click
+                    redeem codes.
                   </p>
                 </div>
               </div>
@@ -1067,7 +1066,7 @@
             </a>
             <p>
               A calm, open-source Windows hub for everyday gacha players. Not affiliated with HoYoverse,
-              Hypergryph, Gryphline, Shift Up, or B.I.A.V. Studio.
+              Hypergryph, Gryphline, Shift Up, B.I.A.V. Studio, Kuro Games, or Aniplex / Lasengle.
             </p>
           </div>
 
@@ -1089,6 +1088,7 @@
                 <li><a href="https://github.com/moesnow/March7thAssistant" target="_blank" rel="noopener noreferrer">March7thAssistant</a></li>
                 <li><a href="https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon" target="_blank" rel="noopener noreferrer">OneDragon</a></li>
                 <li><a href="https://github.com/MaaAssistantArknights/MaaAssistantArknights" target="_blank" rel="noopener noreferrer">MAA &amp; MaaEnd</a></li>
+                <li><a href="https://github.com/xlxyvergil/MaaFgo" target="_blank" rel="noopener noreferrer">MaaFgo (Alpha)</a></li>
               </ul>
             </div>
             <div>

@@ -718,6 +718,7 @@
     { id: "endfield", name: "Arknights: Endfield", icon: "./assets/icon-endfield.jpg", accent: "#cfc96c", cur: 205, max: 240, after: 45, unit: "Sanity", task: "Collecting factory output..." },
     { id: "arknights", name: "Arknights", icon: "./assets/icon-arknights.jpg", accent: "#62a8dc", cur: 118, max: 135, after: 10, unit: "Sanity", task: "Rotating RIIC shifts & 1-7..." },
     { id: "nikke", name: "NIKKE", icon: "./assets/icon-nikke.jpg", accent: "#e07589", cur: 92, max: 100, after: 0, unit: "Outpost", isPct: true, task: "Collecting Outpost & Sim Room..." },
+    { id: "fgo", name: "Fate/Grand Order", icon: "./assets/icon-fgo.jpg", accent: "#86a0d4", cur: 134, max: 144, after: 14, unit: "AP", alpha: true, task: "Running 3-turn MaaFgo plan..." },
   ];
 
   function formatHeroStamina(g, val) {
@@ -744,7 +745,7 @@
           <img src="${g.icon}" alt="" class="cc-row-thumb" />
           <div class="cc-row-mid">
             <div class="cc-row-head">
-              <span class="cc-row-name">${g.name}</span>
+              <span class="cc-row-name">${g.name}${g.alpha ? `<span class="cc-alpha-tag">Alpha</span>` : ""}</span>
               <span class="cc-row-val tabular">${formatHeroStamina(g, g.cur)}</span>
             </div>
             <div class="cc-bar"><i style="--bar-ratio: ${ratio}; background: ${g.accent}"></i></div>
@@ -931,6 +932,7 @@
       name: "Honkai: Star Rail",
       shortName: "Star Rail",
       bot: "March7thAssistant",
+      dockBot: "March7th",
       accent: "#a696d6",
       icon: "./assets/icon-hsr.jpg",
       banner: "./assets/banner-hsr.jpg",
@@ -1028,6 +1030,7 @@
       shortName: "NIKKE",
       fullName: "GODDESS OF VICTORY: NIKKE",
       bot: "NIKKEAutoScript",
+      dockBot: "NKAS",
       accent: "#e07589",
       icon: "./assets/icon-nikke.jpg",
       banner: "./assets/banner-nikke.jpg",
@@ -1052,6 +1055,7 @@
       name: "Morimens",
       shortName: "Morimens",
       bot: "Eremora UID",
+      dockBot: "Eremora",
       providerLine: "Live profile via Eremora UID",
       accent: "#8fb5b0",
       icon: "./assets/icon-morimens.jpg",
@@ -1071,6 +1075,58 @@
         "Includes pre-launch display/graphics settings, 1-click Play launch, and local playtime tracking",
       ],
       tags: ["Eremora UID profile", "Enlightenment builds", "D-Zone & Dive history", "Playtime & settings"],
+    },
+    {
+      id: "wuwa",
+      name: "Wuthering Waves",
+      shortName: "WuWa",
+      bot: "Launcher & profile",
+      dockBot: "Kuro Pass",
+      providerLine: "Kuro Pass · Launcher & profile",
+      accent: "#6db8ae",
+      icon: "./assets/icon-wuwa.jpg",
+      banner: "./assets/banner-wuwa.jpg",
+      pos: "50% 28%",
+      blurb:
+        "Stays strictly launcher-only while giving you a live Rover dossier via Kuro Pass, real-time Waveplates and Crystal Solvent overflow, exploration and Melody Box telemetry, and local Client.log Convene pity tracking.",
+      meterLabel: "Waveplates",
+      meterVal: "186 / 240",
+      meterPct: 78,
+      meterLeft: "+120 Crystal Solvent · 100/100 Activity",
+      meterRight: "Kuro Pass synced",
+      tasks: [
+        "Tracks live Waveplates, Crystal Solvent overflow, Daily Activity, Pioneer Podcast BP, and Weekly Bosses",
+        "Parses your local Client.log for 5★ Convene pity (soft pity at 66 / hard pity at 80) with zero cloud uploads",
+        "Signs in natively via Kuro Global PC SDK with an isolated WebView2 verification popup",
+        "Includes direct Play launch, Unreal Engine CLI flags (-dx11/-dx12), Discord RPC, and local playtime tracking",
+      ],
+      tags: ["Live Waveplates", "Local Convene pity", "Kuro Pass dossier", "Launcher-only & RPC"],
+    },
+    {
+      id: "fgo",
+      name: "Fate/Grand Order",
+      shortName: "FGO",
+      bot: "MaaFgo (Alpha)",
+      dockBot: "MaaFgo",
+      providerLine: "Powered by MaaFgo (Alpha)",
+      accent: "#86a0d4",
+      icon: "./assets/icon-fgo.jpg",
+      banner: "./assets/banner-fgo.jpg",
+      pos: "50% 42%",
+      blurb:
+        "Now live in Alpha with MaaFgo automation, a visual 3-turn Battle Skill Maker for wave-by-wave skills and Noble Phantasms, Rayshift Master Support Lists, and a searchable Atlas Academy Servant index.",
+      meterLabel: "MaaFgo Automation (Alpha)",
+      meterVal: "3-Turn Plan Ready",
+      meterPct: 92,
+      meterLeft: "Battle Skill Maker · Rayshift Support Lists",
+      meterRight: "NA / JP / CN / TW / KR",
+      tasks: [
+        "Builds 3-turn farming plans visually with Servant skills, Mystic Codes, NP chains, and card priority",
+        "Launches MaaFgo cleanly inside Halcyon schedules and visual routines with live run captures",
+        "Syncs your Master dossier and Support Lists via Rayshift Friend Code with Servant & CE inspection",
+        "Includes active event & Weekly Master Mission timers plus a searchable Atlas Academy Servant index",
+      ],
+      tags: ["MaaFgo (Alpha)", "Battle Skill Maker", "Rayshift Support Lists", "Atlas Servant index"],
     },
   ];
 
@@ -1140,7 +1196,7 @@
             <img src="${g.icon}" alt="" class="game-dock-icon" loading="lazy" />
             <span class="game-dock-meta">
               <span class="game-dock-name">${g.shortName}</span>
-              <span class="game-dock-bot">${g.bot}</span>
+              <span class="game-dock-bot">${g.dockBot || g.bot}</span>
             </span>
           </button>
         `;
@@ -2320,6 +2376,147 @@
       return;
     }
 
+    if (activeProfileGame === "wuwa") {
+      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--wuwa-accent)">
+        <div class="dossier-shell">
+          <div class="dossier-wash" aria-hidden="true"></div>
+          <div class="dossier-dither" aria-hidden="true"></div>
+          <div class="dossier-backdrop" aria-hidden="true">
+            <img src="./assets/banner-wuwa.jpg" alt="" style="object-position: 50% 24%" />
+          </div>
+          <div class="dossier-top">
+            <div class="dossier-id">
+              <img src="./assets/icon-wuwa.jpg" alt="" class="dossier-avatar" />
+              <div style="min-width: 0">
+                <div class="dossier-name-row">
+                  <span class="dossier-name">Rover</span>
+                  <span class="dossier-badge tabular">Union Lv. 80 · SOL3 8</span>
+                </div>
+                <div class="dossier-meta-row">
+                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="500000001" title="Copy UID">UID 500000001</button>
+                  <span>Kuro Pass · Global PC</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="dossier-stats tabular">
+            <div class="dossier-stat"><div class="dossier-stat-k">Waveplates</div><div class="dossier-stat-v" style="color: var(--wuwa-accent)">186 / 240</div></div>
+            <div class="dossier-stat"><div class="dossier-stat-k">Crystal Solvent</div><div class="dossier-stat-v">+120 / 480</div></div>
+            <div class="dossier-stat"><div class="dossier-stat-k">Daily Activity</div><div class="dossier-stat-v">100 / 100</div></div>
+          </div>
+        </div>
+
+        <div class="eg-cards eg-cards--2">
+          <div class="eg-card" style="--eg-accent: var(--wuwa-accent)">
+            <div class="eg-card-k">Waveplates &amp; overflow</div>
+            <div class="eg-card-v tabular">186 / 240</div>
+            <div class="eg-card-bar"><i style="width: 78%"></i></div>
+            <div class="eg-card-sub">+120 Crystal Solvent · Full in 5h 24m</div>
+          </div>
+          <div class="eg-card" style="--eg-accent: var(--gold)">
+            <div class="eg-card-k">Local Convene pity</div>
+            <div class="eg-card-v tabular">58 / 80 · Soft at 66</div>
+            <div class="eg-card-bar"><i style="width: 73%"></i></div>
+            <div class="eg-card-sub">Parsed from Client.log · Zero uploads</div>
+          </div>
+        </div>
+
+        <div class="prof-list">
+          <div class="prof-row">
+            <div class="prof-row-main">
+              <div class="prof-row-title"><span>Pioneer Podcast &amp; Weekly Bosses</span></div>
+              <div class="prof-row-sub">BP Lv. 58 · Weekly Challenges 3 / 3 cleared</div>
+            </div>
+            <div class="prof-row-right tabular"><span class="prof-row-val" style="color: var(--sage)">Done</span></div>
+          </div>
+          <div class="prof-row">
+            <div class="prof-row-main">
+              <div class="prof-row-title"><span>Exploration, Motorbike &amp; Melody Box</span></div>
+              <div class="prof-row-sub">Live Kuro Global PC SDK telemetry &amp; Discord RPC</div>
+            </div>
+            <div class="prof-row-right tabular"><span class="prof-row-val">Synced</span></div>
+          </div>
+        </div>
+      </div>`;
+      wireCopyUidButtons(profilePanelEl);
+      return;
+    }
+
+    if (activeProfileGame === "fgo") {
+      const supports = [
+        { name: "Altria Caster", cls: "Caster", card: "Arts", color: "#6fa6d6", build: "Skills 10/10/10 · Append 10 · Chaldea Teatime", np: "NP2" },
+        { name: "Morgan", cls: "Berserker", card: "Buster", color: "#d67d6b", build: "Skills 10/10/10 · Append 10 · Kaleidoscope", np: "NP3" },
+        { name: "Skadi (Ruler)", cls: "Ruler", card: "Quick", color: "#74bfa9", build: "Skills 10/10/10 · Append 9 · Chaldea Lunchtime", np: "NP1" },
+      ];
+
+      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--fgo-accent)">
+        <div class="dossier-shell">
+          <div class="dossier-wash" aria-hidden="true"></div>
+          <div class="dossier-dither" aria-hidden="true"></div>
+          <div class="dossier-backdrop" aria-hidden="true">
+            <img src="./assets/banner-fgo.jpg" alt="" style="object-position: 50% 42%" />
+          </div>
+          <div class="dossier-top">
+            <div class="dossier-id">
+              <img src="./assets/icon-fgo.jpg" alt="" class="dossier-avatar" />
+              <div style="min-width: 0">
+                <div class="dossier-name-row">
+                  <span class="dossier-name">Chaldea Master</span>
+                  <span class="dossier-badge tabular">Lv. 160 · Alpha</span>
+                </div>
+                <div class="dossier-meta-row">
+                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="412,889,301" title="Copy Friend Code">FC 412,889,301</button>
+                  <span>Rayshift + Atlas Academy · NA</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="dossier-stats tabular">
+            <div class="dossier-stat"><div class="dossier-stat-k">Support Decks</div><div class="dossier-stat-v">3</div></div>
+            <div class="dossier-stat"><div class="dossier-stat-k">Servant Index</div><div class="dossier-stat-v">410+</div></div>
+            <div class="dossier-stat"><div class="dossier-stat-k">Regions</div><div class="dossier-stat-v">NA / JP / CN</div></div>
+          </div>
+        </div>
+
+        <div class="prof-list">
+          ${supports
+            .map(
+              (s) => `
+            <div class="prof-row is-drawer-accent" style="--row-accent: ${s.color}">
+              <div class="prof-row-main">
+                <div class="prof-row-title">
+                  <span>${s.name} · ${s.cls}</span>
+                </div>
+                <div class="prof-row-sub">${s.build}</div>
+              </div>
+              <div class="prof-row-right tabular">
+                <span class="prof-row-val" style="color: ${s.color}">${s.card} · ${s.np}</span>
+              </div>
+            </div>
+          `
+            )
+            .join("")}
+        </div>
+
+        <div class="eg-cards eg-cards--2">
+          <div class="eg-card" style="--eg-accent: var(--fgo-accent)">
+            <div class="eg-card-k">MaaFgo Battle Skill Maker</div>
+            <div class="eg-card-v">3-Turn Wave Planner</div>
+            <div class="eg-card-bar"><i style="width: 100%"></i></div>
+            <div class="eg-card-sub">Visual skills, NP chains &amp; Mystic Code</div>
+          </div>
+          <div class="eg-card" style="--eg-accent: var(--gold)">
+            <div class="eg-card-k">Events &amp; Master Missions</div>
+            <div class="eg-card-v tabular">7 / 7 Weekly</div>
+            <div class="eg-card-bar"><i style="width: 100%"></i></div>
+            <div class="eg-card-sub">Live event &amp; weekly reset countdowns</div>
+          </div>
+        </div>
+      </div>`;
+      wireCopyUidButtons(profilePanelEl);
+      return;
+    }
+
     // Morimens (mirrors KeeperHeaderCard + EnlightenmentPips diamond pips + D-Zone / Phantasmal Dive)
     const awakeners = [
       { name: "Tawil", realm: "Chaos", color: "#d6b46a", build: "Wheel of Destiny · Lv. 80", pips: 3, badge: "E3" },
@@ -2577,6 +2774,45 @@
       ],
       note: "NIKKE keeps in-game graphics and audio inside its own client config. Halcyon manages resolution, display mode, Unity CLI start-up flags, and process priority boost.",
     },
+    wuwa: {
+      name: "Wuthering Waves",
+      icon: "./assets/icon-wuwa.jpg",
+      accent: "#6db8ae",
+      regPath: "Unreal Engine CLI flags & Halcyon launcher profile",
+      scope: "Unreal CLI + Priority",
+      fps: null,
+      defaultFps: null,
+      argFlag: "-dx11 -windowed",
+      customArgsBuilder: (mode, res) => {
+        const [w, h] = res;
+        const mFlag = mode === "Fullscreen" ? "-fullscreen" : "-windowed";
+        return `-dx11 ${mFlag} -ResX=${w} -ResY=${h}`;
+      },
+      foot: "Applied automatically when launching Wuthering Waves via Halcyon",
+      checks: [
+        { id: "dx11", label: "Force DirectX 11 (-dx11)", on: true },
+        { id: "priority", label: "Boost game priority", on: true },
+      ],
+      note: "Wuthering Waves stores in-game graphics and audio presets inside its Unreal Engine config. Custom launch flags (like -dx11, -dx12, or -windowed) and process priority boost apply on launch.",
+    },
+    fgo: {
+      name: "Fate/Grand Order",
+      icon: "./assets/icon-fgo.jpg",
+      accent: "#86a0d4",
+      regPath: "Emulator / shortcut launch profile (Android)",
+      scope: "Emulator CLI + Priority",
+      displayManaged: false,
+      fps: null,
+      defaultFps: null,
+      argFlag: "-v 0 -p com.aniplex.fategrandorder.en",
+      customArgsBuilder: () => "-v 0 -p com.aniplex.fategrandorder.en",
+      foot: "Passed to your configured emulator or shortcut executable",
+      checks: [
+        { id: "customArgs", label: "Pass emulator CLI args", on: true },
+        { id: "priority", label: "Boost emulator priority", on: false },
+      ],
+      note: "Fate/Grand Order runs on Android and emulators, so it has no Windows Registry graphics, audio, or language settings. Set your emulator executable in Games & Paths and optionally pass CLI flags or priority boost here.",
+    },
   };
 
   const gsPaneEl = document.getElementById("pane-game-settings");
@@ -2615,9 +2851,13 @@
   function updateGsFooterArgs() {
     const cfg = GS_CONFIGS[gsState.game] || GS_CONFIGS.hsr;
     const res = (gsState.res || "2560x1440").split("x");
-    const modeFlag = gsState.mode === "Fullscreen" ? "-screen-fullscreen 1" : cfg.argFlag;
     if (gsArgsEl) {
-      gsArgsEl.textContent = `${modeFlag} -screen-width ${res[0]} -screen-height ${res[1]}`;
+      if (typeof cfg.customArgsBuilder === "function") {
+        gsArgsEl.textContent = cfg.customArgsBuilder(gsState.mode, res);
+      } else {
+        const modeFlag = gsState.mode === "Fullscreen" ? "-screen-fullscreen 1" : cfg.argFlag;
+        gsArgsEl.textContent = `${modeFlag} -screen-width ${res[0]} -screen-height ${res[1]}`;
+      }
     }
   }
 
@@ -2626,68 +2866,70 @@
     const cfg = GS_CONFIGS[gsState.game] || GS_CONFIGS.hsr;
 
     const cells = [];
-    // 1) Display mode (all 7 games)
-    cells.push(`
-      <div class="gs-cell">
-        <span class="gs-label">Display mode</span>
-        <div class="seg-control seg-control--full" id="gs-mode-seg" role="tablist" aria-label="Display mode">
-          <span class="seg-thumb" aria-hidden="true"></span>
-          ${["Windowed", "Borderless", "Fullscreen"]
-            .map((m) => `<button type="button" role="tab" aria-selected="${m === gsState.mode}" class="${m === gsState.mode ? "is-on" : ""}" data-gs-mode="${m}">${m}</button>`)
-            .join("")}
-        </div>
-      </div>
-    `);
-
-    // 2) FPS cap (all except Morimens) OR Resolution if Morimens
-    if (cfg.fps) {
+    if (cfg.displayManaged !== false) {
+      // 1) Display mode (PC titles)
       cells.push(`
         <div class="gs-cell">
-          <span class="gs-label">FPS limit</span>
-          <div class="seg-control seg-control--full" id="gs-fps-seg" role="tablist" aria-label="FPS limit">
+          <span class="gs-label">Display mode</span>
+          <div class="seg-control seg-control--full" id="gs-mode-seg" role="tablist" aria-label="Display mode">
             <span class="seg-thumb" aria-hidden="true"></span>
-            ${cfg.fps
-              .map((f) => `<button type="button" role="tab" aria-selected="${f === gsState.fps}" class="${f === gsState.fps ? "is-on" : ""}" data-gs-fps="${f}">${f}</button>`)
+            ${["Windowed", "Borderless", "Fullscreen"]
+              .map((m) => `<button type="button" role="tab" aria-selected="${m === gsState.mode}" class="${m === gsState.mode ? "is-on" : ""}" data-gs-mode="${m}">${m}</button>`)
               .join("")}
           </div>
         </div>
       `);
-    } else {
-      cells.push(`
-        <div class="gs-cell">
-          <label class="gs-label" for="gs-res-select">Resolution</label>
-          <select id="gs-res-select" class="wbi-select">
-            ${["1920x1080", "2560x1440", "3440x1440", "3840x2160"]
-              .map((r) => `<option value="${r}" ${r === gsState.res ? "selected" : ""}>${r.replace("x", " × ")}</option>`)
-              .join("")}
-          </select>
-        </div>
-      `);
-    }
 
-    // 3) Per-game primary engine control
-    if (cfg.extraSelect) {
-      cells.push(`
-        <div class="gs-cell">
-          <label class="gs-label" for="gs-extra1-select">${cfg.extraSelect.label}</label>
-          <select id="gs-extra1-select" class="wbi-select">
-            ${cfg.extraSelect.options
-              .map((opt) => `<option value="${opt}" ${opt === gsState.extra1 ? "selected" : ""}>${opt}</option>`)
-              .join("")}
-          </select>
-        </div>
-      `);
-    } else {
-      cells.push(`
-        <div class="gs-cell">
-          <label class="gs-label" for="gs-res-select">Resolution</label>
-          <select id="gs-res-select" class="wbi-select">
-            ${["1920x1080", "2560x1440", "3440x1440", "3840x2160"]
-              .map((r) => `<option value="${r}" ${r === gsState.res ? "selected" : ""}>${r.replace("x", " × ")}</option>`)
-              .join("")}
-          </select>
-        </div>
-      `);
+      // 2) FPS cap (where supported) OR Resolution
+      if (cfg.fps) {
+        cells.push(`
+          <div class="gs-cell">
+            <span class="gs-label">FPS limit</span>
+            <div class="seg-control seg-control--full" id="gs-fps-seg" role="tablist" aria-label="FPS limit">
+              <span class="seg-thumb" aria-hidden="true"></span>
+              ${cfg.fps
+                .map((f) => `<button type="button" role="tab" aria-selected="${f === gsState.fps}" class="${f === gsState.fps ? "is-on" : ""}" data-gs-fps="${f}">${f}</button>`)
+                .join("")}
+            </div>
+          </div>
+        `);
+      } else {
+        cells.push(`
+          <div class="gs-cell">
+            <label class="gs-label" for="gs-res-select">Resolution</label>
+            <select id="gs-res-select" class="wbi-select">
+              ${["1920x1080", "2560x1440", "3440x1440", "3840x2160"]
+                .map((r) => `<option value="${r}" ${r === gsState.res ? "selected" : ""}>${r.replace("x", " × ")}</option>`)
+                .join("")}
+            </select>
+          </div>
+        `);
+      }
+
+      // 3) Per-game primary engine control
+      if (cfg.extraSelect) {
+        cells.push(`
+          <div class="gs-cell">
+            <label class="gs-label" for="gs-extra1-select">${cfg.extraSelect.label}</label>
+            <select id="gs-extra1-select" class="wbi-select">
+              ${cfg.extraSelect.options
+                .map((opt) => `<option value="${opt}" ${opt === gsState.extra1 ? "selected" : ""}>${opt}</option>`)
+                .join("")}
+            </select>
+          </div>
+        `);
+      } else if (cfg.fps) {
+        cells.push(`
+          <div class="gs-cell">
+            <label class="gs-label" for="gs-res-select">Resolution</label>
+            <select id="gs-res-select" class="wbi-select">
+              ${["1920x1080", "2560x1440", "3440x1440", "3840x2160"]
+                .map((r) => `<option value="${r}" ${r === gsState.res ? "selected" : ""}>${r.replace("x", " × ")}</option>`)
+                .join("")}
+            </select>
+          </div>
+        `);
+      }
     }
 
     // 4) Per-game secondary engine control (slider, 2nd select, or resolution)
@@ -2897,6 +3139,7 @@
     { id: "hsr", name: "Honkai: Star Rail", icon: "./assets/icon-hsr.jpg", banner: "./assets/banner-hsr.jpg", pos: "50% 40%", accent: "#a696d6", hours: "142.4h", today: "42m", week: "6h 15m", ratio: 0.72, last: "Today" },
     { id: "genshin", name: "Genshin Impact", icon: "./assets/icon-genshin.jpg", banner: "./assets/banner-genshin.jpg", pos: "50% 30%", accent: "#d6b46a", hours: "318.6h", today: "1h 10m", week: "5h 40m", ratio: 1.0, last: "Yesterday" },
     { id: "zzz", name: "Zenless Zone Zero", icon: "./assets/icon-zzz.jpg", banner: "./assets/banner-zzz.jpg", pos: "55% 22%", accent: "#e08e52", hours: "86.2h", today: "25m", week: "4h 05m", ratio: 0.44, last: "2d ago" },
+    { id: "wuwa", name: "Wuthering Waves", icon: "./assets/icon-wuwa.jpg", banner: "./assets/banner-wuwa.jpg", pos: "50% 28%", accent: "#6db8ae", hours: "64.8h", today: "1h 05m", week: "4h 30m", ratio: 0.36, last: "Today" },
     { id: "morimens", name: "Morimens", icon: "./assets/icon-morimens.jpg", banner: "./assets/banner-morimens.jpg", pos: "62% 28%", accent: "#8fb5b0", hours: "29.5h", today: "55m", week: "2h 42m", ratio: 0.24, last: "Today" },
   ];
   const PLAYTIME_WEEK = [
@@ -3080,6 +3323,24 @@
         { name: "Hollow Zero", score: "8000 / 8000", time: "Weekly done" },
       ],
     },
+    wuwa: {
+      banner: "Featured Resonator Convene",
+      sub: "Synced locally from your Client.log history",
+      pity: 58,
+      max: 80,
+      softAt: 66,
+      baseRate: 0.008,
+      guaranteed: false,
+      tierLabel: "5★",
+      guarText: "50/50 Guaranteed",
+      activeText: "50/50 Active",
+      accent: "#6db8ae",
+      endgame: [
+        { name: "Waveplates", score: "186 / 240", time: "Full in 5h 24m" },
+        { name: "Crystal Solvent", score: "+120 / 480", time: "Overflow active" },
+        { name: "Weekly Bosses", score: "3 / 3", time: "Resets Monday" },
+      ],
+    },
   };
 
   const pityState = {};
@@ -3199,9 +3460,10 @@
     let hitAt = null;
     let cur = st.pity;
 
+    const baseRate = def.baseRate || 0.006;
     for (let i = 1; i <= 10; i++) {
       cur += 1;
-      const prob = cur >= def.max ? 1 : cur >= def.softAt ? 0.06 + (cur - def.softAt + 1) * 0.075 : 0.006;
+      const prob = cur >= def.max ? 1 : cur >= def.softAt ? 0.06 + (cur - def.softAt + 1) * 0.075 : baseRate;
       if (Math.random() < prob) {
         hitAt = cur;
         cur = 0;
@@ -3246,7 +3508,8 @@
       pityRefs.rateNote.textContent = `Soft pity active · ${def.softAt}+ boosted rate`;
       pityRefs.rateNote.className = "pity-rate-note is-soft";
     } else {
-      pityRefs.rateNote.textContent = "Base rate 0.6%";
+      const pctStr = ((def.baseRate || 0.006) * 100).toFixed(1);
+      pityRefs.rateNote.textContent = `Base rate ${pctStr}%`;
       pityRefs.rateNote.className = "pity-rate-note";
     }
     pityRefs.resetBtn.hidden = !st.touched;
