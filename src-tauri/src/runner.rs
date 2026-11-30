@@ -3467,11 +3467,12 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.4.1";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.4.2";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **1-Click In-App Self-Updater** — Added a direct **Update** button on the Halcyon card in **Updates** that streams the latest NSIS installer from GitHub Releases with live download progress (`MB`, `%`, speed), verifies the PE executable, launches the installer, and cleanly exits Halcyon to apply updates in place.
-- **Alt+F4 Always Quits Full Process** — Pressing `Alt+F4` now cleanly clears Discord RPC, flushes UI state, and exits the entire Halcyon process (matching Discord), even when **Minimize to tray on close** is enabled."#;
+- **FGO Discord Rich Presence** — Wired the dedicated Fate/Grand Order Discord RPC application ID so FGO gameplay and MaaFgo runs show properly on Discord.
+- **Game Tab Settings Fix** — Fixed an error when loading/saving game settings in the Game tab.
+- **MuMuPlayer 12 NX Auto-Detect** — Improved emulator and game-path auto-detection for MuMuPlayer 12 NX across the setup manager and game tracker."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HalcyonUpdateInfo {

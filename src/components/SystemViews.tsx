@@ -1323,11 +1323,11 @@ export function UpdatesView({
 
         {/* Halcyon App status card (expandable patch notes just like bot cards) */}
         {(() => {
-          const halcyonVersion = halcyonUpdate?.current_version ?? "0.4.1";
+          const halcyonVersion = halcyonUpdate?.current_version ?? "0.4.2";
           const halcyonLatest = halcyonUpdate?.latest_version ?? halcyonVersion;
           const halcyonNotes =
             halcyonUpdate?.release_notes ||
-            "### Highlights\n- **1-Click In-App Self-Updater** — Added a direct **Update** button on the Halcyon card in **Updates** with live download progress, PE validation, and automatic handoff to the NSIS installer.\n- **Alt+F4 Always Quits Full Process** — Pressing `Alt+F4` now cleanly clears Discord RPC, flushes UI state, and exits the entire Halcyon process even when **Minimize to tray on close** is enabled.";
+            "### Highlights\n- **FGO Discord Rich Presence** — Wired the dedicated Fate/Grand Order Discord RPC application ID so FGO gameplay and MaaFgo runs show properly on Discord.\n- **Game Tab Settings Fix** — Fixed an error when loading/saving game settings in the Game tab.\n- **MuMuPlayer 12 NX Auto-Detect** — Improved emulator and game-path auto-detection for MuMuPlayer 12 NX across the setup manager and game tracker.";
           const halcyonExpanded =
             "__halcyon__" in expandedCards
               ? expandedCards["__halcyon__"]
