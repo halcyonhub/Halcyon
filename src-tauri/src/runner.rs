@@ -1,11 +1,13 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 use crate::events::EventSink;
 
 #[cfg(windows)]
@@ -577,6 +579,69 @@ fn find_onedragon_dir() -> Option<PathBuf> {
     }
 }
 
+fn fetch_release_json_via_expanded_assets(repo: &str) -> Option<serde_json::Value> {
+    let tag = resolve_stable_latest_tag_via_redirect(repo)?;
+    let url = format!("https://github.com/{repo}/releases/expanded_assets/{tag}");
+    let out = hidden_cmd("curl.exe")
+        .args([
+            "-sSL",
+            "--fail",
+            "--max-time",
+            "15",
+            "-H",
+            "User-Agent: Halcyon-App",
+            &url,
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+
+    let html = String::from_utf8_lossy(&out.stdout);
+    let prefix = format!("/{repo}/releases/download/");
+    let prefix_lower = prefix.to_ascii_lowercase();
+    let html_lower = html.to_ascii_lowercase();
+
+    let mut assets: Vec<serde_json::Value> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut pos = 0;
+
+    while let Some(rel_idx) = html_lower[pos..].find(&prefix_lower) {
+        let start = pos + rel_idx;
+        let rest = &html[start..];
+        let Some(end_q) = rest.find(['"', '\'', '>', ' ']) else {
+            break;
+        };
+        let href = &rest[..end_q];
+        pos = start + end_q;
+
+        if let Some(raw_name) = href.rsplit('/').next() {
+            let decoded_name = raw_name
+                .split(['?', '#'])
+                .next()
+                .unwrap_or(raw_name)
+                .replace("%2B", "+")
+                .replace("%20", " ");
+            if !decoded_name.is_empty() && seen.insert(decoded_name.clone()) {
+                assets.push(serde_json::json!({
+                    "name": decoded_name,
+                    "browser_download_url": format!("https://github.com{href}"),
+                }));
+            }
+        }
+    }
+
+    if assets.is_empty() {
+        return None;
+    }
+
+    Some(serde_json::json!({
+        "tag_name": tag,
+        "assets": assets,
+    }))
+}
+
 fn fetch_latest_release_json(repo: &str) -> Result<serde_json::Value, String> {
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let out = hidden_cmd("curl.exe")
@@ -591,13 +656,32 @@ fn fetch_latest_release_json(repo: &str) -> Result<serde_json::Value, String> {
             "Accept: application/vnd.github+json",
             &url,
         ])
-        .output()
-        .map_err(|e| format!("Failed to reach GitHub: {e}"))?;
-    if !out.status.success() {
-        return Err("Failed to fetch latest release from GitHub.".to_string());
+        .output();
+
+    let last_err = if let Ok(o) = out {
+        if o.status.success() {
+            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
+                return Ok(val);
+            }
+            "Invalid GitHub release response.".to_string()
+        } else {
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            friendly_github_error(&stderr)
+        }
+    } else {
+        "Could not reach GitHub — check your internet connection.".to_string()
+    };
+
+    // Zero-rate-limit fallback when api.github.com returns 403/429
+    if let Some(fallback) = fetch_release_json_via_expanded_assets(repo) {
+        return Ok(fallback);
     }
-    serde_json::from_slice(&out.stdout)
-        .map_err(|e| format!("Invalid GitHub release response: {e}"))
+
+    Err(if last_err.is_empty() {
+        "Could not fetch latest release from GitHub — try again shortly.".to_string()
+    } else {
+        last_err
+    })
 }
 
 fn copy_dir_overlay(src: &Path, dst: &Path, skip_rel_prefixes: &[&str], root: &Path) -> Result<(), String> {
@@ -1171,7 +1255,7 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct GhRelease {
     tag_name: Option<String>,
     html_url: Option<String>,
@@ -1369,6 +1453,253 @@ fn translate_notes_to_en(notes: &str) -> Option<String> {
     Some(joined)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedBotRelease {
+    fetched_at: u64,
+    latest_version: Option<String>,
+    release_url: String,
+    published_at: Option<String>,
+    notes: Option<String>,
+    notes_en: Option<String>,
+}
+
+const BOT_UPDATE_CACHE_TTL_SECS: u64 = 600; // 10 minutes
+
+fn bot_updates_cache_path() -> PathBuf {
+    let base = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(AUTOMATION_ROOT));
+    base.join("Halcyon").join("bot_updates_cache.json")
+}
+
+fn load_bot_updates_cache() -> HashMap<String, CachedBotRelease> {
+    let path = bot_updates_cache_path();
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<HashMap<String, CachedBotRelease>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_bot_updates_cache(cache: &HashMap<String, CachedBotRelease>) {
+    let path = bot_updates_cache_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(cache) {
+        let _ = fs::write(path, text);
+    }
+}
+
+fn now_unix_secs_runner() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn extract_xml_tag_value(xml: &str, tag: &str) -> Option<String> {
+    let open_prefix = format!("<{tag}");
+    let start_idx = xml.find(&open_prefix)?;
+    let after_open = &xml[start_idx + open_prefix.len()..];
+    let gt = after_open.find('>')?;
+    // Self-closing tag
+    if after_open[..gt].trim_end().ends_with('/') {
+        return None;
+    }
+    let body_start = start_idx + open_prefix.len() + gt + 1;
+    let close_tag = format!("</{tag}>");
+    let end_rel = xml[body_start..].find(&close_tag)?;
+    Some(xml[body_start..body_start + end_rel].to_string())
+}
+
+fn unescape_xml_entities(input: &str) -> String {
+    input
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+}
+
+fn html_to_plain_notes(html_escaped: &str) -> String {
+    let html = unescape_xml_entities(html_escaped);
+    let with_breaks = html
+        .replace("<br>", "\n")
+        .replace("<br/>", "\n")
+        .replace("<br />", "\n")
+        .replace("</p>", "\n")
+        .replace("</li>", "\n")
+        .replace("</h1>", "\n")
+        .replace("</h2>", "\n")
+        .replace("</h3>", "\n")
+        .replace("</h4>", "\n")
+        .replace("<li>", "- ");
+
+    let mut out = String::with_capacity(with_breaks.len());
+    let mut in_tag = false;
+    for ch in with_breaks.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    for line in out.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            lines.push(trimmed.to_string());
+        }
+    }
+    lines.join("\n")
+}
+
+fn parse_github_releases_atom(xml: &str, repo: &str, preferred_tag: Option<&str>) -> Option<GhRelease> {
+    let mut entries: Vec<GhRelease> = Vec::new();
+    let mut cursor = xml;
+    while let Some(start) = cursor.find("<entry>") {
+        let rest = &cursor[start + "<entry>".len()..];
+        let Some(end) = rest.find("</entry>") else {
+            break;
+        };
+        let entry = &rest[..end];
+        cursor = &rest[end + "</entry>".len()..];
+
+        // Extract tag from href="https://github.com/{repo}/releases/tag/{TAG}"
+        let tag_marker = "/releases/tag/";
+        let tag_name = entry.find(tag_marker).and_then(|idx| {
+            let after = &entry[idx + tag_marker.len()..];
+            let end_q = after.find('"')?;
+            let raw_tag = after[..end_q].trim();
+            if raw_tag.is_empty() {
+                None
+            } else {
+                Some(raw_tag.replace("%2B", "+").replace("%20", " "))
+            }
+        });
+
+        let Some(tag) = tag_name else {
+            continue;
+        };
+
+        let html_url = Some(format!("https://github.com/{repo}/releases/tag/{tag}"));
+        let published_at = extract_xml_tag_value(entry, "updated").map(|s| s.trim().to_string());
+        let body = extract_xml_tag_value(entry, "content")
+            .map(|c| html_to_plain_notes(&c))
+            .filter(|s| !s.is_empty());
+
+        entries.push(GhRelease {
+            tag_name: Some(tag),
+            html_url,
+            published_at,
+            body,
+        });
+        if entries.len() >= 10 {
+            break;
+        }
+    }
+
+    if let Some(pref) = preferred_tag {
+        if let Some(found) = entries
+            .iter()
+            .find(|e| e.tag_name.as_deref() == Some(pref))
+            .cloned()
+        {
+            return Some(found);
+        }
+        return Some(GhRelease {
+            tag_name: Some(pref.to_string()),
+            html_url: Some(format!("https://github.com/{repo}/releases/tag/{pref}")),
+            published_at: None,
+            body: None,
+        });
+    }
+
+    entries.into_iter().next()
+}
+
+fn resolve_stable_latest_tag_via_redirect(repo: &str) -> Option<String> {
+    let url = format!("https://github.com/{repo}/releases/latest");
+    let out = hidden_cmd("curl.exe")
+        .args([
+            "-sSLI",
+            "--max-time",
+            "8",
+            "-o",
+            "NUL",
+            "-w",
+            "%{url_effective}",
+            "-H",
+            "User-Agent: Halcyon-App",
+            &url,
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let final_url = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let marker = "/releases/tag/";
+    let idx = final_url.find(marker)?;
+    let tag = final_url[idx + marker.len()..].split(['?', '#']).next()?.trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag.replace("%2B", "+").replace("%20", " "))
+    }
+}
+
+fn fetch_release_via_atom_fallback(repo: &str) -> Option<GhRelease> {
+    let preferred_tag = resolve_stable_latest_tag_via_redirect(repo);
+    let atom_url = format!("https://github.com/{repo}/releases.atom");
+    let out = hidden_cmd("curl.exe")
+        .args([
+            "-sSL",
+            "--fail",
+            "--max-time",
+            "10",
+            "-H",
+            "User-Agent: Halcyon-App",
+            &atom_url,
+        ])
+        .output()
+        .ok();
+
+    if let Some(o) = out {
+        if o.status.success() {
+            let xml = String::from_utf8_lossy(&o.stdout);
+            if let Some(rel) = parse_github_releases_atom(&xml, repo, preferred_tag.as_deref()) {
+                return Some(rel);
+            }
+        }
+    }
+
+    // Even if Atom failed, the redirect tag alone is enough to know latest version
+    preferred_tag.map(|tag| GhRelease {
+        tag_name: Some(tag.clone()),
+        html_url: Some(format!("https://github.com/{repo}/releases/tag/{tag}")),
+        published_at: None,
+        body: None,
+    })
+}
+
+fn friendly_github_error(stderr: &str) -> String {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("403") || lower.contains("429") || lower.contains("rate limit") {
+        "GitHub rate limit reached — try again in a few minutes.".to_string()
+    } else if lower.contains("timed out") || lower.contains("timeout") || lower.contains("(28)") {
+        "GitHub request timed out — check your connection and try again.".to_string()
+    } else if lower.contains("could not resolve") || lower.contains("(6)") || lower.contains("(7)") {
+        "Could not reach GitHub — check your internet connection.".to_string()
+    } else {
+        "Could not check GitHub releases right now — try again shortly.".to_string()
+    }
+}
+
 pub fn check_bot_updates_sync() -> Vec<BotUpdateInfo> {
     let bots = [
         (
@@ -1409,15 +1740,49 @@ pub fn check_bot_updates_sync() -> Vec<BotUpdateInfo> {
         ),
     ];
 
-    // Run all 3 bot release checks + translations concurrently
+    let existing_cache = load_bot_updates_cache();
+    let now = now_unix_secs_runner();
+
+    // Run all 6 bot release checks + translations concurrently
     let handles: Vec<_> = bots
         .into_iter()
         .map(|(id, game_name, bot_name, repo)| {
+            let cached_entry = existing_cache.get(repo).cloned();
             thread::spawn(move || {
                 let installed_version = detect_installed_version(id);
                 let default_url = format!("https://github.com/{repo}/releases");
-                let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
 
+                // 1. Fresh disk cache hit -> skip GitHub entirely (zero API quota used)
+                if let Some(ref c) = cached_entry {
+                    if now.saturating_sub(c.fetched_at) < BOT_UPDATE_CACHE_TTL_SECS
+                        && c.latest_version.is_some()
+                    {
+                        let update_available = match (&installed_version, &c.latest_version) {
+                            (Some(inst), Some(lat)) => normalize_ver(inst) != normalize_ver(lat),
+                            _ => false,
+                        };
+                        return (
+                            BotUpdateInfo {
+                                id: id.to_string(),
+                                game_name: game_name.to_string(),
+                                bot_name: bot_name.to_string(),
+                                repo: repo.to_string(),
+                                installed_version,
+                                latest_version: c.latest_version.clone(),
+                                update_available,
+                                release_url: c.release_url.clone(),
+                                published_at: c.published_at.clone(),
+                                notes: c.notes.clone(),
+                                notes_en: c.notes_en.clone(),
+                                error: None,
+                            },
+                            None::<(String, CachedBotRelease)>,
+                        );
+                    }
+                }
+
+                // 2. Try GitHub REST API first, then fall back to zero-rate-limit releases.atom
+                let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
                 let out = hidden_cmd("curl.exe")
                     .args([
                         "-sSL",
@@ -1432,101 +1797,145 @@ pub fn check_bot_updates_sync() -> Vec<BotUpdateInfo> {
                     ])
                     .output();
 
+                let mut last_err = String::new();
+                let mut resolved_release: Option<GhRelease> = None;
+
                 match out {
                     Ok(o) if o.status.success() => {
                         let text = String::from_utf8_lossy(&o.stdout);
                         if let Ok(rel) = serde_json::from_str::<GhRelease>(text.trim()) {
-                            let latest = rel.tag_name;
-                            let update_available = match (&installed_version, &latest) {
-                                (Some(inst), Some(lat)) => {
-                                    normalize_ver(inst) != normalize_ver(lat)
-                                }
-                                _ => false,
-                            };
-                            let notes = rel.body.map(|b| {
-                                let trimmed = b.trim();
-                                let truncated: String = trimmed.chars().take(650).collect();
-                                if trimmed.chars().count() > 650 {
-                                    format!("{truncated}…")
-                                } else {
-                                    truncated
-                                }
-                            });
-                            let notes_en = notes.as_deref().and_then(translate_notes_to_en);
-                            BotUpdateInfo {
-                                id: id.to_string(),
-                                game_name: game_name.to_string(),
-                                bot_name: bot_name.to_string(),
-                                repo: repo.to_string(),
-                                installed_version,
-                                latest_version: latest,
-                                update_available,
-                                release_url: rel.html_url.unwrap_or(default_url),
-                                published_at: rel.published_at,
-                                notes,
-                                notes_en,
-                                error: None,
-                            }
+                            resolved_release = Some(rel);
                         } else {
-                            BotUpdateInfo {
-                                id: id.to_string(),
-                                game_name: game_name.to_string(),
-                                bot_name: bot_name.to_string(),
-                                repo: repo.to_string(),
-                                installed_version,
-                                latest_version: None,
-                                update_available: false,
-                                release_url: default_url,
-                                published_at: None,
-                                notes: None,
-                                notes_en: None,
-                                error: Some("Could not parse GitHub release response".to_string()),
-                            }
+                            last_err = "Could not parse GitHub release response.".to_string();
                         }
                     }
-                    Ok(o) => BotUpdateInfo {
-                        id: id.to_string(),
-                        game_name: game_name.to_string(),
-                        bot_name: bot_name.to_string(),
-                        repo: repo.to_string(),
-                        installed_version,
-                        latest_version: None,
-                        update_available: false,
-                        release_url: default_url,
-                        published_at: None,
-                        notes: None,
-                        notes_en: None,
-                        error: Some(
-                            String::from_utf8_lossy(&o.stderr)
-                                .lines()
-                                .next()
-                                .unwrap_or("GitHub request failed")
-                                .to_string(),
-                        ),
-                    },
-                    Err(e) => BotUpdateInfo {
-                        id: id.to_string(),
-                        game_name: game_name.to_string(),
-                        bot_name: bot_name.to_string(),
-                        repo: repo.to_string(),
-                        installed_version,
-                        latest_version: None,
-                        update_available: false,
-                        release_url: default_url,
-                        published_at: None,
-                        notes: None,
-                        notes_en: None,
-                        error: Some(format!("Failed to check updates: {e}")),
-                    },
+                    Ok(o) => {
+                        let stderr = String::from_utf8_lossy(&o.stderr);
+                        last_err = friendly_github_error(&stderr);
+                    }
+                    Err(_) => {
+                        last_err =
+                            "Could not reach GitHub — check your internet connection.".to_string();
+                    }
                 }
+
+                if resolved_release.is_none() {
+                    resolved_release = fetch_release_via_atom_fallback(repo);
+                }
+
+                if let Some(rel) = resolved_release {
+                    let latest = rel.tag_name;
+                    let update_available = match (&installed_version, &latest) {
+                        (Some(inst), Some(lat)) => normalize_ver(inst) != normalize_ver(lat),
+                        _ => false,
+                    };
+                    let notes = rel.body.map(|b| {
+                        let trimmed = b.trim();
+                        let truncated: String = trimmed.chars().take(650).collect();
+                        if trimmed.chars().count() > 650 {
+                            format!("{truncated}…")
+                        } else {
+                            truncated
+                        }
+                    });
+                    let notes_en = notes.as_deref().and_then(translate_notes_to_en);
+                    let release_url = rel.html_url.unwrap_or(default_url);
+                    let fresh_cache = CachedBotRelease {
+                        fetched_at: now,
+                        latest_version: latest.clone(),
+                        release_url: release_url.clone(),
+                        published_at: rel.published_at.clone(),
+                        notes: notes.clone(),
+                        notes_en: notes_en.clone(),
+                    };
+                    return (
+                        BotUpdateInfo {
+                            id: id.to_string(),
+                            game_name: game_name.to_string(),
+                            bot_name: bot_name.to_string(),
+                            repo: repo.to_string(),
+                            installed_version,
+                            latest_version: latest,
+                            update_available,
+                            release_url,
+                            published_at: rel.published_at,
+                            notes,
+                            notes_en,
+                            error: None,
+                        },
+                        Some((repo.to_string(), fresh_cache)),
+                    );
+                }
+
+                // 3. Offline/error fallback: serve stale disk cache rather than showing Offline
+                if let Some(c) = cached_entry {
+                    if c.latest_version.is_some() {
+                        let update_available = match (&installed_version, &c.latest_version) {
+                            (Some(inst), Some(lat)) => normalize_ver(inst) != normalize_ver(lat),
+                            _ => false,
+                        };
+                        return (
+                            BotUpdateInfo {
+                                id: id.to_string(),
+                                game_name: game_name.to_string(),
+                                bot_name: bot_name.to_string(),
+                                repo: repo.to_string(),
+                                installed_version,
+                                latest_version: c.latest_version,
+                                update_available,
+                                release_url: c.release_url,
+                                published_at: c.published_at,
+                                notes: c.notes,
+                                notes_en: c.notes_en,
+                                error: None,
+                            },
+                            None,
+                        );
+                    }
+                }
+
+                (
+                    BotUpdateInfo {
+                        id: id.to_string(),
+                        game_name: game_name.to_string(),
+                        bot_name: bot_name.to_string(),
+                        repo: repo.to_string(),
+                        installed_version,
+                        latest_version: None,
+                        update_available: false,
+                        release_url: default_url,
+                        published_at: None,
+                        notes: None,
+                        notes_en: None,
+                        error: Some(if last_err.is_empty() {
+                            "Could not check GitHub releases right now — try again shortly."
+                                .to_string()
+                        } else {
+                            last_err
+                        }),
+                    },
+                    None,
+                )
             })
         })
         .collect();
 
-    handles
-        .into_iter()
-        .filter_map(|h| h.join().ok())
-        .collect()
+    let mut updated_cache = existing_cache;
+    let mut cache_dirty = false;
+    let mut results = Vec::new();
+    for h in handles {
+        if let Ok((info, fresh)) = h.join() {
+            if let Some((repo, entry)) = fresh {
+                updated_cache.insert(repo, entry);
+                cache_dirty = true;
+            }
+            results.push(info);
+        }
+    }
+    if cache_dirty {
+        save_bot_updates_cache(&updated_cache);
+    }
+    results
 }
 
 pub fn capture_desktop_screen_base64_sync() -> Result<String, String> {
@@ -1629,6 +2038,48 @@ fn split_cli_args(raw: &str) -> Vec<String> {
     args
 }
 
+fn resolve_nikke_launcher_exe(game_exe: &Path) -> Option<PathBuf> {
+    if game_exe.exists() {
+        if let Some(fname) = game_exe.file_name().and_then(|s| s.to_str()) {
+            if fname.to_ascii_lowercase().starts_with("nikke_launcher") {
+                return Some(game_exe.to_path_buf());
+            }
+        }
+    }
+
+    // Standard NIKKE layout: <root>\NIKKE\game\nikke.exe -> <root>\Launcher\nikke_launcher.exe
+    let mut cur = game_exe.parent();
+    for _ in 0..4 {
+        let Some(dir) = cur else { break };
+        for rel in [
+            r"Launcher\nikke_launcher.exe",
+            r"Launcher\nikke_launcher_hmt.exe",
+            "nikke_launcher.exe",
+            "nikke_launcher_hmt.exe",
+        ] {
+            let cand = dir.join(rel);
+            if cand.exists() {
+                return Some(cand);
+            }
+        }
+        cur = dir.parent();
+    }
+
+    for fallback in [
+        r"D:\NIKKE\Launcher\nikke_launcher.exe",
+        r"C:\NIKKE\Launcher\nikke_launcher.exe",
+        r"C:\Program Files (x86)\NIKKE\Launcher\nikke_launcher.exe",
+        r"C:\Program Files\NIKKE\Launcher\nikke_launcher.exe",
+    ] {
+        let cand = PathBuf::from(fallback);
+        if cand.exists() {
+            return Some(cand);
+        }
+    }
+
+    None
+}
+
 pub fn launch_game_sync(game: String) -> Result<String, String> {
     let scan = scan_environment_sync();
     let probe = scan
@@ -1637,7 +2088,19 @@ pub fn launch_game_sync(game: String) -> Result<String, String> {
         .find(|g| g.id == game)
         .ok_or_else(|| format!("Unsupported game: {game}"))?;
 
-    let exe_path = PathBuf::from(&probe.game_exe);
+    let mut exe_path = PathBuf::from(&probe.game_exe);
+    let mut launched_label = probe.display_name.clone();
+    let mut is_external_launcher = false;
+
+    if game == "Nikke" {
+        // NIKKE requires signing in through Level Infinite's launcher rather than running nikke.exe directly
+        if let Some(launcher) = resolve_nikke_launcher_exe(&exe_path) {
+            exe_path = launcher;
+            launched_label = "NIKKE Launcher".to_string();
+            is_external_launcher = true;
+        }
+    }
+
     if !exe_path.exists() {
         if game == "Morimens" {
             crate::open_path_or_url("steam://rungameid/3052450")?;
@@ -1652,24 +2115,26 @@ pub fn launch_game_sync(game: String) -> Result<String, String> {
     let mut args: Vec<String> = Vec::new();
     let mut boost_priority = false;
 
-    if let Ok(settings) = crate::game_registry::get_full_game_settings_sync(&game) {
-        if settings.available {
-            if settings.display_mode == "borderless" {
-                args.push("-popupwindow".to_string());
-            } else if settings.display_mode == "fullscreen" {
-                args.push("-window-mode".to_string());
-                args.push("exclusive".to_string());
+    if !is_external_launcher {
+        if let Ok(settings) = crate::game_registry::get_full_game_settings_sync(&game) {
+            if settings.available {
+                if settings.display_mode == "borderless" {
+                    args.push("-popupwindow".to_string());
+                } else if settings.display_mode == "fullscreen" {
+                    args.push("-window-mode".to_string());
+                    args.push("exclusive".to_string());
+                }
+                if settings.use_custom_resolution && settings.width >= 640 && settings.height >= 480 {
+                    args.push("-screen-width".to_string());
+                    args.push(settings.width.to_string());
+                    args.push("-screen-height".to_string());
+                    args.push(settings.height.to_string());
+                }
+                if settings.use_custom_args && !settings.custom_args.trim().is_empty() {
+                    args.extend(split_cli_args(&settings.custom_args));
+                }
+                boost_priority = settings.boost_game_priority;
             }
-            if settings.use_custom_resolution && settings.width >= 640 && settings.height >= 480 {
-                args.push("-screen-width".to_string());
-                args.push(settings.width.to_string());
-                args.push("-screen-height".to_string());
-                args.push(settings.height.to_string());
-            }
-            if settings.use_custom_args && !settings.custom_args.trim().is_empty() {
-                args.extend(split_cli_args(&settings.custom_args));
-            }
-            boost_priority = settings.boost_game_priority;
         }
     }
 
@@ -1681,25 +2146,69 @@ pub fn launch_game_sync(game: String) -> Result<String, String> {
         cmd.args(&args);
     }
 
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to launch {}: {e}", probe.display_name))?;
-
-    if boost_priority {
-        let pid = child.id();
-        thread::spawn(move || {
-            thread::sleep(std::time::Duration::from_millis(1200));
-            let _ = hidden_cmd("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-Command",
-                    &format!("try {{ (Get-Process -Id {pid}).PriorityClass = 'AboveNormal' }} catch {{}}"),
-                ])
-                .output();
-        });
+    match cmd.spawn() {
+        Ok(child) => {
+            if boost_priority {
+                let pid = child.id();
+                thread::spawn(move || {
+                    thread::sleep(std::time::Duration::from_millis(1200));
+                    let _ = hidden_cmd("powershell.exe")
+                        .args([
+                            "-NoProfile",
+                            "-Command",
+                            &format!(
+                                "try {{ (Get-Process -Id {pid}).PriorityClass = 'AboveNormal' }} catch {{}}"
+                            ),
+                        ])
+                        .output();
+                });
+            }
+            Ok(format!("Launched {launched_label}"))
+        }
+        Err(e) if e.raw_os_error() == Some(740) => {
+            // Game requires elevation (e.g. Genshin Impact) while Halcyon is running standard (such as tauri dev)
+            let exe_esc = exe_path.to_string_lossy().replace('\'', "''");
+            let wd_clause = exe_path
+                .parent()
+                .map(|d| {
+                    let wd_esc = d.to_string_lossy().replace('\'', "''");
+                    format!(" -WorkingDirectory '{wd_esc}'")
+                })
+                .unwrap_or_default();
+            let args_clause = if args.is_empty() {
+                String::new()
+            } else {
+                let quoted = args
+                    .iter()
+                    .map(|a| format!("'{}'", a.replace('\'', "''")))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(" -ArgumentList @({quoted})")
+            };
+            let ps = format!(
+                "$ErrorActionPreference = 'Stop'; Start-Process -FilePath '{exe_esc}'{wd_clause}{args_clause} -Verb RunAs"
+            );
+            let out = hidden_cmd("powershell.exe")
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+                .output()
+                .map_err(|pe| format!("Failed to launch {}: {pe}", probe.display_name))?;
+            if !out.status.success() {
+                let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+                if stderr.contains("canceled by the user") || stderr.contains("cancelled by the user") {
+                    return Err(format!(
+                        "{} requires administrator permission — launch cancelled.",
+                        probe.display_name
+                    ));
+                }
+                return Err(format!(
+                    "Failed to launch {} as administrator.",
+                    probe.display_name
+                ));
+            }
+            Ok(format!("Launched {launched_label}"))
+        }
+        Err(e) => Err(format!("Failed to launch {launched_label}: {e}")),
     }
-
-    Ok(format!("Launched {}", probe.display_name))
 }
 
 pub fn get_runner_status_sync(state: &RunnerState) -> Option<ActiveRun> {

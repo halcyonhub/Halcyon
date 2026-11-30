@@ -7,16 +7,26 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::runner::hidden_cmd;
 
-const AK_CATALOG_SCHEMA_VERSION: u32 = 2;
+const AK_CATALOG_SCHEMA_VERSION: u32 = 3;
 const AK_CHAR_TABLE_URL: &str =
-    "https://raw.githubusercontent.com/Kengxxiao/ArknightsGameData_YoStar/main/en_US/gamedata/excel/character_table.json";
+    "https://raw.githubusercontent.com/ArknightsAssets/ArknightsGamedata/master/en/gamedata/excel/character_table.json";
 const AK_UNIEQUIP_TABLE_URL: &str =
-    "https://raw.githubusercontent.com/Kengxxiao/ArknightsGameData_YoStar/main/en_US/gamedata/excel/uniequip_table.json";
+    "https://raw.githubusercontent.com/ArknightsAssets/ArknightsGamedata/master/en/gamedata/excel/uniequip_table.json";
 const AK_SKIN_TABLE_URL: &str =
-    "https://raw.githubusercontent.com/Kengxxiao/ArknightsGameData_YoStar/main/en_US/gamedata/excel/skin_table.json";
+    "https://raw.githubusercontent.com/ArknightsAssets/ArknightsGamedata/master/en/gamedata/excel/skin_table.json";
 const AK_ITEM_TABLE_URL: &str =
-    "https://raw.githubusercontent.com/Kengxxiao/ArknightsGameData_YoStar/main/en_US/gamedata/excel/item_table.json";
+    "https://raw.githubusercontent.com/ArknightsAssets/ArknightsGamedata/master/en/gamedata/excel/item_table.json";
 const AK_GACHA_TABLE_URL: &str =
+    "https://raw.githubusercontent.com/ArknightsAssets/ArknightsGamedata/master/en/gamedata/excel/gacha_table.json";
+const AK_CHAR_TABLE_FALLBACK_URL: &str =
+    "https://raw.githubusercontent.com/Kengxxiao/ArknightsGameData_YoStar/main/en_US/gamedata/excel/character_table.json";
+const AK_UNIEQUIP_TABLE_FALLBACK_URL: &str =
+    "https://raw.githubusercontent.com/Kengxxiao/ArknightsGameData_YoStar/main/en_US/gamedata/excel/uniequip_table.json";
+const AK_SKIN_TABLE_FALLBACK_URL: &str =
+    "https://raw.githubusercontent.com/Kengxxiao/ArknightsGameData_YoStar/main/en_US/gamedata/excel/skin_table.json";
+const AK_ITEM_TABLE_FALLBACK_URL: &str =
+    "https://raw.githubusercontent.com/Kengxxiao/ArknightsGameData_YoStar/main/en_US/gamedata/excel/item_table.json";
+const AK_GACHA_TABLE_FALLBACK_URL: &str =
     "https://raw.githubusercontent.com/Kengxxiao/ArknightsGameData_YoStar/main/en_US/gamedata/excel/gacha_table.json";
 const AK_MAX_BASE_AP: f64 = 8_640_000.0;
 const AK_ART_BASE: &str =
@@ -26,8 +36,6 @@ const AK_FEXLI_AVATAR_BASE: &str =
 const NIKKE_CATALOG_URL: &str = "https://nkas.pages.dev/nk_data/blablalink/nikke_list.json";
 const NIKKE_HARMONY_URL: &str = "https://nkas.pages.dev/nk_data/blablalink/harmony_list.json";
 const NIKKE_FAVORITE_URL: &str = "https://nkas.pages.dev/nk_data/blablalink/favorite_list.json";
-const NIKKE_AVATAR_CDN: &str = "https://nikke-db-legacy.pages.dev/images/sprite";
-const NIKKE_PORTRAIT_CDN: &str = "https://static.dotgg.gg/nikke/characters";
 
 fn now_unix_secs() -> i64 {
     SystemTime::now()
@@ -537,11 +545,26 @@ fn load_or_fetch_arknights_catalog() -> AkCatalogDisk {
     }
 
     let (chars_val, equips_val, skins_val, items_val, gacha_val) = std::thread::scope(|s| {
-        let h1 = s.spawn(|| fetch_json_url_compressed(AK_CHAR_TABLE_URL));
-        let h2 = s.spawn(|| fetch_json_url_compressed(AK_UNIEQUIP_TABLE_URL));
-        let h3 = s.spawn(|| fetch_json_url_compressed(AK_SKIN_TABLE_URL));
-        let h4 = s.spawn(|| fetch_json_url_compressed(AK_ITEM_TABLE_URL));
-        let h5 = s.spawn(|| fetch_json_url_compressed(AK_GACHA_TABLE_URL));
+        let h1 = s.spawn(|| {
+            fetch_json_url_compressed(AK_CHAR_TABLE_URL)
+                .or_else(|| fetch_json_url_compressed(AK_CHAR_TABLE_FALLBACK_URL))
+        });
+        let h2 = s.spawn(|| {
+            fetch_json_url_compressed(AK_UNIEQUIP_TABLE_URL)
+                .or_else(|| fetch_json_url_compressed(AK_UNIEQUIP_TABLE_FALLBACK_URL))
+        });
+        let h3 = s.spawn(|| {
+            fetch_json_url_compressed(AK_SKIN_TABLE_URL)
+                .or_else(|| fetch_json_url_compressed(AK_SKIN_TABLE_FALLBACK_URL))
+        });
+        let h4 = s.spawn(|| {
+            fetch_json_url_compressed(AK_ITEM_TABLE_URL)
+                .or_else(|| fetch_json_url_compressed(AK_ITEM_TABLE_FALLBACK_URL))
+        });
+        let h5 = s.spawn(|| {
+            fetch_json_url_compressed(AK_GACHA_TABLE_URL)
+                .or_else(|| fetch_json_url_compressed(AK_GACHA_TABLE_FALLBACK_URL))
+        });
         (
             h1.join().ok().flatten(),
             h2.join().ok().flatten(),
@@ -788,7 +811,12 @@ pub fn parse_arknights_profile(
     let main_stage_progress = ak_format_stage(&jstr(status.get("mainStageProgress")));
     let lmd = ji64(status.get("gold"));
     let orundum = ji64(status.get("diamondShard"));
-    let originite_prime = ji64(status.get("androidDiamond")) + ji64(status.get("iosDiamond"));
+    let paid_and_free = ji64(status.get("payDiamond")) + ji64(status.get("freeDiamond"));
+    let originite_prime = if paid_and_free > 0 {
+        paid_and_free
+    } else {
+        ji64(status.get("androidDiamond")) + ji64(status.get("iosDiamond"))
+    };
     let headhunting_tickets = ji32(status.get("gachaTicket"));
     let ten_roll_tickets = ji32(status.get("tenGachaTicket"));
     let yellow_certs = ji32(status.get("hggShard"));
@@ -903,9 +931,10 @@ pub fn parse_arknights_profile(
                 })
                 .unwrap_or((None, None));
 
-            let suffix = if evolve_phase >= 2 { "_2" } else { "" };
-            let avatar_url = format!("{AK_ART_BASE}/avatar/{char_id}{suffix}.png");
-            let portrait_url = format!("{AK_ART_BASE}/portrait/{char_id}{suffix}.png");
+            let avatar_suffix = if evolve_phase >= 2 { "_2" } else { "" };
+            let portrait_suffix = if evolve_phase >= 2 { "_2" } else { "_1" };
+            let avatar_url = format!("{AK_ART_BASE}/avatar/{char_id}{avatar_suffix}.png");
+            let portrait_url = format!("{AK_ART_BASE}/portrait/{char_id}{portrait_suffix}.png");
 
             let op = ArknightsOperator {
                 inst_id: inst_id.clone(),
@@ -1048,19 +1077,67 @@ pub fn parse_arknights_profile(
     if let Some(outer) = user.pointer("/rlv2/outer").and_then(|v| v.as_object()) {
         for (tid, tname) in is_names {
             if let Some(theme) = outer.get(tid) {
-                let reward_level = ji32(theme.pointer("/bp/level"));
+                let reward_level = {
+                    let direct = ji32(theme.pointer("/bp/level"));
+                    if direct > 0 {
+                        direct
+                    } else if let Some(rw) = theme.pointer("/bp/reward").and_then(|v| v.as_object()) {
+                        let max_num = rw
+                            .iter()
+                            .filter(|(_, v)| ji32(Some(*v)) >= 1)
+                            .filter_map(|(k, _)| {
+                                k.rsplit('_').next().and_then(|n| n.parse::<i32>().ok())
+                            })
+                            .max()
+                            .unwrap_or(0);
+                        let claimed = rw.values().filter(|v| ji32(Some(v)) >= 1).count() as i32;
+                        max_num.max(claimed)
+                    } else {
+                        0
+                    }
+                };
                 let invested_ingots = ji64(theme.pointer("/bank/current"));
                 let relics_unlocked = theme
                     .pointer("/collect/relic")
                     .and_then(|v| v.as_object())
                     .map(|m| m.values().filter(|x| ji32(x.get("state")) >= 2).count() as i32)
                     .unwrap_or(0);
-                let endings_unlocked = theme
+                let ending_cnt_map = theme
+                    .pointer("/record/endingCnt")
+                    .and_then(|v| v.as_object());
+                let endings_from_record = ending_cnt_map
+                    .map(|m| m.values().filter(|v| ji32(Some(v)) > 0).count() as i32)
+                    .unwrap_or(0);
+                let endings_from_endbook = theme
+                    .pointer("/collect/endBook")
+                    .and_then(|v| v.as_object())
+                    .map(|m| {
+                        let mut distinct: HashSet<String> = HashSet::new();
+                        for (k, v) in m {
+                            if ji32(v.get("state")) >= 1 {
+                                // e.g. endbook_rogue_4_1_1 -> group by "endbook_rogue_4_1"
+                                if let Some((prefix, _)) = k.rsplit_once('_') {
+                                    distinct.insert(prefix.to_string());
+                                } else {
+                                    distinct.insert(k.clone());
+                                }
+                            }
+                        }
+                        distinct.len() as i32
+                    })
+                    .unwrap_or(0);
+                let endings_from_collect = theme
                     .pointer("/collect/ending")
                     .and_then(|v| v.as_object())
                     .map(|m| m.values().filter(|x| ji32(x.get("state")) >= 2).count() as i32)
                     .unwrap_or(0);
-                let clear_count = ji32(theme.pointer("/record/stageCnt"));
+                let endings_unlocked = endings_from_record
+                    .max(endings_from_endbook)
+                    .max(endings_from_collect);
+                let clear_count = ending_cnt_map
+                    .map(|m| m.values().map(|v| ji32(Some(v)).max(0)).sum::<i32>())
+                    .filter(|&n| n > 0)
+                    .unwrap_or_else(|| ji32(theme.pointer("/record/stageCnt")));
                 if reward_level > 0 || relics_unlocked > 0 || endings_unlocked > 0 || clear_count > 0 {
                     integrated_strategies.push(ArknightsIsTheme {
                         theme_id: tid.to_string(),
@@ -1193,12 +1270,25 @@ pub fn parse_arknights_profile(
     // Live RIIC Base Monitor (drones, rooms, morale, mastery training)
     let base = user.pointer("/building").and_then(|bldg| {
         let rooms_obj = bldg.get("rooms").and_then(|v| v.as_object())?;
-        let cc_lv = rooms_obj
+        let cc_from_rooms = rooms_obj
             .get("CONTROL")
             .and_then(|v| v.as_object())
             .and_then(|m| m.values().next())
             .map(|r| ji32(r.get("level")))
             .unwrap_or(0);
+        let cc_from_slots = bldg
+            .get("roomSlots")
+            .and_then(|v| v.as_object())
+            .map(|slots| {
+                slots
+                    .values()
+                    .filter(|s| jstr(s.get("roomId")).eq_ignore_ascii_case("CONTROL"))
+                    .map(|s| ji32(s.get("level")))
+                    .max()
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0);
+        let cc_lv = cc_from_rooms.max(cc_from_slots);
         let dorm_count = rooms_obj
             .get("DORMITORY")
             .and_then(|v| v.as_object())
@@ -3283,8 +3373,20 @@ pub fn parse_nikke_profile(
         let infra_core_level = ji32(outpost.get("infra_core_level"));
         let synchro_slots_used = ji32(outpost.get("synchro_nonempty_slot_count"));
         let jukebox_count = ji32(outpost.get("jukebox_count"));
-        let tactic_academy_class = ji32(outpost.get("tactic_academy_class"));
-        let tactic_academy_lesson = ji32(outpost.get("tactic_academy_lesson"));
+        let raw_ta_class = ji32(outpost.get("tactic_academy_class"));
+        let raw_ta_lesson = ji32(outpost.get("tactic_academy_lesson"));
+        // BlaBlaLink encodes Tactics Academy as class*1000 (e.g. 13000 -> Class 13)
+        // and lesson as class*1000 + lesson (e.g. 13003 -> Lesson 3).
+        let tactic_academy_class = if raw_ta_class >= 1000 {
+            raw_ta_class / 1000
+        } else {
+            raw_ta_class
+        };
+        let tactic_academy_lesson = if raw_ta_lesson >= 1000 {
+            raw_ta_lesson % 1000
+        } else {
+            raw_ta_lesson
+        };
         let mut lost_relics_total = 0i32;
         let memorial_counts: Vec<NikkeMemorialCount> = outpost
             .get("memorial_counts")
@@ -3471,8 +3573,12 @@ pub fn parse_nikke_profile(
             };
             let (avatar_url, portrait_url) = if !res_id.is_empty() {
                 (
-                    format!("{NIKKE_AVATAR_CDN}/si_{res_id}_00_s.png"),
-                    format!("{NIKKE_PORTRAIT_CDN}/{res_id}_00.webp"),
+                    crate::nikke_api::blablalink_ingame_resource_url(&format!(
+                        "character/si/si_{res_id}_00_s.webp"
+                    )),
+                    crate::nikke_api::blablalink_ingame_resource_url(&format!(
+                        "character/mi/mi_{res_id}_00_s.webp"
+                    )),
                 )
             } else {
                 (String::new(), String::new())
@@ -3582,7 +3688,11 @@ pub fn parse_nikke_profile(
         .collect();
 
     roster.sort_by(|a, b| b.combat.cmp(&a.combat).then(b.level.cmp(&a.level)));
-    let nikke_count = roster.len() as i32;
+    let nikke_count = if !roster.is_empty() {
+        roster.len() as i32
+    } else {
+        ji32(basic.get("character_count"))
+    };
     let top_squad: Vec<NikkeUnit> = roster.iter().take(5).cloned().collect();
     let top_combat: i64 = top_squad.iter().map(|u| u.combat).sum();
 

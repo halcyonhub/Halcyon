@@ -657,8 +657,12 @@ fn sync_live_account(stored: &StoredArknights) -> Result<(ArknightsAccount, Arkn
 
     let lmd = json_i64(status.get("gold"));
     let orundum = json_i64(status.get("diamondShard"));
-    let originite_prime =
-        json_i64(status.get("androidDiamond")) + json_i64(status.get("iosDiamond"));
+    let paid_and_free = json_i64(status.get("payDiamond")) + json_i64(status.get("freeDiamond"));
+    let originite_prime = if paid_and_free > 0 {
+        paid_and_free
+    } else {
+        json_i64(status.get("androidDiamond")) + json_i64(status.get("iosDiamond"))
+    };
 
     let operator_count = user
         .pointer("/troop/chars")

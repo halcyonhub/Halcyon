@@ -1547,7 +1547,7 @@ fn parse_zzz_ledger(resp: Result<Value, String>) -> Option<HoyoMonthlyLedger> {
             },
             HoyoLedgerCurrency {
                 key: "master_tapes".into(),
-                label: "Master Tapes".into(),
+                label: "Encrypted & Master Tapes".into(),
                 amount: tapes,
                 previous_amount: None,
                 mom_percent: None,
@@ -2048,19 +2048,24 @@ fn fetch_genshin_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<Hoy
         showcase = roster.iter().take(8).cloned().collect();
     }
 
-    // Explorations
+    // Explorations (fold parent_id != 0 child regions into their parent's sub_areas,
+    // compute average % when parent has 0% like Chenyu Vale, and parse Natlan tribal reps)
     let explorations: Vec<HoyoExploration> = idx
         .get("world_explorations")
         .and_then(|v| v.as_array())
         .map(|arr| {
-            arr.iter()
+            let mut raw_entries: Vec<(i64, HoyoExploration)> = arr
+                .iter()
                 .filter_map(|e| {
                     let name = jstr(e.get("name"));
                     if name.is_empty() {
                         return None;
                     }
+                    let id = ji64(e.get("id"));
+                    let parent_id = ji64(e.get("parent_id"));
                     let pct = (ji64(e.get("exploration_percentage")) as f64) / 10.0;
-                    let offerings = e
+                    let region_type = jstr(e.get("type"));
+                    let mut offerings: Vec<HoyoOffering> = e
                         .get("offerings")
                         .and_then(|o| o.as_array())
                         .map(|os| {
@@ -2080,7 +2085,23 @@ fn fetch_genshin_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<Hoy
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let sub_areas = e
+                    if let Some(tribes) = e
+                        .pointer("/natan_reputation/tribal_list")
+                        .and_then(|v| v.as_array())
+                    {
+                        for t in tribes {
+                            let tname = jstr(t.get("name")).trim_matches('"').trim().to_string();
+                            if tname.is_empty() {
+                                continue;
+                            }
+                            offerings.push(HoyoOffering {
+                                name: tname,
+                                level: ji32(t.get("level")),
+                                icon_url: jstr(t.get("icon")),
+                            });
+                        }
+                    }
+                    let sub_areas: Vec<HoyoSubArea> = e
                         .get("area_exploration_list")
                         .and_then(|a| a.as_array())
                         .map(|sa| {
@@ -2092,24 +2113,76 @@ fn fetch_genshin_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<Hoy
                                     } else {
                                         Some(HoyoSubArea {
                                             name: sn,
-                                            percent: (ji64(x.get("exploration_percentage")) as f64)
-                                                / 10.0,
+                                            percent: ((ji64(x.get("exploration_percentage")) as f64)
+                                                / 10.0)
+                                                .min(100.0),
                                         })
                                     }
                                 })
                                 .collect()
                         })
                         .unwrap_or_default();
-                    Some(HoyoExploration {
-                        id: ji64(e.get("id")),
-                        name,
-                        percent: pct.min(100.0),
-                        level: jopt_i32(e.get("level")).filter(|&l| l > 0),
-                        icon_url: jstr(e.get("icon")),
-                        region_type: jstr(e.get("type")),
-                        offerings,
-                        sub_areas,
-                    })
+                    // Only treat `level` as Reputation when HoYoLAB marks the region as Reputation
+                    let rep_level = if region_type.eq_ignore_ascii_case("Reputation") {
+                        jopt_i32(e.get("level")).filter(|&l| l > 0)
+                    } else {
+                        None
+                    };
+                    Some((
+                        parent_id,
+                        HoyoExploration {
+                            id,
+                            name,
+                            percent: pct.min(100.0),
+                            level: rep_level,
+                            icon_url: jstr(e.get("icon")),
+                            region_type,
+                            offerings,
+                            sub_areas,
+                        },
+                    ))
+                })
+                .collect();
+
+            let parent_ids: HashSet<i64> = raw_entries
+                .iter()
+                .filter(|(pid, _)| *pid == 0)
+                .map(|(_, exp)| exp.id)
+                .collect();
+
+            let mut children_by_parent: HashMap<i64, Vec<HoyoSubArea>> = HashMap::new();
+            raw_entries.retain(|(pid, exp)| {
+                if *pid > 0 && parent_ids.contains(pid) {
+                    children_by_parent
+                        .entry(*pid)
+                        .or_default()
+                        .push(HoyoSubArea {
+                            name: exp.name.clone(),
+                            percent: exp.percent,
+                        });
+                    false
+                } else {
+                    true
+                }
+            });
+
+            raw_entries
+                .into_iter()
+                .map(|(_, mut exp)| {
+                    if let Some(mut child_subs) = children_by_parent.remove(&exp.id) {
+                        child_subs.reverse();
+                        for sub in child_subs {
+                            if !exp.sub_areas.iter().any(|s| s.name == sub.name) {
+                                exp.sub_areas.push(sub);
+                            }
+                        }
+                    }
+                    if exp.percent <= 0.0 && !exp.sub_areas.is_empty() {
+                        let avg = exp.sub_areas.iter().map(|s| s.percent).sum::<f64>()
+                            / (exp.sub_areas.len() as f64);
+                        exp.percent = (avg * 10.0).round() / 10.0;
+                    }
+                    exp
                 })
                 .collect()
         })
@@ -2195,15 +2268,33 @@ fn fetch_genshin_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<Hoy
             if let Some(cur) = d.get("data").and_then(|v| v.as_array()).and_then(|a| a.first()) {
                 let st = cur.get("stat").unwrap_or(&Value::Null);
                 let act = ji32(st.get("max_round_id"));
+                let tarot = ji32(st.get("tarot_finished_cnt"));
                 let diff = ji32(st.get("difficulty_id"));
-                let max_acts = match diff {
-                    1 => 3,
-                    2 => 6,
-                    3 => 8,
-                    5 => 12,
-                    _ => 10,
+                let (mode_name, max_acts) = match diff {
+                    1 => ("Easy Mode", 3),
+                    2 => ("Normal Mode", 6),
+                    3 => ("Hard Mode", 8),
+                    4 => ("Visionary Mode", 10),
+                    5 => ("Lunar Mode", 12),
+                    _ => ("Seasonal performance", 10),
                 };
-                let stella = ji32(st.get("medal_num").or_else(|| st.get("get_medal_round_list")));
+                let total_acts = if diff == 5 {
+                    (act + tarot).min(max_acts)
+                } else {
+                    act
+                };
+                let medal_list_cnt = st
+                    .get("get_medal_round_list")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter(|x| {
+                                x.as_i64().unwrap_or(0) == 1 || x.as_bool().unwrap_or(false)
+                            })
+                            .count() as i32
+                    })
+                    .unwrap_or(0);
+                let stella = ji32(st.get("medal_num")).max(medal_list_cnt);
                 let end_time = parse_hoyo_timestamp(
                     cur.pointer("/schedule/end_time")
                         .or_else(|| cur.pointer("/schedule/end_date_time")),
@@ -2215,9 +2306,23 @@ fn fetch_genshin_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<Hoy
                     .map(|arr| {
                         arr.iter()
                             .rev()
-                            .take(6)
                             .map(|rd| {
                                 let rid = ji32(rd.get("round_id"));
+                                let is_tarot = rd
+                                    .get("is_tarot")
+                                    .and_then(|b| b.as_bool())
+                                    .unwrap_or(false);
+                                let tarot_no = ji32(rd.get("tarot_serial_no"));
+                                let stage_name = if is_tarot {
+                                    match tarot_no {
+                                        1 => "Arcana I".to_string(),
+                                        2 => "Arcana II".to_string(),
+                                        n if n > 0 => format!("Arcana {n}"),
+                                        _ => format!("Arcana (Act {rid})"),
+                                    }
+                                } else {
+                                    format!("Act {rid}")
+                                };
                                 let got_medal = rd
                                     .get("is_get_medal")
                                     .and_then(|b| b.as_bool())
@@ -2257,7 +2362,7 @@ fn fetch_genshin_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<Hoy
                                     })
                                     .unwrap_or_default();
                                 HoyoEndgameStage {
-                                    name: format!("Act {rid}"),
+                                    name: stage_name,
                                     rating: if got_medal {
                                         "Stella ★".to_string()
                                     } else {
@@ -2287,14 +2392,14 @@ fn fetch_genshin_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<Hoy
                     id: "imaginarium_theater".to_string(),
                     name: "Imaginarium Theater".to_string(),
                     subtitle: if stella > 0 {
-                        format!("{stella} Stella earned")
+                        format!("{mode_name} · {stella} Stella earned")
                     } else {
-                        "Seasonal performance".to_string()
+                        mode_name.to_string()
                     },
-                    progress: act,
+                    progress: total_acts,
                     max_progress: max_acts,
-                    progress_label: format!("Act {act}/{max_acts}"),
-                    cleared: act >= max_acts && max_acts > 0,
+                    progress_label: format!("Act {total_acts}/{max_acts}"),
+                    cleared: total_acts >= max_acts && max_acts > 0,
                     end_time,
                     total_battles: None,
                     total_score: None,
@@ -2316,13 +2421,43 @@ fn fetch_genshin_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<Hoy
                 );
                 let diff = ji32(cur.pointer("/single/best/difficulty"));
                 let sec = ji32(cur.pointer("/single/best/second"));
+                let diff_name = match diff {
+                    1 => "Normal",
+                    2 => "Advancing",
+                    3 => "Hard",
+                    4 => "Menacing",
+                    5 => "Fearless",
+                    6 => "Dire",
+                    _ => "Not cleared",
+                };
                 let stages: Vec<HoyoEndgameStage> = cur
                     .pointer("/single/challenge")
                     .and_then(|v| v.as_array())
                     .map(|arr| {
                         arr.iter()
-                            .map(|ch| {
+                            .enumerate()
+                            .map(|(idx, ch)| {
                                 let csec = ji32(ch.get("second"));
+                                let stage_name = jstr(ch.get("name"));
+                                let monster_name = jstr(ch.pointer("/monster/name"));
+                                let monster_lv = ji32(ch.pointer("/monster/level"));
+                                let battle_num = match idx {
+                                    0 => "I",
+                                    1 => "II",
+                                    2 => "III",
+                                    _ => "",
+                                };
+                                let subtitle = if !monster_name.is_empty()
+                                    && !monster_name.eq_ignore_ascii_case(&stage_name)
+                                {
+                                    Some(monster_name)
+                                } else if !battle_num.is_empty() && monster_lv > 0 {
+                                    Some(format!("Battle {battle_num} · Lv. {monster_lv}"))
+                                } else if monster_lv > 0 {
+                                    Some(format!("Lv. {monster_lv}"))
+                                } else {
+                                    None
+                                };
                                 let avatars = ch
                                     .get("teams")
                                     .and_then(|t| t.as_array())
@@ -2341,7 +2476,7 @@ fn fetch_genshin_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<Hoy
                                     })
                                     .unwrap_or_default();
                                 HoyoEndgameStage {
-                                    name: jstr(ch.get("name")),
+                                    name: stage_name,
                                     rating: if csec > 0 {
                                         format!("{csec}s")
                                     } else {
@@ -2349,8 +2484,7 @@ fn fetch_genshin_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<Hoy
                                     },
                                     score: None,
                                     rounds_or_time: (csec > 0).then(|| format!("{csec}s")),
-                                    boss_name: Some(jstr(ch.pointer("/monster/name")))
-                                        .filter(|s| !s.is_empty()),
+                                    boss_name: subtitle,
                                     boss_icon: Some(jstr(ch.pointer("/monster/icon")))
                                         .filter(|s| !s.is_empty()),
                                     buff_name: None,
@@ -2366,17 +2500,23 @@ fn fetch_genshin_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<Hoy
                     })
                     .unwrap_or_default();
                 if end_time > 0 || diff > 0 || !stages.is_empty() {
+                    let sched_name = jstr(cur.pointer("/schedule/name"));
+                    let subtitle = if sec > 0 && !sched_name.is_empty() {
+                        format!("{sched_name} · {sec}s")
+                    } else if sec > 0 {
+                        format!("Best time {sec}s")
+                    } else if !sched_name.is_empty() {
+                        sched_name
+                    } else {
+                        "Boss gauntlet".to_string()
+                    };
                     endgame.push(HoyoEndgameCycle {
                         id: "stygian_onslaught".to_string(),
                         name: "Stygian Onslaught".to_string(),
-                        subtitle: if sec > 0 {
-                            format!("Best time {sec}s")
-                        } else {
-                            "Boss gauntlet".to_string()
-                        },
+                        subtitle,
                         progress: diff,
                         max_progress: 6,
-                        progress_label: format!("Diff {diff}/6"),
+                        progress_label: diff_name.to_string(),
                         cleared: diff >= 5,
                         end_time,
                         total_battles: None,
@@ -2496,14 +2636,18 @@ fn parse_hsr_challenge_cycle(
             arr.iter()
                 .take(4)
                 .map(|fl| {
-                    let sname = jstr(fl.get("name"));
+                    let raw_sname = jstr(fl.get("name"));
+                    let sname = raw_sname
+                        .replace(")Starward", ") · Starward")
+                        .replace(")  ", ") ");
                     let fstar = ji32(fl.get("star_num"));
+                    let max_fstar = fstar.max(3);
                     let round_num = jopt_i32(fl.get("round_num"));
                     let total_sc = jopt_i64(fl.get("score")).filter(|&s| s > 0);
                     let mut sides = Vec::new();
                     for (node_key, label) in [("node_1", "Node 1"), ("node_2", "Node 2")] {
                         if let Some(node) = fl.get(node_key).filter(|v| !v.is_null()) {
-                            let avatars = node
+                            let avatars: Vec<HoyoMiniAvatar> = node
                                 .get("avatars")
                                 .and_then(|v| v.as_array())
                                 .map(|av| {
@@ -2529,17 +2673,19 @@ fn parse_hsr_challenge_cycle(
                                         .collect()
                                 })
                                 .unwrap_or_default();
-                            sides.push(HoyoEndgameTeamSide {
-                                label: label.to_string(),
-                                score: jopt_i64(node.get("score")).filter(|&s| s > 0),
-                                avatars,
-                                buddy_icon: None,
-                            });
+                            if !avatars.is_empty() {
+                                sides.push(HoyoEndgameTeamSide {
+                                    label: label.to_string(),
+                                    score: jopt_i64(node.get("score")).filter(|&s| s > 0),
+                                    avatars,
+                                    buddy_icon: None,
+                                });
+                            }
                         }
                     }
                     HoyoEndgameStage {
                         name: sname,
-                        rating: format!("{fstar}/3 ★"),
+                        rating: format!("{fstar}/{max_fstar} ★"),
                         score: total_sc,
                         rounds_or_time: round_num.filter(|&r| r > 0).map(|r| format!("{r} cycles")),
                         boss_name: None,
@@ -2913,8 +3059,24 @@ fn fetch_starrail_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<Ho
 
                     let icon_url = jstr(a.get("icon"));
                     let portrait_url = {
-                        let p = jstr(a.get("image"));
-                        if p.is_empty() { icon_url.clone() } else { p }
+                        let fig = jstr(a.get("figure_path"));
+                        if !fig.is_empty() {
+                            fig
+                        } else {
+                            let p = jstr(a.get("image"));
+                            if p.is_empty() { icon_url.clone() } else { p }
+                        }
+                    };
+                    let raw_el = jstr(a.get("element"));
+                    let element = match raw_el.to_ascii_lowercase().as_str() {
+                        "physical" => "Physical".to_string(),
+                        "fire" => "Fire".to_string(),
+                        "ice" => "Ice".to_string(),
+                        "lightning" | "thunder" => "Lightning".to_string(),
+                        "wind" => "Wind".to_string(),
+                        "quantum" => "Quantum".to_string(),
+                        "imaginary" => "Imaginary".to_string(),
+                        _ => raw_el,
                     };
 
                     roster.push(HoyoCharacter {
@@ -2924,7 +3086,7 @@ fn fetch_starrail_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<Ho
                         rarity,
                         rarity_label: format!("{rarity}★"),
                         level: ji32(a.get("level")),
-                        element: jstr(a.get("element")),
+                        element,
                         sub_element: None,
                         role: path_name,
                         faction: None,
@@ -3194,6 +3356,29 @@ fn fetch_starrail_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<Ho
    3. ZENLESS ZONE ZERO PROFILE
 =========================== */
 
+fn zzz_vertical_painting_url(icon_url: &str, api_vert: Option<&Value>, id: i64) -> String {
+    // HoYoLAB's `role_square_url` reflects the agent's equipped skin (e.g.
+    // `.../role_square_avatar/role_square_avatar_1191_3111911.png`), whereas
+    // `role_vertical_painting_url` always points to the default outfit. Swapping
+    // the path prefix preserves the equipped skin in full vertical painting art.
+    if icon_url.contains("/role_square_avatar/role_square_avatar_") {
+        return icon_url.replace(
+            "/role_square_avatar/role_square_avatar_",
+            "/role_vertical_painting/role_vertical_painting_",
+        );
+    }
+    let p = jstr(api_vert);
+    if !p.is_empty() {
+        return p;
+    }
+    if id > 0 {
+        return format!(
+            "https://act-webstatic.hoyoverse.com/game_record/zzzv2/role_vertical_painting/role_vertical_painting_{id}.png"
+        );
+    }
+    icon_url.to_string()
+}
+
 fn parse_zzz_detailed_agent(a: &Value, is_featured: bool) -> Option<HoyoCharacter> {
     let id = ji64(a.get("id"));
     let name = {
@@ -3422,10 +3607,12 @@ fn parse_zzz_detailed_agent(a: &Value, is_featured: bool) -> Option<HoyoCharacte
         .unwrap_or_default();
 
     let icon_url = jstr(a.get("role_square_url"));
-    let portrait_url = {
-        let p = jstr(a.get("role_vertical_url"));
-        if p.is_empty() { icon_url.clone() } else { p }
-    };
+    let portrait_url = zzz_vertical_painting_url(
+        &icon_url,
+        a.get("role_vertical_painting_url")
+            .or_else(|| a.get("role_vertical_url")),
+        id,
+    );
 
     Some(HoyoCharacter {
         id,
@@ -3597,6 +3784,11 @@ fn fetch_zzz_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<HoyoPro
             };
             let is_chosen = a.get("is_chosen").and_then(|b| b.as_bool()).unwrap_or(false);
             let icon_url = jstr(a.get("role_square_url"));
+            let portrait_url = zzz_vertical_painting_url(
+                &icon_url,
+                a.get("role_vertical_painting_url"),
+                id,
+            );
             Some(HoyoCharacter {
                 id,
                 name,
@@ -3612,7 +3804,7 @@ fn fetch_zzz_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<HoyoPro
                 friendship: None,
                 is_featured: enka_set.contains(&id) || is_chosen,
                 is_support: false,
-                portrait_url: icon_url.clone(),
+                portrait_url,
                 icon_url,
                 detail_loaded: false,
                 weapon: None,

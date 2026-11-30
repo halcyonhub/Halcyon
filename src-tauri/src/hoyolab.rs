@@ -881,14 +881,30 @@ fn fetch_genshin_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeE
             let stat = cur.get("stat").unwrap_or(&Value::Null);
             let sched = cur.get("schedule").unwrap_or(&Value::Null);
             let act = parse_i32(stat, "max_round_id");
-            let stella = parse_i32(stat, "medal_num");
+            let tarot = parse_i32(stat, "tarot_finished_cnt");
+            let medal_list_cnt = stat
+                .get("get_medal_round_list")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|x| x.as_i64().unwrap_or(0) == 1 || x.as_bool().unwrap_or(false))
+                        .count() as i32
+                })
+                .unwrap_or(0);
+            let stella = parse_i32(stat, "medal_num").max(medal_list_cnt);
             let diff = parse_i32(stat, "difficulty_id");
-            let max_acts = match diff {
-                1 => 3,
-                2 => 6,
-                3 => 8,
-                5 => 12,
-                _ => 10,
+            let (mode_name, max_acts) = match diff {
+                1 => ("Easy", 3),
+                2 => ("Normal", 6),
+                3 => ("Hard", 8),
+                4 => ("Visionary", 10),
+                5 => ("Lunar", 12),
+                _ => ("", 10),
+            };
+            let total_acts = if diff == 5 {
+                (act + tarot).min(max_acts)
+            } else {
+                act
             };
             let end_time = parse_hoyo_timestamp(
                 sched.get("end_time").or_else(|| sched.get("end_date_time")),
@@ -898,18 +914,24 @@ fn fetch_genshin_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeE
                 id: "gi_theater".to_string(),
                 game: "GenshinImpact".to_string(),
                 name: "Imaginarium Theater".to_string(),
-                progress: act,
+                progress: total_acts,
                 max_progress: max_acts,
-                progress_label: format!("Act {act} / {max_acts}"),
-                detail: if stella > 0 {
+                progress_label: format!("Act {total_acts} / {max_acts}"),
+                detail: if stella > 0 && !mode_name.is_empty() {
+                    format!("{mode_name} · {stella} Stella")
+                } else if stella > 0 {
                     format!("{stella} Stella earned")
-                } else if act > 0 {
-                    "In progress".to_string()
+                } else if total_acts > 0 {
+                    if !mode_name.is_empty() {
+                        format!("{mode_name} · In progress")
+                    } else {
+                        "In progress".to_string()
+                    }
                 } else {
                     "Not started".to_string()
                 },
                 end_time,
-                cleared: act >= max_acts,
+                cleared: total_acts >= max_acts && max_acts > 0,
             });
         }
     }
@@ -930,6 +952,19 @@ fn fetch_genshin_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeE
                 .pointer("/single/best/difficulty")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0) as i32;
+            let best_sec = cur
+                .pointer("/single/best/second")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0) as i32;
+            let diff_name = match best_diff {
+                1 => "Normal",
+                2 => "Advancing",
+                3 => "Hard",
+                4 => "Menacing",
+                5 => "Fearless",
+                6 => "Dire",
+                _ => "Not cleared",
+            };
             if end_time > 0 || best_diff > 0 {
                 modes.push(EndgameModeEntry {
                     id: "gi_stygian".to_string(),
@@ -937,17 +972,13 @@ fn fetch_genshin_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeE
                     name: "Stygian Onslaught".to_string(),
                     progress: best_diff,
                     max_progress: 6,
-                    progress_label: if best_diff > 0 {
-                        format!("Diff {best_diff} / 6")
-                    } else {
-                        "Not cleared".to_string()
-                    },
-                    detail: if best_diff >= 5 {
-                        "Fearless / Dire cleared".to_string()
+                    progress_label: diff_name.to_string(),
+                    detail: if best_diff > 0 && best_sec > 0 {
+                        format!("Best time {best_sec}s")
                     } else if best_diff >= 3 {
                         "Primogems claimed".to_string()
                     } else {
-                        "Event endgame".to_string()
+                        "Boss gauntlet".to_string()
                     },
                     end_time,
                     cleared: best_diff >= 3,

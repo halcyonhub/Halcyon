@@ -29,7 +29,7 @@ impl LoginProvider {
     fn start_url(self) -> &'static str {
         match self {
             Self::Hoyolab => "https://www.hoyolab.com/home",
-            Self::Skport => "https://game.skport.com/",
+            Self::Skport => "https://www.skport.com/",
             Self::Blablalink => "https://www.blablalink.com/",
         }
     }
@@ -50,11 +50,15 @@ impl LoginProvider {
                 "https://api-account-os.hoyolab.com/",
             ],
             Self::Skport => &[
-                "https://game.skport.com/",
                 "https://www.skport.com/",
+                "https://game.skport.com/",
                 "https://skport.com/",
                 "https://zonai.skport.com/",
+                "https://web-api.skport.com/",
                 "https://as.gryphline.com/",
+                "https://user.gryphline.com/",
+                "https://web-api.gryphline.com/",
+                "https://gryphline.com/",
             ],
             Self::Blablalink => &[
                 "https://www.blablalink.com/",
@@ -82,7 +86,9 @@ impl LoginProvider {
                     || has_nonempty("cookie_token");
                 has_uid && has_token
             }
-            Self::Skport => has_nonempty("ACCOUNT_TOKEN"),
+            Self::Skport => {
+                has_nonempty("ACCOUNT_TOKEN") || extract_skport_bridge_token(cookies).is_some()
+            }
             Self::Blablalink => has_nonempty("game_token") && has_nonempty("game_openid"),
         }
     }
@@ -95,14 +101,250 @@ impl LoginProvider {
             {
                 return format!("ACCOUNT_TOKEN={val}");
             }
+            if let Some(val) = extract_skport_bridge_token(cookies) {
+                return format!("ACCOUNT_TOKEN={val}");
+            }
         }
         cookies
             .iter()
-            .filter(|(_, v)| !v.trim().is_empty())
+            .filter(|(k, v)| !k.starts_with("__halcyon_") && !v.trim().is_empty())
             .map(|(k, v)| format!("{k}={v}"))
             .collect::<Vec<_>>()
             .join("; ")
     }
+
+    fn auto_open_login_script(self) -> &'static str {
+        match self {
+            Self::Blablalink => r#"(function(){
+  if (window !== window.top) return;
+  if (!/blablalink\.com$/i.test(location.hostname)) return;
+  var done = false;
+  var tries = 0;
+  function step() {
+    if (done || tries++ > 40) return;
+    if (document.querySelector('.pass-login__layout, .pass-login__form')) {
+      done = true;
+      return;
+    }
+    var btns = document.querySelectorAll('button');
+    for (var i = 0; i < btns.length; i++) {
+      var t = (btns[i].innerText || '').trim();
+      if (/^(sign in|log in)$/i.test(t)) {
+        done = true;
+        btns[i].click();
+        return;
+      }
+    }
+    setTimeout(step, 300);
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function(){ setTimeout(step, 500); }, { once: true });
+  } else {
+    setTimeout(step, 500);
+  }
+})();"#,
+            Self::Skport => r#"(function(){
+  function toHex(str) {
+    var out = '';
+    for (var i = 0; i < str.length; i++) {
+      var c = str.charCodeAt(i);
+      if (c > 127) return '';
+      out += (c < 16 ? '0' : '') + c.toString(16);
+    }
+    return out;
+  }
+  function publishToken(tok) {
+    if (typeof tok !== 'string') return;
+    tok = tok.trim();
+    if (tok.length < 16 || tok.length > 256 || /\s/.test(tok)) return;
+    var hex = toHex(tok);
+    if (!hex) return;
+    try {
+      document.cookie = '__halcyon_skport_token=' + hex + '; path=/; max-age=300; SameSite=Lax';
+    } catch (_) {}
+    try {
+      if (window.top && window.top !== window) {
+        window.top.postMessage({ __halcyonSkportToken: tok }, '*');
+      }
+    } catch (_) {}
+  }
+  function inspectUrlAndBody(url, body) {
+    if (!url || typeof url !== 'string') return;
+    if (url.indexOf('as.gryphline.com') === -1) return;
+    try {
+      if (url.indexOf('/user/info/v1/basic') !== -1) {
+        var m = url.match(/[?&]token=([^&#]+)/);
+        if (m && m[1]) publishToken(decodeURIComponent(m[1]));
+      }
+      if (url.indexOf('/user/oauth2/v2/grant') !== -1 && typeof body === 'string') {
+        var parsed = JSON.parse(body);
+        if (parsed && typeof parsed.token === 'string') publishToken(parsed.token);
+      }
+    } catch (_) {}
+  }
+  function inspectResponseText(url, text) {
+    if (!url || typeof url !== 'string' || typeof text !== 'string') return;
+    if (url.indexOf('as.gryphline.com') === -1) return;
+    if (url.indexOf('/user/auth/') === -1 && url.indexOf('/token') === -1) return;
+    try {
+      var j = JSON.parse(text);
+      if (j && j.data && typeof j.data.token === 'string') {
+        publishToken(j.data.token);
+      }
+    } catch (_) {}
+  }
+
+  // Receive token forwarded from any Gryphline auth iframe
+  if (window === window.top) {
+    window.addEventListener('message', function(ev) {
+      if (ev && ev.data && typeof ev.data.__halcyonSkportToken === 'string') {
+        publishToken(ev.data.__halcyonSkportToken);
+      }
+    });
+  }
+
+  // Passively observe fetch() for Gryphline ACCOUNT_TOKEN
+  try {
+    var origFetch = window.fetch;
+    if (typeof origFetch === 'function') {
+      window.fetch = function(input, init) {
+        var url = typeof input === 'string' ? input : (input && input.url) || '';
+        inspectUrlAndBody(url, init && init.body);
+        var p = origFetch.apply(this, arguments);
+        if (url && url.indexOf('as.gryphline.com') !== -1 && p && typeof p.then === 'function') {
+          p.then(function(res) {
+            try {
+              res.clone().text().then(function(txt) { inspectResponseText(url, txt); }).catch(function(){});
+            } catch (_) {}
+          }).catch(function(){});
+        }
+        return p;
+      };
+    }
+  } catch (_) {}
+
+  // Passively observe XMLHttpRequest for Gryphline ACCOUNT_TOKEN
+  try {
+    var origOpen = XMLHttpRequest.prototype.open;
+    var origSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      this.__halcyonUrl = typeof url === 'string' ? url : String(url || '');
+      return origOpen.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function(body) {
+      var url = this.__halcyonUrl || '';
+      inspectUrlAndBody(url, body);
+      if (url.indexOf('as.gryphline.com') !== -1) {
+        this.addEventListener('load', function() {
+          try { inspectResponseText(url, this.responseText); } catch (_) {}
+        });
+      }
+      return origSend.apply(this, arguments);
+    };
+  } catch (_) {}
+
+  // Also scan storage periodically in case the site already persisted ACCOUNT_TOKEN
+  function scanStorage() {
+    try {
+      var stores = [window.localStorage, window.sessionStorage];
+      for (var s = 0; s < stores.length; s++) {
+        var st = stores[s];
+        if (!st) continue;
+        for (var i = 0; i < st.length; i++) {
+          var k = st.key(i) || '';
+          if (/account_token/i.test(k)) {
+            var v = st.getItem(k);
+            if (v) publishToken(v.replace(/^"|"$/g, ''));
+          }
+        }
+      }
+    } catch (_) {}
+  }
+  setInterval(scanStorage, 1000);
+
+  // Auto-open SKPort's login dialog on the main skport.com page
+  if (window !== window.top) return;
+  if (!/skport\.com$/i.test(location.hostname)) return;
+  var openedMenu = false;
+  var done = false;
+  var tries = 0;
+  function step() {
+    if (done || tries++ > 45) return;
+    if (document.querySelector('input[type="password"]')) {
+      done = true;
+      return;
+    }
+    if (!openedMenu) {
+      var avatar = document.querySelector('[class*="Header__AvatarWrapper"], .header-right [class*="Avatar"]');
+      if (avatar) {
+        openedMenu = true;
+        avatar.click();
+        setTimeout(step, 250);
+        return;
+      }
+    } else {
+      var nodes = document.querySelectorAll('[class*="HAvatar__"] span, [class*="HAvatar__"] div, button, a, span');
+      for (var i = nodes.length - 1; i >= 0; i--) {
+        var el = nodes[i];
+        if (el.children.length === 0 && /^(log in|sign in)$/i.test((el.innerText || '').trim())) {
+          done = true;
+          el.click();
+          return;
+        }
+      }
+    }
+    setTimeout(step, 300);
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function(){ setTimeout(step, 600); }, { once: true });
+  } else {
+    setTimeout(step, 600);
+  }
+})();"#,
+            Self::Hoyolab => r#"(function(){
+  if (window !== window.top) return;
+  if (!/hoyolab\.com$/i.test(location.hostname)) return;
+  function fallback() {
+    var iframes = document.querySelectorAll('iframe');
+    for (var i = 0; i < iframes.length; i++) {
+      if ((iframes[i].src || '').indexOf('login-platform') !== -1) return;
+    }
+    var avatar = document.querySelector('.header-avatar');
+    if (avatar) avatar.click();
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function(){ setTimeout(fallback, 2200); }, { once: true });
+  } else {
+    setTimeout(fallback, 2200);
+  }
+})();"#,
+        }
+    }
+}
+
+fn decode_hex_ascii(hex: &str) -> Option<String> {
+    let h = hex.trim();
+    if h.is_empty() || h.len() % 2 != 0 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(h.len() / 2);
+    for chunk in h.as_bytes().chunks_exact(2) {
+        let s = std::str::from_utf8(chunk).ok()?;
+        let b = u8::from_str_radix(s, 16).ok()?;
+        if !b.is_ascii_graphic() {
+            return None;
+        }
+        bytes.push(b);
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn extract_skport_bridge_token(cookies: &BTreeMap<String, String>) -> Option<String> {
+    cookies
+        .iter()
+        .find(|(k, v)| k.eq_ignore_ascii_case("__halcyon_skport_token") && !v.trim().is_empty())
+        .and_then(|(_, v)| decode_hex_ascii(v))
+        .filter(|s| s.len() >= 16)
 }
 
 /// Extract a clean `k=v; k2=v2` cookie string from almost anything a user might paste:
@@ -307,13 +549,14 @@ pub fn open_account_login_blocking(app: AppHandle, provider_str: String) -> Resu
 
     let win = WebviewWindowBuilder::new(&app, LOGIN_WINDOW_LABEL, WebviewUrl::External(start_url))
         .title(provider.window_title())
-        .inner_size(980.0, 740.0)
+        .inner_size(1240.0, 820.0)
         .min_inner_size(640.0, 520.0)
         .center()
         .resizable(true)
         .decorations(true)
         .incognito(true)
         .user_agent(CHROME_UA)
+        .initialization_script(provider.auto_open_login_script())
         .build()
         .map_err(|e| format!("Could not open sign-in window: {e}"))?;
 

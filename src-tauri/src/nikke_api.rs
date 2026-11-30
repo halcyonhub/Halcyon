@@ -78,6 +78,128 @@ fn stage_cache_path() -> PathBuf {
         .join("blablalink_stages.json")
 }
 
+fn avatar_cache_path() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
+    PathBuf::from(base)
+        .join("Halcyon")
+        .join("blablalink_avatars.json")
+}
+
+/// Official ShiftyPad static game resource path hashing used by sg-tools-cdn.blablalink.com
+pub(crate) fn blablalink_ingame_resource_url(rel_path: &str) -> String {
+    const LARGE_PRIMES: [i64; 6] = [
+        224737,
+        1000639,
+        2654435761,
+        2654435769,
+        1000621,
+        4294967291,
+    ];
+    let clean = rel_path.trim_start_matches('/');
+    let parts: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return String::new();
+    }
+
+    let djb2_mod = |s: &str, prime: i64| -> i64 {
+        let mut h: i64 = prime;
+        for b in s.encode_utf16() {
+            h = ((h.wrapping_mul(33).wrapping_add(b as i64)) as i32) as i64;
+        }
+        ((h % prime) + prime) % prime
+    };
+
+    let mut out_parts: Vec<String> = Vec::with_capacity(parts.len());
+    for (idx, seg) in parts.iter().enumerate() {
+        if idx + 1 == parts.len() {
+            let ext = seg
+                .split_once('.')
+                .map(|(_, rest)| rest)
+                .unwrap_or("");
+            let digest = format!("{:x}", md5::compute(clean.as_bytes()));
+            if ext.is_empty() {
+                out_parts.push(digest);
+            } else {
+                out_parts.push(format!("{digest}.{ext}"));
+            }
+        } else {
+            let prime = LARGE_PRIMES[idx.min(LARGE_PRIMES.len() - 1)];
+            let r = djb2_mod(clean, prime);
+            let c1 = (b'a' + ((r / 26) % 26) as u8) as char;
+            let c2 = (b'a' + (r % 26) as u8) as char;
+            let num = (r % 99) as u64;
+            out_parts.push(format!("{c1}{c2}-{num:02}"));
+        }
+    }
+
+    format!("https://sg-tools-cdn.blablalink.com/{}", out_parts.join("/"))
+}
+
+fn fetch_avatar_map_from_cdn() -> HashMap<i64, (i64, i64)> {
+    let url = blablalink_ingame_resource_url("character/character_avatar_map.json");
+    let Ok(res) = hidden_cmd("curl.exe")
+        .args(["-sSL", "--max-time", "12", &url])
+        .output()
+    else {
+        return HashMap::new();
+    };
+    if !res.status.success() {
+        return HashMap::new();
+    }
+    let Ok(Value::Array(arr)) = serde_json::from_slice::<Value>(&res.stdout) else {
+        return HashMap::new();
+    };
+    let mut map: HashMap<i64, (i64, i64)> = HashMap::new();
+    for item in arr {
+        let id = json_i64(item.get("id"));
+        let resource_id = json_i64(item.get("resource_id"));
+        let costume_index = json_i64(item.get("costume_index"));
+        if id > 0 && resource_id > 0 {
+            map.insert(id, (resource_id, costume_index.max(0)));
+        }
+    }
+    if !map.is_empty() {
+        let cache = avatar_cache_path();
+        if let Some(parent) = cache.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let string_keyed: HashMap<String, (i64, i64)> =
+            map.iter().map(|(k, &v)| (k.to_string(), v)).collect();
+        if let Ok(text) = serde_json::to_string(&string_keyed) {
+            let _ = fs::write(&cache, text);
+        }
+    }
+    map
+}
+
+fn load_cached_avatar_map() -> HashMap<i64, (i64, i64)> {
+    let cache = avatar_cache_path();
+    let Ok(raw) = fs::read_to_string(&cache) else {
+        return HashMap::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<HashMap<String, (i64, i64)>>(&raw) else {
+        return HashMap::new();
+    };
+    parsed
+        .into_iter()
+        .filter_map(|(k, v)| k.parse::<i64>().ok().map(|id| (id, v)))
+        .collect()
+}
+
+fn resolve_ingame_icon_url(icon_id: i64) -> Option<String> {
+    if icon_id <= 0 {
+        return None;
+    }
+    let cached = load_cached_avatar_map();
+    let entry = cached.get(&icon_id).copied().or_else(|| {
+        let fresh = fetch_avatar_map_from_cdn();
+        fresh.get(&icon_id).copied()
+    })?;
+    let (resource_id, costume_index) = entry;
+    let rel = format!("character/si/si_c{resource_id:03}_{costume_index:02}_s.webp");
+    Some(blablalink_ingame_resource_url(&rel))
+}
+
 fn load_stored() -> StoredNikke {
     let path = config_path();
     fs::read_to_string(path)
@@ -210,6 +332,23 @@ fn post_blablalink(url: &str, cookie: &str, body: &Value) -> Result<Value, Strin
 
     serde_json::from_str::<Value>(&raw)
         .map_err(|e| format!("Unexpected response from BlaBlaLink: {e}"))
+}
+
+fn post_blablalink_retry(url: &str, cookie: &str, body: &Value, attempts: usize) -> Option<Value> {
+    let max_tries = attempts.max(1);
+    let mut last: Option<Value> = None;
+    for attempt in 0..max_tries {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(450 * attempt as u64));
+        }
+        if let Ok(v) = post_blablalink(url, cookie, body) {
+            if api_ok(&v) {
+                return Some(v);
+            }
+            last = Some(v);
+        }
+    }
+    last
 }
 
 fn fetch_player_info_with_recovery(cookie: &str) -> Result<(Value, String), String> {
@@ -396,10 +535,10 @@ fn resolve_account_and_note(cookie: &str) -> Result<(NikkeAccount, NikkeNote), S
         proxy_body["intl_open_id"] = json!(openid);
     }
 
-    // Fetch BasicInfo, OutpostInfo, and Character Roster
-    let basic_resp = post_blablalink(BLABLA_BASIC_INFO_URL, cookie, &proxy_body).ok();
-    let outpost_resp = post_blablalink(BLABLA_OUTPOST_INFO_URL, cookie, &proxy_body).ok();
-    let chars_resp = post_blablalink(BLABLA_CHARACTERS_URL, cookie, &proxy_body).ok();
+    // Fetch BasicInfo, OutpostInfo, and Character Roster (with transient retry)
+    let basic_resp = post_blablalink_retry(BLABLA_BASIC_INFO_URL, cookie, &proxy_body, 2);
+    let outpost_resp = post_blablalink_retry(BLABLA_OUTPOST_INFO_URL, cookie, &proxy_body, 2);
+    let chars_resp = post_blablalink_retry(BLABLA_CHARACTERS_URL, cookie, &proxy_body, 3);
 
     let basic = basic_resp
         .as_ref()
@@ -630,9 +769,9 @@ pub fn fetch_nikke_profile_sync() -> crate::skport_nikke_profile::NikkeProfileRe
         proxy_body["intl_open_id"] = json!(openid);
     }
 
-    let basic_resp = post_blablalink(BLABLA_BASIC_INFO_URL, cookie, &proxy_body).ok();
-    let outpost_resp = post_blablalink(BLABLA_OUTPOST_INFO_URL, cookie, &proxy_body).ok();
-    let chars_resp = post_blablalink(BLABLA_CHARACTERS_URL, cookie, &proxy_body).ok();
+    let basic_resp = post_blablalink_retry(BLABLA_BASIC_INFO_URL, cookie, &proxy_body, 2);
+    let outpost_resp = post_blablalink_retry(BLABLA_OUTPOST_INFO_URL, cookie, &proxy_body, 2);
+    let mut chars_resp = post_blablalink_retry(BLABLA_CHARACTERS_URL, cookie, &proxy_body, 3);
 
     let basic = basic_resp
         .as_ref()
@@ -642,12 +781,28 @@ pub fn fetch_nikke_profile_sync() -> crate::skport_nikke_profile::NikkeProfileRe
         .as_ref()
         .and_then(|v| v.pointer("/data/outpost_info"))
         .unwrap_or(&Value::Null);
-    let chars_arr: Vec<Value> = chars_resp
+    let expected_chars = json_i64(basic.get("character_count"));
+    let mut chars_arr: Vec<Value> = chars_resp
         .as_ref()
         .and_then(|v| v.pointer("/data/characters"))
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
+    if chars_arr.is_empty() && expected_chars > 0 {
+        for retry in 1..=2 {
+            std::thread::sleep(std::time::Duration::from_millis(600 * retry));
+            chars_resp = post_blablalink_retry(BLABLA_CHARACTERS_URL, cookie, &proxy_body, 1);
+            chars_arr = chars_resp
+                .as_ref()
+                .and_then(|v| v.pointer("/data/characters"))
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if !chars_arr.is_empty() {
+                break;
+            }
+        }
+    }
 
     let nickname = {
         let n = json_str(basic.get("nickname"));
@@ -784,7 +939,7 @@ pub fn fetch_nikke_profile_sync() -> crate::skport_nikke_profile::NikkeProfileRe
         }
     }
 
-    let profile = parse_nikke_profile(
+    let mut profile = parse_nikke_profile(
         basic,
         outpost,
         &chars_arr,
@@ -800,6 +955,31 @@ pub fn fetch_nikke_profile_sync() -> crate::skport_nikke_profile::NikkeProfileRe
         normal_campaign,
         hard_campaign,
     );
+
+    let icon_id = json_i64(basic.get("icon_id"));
+    if let Some(ingame_av) = resolve_ingame_icon_url(icon_id) {
+        profile.avatar_url = ingame_av;
+    }
+
+    if profile.avatar_url.is_empty() {
+        if let Ok(uinfo) = post_blablalink(BLABLA_USER_INFO_NEW_URL, cookie, &json!({})) {
+            let av = json_str(
+                uinfo
+                    .pointer("/data/info/avatar")
+                    .or_else(|| uinfo.pointer("/data/avatar")),
+            );
+            if !av.is_empty() {
+                profile.avatar_url = av;
+            }
+        }
+    }
+    if profile.avatar_url.is_empty() {
+        if let Some(u) = profile.pinned_squad.first().or_else(|| profile.top_squad.first()) {
+            if !u.avatar_url.is_empty() {
+                profile.avatar_url = u.avatar_url.clone();
+            }
+        }
+    }
 
     NikkeProfileResponse {
         connected: true,
@@ -958,5 +1138,13 @@ mod tests {
         assert_eq!(area_id_to_server_name(84), "Global");
         assert_eq!(area_id_to_server_name(85), "SEA");
         assert_eq!(to_short_stage("40-22B-1 STAGE"), "40-22B-1");
+        assert_eq!(
+            blablalink_ingame_resource_url("character/character_avatar_map.json"),
+            "https://sg-tools-cdn.blablalink.com/kw-85/7548a00f7a945550ddf0958a80abce46.json"
+        );
+        assert_eq!(
+            blablalink_ingame_resource_url("character/si/si_c233_01_s.webp"),
+            "https://sg-tools-cdn.blablalink.com/ys-58/fn-11/68d1c98b88a372bcc9cbd7383f2cf555.webp"
+        );
     }
 }
