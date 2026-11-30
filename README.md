@@ -192,7 +192,7 @@ This binds `127.0.0.1:1422` using the same Rust core services and event stream a
 ## Security & privacy
 
 - **Local storage only:** Cookies, tokens, webhook URLs, routines, playtime logs, and caches stay under `%APPDATA%\Halcyon\`. No telemetry, analytics, or cloud servers.
-- **No game binary modification:** Halcyon never patches executables, injects DLLs, or touches anti-cheat drivers; it launches independent community bots and reads official companion endpoints.
+- **No game binary modification & honest automation note:** Halcyon never patches executables, injects DLLs, reads game memory, or touches anti-cheat drivers. Optional automation caters mainly to routine dailies via open-source computer-vision bots rather than cheats or rapid-fire combat macros (which, along with memory/DLL mods and blocked x86 emulators, drive most real ban waves). Because automated input still violates most publishers' ToS—especially on kernel anti-cheat titles like ACE (NIKKE, Endfield)—bot runs are optional per game and strict titles like Morimens and Wuthering Waves stay launcher-only.
 - **Safe backups & masked secrets:** **Export backup** exports routines, custom paths, widget layouts, and UI preferences only (never cookies, tokens, or webhook URLs), and sensitive inputs are veiled in-app behind a Braille cipher field.
 - **Arknights session safety:** Before contacting Yostar servers, Halcyon checks if `Arknights.exe` is running locally and projects Sanity / serves cached profiles while you play so it never kicks an active session.
 - **Loopback-only bridge:** The web bridge binds strictly to `127.0.0.1:1422` and is never exposed to your LAN or the public internet.
