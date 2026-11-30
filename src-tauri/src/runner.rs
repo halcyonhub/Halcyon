@@ -3633,7 +3633,7 @@ pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String,
     let latest = tag.trim_start_matches(['v', 'V']).to_string();
 
     // Prefer the NSIS x64-setup.exe asset directly from the GitHub release payload.
-    let asset_url = json
+    let matched_asset = json
         .get("assets")
         .and_then(|v| v.as_array())
         .and_then(|assets| {
@@ -3653,7 +3653,9 @@ pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String,
                             .unwrap_or(false)
                     })
                 })
-        })
+        });
+
+    let asset_url = matched_asset
         .and_then(|a| a.get("browser_download_url"))
         .and_then(|u| u.as_str())
         .filter(|s| !s.is_empty())
@@ -3663,6 +3665,17 @@ pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String,
                 "https://github.com/halcyonhub/Halcyon/releases/download/v{latest}/Halcyon_{latest}_x64-setup.exe"
             )
         });
+    let api_asset_url = matched_asset
+        .and_then(|a| a.get("url"))
+        .and_then(|u| u.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let asset_name = matched_asset
+        .and_then(|a| a.get("name"))
+        .and_then(|n| n.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("Halcyon_{latest}_x64-setup.exe"));
 
     let safe_ver: String = latest
         .chars()
@@ -3693,39 +3706,99 @@ pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String,
         .checked_sub(std::time::Duration::from_millis(250))
         .unwrap_or_else(std::time::Instant::now);
 
-    let bytes_written = crate::http_client::download_to_file_with_progress(
+    let mut on_progress = |downloaded: u64, total: Option<u64>, speed_bps: u64| {
+        let now = std::time::Instant::now();
+        if now.duration_since(last_emit).as_millis() < 120
+            && total.map(|t| downloaded < t).unwrap_or(true)
+        {
+            return;
+        }
+        last_emit = now;
+        let pct = total.and_then(|t| {
+            if t > 0 {
+                Some(((downloaded.saturating_mul(100)) / t).min(100) as u8)
+            } else {
+                None
+            }
+        });
+        emit_progress(
+            events,
+            KEY,
+            TITLE,
+            "downloading",
+            format!("Downloading Halcyon v{latest} installer..."),
+            pct,
+            downloaded,
+            total,
+            speed_bps,
+        );
+    };
+
+    let bytes_written = match crate::http_client::download_to_file_with_progress(
         &asset_url,
         &headers,
         &installer_path,
         300,
-        |downloaded, total, speed_bps| {
-            let now = std::time::Instant::now();
-            if now.duration_since(last_emit).as_millis() < 120
-                && total.map(|t| downloaded < t).unwrap_or(true)
-            {
-                return;
-            }
-            last_emit = now;
-            let pct = total.and_then(|t| {
-                if t > 0 {
-                    Some(((downloaded.saturating_mul(100)) / t).min(100) as u8)
-                } else {
-                    None
+        &mut on_progress,
+    ) {
+        Ok(n) => n,
+        Err(public_err) => {
+            // Private-repository fallback: try authenticated GitHub API asset download via `gh auth token`,
+            // then fall back to `gh release download`.
+            let gh_token = hidden_cmd("gh")
+                .args(["auth", "token"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|t| !t.is_empty());
+
+            let auth_res = if let (Some(api_url), Some(token)) = (api_asset_url.as_deref(), gh_token.as_deref()) {
+                let auth_header = format!("Bearer {token}");
+                let auth_headers = [
+                    ("User-Agent", ua.as_str()),
+                    ("Accept", "application/octet-stream"),
+                    ("Authorization", auth_header.as_str()),
+                ];
+                crate::http_client::download_to_file_with_progress(
+                    api_url,
+                    &auth_headers,
+                    &installer_path,
+                    300,
+                    &mut on_progress,
+                )
+            } else {
+                Err(public_err.clone())
+            };
+
+            match auth_res {
+                Ok(n) => n,
+                Err(_) => {
+                    let _ = fs::create_dir_all(&installer_dir);
+                    let gh_dl = hidden_cmd("gh")
+                        .args([
+                            "release",
+                            "download",
+                            tag,
+                            "--repo",
+                            "halcyonhub/Halcyon",
+                            "--pattern",
+                            &asset_name,
+                            "--output",
+                            &installer_path.to_string_lossy(),
+                            "--clobber",
+                        ])
+                        .output();
+                    match gh_dl {
+                        Ok(o) if o.status.success() => fs::metadata(&installer_path)
+                            .map(|m| m.len())
+                            .map_err(|e| format!("Downloaded installer missing: {e}"))?,
+                        _ => return Err(public_err),
+                    }
                 }
-            });
-            emit_progress(
-                events,
-                KEY,
-                TITLE,
-                "downloading",
-                format!("Downloading Halcyon v{latest} installer..."),
-                pct,
-                downloaded,
-                total,
-                speed_bps,
-            );
-        },
-    )?;
+            }
+        }
+    };
 
     // Verify the downloaded payload is a real Windows PE executable (>= 1 MiB, MZ magic).
     let valid_pe = if bytes_written >= 1024 * 1024 {
