@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Keyboard, Pencil, RotateCcw, X } from "lucide-react";
+import { Keyboard, Pencil, RotateCcw, X } from "./icons";
 import { DitherTexture } from "./DitherTexture";
 import { SegmentedControl } from "./SegmentedControl";
 import {

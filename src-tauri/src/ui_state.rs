@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,7 @@ fn default_enabled_games() -> Vec<String> {
         "Arknights".to_string(),
         "Nikke".to_string(),
         "Morimens".to_string(),
+        "WutheringWaves".to_string(),
     ]
 }
 
@@ -491,7 +492,7 @@ struct SharedChannel {
 
 impl SharedChannel {
     fn flush_if_dirty(&self) -> Result<(), String> {
-        let snapshot = {
+        let target_rev = {
             let guard = self
                 .state
                 .lock()
@@ -499,7 +500,7 @@ impl SharedChannel {
             if !guard.dirty && guard.written_revision == guard.revision {
                 return Ok(());
             }
-            (guard.current.clone(), guard.revision)
+            guard.revision
         };
 
         let _write_guard = self
@@ -513,7 +514,7 @@ impl SharedChannel {
                 .state
                 .lock()
                 .map_err(|_| "UiStateStore lock poisoned".to_string())?;
-            if guard.written_revision >= snapshot.1 && !guard.dirty {
+            if guard.written_revision >= target_rev && !guard.dirty {
                 return Ok(());
             }
             (guard.current.clone(), guard.revision)
@@ -774,28 +775,36 @@ pub struct RemoteAccessStatus {
     pub http_ip_url: Option<String>,
 }
 
+static TAILSCALE_EXE_CACHE: OnceLock<String> = OnceLock::new();
+
 fn find_tailscale_exe() -> Option<String> {
+    if let Some(cached) = TAILSCALE_EXE_CACHE.get() {
+        return Some(cached.clone());
+    }
     let direct = r"C:\Program Files\Tailscale\tailscale.exe";
     if Path::new(direct).exists() {
+        let _ = TAILSCALE_EXE_CACHE.set(direct.to_string());
         return Some(direct.to_string());
     }
-    let out = hidden_cmd("where.exe").arg("tailscale").output().ok()?;
-    if out.status.success() {
-        let line = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        if !line.is_empty() {
-            return Some(line);
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join("tailscale.exe");
+            if cand.is_file() {
+                let s = cand.to_string_lossy().to_string();
+                let _ = TAILSCALE_EXE_CACHE.set(s.clone());
+                return Some(s);
+            }
         }
     }
     None
 }
 
 pub fn query_remote_access_sync() -> RemoteAccessStatus {
-    let bridge_running = std::net::TcpStream::connect(BRIDGE_ADDR).is_ok();
+    let bridge_running = BRIDGE_ADDR
+        .parse::<std::net::SocketAddr>()
+        .ok()
+        .and_then(|addr| std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok())
+        .is_some();
     let bridge_url = format!("http://{BRIDGE_ADDR}");
 
     let Some(ts_exe) = find_tailscale_exe() else {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Activity,
@@ -25,7 +25,7 @@ import {
   Trash2,
   Wifi,
   X,
-} from "lucide-react";
+} from "../icons";
 import { toast } from "sonner";
 import { SegmentedControl } from "../SegmentedControl";
 import {
@@ -62,6 +62,7 @@ import {
   type ScheduleInfo,
   type StaminaDigestEntry,
   type WebhookConfig,
+  type WuwaProfile,
 } from "../../lib/tauri";
 import {
   GAMES,
@@ -73,6 +74,12 @@ import {
   formatSessionClock,
   type GameId,
 } from "../../lib/utils";
+import { cachedFetch, primeCache } from "../../lib/fetchCache";
+import {
+  computeLiveRuntimeEntry,
+  useLiveSecondClock,
+  useVisibleInterval,
+} from "../../lib/liveStores";
 import {
   WidgetCalmState,
   WidgetFrame,
@@ -80,6 +87,46 @@ import {
   type WidgetConfigProps,
   type WidgetSizeProps,
 } from "./WidgetPrimitives";
+
+const PLAYTIME_RANGE_OPTIONS: readonly { id: PlaytimeRange; label: string }[] = [
+  { id: "today", label: "Today" },
+  { id: "7d", label: "7d" },
+  { id: "all", label: "All" },
+];
+
+const CURRENCY_MODE_OPTIONS: readonly { id: "income" | "stash"; label: string }[] = [
+  { id: "income", label: "Income" },
+  { id: "stash", label: "Stash" },
+];
+
+const LIVE_SCREEN_POLL_OPTIONS: readonly {
+  id: ScreenPollInterval;
+  label: string;
+}[] = [
+  { id: "manual", label: "Manual" },
+  { id: "10s", label: "10s" },
+  { id: "30s", label: "30s" },
+];
+
+const LiveSessionClockText = memo(function LiveSessionClockText({
+  entry,
+  runtimeSyncedAtMs,
+  prefix = "",
+}: {
+  entry: GameRuntimeEntry;
+  runtimeSyncedAtMs: number;
+  prefix?: string;
+}) {
+  const nowMs = useLiveSecondClock(Boolean(entry.running));
+  const live = computeLiveRuntimeEntry(entry, runtimeSyncedAtMs, nowMs);
+  const secs = live?.current_session_secs ?? entry.current_session_secs;
+  return (
+    <>
+      {prefix}
+      {formatSessionClock(secs)}
+    </>
+  );
+});
 
 /* ===========================
    SHARED LOCAL HELPERS
@@ -153,6 +200,37 @@ function formatClockOnly(date: Date): string {
   });
 }
 
+function computeWuwaWaveplatesState(
+  profile: WuwaProfile,
+  nowMs = Date.now()
+): { cur: number; max: number; recoverySec: number } {
+  const max = profile.max_waveplates > 0 ? profile.max_waveplates : 240;
+  if (profile.waveplates >= max) {
+    return { cur: max, max, recoverySec: 0 };
+  }
+  const ts = profile.waveplates_recover_ts;
+  let recoverySec = 0;
+  if (ts > 1_000_000_000_000) {
+    recoverySec = Math.max(0, Math.floor((ts - nowMs) / 1000));
+  } else if (ts > 1_000_000_000) {
+    recoverySec = Math.max(0, ts - Math.floor(nowMs / 1000));
+  } else {
+    const fetchedMs = Date.parse(profile.fetched_at);
+    const elapsed = Number.isNaN(fetchedMs)
+      ? 0
+      : Math.max(0, Math.floor((nowMs - fetchedMs) / 1000));
+    recoverySec =
+      ts > 0
+        ? Math.max(0, ts - elapsed)
+        : Math.max(0, (max - profile.waveplates) * 360 - elapsed);
+  }
+  const cur =
+    recoverySec <= 0
+      ? max
+      : Math.max(profile.waveplates, Math.min(max, max - Math.ceil(recoverySec / 360)));
+  return { cur, max, recoverySec };
+}
+
 /* ===========================
    1. ACTION QUEUE WIDGET (action_queue)
 =========================== */
@@ -172,6 +250,7 @@ export interface ActionQueueWidgetProps
   endfieldNotes?: EndfieldNotesResponse | null;
   arknightsNotes?: ArknightsNotesResponse | null;
   morimensProfile?: MorimensNotesResponse | null;
+  wuwaProfile?: WuwaProfile | null;
   endgameSummary?: EndgameSummaryResponse | null;
   history?: RunHistoryResponse | null;
   unredeemedCodesCount?: number;
@@ -209,6 +288,7 @@ export function ActionQueueWidget({
   endfieldNotes,
   arknightsNotes,
   morimensProfile,
+  wuwaProfile,
   endgameSummary,
   history,
   unredeemedCodesCount,
@@ -236,8 +316,8 @@ export function ActionQueueWidget({
     }
     let active = true;
     Promise.all([
-      fetchActiveRedeemCodes(),
-      getUiState().catch(() => null),
+      cachedFetch("active-redeem-codes", 5 * 60_000, fetchActiveRedeemCodes),
+      cachedFetch("ui-state", 15_000, getUiState).catch(() => null),
     ])
       .then(([codes, uiState]) => {
         if (!active) return;
@@ -489,11 +569,22 @@ export function ActionQueueWidget({
         recoverySec: arknightsNotes.note.ap_recovery_sec,
       });
     }
+    if (enabledSet.has("WutheringWaves") && wuwaProfile?.connected) {
+      const wuwaLive = computeWuwaWaveplatesState(wuwaProfile);
+      staminaRows.push({
+        id: "WutheringWaves",
+        resource: "Waveplates",
+        cur: wuwaLive.cur,
+        max: wuwaLive.max,
+        recoverySec: wuwaLive.recoverySec,
+      });
+    }
 
     for (const s of staminaRows) {
       if (s.max <= 0) continue;
       const pct = (s.cur / s.max) * 100;
-      if (pct < staminaThreshold) continue;
+      const isWuwaNearCap = s.id === "WutheringWaves" && s.cur >= 200;
+      if (pct < staminaThreshold && !isWuwaNearCap) continue;
       const isFull = s.cur >= s.max || s.recoverySec <= 0;
       const meta = GAMES[s.id];
       list.push({
@@ -511,6 +602,25 @@ export function ActionQueueWidget({
         actionDisabled: Boolean(isRunning),
         onAction:
           onRunGame && !meta.launcherOnly ? () => onRunGame(s.id) : undefined,
+      });
+    }
+
+    // 4b. Wuthering Waves unfinished Daily Activity
+    if (
+      enabledSet.has("WutheringWaves") &&
+      wuwaProfile?.connected &&
+      wuwaProfile.max_activity_points > 0 &&
+      wuwaProfile.activity_points < wuwaProfile.max_activity_points
+    ) {
+      list.push({
+        id: "wuwa-daily-activity",
+        priority: 5,
+        tone: "info",
+        game: "WutheringWaves",
+        accent: GAMES.WutheringWaves.accent,
+        title: "WuWa Daily Activity unfinished",
+        detail: `${wuwaProfile.activity_points}/${wuwaProfile.max_activity_points} activity points`,
+        onClick: () => onSelectGame("WutheringWaves"),
       });
     }
 
@@ -587,6 +697,7 @@ export function ActionQueueWidget({
     staminaThreshold,
     endgameSummary,
     morimensProfile,
+    wuwaProfile,
     effectiveUnredeemed,
     isRunning,
     onSelectGame,
@@ -601,6 +712,9 @@ export function ActionQueueWidget({
     <WidgetFrame
       title="Action queue"
       icon={<Inbox />}
+      ditherCorner={items.length > 0 && items.length <= 2 ? "br" : "none"}
+      ditherOffset="36px 92px"
+      ditherClassName="opacity-[0.22]"
       badge={
         items.length > 0 ? (
           <span className="tabular-nums-ui inline-flex items-center rounded-full bg-[var(--tone-warning)]/14 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-warning)]">
@@ -627,6 +741,8 @@ export function ActionQueueWidget({
         <WidgetCalmState
           title="All clear"
           subtitle="Nothing urgent until next reset"
+          ditherOffset="36px 92px"
+          ditherClassName="opacity-[0.36]"
         />
       ) : (
         <div
@@ -706,7 +822,9 @@ export interface LaunchDockWidgetProps
   arknightsNotes?: ArknightsNotesResponse | null;
   nikkeNotes?: NikkeNotesResponse | null;
   morimensProfile?: MorimensNotesResponse | null;
+  wuwaProfile?: WuwaProfile | null;
   gameRuntime?: Record<string, GameRuntimeEntry>;
+  runtimeSyncedAtMs?: number;
   activeRunGame?: string | null;
   launchingGame?: GameId | null;
   stoppingGame?: GameId | null;
@@ -725,7 +843,9 @@ export function LaunchDockWidget({
   arknightsNotes,
   nikkeNotes,
   morimensProfile,
+  wuwaProfile,
   gameRuntime,
+  runtimeSyncedAtMs,
   activeRunGame,
   launchingGame,
   stoppingGame,
@@ -739,31 +859,16 @@ export function LaunchDockWidget({
     [enabledGames]
   );
 
-  const anyLivePlaying = useMemo(
-    () => games.some((g) => Boolean(gameRuntime?.[g.id]?.running)),
-    [games, gameRuntime]
-  );
-
-  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
-
+  const fallbackSyncRef = useRef<number>(Date.now());
   useEffect(() => {
-    if (!anyLivePlaying) return;
-    setNowSec(Math.floor(Date.now() / 1000));
-    const id = window.setInterval(
-      () => setNowSec(Math.floor(Date.now() / 1000)),
-      1000
-    );
-    return () => window.clearInterval(id);
-  }, [anyLivePlaying]);
+    fallbackSyncRef.current = Date.now();
+  }, [gameRuntime]);
+  const effectiveSyncedAtMs = runtimeSyncedAtMs ?? fallbackSyncRef.current;
 
-  const getReadout = (id: GameId): { text: string; tone: "live" | "bot" | "warn" | "muted" } => {
+  const getReadout = (id: GameId): { text: string; tone: "live" | "bot" | "warn" | "muted"; runningEntry?: GameRuntimeEntry } => {
     const rt = gameRuntime?.[id];
     if (rt?.running) {
-      const liveSecs =
-        rt.session_started_at && rt.session_started_at > 0
-          ? Math.max(rt.current_session_secs, nowSec - rt.session_started_at)
-          : rt.current_session_secs;
-      return { text: `Playing · ${formatSessionClock(liveSecs)}`, tone: "live" };
+      return { text: "", tone: "live", runningEntry: rt };
     }
     if (activeRunGame === id || activeRunGame === "All") {
       return { text: "Automating...", tone: "bot" };
@@ -813,6 +918,14 @@ export function LaunchDockWidget({
     }
     if (id === "Morimens" && morimensProfile?.profile) {
       return { text: `Keeper Lv.${morimensProfile.profile.level}`, tone: "muted" };
+    }
+    if (id === "WutheringWaves" && wuwaProfile?.connected) {
+      const live = computeWuwaWaveplatesState(wuwaProfile);
+      const high = live.cur >= 200 || (live.max > 0 && live.cur / live.max >= 0.85);
+      return {
+        text: `${live.cur}/${live.max} WP`,
+        tone: high ? "warn" : "muted",
+      };
     }
     return { text: GAMES[id].botName, tone: "muted" };
   };
@@ -912,7 +1025,15 @@ export function LaunchDockWidget({
                         : "text-[var(--text-muted)]"
                     )}
                   >
-                    {readout.text}
+                    {readout.runningEntry ? (
+                      <LiveSessionClockText
+                        entry={readout.runningEntry}
+                        runtimeSyncedAtMs={effectiveSyncedAtMs}
+                        prefix="Playing · "
+                      />
+                    ) : (
+                      readout.text
+                    )}
                   </span>
 
                   {/* Hover split action buttons */}
@@ -981,6 +1102,7 @@ export interface PlaytimePulseWidgetProps
   extends WidgetSizeProps,
     WidgetConfigProps {
   gameRuntime?: Record<string, GameRuntimeEntry>;
+  runtimeSyncedAtMs?: number;
   enabledGames: GameId[];
   launchingGame?: GameId | null;
   stoppingGame?: GameId | null;
@@ -1025,6 +1147,7 @@ export function PlaytimePulseWidget({
   cols = 3,
   config,
   gameRuntime,
+  runtimeSyncedAtMs,
   enabledGames,
   launchingGame,
   stoppingGame,
@@ -1035,7 +1158,16 @@ export function PlaytimePulseWidget({
   const [range, setRange] = useState<PlaytimeRange>(() =>
     parseInitialRange(config)
   );
-  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  const [summaryNowMs, setSummaryNowMs] = useState(() => Date.now());
+  const fallbackSyncRef = useRef<number>(Date.now());
+
+  useEffect(() => {
+    const now = Date.now();
+    fallbackSyncRef.current = now;
+    setSummaryNowMs(now);
+  }, [gameRuntime]);
+
+  const effectiveSyncedAtMs = runtimeSyncedAtMs ?? fallbackSyncRef.current;
 
   const cfgRange = config?.range ?? config?.defaultRange;
   useEffect(() => {
@@ -1055,23 +1187,12 @@ export function PlaytimePulseWidget({
     [gameRuntime]
   );
 
-  useEffect(() => {
-    if (activeRunning.length === 0) return;
-    setNowSec(Math.floor(Date.now() / 1000));
-    const id = window.setInterval(
-      () => setNowSec(Math.floor(Date.now() / 1000)),
-      1000
-    );
-    return () => window.clearInterval(id);
-  }, [activeRunning.length]);
-
-  const liveSessionSecs = (entry: GameRuntimeEntry): number => {
-    if (!entry.running) return 0;
-    if (entry.session_started_at && entry.session_started_at > 0) {
-      return Math.max(entry.current_session_secs, nowSec - entry.session_started_at);
-    }
-    return entry.current_session_secs;
-  };
+  // Playtime totals/bars display minute-level values; update every 30s only while visible & running.
+  useVisibleInterval(
+    () => setSummaryNowMs(Date.now()),
+    activeRunning.length > 0 ? 30_000 : null,
+    true
+  );
 
   const { rows, totalSec, maxSec, allTimeTotal } = useMemo(() => {
     const enabledSet = new Set(enabledGames);
@@ -1081,23 +1202,24 @@ export function PlaytimePulseWidget({
         Boolean(gameRuntime?.[g.id]?.running) ||
         (gameRuntime?.[g.id]?.total_seconds ?? 0) > 0
     ).map((meta) => {
-      const entry = gameRuntime?.[meta.id];
-      const liveDelta = entry?.running
-        ? Math.max(0, liveSessionSecs(entry) - entry.current_session_secs)
-        : 0;
-      const baseSec =
+      const rawEntry = gameRuntime?.[meta.id];
+      const entry = computeLiveRuntimeEntry(
+        rawEntry,
+        effectiveSyncedAtMs,
+        summaryNowMs
+      );
+      const sec =
         range === "today"
           ? entry?.today_seconds ?? 0
           : range === "7d"
           ? entry?.week_seconds ?? 0
           : entry?.total_seconds ?? 0;
-      const sec = baseSec + liveDelta;
       const recentDays = extractRecentDays(entry);
       return {
         meta,
         entry,
         sec,
-        allSec: (entry?.total_seconds ?? 0) + liveDelta,
+        allSec: entry?.total_seconds ?? 0,
         recentDays,
       };
     });
@@ -1114,7 +1236,7 @@ export function PlaytimePulseWidget({
     const top = list.reduce((m, r) => Math.max(m, r.sec), 0);
 
     return { rows: list, totalSec: sum, maxSec: top, allTimeTotal: allSum };
-  }, [enabledGames, gameRuntime, range, nowSec]);
+  }, [enabledGames, gameRuntime, range, effectiveSyncedAtMs, summaryNowMs]);
 
   const showSparkline = cols >= 3;
 
@@ -1122,6 +1244,9 @@ export function PlaytimePulseWidget({
     <WidgetFrame
       title="Playtime"
       icon={<Activity />}
+      ditherCorner={totalSec === 0 && activeRunning.length === 0 ? "none" : "br"}
+      ditherOffset="174px 48px"
+      ditherClassName="opacity-[0.26]"
       badge={
         totalSec > 0 ? (
           <span className="tabular-nums-ui text-[11px] text-[var(--text-muted)]">
@@ -1134,11 +1259,7 @@ export function PlaytimePulseWidget({
           size="sm"
           value={range}
           onChange={setRange}
-          options={[
-            { id: "today", label: "Today" },
-            { id: "7d", label: "7d" },
-            { id: "all", label: "All" },
-          ]}
+          options={PLAYTIME_RANGE_OPTIONS}
         />
       }
     >
@@ -1146,7 +1267,6 @@ export function PlaytimePulseWidget({
       {activeRunning.length > 0 && (
         <div className="surface-strip mb-2.5 shrink-0 divide-y divide-[var(--border-subtle)] rounded-lg px-2.5 py-1.5">
           {activeRunning.map(({ meta, entry }) => {
-            const elapsed = liveSessionSecs(entry);
             const isStopping = stoppingGame === meta.id;
             return (
               <div
@@ -1171,7 +1291,10 @@ export function PlaytimePulseWidget({
                 </button>
                 <div className="flex shrink-0 items-center gap-2">
                   <span className="tabular-nums-ui font-mono-tech text-[11.5px] font-medium text-[var(--text-primary)]">
-                    {formatSessionClock(elapsed)}
+                    <LiveSessionClockText
+                      entry={entry}
+                      runtimeSyncedAtMs={effectiveSyncedAtMs}
+                    />
                   </span>
                   {onStopGame && (
                     <button
@@ -1339,6 +1462,7 @@ export interface DailyRadarWidgetProps
   hoyolabNotes?: HoyolabNotesResponse | null;
   endfieldNotes?: EndfieldNotesResponse | null;
   arknightsNotes?: ArknightsNotesResponse | null;
+  wuwaProfile?: WuwaProfile | null;
   enabledGames: GameId[];
   onSelectGame: (id: GameId) => void;
   onRefreshNotes?: () => void;
@@ -1361,6 +1485,7 @@ export function DailyRadarWidget({
   hoyolabNotes,
   endfieldNotes,
   arknightsNotes,
+  wuwaProfile,
   enabledGames,
   onSelectGame,
   onRefreshNotes,
@@ -1381,7 +1506,8 @@ export function DailyRadarWidget({
   const anyConnected = Boolean(
     hoyolabNotes?.connected ||
       endfieldNotes?.connected ||
-      arknightsNotes?.connected
+      arknightsNotes?.connected ||
+      wuwaProfile?.connected
   );
 
   const allItems = useMemo<RadarItem[]>(() => {
@@ -1608,8 +1734,52 @@ export function DailyRadarWidget({
       );
     }
 
+    // Wuthering Waves
+    if (enabledSet.has("WutheringWaves") && wuwaProfile?.connected) {
+      const maxAct =
+        wuwaProfile.max_activity_points > 0 ? wuwaProfile.max_activity_points : 100;
+      const actDone = wuwaProfile.activity_points >= maxAct;
+      const weeklyLeft = Math.max(0, wuwaProfile.weekly_challenge_left);
+
+      list.push(
+        {
+          id: "wuwa-liveness",
+          game: "WutheringWaves",
+          label: "Daily Activity",
+          value: actDone
+            ? `${wuwaProfile.activity_points}/${maxAct}`
+            : `${wuwaProfile.activity_points}/${maxAct}`,
+          pending: !actDone,
+          tone: actDone ? "success" : "warning",
+        },
+        {
+          id: "wuwa-weekly-challenges",
+          game: "WutheringWaves",
+          label: "Weekly Challenges",
+          value: weeklyLeft > 0 ? `${weeklyLeft} left` : "Cleared",
+          pending: weeklyLeft > 0,
+          tone: weeklyLeft > 0 ? "info" : "success",
+        }
+      );
+
+      if (wuwaProfile.battle_pass?.is_open) {
+        const bp = wuwaProfile.battle_pass;
+        const weekCap = bp.week_exp_limit > 0 && bp.week_exp >= bp.week_exp_limit;
+        list.push({
+          id: "wuwa-pioneer-podcast",
+          game: "WutheringWaves",
+          label: "Pioneer Podcast",
+          value: weekCap
+            ? `Weekly cap · Lv.${bp.level}`
+            : `${bp.week_exp.toLocaleString()}/${bp.week_exp_limit.toLocaleString()} XP`,
+          pending: !weekCap && bp.week_exp_limit > 0,
+          tone: weekCap ? "success" : "info",
+        });
+      }
+    }
+
     return list;
-  }, [enabledGames, hoyolabNotes, endfieldNotes, arknightsNotes]);
+  }, [enabledGames, hoyolabNotes, endfieldNotes, arknightsNotes, wuwaProfile]);
 
   const pendingCount = useMemo(
     () => allItems.filter((i) => i.pending).length,
@@ -1621,12 +1791,31 @@ export function DailyRadarWidget({
     [allItems, filter]
   );
 
+  const filterOptions = useMemo(
+    () => [
+      {
+        id: "pending" as const,
+        label: "Pending",
+        badge: pendingCount > 0 ? String(pendingCount) : undefined,
+      },
+      { id: "all" as const, label: "All" },
+    ],
+    [pendingCount]
+  );
+
   const twoCol = cols >= 4 && visibleItems.length > 1;
 
   return (
     <WidgetFrame
       title="Daily radar"
       icon={<Radar />}
+      ditherCorner={
+        anyConnected && visibleItems.length > 0 && visibleItems.length <= 4
+          ? "bl"
+          : "none"
+      }
+      ditherOffset="110px 204px"
+      ditherClassName="opacity-[0.24]"
       actions={
         <>
           {anyConnected && (
@@ -1634,14 +1823,7 @@ export function DailyRadarWidget({
               size="sm"
               value={filter}
               onChange={setFilter}
-              options={[
-                {
-                  id: "pending",
-                  label: "Pending",
-                  badge: pendingCount > 0 ? String(pendingCount) : undefined,
-                },
-                { id: "all", label: "All" },
-              ]}
+              options={filterOptions}
             />
           )}
           {onRefreshNotes && anyConnected && (
@@ -1843,6 +2025,15 @@ export function CurrencyLedgerWidget({
   const [ledgers, setLedgers] = useState<NormalizedHoyoLedgers | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
+  const mountedRef = useRef(true);
+  const reqIdRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (config?.defaultMode === "income" || config?.defaultMode === "stash") {
@@ -1850,25 +2041,38 @@ export function CurrencyLedgerWidget({
     }
   }, [config?.defaultMode]);
 
-  const fetchLedgers = useCallback(async () => {
-    if (hoyolabConnected === false) {
-      setLedgers({ connected: false, byGame: {} });
-      return;
-    }
-    setLoading(true);
-    setLoadFailed(false);
-    try {
-      const raw: HoyoLedgersBundle = await fetchHoyoLedgers();
-      setLedgers(normalizeHoyoLedgers(raw));
-    } catch {
-      setLoadFailed(true);
-    } finally {
-      setLoading(false);
-    }
-  }, [hoyolabConnected]);
+  const fetchLedgers = useCallback(
+    async (force = false) => {
+      if (hoyolabConnected === false) {
+        setLedgers({ connected: false, byGame: {} });
+        return;
+      }
+      const reqId = ++reqIdRef.current;
+      setLoading(true);
+      setLoadFailed(false);
+      try {
+        const raw: HoyoLedgersBundle = await cachedFetch(
+          "hoyo-ledgers",
+          5 * 60_000,
+          fetchHoyoLedgers,
+          force
+        );
+        if (!mountedRef.current || reqId !== reqIdRef.current) return;
+        setLedgers(normalizeHoyoLedgers(raw));
+      } catch {
+        if (!mountedRef.current || reqId !== reqIdRef.current) return;
+        setLoadFailed(true);
+      } finally {
+        if (mountedRef.current && reqId === reqIdRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [hoyolabConnected]
+  );
 
   useEffect(() => {
-    void fetchLedgers();
+    void fetchLedgers(false);
   }, [fetchLedgers]);
 
   const incomeRows = useMemo(() => {
@@ -1925,6 +2129,13 @@ export function CurrencyLedgerWidget({
     <WidgetFrame
       title="Currency ledger"
       icon={<Coins />}
+      ditherCorner={
+        (mode === "income" ? !loading && incomeRows.length > 0 : hasAnyStash)
+          ? "br"
+          : "none"
+      }
+      ditherOffset="52px 136px"
+      ditherClassName="opacity-[0.24]"
       badge={
         mode === "income" && monthBadge ? (
           <span className="text-[10.5px] text-[var(--text-subtle)]">
@@ -1938,16 +2149,13 @@ export function CurrencyLedgerWidget({
             size="sm"
             value={mode}
             onChange={setMode}
-            options={[
-              { id: "income", label: "Income" },
-              { id: "stash", label: "Stash" },
-            ]}
+            options={CURRENCY_MODE_OPTIONS}
           />
           {mode === "income" && (
             <button
               type="button"
               disabled={loading}
-              onClick={() => void fetchLedgers()}
+              onClick={() => void fetchLedgers(true)}
               title="Refresh monthly income"
               aria-label="Refresh monthly income"
               className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
@@ -1983,7 +2191,7 @@ export function CurrencyLedgerWidget({
               loadFailed ? (
                 <button
                   type="button"
-                  onClick={() => void fetchLedgers()}
+                  onClick={() => void fetchLedgers(true)}
                   className="btn-press inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 >
                   <RefreshCw className="h-3 w-3" />
@@ -2277,15 +2485,11 @@ export function ArknightsRiicWidget({
     return recruiting || trainingActive || dronesRegen;
   }, [recruitSlots, training, profile?.base, nowSec]);
 
-  useEffect(() => {
-    if (!hasActiveTimers) return;
-    setNowSec(Math.floor(Date.now() / 1000));
-    const id = window.setInterval(
-      () => setNowSec(Math.floor(Date.now() / 1000)),
-      1000
-    );
-    return () => window.clearInterval(id);
-  }, [hasActiveTimers]);
+  useVisibleInterval(
+    () => setNowSec(Math.floor(Date.now() / 1000)),
+    hasActiveTimers ? 30_000 : null,
+    true
+  );
 
   const drones = useMemo(() => {
     const b = profile?.base;
@@ -2456,6 +2660,7 @@ export function ArknightsRiicWidget({
         <WidgetCalmState
           title="Arknights not linked"
           subtitle="Connect Yostar Passport in Settings to monitor RIIC Drones, Mastery & Recruitment"
+          ditherOffset="94px 18px"
           action={
             onOpenSettings ? (
               <button
@@ -2623,6 +2828,7 @@ export interface AutomationOpsWidgetProps
   hoyolabNotes?: HoyolabNotesResponse | null;
   endfieldNotes?: EndfieldNotesResponse | null;
   arknightsNotes?: ArknightsNotesResponse | null;
+  wuwaProfile?: WuwaProfile | null;
   onOpenSettings: () => void;
 }
 
@@ -2640,6 +2846,7 @@ export function AutomationOpsWidget({
   hoyolabNotes,
   endfieldNotes,
   arknightsNotes,
+  wuwaProfile,
   onOpenSettings,
 }: AutomationOpsWidgetProps) {
   const [schedule, setSchedule] = useState<ScheduleInfo | null>(
@@ -2649,17 +2856,33 @@ export function AutomationOpsWidget({
   const [webhook, setWebhook] = useState<WebhookConfig | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const mountedRef = useRef(true);
+  const reqIdRef = useRef(0);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (scheduleProp) setSchedule(scheduleProp);
   }, [scheduleProp]);
 
   const loadState = useCallback(async () => {
+    const reqId = ++reqIdRef.current;
     const [schedRes, remoteRes, hookRes] = await Promise.allSettled([
-      getSchedule(),
-      getRemoteAccessStatus(),
-      getWebhookConfig(),
+      cachedFetch("ops:schedule", 30_000, getSchedule),
+      cachedFetch("ops:remote-access", 30_000, getRemoteAccessStatus),
+      cachedFetch("ops:webhook-config", 30_000, getWebhookConfig),
     ]);
+    if (!mountedRef.current || reqId !== reqIdRef.current) return;
     if (schedRes.status === "fulfilled") setSchedule(schedRes.value);
     if (remoteRes.status === "fulfilled") setRemote(remoteRes.value);
     if (hookRes.status === "fulfilled") setWebhook(hookRes.value);
@@ -2674,6 +2897,8 @@ export function AutomationOpsWidget({
     setBusyKey("tailscale");
     try {
       const next = await setTailscaleServe(!remote.tailscale_serve_active);
+      primeCache("ops:remote-access", next, 30_000);
+      if (!mountedRef.current) return;
       setRemote(next);
       toast.success(
         next.tailscale_serve_active
@@ -2683,7 +2908,7 @@ export function AutomationOpsWidget({
     } catch {
       toast.error("Could not update Tailscale Serve");
     } finally {
-      setBusyKey(null);
+      if (mountedRef.current) setBusyKey(null);
     }
   };
 
@@ -2692,9 +2917,16 @@ export function AutomationOpsWidget({
     if (!url) return;
     try {
       await navigator.clipboard.writeText(url);
+      if (!mountedRef.current) return;
       setCopiedUrl(true);
       toast.success("Copied remote access URL");
-      window.setTimeout(() => setCopiedUrl(false), 1800);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        if (mountedRef.current) setCopiedUrl(false);
+      }, 1800);
     } catch {
       toast.error("Could not copy URL");
     }
@@ -2708,11 +2940,13 @@ export function AutomationOpsWidget({
     setBusyKey(key);
     try {
       const saved = await saveWebhookConfig({ ...webhook, ...patch });
+      primeCache("ops:webhook-config", saved, 30_000);
+      if (!mountedRef.current) return;
       setWebhook(saved);
     } catch {
       toast.error("Could not save Discord webhook preference");
     } finally {
-      setBusyKey(null);
+      if (mountedRef.current) setBusyKey(null);
     }
   };
 
@@ -2769,6 +3003,17 @@ export function AutomationOpsWidget({
         recovery_sec: arknightsNotes.note.ap_recovery_sec,
       });
     }
+    if (wuwaProfile?.connected) {
+      const live = computeWuwaWaveplatesState(wuwaProfile);
+      entries.push({
+        game_id: "WutheringWaves",
+        game: "Wuthering Waves",
+        resource_name: "Waveplates",
+        current: live.cur,
+        max: live.max,
+        recovery_sec: live.recoverySec,
+      });
+    }
 
     if (entries.length === 0) {
       toast.info("No live stamina data loaded to send");
@@ -2823,6 +3068,9 @@ export function AutomationOpsWidget({
     <WidgetFrame
       title="Automation ops"
       icon={<SlidersHorizontal />}
+      ditherCorner="tr"
+      ditherOffset="14px 190px"
+      ditherClassName="opacity-[0.28]"
       badge={
         isRunning ? (
           <span className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-info)]/14 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-info)]">
@@ -3096,6 +3344,14 @@ export function LiveScreenWidget({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [expandedOpen, setExpandedOpen] = useState(false);
   const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const cfgPoll = config?.autoRefreshSec ?? config?.pollInterval;
   useEffect(() => {
@@ -3106,31 +3362,44 @@ export function LiveScreenWidget({
 
   const captureFrame = useCallback(async (silent = false) => {
     if (inFlightRef.current) return;
+    if (silent && typeof document !== "undefined" && document.hidden) return;
     inFlightRef.current = true;
     setCapturing(true);
     try {
       const dataUrl = await captureDesktopScreenBase64();
+      if (!mountedRef.current) return;
       setFrameSrc(dataUrl);
       setCapturedAt(new Date());
       setErrorMsg(null);
     } catch {
+      if (!mountedRef.current) return;
       setErrorMsg("Could not capture desktop screen");
       if (!silent) toast.error("Could not capture desktop screen");
     } finally {
       inFlightRef.current = false;
-      setCapturing(false);
+      if (mountedRef.current) {
+        setCapturing(false);
+      }
     }
   }, []);
 
+  const pollDelayMs =
+    pollMode === "10s" ? 10_000 : pollMode === "30s" ? 30_000 : null;
+
   useEffect(() => {
-    if (pollMode === "manual") return;
-    const ms = pollMode === "10s" ? 10_000 : 30_000;
-    void captureFrame(true);
-    const id = window.setInterval(() => {
+    if (pollDelayMs === null) return;
+    if (typeof document === "undefined" || !document.hidden) {
       void captureFrame(true);
-    }, ms);
-    return () => window.clearInterval(id);
-  }, [pollMode, captureFrame]);
+    }
+  }, [pollDelayMs, captureFrame]);
+
+  useVisibleInterval(
+    () => {
+      void captureFrame(true);
+    },
+    pollDelayMs,
+    true
+  );
 
   useEffect(() => {
     if (!expandedOpen) return;
@@ -3178,11 +3447,7 @@ export function LiveScreenWidget({
               size="sm"
               value={pollMode}
               onChange={setPollMode}
-              options={[
-                { id: "manual", label: "Manual" },
-                { id: "10s", label: "10s" },
-                { id: "30s", label: "30s" },
-              ]}
+              options={LIVE_SCREEN_POLL_OPTIONS}
             />
             <button
               type="button"
@@ -3216,6 +3481,9 @@ export function LiveScreenWidget({
               errorMsg ??
               "Take an on-demand frame or switch to 10s / 30s auto-refresh"
             }
+            className="surface-strip rounded-lg"
+            ditherOffset="138px 72px"
+            ditherClassName="opacity-[0.38]"
             action={
               <button
                 type="button"

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, Search, X } from "lucide-react";
+import { Check, ChevronDown, Search, X } from "./icons";
 import { SegmentedControl } from "./SegmentedControl";
 import { cn } from "../lib/utils";
 

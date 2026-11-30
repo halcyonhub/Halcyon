@@ -185,16 +185,12 @@ mod win_reg {
                 let s = String::from_utf16_lossy(&u16s);
                 return Some(s.trim_end_matches('\0').to_string());
             }
-            let trimmed = bytes
+            let end = bytes
                 .iter()
-                .rev()
-                .skip_while(|&&b| b == 0)
-                .copied()
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<Vec<_>>();
-            Some(String::from_utf8_lossy(&trimmed).to_string())
+                .rposition(|&b| b != 0)
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            Some(String::from_utf8_lossy(&bytes[..end]).to_string())
         }
 
         pub fn read_sz(&self, name: &str) -> Option<String> {

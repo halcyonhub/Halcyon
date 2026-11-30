@@ -1,20 +1,24 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::runner::{hidden_cmd, GameRunResult, SCREENSHOTS_DIR};
+use crate::runner::{GameRunResult, SCREENSHOTS_DIR};
 
 // Dedicated 512x512 full-bleed circular-ready Halcyon ringed-planet avatar (no square frame)
 const HALCYON_AVATAR_PNG: &[u8] = include_bytes!("../icons/discord-avatar.png");
-static SYNCED_AVATAR_URLS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+const AVATAR_SYNC_MAX_ENTRIES: usize = 32;
+const AVATAR_SYNC_SUCCESS_COOLDOWN: Duration = Duration::from_secs(24 * 3600);
+const AVATAR_SYNC_FAILURE_COOLDOWN: Duration = Duration::from_secs(10 * 60);
+const AVATAR_SYNC_INFLIGHT_COOLDOWN: Duration = Duration::from_secs(60);
+
+static AVATAR_PATCH_BODY: OnceLock<String> = OnceLock::new();
+static AVATAR_SYNC_COOLDOWNS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebhookConfig {
@@ -109,12 +113,10 @@ pub fn load_config_sync() -> WebhookConfig {
 
 fn save_config_sync(cfg: &WebhookConfig) -> Result<(), String> {
     let path = config_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Could not create config dir: {e}"))?;
-    }
     let text = serde_json::to_string_pretty(cfg)
         .map_err(|e| format!("Failed to serialize webhook config: {e}"))?;
-    fs::write(path, text).map_err(|e| format!("Failed to write webhook config: {e}"))
+    crate::http_client::atomic_write(&path, text.as_bytes())
+        .map_err(|e| format!("Failed to write webhook config: {e}"))
 }
 
 fn validate_discord_webhook_url(raw: &str) -> Result<String, String> {
@@ -254,6 +256,8 @@ fn canonical_game_key(raw: &str) -> &'static str {
         "nikke"
     } else if lower.contains("morimens") {
         "morimens"
+    } else if lower.contains("wuthering") || lower.contains("wuwa") {
+        "wutheringwaves"
     } else {
         ""
     }
@@ -268,6 +272,7 @@ fn short_game_name(raw: &str) -> String {
         "arknights" => "Arknights".to_string(),
         "nikke" => "NIKKE".to_string(),
         "morimens" => "Morimens".to_string(),
+        "wutheringwaves" => "WuWa".to_string(),
         _ => raw.to_string(),
     }
 }
@@ -293,6 +298,7 @@ fn game_color(name_or_id: &str) -> u32 {
         "arknights" => 0x62A8DC,       // Cerulean blue
         "nikke" => 0xE07589,           // Crimson rose pink
         "morimens" => 0x8FB5B0,        // Mist teal
+        "wutheringwaves" => 0x6DB8AE,  // Tidal jade teal
         _ => 0xD7D0C5,                 // Warm cream
     }
 }
@@ -342,63 +348,134 @@ fn apply_common_payload(payload: &mut Value, cfg: &WebhookConfig) {
    AVATAR SYNC & HTTP DELIVERY
 =========================== */
 
-fn halcyon_avatar_data_uri() -> String {
-    let b64 = base64::engine::general_purpose::STANDARD.encode(HALCYON_AVATAR_PNG);
-    format!("data:image/png;base64,{b64}")
+fn halcyon_avatar_patch_body() -> &'static str {
+    AVATAR_PATCH_BODY.get_or_init(|| {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(HALCYON_AVATAR_PNG);
+        json!({
+            "name": "Halcyon",
+            "avatar": format!("data:image/png;base64,{b64}"),
+        })
+        .to_string()
+    })
 }
 
-/// Best-effort PATCH to set the Discord webhook's circular avatar to Halcyon's full-bleed
-/// ringed-planet icon. Works offline/private-repo with zero external host dependency.
-fn sync_webhook_avatar(url: &str, force: bool) {
+fn record_avatar_cooldown(cache: &mut HashMap<String, Instant>, url: String, next_allowed: Instant) {
+    let now = Instant::now();
+    if cache.len() >= AVATAR_SYNC_MAX_ENTRIES && !cache.contains_key(&url) {
+        cache.retain(|_, &mut exp| exp > now);
+        if cache.len() >= AVATAR_SYNC_MAX_ENTRIES {
+            if let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, exp)| *exp)
+                .map(|(k, _)| k.clone())
+            {
+                cache.remove(&oldest_key);
+            }
+        }
+    }
+    cache.insert(url, next_allowed);
+}
+
+/// Non-blocking best-effort PATCH to set the Discord webhook's circular avatar to Halcyon's
+/// full-bleed ringed-planet icon. Tracks both success and failure cooldowns so failing PATCHes
+/// never stall alert delivery.
+fn sync_webhook_avatar_async(url: &str, force: bool) {
     let trimmed = url.trim();
     if trimmed.is_empty() {
         return;
     }
-    let cache = SYNCED_AVATAR_URLS.get_or_init(|| Mutex::new(HashSet::new()));
-    if !force {
-        if let Ok(guard) = cache.lock() {
-            if guard.contains(trimmed) {
-                return;
-            }
-        }
-    }
-
-    let body = json!({
-        "name": "Halcyon",
-        "avatar": halcyon_avatar_data_uri(),
-    })
-    .to_string();
-
-    let mut cmd = hidden_cmd("curl.exe");
-    cmd.args([
-        "-sS",
-        "--fail",
-        "--max-time",
-        "12",
-        "-X",
-        "PATCH",
-        "-H",
-        "Content-Type: application/json",
-        "--data-binary",
-        "@-",
-        trimmed,
-    ])
-    .stdin(Stdio::piped())
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
-
-    if let Ok(mut child) = cmd.spawn() {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(body.as_bytes());
-        }
-        if let Ok(status) = child.wait() {
-            if status.success() {
-                if let Ok(mut guard) = cache.lock() {
-                    guard.insert(trimmed.to_string());
+    let cache = AVATAR_SYNC_COOLDOWNS.get_or_init(|| Mutex::new(HashMap::new()));
+    let now = Instant::now();
+    if let Ok(mut guard) = cache.lock() {
+        if !force {
+            if let Some(&next_allowed) = guard.get(trimmed) {
+                if now < next_allowed {
+                    return;
                 }
             }
         }
+        // Reserve an in-flight cooldown immediately so concurrent alerts do not double-PATCH
+        record_avatar_cooldown(
+            &mut guard,
+            trimmed.to_string(),
+            now + AVATAR_SYNC_INFLIGHT_COOLDOWN,
+        );
     }
+
+    let target = trimmed.to_string();
+    thread::spawn(move || {
+        let ok = crate::http_client::patch_json(&target, &[], halcyon_avatar_patch_body(), 12)
+            .map(|resp| resp.is_success())
+            .unwrap_or(false);
+        let cooldown = if ok {
+            AVATAR_SYNC_SUCCESS_COOLDOWN
+        } else {
+            AVATAR_SYNC_FAILURE_COOLDOWN
+        };
+        if let Ok(mut guard) = cache.lock() {
+            record_avatar_cooldown(&mut guard, target, Instant::now() + cooldown);
+        }
+    });
+}
+
+fn post_webhook_payload_inner(
+    url: &str,
+    payload: &Value,
+    attachment_path: Option<&Path>,
+    sync_avatar: bool,
+) -> Result<(), String> {
+    if sync_avatar {
+        sync_webhook_avatar_async(url, false);
+    }
+    let payload_str = payload.to_string();
+
+    // Bind attachment_file once to avoid TOCTOU double-check
+    let attachment_file = attachment_path.filter(|p| p.is_file());
+    let resp = if let Some(file) = attachment_file {
+        match fs::read(file) {
+            Ok(bytes) => {
+                let filename = file
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("capture.png");
+                let lower = filename.to_ascii_lowercase();
+                let mime = if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+                    "image/jpeg"
+                } else if lower.ends_with(".webp") {
+                    "image/webp"
+                } else {
+                    "image/png"
+                };
+                crate::http_client::post_multipart(
+                    url,
+                    &[],
+                    &[("payload_json", &payload_str)],
+                    "files[0]",
+                    filename,
+                    mime,
+                    &bytes,
+                    15,
+                )
+                .map_err(|e| format!("Failed to reach Discord webhook: {e}"))?
+            }
+            Err(_) => crate::http_client::post_json(url, &[], &payload_str, 15)
+                .map_err(|e| format!("Failed to reach Discord webhook: {e}"))?,
+        }
+    } else {
+        crate::http_client::post_json(url, &[], &payload_str, 15)
+            .map_err(|e| format!("Failed to reach Discord webhook: {e}"))?
+    };
+
+    if !resp.is_success() {
+        let body = resp.text_lossy();
+        let body_trimmed = body.trim();
+        return Err(if !body_trimmed.is_empty() {
+            format!("Discord webhook rejected payload: {body_trimmed}")
+        } else {
+            format!("Discord webhook returned HTTP {}.", resp.status)
+        });
+    }
+    Ok(())
 }
 
 fn post_webhook_payload(
@@ -406,59 +483,7 @@ fn post_webhook_payload(
     payload: &Value,
     attachment_path: Option<&Path>,
 ) -> Result<(), String> {
-    sync_webhook_avatar(url, false);
-    let payload_str = payload.to_string();
-    let mut cmd = hidden_cmd("curl.exe");
-    cmd.args(["-sS", "--fail", "--max-time", "15", "-X", "POST"]);
-
-    if let Some(file) = attachment_path.filter(|p| p.is_file()) {
-        cmd.args([
-            "-F",
-            &format!("payload_json={payload_str}"),
-            "-F",
-            &format!("files[0]=@{}", file.to_string_lossy()),
-            url,
-        ]);
-    } else {
-        cmd.args([
-            "-H",
-            "Content-Type: application/json",
-            "--data-binary",
-            "@-",
-            url,
-        ])
-        .stdin(Stdio::piped());
-    }
-
-    let out = if attachment_path.filter(|p| p.is_file()).is_some() {
-        cmd.output()
-            .map_err(|e| format!("Failed to reach Discord webhook: {e}"))?
-    } else {
-        let mut child = cmd
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("Failed to reach Discord webhook: {e}"))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(payload_str.as_bytes());
-        }
-        child
-            .wait_with_output()
-            .map_err(|e| format!("Failed to read Discord webhook response: {e}"))?
-    };
-
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let body = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        return Err(if !body.is_empty() {
-            format!("Discord webhook rejected payload: {body}")
-        } else if !err.is_empty() {
-            format!("Discord webhook failed: {err}")
-        } else {
-            "Discord webhook returned an error.".to_string()
-        });
-    }
-    Ok(())
+    post_webhook_payload_inner(url, payload, attachment_path, true)
 }
 
 fn latest_screenshot_for_game(game: &str) -> Option<PathBuf> {
@@ -946,8 +971,7 @@ pub fn save_webhook_config_sync(mut config: WebhookConfig) -> Result<WebhookConf
     }
     save_config_sync(&config)?;
     if !config.url.is_empty() {
-        let url_clone = config.url.clone();
-        thread::spawn(move || sync_webhook_avatar(&url_clone, true));
+        sync_webhook_avatar_async(&config.url, true);
     }
     Ok(config)
 }
@@ -964,7 +988,7 @@ pub fn test_discord_webhook_sync(
     };
     cfg.url = target.clone();
 
-    sync_webhook_avatar(&target, true);
+    sync_webhook_avatar_async(&target, true);
 
     let sample_kind = kind.as_deref().unwrap_or("daily_run");
     let payload = match sample_kind {
@@ -1082,7 +1106,7 @@ pub fn test_discord_webhook_sync(
         }
     };
 
-    post_webhook_payload(&target, &payload, None)?;
+    post_webhook_payload_inner(&target, &payload, None, false)?;
     let label = match sample_kind {
         "routine" => "Routine",
         "failure" => "Failure",

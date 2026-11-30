@@ -954,6 +954,19 @@ interface BridgeEnvelope<T> {
   error?: string;
 }
 
+const LONG_BRIDGE_COMMANDS = new Set([
+  "open_account_login",
+  "install_dependency",
+  "launch_bot_updater",
+  "check_bot_updates",
+  "sync_pity_from_webcache",
+  "fetch_hoyo_profile",
+  "fetch_arknights_profile",
+  "fetch_endfield_profile",
+  "fetch_nikke_profile",
+  "fetch_morimens_profile",
+]);
+
 async function callBackend<T>(
   cmd: string,
   args?: Record<string, unknown>
@@ -961,10 +974,17 @@ async function callBackend<T>(
   if (isTauriEnv()) {
     return invoke<T>(cmd, args);
   }
+  const timeoutMs = LONG_BRIDGE_COMMANDS.has(cmd) ? 120_000 : 30_000;
+  const signal =
+    typeof AbortSignal !== "undefined" &&
+    typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
   const resp = await fetch(`/api/${cmd}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(args ?? {}),
+    signal,
   });
   if (!resp.ok) {
     throw new Error(`Halcyon bridge unavailable (HTTP ${resp.status})`);
@@ -978,14 +998,64 @@ async function callBackend<T>(
 
 type BridgeListener = (payload: unknown) => void;
 const bridgeListeners = new Map<string, Set<BridgeListener>>();
+const bridgeEventHandlers = new Map<string, EventListener>();
 let sharedEventSource: EventSource | null = null;
+let bridgePagehideBound = false;
+
+function attachBridgeEventHandler(es: EventSource, eventName: string) {
+  if (bridgeEventHandlers.has(eventName)) return;
+  const handler: EventListener = (ev) => {
+    const msg = ev as MessageEvent<string>;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(msg.data);
+    } catch {
+      return;
+    }
+    const handlers = bridgeListeners.get(eventName);
+    if (handlers) {
+      for (const fn of handlers) {
+        fn(parsed);
+      }
+    }
+  };
+  bridgeEventHandlers.set(eventName, handler);
+  es.addEventListener(eventName, handler);
+}
+
+function closeBridgeEventSource() {
+  if (sharedEventSource) {
+    for (const [eventName, handler] of bridgeEventHandlers) {
+      sharedEventSource.removeEventListener(eventName, handler);
+    }
+    sharedEventSource.close();
+    sharedEventSource = null;
+  }
+  bridgeEventHandlers.clear();
+}
+
+function handleBridgePageHide() {
+  closeBridgeEventSource();
+}
 
 function ensureBridgeEventSource(): EventSource | null {
   if (typeof window === "undefined" || typeof EventSource === "undefined") {
     return null;
   }
+  if (sharedEventSource && sharedEventSource.readyState === EventSource.CLOSED) {
+    closeBridgeEventSource();
+  }
   if (!sharedEventSource) {
     sharedEventSource = new EventSource("/api/events");
+    for (const [eventName, set] of bridgeListeners) {
+      if (set.size > 0) {
+        attachBridgeEventHandler(sharedEventSource, eventName);
+      }
+    }
+    if (!bridgePagehideBound) {
+      window.addEventListener("pagehide", handleBridgePageHide);
+      bridgePagehideBound = true;
+    }
   }
   return sharedEventSource;
 }
@@ -1001,28 +1071,35 @@ function subscribeBridgeEvent<T>(
   if (!set) {
     set = new Set();
     bridgeListeners.set(eventName, set);
-    es.addEventListener(eventName, (ev) => {
-      const msg = ev as MessageEvent<string>;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(msg.data);
-      } catch {
-        return;
-      }
-      const handlers = bridgeListeners.get(eventName);
-      if (handlers) {
-        for (const fn of handlers) {
-          fn(parsed);
-        }
-      }
-    });
   }
+  attachBridgeEventHandler(es, eventName);
 
   const wrapped: BridgeListener = (payload) => cb(payload as T);
   set.add(wrapped);
 
+  let disposed = false;
   return () => {
-    set?.delete(wrapped);
+    if (disposed) return;
+    disposed = true;
+    const currentSet = bridgeListeners.get(eventName);
+    if (currentSet) {
+      currentSet.delete(wrapped);
+      if (currentSet.size === 0) {
+        bridgeListeners.delete(eventName);
+        const handler = bridgeEventHandlers.get(eventName);
+        if (handler && sharedEventSource) {
+          sharedEventSource.removeEventListener(eventName, handler);
+        }
+        bridgeEventHandlers.delete(eventName);
+      }
+    }
+    if (bridgeListeners.size === 0) {
+      closeBridgeEventSource();
+      if (bridgePagehideBound && typeof window !== "undefined") {
+        window.removeEventListener("pagehide", handleBridgePageHide);
+        bridgePagehideBound = false;
+      }
+    }
   };
 }
 
@@ -1066,14 +1143,56 @@ export async function checkBotUpdates(): Promise<BotUpdateInfo[]> {
   return callBackend<BotUpdateInfo[]>("check_bot_updates");
 }
 
+const SCREENSHOT_CACHE_MAX_ENTRIES = 20;
+const SCREENSHOT_CACHE_MAX_BYTES = 32 * 1024 * 1024;
 const screenshotCache = new Map<string, string>();
+let screenshotCacheBytes = 0;
+const screenshotInFlight = new Map<string, Promise<string>>();
 
 export async function readScreenshotBase64(path: string): Promise<string> {
   const cached = screenshotCache.get(path);
-  if (cached) return cached;
-  const dataUrl = await callBackend<string>("read_screenshot_base64", { path });
-  screenshotCache.set(path, dataUrl);
-  return dataUrl;
+  if (cached !== undefined) {
+    // Promote to most-recently-used
+    screenshotCache.delete(path);
+    screenshotCache.set(path, cached);
+    return cached;
+  }
+
+  const inflight = screenshotInFlight.get(path);
+  if (inflight) return inflight;
+
+  const req = callBackend<string>("read_screenshot_base64", { path })
+    .then((dataUrl) => {
+      const entryBytes = dataUrl.length * 2;
+      if (entryBytes <= SCREENSHOT_CACHE_MAX_BYTES) {
+        const existing = screenshotCache.get(path);
+        if (existing !== undefined) {
+          screenshotCacheBytes -= existing.length * 2;
+          screenshotCache.delete(path);
+        }
+        while (
+          screenshotCache.size >= SCREENSHOT_CACHE_MAX_ENTRIES ||
+          screenshotCacheBytes + entryBytes > SCREENSHOT_CACHE_MAX_BYTES
+        ) {
+          const oldestKey = screenshotCache.keys().next().value;
+          if (oldestKey === undefined) break;
+          const oldestVal = screenshotCache.get(oldestKey);
+          screenshotCache.delete(oldestKey);
+          if (oldestVal !== undefined) {
+            screenshotCacheBytes -= oldestVal.length * 2;
+          }
+        }
+        screenshotCache.set(path, dataUrl);
+        screenshotCacheBytes += entryBytes;
+      }
+      return dataUrl;
+    })
+    .finally(() => {
+      screenshotInFlight.delete(path);
+    });
+
+  screenshotInFlight.set(path, req);
+  return req;
 }
 
 export async function captureDesktopScreenBase64(): Promise<string> {
@@ -1138,6 +1257,7 @@ export const DISCORD_RPC_APPS = {
   Arknights: "1576647540227448934",
   Nikke: "1576647666266407192",
   Morimens: "1576647725943103670",
+  WutheringWaves: "1576862742328119398",
 } as const;
 
 export const DISCORD_RPC_HALCYON_ICON =
@@ -1151,6 +1271,7 @@ export const DISCORD_RPC_GAME_ASSETS: Record<GameId, string> = {
   Arknights: "https://halcyonhub.github.io/assets/icon-arknights.jpg",
   Nikke: "https://halcyonhub.github.io/assets/icon-nikke.jpg",
   Morimens: "https://halcyonhub.github.io/assets/icon-morimens.jpg",
+  WutheringWaves: "https://halcyonhub.github.io/assets/icon-wuwa.jpg",
 };
 
 export interface DiscordRpcButton {
@@ -2456,4 +2577,170 @@ export async function fetchNikkeCharacterDetail(
   return callBackend<NikkeCharacterDetailResponse>("fetch_nikke_character_detail", {
     nameCode,
   });
+}
+
+/* ===========================
+   WUTHERING WAVES (KURO LAUNCHER API & CONVENE PITY)
+=========================== */
+
+export interface WuwaStatus {
+  connected: boolean;
+  uid: string | null;
+  name: string | null;
+  region: string | null;
+  level: number | null;
+  last_synced: string | null;
+  has_convene_cache: boolean;
+}
+
+export interface WuwaGeetestResult {
+  lot_number: string;
+  captcha_output: string;
+  pass_token: string;
+  gen_time: string;
+}
+
+export interface WuwaBattlePass {
+  level: number;
+  is_open: boolean;
+  exp: number;
+  exp_limit: number;
+  week_exp: number;
+  week_exp_limit: number;
+}
+
+export interface WuwaBikeInfo {
+  level: number;
+  exp: number;
+  next_exp: number;
+  skins_count: number;
+  stickers_count: number;
+}
+
+export interface WuwaMusicSummary {
+  collected_tracks: number;
+  total_tracks: number;
+  completed_albums: number;
+  total_albums: number;
+}
+
+export interface WuwaProfile {
+  connected: boolean;
+  uid: string;
+  name: string;
+  region: string;
+  avatar_url: string | null;
+  banner_portrait_url?: string | null;
+  avatar_element_id?: number | null;
+  level: number;
+  world_level: number;
+  active_days: number;
+  create_time: number;
+  character_count: number;
+  sonance_casket_count: number;
+  waveplates: number;
+  max_waveplates: number;
+  waveplates_recover_ts: number;
+  stored_waveplates: number;
+  max_stored_waveplates: number;
+  stored_waveplates_recover_ts: number;
+  activity_points: number;
+  max_activity_points: number;
+  weekly_challenge_left: number;
+  chests: Record<string, number>;
+  basic_chests: Record<string, number>;
+  tidal_heritages: Record<string, number>;
+  battle_pass: WuwaBattlePass | null;
+  bike?: WuwaBikeInfo | null;
+  music?: WuwaMusicSummary | null;
+  fetched_at: string;
+  stale: boolean;
+  error: string | null;
+}
+
+export interface WuwaLoginResponse {
+  ok: boolean;
+  needs_geetest: boolean;
+  captcha_id: string | null;
+  message: string;
+  status: WuwaStatus | null;
+  profile: WuwaProfile | null;
+}
+
+export interface WuwaConvenePull {
+  name: string;
+  resource_id: number;
+  resource_type: string;
+  quality: number;
+  time: string;
+  pity: number;
+}
+
+export interface WuwaConveneBanner {
+  pool_type: number;
+  name: string;
+  total_pulls: number;
+  pity_5: number;
+  pity_4: number;
+  hard_pity: number;
+  avg_pity_5: number | null;
+  five_stars: WuwaConvenePull[];
+  recent_pulls?: WuwaConvenePull[];
+}
+
+export interface WuwaConveneSummary {
+  player_id: string;
+  server_id: string;
+  region: string;
+  synced_at: string;
+  total_pulls: number;
+  banners: WuwaConveneBanner[];
+}
+
+export async function getWuwaStatus(): Promise<WuwaStatus> {
+  return callBackend<WuwaStatus>("get_wuwa_status");
+}
+
+export async function wuwaLogin(
+  email: string,
+  password: string,
+  region?: string | null,
+  geetest?: WuwaGeetestResult | null
+): Promise<WuwaLoginResponse> {
+  return callBackend<WuwaLoginResponse>("wuwa_login", {
+    email,
+    password,
+    region: region ?? null,
+    geetest: geetest ?? null,
+  });
+}
+
+export async function openWuwaGeetest(lang?: string): Promise<WuwaGeetestResult> {
+  return callBackend<WuwaGeetestResult>("open_wuwa_geetest", {
+    lang: lang ?? null,
+  });
+}
+
+export async function fetchWuwaProfile(
+  forceRefresh = false
+): Promise<WuwaProfile> {
+  return callBackend<WuwaProfile>("fetch_wuwa_profile", {
+    forceRefresh,
+  });
+}
+
+export async function syncWuwaConvene(
+  manualUrl?: string | null
+): Promise<WuwaConveneSummary> {
+  return callBackend<WuwaConveneSummary>("sync_wuwa_convene", {
+    manualUrl: manualUrl ?? null,
+  });
+}
+
+export async function getWuwaConveneCache(): Promise<WuwaConveneSummary | null> {
+  return callBackend<WuwaConveneSummary | null>("get_wuwa_convene_cache");
+}
+
+export async function disconnectWuwa(): Promise<void> {
+  return callBackend<void>("disconnect_wuwa");
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { GAMES, type GameId } from "../../lib/utils";
 import {
   fetchArknightsProfile,
@@ -11,13 +11,26 @@ import {
   type HoyoProfileResponse,
   type NikkeProfileResponse,
 } from "../../lib/tauri";
-import { GenshinProfileView } from "./GenshinProfileView";
-import { StarRailProfileView } from "./StarRailProfileView";
-import { ZzzProfileView } from "./ZzzProfileView";
-import { ArknightsProfileView } from "./ArknightsProfileView";
-import { EndfieldProfileView } from "./EndfieldProfileView";
-import { NikkeProfileView } from "./NikkeProfileView";
 import { ProfileEmptyState, ProfileSkeleton } from "./ProfilePrimitives";
+
+const GenshinProfileView = lazy(() =>
+  import("./GenshinProfileView").then((m) => ({ default: m.GenshinProfileView }))
+);
+const StarRailProfileView = lazy(() =>
+  import("./StarRailProfileView").then((m) => ({ default: m.StarRailProfileView }))
+);
+const ZzzProfileView = lazy(() =>
+  import("./ZzzProfileView").then((m) => ({ default: m.ZzzProfileView }))
+);
+const ArknightsProfileView = lazy(() =>
+  import("./ArknightsProfileView").then((m) => ({ default: m.ArknightsProfileView }))
+);
+const EndfieldProfileView = lazy(() =>
+  import("./EndfieldProfileView").then((m) => ({ default: m.EndfieldProfileView }))
+);
+const NikkeProfileView = lazy(() =>
+  import("./NikkeProfileView").then((m) => ({ default: m.NikkeProfileView }))
+);
 
 type CachedEntry = {
   fetchedAtMs: number;
@@ -56,16 +69,29 @@ export function GameProfileTab({
   const onSyncRef = useRef(onSyncStateChange);
   onSyncRef.current = onSyncStateChange;
   const lastNonceRef = useRef<number>(refreshNonce);
+  const requestIdRef = useRef<number>(0);
+  const mountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestIdRef.current += 1;
+    };
+  }, []);
 
   const load = useCallback(
     async (force: boolean) => {
-      const existing = profileCache.get(gameId);
+      const reqId = ++requestIdRef.current;
+      const targetGameId = gameId;
+      const existing = profileCache.get(targetGameId);
       if (
         !force &&
         existing &&
         Date.now() - existing.fetchedAtMs < PROFILE_CACHE_TTL_MS
       ) {
         setEntry(existing);
+        setLoading(false);
         setError(null);
         const cachedAt =
           existing.hoyo?.fetched_at ||
@@ -85,40 +111,47 @@ export function GameProfileTab({
         let next: CachedEntry;
         let fetchedAt = "";
         if (
-          gameId === "GenshinImpact" ||
-          gameId === "StarRail" ||
-          gameId === "ZenlessZoneZero"
+          targetGameId === "GenshinImpact" ||
+          targetGameId === "StarRail" ||
+          targetGameId === "ZenlessZoneZero"
         ) {
-          const res = await fetchHoyoProfile(gameId);
+          const res = await fetchHoyoProfile(targetGameId);
           fetchedAt = res.fetched_at;
           next = { fetchedAtMs: Date.now(), hoyo: res };
-        } else if (gameId === "Arknights") {
+        } else if (targetGameId === "Arknights") {
           const res = await fetchArknightsProfile();
           fetchedAt = res.fetched_at;
           next = { fetchedAtMs: Date.now(), arknights: res };
-        } else if (gameId === "Endfield") {
+        } else if (targetGameId === "Endfield") {
           const res = await fetchEndfieldProfile();
           fetchedAt = res.fetched_at;
           next = { fetchedAtMs: Date.now(), endfield: res };
-        } else if (gameId === "Nikke") {
+        } else if (targetGameId === "Nikke") {
           const res = await fetchNikkeProfile();
           fetchedAt = res.fetched_at;
           next = { fetchedAtMs: Date.now(), nikke: res };
         } else {
+          if (mountedRef.current && requestIdRef.current === reqId) {
+            onSyncRef.current?.(false);
+          }
           return;
         }
-        profileCache.set(gameId, next);
+        profileCache.set(targetGameId, next);
+        if (!mountedRef.current || requestIdRef.current !== reqId) return;
         setEntry(next);
         onSyncRef.current?.(false, fetchedAt);
       } catch (err) {
+        if (!mountedRef.current || requestIdRef.current !== reqId) return;
         setError(
           typeof err === "string"
             ? err
-            : `Could not load ${GAMES[gameId].name} profile.`
+            : `Could not load ${GAMES[targetGameId].name} profile.`
         );
         onSyncRef.current?.(false);
       } finally {
-        setLoading(false);
+        if (mountedRef.current && requestIdRef.current === reqId) {
+          setLoading(false);
+        }
       }
     },
     [gameId]
@@ -128,7 +161,11 @@ export function GameProfileTab({
     const isForcedRefresh = refreshNonce !== lastNonceRef.current && refreshNonce > 0;
     lastNonceRef.current = refreshNonce;
     setEntry(profileCache.get(gameId) ?? null);
-    load(isForcedRefresh);
+    setError(null);
+    void load(isForcedRefresh);
+    return () => {
+      requestIdRef.current += 1;
+    };
   }, [gameId, refreshNonce, load]);
 
   const gameModes = endgameModes.filter((m) => m.game === gameId);
@@ -196,35 +233,49 @@ export function GameProfileTab({
         </div>
       );
     }
+    const suspenseFallback = (
+      <div className="mt-4 pb-6">
+        <ProfileSkeleton
+          endgameCols={gameId === "ZenlessZoneZero" ? 2 : gameId === "StarRail" ? 4 : 3}
+          rosterCols={4}
+        />
+      </div>
+    );
     if (gameId === "GenshinImpact") {
       return (
         <div className="pb-6">
-          <GenshinProfileView
-            key={res.profile.player.uid}
-            profile={res.profile}
-            fallbackModes={gameModes}
-          />
+          <Suspense fallback={suspenseFallback}>
+            <GenshinProfileView
+              key={res.profile.player.uid}
+              profile={res.profile}
+              fallbackModes={gameModes}
+            />
+          </Suspense>
         </div>
       );
     }
     if (gameId === "StarRail") {
       return (
         <div className="pb-6">
-          <StarRailProfileView
-            key={res.profile.player.uid}
-            profile={res.profile}
-            fallbackModes={gameModes}
-          />
+          <Suspense fallback={suspenseFallback}>
+            <StarRailProfileView
+              key={res.profile.player.uid}
+              profile={res.profile}
+              fallbackModes={gameModes}
+            />
+          </Suspense>
         </div>
       );
     }
     return (
       <div className="pb-6">
-        <ZzzProfileView
-          key={res.profile.player.uid}
-          profile={res.profile}
-          fallbackModes={gameModes}
-        />
+        <Suspense fallback={suspenseFallback}>
+          <ZzzProfileView
+            key={res.profile.player.uid}
+            profile={res.profile}
+            fallbackModes={gameModes}
+          />
+        </Suspense>
       </div>
     );
   }
@@ -260,7 +311,15 @@ export function GameProfileTab({
     }
     return (
       <div className="pb-6">
-        <ArknightsProfileView key={res.profile.uid} profile={res.profile} />
+        <Suspense
+          fallback={
+            <div className="mt-4 pb-6">
+              <ProfileSkeleton endgameCols={3} rosterCols={3} />
+            </div>
+          }
+        >
+          <ArknightsProfileView key={res.profile.uid} profile={res.profile} />
+        </Suspense>
       </div>
     );
   }
@@ -296,7 +355,15 @@ export function GameProfileTab({
     }
     return (
       <div className="pb-6">
-        <EndfieldProfileView key={res.profile.role_id} profile={res.profile} />
+        <Suspense
+          fallback={
+            <div className="mt-4 pb-6">
+              <ProfileSkeleton endgameCols={3} rosterCols={4} />
+            </div>
+          }
+        >
+          <EndfieldProfileView key={res.profile.role_id} profile={res.profile} />
+        </Suspense>
       </div>
     );
   }
@@ -332,7 +399,15 @@ export function GameProfileTab({
     }
     return (
       <div className="pb-6">
-        <NikkeProfileView key={res.profile.game_uid} profile={res.profile} />
+        <Suspense
+          fallback={
+            <div className="mt-4 pb-6">
+              <ProfileSkeleton endgameCols={3} rosterCols={5} />
+            </div>
+          }
+        >
+          <NikkeProfileView key={res.profile.game_uid} profile={res.profile} />
+        </Suspense>
       </div>
     );
   }

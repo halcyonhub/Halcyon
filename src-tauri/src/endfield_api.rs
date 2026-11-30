@@ -4,8 +4,6 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::runner::hidden_cmd;
-
 const GRYPHLINE_APP_CODE: &str = "6eb76d4e13aa36e6";
 const SKPORT_PLATFORM: &str = "3";
 const SKPORT_VNAME: &str = "1.0.0";
@@ -296,13 +294,10 @@ fn load_stored() -> Option<StoredSkport> {
 
 fn save_stored(stored: &StoredSkport) -> Result<(), String> {
     let path = storage_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create config directory: {e}"))?;
-    }
     let json_str = serde_json::to_string_pretty(stored)
         .map_err(|e| format!("Failed to serialize SKPort config: {e}"))?;
-    fs::write(&path, json_str).map_err(|e| format!("Failed to save SKPort credentials: {e}"))
+    crate::http_client::atomic_write(&path, json_str.as_bytes())
+        .map_err(|e| format!("Failed to save SKPort credentials: {e}"))
 }
 
 fn resolve_account<'a>(stored: &'a StoredSkport) -> Option<&'a EndfieldAccount> {
@@ -336,37 +331,15 @@ fn curl_json(
     headers: &[(&str, String)],
     body: Option<&str>,
 ) -> Result<Value, String> {
-    let mut args: Vec<String> = vec![
-        "-sSL".to_string(),
-        "--max-time".to_string(),
-        "10".to_string(),
-        "-X".to_string(),
-        method.to_string(),
-    ];
-    for (k, v) in headers {
-        args.push("-H".to_string());
-        args.push(format!("{k}: {v}"));
+    let hdr_refs: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let resp = match (method, body) {
+        ("POST", Some(b)) => crate::http_client::post_json(url, &hdr_refs, b, 10),
+        ("POST", None) => crate::http_client::post_empty(url, &hdr_refs, 10),
+        _ => crate::http_client::get(url, &hdr_refs, 10),
     }
-    if let Some(b) = body {
-        args.push("--data-raw".to_string());
-        args.push(b.to_string());
-    } else if method == "POST" {
-        args.push("-H".to_string());
-        args.push("Content-Length: 0".to_string());
-    }
-    args.push(url.to_string());
+    .map_err(|e| format!("Failed to reach SKPort/Gryphline: {e}"))?;
 
-    let out = hidden_cmd("curl.exe")
-        .args(&args)
-        .output()
-        .map_err(|e| format!("Failed to reach SKPort/Gryphline: {e}"))?;
-
-    if !out.status.success() {
-        return Err("SKPort network request failed".to_string());
-    }
-
-    let text = String::from_utf8_lossy(&out.stdout);
-    serde_json::from_str::<Value>(text.trim())
+    serde_json::from_slice::<Value>(&resp.body)
         .map_err(|e| format!("Invalid JSON response from SKPort: {e}"))
 }
 
@@ -685,28 +658,42 @@ fn fetch_attendance_status(cred: &str, salt: &str, sk_game_role: &str) -> (bool,
     (has_today, days)
 }
 
-fn fetch_card_detail_raw(stored: &mut StoredSkport) -> Result<(EndfieldAccount, Value), String> {
+fn fetch_card_and_attendance(
+    stored: &mut StoredSkport,
+    include_attendance: bool,
+) -> Result<(EndfieldAccount, Value, bool, i32), String> {
     ensure_fresh_creds(stored, false)?;
     let acc = resolve_account(stored)
         .cloned()
         .ok_or_else(|| "No Endfield role linked on this SKPort account".to_string())?;
 
-    let mut resp = skport_request(
-        "GET",
-        "/api/v1/game/endfield/card/detail",
-        "",
-        None,
-        &stored.cred,
-        &stored.salt,
-        Some(&acc.sk_game_role),
-        true,
-    )?;
-
-    // Retry once with freshly refreshed OAuth credentials if SKPort signals expired/unauthorized
-    let mut code = resp.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
-    if code == 10001 || code == 10002 || code == 401 || code == 403 {
-        ensure_fresh_creds(stored, true)?;
-        resp = skport_request(
+    let (mut resp, mut attendance) = if include_attendance {
+        let cred = stored.cred.as_str();
+        let salt = stored.salt.as_str();
+        let role = acc.sk_game_role.as_str();
+        std::thread::scope(|s| {
+            let h_card = s.spawn(|| {
+                skport_request(
+                    "GET",
+                    "/api/v1/game/endfield/card/detail",
+                    "",
+                    None,
+                    cred,
+                    salt,
+                    Some(role),
+                    true,
+                )
+            });
+            let h_att = s.spawn(|| fetch_attendance_status(cred, salt, role));
+            (
+                h_card
+                    .join()
+                    .unwrap_or_else(|_| Err("SKPort card thread panicked".to_string())),
+                h_att.join().unwrap_or((false, 0)),
+            )
+        })
+    } else {
+        let r = skport_request(
             "GET",
             "/api/v1/game/endfield/card/detail",
             "",
@@ -715,29 +702,79 @@ fn fetch_card_detail_raw(stored: &mut StoredSkport) -> Result<(EndfieldAccount, 
             &stored.salt,
             Some(&acc.sk_game_role),
             true,
-        )?;
-        code = resp.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
+        );
+        (r, (false, 0))
+    };
+
+    let mut resp_val = resp?;
+    // Retry once with freshly refreshed OAuth credentials if SKPort signals expired/unauthorized
+    let mut code = resp_val.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
+    if code == 10001 || code == 10002 || code == 401 || code == 403 {
+        ensure_fresh_creds(stored, true)?;
+        if include_attendance {
+            let cred = stored.cred.as_str();
+            let salt = stored.salt.as_str();
+            let role = acc.sk_game_role.as_str();
+            let (retry_card, retry_att) = std::thread::scope(|s| {
+                let h_card = s.spawn(|| {
+                    skport_request(
+                        "GET",
+                        "/api/v1/game/endfield/card/detail",
+                        "",
+                        None,
+                        cred,
+                        salt,
+                        Some(role),
+                        true,
+                    )
+                });
+                let h_att = s.spawn(|| fetch_attendance_status(cred, salt, role));
+                (
+                    h_card
+                        .join()
+                        .unwrap_or_else(|_| Err("SKPort card thread panicked".to_string())),
+                    h_att.join().unwrap_or((false, 0)),
+                )
+            });
+            resp = retry_card;
+            attendance = retry_att;
+        } else {
+            resp = skport_request(
+                "GET",
+                "/api/v1/game/endfield/card/detail",
+                "",
+                None,
+                &stored.cred,
+                &stored.salt,
+                Some(&acc.sk_game_role),
+                true,
+            );
+        }
+        resp_val = resp?;
+        code = resp_val.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
     }
 
     if code != 0 {
-        let msg = resp
+        let msg = resp_val
             .get("message")
             .and_then(|v| v.as_str())
             .unwrap_or("SKPort API error");
         return Err(format!("SKPort error ({code}): {msg}"));
     }
 
-    let detail = resp
-        .get("data")
-        .and_then(|d| d.get("detail"))
-        .cloned()
+    let detail = resp_val
+        .get_mut("data")
+        .and_then(|d| d.get_mut("detail"))
+        .map(Value::take)
+        .filter(|v| !v.is_null())
         .ok_or_else(|| "SKPort returned an empty Endfield card payload".to_string())?;
 
-    Ok((acc, detail))
+    Ok((acc, detail, attendance.0, attendance.1))
 }
 
 fn fetch_card_detail_sync(stored: &mut StoredSkport) -> Result<EndfieldNote, String> {
-    let (acc, detail) = fetch_card_detail_raw(stored)?;
+    let (acc, detail, attendance_done, attendance_days) =
+        fetch_card_and_attendance(stored, true)?;
     let base = detail.get("base").unwrap_or(&Value::Null);
     let dungeon = detail.get("dungeon").unwrap_or(&Value::Null);
     let daily = detail.get("dailyMission").unwrap_or(&Value::Null);
@@ -758,9 +795,6 @@ fn fetch_card_detail_sync(stored: &mut StoredSkport) -> Result<EndfieldNote, Str
     } else {
         max_ts - now
     };
-
-    let (attendance_done, attendance_days) =
-        fetch_attendance_status(&stored.cred, &stored.salt, &acc.sk_game_role);
 
     Ok(EndfieldNote {
         nickname: base
@@ -813,11 +847,8 @@ pub fn fetch_endfield_profile_sync() -> crate::skport_nikke_profile::EndfieldPro
         };
     }
 
-    match fetch_card_detail_raw(&mut stored) {
-        Ok((acc, detail)) => {
-            let (attendance_done, attendance_days) =
-                fetch_attendance_status(&stored.cred, &stored.salt, &acc.sk_game_role);
-            let _ = save_stored(&stored);
+    match fetch_card_and_attendance(&mut stored, true) {
+        Ok((acc, detail, attendance_done, attendance_days)) => {
             let profile = parse_endfield_profile(
                 &detail,
                 &acc.role_id,
@@ -846,8 +877,11 @@ pub fn fetch_endfield_profile_sync() -> crate::skport_nikke_profile::EndfieldPro
 pub(crate) fn fetch_endfield_stamina_sync() -> Result<(i32, i32, String), String> {
     let mut stored =
         load_stored().ok_or_else(|| "SKPort (Endfield) is not connected".to_string())?;
-    let note = fetch_card_detail_sync(&mut stored)?;
-    Ok((note.current_sanity, note.max_sanity, "Sanity".to_string()))
+    let (_acc, detail, _, _) = fetch_card_and_attendance(&mut stored, false)?;
+    let dungeon = detail.get("dungeon").unwrap_or(&Value::Null);
+    let cur_sanity = parse_i32(dungeon, "curStamina");
+    let max_sanity = parse_i32(dungeon, "maxStamina").max(240);
+    Ok((cur_sanity, max_sanity, "Sanity".to_string()))
 }
 
 /* ===========================

@@ -5,7 +5,8 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -28,7 +29,7 @@ use crate::endfield_api::{
     fetch_endfield_profile_sync, get_endfield_status_sync, save_endfield_token_sync,
     set_endfield_account_sync,
 };
-use crate::events::CoreEvent;
+use crate::events::EventSubscription;
 use crate::game_registry::{
     get_full_game_settings_sync, get_game_display_lang_sync, save_full_game_settings_sync,
     save_game_display_lang_sync,
@@ -72,9 +73,46 @@ use crate::setup_manager::{
 use crate::skport_nikke_profile::load_arknights_profile_cache;
 use crate::startup::CoreServices;
 use crate::ui_state::{query_remote_access_sync, set_tailscale_serve_sync};
+use crate::wuwa_api::{
+    disconnect_wuwa_sync, fetch_wuwa_profile_sync, get_wuwa_convene_cache_sync,
+    get_wuwa_status_sync, sync_wuwa_convene_sync, wuwa_login_sync, WuwaGeetestResult,
+};
 
 pub const BRIDGE_ADDR: &str = "127.0.0.1:1422";
 const MAX_BODY_BYTES: usize = 8 * 1024 * 1024; // 8 MiB
+const INITIAL_BODY_PREALLOC_CAP: usize = 64 * 1024; // 64 KiB
+const MAX_HTTP_WORKERS: usize = 64;
+const MAX_SSE_CLIENTS: usize = 16;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+static WEB_DIST_DIR_CACHE: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+struct SlotGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire_slot(counter: &Arc<AtomicUsize>, limit: usize) -> Option<SlotGuard> {
+    let mut cur = counter.load(Ordering::Acquire);
+    loop {
+        if cur >= limit {
+            return None;
+        }
+        match counter.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => {
+                return Some(SlotGuard {
+                    counter: Arc::clone(counter),
+                });
+            }
+            Err(actual) => cur = actual,
+        }
+    }
+}
 
 /// Optional callback supplied by a host shell (e.g. Tauri's embedded asset resolver)
 /// to serve static web assets when a loose `dist/` folder is not present on disk.
@@ -90,6 +128,8 @@ struct BridgeContext {
     core: CoreServices,
     asset_resolver: Option<AssetResolverFn>,
     desktop_embedded: bool,
+    active_workers: Arc<AtomicUsize>,
+    active_sse: Arc<AtomicUsize>,
 }
 
 #[derive(Debug)]
@@ -155,11 +195,15 @@ fn parse_http_request<R: Read>(reader: &mut BufReader<R>) -> Result<HttpRequest,
         return Err("Request body too large".to_string());
     }
 
-    let mut body = vec![0u8; content_length];
+    let mut body = Vec::with_capacity(content_length.min(INITIAL_BODY_PREALLOC_CAP));
     if content_length > 0 {
-        reader
-            .read_exact(&mut body)
+        let mut limited = reader.take(content_length as u64);
+        let read_bytes = limited
+            .read_to_end(&mut body)
             .map_err(|e| format!("Body read failed: {e}"))?;
+        if read_bytes < content_length {
+            return Err("Body read failed: unexpected EOF".to_string());
+        }
     }
 
     Ok(HttpRequest { method, path, body })
@@ -202,7 +246,7 @@ fn write_json_response(stream: &mut TcpStream, status: &str, payload: &Value) {
     );
 }
 
-fn resolve_web_dist_dir() -> Option<PathBuf> {
+fn probe_web_dist_dir() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(env_dir) = std::env::var("HALCYON_WEB_DIST") {
         let trimmed = env_dir.trim();
@@ -233,6 +277,10 @@ fn resolve_web_dist_dir() -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn resolve_web_dist_dir() -> Option<&'static PathBuf> {
+    WEB_DIST_DIR_CACHE.get_or_init(probe_web_dist_dir).as_ref()
 }
 
 fn mime_for_path(path: &Path) -> &'static str {
@@ -298,7 +346,7 @@ fn serve_static_asset(
 
         if let Some(t) = target {
             if let Ok(canon) = t.canonicalize() {
-                if canon.starts_with(&dist_root) {
+                if canon.starts_with(dist_root) {
                     if let Ok(bytes) = fs::read(&canon) {
                         let mime = mime_for_path(&canon);
                         write_bytes_response(stream, "200 OK", mime, cache, &bytes, head_only);
@@ -337,7 +385,8 @@ fn serve_static_asset(
     false
 }
 
-fn handle_sse_stream(mut stream: TcpStream, rx: mpsc::Receiver<CoreEvent>) {
+fn handle_sse_stream(mut stream: TcpStream, rx: EventSubscription) {
+    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let headers = "HTTP/1.1 200 OK\r\n\
         Content-Type: text/event-stream; charset=utf-8\r\n\
         Cache-Control: no-cache, no-transform\r\n\
@@ -558,6 +607,38 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         }
         "disconnect_morimens" => to_json(disconnect_morimens_sync()),
         "fetch_morimens_profile" => val_json(fetch_morimens_profile_sync()),
+        "get_wuwa_status" => val_json(get_wuwa_status_sync()),
+        "wuwa_login" => {
+            let email = req_str(&args, &["email"])?;
+            let password = req_str(&args, &["password"])?;
+            let region = opt_str(&args, &["region"]);
+            let geetest: Option<WuwaGeetestResult> = args
+                .get("geetest")
+                .filter(|v| !v.is_null())
+                .cloned()
+                .map(|v| {
+                    serde_json::from_value(v)
+                        .map_err(|e| format!("Invalid geetest payload: {e}"))
+                })
+                .transpose()?;
+            to_json(wuwa_login_sync(email, password, region, geetest))
+        }
+        "open_wuwa_geetest" => Err(
+            "Kuro GeeTest verification requires the Halcyon desktop window.".to_string(),
+        ),
+        "fetch_wuwa_profile" => {
+            let force_refresh = args
+                .get("forceRefresh")
+                .or_else(|| args.get("force_refresh"))
+                .and_then(|v| v.as_bool());
+            to_json(fetch_wuwa_profile_sync(force_refresh))
+        }
+        "sync_wuwa_convene" => {
+            let manual_url = opt_str(&args, &["manualUrl", "manual_url"]);
+            to_json(sync_wuwa_convene_sync(manual_url))
+        }
+        "get_wuwa_convene_cache" => val_json(get_wuwa_convene_cache_sync()),
+        "disconnect_wuwa" => to_json(disconnect_wuwa_sync()),
         "fetch_hoyo_profile" => {
             let game = req_str(&args, &["game"])?;
             val_json(fetch_hoyo_profile_sync(&game))
@@ -786,6 +867,7 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
 
 fn handle_client(stream: TcpStream, ctx: BridgeContext) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let Ok(read_stream) = stream.try_clone() else {
         return;
     };
@@ -796,7 +878,8 @@ fn handle_client(stream: TcpStream, ctx: BridgeContext) {
         Err(_) => return,
     };
 
-    // Drop the buffered reader and clear timeouts before SSE or long command responses
+    // Drop the buffered reader and clear read timeout before SSE or long command responses
+    // (keep the 5s write timeout active so stalled peers cannot wedge worker threads).
     drop(reader);
     let _ = stream.set_read_timeout(None);
 
@@ -821,6 +904,14 @@ fn handle_client(stream: TcpStream, ctx: BridgeContext) {
     }
 
     if req.method == "GET" && req.path == "/api/events" {
+        let Some(_sse_guard) = try_acquire_slot(&ctx.active_sse, MAX_SSE_CLIENTS) else {
+            write_json_response(
+                &mut stream,
+                "503 Service Unavailable",
+                &json!({ "ok": false, "error": "Too many concurrent SSE connections" }),
+            );
+            return;
+        };
         let rx = ctx.core.events.subscribe();
         handle_sse_stream(stream, rx);
         return;
@@ -885,11 +976,21 @@ fn handle_client(stream: TcpStream, ctx: BridgeContext) {
 
 fn serve_loop(listener: TcpListener, ctx: BridgeContext) {
     for incoming in listener.incoming() {
-        let Ok(stream) = incoming else {
+        let Ok(mut stream) = incoming else {
+            continue;
+        };
+        let Some(worker_guard) = try_acquire_slot(&ctx.active_workers, MAX_HTTP_WORKERS) else {
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            write_json_response(
+                &mut stream,
+                "503 Service Unavailable",
+                &json!({ "ok": false, "error": "Halcyon bridge busy — try again shortly" }),
+            );
             continue;
         };
         let ctx_clone = ctx.clone();
         thread::spawn(move || {
+            let _guard = worker_guard;
             handle_client(stream, ctx_clone);
         });
     }
@@ -906,6 +1007,8 @@ pub fn spawn_for_app(core: CoreServices, asset_resolver: Option<AssetResolverFn>
             core,
             asset_resolver,
             desktop_embedded: true,
+            active_workers: Arc::new(AtomicUsize::new(0)),
+            active_sse: Arc::new(AtomicUsize::new(0)),
         };
         serve_loop(listener, ctx);
     });
@@ -927,6 +1030,8 @@ pub fn run_headless_server(core: CoreServices) {
         core,
         asset_resolver: None,
         desktop_embedded: false,
+        active_workers: Arc::new(AtomicUsize::new(0)),
+        active_sse: Arc::new(AtomicUsize::new(0)),
     };
     serve_loop(listener, ctx);
 }

@@ -5,8 +5,6 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::runner::hidden_cmd;
-
 const EREMORA_BASE: &str = "https://eremora.com";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -164,12 +162,10 @@ fn load_stored() -> StoredMorimens {
 
 fn save_stored(data: &StoredMorimens) -> Result<(), String> {
     let path = config_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Could not create config dir: {e}"))?;
-    }
     let text = serde_json::to_string_pretty(data)
         .map_err(|e| format!("Failed to serialize Morimens config: {e}"))?;
-    fs::write(path, text).map_err(|e| format!("Failed to write Morimens config: {e}"))
+    crate::http_client::atomic_write(&path, text.as_bytes())
+        .map_err(|e| format!("Failed to write Morimens config: {e}"))
 }
 
 fn now_unix_secs() -> u64 {
@@ -255,28 +251,45 @@ pub fn strip_unity_rich_text(raw: &str) -> (String, Option<String>) {
     )
 }
 
-/// Unflatten a SvelteKit `devalue` array (`nodes[i].data`) into standard JSON `Value`.
+/// Unflatten a SvelteKit `devalue` array (`nodes[i].data`) into standard JSON `Value`
+/// with memoization so shared DAG subtrees are expanded at most once.
 pub fn unflatten_devalue(pool: &[Value]) -> Value {
     if pool.is_empty() {
         return Value::Null;
     }
-    unflatten_idx(pool, 0, 0)
+    let mut memo: Vec<Option<Value>> = vec![None; pool.len()];
+    let mut visiting: Vec<bool> = vec![false; pool.len()];
+    unflatten_idx_memo(pool, 0, 0, &mut memo, &mut visiting)
 }
 
-fn unflatten_idx(pool: &[Value], idx: i64, depth: usize) -> Value {
+fn unflatten_idx_memo(
+    pool: &[Value],
+    idx: i64,
+    depth: usize,
+    memo: &mut [Option<Value>],
+    visiting: &mut [bool],
+) -> Value {
     if depth > 28 || idx < 0 {
         return Value::Null;
     }
-    let Some(slot) = pool.get(idx as usize) else {
+    let u = idx as usize;
+    let Some(slot) = pool.get(u) else {
         return Value::Null;
     };
-    match slot {
+    if let Some(cached) = &memo[u] {
+        return cached.clone();
+    }
+    if visiting[u] {
+        return Value::Null;
+    }
+    visiting[u] = true;
+    let resolved = match slot {
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => slot.clone(),
         Value::Array(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
                 if let Some(n) = item.as_i64() {
-                    out.push(unflatten_idx(pool, n, depth + 1));
+                    out.push(unflatten_idx_memo(pool, n, depth + 1, memo, visiting));
                 } else {
                     out.push(item.clone());
                 }
@@ -286,16 +299,19 @@ fn unflatten_idx(pool: &[Value], idx: i64, depth: usize) -> Value {
         Value::Object(map) => {
             let mut out = serde_json::Map::with_capacity(map.len());
             for (k, v) in map {
-                let resolved = if let Some(n) = v.as_i64() {
-                    unflatten_idx(pool, n, depth + 1)
+                let resolved_val = if let Some(n) = v.as_i64() {
+                    unflatten_idx_memo(pool, n, depth + 1, memo, visiting)
                 } else {
                     v.clone()
                 };
-                out.insert(k.clone(), resolved);
+                out.insert(k.clone(), resolved_val);
             }
             Value::Object(out)
         }
-    }
+    };
+    visiting[u] = false;
+    memo[u] = Some(resolved.clone());
+    resolved
 }
 
 fn json_i64(val: Option<&Value>) -> i64 {
@@ -342,50 +358,36 @@ fn resolve_media_url(media_base: &str, rel: &str) -> String {
     }
 }
 
-fn http_get_text(url: &str, timeout_secs: &str) -> Result<String, String> {
-    let out = hidden_cmd("curl.exe")
-        .args([
-            "-sSL",
-            "--max-time",
-            timeout_secs,
-            "-H",
-            "Accept: application/json, text/plain, */*",
-            "-H",
-            "Referer: https://eremora.com/",
-            "-H",
-            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-            "-w",
-            "\n__HALCYON_HTTP_STATUS__:%{http_code}",
-            url,
-        ])
-        .output()
-        .map_err(|e| format!("Failed to reach Eremora: {e}"))?;
+fn http_get_text(url: &str, timeout_secs: u64) -> Result<String, String> {
+    let resp = crate::http_client::get(
+        url,
+        &[
+            ("Accept", "application/json, text/plain, */*"),
+            ("Referer", "https://eremora.com/"),
+            (
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            ),
+        ],
+        timeout_secs,
+    )
+    .map_err(|e| format!("Eremora network error: {e}"))?;
 
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            "Network error contacting Eremora.".to_string()
-        } else {
-            format!("Eremora network error: {stderr}")
-        });
-    }
-
-    let raw = String::from_utf8_lossy(&out.stdout).to_string();
-    let (body, status_code) = match raw.rsplit_once("\n__HALCYON_HTTP_STATUS__:") {
-        Some((b, code)) => (b.trim().to_string(), code.trim().parse::<u16>().unwrap_or(0)),
-        None => (raw.trim().to_string(), 200),
-    };
-
-    if status_code == 404 {
+    if resp.status == 404 {
         return Err("Morimens UID not found on Eremora. Double-check your in-game UID.".to_string());
     }
-    if status_code >= 400 {
-        return Err(format!("Eremora returned HTTP {status_code}. Try again shortly."));
+    if resp.status >= 400 {
+        return Err(format!(
+            "Eremora returned HTTP {}. Try again shortly.",
+            resp.status
+        ));
     }
-    if body.is_empty() {
+    let body = resp.text_lossy();
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
         return Err("Empty response from Eremora.".to_string());
     }
-    Ok(body)
+    Ok(trimmed.to_string())
 }
 
 fn parse_awakener(v: &Value, media_base: &str) -> Option<MorimensAwakener> {
@@ -504,7 +506,7 @@ fn fetch_challenge_details(uid: &str) -> Option<Value> {
     // /challenges/pdive/__data.json returns NDJSON whose chunk includes both `abyss` (D-Zone) and `daily` (Phantasmal Dive).
     // Walk directly to `data.profile.challenges` in the devalue pool so we skip unflattening the huge `dzoneCatalog`.
     let url = format!("{EREMORA_BASE}/u/{uid}/challenges/pdive/__data.json");
-    let raw = http_get_text(&url, "10").ok()?;
+    let raw = http_get_text(&url, 10).ok()?;
     for line in raw.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -516,7 +518,15 @@ fn fetch_challenge_details(uid: &str) -> Option<Value> {
                     let data_idx = pool_field_idx(pool, 0, "data")?;
                     let profile_idx = pool_field_idx(pool, data_idx, "profile")?;
                     let challenges_idx = pool_field_idx(pool, profile_idx, "challenges")?;
-                    return Some(unflatten_idx(pool, challenges_idx, 0));
+                    let mut memo: Vec<Option<Value>> = vec![None; pool.len()];
+                    let mut visiting: Vec<bool> = vec![false; pool.len()];
+                    return Some(unflatten_idx_memo(
+                        pool,
+                        challenges_idx,
+                        0,
+                        &mut memo,
+                        &mut visiting,
+                    ));
                 }
             }
         }
@@ -526,7 +536,18 @@ fn fetch_challenge_details(uid: &str) -> Option<Value> {
 
 fn fetch_profile_from_eremora(uid: &str) -> Result<(MorimensAccount, MorimensProfile), String> {
     let url = format!("{EREMORA_BASE}/u/{uid}/__data.json");
-    let raw = http_get_text(&url, "15")?;
+    // Parallelize primary profile fetch and D-Zone / Phantasmal Dive challenge fetch
+    let (raw_res, prefetched_challenges) = std::thread::scope(|s| {
+        let h_profile = s.spawn(|| http_get_text(&url, 15));
+        let h_challenges = s.spawn(|| fetch_challenge_details(uid));
+        (
+            h_profile
+                .join()
+                .unwrap_or_else(|_| Err("Profile fetch thread panicked.".to_string())),
+            h_challenges.join().ok().flatten(),
+        )
+    });
+    let raw = raw_res?;
 
     // SvelteKit __data.json may be single JSON or NDJSON; first line is the primary data payload
     let first_line = raw.lines().next().unwrap_or(&raw).trim();
@@ -543,8 +564,16 @@ fn fetch_profile_from_eremora(uid: &str) -> Result<(MorimensAccount, MorimensPro
         .and_then(|n| n.get("data"))
         .and_then(|d| d.as_array())
         .map(|pool| {
-            let v = unflatten_devalue(pool);
-            json_str(v.get("mediaBase"))
+            if let Some(idx) = pool_field_idx(pool, 0, "mediaBase") {
+                if idx >= 0 {
+                    json_str(pool.get(idx as usize))
+                } else {
+                    String::new()
+                }
+            } else {
+                let v = unflatten_devalue(pool);
+                json_str(v.get("mediaBase"))
+            }
         })
         .unwrap_or_default();
 
@@ -561,11 +590,27 @@ fn fetch_profile_from_eremora(uid: &str) -> Result<(MorimensAccount, MorimensPro
         .and_then(|d| d.as_array())
         .ok_or_else(|| "Morimens profile data missing from Eremora.".to_string())?;
 
-    let data = unflatten_devalue(pool);
-    let profile_val = data
-        .get("profile")
-        .filter(|v| !v.is_null())
-        .ok_or_else(|| "Morimens account not found on Eremora.".to_string())?;
+    // Targeted memoized expansion of only `profile` and `challengeSchedule` from slot 0
+    let mut memo: Vec<Option<Value>> = vec![None; pool.len()];
+    let mut visiting: Vec<bool> = vec![false; pool.len()];
+    let profile_owned = if let Some(pidx) = pool_field_idx(pool, 0, "profile") {
+        unflatten_idx_memo(pool, pidx, 0, &mut memo, &mut visiting)
+    } else {
+        unflatten_idx_memo(pool, 0, 0, &mut memo, &mut visiting)
+            .get("profile")
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let schedule_owned = if let Some(sidx) = pool_field_idx(pool, 0, "challengeSchedule") {
+        unflatten_idx_memo(pool, sidx, 0, &mut memo, &mut visiting)
+    } else {
+        Value::Null
+    };
+    let profile_val = if profile_owned.is_null() {
+        return Err("Morimens account not found on Eremora.".to_string());
+    } else {
+        &profile_owned
+    };
 
     let header = profile_val
         .get("header")
@@ -693,9 +738,13 @@ fn fetch_profile_from_eremora(uid: &str) -> Result<(MorimensAccount, MorimensPro
         .map(|s| (s.key.clone(), s.value))
         .collect();
 
-    // Best-effort fetch of latest D-Zone + Phantasmal Dive challenge runs
-    let challenge_details = fetch_challenge_details(&resolved_uid);
-    let schedule = data.get("challengeSchedule").unwrap_or(&Value::Null);
+    // Use parallel-fetched D-Zone + Phantasmal Dive challenge runs (re-fetch only if UID canonicalized differently)
+    let challenge_details = if resolved_uid == uid {
+        prefetched_challenges
+    } else {
+        fetch_challenge_details(&resolved_uid).or(prefetched_challenges)
+    };
+    let schedule = &schedule_owned;
 
     let mut challenges: Vec<MorimensChallengeCycle> = Vec::new();
 

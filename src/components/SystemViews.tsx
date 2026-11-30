@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Search,
@@ -12,12 +12,13 @@ import {
   Languages,
   ChevronDown,
   Download,
-} from "lucide-react";
+} from "./icons";
 import { ThinkingOrb } from "./ThinkingOrb";
 import { HalcyonLogo } from "./HalcyonLogo";
 import { DitherTexture } from "./DitherTexture";
 import { RollingCounter } from "./OverviewWidgets";
 import { SegmentedControl } from "./SegmentedControl";
+import { useLiveSecondClock } from "../lib/liveStores";
 import {
   isTauriEnv,
   launchBotUpdater,
@@ -158,7 +159,12 @@ export function HistoryView({
   const [query, setQuery] = useState("");
   const [gameFilter, setGameFilter] = useState<"all" | GameId>("all");
   const [tab, setTab] = useState<"runs" | "screenshots">("runs");
+  const [runLimit, setRunLimit] = useState(30);
   const [shotLimit, setShotLimit] = useState(9);
+
+  useEffect(() => {
+    setRunLimit(30);
+  }, [query, gameFilter]);
 
   const filteredRuns = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -183,6 +189,11 @@ export function HistoryView({
       return hay.includes(q);
     });
   }, [history.runs, query, gameFilter]);
+
+  const visibleRuns = useMemo(
+    () => filteredRuns.slice(0, runLimit),
+    [filteredRuns, runLimit]
+  );
 
   const filteredShots = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -434,7 +445,7 @@ export function HistoryView({
               </p>
             </div>
           ) : (
-            filteredRuns.map((run, idx) => {
+            visibleRuns.map((run, idx) => {
               const totalSec = run.results.reduce(
                 (acc, r) => acc + (r.duration_sec ?? 0),
                 0
@@ -493,6 +504,17 @@ export function HistoryView({
                 </div>
               );
             })
+          )}
+          {filteredRuns.length > runLimit && (
+            <div className="flex justify-center px-4 py-3">
+              <button
+                type="button"
+                onClick={() => setRunLimit((n) => n + 30)}
+                className="btn-press inline-flex h-8 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              >
+                Show more ({filteredRuns.length - runLimit} remaining)
+              </button>
+            </div>
           )}
         </div>
       ) : (
@@ -580,6 +602,11 @@ const REGION_OFFSET_HOURS: Record<ServerRegion, { label: string; utcOffset: numb
   america: { label: "America (UTC-5)", utcOffset: -5 },
 };
 
+const LOCAL_RESET_TIME_FMT = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 function computeNextResetAtUtcHour(resetUtcHour: number, now: Date) {
   const hour = ((resetUtcHour % 24) + 24) % 24;
   const target = new Date(
@@ -602,10 +629,7 @@ function computeNextResetAtUtcHour(resetUtcHour: number, now: Date) {
   const s = diffSec % 60;
   return {
     countdown: `${h}h ${m.toString().padStart(2, "0")}m ${s.toString().padStart(2, "0")}s`,
-    localTime: target.toLocaleTimeString(undefined, {
-      hour: "2-digit",
-      minute: "2-digit",
-    }),
+    localTime: LOCAL_RESET_TIME_FMT.format(target),
   };
 }
 
@@ -631,7 +655,7 @@ function computeGameReset(gameId: GameId, region: ServerRegion, now: Date) {
       serverClock: "09:00 UTC+8",
     };
   }
-  // HoYoverse (Genshin, HSR, ZZZ) & Endfield: 04:00 in selected region server time
+  // HoYoverse (Genshin, HSR, ZZZ), Endfield & Wuthering Waves: 04:00 in selected region server time
   const offset = REGION_OFFSET_HOURS[region].utcOffset;
   return {
     ...computeNextResetAtUtcHour(4 - offset, now),
@@ -653,17 +677,13 @@ export function ScheduleView({
     if (saved === "asia" || saved === "europe" || saved === "america") return saved;
     return "asia";
   });
-  const [now, setNow] = useState(() => new Date());
+  const nowMs = useLiveSecondClock(true);
+  const now = useMemo(() => new Date(nowMs), [nowMs]);
   const [mode, setMode] = useState<"daily" | "logon" | "manual">(
     schedule?.mode ?? "daily"
   );
   const [time, setTime] = useState(schedule?.time ?? "04:00");
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
 
   useEffect(() => {
     if (schedule) {
@@ -886,7 +906,7 @@ function renderInlineMarkdown(
   });
 }
 
-function ReleaseNotesBody({
+const ReleaseNotesBody = memo(function ReleaseNotesBody({
   text,
   accent,
   onOpenUrl,
@@ -895,48 +915,51 @@ function ReleaseNotesBody({
   accent: string;
   onOpenUrl: (url: string) => void;
 }) {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
-  const blocks: Array<
-    | { kind: "heading"; text: string }
-    | { kind: "bullet"; text: string }
-    | { kind: "ordered"; num: string; text: string }
-    | { kind: "para"; text: string }
-  > = [];
+  const blocks = useMemo(() => {
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    const parsed: Array<
+      | { kind: "heading"; text: string }
+      | { kind: "bullet"; text: string }
+      | { kind: "ordered"; num: string; text: string }
+      | { kind: "para"; text: string }
+    > = [];
 
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line) continue;
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line) continue;
 
-    const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
-    if (headingMatch) {
-      blocks.push({ kind: "heading", text: headingMatch[1].trim() });
-      continue;
+      const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
+      if (headingMatch) {
+        parsed.push({ kind: "heading", text: headingMatch[1].trim() });
+        continue;
+      }
+
+      const bulletMatch = line.match(/^[-*•·]\s+(.+)$/);
+      if (bulletMatch) {
+        parsed.push({ kind: "bullet", text: bulletMatch[1].trim() });
+        continue;
+      }
+
+      const orderedMatch = line.match(/^(\d+)[.)]\s+(.+)$/);
+      if (orderedMatch) {
+        parsed.push({
+          kind: "ordered",
+          num: orderedMatch[1],
+          text: orderedMatch[2].trim(),
+        });
+        continue;
+      }
+
+      // Merge continuation lines into the previous bullet/paragraph if appropriate
+      const prev = parsed[parsed.length - 1];
+      if (prev && (prev.kind === "bullet" || prev.kind === "ordered")) {
+        prev.text = `${prev.text} ${line}`;
+      } else {
+        parsed.push({ kind: "para", text: line });
+      }
     }
-
-    const bulletMatch = line.match(/^[-*•·]\s+(.+)$/);
-    if (bulletMatch) {
-      blocks.push({ kind: "bullet", text: bulletMatch[1].trim() });
-      continue;
-    }
-
-    const orderedMatch = line.match(/^(\d+)[.)]\s+(.+)$/);
-    if (orderedMatch) {
-      blocks.push({
-        kind: "ordered",
-        num: orderedMatch[1],
-        text: orderedMatch[2].trim(),
-      });
-      continue;
-    }
-
-    // Merge continuation lines into the previous bullet/paragraph if appropriate
-    const prev = blocks[blocks.length - 1];
-    if (prev && (prev.kind === "bullet" || prev.kind === "ordered")) {
-      prev.text = `${prev.text} ${line}`;
-    } else {
-      blocks.push({ kind: "para", text: line });
-    }
-  }
+    return parsed;
+  }, [text]);
 
   return (
     <div className="max-h-[260px] overflow-y-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-3 text-[12.5px] leading-[1.6] text-[var(--text-secondary)] select-text space-y-2">
@@ -984,7 +1007,7 @@ function ReleaseNotesBody({
       })}
     </div>
   );
-}
+});
 
 interface UpdatesViewProps {
   updates: BotUpdateInfo[] | null;
@@ -1024,7 +1047,7 @@ export function UpdatesView({
     setExpandedCards((prev) => ({ ...prev, [bot.id]: !current }));
   };
 
-  const handleOpenRelease = async (url: string) => {
+  const handleOpenRelease = useCallback(async (url: string) => {
     try {
       if (isTauriEnv()) {
         await openUrl(url);
@@ -1034,7 +1057,7 @@ export function UpdatesView({
     } catch {
       window.open(url, "_blank", "noopener,noreferrer");
     }
-  };
+  }, []);
 
   const handleRunUpdater = async (bot: BotUpdateInfo) => {
     if (updatingBot[bot.id]) return;

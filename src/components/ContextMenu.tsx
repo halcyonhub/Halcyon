@@ -18,7 +18,7 @@ import {
   Clipboard,
   Check,
   Keyboard,
-} from "lucide-react";
+} from "./icons";
 import { cn } from "../lib/utils";
 
 export interface ContextMenuProps {
@@ -79,27 +79,37 @@ export function GlobalContextMenu(props: ContextMenuProps) {
       });
     };
 
-    const close = () => setMenu(null);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenu(null);
-    };
-
     window.addEventListener("contextmenu", onContextMenu);
-    window.addEventListener("mousedown", (e) => {
+    return () => {
+      window.removeEventListener("contextmenu", onContextMenu);
+    };
+  }, []);
+
+  const menuOpen = menu !== null;
+  useEffect(() => {
+    if (!menuOpen) return;
+
+    const close = () => setMenu(null);
+    const onMouseDown = (e: MouseEvent) => {
       if (panelRef.current && !panelRef.current.contains(e.target as Node)) {
         close();
       }
-    });
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+
+    window.addEventListener("mousedown", onMouseDown);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("blur", close);
     window.addEventListener("resize", close);
     return () => {
-      window.removeEventListener("contextmenu", onContextMenu);
+      window.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("blur", close);
       window.removeEventListener("resize", close);
     };
-  }, []);
+  }, [menuOpen]);
 
   useLayoutEffect(() => {
     if (!menu || !panelRef.current) return;

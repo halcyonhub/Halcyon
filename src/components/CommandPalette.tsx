@@ -12,7 +12,7 @@ import {
   Settings,
   RotateCcw,
   Search,
-} from "lucide-react";
+} from "./icons";
 import { VisualPrefsContext } from "../lib/preferences";
 import { getRoutineColor, getRoutineIconComponent } from "../lib/routineIcons";
 import type { RoutineDocument } from "../lib/tauri";
@@ -78,11 +78,9 @@ export function CommandPalette({
   const allowBlur = visualPrefs.enableBackdropBlur;
 
   useEffect(() => {
+    if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        onOpenChange(!open);
-      } else if (e.key === "Escape" && open) {
+      if (e.key === "Escape") {
         e.preventDefault();
         onOpenChange(false);
       }

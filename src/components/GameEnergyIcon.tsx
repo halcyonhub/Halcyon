@@ -205,5 +205,32 @@ export function GameEnergyIcon({
           />
         </svg>
       );
+
+    case "WutheringWaves":
+      // Waveplate: resonant crystal diamond plate housing a frequency waveform pulse
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          aria-hidden="true"
+          className={className}
+          style={style}
+        >
+          {title ? <title>{title}</title> : null}
+          <path
+            d="M12 2.4 L21.6 12 L12 21.6 L2.4 12 Z"
+            stroke="currentColor"
+            strokeWidth="1.9"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M6.4 12 H8.9 L10.6 8.1 L13.4 15.9 L15.1 12 H17.6"
+            stroke="currentColor"
+            strokeWidth="1.95"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
   }
 }

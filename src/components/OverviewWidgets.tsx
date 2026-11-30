@@ -39,12 +39,13 @@ import {
   Workflow,
   X,
   Zap,
-  type LucideIcon,
-} from "lucide-react";
+  type IconComponent,
+} from "./icons";
 import { DitherTexture } from "./DitherTexture";
 import { GameEnergyIcon } from "./GameEnergyIcon";
 import { SegmentedControl } from "./SegmentedControl";
 import { ThinkingOrb } from "./ThinkingOrb";
+import { useLiveSecondClock, useVisibleInterval } from "../lib/liveStores";
 import {
   WidgetCalmState,
   WidgetFrame,
@@ -67,6 +68,7 @@ import type {
   MorimensNotesResponse,
   RoutineDocument,
   RunHistoryResponse,
+  WuwaProfile,
 } from "../lib/tauri";
 import {
   AUTOMATED_GAME_LIST,
@@ -85,6 +87,7 @@ export type OverviewWidgetId =
   | "game_arknights"
   | "game_nikke"
   | "game_morimens"
+  | "game_wuwa"
   | "stamina_tracker"
   | "endgame_tracker"
   | "daily_checkins"
@@ -137,6 +140,7 @@ export const GAME_WIDGET_TO_ID: Partial<Record<OverviewWidgetId, GameId>> = {
   game_arknights: "Arknights",
   game_nikke: "Nikke",
   game_morimens: "Morimens",
+  game_wuwa: "WutheringWaves",
 };
 
 export function gameIdToWidgetId(gameId: GameId): OverviewWidgetId {
@@ -146,6 +150,7 @@ export function gameIdToWidgetId(gameId: GameId): OverviewWidgetId {
   if (gameId === "Arknights") return "game_arknights";
   if (gameId === "Nikke") return "game_nikke";
   if (gameId === "Morimens") return "game_morimens";
+  if (gameId === "WutheringWaves") return "game_wuwa";
   return "game_zzz";
 }
 
@@ -249,6 +254,20 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     maxH: 2,
     accent: GAMES.Morimens.accent,
   },
+  {
+    id: "game_wuwa",
+    title: "Wuthering Waves",
+    description:
+      "Launcher-only Wuthering Waves card with live Waveplates, Rover summary, and quick Play button.",
+    category: "Game Cards",
+    defaultW: 2,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: GAMES.WutheringWaves.accent,
+  },
 
   // Live Account
   {
@@ -270,7 +289,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     id: "stamina_tracker",
     title: "Stamina, resin & sanity",
     description:
-      "Live Resin, Trailblaze Power, Battery Charge, and Endfield/Arknights Sanity progress bars with recovery timers.",
+      "Live Resin, Trailblaze Power, Battery Charge, Waveplates, and Endfield/Arknights Sanity progress bars with recovery timers.",
     category: "Live Account",
     defaultW: 3,
     defaultH: 2,
@@ -326,7 +345,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     id: "daily_radar",
     title: "Daily radar",
     description:
-      "Passive timers and side chores across Genshin, Star Rail, ZZZ, Endfield, and Arknights.",
+      "Passive timers and side chores across Genshin, Star Rail, ZZZ, Endfield, Arknights, and Wuthering Waves.",
     category: "Live Account",
     defaultW: 3,
     defaultH: 2,
@@ -558,7 +577,7 @@ export const DEFAULT_OVERVIEW_WIDGETS: OverviewWidgetInstance[] = [
 export function widgetIcon(
   id: OverviewWidgetId | string,
   _accent?: string
-): LucideIcon {
+): IconComponent {
   switch (id) {
     case "game_genshin":
       return Compass;
@@ -574,6 +593,8 @@ export function widgetIcon(
       return Target;
     case "game_morimens":
       return Moon;
+    case "game_wuwa":
+      return Sparkles;
     case "action_queue":
       return Inbox;
     case "stamina_tracker":
@@ -618,6 +639,34 @@ export function widgetIcon(
       return Gamepad2;
   }
 }
+
+const WIDGET_CATEGORY_OPTIONS: readonly {
+  id: "All" | WidgetCategory;
+  label: string;
+}[] = [
+  { id: "All", label: "All" },
+  { id: "Game Cards", label: "Game Cards" },
+  { id: "Live Account", label: "Live Account" },
+  { id: "Automation", label: "Automation" },
+  { id: "Desk & Timers", label: "Desk & Timers" },
+];
+
+const SERVER_REGION_OPTIONS: readonly {
+  id: ServerRegionKey;
+  label: string;
+}[] = [
+  { id: "Asia", label: "Asia" },
+  { id: "NA", label: "NA" },
+  { id: "EU", label: "EU" },
+];
+
+const ENDGAME_FILTER_OPTIONS: readonly {
+  id: "all" | "pending";
+  label: string;
+}[] = [
+  { id: "all", label: "All" },
+  { id: "pending", label: "Pending" },
+];
 
 /* ===========================
    INTUITIVE ADD WIDGET GALLERY MODAL (Backwards-compatible)
@@ -697,13 +746,7 @@ export function AddWidgetModal({
             value={cat}
             onChange={setCat}
             variant="primary"
-            options={[
-              { id: "All", label: "All" },
-              { id: "Game Cards", label: "Game Cards" },
-              { id: "Live Account", label: "Live Account" },
-              { id: "Automation", label: "Automation" },
-              { id: "Desk & Timers", label: "Desk & Timers" },
-            ]}
+            options={WIDGET_CATEGORY_OPTIONS}
           />
           <button
             type="button"
@@ -808,12 +851,47 @@ function formatRecoveryEta(sec: number): string {
   return m > 0 ? `${m}m to full` : "<1m to full";
 }
 
+function computeWuwaWaveplatesLive(
+  profile: WuwaProfile,
+  nowMs: number
+): { cur: number; max: number; recoverySec: number } {
+  const max = profile.max_waveplates > 0 ? profile.max_waveplates : 240;
+  if (profile.waveplates >= max) {
+    return { cur: max, max, recoverySec: 0 };
+  }
+  const ts = profile.waveplates_recover_ts;
+  let recoverySec = 0;
+  if (ts > 1_000_000_000_000) {
+    recoverySec = Math.max(0, Math.floor((ts - nowMs) / 1000));
+  } else if (ts > 1_000_000_000) {
+    recoverySec = Math.max(0, ts - Math.floor(nowMs / 1000));
+  } else {
+    const fetchedMs = Date.parse(profile.fetched_at);
+    const elapsed = Number.isNaN(fetchedMs)
+      ? 0
+      : Math.max(0, Math.floor((nowMs - fetchedMs) / 1000));
+    recoverySec =
+      ts > 0
+        ? Math.max(0, ts - elapsed)
+        : Math.max(0, (max - profile.waveplates) * 360 - elapsed);
+  }
+  const cur =
+    recoverySec <= 0
+      ? max
+      : Math.max(
+          profile.waveplates,
+          Math.min(max, max - Math.ceil(recoverySec / 360))
+        );
+  return { cur, max, recoverySec };
+}
+
 export interface StaminaTrackerWidgetProps
   extends WidgetSizeProps,
     WidgetConfigProps {
   notes: HoyolabNotesResponse | null;
   endfieldNotes?: EndfieldNotesResponse | null;
   arknightsNotes?: ArknightsNotesResponse | null;
+  wuwaProfile?: WuwaProfile | null;
   anyAccountConnected?: boolean;
   enabledGames?: GameId[];
   syncing: boolean;
@@ -829,6 +907,7 @@ export function StaminaTrackerWidget({
   notes,
   endfieldNotes,
   arknightsNotes,
+  wuwaProfile,
   anyAccountConnected,
   enabledGames,
   syncing,
@@ -837,42 +916,51 @@ export function StaminaTrackerWidget({
   onSelectGame,
 }: StaminaTrackerWidgetProps) {
   const [elapsedSec, setElapsedSec] = useState(0);
+  const syncedAtMsRef = useRef<number>(Date.now());
 
   // Reset live ETA drift whenever fresh data arrives
   useEffect(() => {
+    syncedAtMsRef.current = Date.now();
     setElapsedSec(0);
   }, [
     notes?.fetched_at,
     endfieldNotes?.fetched_at,
     arknightsNotes?.fetched_at,
+    wuwaProfile?.fetched_at,
     notes?.genshin?.resin_recovery_time,
     notes?.star_rail?.stamina_recover_time,
     notes?.zzz?.energy_restore_sec,
     endfieldNotes?.note?.sanity_recovery_sec,
     arknightsNotes?.note?.ap_recovery_sec,
+    wuwaProfile?.waveplates_recover_ts,
+    wuwaProfile?.waveplates,
   ]);
 
   const anyConnected = Boolean(
     anyAccountConnected ||
       notes?.connected ||
       endfieldNotes?.connected ||
-      arknightsNotes?.connected
+      arknightsNotes?.connected ||
+      wuwaProfile?.connected
   );
 
-  // Live 1-minute client-side tick decrementing remaining ETA seconds cleanly
-  useEffect(() => {
-    if (!anyConnected) return;
-    const id = window.setInterval(() => {
-      setElapsedSec((prev) => prev + 60);
-    }, 60_000);
-    return () => window.clearInterval(id);
-  }, [anyConnected]);
+  // Live 1-minute client-side tick decrementing remaining ETA seconds (pauses while hidden)
+  useVisibleInterval(
+    () => {
+      setElapsedSec(
+        Math.max(0, Math.floor((Date.now() - syncedAtMsRef.current) / 1000))
+      );
+    },
+    anyConnected ? 60_000 : null,
+    true
+  );
 
   const sortMode = config?.sort === "game" ? "game" : "soonest";
   const showExtras = config?.showExtras !== false;
 
   const entries = useMemo(() => {
     const enabledSet = enabledGames ? new Set(enabledGames) : null;
+    const nowMs = syncedAtMsRef.current + elapsedSec * 1000;
     const list: Array<{
       id: GameId;
       order: number;
@@ -882,6 +970,7 @@ export function StaminaTrackerWidget({
       recoverySec: number;
       extra: string;
       extraHighlight: boolean;
+      pill?: string;
     }> = [];
 
     if (notes?.genshin && (!enabledSet || enabledSet.has("GenshinImpact"))) {
@@ -966,6 +1055,26 @@ export function StaminaTrackerWidget({
       });
     }
 
+    if (wuwaProfile?.connected && (!enabledSet || enabledSet.has("WutheringWaves"))) {
+      const live = computeWuwaWaveplatesLive(wuwaProfile, nowMs);
+      const maxAct =
+        wuwaProfile.max_activity_points > 0 ? wuwaProfile.max_activity_points : 100;
+      list.push({
+        id: "WutheringWaves",
+        order: 5,
+        label: "Waveplates",
+        cur: live.cur,
+        max: live.max,
+        recoverySec: live.recoverySec,
+        extra: `${wuwaProfile.activity_points}/${maxAct} activity`,
+        extraHighlight: wuwaProfile.stored_waveplates >= 240,
+        pill:
+          wuwaProfile.stored_waveplates > 0
+            ? `+${wuwaProfile.stored_waveplates} solvent`
+            : undefined,
+      });
+    }
+
     if (sortMode === "soonest") {
       list.sort((a, b) => {
         if (a.recoverySec !== b.recoverySec) {
@@ -981,7 +1090,7 @@ export function StaminaTrackerWidget({
     }
 
     return list;
-  }, [notes, endfieldNotes, arknightsNotes, enabledGames, elapsedSec, sortMode]);
+  }, [notes, endfieldNotes, arknightsNotes, wuwaProfile, enabledGames, elapsedSec, sortMode]);
 
   const twoCol = cols >= 4 && entries.length > 1;
   const compact = rows === 1;
@@ -990,6 +1099,9 @@ export function StaminaTrackerWidget({
     <WidgetFrame
       title="Stamina, resin & sanity"
       icon={<BatteryCharging />}
+      ditherCorner={anyConnected && entries.length > 0 ? "br" : "none"}
+      ditherOffset="24px 68px"
+      ditherClassName="opacity-[0.22]"
       actions={
         anyConnected ? (
           <button
@@ -1008,7 +1120,7 @@ export function StaminaTrackerWidget({
       {!anyConnected ? (
         <WidgetCalmState
           title="No game accounts linked"
-          subtitle="Connect HoYoLAB, SKPort, or Yostar Passport to track live Resin, Power, and Sanity."
+          subtitle="Connect HoYoLAB, SKPort, Yostar Passport, or Kuro Pass to track live Resin, Power, Sanity, and Waveplates."
           action={
             <button
               type="button"
@@ -1025,7 +1137,7 @@ export function StaminaTrackerWidget({
           title={syncing ? "Syncing live notes…" : "No stamina sources active"}
           subtitle={
             syncing
-              ? "Fetching Resin, Power, and Sanity timers from your linked accounts."
+              ? "Fetching Resin, Power, Sanity, and Waveplates timers from your linked accounts."
               : "Enable a linked game or refresh notes to see recovery timers."
           }
         />
@@ -1058,6 +1170,17 @@ export function StaminaTrackerWidget({
                       style={{ color: meta.accent }}
                     />
                     <span className="truncate">{meta.shortName}</span>
+                    {showExtras && r.pill && (
+                      <span
+                        className="tabular-nums-ui shrink-0 rounded-full px-1.5 py-[1px] text-[9.5px] font-medium"
+                        style={{
+                          backgroundColor: `${meta.accent}1f`,
+                          color: meta.accent,
+                        }}
+                      >
+                        {r.pill}
+                      </span>
+                    )}
                     {showExtras && (
                       <span
                         className={cn(
@@ -1152,6 +1275,9 @@ export function QuickRoutinesWidget({
     <WidgetFrame
       title="Quick routines"
       icon={<Workflow />}
+      ditherCorner={routines.length > 0 ? "bl" : "none"}
+      ditherOffset="88px 142px"
+      ditherClassName="opacity-[0.28]"
       actions={
         <button
           type="button"
@@ -1327,8 +1453,11 @@ function formatLocalClockShort(date: Date): string {
   });
 }
 
-function computeResetRemaining(utcOffsetHours: number, resetHour = 4) {
-  const nowMs = Date.now();
+function computeResetRemaining(
+  utcOffsetHours: number,
+  resetHour = 4,
+  nowMs = Date.now()
+) {
   const offsetMs = utcOffsetHours * 3600 * 1000;
   const serverNow = new Date(nowMs + offsetMs);
 
@@ -1442,31 +1571,49 @@ export interface ResetCountdownsWidgetProps
   extends WidgetSizeProps,
     WidgetConfigProps {
   serverRegion?: ServerRegionKey;
+  wuwaRegion?: string | null;
   onServerRegionChange?: (r: ServerRegionKey) => void;
+}
+
+function resolveWuwaResetTz(
+  wuwaRegion: string | null | undefined,
+  fallbackRegion: ServerRegionKey
+): { offsetHours: number; tzLabel: string } {
+  const norm = wuwaRegion?.trim().toLowerCase() ?? "";
+  if (norm === "america" || norm === "na" || norm === "us") {
+    return { offsetHours: -5, tzLabel: "UTC-5" };
+  }
+  if (norm === "europe" || norm === "eu") {
+    return { offsetHours: 1, tzLabel: "UTC+1" };
+  }
+  if (norm === "asia" || norm === "sea" || norm === "hmt") {
+    return { offsetHours: 8, tzLabel: "UTC+8" };
+  }
+  const fb = SERVER_OFFSETS[fallbackRegion].utcOffsetHours;
+  return {
+    offsetHours: fb,
+    tzLabel: fb >= 0 ? `UTC+${fb}` : `UTC${fb}`,
+  };
 }
 
 export function ResetCountdownsWidget({
   cols = 3,
   rows = 1,
   serverRegion,
+  wuwaRegion,
   onServerRegionChange,
 }: ResetCountdownsWidgetProps = {}) {
   const [localRegion, setLocalRegion] = useState<ServerRegionKey>(() =>
     parseServerRegion(localStorage.getItem("halcyon.widget.serverRegion"))
   );
-  const [tick, setTick] = useState(0);
+  const nowMs = useLiveSecondClock(true);
 
-  useEffect(() => {
-    const id = window.setInterval(() => setTick((t) => t + 1), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-
-  void tick;
   const activeRegion = serverRegion ?? localRegion;
   const info = SERVER_OFFSETS[activeRegion];
   const { daily, dailyLocal, weekly, weeklyLocal } = computeResetRemaining(
     info.utcOffsetHours,
-    4
+    4,
+    nowMs
   );
 
   const handleRegionChange = (next: ServerRegionKey) => {
@@ -1484,23 +1631,26 @@ export function ResetCountdownsWidget({
 
   const narrow = cols <= 2;
   const showSecondary = rows >= 2;
-  const akReset = showSecondary ? computeResetRemaining(-7, 4) : null;
-  const nikkeReset = showSecondary ? computeResetRemaining(9, 5) : null;
+  const akReset = showSecondary ? computeResetRemaining(-7, 4, nowMs) : null;
+  const nikkeReset = showSecondary ? computeResetRemaining(9, 5, nowMs) : null;
+  const wuwaTz = resolveWuwaResetTz(wuwaRegion, activeRegion);
+  const wuwaReset = showSecondary
+    ? computeResetRemaining(wuwaTz.offsetHours, 4, nowMs)
+    : null;
 
   return (
     <WidgetFrame
       title="Server resets"
       icon={<Timer />}
+      ditherCorner="br"
+      ditherOffset="152px 34px"
+      ditherClassName="opacity-[0.32]"
       actions={
         <SegmentedControl
           size="sm"
           value={activeRegion}
           onChange={handleRegionChange}
-          options={[
-            { id: "Asia", label: "Asia" },
-            { id: "NA", label: "NA" },
-            { id: "EU", label: "EU" },
-          ]}
+          options={SERVER_REGION_OPTIONS}
         />
       }
       bodyClassName="justify-between gap-2 overflow-y-auto"
@@ -1555,9 +1705,15 @@ export function ResetCountdownsWidget({
         </div>
       </div>
 
-      {showSecondary && akReset && nikkeReset && (
+      {showSecondary && akReset && nikkeReset && wuwaReset && (
         <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-hairline)] pt-1.5">
           {[
+            {
+              game: GAMES.WutheringWaves,
+              label: wuwaRegion ? `Wuthering Waves (${wuwaRegion})` : "Wuthering Waves",
+              tz: wuwaTz.tzLabel,
+              reset: wuwaReset,
+            },
             {
               game: GAMES.Arknights,
               label: "Arknights (EN)",
@@ -1601,7 +1757,7 @@ export function ResetCountdownsWidget({
       )}
 
       <div className="truncate text-[10.5px] text-[var(--text-subtle)]">
-        {info.label} — Genshin, Star Rail, ZZZ, Endfield
+        {info.label} — Genshin, Star Rail, ZZZ, Endfield, WuWa
         {activeRegion === "Asia" ? " (NIKKE matches)" : ""}
       </div>
     </WidgetFrame>
@@ -1637,73 +1793,83 @@ export function TodayProgressWidget({
   onRunRemaining,
   onSelectGame,
 }: TodayProgressWidgetProps) {
-  const now = new Date();
-  const isToday = (iso?: string | null) => {
-    if (!iso) return false;
-    const d = new Date(iso);
-    return (
-      !Number.isNaN(d.getTime()) &&
-      d.getFullYear() === now.getFullYear() &&
-      d.getMonth() === now.getMonth() &&
-      d.getDate() === now.getDate()
-    );
-  };
+  const todayDate = new Date();
+  const todayYear = todayDate.getFullYear();
+  const todayMonth = todayDate.getMonth();
+  const todayDay = todayDate.getDate();
 
-  const todayMap: Partial<Record<GameId, { ok: boolean; sec: number }>> = {};
-  const allRuns = [...(history.latest ? [history.latest] : []), ...history.runs];
-  for (const run of allRuns) {
-    if (!isToday(run.timestamp)) continue;
-    for (const r of run.results) {
-      const id = r.game as GameId;
-      if (!(id in GAMES) || todayMap[id]) continue;
-      todayMap[id] = { ok: r.status === "success", sec: r.duration_sec ?? 0 };
-    }
-  }
-
-  // Merge live HoYoLAB / SKPort completion signals so manual clears count as Done
-  const isManualDailyDone = (id: GameId): boolean => {
-    if (id === "GenshinImpact" && hoyolabNotes?.genshin) {
-      const g = hoyolabNotes.genshin;
-      return g.total_task_num > 0 && g.finished_task_num >= g.total_task_num;
-    }
-    if (id === "StarRail" && hoyolabNotes?.star_rail) {
-      const h = hoyolabNotes.star_rail;
-      return h.max_train_score > 0 && h.current_train_score >= h.max_train_score;
-    }
-    if (id === "ZenlessZoneZero" && hoyolabNotes?.zzz) {
-      const z = hoyolabNotes.zzz;
-      return z.vitality_max > 0 && z.vitality_current >= z.vitality_max;
-    }
-    if (id === "Endfield" && endfieldNotes?.note) {
-      const e = endfieldNotes.note;
+  const { todayMap, totalSec } = useMemo(() => {
+    const isToday = (iso?: string | null) => {
+      if (!iso) return false;
+      const d = new Date(iso);
       return (
-        e.max_daily_activation > 0 &&
-        e.daily_activation >= e.max_daily_activation
+        !Number.isNaN(d.getTime()) &&
+        d.getFullYear() === todayYear &&
+        d.getMonth() === todayMonth &&
+        d.getDate() === todayDay
       );
+    };
+
+    const map: Partial<Record<GameId, { ok: boolean; sec: number }>> = {};
+    const allRuns = [...(history.latest ? [history.latest] : []), ...history.runs];
+    for (const run of allRuns) {
+      if (!isToday(run.timestamp)) continue;
+      for (const r of run.results) {
+        const id = r.game as GameId;
+        if (!(id in GAMES) || map[id]) continue;
+        map[id] = { ok: r.status === "success", sec: r.duration_sec ?? 0 };
+      }
     }
-    return false;
-  };
 
-  // Exclude launcherOnly games (Morimens) from the bot denominator
-  const automatedList = AUTOMATED_GAME_LIST.filter((g) =>
-    enabledGames.includes(g.id)
-  );
-  const items = automatedList.map((g) => {
-    const run = todayMap[g.id];
-    const manualDone = isManualDailyDone(g.id);
-    const done = Boolean(run?.ok || manualDone);
-    const check = Boolean(!done && run && !run.ok);
-    return { meta: g, done, check, manualDone: !run?.ok && manualDone };
-  });
+    const total = Object.values(map).reduce((s, x) => s + (x?.sec ?? 0), 0);
+    return { todayMap: map, totalSec: total };
+  }, [history.latest, history.runs, todayYear, todayMonth, todayDay]);
 
-  const doneCount = items.filter((i) => i.done).length;
-  const pendingGames = items.filter((i) => !i.done).map((i) => i.meta.id);
-  const totalSec = Object.values(todayMap).reduce(
-    (s, x) => s + (x?.sec ?? 0),
-    0
-  );
-  const pct =
-    items.length > 0 ? Math.round((doneCount / items.length) * 100) : 0;
+  const { items, pendingGames, pct } = useMemo(() => {
+    // Merge live HoYoLAB / SKPort completion signals so manual clears count as Done
+    const isManualDailyDone = (id: GameId): boolean => {
+      if (id === "GenshinImpact" && hoyolabNotes?.genshin) {
+        const g = hoyolabNotes.genshin;
+        return g.total_task_num > 0 && g.finished_task_num >= g.total_task_num;
+      }
+      if (id === "StarRail" && hoyolabNotes?.star_rail) {
+        const h = hoyolabNotes.star_rail;
+        return h.max_train_score > 0 && h.current_train_score >= h.max_train_score;
+      }
+      if (id === "ZenlessZoneZero" && hoyolabNotes?.zzz) {
+        const z = hoyolabNotes.zzz;
+        return z.vitality_max > 0 && z.vitality_current >= z.vitality_max;
+      }
+      if (id === "Endfield" && endfieldNotes?.note) {
+        const e = endfieldNotes.note;
+        return (
+          e.max_daily_activation > 0 &&
+          e.daily_activation >= e.max_daily_activation
+        );
+      }
+      return false;
+    };
+
+    // Exclude launcherOnly games (Morimens) from the bot denominator
+    const automatedList = AUTOMATED_GAME_LIST.filter((g) =>
+      enabledGames.includes(g.id)
+    );
+    const computedItems = automatedList.map((g) => {
+      const run = todayMap[g.id];
+      const manualDone = isManualDailyDone(g.id);
+      const done = Boolean(run?.ok || manualDone);
+      const check = Boolean(!done && run && !run.ok);
+      return { meta: g, done, check, manualDone: !run?.ok && manualDone };
+    });
+
+    const doneCount = computedItems.filter((i) => i.done).length;
+    const pending = computedItems.filter((i) => !i.done).map((i) => i.meta.id);
+    const completionPct =
+      computedItems.length > 0
+        ? Math.round((doneCount / computedItems.length) * 100)
+        : 0;
+    return { items: computedItems, pendingGames: pending, pct: completionPct };
+  }, [enabledGames, todayMap, hoyolabNotes, endfieldNotes]);
 
   const morimensPlayedToday = Boolean(
     enabledGames.includes("Morimens") &&
@@ -1717,6 +1883,9 @@ export function TodayProgressWidget({
     <WidgetFrame
       title="Today's completion"
       icon={<CheckCircle2 />}
+      ditherCorner={items.length > 0 ? "bl" : "none"}
+      ditherOffset="196px 86px"
+      ditherClassName="opacity-[0.30]"
       badge={
         totalSec > 0 ? (
           <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
@@ -1937,6 +2106,9 @@ export function BotHealthWidget({
     <WidgetFrame
       title="Bot health & updates"
       icon={<ShieldCheck />}
+      ditherCorner={bots.length > 0 ? "tr" : "none"}
+      ditherOffset="64px 176px"
+      ditherClassName="opacity-[0.30]"
       badge={
         halcyonUpdateAvailable ? (
           <button
@@ -2224,6 +2396,9 @@ export function QuickNotesWidget({
     <WidgetFrame
       title="Farming checklist"
       icon={<StickyNote />}
+      ditherCorner={items.length > 0 ? "tr" : "none"}
+      ditherOffset="122px 14px"
+      ditherClassName="opacity-[0.32]"
       badge={
         items.length > 0 ? (
           <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
@@ -2451,10 +2626,7 @@ export function DailyCheckinsWidget({
 }: DailyCheckinsWidgetProps) {
   const [resetTick, setResetTick] = useState(0);
 
-  useEffect(() => {
-    const id = window.setInterval(() => setResetTick((t) => t + 1), 60_000);
-    return () => window.clearInterval(id);
-  }, []);
+  useVisibleInterval(() => setResetTick((t) => t + 1), 60_000, true);
 
   void resetTick;
 
@@ -2529,6 +2701,9 @@ export function DailyCheckinsWidget({
     <WidgetFrame
       title="Daily web check-ins"
       icon={<CalendarCheck />}
+      ditherCorner={connectedRows.length > 0 ? "br" : "none"}
+      ditherOffset="208px 158px"
+      ditherClassName={allClaimed ? "opacity-[0.34]" : "opacity-[0.22]"}
       badge={
         autoClaimEnabled ? (
           <span className="inline-flex items-center rounded-full bg-[var(--bg-sidebar)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
@@ -2981,10 +3156,7 @@ export function EndgameTrackerWidget({
               size="sm"
               value={filter}
               onChange={setFilter}
-              options={[
-                { id: "all", label: "All" },
-                { id: "pending", label: "Pending" },
-              ]}
+              options={ENDGAME_FILTER_OPTIONS}
             />
           )}
           {onRefresh && (

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { toast } from "sonner";
 import {
   Check,
   CheckCircle2,
@@ -6,7 +7,7 @@ import {
   Terminal,
   X,
   XCircle,
-} from "lucide-react";
+} from "./icons";
 import { SegmentedControl } from "./SegmentedControl";
 import type { GameRunResult, RunRecord } from "../lib/tauri";
 import {
@@ -17,13 +18,13 @@ import {
   type GameId,
 } from "../lib/utils";
 
+const MAX_HIGHLIGHT_CHARS = 150_000;
+
 interface LogViewerModalProps {
   title: string;
   path: string;
   content: string;
   loading: boolean;
-  copied: boolean;
-  onCopy: () => void;
   onClose: () => void;
 }
 
@@ -154,21 +155,58 @@ export function LogViewerModal({
   path,
   content,
   loading,
-  copied,
-  onCopy,
   onClose,
 }: LogViewerModalProps) {
   const [viewMode, setViewMode] = useState<"summary" | "raw">("summary");
+  const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
 
   const { run, prettyJson } = useMemo(() => tryParseRunLog(content), [content]);
-  const highlightedNodes = useMemo(
-    () => (prettyJson ? renderHighlightedJson(prettyJson) : null),
-    [prettyJson]
-  );
+  const showRaw = !run || viewMode === "raw";
+  const highlightedNodes = useMemo(() => {
+    if (
+      !showRaw ||
+      !prettyJson ||
+      prettyJson.length > MAX_HIGHLIGHT_CHARS
+    ) {
+      return null;
+    }
+    return renderHighlightedJson(prettyJson);
+  }, [showRaw, prettyJson]);
 
   useEffect(() => {
     setViewMode("summary");
+    setCopied(false);
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
   }, [path, title]);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    if (!content) return;
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopied(true);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
+    } catch {
+      toast.error("Could not copy to clipboard");
+    }
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -226,7 +264,7 @@ export function LogViewerModal({
             <button
               type="button"
               disabled={loading || !content}
-              onClick={onCopy}
+              onClick={handleCopy}
               className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
               {copied ? (
@@ -360,23 +398,19 @@ export function LogViewerModal({
               </div>
             )}
 
-            {/* Syntax-highlighted JSON or plain log body */}
-            {highlightedNodes ? (
-              <div className="p-4">
-                {run && viewMode === "summary" && (
-                  <div className="mb-2 text-[11px] font-medium text-[var(--text-subtle)]">
-                    Raw JSON
-                  </div>
-                )}
-                <pre className="font-mono-tech m-0 text-[11.5px] leading-[1.6] text-[var(--text-secondary)] whitespace-pre-wrap break-words select-text">
-                  {highlightedNodes}
+            {/* Syntax-highlighted JSON or plain log body (mounted only when in raw mode or non-summary log) */}
+            {showRaw &&
+              (highlightedNodes ? (
+                <div className="p-4">
+                  <pre className="font-mono-tech m-0 text-[11.5px] leading-[1.6] text-[var(--text-secondary)] whitespace-pre-wrap break-words select-text">
+                    {highlightedNodes}
+                  </pre>
+                </div>
+              ) : (
+                <pre className="font-mono-tech m-0 p-4 text-[11.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words select-text">
+                  {prettyJson ?? (content || "(Empty log file)")}
                 </pre>
-              </div>
-            ) : (
-              <pre className="font-mono-tech m-0 p-4 text-[11.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words select-text">
-                {content || "(Empty log file)"}
-              </pre>
-            )}
+              ))}
           </div>
         )}
       </div>

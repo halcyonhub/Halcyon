@@ -13,7 +13,7 @@ import {
   ChevronLeft,
   ChevronRight,
   RefreshCw,
-} from "lucide-react";
+} from "./icons";
 import { toast } from "sonner";
 import { readScreenshotBase64 } from "../lib/tauri";
 import {
@@ -106,6 +106,16 @@ export function ImageLightbox({
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
   const [hintVisible, setHintVisible] = useState(true);
   const dragStartRef = useRef({ x: 0, y: 0, ox: 0, oy: 0 });
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const hasMultiple = gallery.length > 1;
   const activeLabel = currentItem?.label ?? label;
@@ -255,7 +265,13 @@ export function ImageLightbox({
       ]);
       setCopiedImg(true);
       toast.success("Copied image to clipboard");
-      window.setTimeout(() => setCopiedImg(false), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedImg(false);
+      }, 1800);
       setMenuOpen(false);
       setDetailsOpen(false);
     } catch {

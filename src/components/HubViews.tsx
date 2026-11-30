@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Play,
   Square,
@@ -39,7 +39,7 @@ import {
   Download,
   Upload,
   ShieldCheck,
-} from "lucide-react";
+} from "./icons";
 import {
   GRID_COLS,
   GRID_GAP,
@@ -54,18 +54,18 @@ import {
   type GridWidgetItem,
 } from "../lib/overviewGrid";
 import type { AppPreferences, WindowSizePreset } from "../lib/preferences";
-import inteyvatImg from "../assets/inteyvat.png";
-import astralExpressImg from "../assets/astral-express.png";
-import bangbooImg from "../assets/bangboo.png";
-import endfieldImg from "../assets/endfield.png";
-import arknightsImg from "../assets/arknights.png";
-import nikkeImg from "../assets/nikke.png";
-import morimensImg from "../assets/morimens.png";
+import inteyvatImg from "../assets/inteyvat.webp";
+import astralExpressImg from "../assets/astral-express.webp";
+import bangbooImg from "../assets/bangboo.webp";
+import endfieldImg from "../assets/endfield.webp";
+import arknightsImg from "../assets/arknights.webp";
+import nikkeImg from "../assets/nikke.webp";
+import morimensImg from "../assets/morimens.webp";
+import wuwaImg from "../assets/wuwa.webp";
 import { GameOverviewConnectBanner } from "./AccountConnectPrimitives";
 import { BrailleArtCanvas } from "./BrailleArtCanvas";
 import { DitherTexture } from "./DitherTexture";
-import { GameSettingsTab } from "./GameSettingsTab";
-import { InGameSettingsTab } from "./InGameSettingsTab";
+import { GameEnergyIcon } from "./GameEnergyIcon";
 import { HalcyonLogo } from "./HalcyonLogo";
 import { SegmentedControl } from "./SegmentedControl";
 import { getRoutineColor, getRoutineIconComponent } from "../lib/routineIcons";
@@ -102,15 +102,11 @@ import {
   WidgetFrame,
   formatEtaShort,
 } from "./widgets/WidgetPrimitives";
-import {
-  WidgetPickerModal,
-  type WidgetPickerReadiness,
-} from "./widgets/WidgetPickerModal";
+import type { WidgetPickerReadiness } from "./widgets/WidgetPickerModal";
 import {
   WidgetConfigPopover,
   widgetHasConfig,
 } from "./widgets/WidgetConfigPopover";
-import { PathsAndSetupCard } from "./PathsSetupCard";
 import {
   GamePitySection,
   PityTrackerWidget,
@@ -123,18 +119,72 @@ import {
   HoyolabGameBannerStats,
   SkportConnectCard,
 } from "./HoyolabWidgets";
-import { GameProfileTab, ProfileTabPanel, useTabDirection } from "./profiles";
-import {
-  MorimensConnectCard,
-  MorimensProfileView,
-} from "./MorimensProfileView";
-import {
-  ArknightsConnectCard,
-  DiscordRpcPreview,
-  DiscordWebhookCard,
-  RemoteAccessCard,
-} from "./IntegrationsCards";
+import { ProfileTabPanel, useTabDirection } from "./profiles/ProfilePrimitives";
 import { ThinkingOrb } from "./ThinkingOrb";
+
+const GameProfileTab = lazy(() =>
+  import("./profiles").then((m) => ({ default: m.GameProfileTab }))
+);
+
+const WidgetPickerModal = lazy(() =>
+  import("./widgets/WidgetPickerModal").then((m) => ({
+    default: m.WidgetPickerModal,
+  }))
+);
+const GameSettingsTab = lazy(() =>
+  import("./GameSettingsTab").then((m) => ({ default: m.GameSettingsTab }))
+);
+const InGameSettingsTab = lazy(() =>
+  import("./InGameSettingsTab").then((m) => ({ default: m.InGameSettingsTab }))
+);
+const MorimensProfileView = lazy(() =>
+  import("./MorimensProfileView").then((m) => ({
+    default: m.MorimensProfileView,
+  }))
+);
+const MorimensConnectCard = lazy(() =>
+  import("./MorimensProfileView").then((m) => ({
+    default: m.MorimensConnectCard,
+  }))
+);
+const WuwaProfileView = lazy(() =>
+  import("./WuwaProfileView").then((m) => ({
+    default: m.WuwaProfileView,
+  }))
+);
+const WuwaConnectCard = lazy(() =>
+  import("./WuwaProfileView").then((m) => ({
+    default: m.WuwaConnectCard,
+  }))
+);
+const PathsAndSetupCard = lazy(() =>
+  import("./PathsSetupCard").then((m) => ({ default: m.PathsAndSetupCard }))
+);
+const ArknightsConnectCard = lazy(() =>
+  import("./IntegrationsCards").then((m) => ({
+    default: m.ArknightsConnectCard,
+  }))
+);
+const DiscordRpcPreview = lazy(() =>
+  import("./IntegrationsCards").then((m) => ({ default: m.DiscordRpcPreview }))
+);
+const DiscordWebhookCard = lazy(() =>
+  import("./IntegrationsCards").then((m) => ({ default: m.DiscordWebhookCard }))
+);
+const RemoteAccessCard = lazy(() =>
+  import("./IntegrationsCards").then((m) => ({ default: m.RemoteAccessCard }))
+);
+
+function LazySectionFallback({ heightClass = "h-44" }: { heightClass?: string }) {
+  return (
+    <div
+      className={cn(
+        "skeleton-box w-full rounded-xl border border-[var(--border-hairline)]",
+        heightClass
+      )}
+    />
+  );
+}
 import {
   exportHalcyonBackup,
   getBotConfig,
@@ -171,6 +221,8 @@ import {
   type RunRecord,
   type RunnerLogEvent,
   type ScheduleInfo,
+  type WuwaProfile,
+  type WuwaStatus,
 } from "../lib/tauri";
 import {
   ARKNIGHTS_STAGES,
@@ -194,6 +246,11 @@ import {
   parseCaptureTimestamp,
   type GameId,
 } from "../lib/utils";
+import {
+  computeLiveRuntimeEntry,
+  useLiveLogs,
+  useLiveSecondClock,
+} from "../lib/liveStores";
 import type { LightboxItem } from "./ImageLightbox";
 import { toast } from "sonner";
 
@@ -215,13 +272,22 @@ export const DEFAULT_OVERVIEW_SECTIONS: OverviewSectionConfig[] = [
 
 function motifFor(
   id: GameId
-): "genshin" | "hsr" | "zzz" | "endfield" | "arknights" | "nikke" | "morimens" {
+):
+  | "genshin"
+  | "hsr"
+  | "zzz"
+  | "endfield"
+  | "arknights"
+  | "nikke"
+  | "morimens"
+  | "wuwa" {
   if (id === "GenshinImpact") return "genshin";
   if (id === "StarRail") return "hsr";
   if (id === "Endfield") return "endfield";
   if (id === "Arknights") return "arknights";
   if (id === "Nikke") return "nikke";
   if (id === "Morimens") return "morimens";
+  if (id === "WutheringWaves") return "wuwa";
   return "zzz";
 }
 
@@ -232,14 +298,267 @@ function imageFor(id: GameId): string | undefined {
   if (id === "Arknights") return arknightsImg;
   if (id === "Nikke") return nikkeImg;
   if (id === "Morimens") return morimensImg;
+  if (id === "WutheringWaves") return wuwaImg;
   return bangbooImg;
+}
+
+function computeWuwaWaveplatesLive(
+  profile: WuwaProfile,
+  nowMs = Date.now()
+): { cur: number; max: number; recoverySec: number } {
+  const max = profile.max_waveplates > 0 ? profile.max_waveplates : 240;
+  if (profile.waveplates >= max) {
+    return { cur: max, max, recoverySec: 0 };
+  }
+  const ts = profile.waveplates_recover_ts;
+  let recoverySec = 0;
+  if (ts > 1_000_000_000_000) {
+    recoverySec = Math.max(0, Math.floor((ts - nowMs) / 1000));
+  } else if (ts > 1_000_000_000) {
+    recoverySec = Math.max(0, ts - Math.floor(nowMs / 1000));
+  } else {
+    const fetchedMs = Date.parse(profile.fetched_at);
+    const elapsed = Number.isNaN(fetchedMs)
+      ? 0
+      : Math.max(0, Math.floor((nowMs - fetchedMs) / 1000));
+    recoverySec =
+      ts > 0
+        ? Math.max(0, ts - elapsed)
+        : Math.max(0, (max - profile.waveplates) * 360 - elapsed);
+  }
+  const cur =
+    recoverySec <= 0
+      ? max
+      : Math.max(
+          profile.waveplates,
+          Math.min(max, max - Math.ceil(recoverySec / 360))
+        );
+  return { cur, max, recoverySec };
 }
 
 function anchorFor(id: GameId): "bottom-right" | "center" {
   return id === "GenshinImpact" ? "bottom-right" : "center";
 }
 
-function ScreenshotThumb({
+const EMPTY_RUNNER_LOGS: RunnerLogEvent[] = [];
+
+const LAUNCHER_ONLY_TABS = [
+  { id: "overview", label: "Overview" },
+  { id: "game_settings", label: "Game" },
+] as const;
+
+const WUWA_TABS = [
+  { id: "overview", label: "Profile" },
+  { id: "game_settings", label: "Settings" },
+] as const;
+
+const GAME_DETAIL_TABS = [
+  { id: "overview", label: "Overview" },
+  { id: "profile", label: "Profile" },
+  { id: "settings", label: "Config" },
+  { id: "game_settings", label: "Game" },
+] as const;
+
+const WINDOW_SIZE_OPTIONS = [
+  { id: "default", label: "Default · 1180×760" },
+  { id: "small", label: "Small · 940×620", badge: "Alpha" },
+] as const;
+
+const NOTIF_DELIVERY_OPTIONS = [
+  { id: "tray", label: "Quiet Tray" },
+  { id: "toast", label: "Pop-up Toasts" },
+] as const;
+
+const BOT_UPDATE_METHOD_OPTIONS = [
+  { id: "silent", label: "Git / GitHub (Silent)" },
+  { id: "launcher", label: "Bot updater" },
+] as const;
+
+const BOT_UPDATE_MIRROR_OPTIONS = [
+  { id: "github", label: "GitHub" },
+  { id: "ghproxy", label: "Cloudflare Proxy" },
+  { id: "custom", label: "Custom" },
+] as const;
+
+const STAMINA_THRESHOLD_OPTIONS = [
+  { id: "80", label: "80%" },
+  { id: "85", label: "85%" },
+  { id: "90", label: "90%" },
+  { id: "95", label: "95%" },
+  { id: "100", label: "Full" },
+] as const;
+
+const ENDGAME_ALERT_HOURS_OPTIONS = [
+  { id: "12", label: "12 hours" },
+  { id: "24", label: "24 hours" },
+  { id: "48", label: "48 hours" },
+] as const;
+
+const SCHEDULE_MODE_OPTIONS = [
+  { id: "daily", label: "Every day" },
+  { id: "logon", label: "At sign-in" },
+  { id: "manual", label: "Manual only" },
+] as const;
+
+const LiveSessionClock = memo(function LiveSessionClock({
+  entry,
+  runtimeSyncedAtMs,
+}: {
+  entry: GameRuntimeEntry | null | undefined;
+  runtimeSyncedAtMs: number;
+}) {
+  const isRunning = Boolean(entry?.running);
+  const nowMs = useLiveSecondClock(isRunning);
+  const live = computeLiveRuntimeEntry(
+    entry ?? undefined,
+    runtimeSyncedAtMs,
+    nowMs
+  );
+  return <>{formatSessionClock(live?.current_session_secs ?? 0)}</>;
+});
+
+const OverviewLiveRunBanner = memo(function OverviewLiveRunBanner({
+  activeRunGame,
+  fallbackLogs,
+}: {
+  activeRunGame: string;
+  fallbackLogs?: RunnerLogEvent[];
+}) {
+  const { logs: storeLogs, seq } = useLiveLogs();
+  const effectiveLogs =
+    seq > 0 || storeLogs.length > 0
+      ? storeLogs
+      : fallbackLogs ?? EMPTY_RUNNER_LOGS;
+
+  return (
+    <div className="mt-5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <ThinkingOrb
+            variant="matrix"
+            color={
+              activeRunGame && activeRunGame in GAMES
+                ? GAMES[activeRunGame as GameId].accent
+                : "#7E97B8"
+            }
+            size="md"
+          />
+          <div>
+            <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
+              {activeRunGame === "All"
+                ? "Running all configured dailies"
+                : `Running ${
+                    activeRunGame in GAMES
+                      ? GAMES[activeRunGame as GameId].name
+                      : activeRunGame
+                  }`}
+            </div>
+            <div className="font-mono-tech mt-0.5 text-[11.5px] text-[var(--text-muted)] truncate max-w-[560px]">
+              {effectiveLogs.length > 0
+                ? effectiveLogs[effectiveLogs.length - 1].line
+                : "Launching bot process..."}
+            </div>
+          </div>
+        </div>
+        <span className="font-mono-tech text-[11.5px] text-[var(--text-subtle)]">
+          {effectiveLogs.length} lines
+        </span>
+      </div>
+    </div>
+  );
+});
+
+const GameDetailLiveLogCard = memo(function GameDetailLiveLogCard({
+  gameId,
+  isThisRunning,
+  accent,
+  fallbackLogs,
+}: {
+  gameId: GameId;
+  isThisRunning: boolean;
+  accent: string;
+  fallbackLogs?: RunnerLogEvent[];
+}) {
+  const { logs: storeLogs, seq } = useLiveLogs();
+  const effectiveLogs =
+    seq > 0 || storeLogs.length > 0
+      ? storeLogs
+      : fallbackLogs ?? EMPTY_RUNNER_LOGS;
+
+  const gameLogs = useMemo(
+    () => effectiveLogs.filter((l) => l.game === gameId || l.game === "All"),
+    [effectiveLogs, gameId]
+  );
+
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el || gameLogs.length === 0) return;
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop =
+          scrollContainerRef.current.scrollHeight;
+      }
+    });
+  }, [seq, gameLogs.length]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, []);
+
+  if (!isThisRunning && gameLogs.length === 0) return null;
+
+  return (
+    <section className="mt-5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
+      <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-2.5">
+        <div className="flex items-center gap-2 text-[12.5px] text-[var(--text-secondary)]">
+          {isThisRunning ? (
+            <ThinkingOrb variant="matrix" color={accent} size="sm" />
+          ) : (
+            <Terminal className="h-3.5 w-3.5 text-[var(--text-subtle)]" />
+          )}
+          <span>{isThisRunning ? "Live output" : "Last session output"}</span>
+        </div>
+        <span className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
+          {gameLogs.length} lines
+        </span>
+      </div>
+      <div
+        ref={scrollContainerRef}
+        className="font-mono-tech max-h-[200px] overflow-y-auto p-3.5 text-[11.5px] leading-relaxed text-[var(--text-secondary)] select-text"
+      >
+        {gameLogs.length === 0 ? (
+          <span className="text-[var(--text-subtle)]">
+            Waiting for bot output...
+          </span>
+        ) : (
+          gameLogs.slice(-80).map((entry, i) => (
+            <div
+              key={i}
+              className={cn(
+                "whitespace-pre-wrap break-words",
+                entry.stream === "stderr" ? "text-[var(--tone-error)]" : ""
+              )}
+            >
+              {entry.line}
+            </div>
+          ))
+        )}
+      </div>
+    </section>
+  );
+});
+
+const ScreenshotThumb = memo(function ScreenshotThumb({
   path,
   label,
   relativeTime,
@@ -254,13 +573,40 @@ function ScreenshotThumb({
   onOpen: (src: string, label: string, filePath?: string | null) => void;
   className?: string;
 }) {
+  const placeholderRef = useRef<HTMLDivElement | null>(null);
+  const [inView, setInView] = useState<boolean>(
+    () => typeof IntersectionObserver === "undefined"
+  );
   const [src, setSrc] = useState<string | null>(null);
-  const [loading, setLoading] = useState<boolean>(Boolean(path));
+  const [loading, setLoading] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (inView || !path) return;
+    const el = placeholderRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setInView(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setInView(true);
+            io.disconnect();
+            break;
+          }
+        }
+      },
+      { rootMargin: "200px" }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [inView, path]);
 
   useEffect(() => {
     let active = true;
     setSrc(null);
-    if (!path) {
+    if (!path || !inView) {
       setLoading(false);
       return;
     }
@@ -276,11 +622,12 @@ function ScreenshotThumb({
     return () => {
       active = false;
     };
-  }, [path]);
+  }, [path, inView]);
 
-  if (loading) {
+  if (path && (!inView || loading)) {
     return (
       <div
+        ref={placeholderRef}
         className={cn(
           "skeleton-box rounded-lg border border-[var(--border-hairline)]",
           className
@@ -343,7 +690,7 @@ function ScreenshotThumb({
       </div>
     </button>
   );
-}
+});
 
 /* ===========================
    OVERVIEW VIEW
@@ -367,6 +714,7 @@ interface OverviewViewProps {
     arknights: boolean | null;
     nikke: boolean | null;
     morimens: boolean | null;
+    wuwa: boolean | null;
   };
   hoyolabNotes: HoyolabNotesResponse | null;
   hoyolabCheckin?: HoyolabCheckinStatus | null;
@@ -391,13 +739,16 @@ interface OverviewViewProps {
   onRefreshEndfield?: () => void;
   nikkeNotes?: NikkeNotesResponse | null;
   morimensProfile?: MorimensNotesResponse | null;
+  wuwaProfile?: WuwaProfile | null;
+  wuwaSyncing?: boolean;
+  onSyncWuwa?: (force?: boolean) => Promise<void> | void;
   arknightsNotes?: ArknightsNotesResponse | null;
   arknightsSyncing?: boolean;
   onRefreshArknights?: () => void;
   routines: RoutineDocument[];
   activeRoutineId?: string | null;
   activeRunGame: string | null;
-  logs: RunnerLogEvent[];
+  logs?: RunnerLogEvent[];
   serverRegion?: ServerRegionKey;
   onServerRegionChange?: (region: ServerRegionKey) => void;
   quickNotes?: QuickNoteItem[];
@@ -408,6 +759,7 @@ interface OverviewViewProps {
   onLaunchGame: (target: GameId) => void;
   onStopGame?: (target: GameId) => void;
   gameRuntime?: Record<string, GameRuntimeEntry>;
+  runtimeSyncedAtMs?: number;
   launchingGame?: GameId | null;
   stoppingGame?: GameId | null;
   onRunRoutine: (id: string) => void;
@@ -430,7 +782,7 @@ interface OverviewViewProps {
   onViewRunLog: (run: RunRecord) => void;
 }
 
-export function OverviewView({
+export const OverviewView = memo(function OverviewView({
   enabledGames,
   widgets,
   onChangeWidgets,
@@ -460,6 +812,9 @@ export function OverviewView({
   onRefreshEndfield,
   nikkeNotes,
   morimensProfile,
+  wuwaProfile,
+  wuwaSyncing,
+  onSyncWuwa,
   arknightsNotes,
   arknightsSyncing,
   onRefreshArknights,
@@ -477,6 +832,7 @@ export function OverviewView({
   onLaunchGame,
   onStopGame,
   gameRuntime,
+  runtimeSyncedAtMs,
   launchingGame,
   stoppingGame,
   onRunRoutine,
@@ -532,7 +888,8 @@ export function OverviewView({
       const akReady = Boolean(arknightsNotes?.connected);
       const nikkeReady = Boolean(nikkeNotes?.connected);
       const moriReady = Boolean(morimensProfile?.connected);
-      const anyStamina = hoyoReady || skportReady || akReady;
+      const wuwaReady = Boolean(wuwaProfile?.connected);
+      const anyStamina = hoyoReady || skportReady || akReady || wuwaReady;
       const anyCheckin = hoyoReady || skportReady;
       const anyEndgame =
         Boolean(endgameSummary?.connected) || hoyoReady || akReady || moriReady;
@@ -546,7 +903,7 @@ export function OverviewView({
             : { ready: false, label: "Needs linked account" },
         stamina_tracker: anyStamina
           ? { ready: true, label: "Live ready" }
-          : { ready: false, label: "Needs HoYoLAB / SKPort / AK" },
+          : { ready: false, label: "Needs HoYo / SKPort / AK / WuWa" },
         endgame_tracker: anyEndgame
           ? { ready: true, label: "Live ready" }
           : { ready: false, label: "Needs HoYoLAB / AK / Morimens" },
@@ -561,7 +918,7 @@ export function OverviewView({
           : { ready: false, label: "Sync webcache" },
         daily_radar: anyStamina
           ? { ready: true, label: "Live ready" }
-          : { ready: false, label: "Needs HoYoLAB / SKPort / AK" },
+          : { ready: false, label: "Needs HoYo / SKPort / AK / WuWa" },
         currency_ledger: anyCurrency
           ? { ready: true, label: "Live ready" }
           : { ready: false, label: "Needs HoYoLAB / AK / NIKKE" },
@@ -586,10 +943,17 @@ export function OverviewView({
         const probe = scan?.games.find((g) => g.id === gid);
         const meta = GAMES[gid];
         if (meta.launcherOnly) {
-          map[wid] =
-            moriReady || probe?.game_detected
-              ? { ready: true, label: moriReady ? "Live ready" : "Detected" }
-              : { ready: false, label: "Link Morimens UID" };
+          if (gid === "WutheringWaves") {
+            map[wid] =
+              wuwaReady || probe?.game_detected
+                ? { ready: true, label: wuwaReady ? "Live ready" : "Detected" }
+                : { ready: false, label: "Sign in Kuro Pass" };
+          } else {
+            map[wid] =
+              moriReady || probe?.game_detected
+                ? { ready: true, label: moriReady ? "Live ready" : "Detected" }
+                : { ready: false, label: "Link Morimens UID" };
+          }
         } else {
           map[wid] = probe?.bot_detected
             ? { ready: true, label: "Bot ready" }
@@ -605,6 +969,7 @@ export function OverviewView({
       arknightsNotes?.connected,
       nikkeNotes?.connected,
       morimensProfile?.connected,
+      wuwaProfile?.connected,
       endgameSummary?.connected,
       pitySummary,
       history.runs.length,
@@ -613,13 +978,19 @@ export function OverviewView({
   );
 
   const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  const widgetElRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const fallbackRuntimeSyncRef = useRef<number>(Date.now());
+  useEffect(() => {
+    fallbackRuntimeSyncRef.current = Date.now();
+  }, [gameRuntime]);
+  const effectiveRuntimeSyncedAtMs =
+    runtimeSyncedAtMs ?? fallbackRuntimeSyncRef.current;
+
   const [gridWidth, setGridWidth] = useState<number>(920);
   const [interaction, setInteraction] = useState<
     | {
         kind: "drag";
         id: OverviewWidgetId;
-        dx: number;
-        dy: number;
         targetX: number;
         targetY: number;
         w: number;
@@ -640,6 +1011,8 @@ export function OverviewView({
     id: OverviewWidgetId;
     startClientX: number;
     startClientY: number;
+    dx: number;
+    dy: number;
     origX: number;
     origY: number;
     origW: number;
@@ -659,14 +1032,25 @@ export function OverviewView({
   useEffect(() => {
     const el = gridContainerRef.current;
     if (!el) return;
-    const measure = () => {
-      const w = el.clientWidth;
-      if (w > 0) setGridWidth(w);
+    let rafId: number | null = null;
+    const commitWidth = () => {
+      rafId = null;
+      const w = Math.round(el.clientWidth);
+      if (w > 0) {
+        setGridWidth((prev) => (prev === w ? prev : w));
+      }
     };
-    measure();
-    const ro = new ResizeObserver(measure);
+    commitWidth();
+    const scheduleMeasure = () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(commitWidth);
+    };
+    const ro = new ResizeObserver(scheduleMeasure);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
   }, []);
 
   useEffect(() => {
@@ -682,10 +1066,70 @@ export function OverviewView({
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
   }, [routineMenuOpen]);
-  const activeGames = GAME_LIST.filter((g) => enabledGames.includes(g.id));
+
+  const activeGames = useMemo(
+    () => GAME_LIST.filter((g) => enabledGames.includes(g.id)),
+    [enabledGames]
+  );
+
+  const scanGameMap = useMemo(() => {
+    const m = new Map<string, EnvironmentScan["games"][number]>();
+    for (const g of scan?.games ?? []) m.set(g.id, g);
+    return m;
+  }, [scan]);
+
+  const latestResultMap = useMemo(() => {
+    const m = new Map<string, GameRunResult>();
+    for (const r of history.latest?.results ?? []) m.set(r.game, r);
+    return m;
+  }, [history.latest]);
 
   const latestResultFor = (id: GameId): GameRunResult | undefined =>
-    history.latest?.results.find((r) => r.game === id);
+    latestResultMap.get(id);
+
+  const validCaptures = useMemo(() => {
+    const automatedActive = activeGames.filter((g) => !g.launcherOnly);
+    return automatedActive
+      .map((game) => {
+        const probe = scanGameMap.get(game.id);
+        const last = latestResultMap.get(game.id);
+        const shot = last?.screenshot_path ?? probe?.latest_screenshot ?? null;
+        if (!shot) return null;
+        const parsed =
+          parseCaptureTimestamp(shot) ??
+          parseCaptureTimestamp(history.latest?.timestamp);
+        const status: "success" | "failed" | null = last
+          ? last.status === "success"
+            ? "success"
+            : "failed"
+          : null;
+        return {
+          game,
+          shot,
+          timestamp: parsed ? formatCaptureDateTime(parsed) : null,
+          relativeTime: parsed
+            ? formatRelativeTimestamp(parsed.toISOString())
+            : null,
+          status,
+        };
+      })
+      .filter((e): e is NonNullable<typeof e> => e !== null);
+  }, [activeGames, scanGameMap, latestResultMap, history.latest?.timestamp]);
+
+  const recentRunsSummary = useMemo(
+    () =>
+      history.runs.slice(0, 20).map((run) => {
+        const totalSec = run.results.reduce(
+          (acc, r) => acc + (r.duration_sec ?? 0),
+          0
+        );
+        const passed = run.results.filter((r) => r.status === "success").length;
+        const total = run.results.length;
+        const allOk = run.exit_code === 0 && passed === total;
+        return { run, totalSec, passed, total, allOk };
+      }),
+    [history.runs]
+  );
 
   const scheduleSummary = !schedule
     ? "Loading schedule..."
@@ -774,20 +1218,59 @@ export function OverviewView({
   // iOS/Android-style set-grid pointer drag & corner resize (zero ping-ponging, 100% WebView2 native)
   useEffect(() => {
     if (!editMode) {
+      if (interactionRef.current?.kind === "drag") {
+        const el = widgetElRefs.current[interactionRef.current.id];
+        if (el) el.style.transform = "";
+      }
       interactionRef.current = null;
       setInteraction(null);
       return;
     }
+
+    let dragRafId: number | null = null;
+    let draggedEl: HTMLDivElement | null = null;
+
+    const applyDragTransform = () => {
+      dragRafId = null;
+      const st = interactionRef.current;
+      if (!st || st.kind !== "drag" || !st.active) return;
+      const el = widgetElRefs.current[st.id];
+      if (el) {
+        el.style.transform = `translate3d(${st.dx}px, ${st.dy}px, 0) scale(1.018)`;
+        draggedEl = el;
+      }
+    };
+
+    const clearDragTransform = () => {
+      if (dragRafId !== null) {
+        window.cancelAnimationFrame(dragRafId);
+        dragRafId = null;
+      }
+      if (draggedEl) {
+        draggedEl.style.transform = "";
+        draggedEl = null;
+      }
+      const st = interactionRef.current;
+      if (st) {
+        const el = widgetElRefs.current[st.id];
+        if (el) el.style.transform = "";
+      }
+    };
 
     const onPointerMove = (e: PointerEvent) => {
       const st = interactionRef.current;
       if (!st) return;
       const dx = e.clientX - st.startClientX;
       const dy = e.clientY - st.startClientY;
+      let justActivated = false;
       if (!st.active) {
         if (Math.hypot(dx, dy) < 5) return;
         st.active = true;
+        justActivated = true;
       }
+
+      st.dx = dx;
+      st.dy = dy;
 
       const colWidth =
         (Math.max(320, gridWidthRef.current) - GRID_GAP * (GRID_COLS - 1)) /
@@ -796,23 +1279,26 @@ export function OverviewView({
       const stepY = GRID_ROW_HEIGHT + GRID_GAP;
 
       if (st.kind === "drag") {
+        if (dragRafId === null) {
+          dragRafId = window.requestAnimationFrame(applyDragTransform);
+        }
         const nextX = Math.max(
           0,
           Math.min(GRID_COLS - st.origW, Math.round(st.origX + dx / stepX))
         );
         const nextY = Math.max(0, Math.round(st.origY + dy / stepY));
-        st.targetX = nextX;
-        st.targetY = nextY;
-        setInteraction({
-          kind: "drag",
-          id: st.id,
-          dx,
-          dy,
-          targetX: nextX,
-          targetY: nextY,
-          w: st.origW,
-          h: st.origH,
-        });
+        if (justActivated || nextX !== st.targetX || nextY !== st.targetY) {
+          st.targetX = nextX;
+          st.targetY = nextY;
+          setInteraction({
+            kind: "drag",
+            id: st.id,
+            targetX: nextX,
+            targetY: nextY,
+            w: st.origW,
+            h: st.origH,
+          });
+        }
       } else {
         const meta = WIDGET_CATALOG.find((c) => c.id === st.id);
         const minW = meta?.minW ?? 2;
@@ -827,21 +1313,24 @@ export function OverviewView({
           minH,
           Math.min(maxH, Math.round(st.origH + dy / stepY))
         );
-        st.targetW = nextW;
-        st.targetH = nextH;
-        setInteraction({
-          kind: "resize",
-          id: st.id,
-          x: st.origX,
-          y: st.origY,
-          targetW: nextW,
-          targetH: nextH,
-        });
+        if (justActivated || nextW !== st.targetW || nextH !== st.targetH) {
+          st.targetW = nextW;
+          st.targetH = nextH;
+          setInteraction({
+            kind: "resize",
+            id: st.id,
+            x: st.origX,
+            y: st.origY,
+            targetW: nextW,
+            targetH: nextH,
+          });
+        }
       }
     };
 
     const onPointerUp = () => {
       const st = interactionRef.current;
+      clearDragTransform();
       if (st?.active) {
         if (st.kind === "drag") {
           const next = moveGridWidget(
@@ -870,6 +1359,7 @@ export function OverviewView({
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerUp);
     return () => {
+      clearDragTransform();
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointercancel", onPointerUp);
@@ -901,7 +1391,7 @@ export function OverviewView({
         );
       }
 
-      const probe = scan?.games.find((g) => g.id === game.id);
+      const probe = scanGameMap.get(game.id);
       const last = latestResultFor(game.id);
       const isThisRunning = activeRunGame === game.id || activeRunGame === "All";
       const runtime = gameRuntime?.[game.id] ?? null;
@@ -976,6 +1466,20 @@ export function OverviewView({
         extraCue = `Outpost Lv.${nikkeNotes.note.outpost_level} · Synchro Lv.${nikkeNotes.note.synchro_level}`;
       } else if (game.id === "Morimens" && morimensProfile?.connected && morimensProfile.profile) {
         extraCue = `Keeper Lv.${morimensProfile.profile.level} · ${morimensProfile.profile.collection_count.toLocaleString()} collected`;
+      } else if (game.id === "WutheringWaves" && wuwaProfile?.connected) {
+        const live = computeWuwaWaveplatesLive(wuwaProfile);
+        const maxAct =
+          wuwaProfile.max_activity_points > 0 ? wuwaProfile.max_activity_points : 100;
+        staminaInfo = {
+          label: "Waveplates",
+          cur: live.cur,
+          max: live.max,
+          recoverySec: live.recoverySec,
+        };
+        extraCue =
+          wuwaProfile.stored_waveplates > 0
+            ? `+${wuwaProfile.stored_waveplates} solvent · ${wuwaProfile.activity_points}/${maxAct} activity`
+            : `${wuwaProfile.activity_points}/${maxAct} activity · UL ${wuwaProfile.level}`;
       }
 
       const staminaPct =
@@ -1116,13 +1620,20 @@ export function OverviewView({
                     {game.launcherOnly
                       ? probe?.game_detected
                         ? "Direct launcher"
+                        : game.id === "WutheringWaves"
+                        ? "Path not set"
                         : "Steam launcher"
                       : `${game.botName}${probe && !probe.bot_detected ? " (not found)" : ""}`}
                   </span>
                   {isGameOpen && !game.launcherOnly && (
                     <span className="tabular-nums-ui inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--tone-success)]/14 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-success)] backdrop-blur-sm">
                       <span>Playing</span>
-                      <span>{formatSessionClock(runtime?.current_session_secs ?? 0)}</span>
+                      <span>
+                        <LiveSessionClock
+                          entry={runtime}
+                          runtimeSyncedAtMs={effectiveRuntimeSyncedAtMs}
+                        />
+                      </span>
                     </span>
                   )}
                 </div>
@@ -1197,7 +1708,10 @@ export function OverviewView({
                           >
                             <span>Playing</span>
                             <span className="opacity-85">
-                              {formatSessionClock(runtime?.current_session_secs ?? 0)}
+                              <LiveSessionClock
+                                entry={runtime}
+                                runtimeSyncedAtMs={effectiveRuntimeSyncedAtMs}
+                              />
                             </span>
                           </span>
                         </>
@@ -1207,7 +1721,24 @@ export function OverviewView({
                             className="h-2 w-2 rounded-full"
                             style={{ backgroundColor: game.accent }}
                           />
-                          {morimensProfile?.profile ? (
+                          {game.id === "WutheringWaves" ? (
+                            wuwaProfile?.connected ? (
+                              <span className="flex items-baseline gap-2 min-w-0">
+                                <span className="truncate text-[var(--text-secondary)]">
+                                  {wuwaProfile.name || "Rover"}
+                                </span>
+                                {wuwaProfile.level > 0 && (
+                                  <span className="tabular-nums-ui shrink-0 text-[11px] text-[var(--text-muted)]">
+                                    UL {wuwaProfile.level}
+                                  </span>
+                                )}
+                              </span>
+                            ) : (
+                              <span className="text-[var(--text-secondary)]">
+                                Kuro Pass &amp; Convene
+                              </span>
+                            )
+                          ) : morimensProfile?.profile ? (
                             <span className="flex items-baseline gap-2 min-w-0">
                               <span className="truncate text-[var(--text-secondary)]">
                                 {morimensProfile.profile.name}
@@ -1231,10 +1762,38 @@ export function OverviewView({
                               ? ` (${formatPlaytime(runtime.today_seconds)} today)`
                               : ""
                           }`
+                        : game.id === "WutheringWaves"
+                        ? wuwaProfile?.connected && staminaInfo
+                          ? `${staminaInfo.cur}/${staminaInfo.max} Waveplates`
+                          : "Sign in via Kuro Pass"
                         : morimensProfile?.profile
                         ? `${morimensProfile.profile.collection_count.toLocaleString()} collected`
                         : "Link UID via Eremora"}
                     </div>
+                    {game.id === "WutheringWaves" && wuwaProfile?.connected && staminaInfo && (
+                      <div className="tabular-nums-ui mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                        <GameEnergyIcon
+                          gameId="WutheringWaves"
+                          className="h-3 w-3 shrink-0"
+                          style={{ color: game.accent }}
+                        />
+                        <span
+                          className={cn(
+                            "font-medium",
+                            staminaNearCap
+                              ? "text-[var(--tone-warning)]"
+                              : "text-[var(--text-secondary)]"
+                          )}
+                        >
+                          {staminaInfo.cur}/{staminaInfo.max}
+                        </span>
+                        {wuwaProfile.stored_waveplates > 0 && (
+                          <span className="text-[var(--text-subtle)]">
+                            +{wuwaProfile.stored_waveplates}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </>
                 ) : (
                   <>
@@ -1397,6 +1956,7 @@ export function OverviewView({
           endfieldNotes={endfieldNotes}
           arknightsNotes={arknightsNotes}
           morimensProfile={morimensProfile}
+          wuwaProfile={wuwaProfile}
           endgameSummary={endgameSummary}
           history={history}
           isRunning={isRunning}
@@ -1427,7 +1987,9 @@ export function OverviewView({
           arknightsNotes={arknightsNotes}
           nikkeNotes={nikkeNotes}
           morimensProfile={morimensProfile}
+          wuwaProfile={wuwaProfile}
           gameRuntime={gameRuntime}
+          runtimeSyncedAtMs={effectiveRuntimeSyncedAtMs}
           activeRunGame={activeRunGame}
           launchingGame={launchingGame}
           stoppingGame={stoppingGame}
@@ -1446,6 +2008,7 @@ export function OverviewView({
           rows={rows}
           config={config}
           gameRuntime={gameRuntime}
+          runtimeSyncedAtMs={effectiveRuntimeSyncedAtMs}
           enabledGames={enabledGames}
           launchingGame={launchingGame}
           stoppingGame={stoppingGame}
@@ -1465,15 +2028,20 @@ export function OverviewView({
           hoyolabNotes={hoyolabNotes}
           endfieldNotes={endfieldNotes}
           arknightsNotes={arknightsNotes}
+          wuwaProfile={wuwaProfile}
           enabledGames={enabledGames}
           onSelectGame={onSelectGame}
           onRefreshNotes={() => {
             if (hoyolabNotes?.connected) onRefreshHoyolab();
             if (endfieldNotes?.connected) onRefreshEndfield?.();
             if (arknightsNotes?.connected) onRefreshArknights?.();
+            if (wuwaProfile?.connected) void onSyncWuwa?.(true);
           }}
           refreshingNotes={
-            hoyolabSyncing || Boolean(endfieldSyncing) || Boolean(arknightsSyncing)
+            hoyolabSyncing ||
+            Boolean(endfieldSyncing) ||
+            Boolean(arknightsSyncing) ||
+            Boolean(wuwaSyncing)
           }
           onOpenSettings={onOpenSettings}
         />
@@ -1522,6 +2090,7 @@ export function OverviewView({
           hoyolabNotes={hoyolabNotes}
           endfieldNotes={endfieldNotes}
           arknightsNotes={arknightsNotes}
+          wuwaProfile={wuwaProfile}
           onOpenSettings={onOpenSettings}
         />
       );
@@ -1555,17 +2124,25 @@ export function OverviewView({
           notes={hoyolabNotes}
           endfieldNotes={endfieldNotes}
           arknightsNotes={arknightsNotes}
+          wuwaProfile={wuwaProfile}
           anyAccountConnected={Boolean(
             accountConnected?.hoyolab === true ||
               accountConnected?.endfield === true ||
-              accountConnected?.arknights === true
+              accountConnected?.arknights === true ||
+              accountConnected?.wuwa === true
           )}
           enabledGames={enabledGames}
-          syncing={hoyolabSyncing || Boolean(endfieldSyncing) || Boolean(arknightsSyncing)}
+          syncing={
+            hoyolabSyncing ||
+            Boolean(endfieldSyncing) ||
+            Boolean(arknightsSyncing) ||
+            Boolean(wuwaSyncing)
+          }
           onRefresh={() => {
             if (accountConnected?.hoyolab === true || hoyolabNotes?.connected) onRefreshHoyolab();
             if (accountConnected?.endfield === true || endfieldNotes?.connected) onRefreshEndfield?.();
             if (accountConnected?.arknights === true || arknightsNotes?.connected) onRefreshArknights?.();
+            if (accountConnected?.wuwa === true || wuwaProfile?.connected) void onSyncWuwa?.(true);
           }}
           onOpenSettings={onOpenSettings}
           onSelectGame={onSelectGame}
@@ -1665,6 +2242,7 @@ export function OverviewView({
           rows={rows}
           config={config}
           serverRegion={serverRegion}
+          wuwaRegion={wuwaProfile?.region ?? null}
           onServerRegionChange={onServerRegionChange}
         />
       );
@@ -1721,30 +2299,6 @@ export function OverviewView({
     }
 
     if (id === "captures") {
-      const automatedActive = activeGames.filter((g) => !g.launcherOnly);
-      const captureEntries = automatedActive.map((game) => {
-        const probe = scan?.games.find((g) => g.id === game.id);
-        const last = latestResultFor(game.id);
-        const shot = last?.screenshot_path ?? probe?.latest_screenshot ?? null;
-        const parsed =
-          parseCaptureTimestamp(shot) ??
-          parseCaptureTimestamp(history.latest?.timestamp);
-        const status: "success" | "failed" | null = last
-          ? last.status === "success"
-            ? "success"
-            : "failed"
-          : null;
-        return {
-          game,
-          shot,
-          timestamp: parsed ? formatCaptureDateTime(parsed) : null,
-          relativeTime: parsed
-            ? formatRelativeTimestamp(parsed.toISOString())
-            : null,
-          status,
-        };
-      });
-      const validCaptures = captureEntries.filter((e) => Boolean(e.shot));
       const useHorizontalStrip =
         cols >= 6 && rows === 1 && validCaptures.length > 4;
       const gridColsClass =
@@ -1905,17 +2459,7 @@ export function OverviewView({
           />
         ) : (
           <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[var(--border-subtle)] px-1.5 pr-1">
-            {history.runs.slice(0, 20).map((run, idx) => {
-              const totalSec = run.results.reduce(
-                (acc, r) => acc + (r.duration_sec ?? 0),
-                0
-              );
-              const passed = run.results.filter(
-                (r) => r.status === "success"
-              ).length;
-              const total = run.results.length;
-              const allOk = run.exit_code === 0 && passed === total;
-
+            {recentRunsSummary.map(({ run, totalSec, passed, total, allOk }, idx) => {
               return (
                 <div
                   key={`${run.timestamp ?? idx}-${idx}`}
@@ -2201,41 +2745,11 @@ export function OverviewView({
       )}
 
       {/* Live running banner */}
-      {isRunning && (
-        <div className="mt-5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <ThinkingOrb
-                variant="matrix"
-                color={
-                  activeRunGame && activeRunGame in GAMES
-                    ? GAMES[activeRunGame as GameId].accent
-                    : "#7E97B8"
-                }
-                size="md"
-              />
-              <div>
-                <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                  {activeRunGame === "All"
-                    ? "Running all configured dailies"
-                    : `Running ${
-                        activeRunGame in GAMES
-                          ? GAMES[activeRunGame as GameId].name
-                          : activeRunGame
-                      }`}
-                </div>
-                <div className="font-mono-tech mt-0.5 text-[11.5px] text-[var(--text-muted)] truncate max-w-[560px]">
-                  {logs.length > 0
-                    ? logs[logs.length - 1].line
-                    : "Launching bot process..."}
-                </div>
-              </div>
-            </div>
-            <span className="font-mono-tech text-[11.5px] text-[var(--text-subtle)]">
-              {logs.length} lines
-            </span>
-          </div>
-        </div>
+      {isRunning && activeRunGame && (
+        <OverviewLiveRunBanner
+          activeRunGame={activeRunGame}
+          fallbackLogs={logs}
+        />
       )}
 
       {/* iOS/Android-Style Fixed-Slot 6-Column Widget Grid */}
@@ -2373,6 +2887,9 @@ export function OverviewView({
                 return (
                   <div
                     key={w.id}
+                    ref={(node) => {
+                      widgetElRefs.current[w.id] = node;
+                    }}
                     data-widget-id={w.id}
                     onPointerDown={(e) => {
                       if (!editMode || e.button !== 0) return;
@@ -2385,6 +2902,8 @@ export function OverviewView({
                         id: w.id,
                         startClientX: e.clientX,
                         startClientY: e.clientY,
+                        dx: 0,
+                        dy: 0,
                         origX: w.x,
                         origY: w.y,
                         origW: w.w,
@@ -2401,9 +2920,7 @@ export function OverviewView({
                       top: `${top}px`,
                       width: `${widthPx}px`,
                       height: `${heightPx}px`,
-                      transform: isDragging
-                        ? `translate3d(${interaction.dx}px, ${interaction.dy}px, 0) scale(1.018)`
-                        : undefined,
+                      willChange: isDragging ? "transform" : undefined,
                       transition: isDragging
                         ? "box-shadow 140ms ease"
                         : "left 220ms var(--ease-drawer), top 220ms var(--ease-drawer), width 180ms var(--ease-drawer), height 180ms var(--ease-drawer), transform 180ms var(--ease-out)",
@@ -2468,6 +2985,8 @@ export function OverviewView({
                             id: w.id,
                             startClientX: e.clientX,
                             startClientY: e.clientY,
+                            dx: 0,
+                            dy: 0,
                             origX: w.x,
                             origY: w.y,
                             origW: w.w,
@@ -2525,30 +3044,34 @@ export function OverviewView({
       })()}
 
       {/* Revamped Widget Picker Modal */}
-      <WidgetPickerModal
-        open={galleryOpen}
-        onClose={() => {
-          setGalleryOpen(false);
-          setTargetSlot(null);
-        }}
-        catalog={WIDGET_CATALOG}
-        activeWidgetIds={activeWidgetIds}
-        enabledGames={enabledGames}
-        readinessMap={readinessMap}
-        targetSlot={targetSlot}
-        presets={pickerPresets}
-        onAdd={handleAddWidget}
-        onAddMultiple={handleAddMultipleWidgets}
-        onApplyPreset={handleApplyPreset}
-        renderIcon={(wid, accent) => {
-          const Icon = widgetIcon(wid);
-          return <Icon className="h-4 w-4" style={{ color: accent }} />;
-        }}
-      />
+      {galleryOpen && (
+        <Suspense fallback={null}>
+          <WidgetPickerModal
+            open={galleryOpen}
+            onClose={() => {
+              setGalleryOpen(false);
+              setTargetSlot(null);
+            }}
+            catalog={WIDGET_CATALOG}
+            activeWidgetIds={activeWidgetIds}
+            enabledGames={enabledGames}
+            readinessMap={readinessMap}
+            targetSlot={targetSlot}
+            presets={pickerPresets}
+            onAdd={handleAddWidget}
+            onAddMultiple={handleAddMultipleWidgets}
+            onApplyPreset={handleApplyPreset}
+            renderIcon={(wid, accent) => {
+              const Icon = widgetIcon(wid);
+              return <Icon className="h-4 w-4" style={{ color: accent }} />;
+            }}
+          />
+        </Suspense>
+      )}
       </div>
     </div>
   );
-}
+});
 
 /* ===========================
    GAME DETAIL VIEW
@@ -2586,15 +3109,22 @@ interface GameDetailViewProps {
   onConnectMorimens?: (uid: string) => Promise<void>;
   onDisconnectMorimens?: () => Promise<void>;
   onRefreshMorimens?: () => void;
+  wuwaStatus?: WuwaStatus | null;
+  wuwaProfile?: WuwaProfile | null;
+  wuwaSyncing?: boolean;
+  onSyncWuwa?: (force?: boolean) => Promise<void> | void;
+  onWuwaStatusChange?: (status: WuwaStatus, profile?: WuwaProfile | null) => void;
+  onDisconnectWuwa?: () => Promise<void>;
   arknightsNotes?: ArknightsNotesResponse | null;
   arknightsSyncing?: boolean;
   onRefreshArknights?: () => void;
   activeRunGame: string | null;
-  logs: RunnerLogEvent[];
+  logs?: RunnerLogEvent[];
   onRun: (target: GameId) => void;
   onLaunchGame: (target: GameId) => void;
   onStopGame?: (target: GameId) => void;
   gameRuntime?: GameRuntimeEntry | null;
+  runtimeSyncedAtMs?: number;
   isLaunchingGame?: boolean;
   isStoppingGame?: boolean;
   onStop: () => void;
@@ -2612,7 +3142,7 @@ interface GameDetailViewProps {
   onOpenSettings?: () => void;
 }
 
-export function GameDetailView({
+export const GameDetailView = memo(function GameDetailView({
   gameId,
   accountConnected = null,
   scan,
@@ -2640,6 +3170,12 @@ export function GameDetailView({
   onConnectMorimens,
   onDisconnectMorimens,
   onRefreshMorimens,
+  wuwaStatus,
+  wuwaProfile,
+  wuwaSyncing,
+  onSyncWuwa,
+  onWuwaStatusChange,
+  onDisconnectWuwa,
   arknightsNotes,
   arknightsSyncing,
   onRefreshArknights,
@@ -2649,6 +3185,7 @@ export function GameDetailView({
   onLaunchGame,
   onStopGame,
   gameRuntime,
+  runtimeSyncedAtMs,
   isLaunchingGame = false,
   isStoppingGame = false,
   onStop,
@@ -2785,6 +3322,8 @@ export function GameDetailView({
       ? Boolean(nikkeNotes?.connected)
       : gameId === "Morimens"
       ? Boolean(morimensProfile?.connected)
+      : gameId === "WutheringWaves"
+      ? Boolean(wuwaStatus?.connected || wuwaProfile?.connected)
       : gameId === "Arknights"
       ? Boolean(arknightsNotes?.connected)
       : Boolean(hoyolabNotes?.connected);
@@ -2796,6 +3335,8 @@ export function GameDetailView({
       ? Boolean(nikkeSyncing)
       : gameId === "Morimens"
       ? Boolean(morimensSyncing)
+      : gameId === "WutheringWaves"
+      ? Boolean(wuwaSyncing)
       : gameId === "Arknights"
       ? Boolean(arknightsSyncing)
       : hoyolabSyncing;
@@ -2811,6 +3352,8 @@ export function GameDetailView({
       ? () => onRefreshNikke?.()
       : gameId === "Morimens"
       ? () => onRefreshMorimens?.()
+      : gameId === "WutheringWaves"
+      ? () => void onSyncWuwa?.(true)
       : gameId === "Arknights"
       ? () => onRefreshArknights?.()
       : () => {
@@ -2828,6 +3371,8 @@ export function GameDetailView({
         ? nikkeNotes?.fetched_at?.trim()
         : gameId === "Morimens"
         ? morimensProfile?.fetched_at?.trim()
+        : gameId === "WutheringWaves"
+        ? (wuwaProfile?.fetched_at ?? wuwaStatus?.last_synced ?? "")?.trim()
         : gameId === "Arknights"
         ? arknightsNotes?.fetched_at?.trim()
         : hoyolabNotes?.fetched_at?.trim();
@@ -2848,34 +3393,45 @@ export function GameDetailView({
     endfieldNotes?.fetched_at,
     nikkeNotes?.fetched_at,
     morimensProfile?.fetched_at,
+    wuwaProfile?.fetched_at,
+    wuwaStatus?.last_synced,
     arknightsNotes?.fetched_at,
   ]);
   const probe = scan?.games.find((g) => g.id === gameId);
   const isRunningAny = activeRunGame !== null;
   const isThisRunning = activeRunGame === gameId || activeRunGame === "All";
-  const logEndRef = useRef<HTMLDivElement | null>(null);
+  const fallbackRuntimeSyncRef = useRef<number>(Date.now());
+  useEffect(() => {
+    fallbackRuntimeSyncRef.current = Date.now();
+  }, [gameRuntime]);
+  const effectiveRuntimeSyncedAtMs =
+    runtimeSyncedAtMs ?? fallbackRuntimeSyncRef.current;
 
-  const gameRuns = history.runs
-    .map((run) => {
-      const r = run.results.find((item) => item.game === gameId);
-      return r ? { run, timestamp: run.timestamp, result: r } : null;
-    })
-    .filter(
-      (x): x is { run: RunRecord; timestamp: string | null; result: GameRunResult } =>
-        x !== null
-    );
-
-  const latest =
-    history.latest?.results.find((r) => r.game === gameId) ??
-    gameRuns[0]?.result;
-
-  const gameLogs = logs.filter(
-    (l) => l.game === gameId || l.game === "All"
+  const gameRuns = useMemo(
+    () =>
+      history.runs
+        .map((run) => {
+          const r = run.results.find((item) => item.game === gameId);
+          return r ? { run, timestamp: run.timestamp, result: r } : null;
+        })
+        .filter(
+          (
+            x
+          ): x is {
+            run: RunRecord;
+            timestamp: string | null;
+            result: GameRunResult;
+          } => x !== null
+        ),
+    [history.runs, gameId]
   );
 
-  useEffect(() => {
-    logEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [gameLogs.length]);
+  const latest = useMemo(
+    () =>
+      history.latest?.results.find((r) => r.game === gameId) ??
+      gameRuns[0]?.result,
+    [history.latest, gameId, gameRuns]
+  );
 
   const latestShot = latest?.screenshot_path ?? probe?.latest_screenshot;
 
@@ -2945,7 +3501,9 @@ export function GameDetailView({
                 ) : (
                   <span className="inline-flex items-center gap-1.5 bg-[var(--tone-warning)]/12 px-2.5 py-1 text-[10.5px] font-medium text-[var(--tone-warning)]">
                     <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-warning)]" />
-                    <span>Steam launch</span>
+                    <span>
+                      {gameId === "WutheringWaves" ? "Not detected" : "Steam launch"}
+                    </span>
                   </span>
                 )
               ) : (
@@ -3010,7 +3568,10 @@ export function GameDetailView({
                   <ThinkingOrb variant="braille" color={meta.accent} />
                   <span>Running</span>
                   <span className="opacity-85">
-                    {formatSessionClock(gameRuntime.current_session_secs)}
+                    <LiveSessionClock
+                      entry={gameRuntime}
+                      runtimeSyncedAtMs={effectiveRuntimeSyncedAtMs}
+                    />
                   </span>
                 </span>
               </>
@@ -3041,6 +3602,53 @@ export function GameDetailView({
                 <span>{isLaunchingGame ? "Launching..." : "Play"}</span>
               </button>
             )}
+
+            {gameId === "WutheringWaves" &&
+              wuwaProfile?.connected &&
+              (() => {
+                const live = computeWuwaWaveplatesLive(wuwaProfile);
+                const isNearCap = live.cur >= 200 || live.cur >= live.max;
+                return (
+                  <span
+                    className="tabular-nums-ui inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/85 px-3 text-[12px] font-medium text-[var(--text-secondary)]"
+                    title={
+                      live.recoverySec <= 0
+                        ? "Waveplates capped"
+                        : `Full in ${formatEtaShort(live.recoverySec)}`
+                    }
+                  >
+                    <GameEnergyIcon
+                      gameId="WutheringWaves"
+                      className="h-3.5 w-3.5 shrink-0"
+                      style={{ color: meta.accent }}
+                    />
+                    <span
+                      className={cn(
+                        "font-semibold",
+                        isNearCap
+                          ? "text-[var(--tone-warning)]"
+                          : "text-[var(--text-primary)]"
+                      )}
+                    >
+                      {live.cur}/{live.max}
+                    </span>
+                    <span className="text-[11px] text-[var(--text-muted)]">
+                      Waveplates
+                    </span>
+                    {wuwaProfile.stored_waveplates > 0 && (
+                      <span
+                        className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                        style={{
+                          backgroundColor: `${meta.accent}1f`,
+                          color: meta.accent,
+                        }}
+                      >
+                        +{wuwaProfile.stored_waveplates}
+                      </span>
+                    )}
+                  </span>
+                );
+              })()}
 
             {!meta.launcherOnly && (
               <>
@@ -3127,17 +3735,11 @@ export function GameDetailView({
           }
           onChange={setActiveTab}
           options={
-            meta.launcherOnly
-              ? [
-                  { id: "overview", label: "Overview" },
-                  { id: "game_settings", label: "Game" },
-                ]
-              : [
-                  { id: "overview", label: "Overview" },
-                  { id: "profile", label: "Profile" },
-                  { id: "settings", label: "Config" },
-                  { id: "game_settings", label: "Game" },
-                ]
+            gameId === "WutheringWaves"
+              ? WUWA_TABS
+              : meta.launcherOnly
+              ? LAUNCHER_ONLY_TABS
+              : GAME_DETAIL_TABS
           }
         />
 
@@ -3187,39 +3789,83 @@ export function GameDetailView({
 
       {!meta.launcherOnly && activeTab === "profile" ? (
         <ProfileTabPanel tabKey={`${gameId}-profile`} direction={tabDirection}>
-          <GameProfileTab
-            gameId={gameId}
-            endgameModes={endgameSummary?.modes ?? []}
-            refreshNonce={profileRefreshNonce}
-            onOpenSettings={onOpenSettings}
-            onSyncStateChange={(syncing, syncedAt) => {
-              setProfileSyncing(syncing);
-              if (syncedAt) setProfileSyncedAt(syncedAt);
-            }}
-          />
+          <Suspense fallback={<LazySectionFallback heightClass="mt-4 h-72" />}>
+            <GameProfileTab
+              gameId={gameId}
+              endgameModes={endgameSummary?.modes ?? []}
+              refreshNonce={profileRefreshNonce}
+              onOpenSettings={onOpenSettings}
+              onSyncStateChange={(syncing, syncedAt) => {
+                setProfileSyncing(syncing);
+                if (syncedAt) setProfileSyncedAt(syncedAt);
+              }}
+            />
+          </Suspense>
         </ProfileTabPanel>
       ) : !meta.launcherOnly && activeTab === "settings" ? (
         <ProfileTabPanel tabKey={`${gameId}-settings`} direction={tabDirection}>
-          <GameSettingsTab gameId={gameId} />
+          <Suspense fallback={<LazySectionFallback heightClass="mt-4 h-64" />}>
+            <GameSettingsTab gameId={gameId} />
+          </Suspense>
         </ProfileTabPanel>
       ) : activeTab === "game_settings" ? (
         <ProfileTabPanel tabKey={`${gameId}-game`} direction={tabDirection}>
-          <InGameSettingsTab gameId={gameId} />
+          {gameId === "WutheringWaves" && (
+            <div className="mt-4 surface-strip flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-[12px]">
+              <div className="min-w-0">
+                <div className="font-medium text-[var(--text-primary)]">
+                  Wuthering Waves executable path
+                </div>
+                <div className="font-mono-tech mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
+                  {probe?.game_exe || "Not detected — configure Wuthering Waves.exe in Settings → Games & Paths"}
+                </div>
+              </div>
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="btn-press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                >
+                  <span>Configure path</span>
+                  <ArrowUpRight className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )}
+          <Suspense fallback={<LazySectionFallback heightClass="mt-4 h-64" />}>
+            <InGameSettingsTab gameId={gameId} />
+          </Suspense>
         </ProfileTabPanel>
       ) : gameId === "Morimens" ? (
         <ProfileTabPanel tabKey="morimens-overview" direction={tabDirection}>
-          <MorimensProfileView
-            notes={morimensProfile ?? null}
-            accountConnected={accountConnected}
-            syncing={Boolean(morimensSyncing)}
-            onConnectUid={async (uid) => {
-              if (onConnectMorimens) await onConnectMorimens(uid);
-            }}
-            onDisconnect={async () => {
-              if (onDisconnectMorimens) await onDisconnectMorimens();
-            }}
-            onRefresh={() => onRefreshMorimens?.()}
-          />
+          <Suspense fallback={<LazySectionFallback heightClass="mt-4 h-72" />}>
+            <MorimensProfileView
+              notes={morimensProfile ?? null}
+              accountConnected={accountConnected}
+              syncing={Boolean(morimensSyncing)}
+              onConnectUid={async (uid) => {
+                if (onConnectMorimens) await onConnectMorimens(uid);
+              }}
+              onDisconnect={async () => {
+                if (onDisconnectMorimens) await onDisconnectMorimens();
+              }}
+              onRefresh={() => onRefreshMorimens?.()}
+            />
+          </Suspense>
+        </ProfileTabPanel>
+      ) : gameId === "WutheringWaves" ? (
+        <ProfileTabPanel tabKey="wuwa-overview" direction={tabDirection}>
+          <Suspense fallback={<LazySectionFallback heightClass="mt-4 h-72" />}>
+            <WuwaProfileView
+              status={wuwaStatus ?? null}
+              profile={wuwaProfile ?? null}
+              syncing={Boolean(wuwaSyncing)}
+              onStatusChange={onWuwaStatusChange}
+              onRefresh={() => onSyncWuwa?.(true)}
+              onDisconnect={onDisconnectWuwa}
+              onOpenSettings={onOpenSettings}
+            />
+          </Suspense>
         </ProfileTabPanel>
       ) : (
         <ProfileTabPanel tabKey={`${gameId}-overview`} direction={tabDirection}>
@@ -3266,44 +3912,13 @@ export function GameDetailView({
             }}
           />
 
-          {/* Live console when running or logs present */}
-      {(isThisRunning || gameLogs.length > 0) && (
-        <section className="mt-5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
-          <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-2.5">
-            <div className="flex items-center gap-2 text-[12.5px] text-[var(--text-secondary)]">
-              {isThisRunning ? (
-                <ThinkingOrb variant="matrix" color={meta.accent} size="sm" />
-              ) : (
-                <Terminal className="h-3.5 w-3.5 text-[var(--text-subtle)]" />
-              )}
-              <span>{isThisRunning ? "Live output" : "Last session output"}</span>
-            </div>
-            <span className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
-              {gameLogs.length} lines
-            </span>
-          </div>
-          <div className="font-mono-tech max-h-[200px] overflow-y-auto p-3.5 text-[11.5px] leading-relaxed text-[var(--text-secondary)] select-text">
-            {gameLogs.length === 0 ? (
-              <span className="text-[var(--text-subtle)]">
-                Waiting for bot output...
-              </span>
-            ) : (
-              gameLogs.slice(-80).map((entry, i) => (
-                <div
-                  key={i}
-                  className={cn(
-                    "whitespace-pre-wrap break-words",
-                    entry.stream === "stderr" ? "text-[var(--tone-error)]" : ""
-                  )}
-                >
-                  {entry.line}
-                </div>
-              ))
-            )}
-            <div ref={logEndRef} />
-          </div>
-        </section>
-      )}
+          {/* Live console when running or logs present (isolated subscriber to useLiveLogs) */}
+          <GameDetailLiveLogCard
+            gameId={gameId}
+            isThisRunning={isThisRunning}
+            accent={meta.accent}
+            fallbackLogs={logs}
+          />
 
       {/* Two-column details: Latest screenshot + Recent runs */}
       <div className="mt-5 grid grid-cols-1 lg:grid-cols-5 gap-4 pb-4">
@@ -3421,7 +4036,7 @@ export function GameDetailView({
       )}
     </div>
   );
-}
+});
 
 /* ===========================
    SETTINGS VIEW
@@ -3595,6 +4210,11 @@ interface SettingsViewProps {
   onConnectMorimens: (uid: string) => Promise<void>;
   onDisconnectMorimens: () => Promise<void>;
   onRefreshMorimens: () => void;
+  wuwaStatus: WuwaStatus | null;
+  wuwaSyncing: boolean;
+  onWuwaStatusChange: (status: WuwaStatus, profile?: WuwaProfile | null) => void;
+  onDisconnectWuwa: () => Promise<void>;
+  onSyncWuwa: (force?: boolean) => Promise<void> | void;
   arknightsStatus: ArknightsStatus | null;
   arknightsSyncing: boolean;
   onSendArknightsCode: (email: string, server: string) => Promise<void>;
@@ -3646,6 +4266,11 @@ export function SettingsView({
   onConnectMorimens,
   onDisconnectMorimens,
   onRefreshMorimens,
+  wuwaStatus,
+  wuwaSyncing,
+  onWuwaStatusChange,
+  onDisconnectWuwa,
+  onSyncWuwa,
   arknightsStatus,
   arknightsSyncing,
   onSendArknightsCode,
@@ -3936,6 +4561,9 @@ export function SettingsView({
   const showMorimensSection = matches(
     "morimens eremora uid keeper awakener d-zone phantasmal dive profile account sync"
   );
+  const showWuwaSection = matches(
+    "wuthering waves wuwa kuro pass rover waveplates crystal solvent pioneer podcast convene solaris profile account sync"
+  );
   const showArknightsSection = matches(
     "arknights yostar passport sanity doctor recruitment orundum lmd drones email code token sync"
   );
@@ -3992,6 +4620,7 @@ export function SettingsView({
     showSkportSection ||
     showBlablalinkSection ||
     showMorimensSection ||
+    showWuwaSection ||
     showArknightsSection ||
     showWebhookSection ||
     showDiscordRpcSection ||
@@ -4114,14 +4743,23 @@ export function SettingsView({
       }
       const listRect = listEl.getBoundingClientRect();
       const btnRect = btn.getBoundingClientRect();
+      const nextTop = btnRect.top - listRect.top;
+      const nextHeight = btnRect.height;
       const shouldAnimate = hasMeasuredRailPillRef.current;
       hasMeasuredRailPillRef.current = true;
-      setRailPill({
-        top: btnRect.top - listRect.top,
-        height: btnRect.height,
-        visible: true,
-        animate: shouldAnimate,
-      });
+      setRailPill((prev) =>
+        prev.top === nextTop &&
+        prev.height === nextHeight &&
+        prev.visible &&
+        prev.animate === shouldAnimate
+          ? prev
+          : {
+              top: nextTop,
+              height: nextHeight,
+              visible: true,
+              animate: shouldAnimate,
+            }
+      );
     };
 
     updateRailPill();
@@ -4316,10 +4954,7 @@ export function SettingsView({
                       variant="primary"
                       value={prefs.windowSize}
                       onChange={onChangeWindowSize}
-                      options={[
-                        { id: "default", label: "Default · 1180×760" },
-                        { id: "small", label: "Small · 940×620", badge: "Alpha" },
-                      ]}
+                      options={WINDOW_SIZE_OPTIONS}
                     />
                   </div>
                   <p className="mt-2 text-[11.5px] text-[var(--text-subtle)]">
@@ -4377,10 +5012,7 @@ export function SettingsView({
                     variant="primary"
                     value={prefs.notificationDelivery}
                     onChange={(v) => onChangePrefs({ notificationDelivery: v })}
-                    options={[
-                      { id: "tray", label: "Quiet Tray" },
-                      { id: "toast", label: "Pop-up Toasts" },
-                    ]}
+                    options={NOTIF_DELIVERY_OPTIONS}
                   />
                 </div>
               )}
@@ -4402,10 +5034,7 @@ export function SettingsView({
                       variant="primary"
                       value={prefs.botUpdateMethod}
                       onChange={(v) => onChangePrefs({ botUpdateMethod: v })}
-                      options={[
-                        { id: "silent", label: "Git / GitHub (Silent)" },
-                        { id: "launcher", label: "Bot updater" },
-                      ]}
+                      options={BOT_UPDATE_METHOD_OPTIONS}
                     />
                   </div>
                   <div
@@ -4428,11 +5057,7 @@ export function SettingsView({
                             variant="primary"
                             value={prefs.botUpdateMirror}
                             onChange={(v) => onChangePrefs({ botUpdateMirror: v })}
-                            options={[
-                              { id: "github", label: "GitHub" },
-                              { id: "ghproxy", label: "Cloudflare Proxy" },
-                              { id: "custom", label: "Custom" },
-                            ]}
+                            options={BOT_UPDATE_MIRROR_OPTIONS}
                           />
                         </div>
                         <div
@@ -4502,6 +5127,7 @@ export function SettingsView({
               showArknightsSection ||
               showBlablalinkSection ||
               showMorimensSection ||
+              showWuwaSection ||
               matches("privacy local token cookie password security data server")
           ) && (
             <div className="surface-strip flex items-start gap-3 rounded-xl px-4 py-3.5">
@@ -4540,15 +5166,17 @@ export function SettingsView({
             />
           )}
           {visible("accounts", showArknightsSection) && (
-            <ArknightsConnectCard
-              status={arknightsStatus}
-              syncing={arknightsSyncing}
-              onSendCode={onSendArknightsCode}
-              onVerifyCode={onVerifyArknightsCode}
-              onSaveToken={onSaveArknightsToken}
-              onDisconnect={onDisconnectArknights}
-              onRefreshNotes={onRefreshArknights}
-            />
+            <Suspense fallback={<LazySectionFallback heightClass="h-36" />}>
+              <ArknightsConnectCard
+                status={arknightsStatus}
+                syncing={arknightsSyncing}
+                onSendCode={onSendArknightsCode}
+                onVerifyCode={onVerifyArknightsCode}
+                onSaveToken={onSaveArknightsToken}
+                onDisconnect={onDisconnectArknights}
+                onRefreshNotes={onRefreshArknights}
+              />
+            </Suspense>
           )}
           {visible("accounts", showBlablalinkSection) && (
             <BlablalinkConnectCard
@@ -4560,21 +5188,38 @@ export function SettingsView({
             />
           )}
           {visible("accounts", showMorimensSection) && (
-            <MorimensConnectCard
-              status={morimensStatus}
-              syncing={morimensSyncing}
-              onConnect={onConnectMorimens}
-              onDisconnect={onDisconnectMorimens}
-              onRefresh={onRefreshMorimens}
-            />
+            <Suspense fallback={<LazySectionFallback heightClass="h-32" />}>
+              <MorimensConnectCard
+                status={morimensStatus}
+                syncing={morimensSyncing}
+                onConnect={onConnectMorimens}
+                onDisconnect={onDisconnectMorimens}
+                onRefresh={onRefreshMorimens}
+              />
+            </Suspense>
+          )}
+          {visible("accounts", showWuwaSection) && (
+            <Suspense fallback={<LazySectionFallback heightClass="h-36" />}>
+              <WuwaConnectCard
+                status={wuwaStatus}
+                syncing={wuwaSyncing}
+                onStatusChange={onWuwaStatusChange}
+                onDisconnect={onDisconnectWuwa}
+                onRefresh={() => void onSyncWuwa(true)}
+              />
+            </Suspense>
           )}
 
           {/* Discord & Alerts */}
-          {visible("discord", showWebhookSection) && <DiscordWebhookCard />}
+          {visible("discord", showWebhookSection) && (
+            <Suspense fallback={<LazySectionFallback heightClass="h-44" />}>
+              <DiscordWebhookCard />
+            </Suspense>
+          )}
           {visible(
             "discord",
             matches(
-              "stamina sanity overcap alerts resin trailblaze battery discord threshold notify"
+              "stamina sanity overcap alerts resin trailblaze battery waveplates discord threshold notify"
             )
           ) && (
             <section className="surface-card rounded-xl overflow-hidden">
@@ -4584,7 +5229,7 @@ export function SettingsView({
                   <span>Stamina &amp; Sanity overcap alerts</span>
                 </h2>
                 <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-                  Notify you once per cap cycle when Resin, Trailblaze Power, Battery Charge, or Sanity approaches full.
+                  Notify you once per cap cycle when Resin, Trailblaze Power, Battery Charge, Sanity, or Waveplates approaches full.
                 </p>
               </div>
               <div className="divide-y divide-[var(--border-subtle)]">
@@ -4619,13 +5264,7 @@ export function SettingsView({
                     onChange={(v) =>
                       onChangePrefs({ staminaAlertThresholdPct: Number(v) })
                     }
-                    options={[
-                      { id: "80", label: "80%" },
-                      { id: "85", label: "85%" },
-                      { id: "90", label: "90%" },
-                      { id: "95", label: "95%" },
-                      { id: "100", label: "Full" },
-                    ]}
+                    options={STAMINA_THRESHOLD_OPTIONS}
                   />
                 </div>
                 <SettingSwitchRow
@@ -4690,11 +5329,7 @@ export function SettingsView({
                     onChange={(v) =>
                       onChangePrefs({ endgameAlertHours: Number(v) })
                     }
-                    options={[
-                      { id: "12", label: "12 hours" },
-                      { id: "24", label: "24 hours" },
-                      { id: "48", label: "48 hours" },
-                    ]}
+                    options={ENDGAME_ALERT_HOURS_OPTIONS}
                   />
                 </div>
                 <SettingSwitchRow
@@ -4768,14 +5403,18 @@ export function SettingsView({
               >
                 <div>
                   <div className="border-t border-[var(--border-subtle)] px-5 py-4 bg-[var(--bg-canvas)]/25 space-y-3">
-                    <DiscordRpcPreview
-                      enabled={prefs.discordRpcEnabled}
-                      showGame={prefs.discordRpcShowGame}
-                      showAccountDetails={prefs.discordRpcShowAccountDetails}
-                      showIdle={prefs.discordRpcShowIdle}
-                    />
+                    {prefs.discordRpcEnabled && (
+                      <Suspense fallback={<LazySectionFallback heightClass="h-28" />}>
+                        <DiscordRpcPreview
+                          enabled={prefs.discordRpcEnabled}
+                          showGame={prefs.discordRpcShowGame}
+                          showAccountDetails={prefs.discordRpcShowAccountDetails}
+                          showIdle={prefs.discordRpcShowIdle}
+                        />
+                      </Suspense>
+                    )}
                     <div className="text-[11.5px] text-[var(--text-muted)]">
-                      Supports all 7 games (Genshin, Star Rail, ZZZ, Endfield, Arknights, NIKKE, Morimens) &mdash; shows active game &amp; bot status automatically whenever Discord is open on this PC.
+                      Supports all 8 games (Genshin, Star Rail, ZZZ, Endfield, Arknights, NIKKE, Morimens, Wuthering Waves) &mdash; shows active game &amp; bot status automatically whenever Discord is open on this PC.
                     </div>
                   </div>
                 </div>
@@ -4784,7 +5423,11 @@ export function SettingsView({
           )}
 
           {/* Remote Access */}
-          {visible("remote", showRemoteAccessSection) && <RemoteAccessCard />}
+          {visible("remote", showRemoteAccessSection) && (
+            <Suspense fallback={<LazySectionFallback heightClass="h-36" />}>
+              <RemoteAccessCard />
+            </Suspense>
+          )}
 
           {/* Games & Paths */}
           {visible("games_paths", showGamesSection) && (
@@ -4865,7 +5508,9 @@ export function SettingsView({
             </section>
           )}
           {visible("games_paths", showPathsSection) && (
-            <PathsAndSetupCard onPathsChanged={onRefreshScan} />
+            <Suspense fallback={<LazySectionFallback heightClass="h-44" />}>
+              <PathsAndSetupCard onPathsChanged={onRefreshScan} />
+            </Suspense>
           )}
 
           {/* Schedule */}
@@ -4894,11 +5539,7 @@ export function SettingsView({
                 variant="primary"
                 value={mode}
                 onChange={setMode}
-                options={[
-                  { id: "daily", label: "Every day" },
-                  { id: "logon", label: "At sign-in" },
-                  { id: "manual", label: "Manual only" },
-                ]}
+                options={SCHEDULE_MODE_OPTIONS}
               />
 
               <div className="collapsible-grid" data-open={mode === "daily"}>

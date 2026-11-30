@@ -28,6 +28,9 @@ use crate::{
         NikkeCharacterDetailResponse, NikkeProfileResponse,
     },
     ui_state::{self, RemoteAccessStatus},
+    wuwa_api::{
+        self, WuwaConveneSummary, WuwaGeetestResult, WuwaLoginResponse, WuwaProfile, WuwaStatus,
+    },
     CoreServices,
 };
 use serde_json::Value;
@@ -67,8 +70,10 @@ pub async fn read_bot_log(game: String) -> Result<LogFileContent, String> {
 }
 
 #[tauri::command]
-pub fn open_automation_folder() -> Result<(), String> {
-    runner::open_automation_folder_sync()
+pub async fn open_automation_folder() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(runner::open_automation_folder_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -132,13 +137,21 @@ pub fn get_runner_status(core: State<'_, CoreServices>) -> Option<ActiveRun> {
 }
 
 #[tauri::command]
-pub fn run_dailies(core: State<'_, CoreServices>, game: String) -> Result<ActiveRun, String> {
-    runner::start_run_internal(core.events.clone(), Arc::clone(&core.runner.active), game)
+pub async fn run_dailies(core: State<'_, CoreServices>, game: String) -> Result<ActiveRun, String> {
+    let events = core.events.clone();
+    let active = Arc::clone(&core.runner.active);
+    tauri::async_runtime::spawn_blocking(move || runner::start_run_internal(events, active, game))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn stop_dailies(core: State<'_, CoreServices>) -> Result<(), String> {
-    runner::stop_dailies_internal(&core.events, &core.runner.active)
+pub async fn stop_dailies(core: State<'_, CoreServices>) -> Result<(), String> {
+    let events = core.events.clone();
+    let active = Arc::clone(&core.runner.active);
+    tauri::async_runtime::spawn_blocking(move || runner::stop_dailies_internal(&events, &active))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -766,21 +779,29 @@ pub async fn sync_routine_schedule(routine_id: String) -> Result<RoutineSchedule
 }
 
 #[tauri::command]
-pub fn run_routine(
+pub async fn run_routine(
     core: State<'_, CoreServices>,
     routine_id: String,
 ) -> Result<ActiveRoutineRun, String> {
-    routines::start_routine_internal(
-        core.events.clone(),
-        &core.routines,
-        &core.runner,
-        routine_id,
-    )
+    let events = core.events.clone();
+    let routines_state = Arc::clone(&core.routines);
+    let runner_state = Arc::clone(&core.runner);
+    tauri::async_runtime::spawn_blocking(move || {
+        routines::start_routine_internal(events, &routines_state, &runner_state, routine_id)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn stop_routine(core: State<'_, CoreServices>) -> Result<(), String> {
-    routines::stop_routine_internal(&core.routines, &core.runner)
+pub async fn stop_routine(core: State<'_, CoreServices>) -> Result<(), String> {
+    let routines_state = Arc::clone(&core.routines);
+    let runner_state = Arc::clone(&core.runner);
+    tauri::async_runtime::spawn_blocking(move || {
+        routines::stop_routine_internal(&routines_state, &runner_state)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -840,6 +861,71 @@ pub async fn fetch_morimens_profile() -> Result<MorimensNotesResponse, String> {
     tauri::async_runtime::spawn_blocking(morimens_api::fetch_morimens_profile_sync)
         .await
         .map_err(|e| format!("Task failed: {e}"))
+}
+
+/* ===========================
+   WUTHERING WAVES (KURO LAUNCHER API & CONVENE PITY)
+=========================== */
+
+#[tauri::command]
+pub async fn get_wuwa_status() -> Result<WuwaStatus, String> {
+    tauri::async_runtime::spawn_blocking(wuwa_api::get_wuwa_status_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn wuwa_login(
+    email: String,
+    password: String,
+    region: Option<String>,
+    geetest: Option<WuwaGeetestResult>,
+) -> Result<WuwaLoginResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        wuwa_api::wuwa_login_sync(email, password, region, geetest)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn open_wuwa_geetest(
+    app: tauri::AppHandle,
+    lang: Option<String>,
+) -> Result<WuwaGeetestResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::browser_login::open_wuwa_geetest_blocking(app, lang)
+    })
+    .await
+    .map_err(|e| format!("Verification task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn fetch_wuwa_profile(force_refresh: Option<bool>) -> Result<WuwaProfile, String> {
+    tauri::async_runtime::spawn_blocking(move || wuwa_api::fetch_wuwa_profile_sync(force_refresh))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn sync_wuwa_convene(manual_url: Option<String>) -> Result<WuwaConveneSummary, String> {
+    tauri::async_runtime::spawn_blocking(move || wuwa_api::sync_wuwa_convene_sync(manual_url))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_wuwa_convene_cache() -> Result<Option<WuwaConveneSummary>, String> {
+    tauri::async_runtime::spawn_blocking(wuwa_api::get_wuwa_convene_cache_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn disconnect_wuwa() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(wuwa_api::disconnect_wuwa_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
 }
 
 /* ===========================

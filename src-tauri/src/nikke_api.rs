@@ -2,10 +2,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::runner::hidden_cmd;
+const CATALOG_TTL_SECS: i64 = 7 * 86400;
+const CATALOG_RETRY_COOLDOWN_SECS: u64 = 600;
 
 const BLABLA_PLAYER_INFO_URL: &str =
     "https://api.blablalink.com/api/ugc/direct/standalonesite/User/GetUserGamePlayerInfo";
@@ -135,21 +137,37 @@ pub(crate) fn blablalink_ingame_resource_url(rel_path: &str) -> String {
     format!("https://sg-tools-cdn.blablalink.com/{}", out_parts.join("/"))
 }
 
+fn file_modified_unix_secs(path: &Path) -> Option<i64> {
+    fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs() as i64)
+}
+
+#[derive(Default)]
+struct AvatarMapCacheState {
+    map: Option<Arc<HashMap<i64, (i64, i64)>>>,
+    loaded_at: i64,
+    last_fetch_attempt: Option<Instant>,
+}
+
+static AVATAR_MAP_CACHE: OnceLock<RwLock<AvatarMapCacheState>> = OnceLock::new();
+
 fn fetch_avatar_map_from_cdn() -> HashMap<i64, (i64, i64)> {
     let url = blablalink_ingame_resource_url("character/character_avatar_map.json");
-    let Ok(res) = hidden_cmd("curl.exe")
-        .args(["-sSL", "--max-time", "12", &url])
-        .output()
-    else {
+    let Ok(resp) = crate::http_client::get(&url, &[], 12) else {
         return HashMap::new();
     };
-    if !res.status.success() {
+    if !resp.is_success() {
         return HashMap::new();
     }
-    let Ok(Value::Array(arr)) = serde_json::from_slice::<Value>(&res.stdout) else {
+    let Ok(Value::Array(arr)) = serde_json::from_slice::<Value>(&resp.body) else {
         return HashMap::new();
     };
-    let mut map: HashMap<i64, (i64, i64)> = HashMap::new();
+    let mut map: HashMap<i64, (i64, i64)> = HashMap::with_capacity(arr.len());
     for item in arr {
         let id = json_i64(item.get("id"));
         let resource_id = json_i64(item.get("resource_id"));
@@ -160,42 +178,111 @@ fn fetch_avatar_map_from_cdn() -> HashMap<i64, (i64, i64)> {
     }
     if !map.is_empty() {
         let cache = avatar_cache_path();
-        if let Some(parent) = cache.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         let string_keyed: HashMap<String, (i64, i64)> =
             map.iter().map(|(k, &v)| (k.to_string(), v)).collect();
         if let Ok(text) = serde_json::to_string(&string_keyed) {
-            let _ = fs::write(&cache, text);
+            let _ = crate::http_client::atomic_write(&cache, text.as_bytes());
         }
     }
     map
 }
 
-fn load_cached_avatar_map() -> HashMap<i64, (i64, i64)> {
+fn load_cached_avatar_map_from_disk() -> Option<(HashMap<i64, (i64, i64)>, i64)> {
     let cache = avatar_cache_path();
-    let Ok(raw) = fs::read_to_string(&cache) else {
-        return HashMap::new();
-    };
-    let Ok(parsed) = serde_json::from_str::<HashMap<String, (i64, i64)>>(&raw) else {
-        return HashMap::new();
-    };
-    parsed
+    let mtime = file_modified_unix_secs(&cache).unwrap_or(0);
+    let raw = fs::read_to_string(&cache).ok()?;
+    let parsed = serde_json::from_str::<HashMap<String, (i64, i64)>>(&raw).ok()?;
+    if parsed.is_empty() {
+        return None;
+    }
+    let map = parsed
         .into_iter()
         .filter_map(|(k, v)| k.parse::<i64>().ok().map(|id| (id, v)))
-        .collect()
+        .collect();
+    Some((map, mtime))
+}
+
+fn get_avatar_map(require_id: i64) -> Arc<HashMap<i64, (i64, i64)>> {
+    let now = now_unix_secs() as i64;
+    let lock = AVATAR_MAP_CACHE.get_or_init(|| RwLock::new(AvatarMapCacheState::default()));
+
+    // Fast path: check in-memory Arc cache
+    if let Ok(guard) = lock.read() {
+        if let Some(ref map) = guard.map {
+            let fresh = now - guard.loaded_at < CATALOG_TTL_SECS;
+            if fresh {
+                if map.contains_key(&require_id) {
+                    return Arc::clone(map);
+                }
+                // Negative-cache / retry cooldown guard: do not re-download on missing IDs
+                if guard
+                    .last_fetch_attempt
+                    .is_some_and(|t| t.elapsed().as_secs() < CATALOG_RETRY_COOLDOWN_SECS)
+                {
+                    return Arc::clone(map);
+                }
+            }
+        }
+    }
+
+    // Try loading disk cache into memory if not yet populated
+    if let Ok(mut guard) = lock.write() {
+        if guard.map.is_none() {
+            if let Some((disk_map, mtime)) = load_cached_avatar_map_from_disk() {
+                let arc = Arc::new(disk_map);
+                guard.loaded_at = mtime;
+                guard.map = Some(Arc::clone(&arc));
+                if now - mtime < CATALOG_TTL_SECS && arc.contains_key(&require_id) {
+                    return arc;
+                }
+            }
+        } else if let Some(ref map) = guard.map {
+            if now - guard.loaded_at < CATALOG_TTL_SECS
+                && (map.contains_key(&require_id)
+                    || guard
+                        .last_fetch_attempt
+                        .is_some_and(|t| t.elapsed().as_secs() < CATALOG_RETRY_COOLDOWN_SECS))
+            {
+                return Arc::clone(map);
+            }
+        }
+
+        // Respect retry cooldown before hitting CDN
+        if guard
+            .last_fetch_attempt
+            .is_some_and(|t| t.elapsed().as_secs() < CATALOG_RETRY_COOLDOWN_SECS)
+        {
+            return guard
+                .map
+                .as_ref()
+                .map(Arc::clone)
+                .unwrap_or_else(|| Arc::new(HashMap::new()));
+        }
+        guard.last_fetch_attempt = Some(Instant::now());
+    }
+
+    let fresh = fetch_avatar_map_from_cdn();
+    if let Ok(mut guard) = lock.write() {
+        guard.last_fetch_attempt = Some(Instant::now());
+        if !fresh.is_empty() {
+            let arc = Arc::new(fresh);
+            guard.map = Some(Arc::clone(&arc));
+            guard.loaded_at = now;
+            return arc;
+        }
+        if let Some(ref existing) = guard.map {
+            return Arc::clone(existing);
+        }
+    }
+    Arc::new(fresh)
 }
 
 fn resolve_ingame_icon_url(icon_id: i64) -> Option<String> {
     if icon_id <= 0 {
         return None;
     }
-    let cached = load_cached_avatar_map();
-    let entry = cached.get(&icon_id).copied().or_else(|| {
-        let fresh = fetch_avatar_map_from_cdn();
-        fresh.get(&icon_id).copied()
-    })?;
-    let (resource_id, costume_index) = entry;
+    let map = get_avatar_map(icon_id);
+    let (resource_id, costume_index) = map.get(&icon_id).copied()?;
     let rel = format!("character/si/si_c{resource_id:03}_{costume_index:02}_s.webp");
     Some(blablalink_ingame_resource_url(&rel))
 }
@@ -210,12 +297,10 @@ fn load_stored() -> StoredNikke {
 
 fn save_stored(data: &StoredNikke) -> Result<(), String> {
     let path = config_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Could not create config dir: {e}"))?;
-    }
     let text = serde_json::to_string_pretty(data)
         .map_err(|e| format!("Failed to serialize BlaBlaLink config: {e}"))?;
-    fs::write(path, text).map_err(|e| format!("Failed to write BlaBlaLink config: {e}"))
+    crate::http_client::atomic_write(&path, text.as_bytes())
+        .map_err(|e| format!("Failed to write BlaBlaLink config: {e}"))
 }
 
 fn now_unix_secs() -> u64 {
@@ -290,62 +375,49 @@ fn api_ok(val: &Value) -> bool {
 
 fn post_blablalink(url: &str, cookie: &str, body: &Value) -> Result<Value, String> {
     let body_str = body.to_string();
-    let out = hidden_cmd("curl.exe")
-        .args([
-            "-sS",
-            "--max-time",
-            "15",
-            "-X",
-            "POST",
-            "-H",
-            "Content-Type: application/json",
-            "-H",
-            "Accept: application/json",
-            "-H",
-            "Origin: https://www.blablalink.com",
-            "-H",
-            "Referer: https://www.blablalink.com/",
-            "-H",
-            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-            "-H",
-            &format!("Cookie: {cookie}"),
-            "--data-raw",
-            &body_str,
-            url,
-        ])
-        .output()
-        .map_err(|e| format!("Failed to reach BlaBlaLink API: {e}"))?;
+    let resp = crate::http_client::post_json(
+        url,
+        &[
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+            ("Origin", "https://www.blablalink.com"),
+            ("Referer", "https://www.blablalink.com/"),
+            (
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            ),
+            ("Cookie", cookie),
+        ],
+        &body_str,
+        15,
+    )
+    .map_err(|e| format!("BlaBlaLink network error: {e}"))?;
 
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            "Network error contacting BlaBlaLink.".to_string()
-        } else {
-            format!("BlaBlaLink network error: {stderr}")
-        });
-    }
-
-    let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if raw.is_empty() {
+    if resp.body.is_empty() {
         return Err("Empty response from BlaBlaLink API.".to_string());
     }
 
-    serde_json::from_str::<Value>(&raw)
+    serde_json::from_slice::<Value>(&resp.body)
         .map_err(|e| format!("Unexpected response from BlaBlaLink: {e}"))
 }
 
 fn post_blablalink_retry(url: &str, cookie: &str, body: &Value, attempts: usize) -> Option<Value> {
-    let max_tries = attempts.max(1);
+    let max_tries = attempts.clamp(1, 2);
     let mut last: Option<Value> = None;
     for attempt in 0..max_tries {
         if attempt > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(450 * attempt as u64));
+            std::thread::sleep(std::time::Duration::from_millis(250));
         }
         if let Ok(v) = post_blablalink(url, cookie, body) {
             if api_ok(&v) {
                 return Some(v);
             }
+            let code = api_code(&v);
             last = Some(v);
+            // Do not waste retries on auth/invalid-cookie failures
+            if matches!(code.as_str(), "401" | "403" | "10001" | "-100" | "1000101") {
+                break;
+            }
         }
     }
     last
@@ -463,39 +535,90 @@ fn collect_stage_map(node: &Value, out: &mut HashMap<String, String>) {
     }
 }
 
-fn load_or_fetch_stage_map() -> HashMap<String, String> {
-    let cache = stage_cache_path();
-    if let Ok(raw) = fs::read_to_string(&cache) {
-        if let Ok(parsed) = serde_json::from_str::<HashMap<String, String>>(&raw) {
-            if !parsed.is_empty() {
-                return parsed;
+#[derive(Default)]
+struct StageMapCacheState {
+    map: Option<Arc<HashMap<String, String>>>,
+    loaded_at: i64,
+    last_fetch_attempt: Option<Instant>,
+}
+
+static STAGE_MAP_CACHE: OnceLock<RwLock<StageMapCacheState>> = OnceLock::new();
+
+fn load_or_fetch_stage_map() -> Arc<HashMap<String, String>> {
+    let now = now_unix_secs() as i64;
+    let lock = STAGE_MAP_CACHE.get_or_init(|| RwLock::new(StageMapCacheState::default()));
+
+    if let Ok(guard) = lock.read() {
+        if let Some(ref map) = guard.map {
+            if now - guard.loaded_at < CATALOG_TTL_SECS {
+                return Arc::clone(map);
             }
         }
     }
 
-    let out = hidden_cmd("curl.exe")
-        .args(["-sSL", "--max-time", "12", BLABLA_MAINLINE_CATALOG_URL])
-        .output();
+    let cache = stage_cache_path();
+    if let Ok(mut guard) = lock.write() {
+        if guard.map.is_none() {
+            let mtime = file_modified_unix_secs(&cache).unwrap_or(0);
+            if let Ok(raw) = fs::read_to_string(&cache) {
+                if let Ok(parsed) = serde_json::from_str::<HashMap<String, String>>(&raw) {
+                    if !parsed.is_empty() {
+                        let arc = Arc::new(parsed);
+                        guard.map = Some(Arc::clone(&arc));
+                        guard.loaded_at = mtime;
+                        if now - mtime < CATALOG_TTL_SECS {
+                            return arc;
+                        }
+                    }
+                }
+            }
+        } else if let Some(ref map) = guard.map {
+            if now - guard.loaded_at < CATALOG_TTL_SECS {
+                return Arc::clone(map);
+            }
+        }
 
-    if let Ok(res) = out {
-        if res.status.success() {
-            if let Ok(val) = serde_json::from_slice::<Value>(&res.stdout) {
-                let mut map = HashMap::new();
-                collect_stage_map(&val, &mut map);
-                if !map.is_empty() {
-                    if let Some(parent) = cache.parent() {
-                        let _ = fs::create_dir_all(parent);
+        if guard
+            .last_fetch_attempt
+            .is_some_and(|t| t.elapsed().as_secs() < CATALOG_RETRY_COOLDOWN_SECS)
+        {
+            return guard
+                .map
+                .as_ref()
+                .map(Arc::clone)
+                .unwrap_or_else(|| Arc::new(HashMap::new()));
+        }
+        guard.last_fetch_attempt = Some(Instant::now());
+    }
+
+    let mut fresh_map = HashMap::new();
+    if let Ok(resp) = crate::http_client::get(BLABLA_MAINLINE_CATALOG_URL, &[], 12) {
+        if resp.is_success() {
+            if let Ok(val) = serde_json::from_slice::<Value>(&resp.body) {
+                collect_stage_map(&val, &mut fresh_map);
+                if !fresh_map.is_empty() {
+                    if let Ok(text) = serde_json::to_string(&fresh_map) {
+                        let _ = crate::http_client::atomic_write(&cache, text.as_bytes());
                     }
-                    if let Ok(text) = serde_json::to_string(&map) {
-                        let _ = fs::write(&cache, text);
-                    }
-                    return map;
                 }
             }
         }
     }
 
-    HashMap::new()
+    if let Ok(mut guard) = lock.write() {
+        guard.last_fetch_attempt = Some(Instant::now());
+        if !fresh_map.is_empty() {
+            let arc = Arc::new(fresh_map);
+            guard.map = Some(Arc::clone(&arc));
+            guard.loaded_at = now;
+            return arc;
+        }
+        if let Some(ref existing) = guard.map {
+            return Arc::clone(existing);
+        }
+    }
+
+    Arc::new(fresh_map)
 }
 
 fn format_nikke_campaign_stage(id: i64, stage_map: &HashMap<String, String>) -> String {
@@ -516,7 +639,72 @@ fn format_nikke_campaign_stage(id: i64, stage_map: &HashMap<String, String>) -> 
     format!("Stage {id}")
 }
 
-fn resolve_account_and_note(cookie: &str) -> Result<(NikkeAccount, NikkeNote), String> {
+struct CoreNikkeData {
+    area_id: i64,
+    openid: String,
+    fallback_name: String,
+    game_uid: String,
+    basic_resp: Option<Value>,
+    outpost_resp: Option<Value>,
+    chars_resp: Option<Value>,
+}
+
+fn fetch_trio_parallel(
+    cookie: &str,
+    proxy_body: &Value,
+) -> (Option<Value>, Option<Value>, Option<Value>) {
+    std::thread::scope(|s| {
+        let h_basic = s.spawn(|| post_blablalink_retry(BLABLA_BASIC_INFO_URL, cookie, proxy_body, 2));
+        let h_outpost =
+            s.spawn(|| post_blablalink_retry(BLABLA_OUTPOST_INFO_URL, cookie, proxy_body, 2));
+        let h_chars =
+            s.spawn(|| post_blablalink_retry(BLABLA_CHARACTERS_URL, cookie, proxy_body, 2));
+        (
+            h_basic.join().ok().flatten(),
+            h_outpost.join().ok().flatten(),
+            h_chars.join().ok().flatten(),
+        )
+    })
+}
+
+fn build_proxy_body(area_id: i64, openid: &str) -> Value {
+    let mut proxy_body = json!({ "nikke_area_id": area_id });
+    if !openid.is_empty() {
+        proxy_body["intl_open_id"] = json!(openid);
+    }
+    proxy_body
+}
+
+fn fetch_core_nikke_data(
+    cookie: &str,
+    cached_account: Option<&NikkeAccount>,
+) -> Result<CoreNikkeData, String> {
+    // Fast path: reuse cached area_id + intl_openid directly, skipping GetUserGamePlayerInfo
+    if let Some(acc) = cached_account.filter(|a| a.area_id > 0) {
+        let proxy_body = build_proxy_body(acc.area_id, &acc.intl_openid);
+        let (basic_resp, outpost_resp, chars_resp) = fetch_trio_parallel(cookie, &proxy_body);
+        let basic_ok = basic_resp.as_ref().is_some_and(api_ok);
+        let outpost_ok = outpost_resp.as_ref().is_some_and(api_ok);
+        let chars_ok = chars_resp.as_ref().is_some_and(api_ok);
+        if basic_ok || outpost_ok || chars_ok {
+            let game_uid = if !acc.game_uid.is_empty() {
+                acc.game_uid.clone()
+            } else {
+                parse_cookie_value(cookie, "game_uid").unwrap_or_default()
+            };
+            return Ok(CoreNikkeData {
+                area_id: acc.area_id,
+                openid: acc.intl_openid.clone(),
+                fallback_name: acc.nickname.clone(),
+                game_uid,
+                basic_resp,
+                outpost_resp,
+                chars_resp,
+            });
+        }
+    }
+
+    // Cache miss or auth failure: refresh player identity via GetUserGamePlayerInfo
     let (player_resp, openid) = fetch_player_info_with_recovery(cookie)?;
     let pdata = player_resp.get("data").unwrap_or(&Value::Null);
     let area_id = json_i64(pdata.get("area_id"));
@@ -530,15 +718,33 @@ fn resolve_account_and_note(cookie: &str) -> Result<(NikkeAccount, NikkeNote), S
         }
     };
 
-    let mut proxy_body = json!({ "nikke_area_id": area_id });
-    if !openid.is_empty() {
-        proxy_body["intl_open_id"] = json!(openid);
-    }
+    let proxy_body = build_proxy_body(area_id, &openid);
+    let (basic_resp, outpost_resp, chars_resp) = fetch_trio_parallel(cookie, &proxy_body);
 
-    // Fetch BasicInfo, OutpostInfo, and Character Roster (with transient retry)
-    let basic_resp = post_blablalink_retry(BLABLA_BASIC_INFO_URL, cookie, &proxy_body, 2);
-    let outpost_resp = post_blablalink_retry(BLABLA_OUTPOST_INFO_URL, cookie, &proxy_body, 2);
-    let chars_resp = post_blablalink_retry(BLABLA_CHARACTERS_URL, cookie, &proxy_body, 3);
+    Ok(CoreNikkeData {
+        area_id,
+        openid,
+        fallback_name,
+        game_uid,
+        basic_resp,
+        outpost_resp,
+        chars_resp,
+    })
+}
+
+fn resolve_account_and_note(
+    cookie: &str,
+    cached_account: Option<&NikkeAccount>,
+) -> Result<(NikkeAccount, NikkeNote), String> {
+    let CoreNikkeData {
+        area_id,
+        openid,
+        fallback_name,
+        game_uid,
+        basic_resp,
+        outpost_resp,
+        chars_resp,
+    } = fetch_core_nikke_data(cookie, cached_account)?;
 
     let basic = basic_resp
         .as_ref()
@@ -672,7 +878,7 @@ pub fn save_nikke_cookie_sync(cookie: String) -> Result<NikkeStatus, String> {
     if cleaned.is_empty() {
         return Err("Paste your blablalink.com Cookie header first.".to_string());
     }
-    let (account, _note) = resolve_account_and_note(&cleaned)?;
+    let (account, _note) = resolve_account_and_note(&cleaned, None)?;
     let stored = StoredNikke {
         cookie: cleaned,
         account: Some(account.clone()),
@@ -703,7 +909,7 @@ pub fn fetch_nikke_notes_sync() -> NikkeNotesResponse {
         };
     }
 
-    match resolve_account_and_note(&stored.cookie) {
+    match resolve_account_and_note(&stored.cookie, stored.account.as_ref()) {
         Ok((account, note)) => {
             stored.account = Some(account);
             let _ = save_stored(&stored);
@@ -730,7 +936,7 @@ pub fn fetch_nikke_profile_sync() -> crate::skport_nikke_profile::NikkeProfileRe
     use crate::skport_nikke_profile::{parse_nikke_profile, NikkeProfileResponse};
 
     let now = crate::runner::now_iso_like();
-    let stored = load_stored();
+    let mut stored = load_stored();
     if stored.cookie.trim().is_empty() {
         return NikkeProfileResponse {
             connected: false,
@@ -739,8 +945,16 @@ pub fn fetch_nikke_profile_sync() -> crate::skport_nikke_profile::NikkeProfileRe
             error: None,
         };
     }
-    let cookie = &stored.cookie;
-    let (player_resp, openid) = match fetch_player_info_with_recovery(cookie) {
+
+    let CoreNikkeData {
+        area_id,
+        openid,
+        fallback_name,
+        game_uid,
+        basic_resp,
+        outpost_resp,
+        chars_resp,
+    } = match fetch_core_nikke_data(&stored.cookie, stored.account.as_ref()) {
         Ok(v) => v,
         Err(err) => {
             return NikkeProfileResponse {
@@ -752,27 +966,6 @@ pub fn fetch_nikke_profile_sync() -> crate::skport_nikke_profile::NikkeProfileRe
         }
     };
 
-    let pdata = player_resp.get("data").unwrap_or(&Value::Null);
-    let area_id = json_i64(pdata.get("area_id"));
-    let fallback_name = json_str(pdata.get("role_name"));
-    let game_uid = {
-        let from_resp = json_str(pdata.get("game_uid").or_else(|| pdata.get("uid")));
-        if !from_resp.is_empty() {
-            from_resp
-        } else {
-            parse_cookie_value(cookie, "game_uid").unwrap_or_default()
-        }
-    };
-
-    let mut proxy_body = json!({ "nikke_area_id": area_id });
-    if !openid.is_empty() {
-        proxy_body["intl_open_id"] = json!(openid);
-    }
-
-    let basic_resp = post_blablalink_retry(BLABLA_BASIC_INFO_URL, cookie, &proxy_body, 2);
-    let outpost_resp = post_blablalink_retry(BLABLA_OUTPOST_INFO_URL, cookie, &proxy_body, 2);
-    let mut chars_resp = post_blablalink_retry(BLABLA_CHARACTERS_URL, cookie, &proxy_body, 3);
-
     let basic = basic_resp
         .as_ref()
         .and_then(|v| v.pointer("/data/basic_info"))
@@ -781,28 +974,12 @@ pub fn fetch_nikke_profile_sync() -> crate::skport_nikke_profile::NikkeProfileRe
         .as_ref()
         .and_then(|v| v.pointer("/data/outpost_info"))
         .unwrap_or(&Value::Null);
-    let expected_chars = json_i64(basic.get("character_count"));
-    let mut chars_arr: Vec<Value> = chars_resp
+    let chars_arr: &[Value] = chars_resp
         .as_ref()
         .and_then(|v| v.pointer("/data/characters"))
         .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    if chars_arr.is_empty() && expected_chars > 0 {
-        for retry in 1..=2 {
-            std::thread::sleep(std::time::Duration::from_millis(600 * retry));
-            chars_resp = post_blablalink_retry(BLABLA_CHARACTERS_URL, cookie, &proxy_body, 1);
-            chars_arr = chars_resp
-                .as_ref()
-                .and_then(|v| v.pointer("/data/characters"))
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            if !chars_arr.is_empty() {
-                break;
-            }
-        }
-    }
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
 
     let nickname = {
         let n = json_str(basic.get("nickname"));
@@ -890,8 +1067,7 @@ pub fn fetch_nikke_profile_sync() -> crate::skport_nikke_profile::NikkeProfileRe
     }
 
     if stored.account.is_none() && final_area_id > 0 {
-        let mut updated = stored.clone();
-        updated.account = Some(NikkeAccount {
+        stored.account = Some(NikkeAccount {
             game_uid: game_uid.clone(),
             area_id: final_area_id,
             server_name: server_name.clone(),
@@ -899,9 +1075,10 @@ pub fn fetch_nikke_profile_sync() -> crate::skport_nikke_profile::NikkeProfileRe
             commander_level: commander_level as i64,
             intl_openid: openid.clone(),
         });
-        let _ = save_stored(&updated);
+        let _ = save_stored(&stored);
     }
 
+    let cookie = &stored.cookie;
     let mut details_map: HashMap<i64, Value> = HashMap::new();
     let mut state_effects_map: HashMap<String, Value> = HashMap::new();
     if !top_codes.is_empty() {
@@ -912,27 +1089,35 @@ pub fn fetch_nikke_profile_sync() -> crate::skport_nikke_profile::NikkeProfileRe
         if !openid.is_empty() {
             detail_body["intl_open_id"] = json!(openid);
         }
-        if let Ok(det_resp) = post_blablalink(BLABLA_CHAR_DETAILS_URL, cookie, &detail_body) {
-            if let Some(arr) = det_resp
-                .pointer("/data/character_details")
-                .or_else(|| det_resp.pointer("/data/characters"))
-                .and_then(|v| v.as_array())
-            {
-                for item in arr {
-                    let code = json_i64(item.get("name_code"));
-                    if code > 0 {
-                        details_map.insert(code, item.clone());
+        if let Ok(mut det_resp) = post_blablalink(BLABLA_CHAR_DETAILS_URL, cookie, &detail_body) {
+            if let Some(data) = det_resp.get_mut("data") {
+                let chars_opt = data
+                    .get_mut("character_details")
+                    .and_then(|v| v.as_array_mut())
+                    .map(std::mem::take)
+                    .or_else(|| {
+                        data.get_mut("characters")
+                            .and_then(|v| v.as_array_mut())
+                            .map(std::mem::take)
+                    });
+                if let Some(arr) = chars_opt {
+                    for item in arr {
+                        let code = json_i64(item.get("name_code"));
+                        if code > 0 {
+                            details_map.insert(code, item);
+                        }
                     }
                 }
-            }
-            if let Some(effs) = det_resp
-                .pointer("/data/state_effects")
-                .and_then(|v| v.as_array())
-            {
-                for eff in effs {
-                    let id = json_str(eff.get("id"));
-                    if !id.is_empty() {
-                        state_effects_map.insert(id, eff.clone());
+                if let Some(effs) = data
+                    .get_mut("state_effects")
+                    .and_then(|v| v.as_array_mut())
+                    .map(std::mem::take)
+                {
+                    for eff in effs {
+                        let id = json_str(eff.get("id"));
+                        if !id.is_empty() {
+                            state_effects_map.insert(id, eff);
+                        }
                     }
                 }
             }
@@ -942,7 +1127,7 @@ pub fn fetch_nikke_profile_sync() -> crate::skport_nikke_profile::NikkeProfileRe
     let mut profile = parse_nikke_profile(
         basic,
         outpost,
-        &chars_arr,
+        chars_arr,
         &details_map,
         &state_effects_map,
         nickname,
@@ -1083,13 +1268,15 @@ pub fn fetch_nikke_character_detail_sync(
 
     let mut state_effects_map: HashMap<String, Value> = HashMap::new();
     if let Some(effs) = det_resp
-        .pointer("/data/state_effects")
-        .and_then(|v| v.as_array())
+        .get_mut("data")
+        .and_then(|d| d.get_mut("state_effects"))
+        .and_then(|v| v.as_array_mut())
+        .map(std::mem::take)
     {
         for eff in effs {
             let id = json_str(eff.get("id"));
             if !id.is_empty() {
-                state_effects_map.insert(id, eff.clone());
+                state_effects_map.insert(id, eff);
             }
         }
     }

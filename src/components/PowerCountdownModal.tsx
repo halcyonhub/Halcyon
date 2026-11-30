@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Moon, Power, AlertTriangle, X } from "lucide-react";
+import { Moon, Power, AlertTriangle, X } from "./icons";
 import { cancelPowerAction, executePowerActionNow, type PowerCountdownEvent } from "../lib/tauri";
 
 interface PowerCountdownModalProps {

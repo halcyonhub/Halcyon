@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Eye, EyeOff, Lock } from "lucide-react";
+import { Eye, EyeOff, Lock } from "./icons";
 import { cn } from "../lib/utils";
 
 // Curated Braille stipple ramp matching Halcyon's celestial dither aesthetic
@@ -17,19 +17,18 @@ const BRAILLE_GLYPHS = [
 
 function buildBrailleVeil(value: string): string {
   if (!value) return "";
-  // Deterministic per-character hash so the stipple pattern subtly shifts as you type/paste
-  // without ever leaking character identity or exact length
-  const len = Math.max(16, Math.min(58, value.length));
-  let h = 2166136261;
-  for (let i = 0; i < value.length; i++) {
-    h ^= value.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
+  // 1:1 Braille glyph per typed character (capped for very long pasted tokens/cookies).
+  // Each position mixes its index + charCode so earlier glyphs stay steady as you type
+  // without ever revealing character identity.
+  const len = Math.min(64, value.length);
   let out = "";
   for (let i = 0; i < len; i++) {
+    let h = 2166136261 ^ value.charCodeAt(i);
+    h = Math.imul(h, 16777619);
     h ^= (i + 1) * 374761393;
     h = Math.imul(h, 668265263);
-    const idx = ((h >>> 16) + i * 7) % BRAILLE_GLYPHS.length;
+    h ^= h >>> 13;
+    const idx = ((h >>> 0) + i * 7) % BRAILLE_GLYPHS.length;
     out += BRAILLE_GLYPHS[idx];
   }
   return out;
@@ -68,6 +67,7 @@ export function SecretField({
   const [animateToggle, setAnimateToggle] = useState(false);
   const [focused, setFocused] = useState(false);
   const [hasSelection, setHasSelection] = useState(false);
+  const [caretPos, setCaretPos] = useState<number>(value.length);
 
   const hasValue = value.length > 0;
   const veiled = hasValue && !revealed;
@@ -77,11 +77,29 @@ export function SecretField({
     [kind, value]
   );
 
+  const secretOffset = safePrefix
+    ? value.indexOf(safePrefix) + safePrefix.length
+    : 0;
+  const secretPart = safePrefix ? value.slice(secretOffset) : value;
+
   const brailleStrip = useMemo(() => {
     if (!hasValue) return "";
-    const secretPart = safePrefix ? value.slice(value.indexOf(safePrefix) + safePrefix.length) : value;
-    return buildBrailleVeil(secretPart || value);
-  }, [hasValue, safePrefix, value]);
+    return buildBrailleVeil(secretPart);
+  }, [hasValue, secretPart]);
+
+  const clampedCaret = Math.max(
+    0,
+    Math.min(brailleStrip.length, caretPos - secretOffset)
+  );
+  const showCustomCaret = focused && veiled && !hasSelection;
+  const shouldFadeRight = brailleStrip.length > 28;
+
+  const syncSelection = (el: HTMLInputElement) => {
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? start;
+    setHasSelection(start !== end);
+    setCaretPos(end);
+  };
 
   const heightCls = size === "sm" ? "h-8" : "h-9";
 
@@ -99,16 +117,21 @@ export function SecretField({
       <input
         type="text"
         value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onFocus={() => setFocused(true)}
+        onChange={(e) => {
+          onChange(e.target.value);
+          syncSelection(e.currentTarget);
+        }}
+        onFocus={(e) => {
+          setFocused(true);
+          syncSelection(e.currentTarget);
+        }}
         onBlur={() => {
           setFocused(false);
           setHasSelection(false);
         }}
-        onSelect={(e) => {
-          const el = e.currentTarget;
-          setHasSelection((el.selectionStart ?? 0) !== (el.selectionEnd ?? 0));
-        }}
+        onSelect={(e) => syncSelection(e.currentTarget)}
+        onKeyUp={(e) => syncSelection(e.currentTarget)}
+        onClick={(e) => syncSelection(e.currentTarget)}
         placeholder={placeholder}
         aria-label={ariaLabel}
         autoComplete="off"
@@ -120,7 +143,7 @@ export function SecretField({
           !revealed
             ? cn(
                 "secret-field-input-veiled",
-                veiled ? "caret-transparent" : "caret-[var(--text-primary)]"
+                !veiled && "!caret-[var(--text-primary)]"
               )
             : "text-[var(--text-primary)]",
           inputClassName
@@ -152,17 +175,29 @@ export function SecretField({
         )}
         <span
           className={cn(
-            "font-mono-tech min-w-0 flex-1 overflow-hidden whitespace-nowrap rounded-sm text-[13px] tracking-[0.12em] text-[#d6b46a]/75 select-none transition-colors duration-100",
+            "font-mono-tech inline-flex min-w-0 flex-1 items-center overflow-hidden whitespace-nowrap rounded-sm text-[13px] tracking-[0.12em] text-[#d6b46a]/80 select-none transition-colors duration-100",
             veiled && hasSelection && "bg-[#d6b46a]/15 text-[#d6b46a]"
           )}
-          style={{
-            maskImage:
-              "linear-gradient(to right, black 0%, black 76%, transparent 100%)",
-            WebkitMaskImage:
-              "linear-gradient(to right, black 0%, black 76%, transparent 100%)",
-          }}
+          style={
+            shouldFadeRight
+              ? {
+                  maskImage:
+                    "linear-gradient(to right, black 0%, black 78%, transparent 100%)",
+                  WebkitMaskImage:
+                    "linear-gradient(to right, black 0%, black 78%, transparent 100%)",
+                }
+              : undefined
+          }
         >
-          {brailleStrip}
+          {showCustomCaret ? (
+            <>
+              <span>{brailleStrip.slice(0, clampedCaret)}</span>
+              <span className="secret-field-caret inline-block h-[14px] w-[1.5px] shrink-0 rounded-full bg-[var(--text-primary)]" />
+              <span>{brailleStrip.slice(clampedCaret)}</span>
+            </>
+          ) : (
+            brailleStrip
+          )}
         </span>
       </div>
 

@@ -2,10 +2,11 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 use crate::events::EventSink;
@@ -116,28 +117,391 @@ pub fn hidden_cmd(program: &str) -> Command {
     cmd
 }
 
-pub fn resolve_pwsh() -> &'static str {
-    // Prefer pwsh if available on PATH, else fall back to Windows PowerShell
-    if hidden_cmd("pwsh.exe")
-        .arg("-Version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok()
-    {
-        "pwsh.exe"
-    } else {
-        "powershell.exe"
+static RESOLVED_PWSH: OnceLock<String> = OnceLock::new();
+static TEMP_PATH_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct TempPathGuard {
+    path: PathBuf,
+    is_dir: bool,
+}
+
+impl TempPathGuard {
+    fn new_file(prefix: &str, ext: &str) -> Self {
+        let seq = TEMP_PATH_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "{prefix}_{}_{seq}.{ext}",
+            std::process::id()
+        ));
+        Self {
+            path,
+            is_dir: false,
+        }
+    }
+
+    fn new_dir(prefix: &str) -> Result<Self, String> {
+        let seq = TEMP_PATH_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "{prefix}_{}_{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path)
+            .map_err(|e| format!("Failed to create temp update folder: {e}"))?;
+        Ok(Self { path, is_dir: true })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
     }
 }
 
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        if self.is_dir {
+            let _ = fs::remove_dir_all(&self.path);
+        } else {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[cfg(windows)]
+mod win_ffi {
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+
+    pub const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
+    pub const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+    pub const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
+    pub const PROCESS_SET_INFORMATION: u32 = 0x0200;
+
+    const TIME_ZONE_ID_STANDARD: u32 = 1;
+    const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
+    const TIME_ZONE_ID_INVALID: u32 = 0xFFFF_FFFF;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct SystemTimeWin {
+        pub w_year: u16,
+        pub w_month: u16,
+        pub w_day_of_week: u16,
+        pub w_day: u16,
+        pub w_hour: u16,
+        pub w_minute: u16,
+        pub w_second: u16,
+        pub w_milliseconds: u16,
+    }
+
+    impl SystemTimeWin {
+        pub const fn zeroed() -> Self {
+            Self {
+                w_year: 0,
+                w_month: 0,
+                w_day_of_week: 0,
+                w_day: 0,
+                w_hour: 0,
+                w_minute: 0,
+                w_second: 0,
+                w_milliseconds: 0,
+            }
+        }
+    }
+
+    #[repr(C)]
+    struct TimeZoneInformation {
+        bias: i32,
+        standard_name: [u16; 32],
+        standard_date: SystemTimeWin,
+        standard_bias: i32,
+        daylight_name: [u16; 32],
+        daylight_date: SystemTimeWin,
+        daylight_bias: i32,
+    }
+
+    #[repr(C)]
+    struct VsFixedFileInfo {
+        dw_signature: u32,
+        dw_struc_version: u32,
+        dw_file_version_ms: u32,
+        dw_file_version_ls: u32,
+        dw_product_version_ms: u32,
+        dw_product_version_ls: u32,
+        dw_file_flags_mask: u32,
+        dw_file_flags: u32,
+        dw_file_os: u32,
+        dw_file_type: u32,
+        dw_file_subtype: u32,
+        dw_file_date_ms: u32,
+        dw_file_date_ls: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLocalTime(lp_system_time: *mut SystemTimeWin);
+        fn GetTimeZoneInformation(lp_time_zone_information: *mut TimeZoneInformation) -> u32;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
+        fn SetPriorityClass(h_process: *mut c_void, dw_priority_class: u32) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    #[link(name = "version")]
+    unsafe extern "system" {
+        fn GetFileVersionInfoSizeW(lptstr_filename: *const u16, lpdw_handle: *mut u32) -> u32;
+        fn GetFileVersionInfoW(
+            lptstr_filename: *const u16,
+            dw_handle: u32,
+            dw_len: u32,
+            lp_data: *mut c_void,
+        ) -> i32;
+        fn VerQueryValueW(
+            p_block: *const c_void,
+            lp_sub_block: *const u16,
+            lplp_buffer: *mut *mut c_void,
+            pu_len: *mut u32,
+        ) -> i32;
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(Some(0)).collect()
+    }
+
+    pub fn local_iso_timestamp() -> String {
+        let mut st = SystemTimeWin::zeroed();
+        let mut tzi = TimeZoneInformation {
+            bias: 0,
+            standard_name: [0u16; 32],
+            standard_date: SystemTimeWin::zeroed(),
+            standard_bias: 0,
+            daylight_name: [0u16; 32],
+            daylight_date: SystemTimeWin::zeroed(),
+            daylight_bias: 0,
+        };
+        let tz_id = unsafe {
+            GetLocalTime(&mut st);
+            GetTimeZoneInformation(&mut tzi)
+        };
+        // Win32 Bias convention: UTC = local + bias => local offset from UTC is -effective_bias.
+        let effective_bias = match tz_id {
+            TIME_ZONE_ID_STANDARD => tzi.bias.saturating_add(tzi.standard_bias),
+            TIME_ZONE_ID_DAYLIGHT => tzi.bias.saturating_add(tzi.daylight_bias),
+            TIME_ZONE_ID_INVALID => 0,
+            _ => tzi.bias,
+        };
+        let offset_mins = -effective_bias;
+        let sign = if offset_mins >= 0 { '+' } else { '-' };
+        let abs_mins = offset_mins.unsigned_abs();
+        let off_h = abs_mins / 60;
+        let off_m = abs_mins % 60;
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}{}{:02}:{:02}",
+            st.w_year,
+            st.w_month,
+            st.w_day,
+            st.w_hour,
+            st.w_minute,
+            st.w_second,
+            st.w_milliseconds,
+            sign,
+            off_h,
+            off_m
+        )
+    }
+
+    pub fn local_weekday() -> u8 {
+        let mut st = SystemTimeWin::zeroed();
+        unsafe {
+            GetLocalTime(&mut st);
+        }
+        (st.w_day_of_week % 7) as u8
+    }
+
+    pub fn set_current_process_priority(priority_class: u32) {
+        unsafe {
+            let h = GetCurrentProcess();
+            let _ = SetPriorityClass(h, priority_class);
+        }
+    }
+
+    pub fn set_pid_priority(pid: u32, priority_class: u32) {
+        unsafe {
+            let h = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+            if !h.is_null() {
+                let _ = SetPriorityClass(h, priority_class);
+                CloseHandle(h);
+            }
+        }
+    }
+
+    pub fn query_exe_product_version(path: &str) -> Option<String> {
+        let wide_path = to_wide(path);
+        let mut handle: u32 = 0;
+        let size = unsafe { GetFileVersionInfoSizeW(wide_path.as_ptr(), &mut handle) };
+        if size == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        let ok = unsafe {
+            GetFileVersionInfoW(
+                wide_path.as_ptr(),
+                0,
+                size,
+                buf.as_mut_ptr() as *mut c_void,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+
+        // Collect (lang, codepage) pairs from \VarFileInfo\Translation plus common defaults
+        let mut pairs: Vec<(u16, u16)> = Vec::new();
+        let trans_query = to_wide(r"\VarFileInfo\Translation");
+        let mut trans_ptr: *mut c_void = std::ptr::null_mut();
+        let mut trans_len: u32 = 0;
+        if unsafe {
+            VerQueryValueW(
+                buf.as_ptr() as *const c_void,
+                trans_query.as_ptr(),
+                &mut trans_ptr,
+                &mut trans_len,
+            )
+        } != 0
+            && !trans_ptr.is_null()
+            && trans_len >= 4
+        {
+            let count = (trans_len as usize) / 4;
+            let raw = unsafe { std::slice::from_raw_parts(trans_ptr as *const u16, count * 2) };
+            for chunk in raw.chunks_exact(2) {
+                let pair = (chunk[0], chunk[1]);
+                if !pairs.contains(&pair) {
+                    pairs.push(pair);
+                }
+            }
+        }
+        for fallback in [(0x0409u16, 0x04B0u16), (0x0000u16, 0x04B0u16), (0x0409u16, 0x04E4u16)] {
+            if !pairs.contains(&fallback) {
+                pairs.push(fallback);
+            }
+        }
+
+        for (lang, cp) in pairs {
+            let sub_block = to_wide(&format!(
+                r"\StringFileInfo\{lang:04x}{cp:04x}\ProductVersion"
+            ));
+            let mut val_ptr: *mut c_void = std::ptr::null_mut();
+            let mut val_len: u32 = 0;
+            let found = unsafe {
+                VerQueryValueW(
+                    buf.as_ptr() as *const c_void,
+                    sub_block.as_ptr(),
+                    &mut val_ptr,
+                    &mut val_len,
+                )
+            };
+            if found != 0 && !val_ptr.is_null() && val_len > 0 {
+                let wide_val =
+                    unsafe { std::slice::from_raw_parts(val_ptr as *const u16, val_len as usize) };
+                let end = wide_val
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(wide_val.len());
+                let s = String::from_utf16_lossy(&wide_val[..end]);
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.split('+').next().unwrap_or(trimmed).to_string());
+                }
+            }
+        }
+
+        // Fallback to VS_FIXEDFILEINFO ProductVersion
+        let root_query = to_wide(r"\");
+        let mut ffi_ptr: *mut c_void = std::ptr::null_mut();
+        let mut ffi_len: u32 = 0;
+        if unsafe {
+            VerQueryValueW(
+                buf.as_ptr() as *const c_void,
+                root_query.as_ptr(),
+                &mut ffi_ptr,
+                &mut ffi_len,
+            )
+        } != 0
+            && !ffi_ptr.is_null()
+            && (ffi_len as usize) >= std::mem::size_of::<VsFixedFileInfo>()
+        {
+            let info = unsafe { &*(ffi_ptr as *const VsFixedFileInfo) };
+            if info.dw_signature == 0xFEEF_04BD {
+                let major = info.dw_product_version_ms >> 16;
+                let minor = info.dw_product_version_ms & 0xFFFF;
+                let patch = info.dw_product_version_ls >> 16;
+                let build = info.dw_product_version_ls & 0xFFFF;
+                if build > 0 {
+                    return Some(format!("{major}.{minor}.{patch}.{build}"));
+                }
+                return Some(format!("{major}.{minor}.{patch}"));
+            }
+        }
+
+        None
+    }
+}
+
+pub fn resolve_pwsh() -> &'static str {
+    RESOLVED_PWSH
+        .get_or_init(|| {
+            // Check standard PowerShell 7 installation locations first (0 process spawns)
+            for candidate in [
+                r"C:\Program Files\PowerShell\7\pwsh.exe",
+                r"C:\Program Files (x86)\PowerShell\7\pwsh.exe",
+            ] {
+                if Path::new(candidate).is_file() {
+                    return candidate.to_string();
+                }
+            }
+            if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+                let user_pwsh = PathBuf::from(local_app)
+                    .join("Microsoft")
+                    .join("PowerShell")
+                    .join("7")
+                    .join("pwsh.exe");
+                if user_pwsh.is_file() {
+                    return user_pwsh.to_string_lossy().to_string();
+                }
+            }
+            if let Some(path_var) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&path_var) {
+                    let cand = dir.join("pwsh.exe");
+                    if cand.is_file() {
+                        return cand.to_string_lossy().to_string();
+                    }
+                }
+            }
+            "powershell.exe".to_string()
+        })
+        .as_str()
+}
+
 pub(crate) fn now_iso_like() -> String {
-    let out = hidden_cmd("powershell.exe")
-        .args(["-NoProfile", "-Command", "(Get-Date).ToString('o')"])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
-        _ => "now".to_string(),
+    #[cfg(windows)]
+    {
+        win_ffi::local_iso_timestamp()
+    }
+    #[cfg(not(windows))]
+    {
+        let secs = now_unix_secs_runner();
+        format!("{secs}")
+    }
+}
+
+pub(crate) fn current_local_weekday_win() -> u8 {
+    #[cfg(windows)]
+    {
+        win_ffi::local_weekday()
+    }
+    #[cfg(not(windows))]
+    {
+        let days = (now_unix_secs_runner() / 86400) as i64;
+        // 1970-01-01 was Thursday (4)
+        ((days + 4).rem_euclid(7)) as u8
     }
 }
 
@@ -200,6 +564,14 @@ pub fn scan_environment_sync() -> EnvironmentScan {
             "",
             "",
         ),
+        (
+            "WutheringWaves",
+            "Wuthering Waves",
+            "Launcher",
+            r"C:\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
+            "",
+            "",
+        ),
     ];
 
     let games = defs
@@ -218,6 +590,30 @@ pub fn scan_environment_sync() -> EnvironmentScan {
                         r"Program Files (x86)\Steam\steamapps\common\Morimens\Morimens.exe",
                         r"Steam\steamapps\common\Morimens\Morimens.exe",
                         r"Games\Morimens\Morimens.exe",
+                    ] {
+                        let cand = format!(r"{drive}\{rel}");
+                        if Path::new(&cand).exists() {
+                            game_exe = cand;
+                            break;
+                        }
+                    }
+                    if Path::new(&game_exe).exists() {
+                        break;
+                    }
+                }
+            }
+            if id == "WutheringWaves" && !Path::new(&game_exe).exists() {
+                for drive in ["C:", "D:", "E:", "F:"] {
+                    for rel in [
+                        r"Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
+                        r"Wuthering Waves\Wuthering Waves Game\Client\Binaries\Win64\Client-Win64-Shipping.exe",
+                        r"Wuthering Waves\launcher.exe",
+                        r"Program Files\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
+                        r"Program Files\Wuthering Waves\launcher.exe",
+                        r"Program Files\Epic Games\WutheringWavesj3oWh\Wuthering Waves Game\Wuthering Waves.exe",
+                        r"Games\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
+                        r"SteamLibrary\steamapps\common\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
+                        r"Program Files (x86)\Steam\steamapps\common\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
                     ] {
                         let cand = format!(r"{drive}\{rel}");
                         if Path::new(&cand).exists() {
@@ -327,9 +723,59 @@ pub struct LogFileContent {
     pub content: String,
 }
 
+const TAIL_INITIAL_CHUNK: u64 = 256 * 1024; // 256 KiB
+const LOG_MAX_READ_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB
+const MAX_SCREENSHOT_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB
+
 fn read_tail_lines(path: &Path, max_lines: usize) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|e| format!("Failed to read log file: {e}"))?;
-    let text = String::from_utf8_lossy(&bytes);
+    let mut file = fs::File::open(path).map_err(|e| format!("Failed to read log file: {e}"))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("Failed to inspect log file: {e}"))?
+        .len();
+    if file_len == 0 || max_lines == 0 {
+        return Ok(String::new());
+    }
+
+    let max_window = LOG_MAX_READ_BYTES.min(file_len);
+    let mut window = TAIL_INITIAL_CHUNK.min(max_window);
+    let mut buf = Vec::new();
+    let mut truncated_start;
+
+    loop {
+        buf.clear();
+        truncated_start = window < file_len;
+        if truncated_start {
+            file.seek(SeekFrom::End(-(window as i64)))
+                .map_err(|e| format!("Failed to seek log file: {e}"))?;
+        } else {
+            file.seek(SeekFrom::Start(0))
+                .map_err(|e| format!("Failed to seek log file: {e}"))?;
+        }
+        file.by_ref()
+            .take(window)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Failed to read log file: {e}"))?;
+
+        let newline_count = buf.iter().filter(|&&b| b == b'\n').count();
+        if newline_count > max_lines || window >= max_window {
+            break;
+        }
+        window = (window * 2).min(max_window);
+    }
+
+    let slice = if truncated_start {
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            &buf[pos + 1..]
+        } else {
+            &buf[..]
+        }
+    } else {
+        &buf[..]
+    };
+
+    let text = String::from_utf8_lossy(slice);
+    let text = text.trim_start_matches('\u{feff}');
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.len().saturating_sub(max_lines);
     Ok(lines[start..].join("\n"))
@@ -344,11 +790,35 @@ pub fn read_run_log_sync(path: String) -> Result<LogFileContent, String> {
     if !normalized.starts_with(&LOGS_DIR.to_lowercase()) {
         return Err("Path outside logs directory".to_string());
     }
-    let content = fs::read_to_string(&target).map_err(|e| format!("Failed to read log: {e}"))?;
-    Ok(LogFileContent {
-        path,
-        content: content.trim_start_matches('\u{feff}').to_string(),
-    })
+    let mut file = fs::File::open(&target).map_err(|e| format!("Failed to read log: {e}"))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("Failed to inspect log: {e}"))?
+        .len();
+    let content = if file_len <= LOG_MAX_READ_BYTES {
+        let mut buf = Vec::with_capacity(file_len as usize);
+        file.read_to_end(&mut buf)
+            .map_err(|e| format!("Failed to read log: {e}"))?;
+        String::from_utf8_lossy(&buf)
+            .trim_start_matches('\u{feff}')
+            .to_string()
+    } else {
+        file.seek(SeekFrom::End(-(LOG_MAX_READ_BYTES as i64)))
+            .map_err(|e| format!("Failed to seek log: {e}"))?;
+        let mut buf = Vec::with_capacity(LOG_MAX_READ_BYTES as usize);
+        file.take(LOG_MAX_READ_BYTES)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Failed to read log: {e}"))?;
+        let slice = if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            &buf[pos + 1..]
+        } else {
+            &buf[..]
+        };
+        String::from_utf8_lossy(slice)
+            .trim_start_matches('\u{feff}')
+            .to_string()
+    };
+    Ok(LogFileContent { path, content })
 }
 
 pub fn read_bot_log_sync(game: String) -> Result<LogFileContent, String> {
@@ -582,23 +1052,12 @@ fn find_onedragon_dir() -> Option<PathBuf> {
 fn fetch_release_json_via_expanded_assets(repo: &str) -> Option<serde_json::Value> {
     let tag = resolve_stable_latest_tag_via_redirect(repo)?;
     let url = format!("https://github.com/{repo}/releases/expanded_assets/{tag}");
-    let out = hidden_cmd("curl.exe")
-        .args([
-            "-sSL",
-            "--fail",
-            "--max-time",
-            "15",
-            "-H",
-            "User-Agent: Halcyon-App",
-            &url,
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
+    let resp = crate::http_client::get(&url, &[("User-Agent", "Halcyon-App")], 15).ok()?;
+    if !(200..300).contains(&resp.status) {
         return None;
     }
 
-    let html = String::from_utf8_lossy(&out.stdout);
+    let html = resp.text_lossy();
     let prefix = format!("/{repo}/releases/download/");
     let prefix_lower = prefix.to_ascii_lowercase();
     let html_lower = html.to_ascii_lowercase();
@@ -644,32 +1103,24 @@ fn fetch_release_json_via_expanded_assets(repo: &str) -> Option<serde_json::Valu
 
 fn fetch_latest_release_json(repo: &str) -> Result<serde_json::Value, String> {
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let out = hidden_cmd("curl.exe")
-        .args([
-            "-sSL",
-            "--fail",
-            "--max-time",
-            "15",
-            "-H",
-            "User-Agent: Halcyon-App",
-            "-H",
-            "Accept: application/vnd.github+json",
-            &url,
-        ])
-        .output();
+    let resp = crate::http_client::get(
+        &url,
+        &[
+            ("User-Agent", "Halcyon-App"),
+            ("Accept", "application/vnd.github+json"),
+        ],
+        15,
+    );
 
-    let last_err = if let Ok(o) = out {
-        if o.status.success() {
-            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
+    let last_err = match resp {
+        Ok(r) if (200..300).contains(&r.status) => {
+            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&r.body) {
                 return Ok(val);
             }
             "Invalid GitHub release response.".to_string()
-        } else {
-            let stderr = String::from_utf8_lossy(&o.stderr);
-            friendly_github_error(&stderr)
         }
-    } else {
-        "Could not reach GitHub — check your internet connection.".to_string()
+        Ok(r) => friendly_github_error(&format!("HTTP {}", r.status)),
+        Err(e) => friendly_github_error(&e),
     };
 
     // Zero-rate-limit fallback when api.github.com returns 403/429
@@ -765,35 +1216,17 @@ fn update_from_7z_release(
         .ok_or_else(|| format!("Missing download URL for {asset_name}."))?;
     let download_url = apply_mirror_url(raw_download_url, mirror);
 
-    let tmp_root = std::env::temp_dir().join(format!(
-        "halcyon_update_{}_{}",
-        bot_name.to_lowercase(),
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&tmp_root);
-    fs::create_dir_all(&tmp_root)
-        .map_err(|e| format!("Failed to create temp update folder: {e}"))?;
+    let tmp_guard = TempPathGuard::new_dir(&format!("halcyon_update_{}", bot_name.to_lowercase()))?;
+    let archive_path = tmp_guard.path().join(asset_name);
+    let stage_dir = tmp_guard.path().join("stage");
 
-    let archive_path = tmp_root.join(asset_name);
-    let stage_dir = tmp_root.join("stage");
-
-    let dl = hidden_cmd("curl.exe")
-        .args([
-            "-sSL",
-            "--fail",
-            "--max-time",
-            "300",
-            "-o",
-            &archive_path.to_string_lossy(),
-            &download_url,
-        ])
-        .output()
-        .map_err(|e| format!("Failed to download {bot_name} update: {e}"))?;
-
-    if !dl.status.success() {
-        let _ = fs::remove_dir_all(&tmp_root);
-        return Err(format!("Failed to download {asset_name} from release mirror."));
-    }
+    crate::http_client::download_to_file(
+        &download_url,
+        &[("User-Agent", "Halcyon-App")],
+        &archive_path,
+        300,
+    )
+    .map_err(|e| format!("Failed to download {asset_name} from release mirror: {e}"))?;
 
     // Ensure the bot executable isn't locking files
     let _ = hidden_cmd("taskkill.exe")
@@ -811,7 +1244,6 @@ fn update_from_7z_release(
         .map_err(|e| format!("Failed to extract {asset_name}: {e}"))?;
 
     if !extract.status.success() {
-        let _ = fs::remove_dir_all(&tmp_root);
         return Err(format!("Failed to extract {asset_name}."));
     }
 
@@ -825,9 +1257,7 @@ fn update_from_7z_release(
         }
     }
 
-    let copy_res = copy_dir_overlay(&copy_root, target_dir, skip_rel_prefixes, &copy_root);
-    let _ = fs::remove_dir_all(&tmp_root);
-    copy_res?;
+    copy_dir_overlay(&copy_root, target_dir, skip_rel_prefixes, &copy_root)?;
 
     Ok(format!("Updated {bot_name} silently to {tag}"))
 }
@@ -1051,14 +1481,19 @@ pub fn launch_bot_updater_sync(
 }
 
 pub fn set_process_low_priority_sync(low: bool) -> Result<(), String> {
-    let pid = std::process::id();
-    let prio = if low { "BelowNormal" } else { "Normal" };
-    let cmd = format!(
-        "try {{ (Get-Process -Id {pid}).PriorityClass = '{prio}' }} catch {{}}"
-    );
-    let _ = hidden_cmd("powershell.exe")
-        .args(["-NoProfile", "-Command", &cmd])
-        .output();
+    #[cfg(windows)]
+    {
+        let prio = if low {
+            win_ffi::BELOW_NORMAL_PRIORITY_CLASS
+        } else {
+            win_ffi::NORMAL_PRIORITY_CLASS
+        };
+        win_ffi::set_current_process_priority(prio);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = low;
+    }
     Ok(())
 }
 
@@ -1122,27 +1557,33 @@ fn normalize_ver(v: &str) -> String {
     v.trim().trim_start_matches('v').trim_start_matches('V').to_string()
 }
 
+static EXE_VERSION_CACHE: OnceLock<Mutex<HashMap<(PathBuf, SystemTime), Option<String>>>> =
+    OnceLock::new();
+
 fn probe_exe_version(path: &str) -> Option<String> {
-    if !Path::new(path).exists() {
-        return None;
+    let p = Path::new(path);
+    let modified = fs::metadata(p).ok()?.modified().ok()?;
+    let cache = EXE_VERSION_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (p.to_path_buf(), modified);
+
+    if let Ok(guard) = cache.lock() {
+        if let Some(cached) = guard.get(&key) {
+            return cached.clone();
+        }
     }
-    let out = hidden_cmd("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-Command",
-            &format!("(Get-Item -LiteralPath '{path}').VersionInfo.ProductVersion"),
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+
+    #[cfg(windows)]
+    let version = win_ffi::query_exe_product_version(path);
+    #[cfg(not(windows))]
+    let version: Option<String> = None;
+
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 128 {
+            guard.clear();
+        }
+        guard.insert(key, version.clone());
     }
-    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if v.is_empty() {
-        None
-    } else {
-        Some(v.split('+').next().unwrap_or(&v).to_string())
-    }
+    version
 }
 
 fn detect_installed_version(game_id: &str) -> Option<String> {
@@ -1307,22 +1748,11 @@ fn translate_chunk_google_zh_en(chunk: &str) -> Option<String> {
     let url = format!(
         "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=zh-CN&tl=en&q={encoded}"
     );
-    let out = hidden_cmd("curl.exe")
-        .args([
-            "-sSL",
-            "--fail",
-            "--max-time",
-            "8",
-            "-A",
-            "Mozilla/5.0",
-            &url,
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
+    let resp = crate::http_client::get(&url, &[("User-Agent", "Mozilla/5.0")], 8).ok()?;
+    if !(200..300).contains(&resp.status) {
         return None;
     }
-    let text = String::from_utf8_lossy(&out.stdout);
+    let text = resp.text_lossy();
     let parsed = serde_json::from_str::<serde_json::Value>(text.trim()).ok()?;
     let arr = parsed.as_array()?;
     let mut joined = String::new();
@@ -1349,14 +1779,11 @@ fn translate_chunk_mymemory_zh_en(chunk: &str) -> Option<String> {
     let url = format!(
         "https://api.mymemory.translated.net/get?q={encoded}&langpair=zh-CN%7Cen"
     );
-    let out = hidden_cmd("curl.exe")
-        .args(["-sSL", "--fail", "--max-time", "6", &url])
-        .output()
-        .ok()?;
-    if !out.status.success() {
+    let resp = crate::http_client::get(&url, &[("User-Agent", "Halcyon-App")], 6).ok()?;
+    if !(200..300).contains(&resp.status) {
         return None;
     }
-    let text = String::from_utf8_lossy(&out.stdout);
+    let text = resp.text_lossy();
     let parsed = serde_json::from_str::<MyMemoryResp>(text.trim()).ok()?;
     let status_ok = match parsed.response_status {
         Some(serde_json::Value::Number(n)) => n.as_i64() == Some(200),
@@ -1622,30 +2049,15 @@ fn parse_github_releases_atom(xml: &str, repo: &str, preferred_tag: Option<&str>
     entries.into_iter().next()
 }
 
-fn resolve_stable_latest_tag_via_redirect(repo: &str) -> Option<String> {
-    let url = format!("https://github.com/{repo}/releases/latest");
-    let out = hidden_cmd("curl.exe")
-        .args([
-            "-sSLI",
-            "--max-time",
-            "8",
-            "-o",
-            "NUL",
-            "-w",
-            "%{url_effective}",
-            "-H",
-            "User-Agent: Halcyon-App",
-            &url,
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let final_url = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let marker = "/releases/tag/";
-    let idx = final_url.find(marker)?;
-    let tag = final_url[idx + marker.len()..].split(['?', '#']).next()?.trim();
+fn extract_release_tag_from_text(text: &str, repo: &str) -> Option<String> {
+    let marker = format!("/{}/releases/tag/", repo.to_ascii_lowercase());
+    let lower = text.to_ascii_lowercase();
+    let idx = lower.find(&marker)?;
+    let rest = &text[idx + marker.len()..];
+    let end = rest
+        .find(['"', '\'', '?', '#', '<', '>', ' ', '\r', '\n'])
+        .unwrap_or(rest.len());
+    let tag = rest[..end].trim();
     if tag.is_empty() {
         None
     } else {
@@ -1653,25 +2065,29 @@ fn resolve_stable_latest_tag_via_redirect(repo: &str) -> Option<String> {
     }
 }
 
+fn resolve_stable_latest_tag_via_redirect(repo: &str) -> Option<String> {
+    let url = format!("https://github.com/{repo}/releases/latest");
+    let resp = crate::http_client::get(&url, &[("User-Agent", "Halcyon-App")], 8).ok()?;
+    if let Some(loc) = resp.header("location") {
+        if let Some(tag) = extract_release_tag_from_text(loc, repo) {
+            return Some(tag);
+        }
+    }
+    if (200..300).contains(&resp.status) {
+        let html = resp.text_lossy();
+        if let Some(tag) = extract_release_tag_from_text(&html, repo) {
+            return Some(tag);
+        }
+    }
+    None
+}
+
 fn fetch_release_via_atom_fallback(repo: &str) -> Option<GhRelease> {
     let preferred_tag = resolve_stable_latest_tag_via_redirect(repo);
     let atom_url = format!("https://github.com/{repo}/releases.atom");
-    let out = hidden_cmd("curl.exe")
-        .args([
-            "-sSL",
-            "--fail",
-            "--max-time",
-            "10",
-            "-H",
-            "User-Agent: Halcyon-App",
-            &atom_url,
-        ])
-        .output()
-        .ok();
-
-    if let Some(o) = out {
-        if o.status.success() {
-            let xml = String::from_utf8_lossy(&o.stdout);
+    if let Ok(resp) = crate::http_client::get(&atom_url, &[("User-Agent", "Halcyon-App")], 10) {
+        if (200..300).contains(&resp.status) {
+            let xml = resp.text_lossy();
             if let Some(rel) = parse_github_releases_atom(&xml, repo, preferred_tag.as_deref()) {
                 return Some(rel);
             }
@@ -1783,39 +2199,32 @@ pub fn check_bot_updates_sync() -> Vec<BotUpdateInfo> {
 
                 // 2. Try GitHub REST API first, then fall back to zero-rate-limit releases.atom
                 let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
-                let out = hidden_cmd("curl.exe")
-                    .args([
-                        "-sSL",
-                        "--fail",
-                        "--max-time",
-                        "8",
-                        "-H",
-                        "User-Agent: Halcyon-App",
-                        "-H",
-                        "Accept: application/vnd.github+json",
-                        &api_url,
-                    ])
-                    .output();
+                let resp = crate::http_client::get(
+                    &api_url,
+                    &[
+                        ("User-Agent", "Halcyon-App"),
+                        ("Accept", "application/vnd.github+json"),
+                    ],
+                    8,
+                );
 
                 let mut last_err = String::new();
                 let mut resolved_release: Option<GhRelease> = None;
 
-                match out {
-                    Ok(o) if o.status.success() => {
-                        let text = String::from_utf8_lossy(&o.stdout);
+                match resp {
+                    Ok(r) if (200..300).contains(&r.status) => {
+                        let text = r.text_lossy();
                         if let Ok(rel) = serde_json::from_str::<GhRelease>(text.trim()) {
                             resolved_release = Some(rel);
                         } else {
                             last_err = "Could not parse GitHub release response.".to_string();
                         }
                     }
-                    Ok(o) => {
-                        let stderr = String::from_utf8_lossy(&o.stderr);
-                        last_err = friendly_github_error(&stderr);
+                    Ok(r) => {
+                        last_err = friendly_github_error(&format!("HTTP {}", r.status));
                     }
-                    Err(_) => {
-                        last_err =
-                            "Could not reach GitHub — check your internet connection.".to_string();
+                    Err(e) => {
+                        last_err = friendly_github_error(&e);
                     }
                 }
 
@@ -1939,11 +2348,8 @@ pub fn check_bot_updates_sync() -> Vec<BotUpdateInfo> {
 }
 
 pub fn capture_desktop_screen_base64_sync() -> Result<String, String> {
-    let tmp_file = std::env::temp_dir().join(format!(
-        "halcyon_peek_{}.jpg",
-        std::process::id()
-    ));
-    let escaped_out = tmp_file.to_string_lossy().replace('\'', "''");
+    let tmp_guard = TempPathGuard::new_file("halcyon_peek", "jpg");
+    let escaped_out = tmp_guard.path().to_string_lossy().replace('\'', "''");
     let script = format!(
         r#"$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -1990,9 +2396,8 @@ try {{
         });
     }
 
-    let bytes = fs::read(&tmp_file)
+    let bytes = fs::read(tmp_guard.path())
         .map_err(|e| format!("Failed to read captured screen: {e}"))?;
-    let _ = fs::remove_file(&tmp_file);
     Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes)))
 }
 
@@ -2012,6 +2417,14 @@ pub fn read_screenshot_base64_sync(path: String) -> Result<String, String> {
     } else {
         return Err("Unsupported image format".to_string());
     };
+
+    let meta = fs::metadata(&target).map_err(|e| format!("Failed to inspect screenshot: {e}"))?;
+    if meta.len() > MAX_SCREENSHOT_BYTES {
+        return Err(format!(
+            "Screenshot file exceeds maximum size of {} MiB",
+            MAX_SCREENSHOT_BYTES / (1024 * 1024)
+        ));
+    }
 
     let bytes = fs::read(&target).map_err(|e| format!("Failed to read screenshot: {e}"))?;
     Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
@@ -2152,15 +2565,10 @@ pub fn launch_game_sync(game: String) -> Result<String, String> {
                 let pid = child.id();
                 thread::spawn(move || {
                     thread::sleep(std::time::Duration::from_millis(1200));
-                    let _ = hidden_cmd("powershell.exe")
-                        .args([
-                            "-NoProfile",
-                            "-Command",
-                            &format!(
-                                "try {{ (Get-Process -Id {pid}).PriorityClass = 'AboveNormal' }} catch {{}}"
-                            ),
-                        ])
-                        .output();
+                    #[cfg(windows)]
+                    win_ffi::set_pid_priority(pid, win_ffi::ABOVE_NORMAL_PRIORITY_CLASS);
+                    #[cfg(not(windows))]
+                    let _ = pid;
                 });
             }
             Ok(format!("Launched {launched_label}"))
@@ -2215,6 +2623,27 @@ pub fn get_runner_status_sync(state: &RunnerState) -> Option<ActiveRun> {
     state.active.lock().ok().and_then(|guard| guard.clone())
 }
 
+struct ActiveRunRollbackGuard {
+    active: Arc<Mutex<Option<ActiveRun>>>,
+    armed: bool,
+}
+
+impl ActiveRunRollbackGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ActiveRunRollbackGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            if let Ok(mut guard) = self.active.lock() {
+                *guard = None;
+            }
+        }
+    }
+}
+
 pub fn start_run_internal(
     events: EventSink,
     active_arc: Arc<Mutex<Option<ActiveRun>>>,
@@ -2223,6 +2652,12 @@ pub fn start_run_internal(
     if game == "Morimens" {
         return Err(
             "Morimens enforces strict anti-script/bot policies — automated daily runs are disabled for Morimens."
+                .to_string(),
+        );
+    }
+    if game == "WutheringWaves" {
+        return Err(
+            "Wuthering Waves enforces strict anti-cheat/bot policies — automated daily runs are disabled for Wuthering Waves."
                 .to_string(),
         );
     }
@@ -2242,12 +2677,25 @@ pub fn start_run_internal(
         return Err(format!("Runner script not found at {RUNNER_SCRIPT}"));
     }
 
+    let started_at = now_iso_like();
+
+    // Atomically check & reserve the active slot under lock to eliminate double-click TOCTOU
     {
-        let guard = active_arc.lock().map_err(|_| "State lock poisoned")?;
+        let mut guard = active_arc.lock().map_err(|_| "State lock poisoned")?;
         if let Some(current) = guard.as_ref() {
             return Err(format!("A run is already active ({})", current.game));
         }
+        *guard = Some(ActiveRun {
+            pid: 0,
+            game: game.clone(),
+            started_at: started_at.clone(),
+        });
     }
+
+    let mut rollback = ActiveRunRollbackGuard {
+        active: Arc::clone(&active_arc),
+        armed: true,
+    };
 
     let pwsh = resolve_pwsh();
     let mut child = hidden_cmd(pwsh)
@@ -2270,13 +2718,21 @@ pub fn start_run_internal(
     let run_info = ActiveRun {
         pid,
         game: game.clone(),
-        started_at: now_iso_like(),
+        started_at,
     };
 
     {
         let mut guard = active_arc.lock().map_err(|_| "State lock poisoned")?;
+        if guard.is_none() {
+            // Cancelled mid-spawn via stop_dailies_internal
+            drop(guard);
+            rollback.disarm();
+            let _ = child.kill();
+            return Err("Run stopped by user".to_string());
+        }
         *guard = Some(run_info.clone());
     }
+    rollback.disarm();
 
     events.emit_runner_state(RunnerStateEvent {
         running: true,
@@ -2319,8 +2775,20 @@ pub fn start_run_internal(
     let game_wait = game.clone();
     thread::spawn(move || {
         let exit_code = child.wait().ok().and_then(|s| s.code());
-        if let Ok(mut guard) = active_arc.lock() {
-            *guard = None;
+        let still_owned = if let Ok(mut guard) = active_arc.lock() {
+            if guard.as_ref().is_some_and(|r| r.pid == pid) {
+                *guard = None;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !still_owned {
+            // User already stopped this run via stop_dailies_internal — avoid duplicate
+            // runner:state stop event and avoid firing a failure Discord webhook.
+            return;
         }
         let finish_msg = match exit_code {
             Some(0) => format!("{game_wait} dailies completed"),
@@ -2350,7 +2818,7 @@ pub fn stop_dailies_internal(
 
     if let Some(run) = active {
         #[cfg(windows)]
-        {
+        if run.pid > 0 {
             let _ = hidden_cmd("taskkill.exe")
                 .args(["/PID", &run.pid.to_string(), "/T", "/F"])
                 .output();
@@ -2571,23 +3039,20 @@ fn parse_semver_tuple(v: &str) -> (u64, u64, u64, u64) {
 }
 
 fn fetch_halcyon_release_json() -> Option<serde_json::Value> {
-    if let Ok(o) = hidden_cmd("curl.exe")
-        .args([
-            "-sSL",
-            "--max-time",
-            "10",
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-H",
-            "User-Agent: Halcyon-Hub",
-            "https://api.github.com/repos/halcyonhub/Halcyon/releases/latest",
-        ])
-        .output()
-    {
-        let raw = String::from_utf8_lossy(&o.stdout);
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
-            if json.get("tag_name").and_then(|v| v.as_str()).is_some() {
-                return Some(json);
+    if let Ok(resp) = crate::http_client::get(
+        "https://api.github.com/repos/halcyonhub/Halcyon/releases/latest",
+        &[
+            ("Accept", "application/vnd.github+json"),
+            ("User-Agent", "Halcyon-Hub"),
+        ],
+        10,
+    ) {
+        if (200..300).contains(&resp.status) {
+            let raw = resp.text_lossy();
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
+                if json.get("tag_name").and_then(|v| v.as_str()).is_some() {
+                    return Some(json);
+                }
             }
         }
     }

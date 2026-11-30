@@ -4,7 +4,7 @@ import {
   ChevronRight,
   RefreshCw,
   Unlink,
-} from "lucide-react";
+} from "./icons";
 import type {
   ArknightsNotesResponse,
   EndfieldNotesResponse,
@@ -19,6 +19,22 @@ import type {
 import { GAMES, cn, type GameId } from "../lib/utils";
 import { BrowserAccountConnectFlow } from "./AccountConnectPrimitives";
 import { GameEnergyIcon } from "./GameEnergyIcon";
+
+const HOYO_DITHER_TR_MASK =
+  "radial-gradient(ellipse 85% 82% at 100% 0%, black 0%, rgba(0, 0, 0, 0.48) 44%, transparent 78%)";
+const HOYO_DITHER_BR_MASK =
+  "radial-gradient(ellipse 84% 84% at 100% 100%, black 0%, rgba(0, 0, 0, 0.46) 44%, transparent 78%)";
+
+function hashHoyolabDitherOffset(seed: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const x = (h >>> 0) % 240;
+  const y = (((h >>> 8) ^ (h >>> 16)) >>> 0) % 240;
+  return `${x}px ${y}px`;
+}
 
 function formatRecoverCountdown(seconds: number): string {
   if (!seconds || seconds <= 0) return "Full";
@@ -693,9 +709,18 @@ export function HoyolabGameBannerStats({
       )}
 
       {/* Lifted asymmetric container: tight lead stamina meter on left, compact anchored rows on right */}
-      <div className="surface-card-lifted rounded-xl overflow-hidden flex flex-col md:flex-row">
+      <div className="surface-card-lifted relative rounded-xl overflow-hidden flex flex-col md:flex-row">
+        <div
+          aria-hidden="true"
+          className="chrome-dither pointer-events-none absolute right-0 top-0 h-24 w-48 max-w-[55%] opacity-[0.26]"
+          style={{
+            maskImage: HOYO_DITHER_TR_MASK,
+            WebkitMaskImage: HOYO_DITHER_TR_MASK,
+            backgroundPosition: hashHoyolabDitherOffset(`notes:${gameId}`),
+          }}
+        />
         {/* Primary Lead Stamina Meter — tightly grouped, no dead vertical gap */}
-        <div className="flex flex-col justify-center px-4 py-3.5 md:w-[46%] md:border-r border-b md:border-b-0 border-[var(--border-hairline)]">
+        <div className="relative z-10 flex flex-col justify-center px-4 py-3.5 md:w-[46%] md:border-r border-b md:border-b-0 border-[var(--border-hairline)]">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-muted)]">
               <GameEnergyIcon
@@ -776,7 +801,7 @@ export function HoyolabGameBannerStats({
         </div>
 
         {/* Secondary Notes Stack — compact rows with quiet status dots & mini progress pills */}
-        <div className="flex-1 divide-y divide-[var(--border-subtle)] flex flex-col justify-center">
+        <div className="relative z-10 flex-1 divide-y divide-[var(--border-subtle)] flex flex-col justify-center">
           {secondary.map((tile) => (
             <div
               key={tile.label}
@@ -884,19 +909,40 @@ export function GameEndgameStrip({
   const accent = GAMES[gameId].accent;
 
   return (
-    <div className="surface-strip mt-3 rounded-[10px] overflow-hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-hairline)]">
+    <div className="surface-strip relative mt-3 rounded-[10px] overflow-hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-hairline)]">
+      <div
+        aria-hidden="true"
+        className="chrome-dither pointer-events-none absolute right-0 top-0 h-20 w-44 max-w-[58%] opacity-[0.26]"
+        style={{
+          maskImage: HOYO_DITHER_TR_MASK,
+          WebkitMaskImage: HOYO_DITHER_TR_MASK,
+          backgroundPosition: hashHoyolabDitherOffset(`endgame-strip:${gameId}`),
+        }}
+      />
       {filtered.map((mode) => {
         const pct =
           mode.max_progress > 0
             ? Math.min(100, Math.round((mode.progress / mode.max_progress) * 100))
             : 0;
         const reset = formatEndgameCountdown(mode.end_time);
+        const isSparse = !mode.cleared && mode.progress <= 0;
         return (
           <div
             key={mode.id}
-            className="px-3.5 py-2.5 flex flex-col justify-between gap-2"
+            className="relative overflow-hidden px-3.5 py-2.5 flex flex-col justify-between gap-2"
           >
-            <div className="flex items-start justify-between gap-2">
+            {isSparse && (
+              <div
+                aria-hidden="true"
+                className="chrome-dither pointer-events-none absolute right-0 bottom-0 h-16 w-32 max-w-[75%] opacity-[0.28]"
+                style={{
+                  maskImage: HOYO_DITHER_BR_MASK,
+                  WebkitMaskImage: HOYO_DITHER_BR_MASK,
+                  backgroundPosition: hashHoyolabDitherOffset(`endgame-cell:${mode.id}`),
+                }}
+              />
+            )}
+            <div className="relative z-10 flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-[12px] font-medium text-[var(--text-primary)] truncate">
                   {mode.name}
@@ -915,7 +961,7 @@ export function GameEndgameStrip({
               </span>
             </div>
 
-            <div className="space-y-1">
+            <div className="relative z-10 space-y-1">
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-canvas)]/80">
                 <div
                   className="h-full rounded-full transition-[width] duration-300"
@@ -963,8 +1009,20 @@ export function HoyolabConnectCard({
   onRefreshNotes: () => void;
 }) {
   return (
-    <section className="surface-card rounded-xl overflow-hidden">
-      <div className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5">
+    <section className="surface-card relative rounded-xl overflow-hidden">
+      <div
+        aria-hidden="true"
+        className={cn(
+          "chrome-dither pointer-events-none absolute right-0 top-0 h-28 w-56 max-w-[65%]",
+          status?.connected ? "opacity-25" : "opacity-[0.32]"
+        )}
+        style={{
+          maskImage: HOYO_DITHER_TR_MASK,
+          WebkitMaskImage: HOYO_DITHER_TR_MASK,
+          backgroundPosition: "36px 20px",
+        }}
+      />
+      <div className="relative z-10 flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5">
         <div>
           <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
             HoYoLAB Real-Time Notes
@@ -982,7 +1040,7 @@ export function HoyolabConnectCard({
       </div>
 
       {status?.connected ? (
-        <div className="p-5 space-y-4">
+        <div className="relative z-10 p-5 space-y-4">
           <div className="text-[11.5px] text-[var(--text-subtle)]">
             Click an account below to choose which server profile Halcyon tracks for each game.
           </div>
@@ -1094,22 +1152,24 @@ export function HoyolabConnectCard({
           </div>
         </div>
       ) : (
-        <BrowserAccountConnectFlow
-          provider="hoyolab"
-          serviceName="HoYoLAB"
-          accent={GAMES.GenshinImpact.accent}
-          siteUrl="https://www.hoyolab.com/home"
-          siteLabel="hoyolab.com"
-          waitingHint="Sign in inside the HoYoLAB window — Halcyon will detect your account and close it automatically."
-          step1Hint="Make sure Real-Time Notes is enabled inside Battle Chronicle."
-          manualMode="network"
-          devtoolsDomain="hoyolab.com"
-          devtoolsTarget="Cookie"
-          manualPlaceholder="Paste HoYoLAB cookie, Request Headers, or Copy as cURL"
-          manualAriaLabel="HoYoLAB cookie"
-          emptyErrorText="Paste your HoYoLAB cookie first"
-          onConnect={onConnect}
-        />
+        <div className="relative z-10">
+          <BrowserAccountConnectFlow
+            provider="hoyolab"
+            serviceName="HoYoLAB"
+            accent={GAMES.GenshinImpact.accent}
+            siteUrl="https://www.hoyolab.com/home"
+            siteLabel="hoyolab.com"
+            waitingHint="Sign in inside the HoYoLAB window — Halcyon will detect your account and close it automatically."
+            step1Hint="Make sure Real-Time Notes is enabled inside Battle Chronicle."
+            manualMode="network"
+            devtoolsDomain="hoyolab.com"
+            devtoolsTarget="Cookie"
+            manualPlaceholder="Paste HoYoLAB cookie, Request Headers, or Copy as cURL"
+            manualAriaLabel="HoYoLAB cookie"
+            emptyErrorText="Paste your HoYoLAB cookie first"
+            onConnect={onConnect}
+          />
+        </div>
       )}
     </section>
   );
@@ -1149,8 +1209,20 @@ export function SkportConnectCard({
   };
 
   return (
-    <section className="surface-card rounded-xl overflow-hidden">
-      <div className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5">
+    <section className="surface-card relative rounded-xl overflow-hidden">
+      <div
+        aria-hidden="true"
+        className={cn(
+          "chrome-dither pointer-events-none absolute right-0 top-0 h-28 w-56 max-w-[65%]",
+          status?.connected ? "opacity-25" : "opacity-[0.32]"
+        )}
+        style={{
+          maskImage: HOYO_DITHER_TR_MASK,
+          WebkitMaskImage: HOYO_DITHER_TR_MASK,
+          backgroundPosition: "148px 84px",
+        }}
+      />
+      <div className="relative z-10 flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5">
         <div>
           <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
             SKPort Real-Time Notes (Endfield)
@@ -1168,7 +1240,7 @@ export function SkportConnectCard({
       </div>
 
       {status?.connected ? (
-        <div className="p-5 space-y-4">
+        <div className="relative z-10 p-5 space-y-4">
           <div className="text-[11.5px] text-[var(--text-subtle)]">
             Choose which bound Endfield character profile Halcyon tracks via SKPort.
           </div>
@@ -1266,22 +1338,24 @@ export function SkportConnectCard({
           </div>
         </div>
       ) : (
-        <BrowserAccountConnectFlow
-          provider="skport"
-          serviceName="SKPort"
-          accent={endfieldMeta.accent}
-          siteUrl="https://www.skport.com/"
-          siteLabel="www.skport.com"
-          waitingHint="Sign in with your Gryphline account inside the SKPort window — Halcyon will finish connecting automatically."
-          step1Hint="Sign in with your Gryphline account bound to Arknights: Endfield."
-          manualMode="cookies"
-          devtoolsDomain="skport.com"
-          devtoolsTarget="ACCOUNT_TOKEN"
-          manualPlaceholder="Paste ACCOUNT_TOKEN, Cookie header, or Copy as cURL"
-          manualAriaLabel="SKPort token"
-          emptyErrorText="Paste your SKPort ACCOUNT_TOKEN or Cookie string first"
-          onConnect={onConnect}
-        />
+        <div className="relative z-10">
+          <BrowserAccountConnectFlow
+            provider="skport"
+            serviceName="SKPort"
+            accent={endfieldMeta.accent}
+            siteUrl="https://www.skport.com/"
+            siteLabel="www.skport.com"
+            waitingHint="Sign in with your Gryphline account inside the SKPort window — Halcyon will finish connecting automatically."
+            step1Hint="Sign in with your Gryphline account bound to Arknights: Endfield."
+            manualMode="cookies"
+            devtoolsDomain="skport.com"
+            devtoolsTarget="ACCOUNT_TOKEN"
+            manualPlaceholder="Paste ACCOUNT_TOKEN, Cookie header, or Copy as cURL"
+            manualAriaLabel="SKPort token"
+            emptyErrorText="Paste your SKPort ACCOUNT_TOKEN or Cookie string first"
+            onConnect={onConnect}
+          />
+        </div>
       )}
     </section>
   );
@@ -1307,8 +1381,20 @@ export function BlablalinkConnectCard({
   const nikkeMeta = GAMES.Nikke;
 
   return (
-    <section className="surface-card rounded-xl overflow-hidden">
-      <div className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5">
+    <section className="surface-card relative rounded-xl overflow-hidden">
+      <div
+        aria-hidden="true"
+        className={cn(
+          "chrome-dither pointer-events-none absolute right-0 top-0 h-28 w-56 max-w-[65%]",
+          status?.connected ? "opacity-25" : "opacity-[0.32]"
+        )}
+        style={{
+          maskImage: HOYO_DITHER_TR_MASK,
+          WebkitMaskImage: HOYO_DITHER_TR_MASK,
+          backgroundPosition: "88px 168px",
+        }}
+      />
+      <div className="relative z-10 flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5">
         <div>
           <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
             BlaBlaLink / ShiftyPad (NIKKE)
@@ -1326,7 +1412,7 @@ export function BlablalinkConnectCard({
       </div>
 
       {status?.connected && status.account ? (
-        <div className="p-5 space-y-4">
+        <div className="relative z-10 p-5 space-y-4">
           <div
             style={{ borderColor: `${nikkeMeta.accent}66` }}
             className="flex w-full items-center justify-between rounded-lg border bg-[var(--bg-hover)]/80 px-3.5 py-2.5 text-[12.5px]"
@@ -1385,22 +1471,24 @@ export function BlablalinkConnectCard({
           </div>
         </div>
       ) : (
-        <BrowserAccountConnectFlow
-          provider="blablalink"
-          serviceName="BlaBlaLink"
-          accent={nikkeMeta.accent}
-          siteUrl="https://www.blablalink.com/"
-          siteLabel="blablalink.com"
-          waitingHint="Sign in with your Level Infinite Pass and open ShiftyPad once — Halcyon will connect automatically."
-          step1Hint="Sign in with your Level Infinite Pass and open ShiftyPad once so your NIKKE account is bound."
-          manualMode="network"
-          devtoolsDomain="api.blablalink.com"
-          devtoolsTarget="Cookie"
-          manualPlaceholder="Paste BlaBlaLink cookie, Request Headers, or Copy as cURL"
-          manualAriaLabel="BlaBlaLink cookie"
-          emptyErrorText="Paste your BlaBlaLink cookie first"
-          onConnect={onConnect}
-        />
+        <div className="relative z-10">
+          <BrowserAccountConnectFlow
+            provider="blablalink"
+            serviceName="BlaBlaLink"
+            accent={nikkeMeta.accent}
+            siteUrl="https://www.blablalink.com/"
+            siteLabel="blablalink.com"
+            waitingHint="Sign in with your Level Infinite Pass and open ShiftyPad once — Halcyon will connect automatically."
+            step1Hint="Sign in with your Level Infinite Pass and open ShiftyPad once so your NIKKE account is bound."
+            manualMode="network"
+            devtoolsDomain="api.blablalink.com"
+            devtoolsTarget="Cookie"
+            manualPlaceholder="Paste BlaBlaLink cookie, Request Headers, or Copy as cURL"
+            manualAriaLabel="BlaBlaLink cookie"
+            emptyErrorText="Paste your BlaBlaLink cookie first"
+            onConnect={onConnect}
+          />
+        </div>
       )}
     </section>
   );

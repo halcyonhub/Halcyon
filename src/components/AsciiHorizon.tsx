@@ -91,17 +91,106 @@ function AsciiHorizonInner({ className, phase = "welcome" }: AsciiHorizonProps) 
       !enableAnimations ||
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-    const PIXEL = 3; // crisp 3px pixel-art cells
+    const PIXEL = 4; // crisp 4px pixel-art cells (~44% fewer pixels than 3px)
     let rafId = 0;
     let width = 0;
     let height = 0;
     let gw = 1;
     let gh = 1;
+    let cachedRect = { left: 0, top: 0, width: 0, height: 0 };
     let imgData: ImageData | null = null;
     let data: Uint8ClampedArray | null = null;
 
+    // Pre-baked static starfield buffer + compact twinkling star list (built on resize / theme change)
+    interface TwinkleStar {
+      gx: number;
+      gy: number;
+      pIdx: number;
+      seed: number;
+      isBright: boolean;
+      isCrisp: boolean;
+      bayer: number;
+    }
+    let starfieldData: Uint8ClampedArray | null = null;
+    let starBaseLum: Float32Array | null = null;
+    let twinkleStars: TwinkleStar[] = [];
+    let bakedTheme = "";
+
+    const bakeStarfield = (isLight: boolean) => {
+      bakedTheme = isLight ? "light" : "dark";
+      const total = gw * gh;
+      const sfData = new Uint8ClampedArray(total * 4);
+      const baseLum = new Float32Array(total);
+      const stars: TwinkleStar[] = [];
+      const palette = isLight ? LIGHT_PALETTE : DARK_PALETTE;
+      const maxStop = palette.length - 1;
+
+      let pIdx = 0;
+      let cellIdx = 0;
+      for (let gy = 0; gy < gh; gy++) {
+        const ny = gy / gh;
+        const topFade = Math.max(0, Math.min(1, (1.08 - ny) * 0.9));
+        const bayerRow = (gy & 7) << 3;
+        const sinY = Math.sin(gy * 0.022) * 1.4;
+        const cosY = Math.cos(gy * 0.025);
+
+        for (let gx = 0; gx < gw; gx++, pIdx += 4, cellIdx++) {
+          const bayer = (BAYER8[bayerRow + (gx & 7)] + 0.5) / 64;
+          const nebula = 0.5 + 0.5 * Math.sin(gx * 0.028 + sinY) * cosY;
+          let skyLum = nebula * 0.052 * topFade;
+
+          const starSeed = hash2(gx, gy);
+          if (starSeed > 0.9935) {
+            stars.push({
+              gx,
+              gy,
+              pIdx,
+              seed: starSeed,
+              isBright: true,
+              isCrisp: starSeed > 0.9974,
+              bayer,
+            });
+            skyLum = Math.max(skyLum, 0.52);
+          } else if (starSeed > 0.986 && ny < 0.7) {
+            stars.push({
+              gx,
+              gy,
+              pIdx,
+              seed: starSeed,
+              isBright: false,
+              isCrisp: false,
+              bayer,
+            });
+            skyLum = Math.max(skyLum, 0.14);
+          }
+
+          baseLum[cellIdx] = skyLum;
+
+          const clamped = Math.max(0, Math.min(0.999, skyLum));
+          const scaled = clamped * maxStop;
+          const lo = Math.floor(scaled);
+          const frac = scaled - lo;
+          const col = palette[lo + (frac > bayer ? 1 : 0)];
+          sfData[pIdx] = col[0];
+          sfData[pIdx + 1] = col[1];
+          sfData[pIdx + 2] = col[2];
+          sfData[pIdx + 3] = col[3];
+        }
+      }
+
+      starfieldData = sfData;
+      starBaseLum = baseLum;
+      twinkleStars = stars;
+    };
+
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
+      cachedRect = {
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+      };
       const dpr = highDpiCanvas ? Math.min(window.devicePixelRatio || 1, 2) : 1;
       width = Math.max(1, Math.floor(rect.width));
       height = Math.max(1, Math.floor(rect.height));
@@ -117,16 +206,17 @@ function AsciiHorizonInner({ className, phase = "welcome" }: AsciiHorizonProps) 
       imgData = bctx.createImageData(gw, gh);
       data = imgData.data;
 
+      bakeStarfield(document.documentElement.dataset.theme === "light");
+
       if (reducedMotion && width > 0 && height > 0) {
         render(0);
       }
     };
 
     const onMove = (e: PointerEvent) => {
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      mouseRef.current.nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
-      mouseRef.current.ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+      if (cachedRect.width <= 0 || cachedRect.height <= 0) return;
+      mouseRef.current.nx = ((e.clientX - cachedRect.left) / cachedRect.width - 0.5) * 2;
+      mouseRef.current.ny = ((e.clientY - cachedRect.top) / cachedRect.height - 0.5) * 2;
       mouseRef.current.active = true;
     };
 
@@ -157,8 +247,17 @@ function AsciiHorizonInner({ className, phase = "welcome" }: AsciiHorizonProps) 
 
       const t = reducedMotion ? 2.4 : now * 0.001;
       const isLight = document.documentElement.dataset.theme === "light";
+      const currentTheme = isLight ? "light" : "dark";
+      if (!starfieldData || !starBaseLum || bakedTheme !== currentTheme) {
+        bakeStarfield(isLight);
+      }
+      if (!starfieldData || !starBaseLum) return;
+
       const palette = isLight ? LIGHT_PALETTE : DARK_PALETTE;
       const maxStop = palette.length - 1;
+
+      // Blit pre-baked static starfield in one fast typed-array copy
+      data.set(starfieldData);
 
       // Welcome horizon rise on initial mount (780ms cubic-out) + graceful descent on "Enter Halcyon"
       const riseRaw = reducedMotion ? 1 : Math.min(1, Math.max(0, (now - mountTime) / 780));
@@ -214,17 +313,46 @@ function AsciiHorizonInner({ className, phase = "welcome" }: AsciiHorizonProps) 
       ];
       const beadRadii = [1.24, 1.38, 1.56, 1.72, 1.88];
 
+      // Animate only the compact list of twinkling stars (~1.4% of grid cells)
+      const starCol = palette[maxStop];
+      for (let i = 0; i < twinkleStars.length; i++) {
+        const st = twinkleStars[i];
+        let sLum: number;
+        if (st.isBright) {
+          const twinkle = Math.pow(
+            0.5 + 0.5 * Math.sin(t * (1.1 + (st.seed - 0.99) * 340) + st.seed * 900),
+            2.2
+          );
+          sLum = 0.34 + twinkle * 0.66;
+          if (st.isCrisp && sLum > 0.48) {
+            data[st.pIdx] = starCol[0];
+            data[st.pIdx + 1] = starCol[1];
+            data[st.pIdx + 2] = starCol[2];
+            data[st.pIdx + 3] = Math.round(starCol[3] * Math.min(1, sLum));
+            continue;
+          }
+        } else {
+          const dimTwinkle = 0.5 + 0.5 * Math.sin(t * 0.8 + st.seed * 400);
+          sLum = 0.1 + dimTwinkle * 0.12;
+        }
+        const scaled = Math.max(0, Math.min(0.999, sLum)) * maxStop;
+        const lo = Math.floor(scaled);
+        const col = palette[lo + (scaled - lo > st.bayer ? 1 : 0)];
+        data[st.pIdx] = col[0];
+        data[st.pIdx + 1] = col[1];
+        data[st.pIdx + 2] = col[2];
+        data[st.pIdx + 3] = col[3];
+      }
+
       let pIdx = 0;
+      let cellIdx = 0;
 
       for (let gy = 0; gy < gh; gy++) {
         const dy = gy - cy;
-        const ny = gy / gh;
         const bayerRow = (gy & 7) << 3;
 
-        for (let gx = 0; gx < gw; gx++, pIdx += 4) {
+        for (let gx = 0; gx < gw; gx++, pIdx += 4, cellIdx++) {
           const dx = gx - cx;
-          const bayer = (BAYER8[bayerRow + (gx & 7)] + 0.5) / 64;
-
           const dist = Math.hypot(dx, dy);
           const rn = dist * invOrbR;
 
@@ -233,41 +361,26 @@ function AsciiHorizonInner({ className, phase = "welcome" }: AsciiHorizonProps) 
           const ly = -dx * sinT + dy * cosT;
           const ringY = ly * invFlatten;
           const ringR = Math.hypot(lx, ringY) * invOrbR;
+
+          // Pure open sky: already populated from pre-baked starfield + twinkling star pass
+          const inAtmo = rn > 0.985 && rn < 1.38;
+          const inRing = ringR > 1.08 && ringR < 2.35;
+          if (rn > 1.0 && !inAtmo && !inRing) {
+            continue;
+          }
+
+          const bayer = (BAYER8[bayerRow + (gx & 7)] + 0.5) / 64;
           const ringPhi = Math.atan2(ringY, lx);
           // Viewed from slightly below the ring plane: upper arc (ly <= 0) sweeps IN FRONT
           // across the visible hemisphere of the cropped planet
           const isFrontRing = ly <= 0;
 
-          // --- 1. DEEP STARFIELD SKY & SUBTLE PIXEL NEBULA ---
-          let skyLum = 0;
-          let isCrispStar = false;
-
-          if (rn > 0.995) {
-            const topFade = Math.max(0, Math.min(1, (1.08 - ny) * 0.9));
-            const nebula =
-              0.5 +
-              0.5 *
-                Math.sin(gx * 0.028 + Math.sin(gy * 0.022 + t * 0.07) * 1.4) *
-                Math.cos(gy * 0.025 - t * 0.04);
-            skyLum = nebula * 0.052 * topFade;
-
-            const starSeed = hash2(gx, gy);
-            if (starSeed > 0.9935) {
-              const twinkle = Math.pow(
-                0.5 + 0.5 * Math.sin(t * (1.1 + (starSeed - 0.99) * 340) + starSeed * 900),
-                2.2
-              );
-              skyLum = Math.max(skyLum, 0.34 + twinkle * 0.66);
-              isCrispStar = starSeed > 0.9974;
-            } else if (starSeed > 0.986 && ny < 0.7) {
-              const dimTwinkle = 0.5 + 0.5 * Math.sin(t * 0.8 + starSeed * 400);
-              skyLum = Math.max(skyLum, 0.1 + dimTwinkle * 0.12);
-            }
-          }
+          // --- 1. PRE-BAKED SKY BASE LUMINANCE ---
+          const skyLum = rn > 0.995 ? starBaseLum[cellIdx] : 0;
 
           // --- 2. ATMOSPHERIC HORIZON HALO ABOVE THE PLANETARY LIMB ---
           let atmoLum = 0;
-          if (rn > 0.985 && rn < 1.38) {
+          if (inAtmo) {
             const nxH = dx / Math.max(1, dist);
             const nyH = dy / Math.max(1, dist);
             // Brightest atmospheric glow hugs the sunlit crescent arc
@@ -281,7 +394,7 @@ function AsciiHorizonInner({ className, phase = "welcome" }: AsciiHorizonProps) 
           // --- 3. SWEEPING HALCYON ORBITAL RINGS ---
           let ringLum = 0;
           let ringMask = 0;
-          if (ringR > 1.08 && ringR < 2.35) {
+          if (inRing) {
             // Keplerian orbital flow
             const omega = 0.42 / Math.pow(Math.max(1.0, ringR), 0.72);
             const flowAngle = ringPhi - t * omega;
@@ -384,15 +497,6 @@ function AsciiHorizonInner({ className, phase = "welcome" }: AsciiHorizonProps) 
           }
 
           // --- 5. BAYER 8x8 ORDERED DITHERING INTO COOL STARLIGHT PALETTE ---
-          if (isCrispStar && !inSolidCore && lum > 0.48) {
-            const starCol = palette[maxStop];
-            data[pIdx] = starCol[0];
-            data[pIdx + 1] = starCol[1];
-            data[pIdx + 2] = starCol[2];
-            data[pIdx + 3] = Math.round(starCol[3] * Math.min(1, lum));
-            continue;
-          }
-
           const clamped = Math.max(0, Math.min(0.999, lum));
           const scaled = clamped * maxStop;
           const lo = Math.floor(scaled);
@@ -433,6 +537,7 @@ function AsciiHorizonInner({ className, phase = "welcome" }: AsciiHorizonProps) 
     ro.observe(canvas);
 
     const mo = new MutationObserver(() => {
+      bakeStarfield(document.documentElement.dataset.theme === "light");
       if (reducedMotion && width > 0 && height > 0) render(0);
     });
     mo.observe(document.documentElement, {
@@ -463,6 +568,10 @@ function AsciiHorizonInner({ className, phase = "welcome" }: AsciiHorizonProps) 
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerleave", onLeave);
       }
+      buffer.width = 0;
+      buffer.height = 0;
+      canvas.width = 0;
+      canvas.height = 0;
     };
   }, [enableAnimations, highDpiCanvas]);
 

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ChevronDown, Compass, Cpu } from "lucide-react";
+import { ChevronDown, Compass, Cpu } from "../icons";
 import { cn } from "../../lib/utils";
 import type {
   EndfieldDomain,
@@ -116,6 +116,28 @@ function formatCompactMoney(n: number): string {
   return n.toLocaleString();
 }
 
+function getEndfieldRarityPalette(rarity: number): {
+  cssVar: string;
+  bright: string;
+  label: string;
+} {
+  if (rarity >= 6) return { cssVar: "var(--ef-ember)", bright: "#d68c65", label: "6★" };
+  if (rarity === 5) return { cssVar: "var(--ef-ochre)", bright: "#cfc96c", label: "5★" };
+  return { cssVar: "var(--ef-slate)", bright: "#8ea3b0", label: `${rarity}★` };
+}
+
+function ditherPosition(seed: string | number): string {
+  const s = String(seed);
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const x = ((h >>> 0) * 73) % 240;
+  const y = (((h >>> 16) ^ (h & 0xffff)) * 131) % 240;
+  return `${x}px ${y}px`;
+}
+
 type InspectorOrigin = "squad" | "reserve" | "crew";
 
 export function EndfieldProfileView({
@@ -138,7 +160,7 @@ export function EndfieldProfileView({
     return profile.operators.filter((o) => !ids.has(o.id));
   }, [profile.operators, featuredOps]);
 
-  const visibleRest = showAllOps ? restOps : restOps.slice(0, 8);
+  const visibleRest = showAllOps ? restOps : restOps.slice(0, 10);
   const selectedOp: EndfieldOperator | null =
     selectedId !== null
       ? profile.operators.find((o) => o.id === selectedId) ?? null
@@ -223,48 +245,55 @@ export function EndfieldProfileView({
         }
         onClose={() => setSelectedId(null)}
       >
-        {op && (
+        {op && (() => {
+          const opPal = getEndfieldRarityPalette(op.rarity);
+          return (
           <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
             {/* Left (3): Endfield Operator Vertical Art Bay */}
             <div
-              className="lg:col-span-3 relative flex flex-col justify-end overflow-hidden bg-[#131215] h-[240px] lg:h-auto lg:min-h-[220px]"
+              className="lg:col-span-3 relative flex flex-col justify-end overflow-hidden bg-[#131215] h-[256px] lg:h-auto lg:min-h-[240px]"
               style={{
-                background:
-                  "radial-gradient(220px 180px at 50% 24%, color-mix(in srgb, var(--ef-ochre) 18%, transparent), #131215 76%)",
+                background: `radial-gradient(220px 180px at 50% 24%, color-mix(in srgb, ${opPal.bright} 20%, transparent), #131215 76%)`,
               }}
             >
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 left-0 z-20 w-[2.5px] bg-[var(--ef-ochre)]"
-                style={{ opacity: op.rarity >= 6 ? 0.92 : 0.55 }}
+                className="pointer-events-none absolute inset-y-0 left-0 z-20 w-[2.5px]"
+                style={{ backgroundColor: opPal.bright }}
               />
               <div
                 aria-hidden="true"
-                className="chrome-dither pointer-events-none absolute inset-0 opacity-25"
+                className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+                style={{
+                  backgroundPosition: ditherPosition(op.id),
+                }}
               />
-              <div className="relative flex-1 min-h-[220px] overflow-hidden">
+              <div className="relative z-10 flex-1 min-h-[220px] overflow-hidden">
                 <PortraitFrame
                   src={op.avatar_rt_url || op.illustration_url || op.avatar_sq_url}
                   fallbackSrc={op.avatar_sq_url || op.illustration_url}
                   alt={op.name}
                   variant="bust"
-                  focalPosition="50% 10%"
+                  focalPosition={op.avatar_rt_url || op.illustration_url ? "50% 12%" : "50% 50%"}
                   scrim={false}
-                  accentColor="var(--ef-ochre)"
+                  accentColor={opPal.bright}
                   className="h-full w-full !bg-transparent"
                 />
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#131215] via-[#131215]/75 to-transparent"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-20 bg-gradient-to-t from-[#131215] via-[#131215]/75 to-transparent"
                 />
-                <div className="absolute inset-x-3 bottom-3 z-10 flex flex-wrap items-center gap-1.5">
+                <div className="absolute inset-x-3 bottom-3 z-20 flex flex-wrap items-center gap-1.5">
                   <span className="tabular-nums-ui rounded-md border border-white/10 bg-[#131215]/76 px-2 py-0.5 text-[10.5px] font-medium text-[#ece7df] backdrop-blur-md">
                     Lv. {op.level} · E{op.evolve_phase}
                   </span>
                   <span className="tabular-nums-ui rounded-md border border-[var(--ef-ochre)]/30 bg-[#131215]/76 px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ef-ochre)] backdrop-blur-md">
                     P{op.potential_level}
                   </span>
-                  <span className="tabular-nums-ui rounded-md border border-white/10 bg-[#131215]/76 px-2 py-0.5 text-[10.5px] font-medium text-[var(--ef-ochre)] backdrop-blur-md">
+                  <span
+                    className="tabular-nums-ui rounded-md border border-white/10 bg-[#131215]/76 px-2 py-0.5 text-[10.5px] font-medium backdrop-blur-md"
+                    style={{ color: opPal.bright }}
+                  >
                     {op.rarity}★
                   </span>
                 </div>
@@ -490,7 +519,8 @@ export function EndfieldProfileView({
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
       </InspectorDrawer>
     );
   };
@@ -546,6 +576,7 @@ export function EndfieldProfileView({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
             {featuredOps.map((op) => {
+              const pal = getEndfieldRarityPalette(op.rarity);
               const isSelected = selectedId === op.id && selectedOrigin === "squad";
               return (
                 <button
@@ -553,40 +584,61 @@ export function EndfieldProfileView({
                   type="button"
                   aria-pressed={isSelected}
                   onClick={() => selectOperator(op.id, "squad")}
-                  style={getInteractiveCardStyle("var(--ef-ochre)", isSelected)}
-                  className="surface-card group relative flex flex-col overflow-hidden rounded-xl text-left"
+                  style={getInteractiveCardStyle(pal.cssVar, isSelected)}
+                  className="surface-card btn-press group relative flex flex-col overflow-hidden rounded-xl text-left"
                 >
-                  <div className="relative h-[152px] w-full overflow-hidden bg-[#131215]">
+                  <div
+                    className="relative aspect-[4/3.8] w-full overflow-hidden bg-[#131215]"
+                    style={{
+                      background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${pal.bright} 20%, transparent), #131215 76%)`,
+                    }}
+                  >
+                    <div
+                      aria-hidden="true"
+                      className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+                      style={{
+                        backgroundPosition: ditherPosition(op.id),
+                      }}
+                    />
                     <span
                       aria-hidden="true"
-                      className="absolute inset-x-0 top-0 z-10 h-[2px] bg-[var(--ef-ochre)]"
-                      style={{ opacity: op.rarity >= 6 ? 0.95 : 0.45 }}
+                      className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px]"
+                      style={{ backgroundColor: pal.bright }}
                     />
                     <PortraitFrame
                       src={op.avatar_rt_url || op.illustration_url || op.avatar_sq_url}
                       fallbackSrc={op.avatar_sq_url || op.illustration_url}
                       alt={op.name}
                       variant="bust"
-                      accentColor="var(--ef-ochre)"
+                      focalPosition={op.avatar_rt_url || op.illustration_url ? "50% 12%" : "50% 50%"}
+                      accentColor={pal.bright}
                       hoverScale
-                      className="h-full w-full"
+                      className="relative z-10 h-full w-full !bg-transparent"
                     />
-                    <span className="tabular-nums-ui absolute right-2 top-2 z-10 rounded bg-[#131215]/82 px-1.5 py-0.5 text-[10px] font-medium text-[#ece7df] ring-1 ring-white/10">
-                      Lv. {op.level}
-                    </span>
-                    <div className="absolute inset-x-3 bottom-2 z-10">
+                    <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1">
+                      <span
+                        className="tabular-nums-ui rounded-[5px] bg-[#131215]/86 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10"
+                        style={{ color: pal.bright }}
+                      >
+                        {op.rarity}★
+                      </span>
+                      <span className="font-mono-tech tabular-nums-ui rounded-[5px] bg-[#131215]/86 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#ece7df] ring-1 ring-white/10">
+                        Lv. {op.level}
+                      </span>
+                    </div>
+                    <div className="pointer-events-none absolute inset-x-3 bottom-2 z-20">
                       <div className="text-[14px] font-medium text-[#ece7df] truncate">
                         {op.name}
                       </div>
                       <div className="mt-1 flex items-center justify-between gap-1.5">
                         <span className="text-[10.5px] text-[#c5beb4] truncate">
-                          {op.profession || op.property}
+                          {[op.profession, op.property].filter(Boolean).join(" · ")}
                         </span>
                         <ProgressionPips
                           count={op.potential_level}
                           max={5}
                           shape="bar"
-                          color="#cfc96c"
+                          color={pal.bright}
                           label={`P${op.potential_level}`}
                           onPhoto
                           compact
@@ -594,7 +646,7 @@ export function EndfieldProfileView({
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] px-3 py-2 text-[11px]">
+                  <div className="flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-3 py-2 text-[11px]">
                     <span className="truncate text-[var(--text-muted)]">
                       {op.weapon ? op.weapon.name : op.weapon_type || "Standard issue"}
                     </span>
@@ -615,60 +667,136 @@ export function EndfieldProfileView({
 
       {/* 3. Reserve Operators */}
       {restOps.length > 0 && (
-        <section className="space-y-2.5">
-          <h3 className="text-[13px] font-medium text-[var(--text-secondary)]">
-            Reserve operators ({restOps.length})
-          </h3>
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-[13px] font-medium text-[var(--text-secondary)]">
+              Reserve operators ({restOps.length})
+            </h3>
+            {restOps.length > 10 && (
+              <button
+                type="button"
+                onClick={() => setShowAllOps((v) => !v)}
+                className="btn-press text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                {showAllOps ? "Show fewer" : `Show all ${restOps.length}`}
+              </button>
+            )}
+          </div>
+
+          {renderOperatorInspector("reserve")}
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
             {visibleRest.map((op) => {
+              const pal = getEndfieldRarityPalette(op.rarity);
               const isSelected = selectedId === op.id && selectedOrigin === "reserve";
               return (
                 <button
                   key={op.id}
                   type="button"
                   aria-pressed={isSelected}
+                  title={
+                    op.weapon
+                      ? `${op.name} · ${op.weapon.name} Lv. ${op.weapon.level}`
+                      : op.name
+                  }
                   onClick={() => selectOperator(op.id, "reserve")}
-                  style={getInteractiveCardStyle("var(--ef-ochre)", isSelected)}
-                  className="surface-card flex items-center gap-2.5 rounded-lg p-2 text-left"
+                  style={getInteractiveCardStyle(pal.cssVar, isSelected)}
+                  className="surface-card btn-press group relative flex flex-col overflow-hidden rounded-xl text-left"
                 >
-                  <PortraitFrame
-                    src={op.avatar_sq_url || op.avatar_rt_url}
-                    fallbackSrc={op.avatar_rt_url}
-                    alt={op.name}
-                    variant="avatar"
-                    isCroppedFace
-                    accentColor="var(--ef-ochre)"
-                    className="h-10 w-10 shrink-0 rounded-lg"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-baseline justify-between gap-1">
-                      <span className="text-[12px] font-medium text-[var(--text-primary)] truncate">
-                        {op.name}
+                  <div
+                    className="relative aspect-[3/3.5] w-full overflow-hidden bg-[#131215]"
+                    style={{
+                      background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${pal.bright} 20%, transparent), #131215 76%)`,
+                    }}
+                  >
+                    <div
+                      aria-hidden="true"
+                      className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+                      style={{
+                        backgroundPosition: ditherPosition(op.id),
+                      }}
+                    />
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px]"
+                      style={{ backgroundColor: pal.bright }}
+                    />
+                    <PortraitFrame
+                      src={op.avatar_rt_url || op.illustration_url || op.avatar_sq_url}
+                      fallbackSrc={op.avatar_sq_url || op.illustration_url}
+                      alt={op.name}
+                      variant="bust"
+                      focalPosition={op.avatar_rt_url || op.illustration_url ? "50% 12%" : "50% 50%"}
+                      scrim={false}
+                      accentColor={pal.bright}
+                      hoverScale
+                      className="relative z-10 h-full w-full !bg-transparent"
+                    />
+                    <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1">
+                      <span
+                        className="tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10"
+                        style={{ color: pal.bright }}
+                      >
+                        {op.rarity}★
                       </span>
-                      <span className="tabular-nums-ui shrink-0 text-[10.5px] text-[var(--text-muted)]">
+                      <span className="font-mono-tech tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#ece7df] ring-1 ring-white/10">
                         Lv. {op.level}
                       </span>
                     </div>
-                    <div className="mt-0.5 text-[10.5px] text-[var(--text-muted)] truncate">
-                      {op.profession || op.property}
+                  </div>
+
+                  <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2.5 py-2 space-y-1">
+                    <div className="flex items-center justify-between gap-1.5 min-w-0">
+                      <span
+                        title={op.name}
+                        className="text-[12px] font-semibold text-[var(--text-primary)] truncate"
+                      >
+                        {op.name}
+                      </span>
+                      <span
+                        className={cn(
+                          "font-mono-tech tabular-nums-ui shrink-0 text-[10.5px] font-bold leading-none",
+                          op.potential_level === 0 && "text-[var(--text-muted)]"
+                        )}
+                        style={
+                          op.potential_level > 0
+                            ? { color: pal.cssVar }
+                            : undefined
+                        }
+                      >
+                        P{op.potential_level}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-1.5 text-[10.5px] min-w-0">
+                      <span className="truncate text-[var(--text-muted)]">
+                        {[op.profession, op.property].filter(Boolean).join(" · ")}
+                      </span>
+                      <span className="tabular-nums-ui shrink-0 text-[var(--text-secondary)]">
+                        E{op.evolve_phase}
+                      </span>
                     </div>
                   </div>
                 </button>
               );
             })}
           </div>
-          {restOps.length > 8 && (
-            <button
-              type="button"
-              onClick={() => setShowAllOps((v) => !v)}
-              className="btn-press text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            >
-              {showAllOps
-                ? "Show fewer operators"
-                : `Show all ${restOps.length} reserve operators`}
-            </button>
+
+          {restOps.length > 10 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <span className="tabular-nums-ui text-[11px] text-[var(--text-muted)]">
+                Showing {visibleRest.length} of {restOps.length} reserve operators
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAllOps((v) => !v)}
+                className="btn-press rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
+              >
+                {showAllOps
+                  ? "Show fewer operators"
+                  : `Show all ${restOps.length} reserve operators`}
+              </button>
+            </div>
           )}
-          {renderOperatorInspector("reserve")}
         </section>
       )}
 

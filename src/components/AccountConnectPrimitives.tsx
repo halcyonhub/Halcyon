@@ -8,7 +8,7 @@ import {
   Link2,
   LogIn,
   X,
-} from "lucide-react";
+} from "./icons";
 import { toast } from "sonner";
 import {
   cancelAccountLogin,
@@ -545,6 +545,20 @@ const OVERVIEW_CONNECT_META: Partial<Record<GameId, OverviewConnectMeta>> = {
   },
 };
 
+const CONNECT_BANNER_DITHER_MASK =
+  "radial-gradient(ellipse 85% 88% at 100% 0%, black 0%, rgba(0, 0, 0, 0.48) 44%, transparent 78%)";
+
+function hashBannerDitherOffset(seed: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const x = (h >>> 0) % 240;
+  const y = (((h >>> 8) ^ (h >>> 16)) >>> 0) % 240;
+  return `${x}px ${y}px`;
+}
+
 export function GameOverviewConnectBanner({
   gameId,
   onDirectConnect,
@@ -598,18 +612,27 @@ export function GameOverviewConnectBanner({
   };
 
   return (
-    <section className="surface-card relative mt-4 rounded-xl px-4 py-3.5 pr-10">
+    <section className="surface-card relative mt-4 overflow-hidden rounded-xl px-4 py-3.5 pr-10">
+      <div
+        aria-hidden="true"
+        className="chrome-dither pointer-events-none absolute right-0 top-0 h-full w-60 max-w-[65%] opacity-[0.32]"
+        style={{
+          maskImage: CONNECT_BANNER_DITHER_MASK,
+          WebkitMaskImage: CONNECT_BANNER_DITHER_MASK,
+          backgroundPosition: hashBannerDitherOffset(`connect-banner:${gameId}`),
+        }}
+      />
       <button
         type="button"
         onClick={handleDismiss}
         title="Dismiss"
         aria-label={`Dismiss ${info.serviceName} prompt`}
-        className="btn-press absolute right-2.5 top-2.5 inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-subtle)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        className="btn-press absolute right-2.5 top-2.5 z-10 inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-subtle)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
       >
         <X className="h-3.5 w-3.5" />
       </button>
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
             <span

@@ -11,7 +11,7 @@ import {
   Search,
   Shield,
   Users,
-} from "lucide-react";
+} from "../icons";
 import { cn } from "../../lib/utils";
 import {
   fetchNikkeCharacterDetail,
@@ -41,7 +41,19 @@ const NIKKE_MANUF_FILTERS = [
 
 type NikkeTab = "overview" | "roster";
 const NIKKE_TAB_ORDER: readonly NikkeTab[] = ["overview", "roster"];
-const ROSTER_PAGE_SIZE = 36;
+const ROSTER_PAGE_SIZE = 30;
+
+function ditherPosition(seed: string | number): string {
+  const s = String(seed);
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const x = ((h >>> 0) * 73) % 240;
+  const y = (((h >>> 16) ^ (h & 0xffff)) * 131) % 240;
+  return `${x}px ${y}px`;
+}
 
 function formatCompactNum(n: number): string {
   if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
@@ -424,6 +436,13 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
                   background: `radial-gradient(circle at 50% 22%, color-mix(in srgb, ${selectedPal.bright} 22%, transparent), #131215 74%)`,
                 }}
               >
+                <div
+                  aria-hidden="true"
+                  className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+                  style={{
+                    backgroundPosition: ditherPosition(selectedUnit.name_code),
+                  }}
+                />
                 <span
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2.5px]"
@@ -440,10 +459,10 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
                   fallbackSrc={selectedUnit.avatar_url}
                   alt={selectedUnit.name}
                   variant="bust"
-                  focalPosition="50% 14%"
+                  focalPosition={selectedUnit.portrait_url ? "50% 8%" : "50% 50%"}
                   scrim={false}
                   accentColor={selectedPal.bright}
-                  className="absolute inset-0 h-full w-full !bg-transparent"
+                  className="absolute inset-0 z-10 h-full w-full !bg-transparent"
                 />
 
                 <div
@@ -1357,12 +1376,19 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
                         <div
                           className="relative aspect-[1/1.58] w-full overflow-hidden bg-[#131215]"
                           style={{
-                            background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${pal.bright} 14%, transparent), #131215 74%)`,
+                            background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${pal.bright} 18%, transparent), #131215 74%)`,
                           }}
                         >
+                          <div
+                            aria-hidden="true"
+                            className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+                            style={{
+                              backgroundPosition: ditherPosition(u.name_code),
+                            }}
+                          />
                           <span
                             aria-hidden="true"
-                            className="absolute inset-x-0 top-0 z-10 h-[2px]"
+                            className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px]"
                             style={{ backgroundColor: pal.bright }}
                           />
                           <PortraitFrame
@@ -1370,12 +1396,12 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
                             fallbackSrc={u.avatar_url}
                             alt={u.name}
                             variant="bust"
-                            focalPosition="50% 8%"
+                            focalPosition={u.portrait_url ? "50% 8%" : "50% 50%"}
                             accentColor={pal.bright}
                             hoverScale
-                            className="h-full w-full !bg-transparent"
+                            className="relative z-10 h-full w-full !bg-transparent"
                           />
-                          <div className="absolute inset-x-2 top-2 z-10 flex items-center justify-between gap-1">
+                          <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1">
                             {u.burst ? (
                               <span className="tabular-nums-ui rounded bg-[#131215]/84 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-[#ece7df] ring-1 ring-white/12">
                                 B{u.burst}
@@ -1387,7 +1413,7 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
                               {slotNum}
                             </span>
                           </div>
-                          <div className="absolute inset-x-2.5 bottom-2 z-10">
+                          <div className="pointer-events-none absolute inset-x-2.5 bottom-2 z-20">
                             <div className="line-clamp-2 text-[12.5px] font-medium leading-[1.2] text-[#ece7df]">
                               {u.name}
                             </div>
@@ -1496,40 +1522,91 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
 
             {pagedRoster.length > 0 ? (
               <>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
                   {pagedRoster.map((u) => {
                     const pal = getNikkeManufacturerPalette(u.manufacturer);
                     const isSelected = selectedCode === u.name_code;
+                    const coreBadge =
+                      u.core_level > 0
+                        ? `+${u.core_level}`
+                        : u.limit_break > 0
+                        ? `★${u.limit_break}`
+                        : u.rarity || null;
+                    const hasProgression = u.core_level > 0 || u.limit_break > 0;
                     return (
                       <button
                         key={u.name_code}
                         type="button"
                         aria-pressed={isSelected}
+                        title={`${u.name} · ${u.manufacturer} · CP ${u.combat.toLocaleString()}`}
                         onClick={() => handleSelectUnit(u)}
                         style={getInteractiveCardStyle(pal.cssVar, isSelected)}
-                        className="surface-card flex items-center gap-2.5 rounded-lg p-2 text-left"
+                        className="surface-card btn-press group relative flex flex-col overflow-hidden rounded-xl text-left"
                       >
-                        <PortraitFrame
-                          src={u.avatar_url}
-                          fallbackSrc={u.portrait_url}
-                          alt={u.name}
-                          variant="avatar"
-                          isCroppedFace
-                          accentColor={pal.cssVar}
-                          className="h-10 w-10 shrink-0 rounded-lg"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-baseline justify-between gap-1">
-                            <span className="text-[12px] font-medium text-[var(--text-primary)] truncate">
+                        <div
+                          className="relative aspect-[3/3.5] w-full overflow-hidden bg-[#131215]"
+                          style={{
+                            background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${pal.bright} 20%, transparent), #131215 76%)`,
+                          }}
+                        >
+                          <div
+                            aria-hidden="true"
+                            className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+                            style={{
+                              backgroundPosition: ditherPosition(u.name_code),
+                            }}
+                          />
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px]"
+                            style={{ backgroundColor: pal.bright }}
+                          />
+                          <PortraitFrame
+                            src={u.portrait_url || u.avatar_url}
+                            fallbackSrc={u.avatar_url}
+                            alt={u.name}
+                            variant="bust"
+                            focalPosition={u.portrait_url ? "50% 6%" : "50% 50%"}
+                            scrim={false}
+                            accentColor={pal.bright}
+                            hoverScale
+                            className="relative z-10 h-full w-full !bg-transparent"
+                          />
+                          <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1">
+                            {u.burst ? (
+                              <span className="tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none tracking-wide text-[#ece7df] ring-1 ring-white/12">
+                                B{u.burst}
+                              </span>
+                            ) : (
+                              <span />
+                            )}
+                            <span className="font-mono-tech tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#ece7df] ring-1 ring-white/10">
+                              Lv. {u.level}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2.5 py-2 space-y-1">
+                          <div className="flex items-center justify-between gap-1.5 min-w-0">
+                            <span
+                              title={u.name}
+                              className="text-[12px] font-semibold text-[var(--text-primary)] truncate"
+                            >
                               {u.name}
                             </span>
-                            {u.burst && (
-                              <span className="tabular-nums-ui shrink-0 text-[10px] text-[var(--text-muted)]">
-                                B{u.burst}
+                            {coreBadge && (
+                              <span
+                                className={cn(
+                                  "font-mono-tech tabular-nums-ui shrink-0 text-[10.5px] font-bold leading-none",
+                                  !hasProgression && "text-[var(--text-muted)]"
+                                )}
+                                style={hasProgression ? { color: pal.cssVar } : undefined}
+                              >
+                                {coreBadge}
                               </span>
                             )}
                           </div>
-                          <div className="tabular-nums-ui mt-0.5 flex items-center justify-between gap-1 text-[10.5px]">
+                          <div className="tabular-nums-ui flex items-center justify-between gap-1.5 text-[10.5px] min-w-0">
                             <span style={{ color: pal.cssVar }} className="truncate">
                               {u.manufacturer}
                             </span>

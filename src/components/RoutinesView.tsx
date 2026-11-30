@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -47,7 +57,7 @@ import {
   Maximize2,
   Minimize2,
   FlaskConical,
-} from "lucide-react";
+} from "./icons";
 import { toast } from "sonner";
 import { DomainPickerField, HalcyonSelect } from "./HalcyonSelect";
 import { SegmentedControl } from "./SegmentedControl";
@@ -95,6 +105,7 @@ import {
   type ScheduleInfo,
 } from "../lib/tauri";
 import { AUTOMATED_GAME_LIST, GAMES, cn, type GameId } from "../lib/utils";
+import { useLiveNodeStates } from "../lib/liveStores";
 
 const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -114,6 +125,58 @@ interface LoadedBotConfigs {
   Arknights: MaaSettings | null;
   Nikke: NkasSettings | null;
 }
+
+const EMPTY_BOT_CONFIGS: LoadedBotConfigs = {
+  GenshinImpact: null,
+  StarRail: null,
+  ZenlessZoneZero: null,
+  Endfield: null,
+  Arknights: null,
+  Nikke: null,
+};
+
+interface RoutineRuntimeContextValue {
+  liveNodeStates: Record<string, NodeStateEvent>;
+  dryRunStates: Record<string, { status: RoutineNodeStatus; detail: string }> | null;
+  isThisRoutineRunning: boolean;
+  selectedRoutineId: string | null;
+  botConfigs: LoadedBotConfigs;
+}
+
+const RoutineRuntimeContext = createContext<RoutineRuntimeContextValue>({
+  liveNodeStates: {},
+  dryRunStates: null,
+  isThisRoutineRunning: false,
+  selectedRoutineId: null,
+  botConfigs: EMPTY_BOT_CONFIGS,
+});
+
+function useRoutineNodeRuntime(nodeId: string): {
+  liveStatus?: RoutineNodeStatus;
+  liveDetail?: string;
+} {
+  const { liveNodeStates, dryRunStates, isThisRoutineRunning, selectedRoutineId } =
+    useContext(RoutineRuntimeContext);
+  const live = selectedRoutineId
+    ? liveNodeStates[`${selectedRoutineId}:${nodeId}`]
+    : undefined;
+  const preview =
+    !isThisRoutineRunning && dryRunStates ? dryRunStates[nodeId] : undefined;
+  return {
+    liveStatus: live?.status ?? preview?.status,
+    liveDetail: live?.detail ?? preview?.detail ?? undefined,
+  };
+}
+
+const EMPTY_OVERRIDES: Record<string, unknown> = {};
+
+const FLOW_DEFAULT_EDGE_OPTIONS = {
+  type: "smoothstep",
+  markerEnd: { type: MarkerType.ArrowClosed, width: 15, height: 15 },
+};
+const FLOW_FIT_VIEW_OPTIONS = { padding: 0.14, maxZoom: 1.05 } as const;
+const FLOW_PRO_OPTIONS = { hideAttribution: true } as const;
+const FLOW_DELETE_KEY_CODE = ["Delete", "Backspace"];
 
 interface EffectiveStepTask {
   label: string;
@@ -624,12 +687,11 @@ function nodeRingClass(selected: boolean, status?: RoutineNodeStatus): string {
    CUSTOM REACT FLOW NODES
 =========================== */
 
-function TriggerNodeCard({ data, selected }: NodeProps) {
+const TriggerNodeCard = memo(function TriggerNodeCard({ id, data, selected }: NodeProps) {
   const mode = (data.mode as string) || "manual";
   const time = (data.time as string) || "04:00";
   const weekdays = (data.weekdays as number[]) || [1, 2, 3, 4, 5, 6];
-  const liveStatus = data._status as RoutineNodeStatus | undefined;
-  const liveDetail = data._detail as string | undefined;
+  const { liveStatus, liveDetail } = useRoutineNodeRuntime(id);
 
   const scheduleSummary =
     mode === "manual"
@@ -679,16 +741,15 @@ function TriggerNodeCard({ data, selected }: NodeProps) {
       />
     </div>
   );
-}
+});
 
-function ConditionNodeCard({ data, selected }: NodeProps) {
+const ConditionNodeCard = memo(function ConditionNodeCard({ id, data, selected }: NodeProps) {
   const condType = (data.conditionType as string) || "day_of_week";
   const weekdays = (data.weekdays as number[]) || [0];
   const gameId = ((data.gameId as string) || "GenshinImpact") as GameId;
   const operator = (data.operator as string) || "gte";
   const threshold = Number(data.threshold ?? 160);
-  const liveStatus = data._status as RoutineNodeStatus | undefined;
-  const liveDetail = data._detail as string | undefined;
+  const { liveStatus, liveDetail } = useRoutineNodeRuntime(id);
 
   const opSym =
     operator === "gt" ? ">" : operator === "lte" ? "≤" : operator === "lt" ? "<" : "≥";
@@ -764,24 +825,28 @@ function ConditionNodeCard({ data, selected }: NodeProps) {
       />
     </div>
   );
-}
+});
 
-function GameNodeCard({ data, selected }: NodeProps) {
+const GameNodeCard = memo(function GameNodeCard({ id, data, selected }: NodeProps) {
   const gameId = ((data.gameId as string) || "GenshinImpact") as GameId;
   const meta = GAMES[gameId] ?? GAMES.GenshinImpact;
-  const overrides = (data.overrides as Record<string, unknown>) || {};
+  const overrides = (data.overrides as Record<string, unknown>) || EMPTY_OVERRIDES;
   const overrideCount = countLogicalOverrides(gameId, overrides);
   const cleanup = (data.cleanup as string) || "close";
-  const liveStatus = data._status as RoutineNodeStatus | undefined;
-  const liveDetail = data._detail as string | undefined;
-  const summary = data._summary as EffectiveStepSummary | undefined;
+  const { liveStatus, liveDetail } = useRoutineNodeRuntime(id);
+  const { botConfigs } = useContext(RoutineRuntimeContext);
+  const summary = useMemo(
+    () => computeEffectiveGameSummary(gameId, overrides, botConfigs),
+    [gameId, overrides, botConfigs]
+  );
 
-  const visibleTasks = summary
-    ? [
-        ...summary.tasks.filter((t) => t.overridden),
-        ...summary.tasks.filter((t) => !t.overridden).slice(0, 3),
-      ]
-    : [];
+  const visibleTasks = useMemo(
+    () => [
+      ...summary.tasks.filter((t) => t.overridden),
+      ...summary.tasks.filter((t) => !t.overridden).slice(0, 3),
+    ],
+    [summary]
+  );
 
   return (
     <div
@@ -931,14 +996,13 @@ function GameNodeCard({ data, selected }: NodeProps) {
       />
     </div>
   );
-}
+});
 
-function ActionNodeCard({ data, selected }: NodeProps) {
+const ActionNodeCard = memo(function ActionNodeCard({ id, data, selected }: NodeProps) {
   const actionType = (data.actionType as string) || "close_all";
   const skipOnFailure = data.skipOnFailure !== false;
   const info = ACTION_LABELS[actionType] ?? ACTION_LABELS.close_all;
-  const liveStatus = data._status as RoutineNodeStatus | undefined;
-  const liveDetail = data._detail as string | undefined;
+  const { liveStatus, liveDetail } = useRoutineNodeRuntime(id);
 
   const isPower = actionType === "sleep" || actionType === "shutdown";
   const Icon =
@@ -991,7 +1055,7 @@ function ActionNodeCard({ data, selected }: NodeProps) {
       </div>
     </div>
   );
-}
+});
 
 const NODE_TYPES = {
   trigger: TriggerNodeCard,
@@ -1142,7 +1206,7 @@ interface RoutinesViewProps {
   onRoutinesChanged: (next: RoutineDocument[]) => void;
   activeRoutineId: string | null;
   isAnyRunActive: boolean;
-  liveNodeStates: Record<string, NodeStateEvent>;
+  liveNodeStates?: Record<string, NodeStateEvent>;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   onRunRoutine: (id: string) => void;
@@ -1156,7 +1220,7 @@ function RoutinesEditorInner({
   onRoutinesChanged,
   activeRoutineId,
   isAnyRunActive,
-  liveNodeStates,
+  liveNodeStates: liveNodeStatesProp,
   sidebarOpen,
   onToggleSidebar,
   onRunRoutine,
@@ -1164,20 +1228,25 @@ function RoutinesEditorInner({
   schedule,
   onScheduleUpdated,
 }: RoutinesViewProps) {
+  const storeLiveNodeStates = useLiveNodeStates();
+  const liveNodeStates = liveNodeStatesProp ?? storeLiveNodeStates;
   const { fitView, setCenter, getZoom } = useReactFlow();
   const [activeSubTab, setActiveSubTab] = useState<"builder" | "schedule">("builder");
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const appearanceRef = useRef<HTMLDivElement | null>(null);
-  const [botConfigs, setBotConfigs] = useState<LoadedBotConfigs>({
-    GenshinImpact: null,
-    StarRail: null,
-    ZenlessZoneZero: null,
-    Endfield: null,
-    Arknights: null,
-    Nikke: null,
-  });
+  const viewActionTimerRef = useRef<number | null>(null);
+  const [botConfigs, setBotConfigs] = useState<LoadedBotConfigs>(EMPTY_BOT_CONFIGS);
+
+  useEffect(() => {
+    return () => {
+      if (viewActionTimerRef.current !== null) {
+        window.clearTimeout(viewActionTimerRef.current);
+        viewActionTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const [selectedRoutineId, setSelectedRoutineId] = useState<string>(
     () =>
@@ -1298,12 +1367,23 @@ function RoutinesEditorInner({
     );
     setSelectedNodeId(null);
     setDirty(false);
+    let cancelled = false;
     getRoutineSchedule(selectedRoutine.id)
-      .then(setSchedStatus)
-      .catch(() => setSchedStatus(null));
-    window.setTimeout(() => {
-      fitView({ padding: 0.14, maxZoom: 1.05, duration: 220 });
+      .then((st) => {
+        if (!cancelled) setSchedStatus(st);
+      })
+      .catch(() => {
+        if (!cancelled) setSchedStatus(null);
+      });
+    const fitTimer = window.setTimeout(() => {
+      if (!cancelled) {
+        fitView({ padding: 0.14, maxZoom: 1.05, duration: 220 });
+      }
     }, 60);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(fitTimer);
+    };
   }, [selectedRoutine?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Re-fit smoothly when expanding/collapsing main sidebar for full-canvas focus
@@ -1326,30 +1406,28 @@ function RoutinesEditorInner({
     setDryRunStates(null);
   }, [selectedRoutine?.id, isThisRoutineRunning]);
 
-  const displayNodes = useMemo(() => {
-    return nodes.map((n) => {
-      const live =
-        selectedRoutine && liveNodeStates[`${selectedRoutine.id}:${n.id}`];
-      const preview = !isThisRoutineRunning && dryRunStates ? dryRunStates[n.id] : undefined;
-      const summary =
-        n.type === "game"
-          ? computeEffectiveGameSummary(
-              ((n.data.gameId as string) || "GenshinImpact") as GameId,
-              (n.data.overrides as Record<string, unknown>) || {},
-              botConfigs
-            )
-          : undefined;
-      return {
-        ...n,
-        data: {
-          ...n.data,
-          _status: live?.status ?? preview?.status,
-          _detail: live?.detail ?? preview?.detail ?? undefined,
-          _summary: summary,
-        },
-      };
-    });
-  }, [nodes, liveNodeStates, dryRunStates, isThisRoutineRunning, selectedRoutine, botConfigs]);
+  const runtimeContextValue = useMemo<RoutineRuntimeContextValue>(
+    () => ({
+      liveNodeStates,
+      dryRunStates,
+      isThisRoutineRunning,
+      selectedRoutineId: selectedRoutine?.id ?? null,
+      botConfigs,
+    }),
+    [liveNodeStates, dryRunStates, isThisRoutineRunning, selectedRoutine?.id, botConfigs]
+  );
+
+  const markDirty = useCallback(() => {
+    setDirty(true);
+  }, []);
+
+  const handleNodeClick = useCallback((_: ReactMouseEvent, node: Node) => {
+    setSelectedNodeId(node.id);
+  }, []);
+
+  const handlePaneClick = useCallback(() => {
+    setSelectedNodeId(null);
+  }, []);
 
   const displayEdges = useMemo(() => {
     return edges.map((e) => {
@@ -1726,7 +1804,11 @@ function RoutinesEditorInner({
     setNodes((nds) => [...nds, newNode]);
     setSelectedNodeId(id);
     setDirty(true);
-    window.setTimeout(() => {
+    if (viewActionTimerRef.current !== null) {
+      window.clearTimeout(viewActionTimerRef.current);
+    }
+    viewActionTimerRef.current = window.setTimeout(() => {
+      viewActionTimerRef.current = null;
       const targetZoom = Math.min(1.15, Math.max(getZoom(), 0.92));
       setCenter(posX + 130, posY + 75, { zoom: targetZoom, duration: 300 });
     }, 45);
@@ -1866,10 +1948,13 @@ function RoutinesEditorInner({
 
     setNodes(laidOut);
     setDirty(true);
-    window.setTimeout(
-      () => fitView({ padding: 0.14, maxZoom: 1.05, duration: 280 }),
-      40
-    );
+    if (viewActionTimerRef.current !== null) {
+      window.clearTimeout(viewActionTimerRef.current);
+    }
+    viewActionTimerRef.current = window.setTimeout(() => {
+      viewActionTimerRef.current = null;
+      fitView({ padding: 0.14, maxZoom: 1.05, duration: 280 });
+    }, 40);
   };
 
   const handleDeleteSelectedNode = () => {
@@ -2248,32 +2333,35 @@ function RoutinesEditorInner({
       /* Graph Canvas + Cleanly Docked Side Inspector (toolbar stays centered in remaining canvas!) */
       <div className="flex flex-1 min-h-0 overflow-hidden">
         <div className="relative flex-1 min-w-0 min-h-0 halcyon-flow">
-          <ReactFlow
-            nodes={displayNodes}
-            edges={displayEdges}
-            nodeTypes={NODE_TYPES}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
-            onNodeDragStop={() => setDirty(true)}
-            onNodesDelete={() => setDirty(true)}
-            onEdgesDelete={() => setDirty(true)}
-            onConnect={onConnect}
-            onNodeClick={(_, node) => setSelectedNodeId(node.id)}
-            onPaneClick={() => setSelectedNodeId(null)}
-            connectionLineType={ConnectionLineType.SmoothStep}
-            fitView
-            fitViewOptions={{ padding: 0.14, maxZoom: 1.05 }}
-            proOptions={{ hideAttribution: true }}
-            deleteKeyCode={["Delete", "Backspace"]}
-          >
-            <Background
-              variant={BackgroundVariant.Dots}
-              gap={20}
-              size={1.2}
-              color="var(--border-strong)"
-            />
-            <Controls showInteractive={false} position="bottom-left" />
-          </ReactFlow>
+          <RoutineRuntimeContext.Provider value={runtimeContextValue}>
+            <ReactFlow
+              nodes={nodes}
+              edges={displayEdges}
+              nodeTypes={NODE_TYPES}
+              defaultEdgeOptions={FLOW_DEFAULT_EDGE_OPTIONS}
+              onNodesChange={onNodesChange}
+              onEdgesChange={onEdgesChange}
+              onNodeDragStop={markDirty}
+              onNodesDelete={markDirty}
+              onEdgesDelete={markDirty}
+              onConnect={onConnect}
+              onNodeClick={handleNodeClick}
+              onPaneClick={handlePaneClick}
+              connectionLineType={ConnectionLineType.SmoothStep}
+              fitView
+              fitViewOptions={FLOW_FIT_VIEW_OPTIONS}
+              proOptions={FLOW_PRO_OPTIONS}
+              deleteKeyCode={FLOW_DELETE_KEY_CODE}
+            >
+              <Background
+                variant={BackgroundVariant.Dots}
+                gap={20}
+                size={1.2}
+                color="var(--border-strong)"
+              />
+              <Controls showInteractive={false} position="bottom-left" />
+            </ReactFlow>
+          </RoutineRuntimeContext.Provider>
 
           {/* Bottom Floating Toolbar — centered in canvas, never collides with the docked inspector */}
           <div className="pointer-events-none absolute inset-x-0 bottom-3.5 z-10 flex justify-center pl-14 pr-4">

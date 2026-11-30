@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   Download,
@@ -7,7 +7,7 @@ import {
   RotateCcw,
   Save,
   Wrench,
-} from "lucide-react";
+} from "./icons";
 import { toast } from "sonner";
 import {
   autoDetectPaths,
@@ -33,25 +33,38 @@ export function PathsAndSetupCard({
   const [deps, setDeps] = useState<SystemSetupReport | null>(null);
   const [checkingDeps, setCheckingDeps] = useState(false);
   const [installingId, setInstallingId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const loadReqIdRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadAll = async () => {
+    const reqId = ++loadReqIdRef.current;
     setCheckingDeps(true);
     try {
       const [p, d] = await Promise.all([
         getPathsConfig(),
         checkSystemDependencies(),
       ]);
+      if (!mountedRef.current || reqId !== loadReqIdRef.current) return;
       setPaths(p);
       setDeps(d);
     } catch {
       // ignore
     } finally {
-      setCheckingDeps(false);
+      if (mountedRef.current && reqId === loadReqIdRef.current) {
+        setCheckingDeps(false);
+      }
     }
   };
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
   }, []);
 
   const updateGamePath = (
@@ -81,15 +94,20 @@ export function PathsAndSetupCard({
     setSaving(true);
     try {
       const saved = await savePathsConfig(paths);
+      if (!mountedRef.current) return;
       setPaths(saved);
       setDirty(false);
       toast.success("Saved executable paths");
       onPathsChanged?.();
-      checkSystemDependencies().then(setDeps).catch(() => {});
+      checkSystemDependencies()
+        .then((d) => {
+          if (mountedRef.current) setDeps(d);
+        })
+        .catch(() => {});
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 
@@ -97,15 +115,20 @@ export function PathsAndSetupCard({
     setDetecting(true);
     try {
       const detected = await autoDetectPaths();
+      if (!mountedRef.current) return;
       setPaths(detected);
       setDirty(false);
       toast.success("Auto-detected local game & bot installations");
       onPathsChanged?.();
-      checkSystemDependencies().then(setDeps).catch(() => {});
+      checkSystemDependencies()
+        .then((d) => {
+          if (mountedRef.current) setDeps(d);
+        })
+        .catch(() => {});
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
-      setDetecting(false);
+      if (mountedRef.current) setDetecting(false);
     }
   };
 
@@ -115,14 +138,16 @@ export function PathsAndSetupCard({
     try {
       const msg = await installDependency(id);
       toast.success(msg, { id: toastId });
-      await loadAll();
+      if (mountedRef.current) {
+        await loadAll();
+      }
       onPathsChanged?.();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err), {
         id: toastId,
       });
     } finally {
-      setInstallingId(null);
+      if (mountedRef.current) setInstallingId(null);
     }
   };
 
@@ -336,10 +361,13 @@ export function PathsAndSetupCard({
               <button
                 type="button"
                 onClick={() => {
-                  getPathsConfig().then((p) => {
-                    setPaths(p);
-                    setDirty(false);
-                  });
+                  getPathsConfig()
+                    .then((p) => {
+                      if (!mountedRef.current) return;
+                      setPaths(p);
+                      setDirty(false);
+                    })
+                    .catch(() => {});
                 }}
                 className="inline-flex items-center gap-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >

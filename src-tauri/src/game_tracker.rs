@@ -2,17 +2,29 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::events::EventSink;
 use crate::runner::hidden_cmd;
-use crate::setup_manager::load_paths_config_sync;
+use crate::setup_manager::{load_paths_config_sync, paths_config_generation};
 
 const WATCH_INTERVAL_SECS: u64 = 2;
+const IDLE_HIDDEN_WATCH_INTERVAL_SECS: u64 = 8;
 const FLUSH_INTERVAL_SECS: u64 = 60;
 const MAX_DAILY_HISTORY_DAYS: usize = 35;
+
+static MAIN_WINDOW_VISIBLE: AtomicBool = AtomicBool::new(true);
+
+pub fn set_main_window_visible(visible: bool) {
+    MAIN_WINDOW_VISIBLE.store(visible, Ordering::Relaxed);
+}
+
+fn is_main_window_visible() -> bool {
+    MAIN_WINDOW_VISIBLE.load(Ordering::Relaxed)
+}
 
 pub const TRACKED_GAMES: &[(&str, &str, &[&str])] = &[
     ("GenshinImpact", "Genshin Impact", &["genshinimpact.exe", "yuanshen.exe"]),
@@ -22,6 +34,7 @@ pub const TRACKED_GAMES: &[(&str, &str, &[&str])] = &[
     ("Arknights", "Arknights", &["arknights.exe"]),
     ("Nikke", "Goddess of Victory: NIKKE", &["nikke.exe"]),
     ("Morimens", "Morimens", &["morimens.exe"]),
+    ("WutheringWaves", "Wuthering Waves", &["client-win64-shipping.exe"]),
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -77,6 +90,12 @@ pub struct GameRuntimeSnapshot {
     pub games: HashMap<String, GameRuntimeEntry>,
 }
 
+struct CachedExeTargets {
+    generation: u64,
+    /// Aligned 1:1 with `TRACKED_GAMES`; each entry holds pre-lowercased UTF-16 exe names.
+    targets: Vec<(&'static str, Vec<Vec<u16>>)>,
+}
+
 struct TrackerInner {
     store: PlaytimeStoreFile,
     active: HashMap<String, ActiveSession>,
@@ -85,6 +104,7 @@ struct TrackerInner {
 
 pub struct GameTrackerState {
     inner: Mutex<TrackerInner>,
+    exe_cache: Mutex<Option<CachedExeTargets>>,
 }
 
 impl Default for GameTrackerState {
@@ -97,6 +117,7 @@ impl Default for GameTrackerState {
                 active: HashMap::new(),
                 store_path: path,
             }),
+            exe_cache: Mutex::new(None),
         }
     }
 }
@@ -244,78 +265,160 @@ fn trim_daily_history(map: &mut BTreeMap<String, u64>) {
    NATIVE WIN32 PROCESS SNAPSHOT (ZERO-SPAWN)
 =========================== */
 
+#[inline]
+fn ascii_lower_u16(c: u16) -> u16 {
+    if (b'A' as u16..=b'Z' as u16).contains(&c) {
+        c + 32
+    } else {
+        c
+    }
+}
+
+#[inline]
+fn wide_cstr_slice(buf: &[u16]) -> &[u16] {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    &buf[..end]
+}
+
+#[inline]
+fn wide_eq_lower_utf16(wide: &[u16], lower_target: &[u16]) -> bool {
+    if wide.len() != lower_target.len() {
+        return false;
+    }
+    wide.iter()
+        .zip(lower_target.iter())
+        .all(|(&w, &t)| ascii_lower_u16(w) == t)
+}
+
+#[inline]
+fn wide_eq_str_ignore_ascii_case(wide: &[u16], target: &str) -> bool {
+    let mut iter = target.encode_utf16();
+    for &w in wide {
+        let Some(t) = iter.next() else {
+            return false;
+        };
+        if ascii_lower_u16(w) != ascii_lower_u16(t) {
+            return false;
+        }
+    }
+    iter.next().is_none()
+}
+
 #[cfg(windows)]
-fn list_running_processes() -> HashMap<String, Vec<u32>> {
+mod win_proc {
     use std::ffi::c_void;
 
-    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
-    const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
-    const MAX_PATH: usize = 260;
+    pub const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    pub const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+    pub const MAX_PATH: usize = 260;
 
     #[repr(C)]
-    struct ProcessEntry32W {
-        dw_size: u32,
-        cnt_usage: u32,
-        th32_process_id: u32,
-        th32_default_heap_id: usize,
-        th32_module_id: u32,
-        cnt_threads: u32,
-        th32_parent_process_id: u32,
-        pc_pri_class_base: i32,
-        dw_flags: u32,
-        sz_exe_file: [u16; MAX_PATH],
+    pub struct ProcessEntry32W {
+        pub dw_size: u32,
+        pub cnt_usage: u32,
+        pub th32_process_id: u32,
+        pub th32_default_heap_id: usize,
+        pub th32_module_id: u32,
+        pub cnt_threads: u32,
+        pub th32_parent_process_id: u32,
+        pub pc_pri_class_base: i32,
+        pub dw_flags: u32,
+        pub sz_exe_file: [u16; MAX_PATH],
+    }
+
+    impl ProcessEntry32W {
+        pub fn zeroed() -> Self {
+            Self {
+                dw_size: std::mem::size_of::<Self>() as u32,
+                cnt_usage: 0,
+                th32_process_id: 0,
+                th32_default_heap_id: 0,
+                th32_module_id: 0,
+                cnt_threads: 0,
+                th32_parent_process_id: 0,
+                pc_pri_class_base: 0,
+                dw_flags: 0,
+                sz_exe_file: [0u16; MAX_PATH],
+            }
+        }
     }
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
-        fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
-        fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
-        fn CloseHandle(h_object: *mut c_void) -> i32;
+        pub fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
+        pub fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        pub fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        pub fn CloseHandle(h_object: *mut c_void) -> i32;
     }
+}
 
-    let mut out: HashMap<String, Vec<u32>> = HashMap::new();
-    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if snap.is_null() || snap == INVALID_HANDLE_VALUE {
-        return out;
+/// Zero-spawn check whether any process with executable name `exe_name` is running.
+/// Uses Win32 `CreateToolhelp32Snapshot` with in-place ASCII case-insensitive UTF-16 match.
+#[cfg(windows)]
+pub fn is_process_running(exe_name: &str) -> bool {
+    let target = exe_name.trim();
+    if target.is_empty() {
+        return false;
     }
-
-    let mut entry = ProcessEntry32W {
-        dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
-        cnt_usage: 0,
-        th32_process_id: 0,
-        th32_default_heap_id: 0,
-        th32_module_id: 0,
-        cnt_threads: 0,
-        th32_parent_process_id: 0,
-        pc_pri_class_base: 0,
-        dw_flags: 0,
-        sz_exe_file: [0u16; MAX_PATH],
-    };
-
-    let mut ok = unsafe { Process32FirstW(snap, &mut entry) };
+    let snap = unsafe { win_proc::CreateToolhelp32Snapshot(win_proc::TH32CS_SNAPPROCESS, 0) };
+    if snap.is_null() || snap == win_proc::INVALID_HANDLE_VALUE {
+        return false;
+    }
+    let mut entry = win_proc::ProcessEntry32W::zeroed();
+    let mut found = false;
+    let mut ok = unsafe { win_proc::Process32FirstW(snap, &mut entry) };
     while ok != 0 {
-        let end = entry
-            .sz_exe_file
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(MAX_PATH);
-        let exe_name = String::from_utf16_lossy(&entry.sz_exe_file[..end]).to_ascii_lowercase();
-        if !exe_name.is_empty() {
-            out.entry(exe_name).or_default().push(entry.th32_process_id);
+        let wide = wide_cstr_slice(&entry.sz_exe_file);
+        if wide_eq_str_ignore_ascii_case(wide, target) {
+            found = true;
+            break;
         }
-        ok = unsafe { Process32NextW(snap, &mut entry) };
+        ok = unsafe { win_proc::Process32NextW(snap, &mut entry) };
     }
-
     unsafe {
-        CloseHandle(snap);
+        win_proc::CloseHandle(snap);
     }
-    out
+    found
 }
 
 #[cfg(not(windows))]
-fn list_running_processes() -> HashMap<String, Vec<u32>> {
-    HashMap::new()
+pub fn is_process_running(_exe_name: &str) -> bool {
+    false
+}
+
+/// Scan running processes against cached target exe names with 0 heap allocations
+/// for non-matching processes. Returns PIDs per game aligned with `targets`.
+#[cfg(windows)]
+fn scan_target_processes(targets: &[(&'static str, Vec<Vec<u16>>)]) -> Vec<Vec<u32>> {
+    let mut matched: Vec<Vec<u32>> = vec![Vec::new(); targets.len()];
+    let snap = unsafe { win_proc::CreateToolhelp32Snapshot(win_proc::TH32CS_SNAPPROCESS, 0) };
+    if snap.is_null() || snap == win_proc::INVALID_HANDLE_VALUE {
+        return matched;
+    }
+
+    let mut entry = win_proc::ProcessEntry32W::zeroed();
+    let mut ok = unsafe { win_proc::Process32FirstW(snap, &mut entry) };
+    while ok != 0 {
+        let wide = wide_cstr_slice(&entry.sz_exe_file);
+        if !wide.is_empty() {
+            for (idx, (_, exe_list)) in targets.iter().enumerate() {
+                if exe_list.iter().any(|t| wide_eq_lower_utf16(wide, t)) {
+                    matched[idx].push(entry.th32_process_id);
+                }
+            }
+        }
+        ok = unsafe { win_proc::Process32NextW(snap, &mut entry) };
+    }
+
+    unsafe {
+        win_proc::CloseHandle(snap);
+    }
+    matched
+}
+
+#[cfg(not(windows))]
+fn scan_target_processes(targets: &[(&'static str, Vec<Vec<u16>>)]) -> Vec<Vec<u32>> {
+    vec![Vec::new(); targets.len()]
 }
 
 fn exe_names_for_games() -> Vec<(String, Vec<String>)> {
@@ -330,12 +433,42 @@ fn exe_names_for_games() -> Vec<(String, Vec<String>)> {
                     .and_then(|n| n.to_str())
                 {
                     let lower = fname.to_ascii_lowercase();
-                    if lower.ends_with(".exe") && !names.contains(&lower) {
+                    let is_generic_launcher =
+                        *id == "WutheringWaves" && lower == "launcher.exe";
+                    if lower.ends_with(".exe") && !is_generic_launcher && !names.contains(&lower) {
                         names.push(lower);
                     }
                 }
             }
             ((*id).to_string(), names)
+        })
+        .collect()
+}
+
+fn build_utf16_exe_targets() -> Vec<(&'static str, Vec<Vec<u16>>)> {
+    let custom_paths = load_paths_config_sync();
+    TRACKED_GAMES
+        .iter()
+        .map(|(id, _, defaults)| {
+            let mut names: Vec<String> = defaults.iter().map(|s| s.to_ascii_lowercase()).collect();
+            if let Some(ov) = custom_paths.games.get(*id) {
+                if let Some(fname) = Path::new(ov.game_exe.trim())
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                {
+                    let lower = fname.to_ascii_lowercase();
+                    let is_generic_launcher =
+                        *id == "WutheringWaves" && lower == "launcher.exe";
+                    if lower.ends_with(".exe") && !is_generic_launcher && !names.contains(&lower) {
+                        names.push(lower);
+                    }
+                }
+            }
+            let wide_list: Vec<Vec<u16>> = names
+                .into_iter()
+                .map(|s| s.encode_utf16().collect())
+                .collect();
+            (*id, wide_list)
         })
         .collect()
 }
@@ -349,106 +482,179 @@ fn display_name_for_game(game: &str) -> &str {
 }
 
 impl GameTrackerState {
-    /// Poll OS processes, reconcile active sessions & playtime, and return `(changed, snapshot)`.
-    pub fn poll_once(&self) -> (bool, GameRuntimeSnapshot) {
-        let procs = list_running_processes();
-        let game_exes = exe_names_for_games();
+    fn scan_with_cached_targets(&self) -> Vec<(&'static str, Vec<u32>)> {
+        let cur_gen = paths_config_generation();
+        let pids_by_game = {
+            let mut cache = self.exe_cache.lock().unwrap_or_else(|e| e.into_inner());
+            let needs_rebuild = cache
+                .as_ref()
+                .map(|c| c.generation != cur_gen)
+                .unwrap_or(true);
+            if needs_rebuild {
+                *cache = Some(CachedExeTargets {
+                    generation: cur_gen,
+                    targets: build_utf16_exe_targets(),
+                });
+            }
+            let targets = &cache.as_ref().unwrap().targets;
+            let matched = scan_target_processes(targets);
+            targets
+                .iter()
+                .zip(matched)
+                .map(|((id, _), pids)| (*id, pids))
+                .collect()
+        };
+        pids_by_game
+    }
+
+    /// Core poll routine. Builds a `GameRuntimeSnapshot` ONLY when `force_snapshot` is
+    /// true or when a game started/stopped (`changed == true`). Drops the mutex BEFORE
+    /// writing `playtime.json` to disk.
+    fn poll_inner(&self, force_snapshot: bool) -> (bool, bool, Option<GameRuntimeSnapshot>) {
+        let matched = self.scan_with_cached_targets();
         let now = now_unix_secs();
-        let today = today_key();
-        let week_keys = recent_7_day_keys();
 
         let mut changed = false;
-        let mut should_save = false;
+        let mut today_cached: Option<String> = None;
+        let mut save_payload: Option<(PathBuf, PlaytimeStoreFile)> = None;
+        let mut snapshot: Option<GameRuntimeSnapshot> = None;
+        let mut any_running = false;
 
-        let Ok(mut inner) = self.inner.lock() else {
-            return (
-                false,
-                GameRuntimeSnapshot {
-                    updated_at: now,
-                    games: HashMap::new(),
-                },
-            );
-        };
+        {
+            let Ok(mut inner) = self.inner.lock() else {
+                return (
+                    false,
+                    false,
+                    if force_snapshot {
+                        Some(GameRuntimeSnapshot {
+                            updated_at: now,
+                            games: HashMap::new(),
+                        })
+                    } else {
+                        None
+                    },
+                );
+            };
 
-        for (game_id, names) in &game_exes {
-            let mut pids: Vec<u32> = Vec::new();
-            for exe in names {
-                if let Some(found) = procs.get(exe) {
-                    pids.extend(found.iter().copied());
-                }
-            }
-            pids.sort_unstable();
-            pids.dedup();
+            let mut should_save = false;
 
-            let is_running = !pids.is_empty();
+            for (game_id, mut pids) in matched {
+                pids.sort_unstable();
+                pids.dedup();
+                let is_running = !pids.is_empty();
 
-            if is_running {
-                if let Some(sess) = inner.active.get_mut(game_id) {
-                    if sess.pids != pids {
-                        sess.pids = pids;
-                    }
-                    // Periodic checkpoint flush every 60s so playtime survives crashes/reboots
-                    let delta = now.saturating_sub(sess.last_flushed_at);
-                    if delta >= FLUSH_INTERVAL_SECS {
-                        sess.last_flushed_at = now;
-                        let rec = inner.store.games.entry(game_id.clone()).or_default();
-                        rec.total_seconds = rec.total_seconds.saturating_add(delta);
+                if is_running {
+                    any_running = true;
+                    if let Some(sess) = inner.active.get_mut(game_id) {
+                        if sess.pids != pids {
+                            sess.pids = pids;
+                        }
+                        // Periodic checkpoint flush every 60s so playtime survives crashes/reboots
+                        let delta = now.saturating_sub(sess.last_flushed_at);
+                        if delta >= FLUSH_INTERVAL_SECS {
+                            sess.last_flushed_at = now;
+                            let today = today_cached.get_or_insert_with(today_key);
+                            let rec = inner.store.games.entry(game_id.to_string()).or_default();
+                            rec.total_seconds = rec.total_seconds.saturating_add(delta);
+                            rec.last_played_at = Some(now);
+                            *rec.daily_seconds.entry(today.clone()).or_insert(0) += delta;
+                            trim_daily_history(&mut rec.daily_seconds);
+                            should_save = true;
+                        }
+                    } else {
+                        inner.active.insert(
+                            game_id.to_string(),
+                            ActiveSession {
+                                started_at: now,
+                                last_flushed_at: now,
+                                pids,
+                            },
+                        );
+                        let rec = inner.store.games.entry(game_id.to_string()).or_default();
+                        rec.sessions = rec.sessions.saturating_add(1);
                         rec.last_played_at = Some(now);
+                        should_save = true;
+                        changed = true;
+                    }
+                } else if let Some(sess) = inner.active.remove(game_id) {
+                    let delta = now.saturating_sub(sess.last_flushed_at);
+                    let rec = inner.store.games.entry(game_id.to_string()).or_default();
+                    if delta > 0 {
+                        let today = today_cached.get_or_insert_with(today_key);
+                        rec.total_seconds = rec.total_seconds.saturating_add(delta);
                         *rec.daily_seconds.entry(today.clone()).or_insert(0) += delta;
                         trim_daily_history(&mut rec.daily_seconds);
-                        should_save = true;
                     }
-                } else {
-                    inner.active.insert(
-                        game_id.clone(),
-                        ActiveSession {
-                            started_at: now,
-                            last_flushed_at: now,
-                            pids,
-                        },
-                    );
-                    let rec = inner.store.games.entry(game_id.clone()).or_default();
-                    rec.sessions = rec.sessions.saturating_add(1);
                     rec.last_played_at = Some(now);
                     should_save = true;
                     changed = true;
                 }
-            } else if let Some(sess) = inner.active.remove(game_id) {
-                let delta = now.saturating_sub(sess.last_flushed_at);
-                let rec = inner.store.games.entry(game_id.clone()).or_default();
-                if delta > 0 {
-                    rec.total_seconds = rec.total_seconds.saturating_add(delta);
-                    *rec.daily_seconds.entry(today.clone()).or_insert(0) += delta;
-                    trim_daily_history(&mut rec.daily_seconds);
-                }
-                rec.last_played_at = Some(now);
-                should_save = true;
-                changed = true;
+            }
+
+            if should_save {
+                save_payload = Some((inner.store_path.clone(), inner.store.clone()));
+            }
+
+            if changed || force_snapshot {
+                let today = today_cached.get_or_insert_with(today_key);
+                let week_keys = recent_7_day_keys();
+                snapshot = Some(build_snapshot(&inner, now, today, &week_keys));
             }
         }
 
-        if should_save {
-            save_store_file(&inner.store_path, &inner.store);
+        // Persist outside the lock so readers / UI snapshots never block on disk I/O
+        if let Some((store_path, store)) = save_payload {
+            save_store_file(&store_path, &store);
         }
 
-        let snapshot = build_snapshot(&inner, now, &today, &week_keys);
-        (changed, snapshot)
+        (changed, any_running, snapshot)
     }
 
+    /// Poll OS processes, reconcile active sessions & playtime, and return `(changed, snapshot)`.
+    pub fn poll_once(&self) -> (bool, GameRuntimeSnapshot) {
+        let (changed, _, snap) = self.poll_inner(true);
+        (
+            changed,
+            snap.unwrap_or_else(|| GameRuntimeSnapshot {
+                updated_at: now_unix_secs(),
+                games: HashMap::new(),
+            }),
+        )
+    }
+
+    /// Return a live snapshot served directly from cached in-memory state (computing
+    /// elapsed `now - started_at` in-memory) without forcing an OS process scan.
     pub fn snapshot(&self) -> GameRuntimeSnapshot {
-        self.poll_once().1
+        let now = now_unix_secs();
+        let today = today_key();
+        let week_keys = recent_7_day_keys();
+        let Ok(inner) = self.inner.lock() else {
+            return GameRuntimeSnapshot {
+                updated_at: now,
+                games: HashMap::new(),
+            };
+        };
+        build_snapshot(&inner, now, &today, &week_keys)
     }
 
     /// Spawn the background process watcher once at startup.
     pub fn spawn_watcher(tracker: Arc<Self>, events: EventSink) {
         thread::spawn(move || {
             // Prime initial state on boot
-            let _ = tracker.poll_once();
+            let (_, mut any_running, _) = tracker.poll_inner(false);
             loop {
-                thread::sleep(Duration::from_secs(WATCH_INTERVAL_SECS));
-                let (changed, snap) = tracker.poll_once();
+                let sleep_secs = if any_running || is_main_window_visible() {
+                    WATCH_INTERVAL_SECS
+                } else {
+                    IDLE_HIDDEN_WATCH_INTERVAL_SECS
+                };
+                thread::sleep(Duration::from_secs(sleep_secs));
+                let (changed, running, maybe_snap) = tracker.poll_inner(false);
+                any_running = running;
                 if changed {
-                    events.emit_game_runtime(snap);
+                    if let Some(snap) = maybe_snap {
+                        events.emit_game_runtime(snap);
+                    }
                 }
             }
         });

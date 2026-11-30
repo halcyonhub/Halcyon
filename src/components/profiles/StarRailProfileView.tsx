@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { ExternalLink, Search } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { ExternalLink, Search } from "../icons";
 import { cn } from "../../lib/utils";
 import {
   classifyCritStat,
@@ -58,6 +58,59 @@ const HSR_COMBAT_TYPES = [
 type HsrCrewSort = "built" | "eidolons" | "name";
 type HsrTab = "overview" | "crew" | "universe";
 const HSR_TAB_ORDER: readonly HsrTab[] = ["overview", "crew", "universe"];
+
+const HSR_PORTRAIT_DEFAULT_FOCAL = "50% 6%";
+/**
+ * Empirically audited `object-position` overrides for HSR 376×512 character
+ * portraits — preserves tall hats/ears/crowns near the top edge, raises
+ * low-framed heads (e.g. Trailblazer), and centers faces in narrow spotlight bays.
+ */
+const HSR_PORTRAIT_FOCAL_OVERRIDES: Record<number, string> = {
+  1005: "57% 6%", // Kafka
+  1006: "56% 3%", // Silver Wolf
+  1013: "57% 4%", // Herta
+  1014: "56% 6%", // Saber
+  1015: "56% 6%", // Archer
+  1102: "42% 10%", // Seele
+  1111: "42% 6%", // Luka
+  1112: "56% 14%", // Topaz & Numby
+  1202: "56% 4%", // Tingyun
+  1203: "43% 6%", // Luocha
+  1210: "44% 6%", // Guinaifen
+  1211: "50% 1%", // Bailu
+  1213: "44% 4%", // Dan Heng • Imbibitor Lunae
+  1217: "50% 2%", // Huohuo
+  1218: "46% 1%", // Jiaoqiu
+  1220: "46% 1%", // Feixiao
+  1222: "44% 6%", // Lingsha
+  1224: "56% 4%", // March 7th (Hunt)
+  1225: "50% 1%", // Fugue
+  1301: "44% 6%", // Gallagher
+  1302: "45% 6%", // Argenti
+  1303: "55% 12%", // Ruan Mei
+  1306: "50% 1%", // Sparkle
+  1308: "44% 6%", // Acheron
+  1313: "45% 4%", // Sunday
+  1314: "50% 1%", // Jade
+  1401: "57% 1%", // The Herta
+  1406: "54% 2%", // Cipher
+  1407: "56% 10%", // Castorice
+  1409: "50% 1%", // Hyacine
+  1413: "45% 6%", // Evernight
+  1502: "45% 6%", // Yao Guang
+  1505: "50% 1%", // Evanescia
+  1506: "57% 4%", // Silver Wolf LV.999
+  1507: "44% 12%", // Mortenax Blade
+  1508: "50% 1%", // Rin Tohsaka
+  1509: "44% 12%", // Gilgamesh
+  1510: "45% 6%", // Himeko • Nova
+  1511: "50% 1%", // Aeon Aha
+  8010: "46% 22%", // Trailblazer
+};
+
+function getHsrPortraitFocal(id: number): string {
+  return HSR_PORTRAIT_FOCAL_OVERRIDES[id] ?? HSR_PORTRAIT_DEFAULT_FOCAL;
+}
 
 function cvTierShortGrade(tier: CvTier): string {
   switch (tier) {
@@ -256,6 +309,7 @@ export function StarRailProfileView({
   const [combatTypeFilter, setCombatTypeFilter] = useState<string>("All");
   const [crewSort, setCrewSort] = useState<HsrCrewSort>("built");
   const [rosterSearch, setRosterSearch] = useState("");
+  const [visibleRosterCount, setVisibleRosterCount] = useState(36);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [expandedCycleId, setExpandedCycleId] = useState<string | null>(null);
 
@@ -323,6 +377,15 @@ export function StarRailProfileView({
         a.name.localeCompare(b.name)
     );
   }, [profile.roster, pathFilter, combatTypeFilter, rosterSearch, crewSort]);
+
+  useEffect(() => {
+    setVisibleRosterCount(36);
+  }, [pathFilter, combatTypeFilter, rosterSearch, crewSort]);
+
+  const visibleRoster = useMemo(
+    () => filteredRoster.slice(0, visibleRosterCount),
+    [filteredRoster, visibleRosterCount]
+  );
 
   const selectedChar: HoyoCharacter | null =
     selectedId !== null
@@ -477,9 +540,16 @@ export function StarRailProfileView({
                   background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${selectedPalette.bright} 22%, transparent), #131215 76%)`,
                 }}
               >
+                <div
+                  aria-hidden="true"
+                  className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+                  style={{
+                    backgroundPosition: `${(selectedChar.id * 73) % 240}px ${(selectedChar.id * 131) % 240}px`,
+                  }}
+                />
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-y-0 left-0 z-10 w-[2.5px]"
+                  className="pointer-events-none absolute inset-y-0 left-0 z-20 w-[2.5px]"
                   style={{ backgroundColor: selectedPalette.bright }}
                 />
                 <PortraitFrame
@@ -487,16 +557,16 @@ export function StarRailProfileView({
                   fallbackSrc={selectedChar.icon_url}
                   alt={selectedChar.name}
                   variant="bust"
-                  focalPosition="50% 8%"
+                  focalPosition={getHsrPortraitFocal(selectedChar.id)}
                   scrim={false}
                   accentColor={selectedPalette.bright}
-                  className="h-full w-full !bg-transparent"
+                  className="relative z-10 h-full w-full !bg-transparent"
                 />
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-[#131215]/92 via-[#131215]/42 to-transparent"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-16 bg-gradient-to-t from-[#131215]/92 via-[#131215]/42 to-transparent"
                 />
-                <div className="pointer-events-none absolute inset-x-2.5 bottom-2.5 z-10 flex items-center justify-between gap-2 rounded-lg bg-[#131215]/82 px-2.5 py-1.5 backdrop-blur-md ring-1 ring-white/10">
+                <div className="pointer-events-none absolute inset-x-2.5 bottom-2.5 z-20 flex items-center justify-between gap-2 rounded-lg bg-[#131215]/82 px-2.5 py-1.5 backdrop-blur-md ring-1 ring-white/10">
                   <span className="inline-flex items-center gap-1.5 min-w-0">
                     <HsrElementIcon
                       element={selectedChar.element}
@@ -1227,13 +1297,20 @@ export function StarRailProfileView({
                               background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${pal.bright} 22%, transparent), #131215 76%)`,
                             }}
                           >
+                            <div
+                              aria-hidden="true"
+                              className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+                              style={{
+                                backgroundPosition: `${(ch.id * 73) % 240}px ${(ch.id * 131) % 240}px`,
+                              }}
+                            />
                             <span
                               aria-hidden="true"
-                              className="pointer-events-none absolute inset-y-0 left-0 z-10 w-[2.5px]"
+                              className="pointer-events-none absolute inset-y-0 left-0 z-20 w-[2.5px]"
                               style={{ backgroundColor: pal.bright }}
                             />
                             {isSelected && (
-                              <span className="pointer-events-none absolute top-2 left-2.5 z-10 inline-flex items-center gap-1 rounded bg-[#131215]/88 px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--hsr-imaginary)] backdrop-blur-[2px] ring-1 ring-white/15">
+                              <span className="pointer-events-none absolute top-2 left-2.5 z-20 inline-flex items-center gap-1 rounded bg-[#131215]/90 px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--hsr-imaginary)] ring-1 ring-white/15">
                                 <span
                                   aria-hidden="true"
                                   className="h-1.5 w-1.5 rounded-full"
@@ -1247,17 +1324,17 @@ export function StarRailProfileView({
                               fallbackSrc={ch.icon_url}
                               alt={ch.name}
                               variant="bust"
-                              focalPosition="50% 8%"
+                              focalPosition={getHsrPortraitFocal(ch.id)}
                               scrim={false}
                               accentColor={pal.bright}
                               hoverScale
-                              className="h-full w-full !bg-transparent"
+                              className="relative z-10 h-full w-full !bg-transparent"
                             />
                             <div
                               aria-hidden="true"
-                              className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-[#131215]/88 via-[#131215]/32 to-transparent"
+                              className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-12 bg-gradient-to-t from-[#131215]/88 via-[#131215]/32 to-transparent"
                             />
-                            <span className="tabular-nums-ui pointer-events-none absolute bottom-2 left-2.5 z-10 rounded bg-[#131215]/84 px-1.5 py-0.5 text-[10px] font-medium text-[#ece7df] backdrop-blur-[2px] ring-1 ring-white/10">
+                            <span className="tabular-nums-ui pointer-events-none absolute bottom-2 left-2.5 z-20 rounded bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-medium text-[#ece7df] ring-1 ring-white/10">
                               Lv. {ch.level}
                             </span>
                           </div>
@@ -1372,6 +1449,13 @@ export function StarRailProfileView({
                                 background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${pal.bright} 18%, transparent), #131215 76%)`,
                               }}
                             >
+                              <div
+                                aria-hidden="true"
+                                className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+                                style={{
+                                  backgroundPosition: `${(ch.id * 73) % 240}px ${(ch.id * 131) % 240}px`,
+                                }}
+                              />
                               <span
                                 aria-hidden="true"
                                 className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px]"
@@ -1382,14 +1466,14 @@ export function StarRailProfileView({
                                 fallbackSrc={ch.icon_url}
                                 alt={ch.name}
                                 variant="bust"
-                                focalPosition="50% 8%"
+                                focalPosition={getHsrPortraitFocal(ch.id)}
                                 scrim={false}
                                 accentColor={pal.bright}
                                 hoverScale
-                                className="h-full w-full !bg-transparent"
+                                className="relative z-10 h-full w-full !bg-transparent"
                               />
-                              <div className="pointer-events-none absolute inset-x-2 top-2 z-10 flex items-center justify-between gap-1">
-                                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#131215]/82 backdrop-blur-[2px] ring-1 ring-white/12">
+                              <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1">
+                                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#131215]/88 ring-1 ring-white/12">
                                   <HsrElementIcon
                                     element={ch.element}
                                     className="h-3.5 w-3.5"
@@ -1397,7 +1481,7 @@ export function StarRailProfileView({
                                   />
                                 </span>
                                 <span
-                                  className="tabular-nums-ui rounded bg-[#131215]/82 px-1.5 py-0.5 text-[10px] font-semibold backdrop-blur-[2px] ring-1 ring-white/10"
+                                  className="tabular-nums-ui rounded bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-white/10"
                                   style={{ color: pal.bright }}
                                 >
                                   E{ch.rank}
@@ -1527,8 +1611,9 @@ export function StarRailProfileView({
             {renderCharacterInspector()}
 
             {filteredRoster.length > 0 ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
-                {filteredRoster.map((ch) => {
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
+                  {visibleRoster.map((ch) => {
                   const pal = getHsrCombatTypePalette(ch.element);
                   const isSelected = selectedId === ch.id;
                   return (
@@ -1553,6 +1638,13 @@ export function StarRailProfileView({
                           background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${pal.bright} 18%, transparent), #131215 76%)`,
                         }}
                       >
+                        <div
+                          aria-hidden="true"
+                          className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+                          style={{
+                            backgroundPosition: `${(ch.id * 73) % 240}px ${(ch.id * 131) % 240}px`,
+                          }}
+                        />
                         <span
                           aria-hidden="true"
                           className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px]"
@@ -1563,14 +1655,14 @@ export function StarRailProfileView({
                           fallbackSrc={ch.icon_url}
                           alt={ch.name}
                           variant="bust"
-                          focalPosition="50% 8%"
+                          focalPosition={getHsrPortraitFocal(ch.id)}
                           scrim={false}
                           accentColor={pal.bright}
                           hoverScale
-                          className="h-full w-full !bg-transparent"
+                          className="relative z-10 h-full w-full !bg-transparent"
                         />
-                        <div className="pointer-events-none absolute inset-x-2 top-2 z-10 flex items-center justify-between gap-1">
-                          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#131215]/82 backdrop-blur-[2px] ring-1 ring-white/12">
+                        <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1">
+                          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#131215]/88 ring-1 ring-white/12">
                             <HsrElementIcon
                               element={ch.element}
                               className="h-3.5 w-3.5"
@@ -1578,7 +1670,7 @@ export function StarRailProfileView({
                             />
                           </span>
                           <span
-                            className="tabular-nums-ui rounded bg-[#131215]/82 px-1.5 py-0.5 text-[10px] font-semibold backdrop-blur-[2px] ring-1 ring-white/10"
+                            className="tabular-nums-ui rounded bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-white/10"
                             style={{ color: pal.bright }}
                           >
                             E{ch.rank}
@@ -1604,6 +1696,30 @@ export function StarRailProfileView({
                     </button>
                   );
                 })}
+                </div>
+                {filteredRoster.length > visibleRoster.length && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="tabular-nums-ui text-[11px] text-[var(--text-muted)]">
+                      Showing {visibleRoster.length} of {filteredRoster.length} crew members
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleRosterCount((c) => c + 36)}
+                        className="btn-press rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
+                      >
+                        Show {Math.min(36, filteredRoster.length - visibleRoster.length)} more
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVisibleRosterCount(filteredRoster.length)}
+                        className="btn-press rounded-lg px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                      >
+                        Show all ({filteredRoster.length})
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="surface-strip flex items-center justify-between rounded-xl px-4 py-5 text-[12px] text-[var(--text-muted)]">

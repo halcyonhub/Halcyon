@@ -59,19 +59,35 @@ function DitherTextureInner({ variant, className }: DitherTextureProps) {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
+    let cancelled = false;
+    let rafId = 0;
+    let lastW = 0;
+    let lastH = 0;
+    let lastDpr = 0;
+    let lastTheme = "";
+
     const draw = () => {
+      if (cancelled) return;
       const rect = canvas.getBoundingClientRect();
       const dpr = highDpiCanvas ? Math.min(window.devicePixelRatio || 1, 2) : 1;
-      const w = rect.width;
-      const h = rect.height;
+      const w = Math.round(rect.width);
+      const h = Math.round(rect.height);
+      const theme = document.documentElement.dataset.theme ?? "";
       if (w <= 0 || h <= 0) return;
+      if (w === lastW && h === lastH && dpr === lastDpr && theme === lastTheme) {
+        return;
+      }
+      lastW = w;
+      lastH = h;
+      lastDpr = dpr;
+      lastTheme = theme;
 
       canvas.width = Math.max(1, Math.floor(w * dpr));
       canvas.height = Math.max(1, Math.floor(h * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      const isLight = document.documentElement.dataset.theme === "light";
+      const isLight = theme === "light";
       const rgb = isLight ? "34, 33, 30" : "231, 229, 224";
 
       const step = 4;
@@ -121,21 +137,33 @@ function DitherTextureInner({ variant, className }: DitherTextureProps) {
       }
     };
 
+    const scheduleDraw = () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        draw();
+      });
+    };
+
     draw();
 
-    const ro = new ResizeObserver(draw);
+    const ro = new ResizeObserver(scheduleDraw);
     ro.observe(canvas);
 
     // Redraw whenever data-theme changes on <html>
-    const mo = new MutationObserver(draw);
+    const mo = new MutationObserver(scheduleDraw);
     mo.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["data-theme"],
     });
 
     return () => {
+      cancelled = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
       ro.disconnect();
       mo.disconnect();
+      canvas.width = 0;
+      canvas.height = 0;
     };
   }, [variant, highDpiCanvas]);
 
@@ -194,19 +222,35 @@ function SidebarPillDitherInner({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
+    let cancelled = false;
+    let rafId = 0;
+    let lastW = 0;
+    let lastH = 0;
+    let lastDpr = 0;
+    let lastTheme = "";
+
     const draw = () => {
+      if (cancelled) return;
       const rect = canvas.getBoundingClientRect();
       const dpr = highDpiCanvas ? Math.min(window.devicePixelRatio || 1, 2) : 1;
-      const w = rect.width;
-      const h = rect.height;
+      const w = Math.round(rect.width);
+      const h = Math.round(rect.height);
+      const theme = document.documentElement.dataset.theme ?? "";
       if (w <= 0 || h <= 0) return;
+      if (w === lastW && h === lastH && dpr === lastDpr && theme === lastTheme) {
+        return;
+      }
+      lastW = w;
+      lastH = h;
+      lastDpr = dpr;
+      lastTheme = theme;
 
       canvas.width = Math.max(1, Math.floor(w * dpr));
       canvas.height = Math.max(1, Math.floor(h * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      const isLight = document.documentElement.dataset.theme === "light";
+      const isLight = theme === "light";
       const [ar, ag, ab] = hexToRgb(accent);
       // Deepen bright accents slightly in light mode so dots read crisply on warm stone
       const rCol = isLight ? Math.round(ar * 0.65) : ar;
@@ -292,17 +336,29 @@ function SidebarPillDitherInner({
       }
     };
 
+    const scheduleDraw = () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        draw();
+      });
+    };
+
     draw();
-    const ro = new ResizeObserver(draw);
+    const ro = new ResizeObserver(scheduleDraw);
     ro.observe(canvas);
-    const mo = new MutationObserver(draw);
+    const mo = new MutationObserver(scheduleDraw);
     mo.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["data-theme"],
     });
     return () => {
+      cancelled = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
       ro.disconnect();
       mo.disconnect();
+      canvas.width = 0;
+      canvas.height = 0;
     };
   }, [gameId, accent, highDpiCanvas]);
 

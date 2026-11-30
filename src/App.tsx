@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   LayoutGrid,
   Workflow,
@@ -15,10 +15,9 @@ import {
   AlertCircle,
   ChevronDown,
   Trash2,
-} from "lucide-react";
+} from "./components/icons";
 import { Toaster, toast } from "sonner";
 import { Titlebar } from "./components/Titlebar";
-import { Onboarding } from "./components/Onboarding";
 import { HalcyonLogo } from "./components/HalcyonLogo";
 import {
   WIDGET_CATALOG,
@@ -38,15 +37,12 @@ import {
   OVERVIEW_LAYOUT_PRESETS,
   normalizeGridLayout,
 } from "./lib/overviewGrid";
-import { RoutinesView } from "./components/RoutinesView";
-import { PowerCountdownModal } from "./components/PowerCountdownModal";
 import { GlobalContextMenu } from "./components/ContextMenu";
 import {
   NotificationTray,
   type AppNotification,
   type NotificationKind,
 } from "./components/NotificationTray";
-import { ShortcutsModal } from "./components/ShortcutsModal";
 import {
   DEFAULT_APP_PREFERENCES,
   VisualPrefsContext,
@@ -54,6 +50,15 @@ import {
   type AppPreferences,
   type WindowSizePreset,
 } from "./lib/preferences";
+import {
+  clearLiveLogs,
+  clearLiveNodeStates,
+  computeLiveRuntimeEntry,
+  getLiveNodeStatesSnapshot,
+  pushLiveLog,
+  setLiveNodeState,
+  useVisibleInterval,
+} from "./lib/liveStores";
 import {
   getDefaultShortcuts,
   loadShortcuts,
@@ -63,19 +68,71 @@ import {
   type ShortcutId,
   type ShortcutMap,
 } from "./lib/shortcuts";
-import {
-  HistoryView,
-  UpdatesView,
-} from "./components/SystemViews";
-import { ComingSoonView } from "./components/ComingSoonView";
-import { CommandPalette, type CommandPage } from "./components/CommandPalette";
-import { ImageLightbox, type LightboxItem } from "./components/ImageLightbox";
-import { LiveRunDrawer } from "./components/LiveRunDrawer";
-import { LogViewerModal } from "./components/LogViewerModal";
+import type { CommandPage } from "./components/CommandPalette";
+import type { LightboxItem } from "./components/ImageLightbox";
 import { ThinkingOrb } from "./components/ThinkingOrb";
 import { DitherTexture, SidebarPillDither } from "./components/DitherTexture";
 import { GameHoverCard, type HoveredSidebarGame } from "./components/GameHoverCard";
 import { TooltipLayer } from "./components/TooltipLayer";
+
+const Onboarding = lazy(() =>
+  import("./components/Onboarding").then((m) => ({ default: m.Onboarding }))
+);
+const RoutinesView = lazy(() =>
+  import("./components/RoutinesView").then((m) => ({ default: m.RoutinesView }))
+);
+const HistoryView = lazy(() =>
+  import("./components/SystemViews").then((m) => ({ default: m.HistoryView }))
+);
+const UpdatesView = lazy(() =>
+  import("./components/SystemViews").then((m) => ({ default: m.UpdatesView }))
+);
+const ComingSoonView = lazy(() =>
+  import("./components/ComingSoonView").then((m) => ({
+    default: m.ComingSoonView,
+  }))
+);
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette").then((m) => ({
+    default: m.CommandPalette,
+  }))
+);
+const LogViewerModal = lazy(() =>
+  import("./components/LogViewerModal").then((m) => ({
+    default: m.LogViewerModal,
+  }))
+);
+const ImageLightbox = lazy(() =>
+  import("./components/ImageLightbox").then((m) => ({
+    default: m.ImageLightbox,
+  }))
+);
+const PowerCountdownModal = lazy(() =>
+  import("./components/PowerCountdownModal").then((m) => ({
+    default: m.PowerCountdownModal,
+  }))
+);
+const ShortcutsModal = lazy(() =>
+  import("./components/ShortcutsModal").then((m) => ({
+    default: m.ShortcutsModal,
+  }))
+);
+const LiveRunDrawer = lazy(() =>
+  import("./components/LiveRunDrawer").then((m) => ({
+    default: m.LiveRunDrawer,
+  }))
+);
+
+function ViewLoadingFallback() {
+  return (
+    <div className="flex flex-1 min-h-0 items-center justify-center bg-[var(--bg-canvas)]">
+      <div className="flex items-center gap-2.5 text-[12.5px] text-[var(--text-subtle)]">
+        <ThinkingOrb variant="braille" color="#9e9890" size="sm" />
+        <span>Loading view...</span>
+      </div>
+    </div>
+  );
+}
 import {
   captureDesktopScreenBase64,
   checkBotUpdates,
@@ -92,12 +149,14 @@ import {
   disconnectHoyolab,
   disconnectMorimens,
   disconnectNikke,
+  disconnectWuwa,
   fetchArknightsNotes,
   fetchEndfieldNotes,
   fetchHoyolabEndgame,
   fetchHoyolabNotes,
   fetchMorimensProfile,
   fetchNikkeNotes,
+  fetchWuwaProfile,
   getActiveRoutine,
   getArknightsStatus,
   getAutostartStatus,
@@ -112,6 +171,7 @@ import {
   getRunnerStatus,
   getSchedule,
   getUiState,
+  getWuwaStatus,
   isTauriEnv,
   getWebhookConfig,
   launchBotUpdater,
@@ -172,14 +232,14 @@ import {
   type MorimensStatus,
   type NikkeNotesResponse,
   type NikkeStatus,
-  type NodeStateEvent,
   type PowerCountdownEvent,
   type RoutineDocument,
   type RunHistoryResponse,
   type RunRecord,
-  type RunnerLogEvent,
   type ScheduleInfo,
   type ScreenshotEntry,
+  type WuwaProfile,
+  type WuwaStatus,
 } from "./lib/tauri";
 import {
   COMING_SOON_GAMES,
@@ -197,6 +257,8 @@ const STORAGE_ENDFIELD_MIGRATED = "halcyon.endfield.migrated.v1";
 const STORAGE_AK_NIKKE_MIGRATED = "halcyon.ak_nikke.migrated.v1";
 const STORAGE_MORIMENS_MIGRATED = "halcyon.morimens.migrated.v1";
 const STORAGE_MORIMENS_UI_MIGRATED = "halcyon.morimens.ui_migrated.v1";
+const STORAGE_WUWA_MIGRATED = "halcyon.wuwa.migrated.v1";
+const STORAGE_WUWA_UI_MIGRATED = "halcyon.wuwa.ui_migrated.v1";
 const STORAGE_WIDGETS = "halcyon.overview.grid.v4";
 const STORAGE_COLLAPSED = "halcyon.sidebar.collapsed.v1";
 const STORAGE_SIDEBAR_OPEN = "halcyon.sidebar.open.v1";
@@ -352,6 +414,13 @@ function loadEnabledGames(): GameId[] {
             changed = true;
           }
         }
+        if (!localStorage.getItem(STORAGE_WUWA_MIGRATED)) {
+          localStorage.setItem(STORAGE_WUWA_MIGRATED, "1");
+          if (!next.includes("WutheringWaves")) {
+            next.push("WutheringWaves");
+            changed = true;
+          }
+        }
         if (changed) {
           localStorage.setItem(STORAGE_GAMES, JSON.stringify(next));
         }
@@ -369,6 +438,7 @@ function loadEnabledGames(): GameId[] {
     "Arknights",
     "Nikke",
     "Morimens",
+    "WutheringWaves",
   ];
 }
 
@@ -439,10 +509,871 @@ function isComingSoonPage(p: CommandPage): p is ComingSoonGameId {
   return p in COMING_SOON_GAMES;
 }
 
+function runtimeMapsEqual(
+  a: Record<string, GameRuntimeEntry>,
+  b: Record<string, GameRuntimeEntry>
+): boolean {
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of bKeys) {
+    const ea = a[k];
+    const eb = b[k];
+    if (!ea) return false;
+    if (
+      ea.running !== eb.running ||
+      ea.current_session_secs !== eb.current_session_secs ||
+      ea.total_seconds !== eb.total_seconds ||
+      ea.today_seconds !== eb.today_seconds ||
+      ea.week_seconds !== eb.week_seconds ||
+      ea.last_played_at !== eb.last_played_at ||
+      ea.sessions !== eb.sessions ||
+      ea.session_started_at !== eb.session_started_at ||
+      ea.pids.length !== eb.pids.length
+    ) {
+      return false;
+    }
+    for (let i = 0; i < eb.pids.length; i++) {
+      if (ea.pids[i] !== eb.pids[i]) return false;
+    }
+  }
+  return true;
+}
+
+function serializeQuickNotesForSync(list: QuickNoteItem[]) {
+  return list.map(({ id, text, done, game, weekly }) => ({
+    id,
+    text,
+    done,
+    ...(game ? { game } : {}),
+    ...(typeof weekly === "boolean" ? { weekly } : {}),
+  }));
+}
+
+interface AppSidebarProps {
+  page: CommandPage;
+  sidebarOpen: boolean;
+  dashboardArrive: boolean;
+  collapsedGroups: Record<string, boolean>;
+  enabledGames: GameId[];
+  activeRunGame: string | null;
+  activeRoutineId: string | null;
+  gameRuntimeMap: Record<string, GameRuntimeEntry>;
+  runtimeSyncedAtMs: number;
+  todayStatusByGame: Partial<Record<GameId, "success" | "failed">>;
+  latestRunByGame: Partial<
+    Record<GameId, { timestamp: string | null; result: RunRecord["results"][number] }>
+  >;
+  updatesCount: number;
+  updates: BotUpdateInfo[] | null;
+  scan: EnvironmentScan | null;
+  hoyolabNotes: HoyolabNotesResponse | null;
+  endfieldNotes: EndfieldNotesResponse | null;
+  nikkeNotes: NikkeNotesResponse | null;
+  morimensProfile: MorimensNotesResponse | null;
+  wuwaProfile: WuwaProfile | null;
+  arknightsNotes: ArknightsNotesResponse | null;
+  onSelectPage: (page: CommandPage) => void;
+  onOpenSettingsAppearance: () => void;
+  onOpenCommandPalette: () => void;
+  onOpenFolder: () => void;
+  onCleanup: () => void;
+  onToggleGroup: (key: string) => void;
+}
+
+const AppSidebar = memo(function AppSidebar({
+  page,
+  sidebarOpen,
+  dashboardArrive,
+  collapsedGroups,
+  enabledGames,
+  activeRunGame,
+  activeRoutineId,
+  gameRuntimeMap,
+  runtimeSyncedAtMs,
+  todayStatusByGame,
+  latestRunByGame,
+  updatesCount,
+  updates,
+  scan,
+  hoyolabNotes,
+  endfieldNotes,
+  nikkeNotes,
+  morimensProfile,
+  wuwaProfile,
+  arknightsNotes,
+  onSelectPage,
+  onOpenSettingsAppearance,
+  onOpenCommandPalette,
+  onOpenFolder,
+  onCleanup,
+  onToggleGroup,
+}: AppSidebarProps) {
+  const [hoveredGame, setHoveredGame] = useState<HoveredSidebarGame | null>(null);
+  const hoverOpenTimerRef = useRef<number | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+  const sidebarRailRef = useRef<HTMLDivElement | null>(null);
+  const sidebarScrollRef = useRef<HTMLDivElement | null>(null);
+  const sidebarNavRef = useRef<HTMLElement | null>(null);
+  const sidebarItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [sidebarPill, setSidebarPill] = useState<{
+    top: number;
+    height: number;
+    visible: boolean;
+  }>({ top: 0, height: 0, visible: false });
+
+  const sidebarGames = useMemo(
+    () => GAME_LIST.filter((g) => enabledGames.includes(g.id)),
+    [enabledGames]
+  );
+
+  const clearHoverTimers = useCallback(() => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    clearHoverTimers();
+    setHoveredGame(null);
+  }, [sidebarOpen, clearHoverTimers]);
+
+  useEffect(() => clearHoverTimers, [clearHoverTimers]);
+
+  const handleSidebarGameEnter = (
+    target: Omit<HoveredSidebarGame, "top">,
+    el: HTMLElement
+  ) => {
+    clearHoverTimers();
+    const rect = el.getBoundingClientRect();
+    const next = { ...target, top: rect.top } as HoveredSidebarGame;
+    // Instant switch when gliding between games; gentle 240ms delay on initial hover
+    if (hoveredGame) {
+      setHoveredGame(next);
+    } else {
+      hoverOpenTimerRef.current = window.setTimeout(() => {
+        setHoveredGame(next);
+        hoverOpenTimerRef.current = null;
+      }, 240);
+    }
+  };
+
+  const handleSidebarGameLeave = () => {
+    clearHoverTimers();
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      setHoveredGame(null);
+      hoverCloseTimerRef.current = null;
+    }, 80);
+  };
+
+  useLayoutEffect(() => {
+    let pillRaf = 0;
+
+    const updatePillNow = () => {
+      const rail = sidebarRailRef.current;
+      const btn = sidebarItemRefs.current[page];
+      // Hide selection pill immediately if the active page's sidebar group is collapsed
+      const isHubPage =
+        page === "overview" ||
+        page === "routines" ||
+        page === "history";
+      const isGamePage = page in GAMES;
+      const isSoonPage = isComingSoonPage(page);
+      const isFooterPage = page === "updates" || page === "settings";
+      const groupCollapsed =
+        (isHubPage && sidebarOpen && Boolean(collapsedGroups.hub)) ||
+        (isGamePage && sidebarOpen && Boolean(collapsedGroups.games)) ||
+        (isSoonPage && (!sidebarOpen || Boolean(collapsedGroups.comingSoon)));
+
+      if (!rail || !btn || groupCollapsed) {
+        setSidebarPill((p) => (p.visible ? { ...p, visible: false } : p));
+        return;
+      }
+      const btnRect = btn.getBoundingClientRect();
+      if (btnRect.height < 4) {
+        setSidebarPill((p) => (p.visible ? { ...p, visible: false } : p));
+        return;
+      }
+      // Hide pill cleanly if a scrollable middle item is scrolled out of the viewport
+      if (!isFooterPage && sidebarScrollRef.current) {
+        const scrollRect = sidebarScrollRef.current.getBoundingClientRect();
+        if (
+          btnRect.bottom <= scrollRect.top + 2 ||
+          btnRect.top >= scrollRect.bottom - 2
+        ) {
+          setSidebarPill((p) => (p.visible ? { ...p, visible: false } : p));
+          return;
+        }
+      }
+      const railRect = rail.getBoundingClientRect();
+      const nextTop = Math.round((btnRect.top - railRect.top) * 10) / 10;
+      const nextHeight = Math.round(btnRect.height * 10) / 10;
+      setSidebarPill((p) =>
+        p.visible && p.top === nextTop && p.height === nextHeight
+          ? p
+          : { top: nextTop, height: nextHeight, visible: true }
+      );
+    };
+
+    const schedulePillUpdate = () => {
+      if (pillRaf) return;
+      pillRaf = window.requestAnimationFrame(() => {
+        pillRaf = 0;
+        updatePillNow();
+      });
+    };
+
+    updatePillNow();
+    const rail = sidebarRailRef.current;
+    const nav = sidebarNavRef.current;
+    const scrollEl = sidebarScrollRef.current;
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(schedulePillUpdate);
+      if (rail) ro.observe(rail);
+      if (nav) ro.observe(nav);
+    }
+    scrollEl?.addEventListener("scroll", schedulePillUpdate, { passive: true });
+    // Re-measure after collapsible-grid transition settles if a group or rail was toggled
+    const t = window.setTimeout(schedulePillUpdate, 240);
+    return () => {
+      window.clearTimeout(t);
+      if (pillRaf) window.cancelAnimationFrame(pillRaf);
+      scrollEl?.removeEventListener("scroll", schedulePillUpdate);
+      ro?.disconnect();
+    };
+  }, [page, sidebarOpen, collapsedGroups, enabledGames]);
+
+  const hoveredRuntime =
+    hoveredGame?.kind === "active"
+      ? computeLiveRuntimeEntry(
+          gameRuntimeMap[hoveredGame.id],
+          runtimeSyncedAtMs,
+          Date.now()
+        )
+      : undefined;
+
+  return (
+    <>
+      {/* Stationary sidebar underneath: main page curtains smoothly over it between 232px and 56px icon rail */}
+      <aside
+        className={cn(
+          "sidebar-shell relative z-0 shrink-0 overflow-hidden bg-[var(--bg-sidebar)]",
+          sidebarOpen ? "w-[232px]" : "w-[56px]",
+          dashboardArrive ? "animate-sidebar-arrive" : ""
+        )}
+      >
+        {/* Organic Ask-style dithered texture at the bottom of the sidebar */}
+        <DitherTexture
+          variant="sidebar"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-32 w-full"
+        />
+
+        {/* Unified stationary 232px sidebar: every icon sits in the exact left 12px..44px lane so expanding/collapsing morphs seamlessly with zero jump */}
+        <div
+          ref={sidebarRailRef}
+          className="relative z-10 flex h-full w-[232px] flex-col justify-between px-3 py-2.5 overflow-hidden"
+        >
+          {/* Single gliding active selection highlight pill covering Hub, Games, Updates & Settings */}
+          <span
+            aria-hidden="true"
+            style={{
+              transform: `translate3d(0, ${sidebarPill.top}px, 0)`,
+              height: `${sidebarPill.height}px`,
+              width: sidebarOpen
+                ? page === "settings"
+                  ? "170px"
+                  : "208px"
+                : "32px",
+              opacity: sidebarPill.visible ? 1 : 0,
+              transition:
+                "transform 220ms var(--ease-drawer), height 220ms var(--ease-drawer), width 220ms var(--ease-drawer), opacity 160ms var(--ease-out)",
+            }}
+            className="pointer-events-none absolute left-3 top-0 z-0 rounded-lg bg-[var(--bg-hover)]"
+          />
+
+          {/* Top: Search + Open Automation folder (folder curtains under <main> when collapsed) */}
+          <div className="relative z-10 mb-2.5 flex shrink-0 items-center">
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              title={!sidebarOpen ? "Quick actions (Ctrl+K)" : undefined}
+              aria-label="Quick actions"
+              className={cn(
+                "btn-press flex h-8 shrink-0 items-center overflow-hidden rounded-lg border text-[12px] text-[var(--text-muted)] transition-[width,background-color,border-color,color] duration-[220ms] ease-[var(--ease-drawer)] hover:text-[var(--text-primary)]",
+                sidebarOpen
+                  ? "w-[170px] border-[var(--border-hairline)] bg-[var(--bg-surface)] pr-2 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
+                  : "w-8 border-transparent bg-transparent hover:bg-[var(--bg-elevated)]"
+              )}
+            >
+              <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                <Search className="h-3.5 w-3.5" />
+              </span>
+              <span
+                className={cn(
+                  "flex flex-1 min-w-0 items-center justify-between gap-2 transition-opacity duration-150",
+                  sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+                )}
+              >
+                <span className="truncate">Search...</span>
+                <kbd className="font-mono-tech shrink-0 rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-subtle)]">
+                  Ctrl+K
+                </kbd>
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenFolder}
+              tabIndex={sidebarOpen ? 0 : -1}
+              aria-hidden={!sidebarOpen}
+              title="Open C:\Automation folder"
+              aria-label="Open C:\Automation folder"
+              className={cn(
+                "btn-press ml-1.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)] transition-opacity duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
+                sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+              )}
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {/* Scrollable middle navigation: Hub, Games, Coming soon */}
+          <div
+            ref={sidebarScrollRef}
+            className={cn(
+              "relative z-10 flex flex-1 flex-col min-h-0 overflow-y-auto",
+              sidebarOpen ? "pr-0.5" : "no-scrollbar"
+            )}
+          >
+            <nav ref={sidebarNavRef} className="relative space-y-2.5">
+              {/* Hub */}
+              <div className="relative z-10">
+                <div className="collapsible-grid" data-open={sidebarOpen}>
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => onToggleGroup("hub")}
+                      tabIndex={sidebarOpen ? 0 : -1}
+                      className="group flex w-[208px] items-center justify-between px-2 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
+                    >
+                      <span>Hub</span>
+                      <ChevronDown
+                        className={cn(
+                          "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
+                          collapsedGroups.hub ? "-rotate-90" : ""
+                        )}
+                      />
+                    </button>
+                  </div>
+                </div>
+                <div
+                  className="collapsible-grid"
+                  data-open={!sidebarOpen || !collapsedGroups.hub}
+                >
+                  <div className="space-y-1">
+                    <button
+                      ref={(el) => {
+                        sidebarItemRefs.current["overview"] = el;
+                      }}
+                      type="button"
+                      onClick={() => onSelectPage("overview")}
+                      title={!sidebarOpen ? "Overview" : undefined}
+                      aria-label="Overview"
+                      className={cn(
+                        "btn-press flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
+                        sidebarOpen ? "w-[208px] pr-2.5" : "w-8",
+                        page === "overview"
+                          ? "text-[var(--text-primary)] font-medium"
+                          : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                      )}
+                    >
+                      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                        <LayoutGrid className="h-[15px] w-[15px]" />
+                      </span>
+                      <span
+                        className={cn(
+                          "truncate transition-opacity duration-150",
+                          sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+                        )}
+                      >
+                        Overview
+                      </span>
+                    </button>
+
+                    <button
+                      ref={(el) => {
+                        sidebarItemRefs.current["routines"] = el;
+                      }}
+                      type="button"
+                      onClick={() => onSelectPage("routines")}
+                      title={!sidebarOpen ? "Routines" : undefined}
+                      aria-label="Routines"
+                      className={cn(
+                        "btn-press flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
+                        sidebarOpen ? "w-[208px] pr-2.5" : "w-8",
+                        page === "routines"
+                          ? "text-[var(--text-primary)] font-medium"
+                          : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                      )}
+                    >
+                      <span className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                        <Workflow className="h-[15px] w-[15px]" />
+                        {activeRoutineId && !sidebarOpen && (
+                          <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--tone-info)]" />
+                        )}
+                      </span>
+                      <span
+                        className={cn(
+                          "flex flex-1 min-w-0 items-center justify-between gap-2 transition-opacity duration-150",
+                          sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+                        )}
+                      >
+                        <span className="truncate">Routines</span>
+                        {activeRoutineId && (
+                          <ThinkingOrb variant="braille" color="#7E97B8" />
+                        )}
+                      </span>
+                    </button>
+
+                    <button
+                      ref={(el) => {
+                        sidebarItemRefs.current["history"] = el;
+                      }}
+                      type="button"
+                      onClick={() => onSelectPage("history")}
+                      title={!sidebarOpen ? "History" : undefined}
+                      aria-label="History"
+                      className={cn(
+                        "btn-press flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
+                        sidebarOpen ? "w-[208px] pr-2.5" : "w-8",
+                        page === "history"
+                          ? "text-[var(--text-primary)] font-medium"
+                          : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                      )}
+                    >
+                      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                        <History className="h-[15px] w-[15px]" />
+                      </span>
+                      <span
+                        className={cn(
+                          "truncate transition-opacity duration-150",
+                          sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+                        )}
+                      >
+                        History
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Subtle hairline separator visible in collapsed rail between Hub and Games */}
+              <div
+                aria-hidden="true"
+                className={cn(
+                  "h-px bg-[var(--border-hairline)] transition-[width,opacity,margin] duration-[200ms] ease-[var(--ease-out)]",
+                  sidebarOpen ? "my-0 w-0 opacity-0" : "my-1.5 w-8 opacity-100"
+                )}
+              />
+
+              {/* Games — dot glides smoothly to corner badge while monogram fades in on collapse */}
+              <div className="relative z-10">
+                <div className="collapsible-grid" data-open={sidebarOpen}>
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => onToggleGroup("games")}
+                      tabIndex={sidebarOpen ? 0 : -1}
+                      className="group flex w-[208px] items-center justify-between px-2 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
+                    >
+                      <span>Games</span>
+                      <ChevronDown
+                        className={cn(
+                          "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
+                          collapsedGroups.games ? "-rotate-90" : ""
+                        )}
+                      />
+                    </button>
+                  </div>
+                </div>
+                <div
+                  className="collapsible-grid"
+                  data-open={!sidebarOpen || !collapsedGroups.games}
+                >
+                  <div className="space-y-1">
+                    {sidebarGames.map((game) => {
+                      const active = page === game.id;
+                      const isBotRunningThis =
+                        activeRunGame === game.id || activeRunGame === "All";
+                      const isGameOpenThis = Boolean(gameRuntimeMap[game.id]?.running);
+                      const isRunningThis = isBotRunningThis || isGameOpenThis;
+                      const todayStatus = todayStatusByGame[game.id];
+                      const mono =
+                        game.id === "GenshinImpact"
+                          ? "GI"
+                          : game.id === "StarRail"
+                          ? "SR"
+                          : game.id === "Endfield"
+                          ? "EF"
+                          : game.id === "Arknights"
+                          ? "AK"
+                          : game.id === "Nikke"
+                          ? "NK"
+                          : game.id === "Morimens"
+                          ? "MR"
+                          : game.id === "WutheringWaves"
+                          ? "WW"
+                          : "ZZ";
+
+                      return (
+                        <button
+                          key={game.id}
+                          ref={(el) => {
+                            sidebarItemRefs.current[game.id] = el;
+                          }}
+                          type="button"
+                          onClick={() => {
+                            clearHoverTimers();
+                            setHoveredGame(null);
+                            onSelectPage(game.id);
+                          }}
+                          onMouseEnter={(e) =>
+                            handleSidebarGameEnter(
+                              { kind: "active", id: game.id },
+                              e.currentTarget
+                            )
+                          }
+                          onMouseLeave={handleSidebarGameLeave}
+                          aria-label={game.name}
+                          className={cn(
+                            "btn-press relative flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
+                            sidebarOpen ? "w-[208px] pr-2.5" : "w-8",
+                            active
+                              ? "text-[var(--text-primary)] font-medium"
+                              : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                          )}
+                        >
+                          {active && (
+                            <SidebarPillDither
+                              gameId={game.id}
+                              accent={game.accent}
+                              className="pointer-events-none absolute inset-0 h-full w-full"
+                            />
+                          )}
+
+                          {/* Anchored 32x32 morphing slot: center dot <-> monogram + corner status dot */}
+                          <span className="relative z-10 inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                            <span
+                              aria-hidden={sidebarOpen}
+                              className={cn(
+                                "font-mono-tech text-[10.5px] font-semibold leading-none tracking-[-0.02em] transition-[opacity,transform] duration-[200ms] ease-[var(--ease-out)]",
+                                sidebarOpen
+                                  ? "opacity-0 scale-75"
+                                  : "opacity-100 scale-100"
+                              )}
+                              style={{
+                                color: active || isRunningThis ? game.accent : undefined,
+                              }}
+                            >
+                              {mono}
+                            </span>
+                            <span
+                              className="pointer-events-none absolute h-2 w-2 rounded-full transition-[transform,background-color,opacity] duration-[220ms] ease-[var(--ease-drawer)]"
+                              style={{
+                                transform: sidebarOpen
+                                  ? "translate3d(0, 0, 0) scale(1)"
+                                  : "translate3d(10px, -10px, 0) scale(0.75)",
+                                backgroundColor: sidebarOpen
+                                  ? active || isRunningThis
+                                    ? game.accent
+                                    : "var(--border-strong)"
+                                  : isRunningThis
+                                  ? game.accent
+                                  : todayStatus === "success"
+                                  ? "var(--tone-success)"
+                                  : todayStatus === "failed"
+                                  ? "var(--tone-warning)"
+                                  : game.accent,
+                                opacity: sidebarOpen
+                                  ? 1
+                                  : active || isRunningThis || todayStatus
+                                  ? 1
+                                  : 0.5,
+                              }}
+                            />
+                          </span>
+
+                          <span
+                            className={cn(
+                              "relative z-10 flex flex-1 min-w-0 items-center justify-between gap-1.5 transition-opacity duration-150",
+                              sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+                            )}
+                          >
+                            <span className="truncate">{game.name}</span>
+                            <span className="shrink-0 flex items-center">
+                              {isRunningThis ? (
+                                <ThinkingOrb variant="braille" color={game.accent} />
+                              ) : todayStatus === "success" ? (
+                                <Check
+                                  className="h-3.5 w-3.5 text-[var(--tone-success)]"
+                                  aria-label="Completed today"
+                                />
+                              ) : todayStatus === "failed" ? (
+                                <AlertCircle
+                                  className="h-3.5 w-3.5 text-[var(--tone-warning)]"
+                                  aria-label="Needs attention"
+                                />
+                              ) : null}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Coming soon — smoothly folds away in collapsed icon rail */}
+              <div className="collapsible-grid relative z-10" data-open={sidebarOpen}>
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => onToggleGroup("comingSoon")}
+                    tabIndex={sidebarOpen ? 0 : -1}
+                    className="group flex w-[208px] items-center justify-between px-2 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
+                  >
+                    <span>Coming soon</span>
+                    <ChevronDown
+                      className={cn(
+                        "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
+                        collapsedGroups.comingSoon ? "-rotate-90" : ""
+                      )}
+                    />
+                  </button>
+                  <div
+                    className="collapsible-grid"
+                    data-open={!collapsedGroups.comingSoon}
+                  >
+                    <div className="space-y-0.5">
+                      {COMING_SOON_LIST.map((game) => {
+                        const active = page === game.id;
+                        return (
+                          <button
+                            key={game.id}
+                            ref={(el) => {
+                              sidebarItemRefs.current[game.id] = el;
+                            }}
+                            type="button"
+                            tabIndex={sidebarOpen ? 0 : -1}
+                            onClick={() => {
+                              clearHoverTimers();
+                              setHoveredGame(null);
+                              onSelectPage(game.id);
+                            }}
+                            onMouseEnter={(e) =>
+                              handleSidebarGameEnter(
+                                { kind: "comingSoon", id: game.id },
+                                e.currentTarget
+                              )
+                            }
+                            onMouseLeave={handleSidebarGameLeave}
+                            className={cn(
+                              "btn-press relative overflow-hidden flex h-8 w-[208px] items-center rounded-lg pr-2.5 text-[12.5px]",
+                              active
+                                ? "text-[var(--text-primary)] font-medium"
+                                : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                            )}
+                          >
+                            {active && (
+                              <SidebarPillDither
+                                gameId={game.id}
+                                accent={game.accent}
+                                className="pointer-events-none absolute inset-0 h-full w-full"
+                              />
+                            )}
+                            <span className="relative z-10 inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                              <span
+                                className="h-1.5 w-1.5 rounded-full opacity-80"
+                                style={{
+                                  backgroundColor: active
+                                    ? game.accent
+                                    : "var(--border-strong)",
+                                }}
+                              />
+                            </span>
+                            <span className="relative z-10 truncate">{game.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </nav>
+          </div>
+
+          {/* Bottom: Unified Updates & Settings Rail */}
+          <div className="relative z-10 shrink-0 pt-2">
+            {/* Morphing bottom divider */}
+            <div
+              aria-hidden="true"
+              className={cn(
+                "mb-2 h-px bg-[var(--border-subtle)] transition-[width] duration-[220ms] ease-[var(--ease-drawer)]",
+                sidebarOpen ? "w-[208px]" : "w-8"
+              )}
+            />
+
+            <div className="space-y-1">
+              {/* Updates — stays anchored in the left 32px lane & participates in gliding sidebarPill */}
+              <button
+                ref={(el) => {
+                  sidebarItemRefs.current["updates"] = el;
+                }}
+                type="button"
+                onClick={() => onSelectPage("updates")}
+                title={
+                  !sidebarOpen
+                    ? updatesCount > 0
+                      ? `Updates (${updatesCount} available)`
+                      : "Updates"
+                    : undefined
+                }
+                aria-label="Updates"
+                className={cn(
+                  "btn-press relative z-10 flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
+                  sidebarOpen ? "w-[208px]" : "w-8",
+                  page === "updates"
+                    ? "text-[var(--text-primary)] font-medium"
+                    : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                )}
+              >
+                <span className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                  <ArrowDownCircle className="h-[15px] w-[15px]" />
+                  {!sidebarOpen && updatesCount > 0 && (
+                    <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--tone-warning)]" />
+                  )}
+                </span>
+                <span
+                  className={cn(
+                    "flex flex-1 min-w-0 items-center justify-between transition-opacity duration-150",
+                    sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+                  )}
+                >
+                  <span className="truncate">Updates</span>
+                  {updatesCount > 0 && (
+                    <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                      <span className="tabular-nums-ui inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-md bg-[var(--tone-warning)]/14 px-1 text-[10.5px] font-medium leading-none text-[var(--tone-warning)]">
+                        {updatesCount}
+                      </span>
+                    </span>
+                  )}
+                </span>
+              </button>
+
+              {/* Settings (anchored at left & participates in gliding sidebarPill) + Cleanup (curtains under <main> when collapsed) */}
+              <div className="flex items-center">
+                <button
+                  ref={(el) => {
+                    sidebarItemRefs.current["settings"] = el;
+                  }}
+                  type="button"
+                  onClick={onOpenSettingsAppearance}
+                  title={!sidebarOpen ? "Settings" : undefined}
+                  aria-label="Settings"
+                  className={cn(
+                    "btn-press relative z-10 flex h-8 shrink-0 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
+                    sidebarOpen ? "w-[170px] pr-2.5" : "w-8",
+                    page === "settings"
+                      ? "text-[var(--text-primary)] font-medium"
+                      : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                  )}
+                >
+                  <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                    <SettingsIcon className="h-[15px] w-[15px]" />
+                  </span>
+                  <span
+                    className={cn(
+                      "truncate transition-opacity duration-150",
+                      sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+                    )}
+                  >
+                    Settings
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={activeRunGame !== null}
+                  onClick={onCleanup}
+                  tabIndex={sidebarOpen ? 0 : -1}
+                  aria-hidden={!sidebarOpen}
+                  title="Clean up leftover game & bot processes"
+                  aria-label="Clean up leftover processes"
+                  className={cn(
+                    "btn-press ml-1.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition-opacity duration-150 hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-35",
+                    sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+                  )}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Sidebar Game Hover Card */}
+      {hoveredGame && (
+        <GameHoverCard
+          hovered={hoveredGame}
+          sidebarOpen={sidebarOpen}
+          probe={
+            hoveredGame.kind === "active"
+              ? scan?.games.find((g) => g.id === hoveredGame.id)
+              : undefined
+          }
+          latestRun={
+            hoveredGame.kind === "active"
+              ? latestRunByGame[hoveredGame.id]
+              : undefined
+          }
+          updateInfo={
+            hoveredGame.kind === "active"
+              ? updates?.find((u) => u.id === hoveredGame.id)
+              : undefined
+          }
+          hoyolabNotes={hoyolabNotes}
+          endfieldNotes={endfieldNotes}
+          nikkeNotes={nikkeNotes}
+          morimensProfile={morimensProfile}
+          wuwaProfile={wuwaProfile}
+          arknightsNotes={arknightsNotes}
+          runtime={hoveredRuntime}
+          isRunning={
+            hoveredGame.kind === "active" &&
+            (activeRunGame === hoveredGame.id || activeRunGame === "All")
+          }
+          todayStatus={
+            hoveredGame.kind === "active"
+              ? todayStatusByGame[hoveredGame.id]
+              : undefined
+          }
+        />
+      )}
+    </>
+  );
+});
+
 export default function App() {
   const [onboarded, setOnboarded] = useState<boolean>(
     () => !isTauriEnv() || localStorage.getItem(STORAGE_ONBOARDED) === "true"
   );
+  const [prefs, setPrefs] = useState<AppPreferences>(loadPrefs);
   const [dashboardArrive, setDashboardArrive] = useState(false);
   const [bootVeil, setBootVeil] = useState<"visible" | "fading" | "hidden">(() => {
     if (!isTauriEnv()) return "hidden";
@@ -450,16 +1381,35 @@ export default function App() {
     const reduced =
       typeof window !== "undefined" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const savedPrefs = loadPrefs();
-    return isOnb && !reduced && savedPrefs.enableAnimations && !savedPrefs.lowPerformanceMode
+    return isOnb && !reduced && prefs.enableAnimations && !prefs.lowPerformanceMode
       ? "visible"
       : "hidden";
   });
   const bootMountedAtRef = useRef<number>(Date.now());
+  const dashboardArriveTimerRef = useRef<number | null>(null);
+  const bootVeilHideTimerRef = useRef<number | null>(null);
   const triggerDashboardArrive = useCallback(() => {
     setDashboardArrive(true);
-    window.setTimeout(() => setDashboardArrive(false), 950);
+    if (dashboardArriveTimerRef.current !== null) {
+      window.clearTimeout(dashboardArriveTimerRef.current);
+    }
+    dashboardArriveTimerRef.current = window.setTimeout(() => {
+      dashboardArriveTimerRef.current = null;
+      setDashboardArrive(false);
+    }, 950);
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (dashboardArriveTimerRef.current !== null) {
+        window.clearTimeout(dashboardArriveTimerRef.current);
+      }
+      if (bootVeilHideTimerRef.current !== null) {
+        window.clearTimeout(bootVeilHideTimerRef.current);
+      }
+    };
+  }, []);
+
   const [enabledGames, setEnabledGames] = useState<GameId[]>(loadEnabledGames);
   const [overviewWidgets, setOverviewWidgets] =
     useState<OverviewWidgetInstance[]>(loadOverviewWidgets);
@@ -484,13 +1434,50 @@ export default function App() {
   }, [overviewWidgets]);
   const [collapsedGroups, setCollapsedGroups] =
     useState<Record<string, boolean>>(loadCollapsedGroups);
-  const [prefs, setPrefs] = useState<AppPreferences>(loadPrefs);
   const [serverRegion, setServerRegion] = useState<ServerRegionKey>(loadServerRegion);
   const [quickNotes, setQuickNotes] = useState<QuickNoteItem[]>(loadQuickNotes);
   const [activeRunGame, setActiveRunGame] = useState<string | null>(null);
+  const [gameRuntimeMap, setGameRuntimeMap] = useState<Record<string, GameRuntimeEntry>>({});
+  const [runtimeSyncedAtMs, setRuntimeSyncedAtMs] = useState<number>(() => Date.now());
+  const gameRuntimeMapRef = useRef(gameRuntimeMap);
+  gameRuntimeMapRef.current = gameRuntimeMap;
+
+  const anyGameRunning = useMemo(
+    () => Object.values(gameRuntimeMap).some((g) => g.running),
+    [gameRuntimeMap]
+  );
+
+  const isLowResourceActive =
+    prefs.lowerResourceUsageDuringRun &&
+    (activeRunGame !== null || anyGameRunning);
+
   const effectiveVisualPrefs = useMemo(
-    () => resolveVisualPrefs(prefs, activeRunGame !== null),
-    [prefs, activeRunGame]
+    () =>
+      resolveVisualPrefs(
+        {
+          ...DEFAULT_APP_PREFERENCES,
+          lowPerformanceMode: prefs.lowPerformanceMode,
+          lowerResourceUsageDuringRun: prefs.lowerResourceUsageDuringRun,
+          shimmerAsciiArt: prefs.shimmerAsciiArt,
+          showBrailleArt: prefs.showBrailleArt,
+          showDitherTextures: prefs.showDitherTextures,
+          enableBackdropBlur: prefs.enableBackdropBlur,
+          enableAnimations: prefs.enableAnimations,
+          highDpiCanvas: prefs.highDpiCanvas,
+        },
+        isLowResourceActive
+      ),
+    [
+      prefs.lowPerformanceMode,
+      prefs.lowerResourceUsageDuringRun,
+      prefs.shimmerAsciiArt,
+      prefs.showBrailleArt,
+      prefs.showDitherTextures,
+      prefs.enableBackdropBlur,
+      prefs.enableAnimations,
+      prefs.highDpiCanvas,
+      isLowResourceActive,
+    ]
   );
   const notifyOnFinishRef = useRef(prefs.notifyOnFinish);
   notifyOnFinishRef.current = prefs.notifyOnFinish;
@@ -498,10 +1485,10 @@ export default function App() {
   notifDeliveryRef.current = prefs.notificationDelivery;
 
   const [routines, setRoutines] = useState<RoutineDocument[]>([]);
+  const routinesRef = useRef(routines);
+  routinesRef.current = routines;
   const [activeRoutineId, setActiveRoutineId] = useState<string | null>(null);
-  const [liveNodeStates, setLiveNodeStates] = useState<
-    Record<string, NodeStateEvent>
-  >({});
+  const [activeRoutineGame, setActiveRoutineGame] = useState<GameId | null>(null);
   const [powerCountdown, setPowerCountdown] =
     useState<PowerCountdownEvent | null>(null);
 
@@ -637,19 +1624,28 @@ export default function App() {
   const [morimensStatus, setMorimensStatus] = useState<MorimensStatus | null>(null);
   const [morimensProfile, setMorimensProfile] = useState<MorimensNotesResponse | null>(null);
   const [morimensSyncing, setMorimensSyncing] = useState(false);
-  const [gameRuntimeMap, setGameRuntimeMap] = useState<Record<string, GameRuntimeEntry>>({});
-  const [runtimeSyncedAtMs, setRuntimeSyncedAtMs] = useState<number>(() => Date.now());
-  const [runtimeNowMs, setRuntimeNowMs] = useState<number>(() => Date.now());
+  const [wuwaStatus, setWuwaStatus] = useState<WuwaStatus | null>(null);
+  const [wuwaProfile, setWuwaProfile] = useState<WuwaProfile | null>(null);
+  const [wuwaSyncing, setWuwaSyncing] = useState(false);
+  const wuwaMountedRef = useRef(true);
+  const wuwaSyncReqIdRef = useRef(0);
+  useEffect(() => {
+    wuwaMountedRef.current = true;
+    return () => {
+      wuwaMountedRef.current = false;
+      wuwaSyncReqIdRef.current += 1;
+    };
+  }, []);
   const [launchingGame, setLaunchingGame] = useState<GameId | null>(null);
   const [stoppingGame, setStoppingGame] = useState<GameId | null>(null);
   const [arknightsStatus, setArknightsStatus] = useState<ArknightsStatus | null>(null);
   const [arknightsNotes, setArknightsNotes] = useState<ArknightsNotesResponse | null>(null);
   const [arknightsSyncing, setArknightsSyncing] = useState(false);
   const uiStateHydratedRef = useRef(false);
+  const lastSavedUiStateRef = useRef<string | null>(null);
   const [updates, setUpdates] = useState<BotUpdateInfo[] | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
 
-  const [logs, setLogs] = useState<RunnerLogEvent[]>([]);
   const [lightbox, setLightbox] = useState<{
     src: string;
     label: string;
@@ -664,123 +1660,6 @@ export default function App() {
     content: string;
     loading: boolean;
   } | null>(null);
-  const [copiedLog, setCopiedLog] = useState(false);
-  const [hoveredGame, setHoveredGame] = useState<HoveredSidebarGame | null>(null);
-  const hoverOpenTimerRef = useRef<number | null>(null);
-  const hoverCloseTimerRef = useRef<number | null>(null);
-  const sidebarRailRef = useRef<HTMLDivElement | null>(null);
-  const sidebarScrollRef = useRef<HTMLDivElement | null>(null);
-  const sidebarNavRef = useRef<HTMLElement | null>(null);
-  const sidebarItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const [sidebarPill, setSidebarPill] = useState<{
-    top: number;
-    height: number;
-    visible: boolean;
-  }>({ top: 0, height: 0, visible: false });
-
-  const clearHoverTimers = () => {
-    if (hoverOpenTimerRef.current !== null) {
-      window.clearTimeout(hoverOpenTimerRef.current);
-      hoverOpenTimerRef.current = null;
-    }
-    if (hoverCloseTimerRef.current !== null) {
-      window.clearTimeout(hoverCloseTimerRef.current);
-      hoverCloseTimerRef.current = null;
-    }
-  };
-
-  const handleSidebarGameEnter = (
-    target: Omit<HoveredSidebarGame, "top">,
-    el: HTMLElement
-  ) => {
-    clearHoverTimers();
-    const rect = el.getBoundingClientRect();
-    const next = { ...target, top: rect.top } as HoveredSidebarGame;
-    // Instant switch when gliding between games; gentle 240ms delay on initial hover
-    if (hoveredGame) {
-      setHoveredGame(next);
-    } else {
-      hoverOpenTimerRef.current = window.setTimeout(() => {
-        setHoveredGame(next);
-        hoverOpenTimerRef.current = null;
-      }, 240);
-    }
-  };
-
-  const handleSidebarGameLeave = () => {
-    clearHoverTimers();
-    hoverCloseTimerRef.current = window.setTimeout(() => {
-      setHoveredGame(null);
-      hoverCloseTimerRef.current = null;
-    }, 80);
-  };
-
-  useEffect(() => clearHoverTimers, []);
-
-  useLayoutEffect(() => {
-    const updatePill = () => {
-      const rail = sidebarRailRef.current;
-      const btn = sidebarItemRefs.current[page];
-      // Hide selection pill immediately if the active page's sidebar group is collapsed
-      const isHubPage =
-        page === "overview" ||
-        page === "routines" ||
-        page === "history";
-      const isGamePage = page in GAMES;
-      const isSoonPage = isComingSoonPage(page);
-      const isFooterPage = page === "updates" || page === "settings";
-      const groupCollapsed =
-        (isHubPage && sidebarOpen && Boolean(collapsedGroups.hub)) ||
-        (isGamePage && sidebarOpen && Boolean(collapsedGroups.games)) ||
-        (isSoonPage && (!sidebarOpen || Boolean(collapsedGroups.comingSoon)));
-
-      if (!rail || !btn || groupCollapsed) {
-        setSidebarPill((p) => (p.visible ? { ...p, visible: false } : p));
-        return;
-      }
-      const btnRect = btn.getBoundingClientRect();
-      if (btnRect.height < 4) {
-        setSidebarPill((p) => (p.visible ? { ...p, visible: false } : p));
-        return;
-      }
-      // Hide pill cleanly if a scrollable middle item is scrolled out of the viewport
-      if (!isFooterPage && sidebarScrollRef.current) {
-        const scrollRect = sidebarScrollRef.current.getBoundingClientRect();
-        if (
-          btnRect.bottom <= scrollRect.top + 2 ||
-          btnRect.top >= scrollRect.bottom - 2
-        ) {
-          setSidebarPill((p) => (p.visible ? { ...p, visible: false } : p));
-          return;
-        }
-      }
-      const railRect = rail.getBoundingClientRect();
-      setSidebarPill({
-        top: btnRect.top - railRect.top,
-        height: btnRect.height,
-        visible: true,
-      });
-    };
-
-    updatePill();
-    const rail = sidebarRailRef.current;
-    const nav = sidebarNavRef.current;
-    const scrollEl = sidebarScrollRef.current;
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(updatePill);
-      if (rail) ro.observe(rail);
-      if (nav) ro.observe(nav);
-    }
-    scrollEl?.addEventListener("scroll", updatePill, { passive: true });
-    // Re-measure after collapsible-grid transition settles if a group or rail was toggled
-    const t = window.setTimeout(updatePill, 240);
-    return () => {
-      window.clearTimeout(t);
-      scrollEl?.removeEventListener("scroll", updatePill);
-      ro?.disconnect();
-    };
-  }, [page, sidebarOpen, collapsedGroups, enabledGames, onboarded]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = "dark";
@@ -812,12 +1691,10 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Lower process priority when a game/routine is running (if enabled)
+  // Lower process priority when a game/bot/routine is running (if enabled)
   useEffect(() => {
-    setProcessLowPriority(
-      prefs.lowerResourceUsageDuringRun && activeRunGame !== null
-    ).catch(() => {});
-  }, [prefs.lowerResourceUsageDuringRun, activeRunGame]);
+    setProcessLowPriority(isLowResourceActive).catch(() => {});
+  }, [isLowResourceActive]);
 
   // Resolve the currently automated game (direct bot run or active game node inside a routine)
   const activeBotRpcGameId = useMemo<GameId | null>(() => {
@@ -825,10 +1702,12 @@ export default function App() {
       return activeRunGame as GameId;
     }
     if (activeRoutineId) {
+      if (activeRoutineGame) return activeRoutineGame;
       const routine = routines.find((r) => r.id === activeRoutineId);
       if (routine) {
+        const nodeStates = getLiveNodeStatesSnapshot();
         for (const node of routine.nodes) {
-          const st = liveNodeStates[`${activeRoutineId}:${node.id}`];
+          const st = nodeStates[`${activeRoutineId}:${node.id}`];
           if (st?.status === "running" && node.type === "game") {
             const g = node.data?.gameId ?? node.data?.game;
             if (typeof g === "string" && g in GAMES) {
@@ -839,7 +1718,7 @@ export default function App() {
       }
     }
     return null;
-  }, [activeRunGame, activeRoutineId, routines, liveNodeStates]);
+  }, [activeRunGame, activeRoutineId, activeRoutineGame, routines]);
 
   // Resolve any tracked game currently being played (covers all 7 games including launcher-only Morimens)
   const activePlayingRpcGameId = useMemo<GameId | null>(() => {
@@ -851,228 +1730,162 @@ export default function App() {
     return null;
   }, [gameRuntimeMap]);
 
-  // Discord Rich Presence sync (supports all 7 games + live playing + per-game custom App IDs + auto-reconnect)
-  useEffect(() => {
-    if (!prefs.discordRpcEnabled) {
-      clearDiscordRpc().catch(() => {});
-      return;
+  const rpcTargetGameId = activeBotRpcGameId ?? activePlayingRpcGameId;
+
+  const rpcAccountOverlay = useMemo<{
+    identity?: string;
+    largeText?: string;
+    buttons?: Array<{ label: string; url: string }>;
+  }>(() => {
+    if (
+      !prefs.discordRpcEnabled ||
+      !prefs.discordRpcShowGame ||
+      !prefs.discordRpcShowAccountDetails ||
+      !rpcTargetGameId
+    ) {
+      return {};
+    }
+    const gid = rpcTargetGameId;
+    const meta = GAMES[gid];
+
+    const pickHoyolabAccount = (gameKey: string) => {
+      if (!hoyolabStatus?.connected) return null;
+      const selectedUid = hoyolabStatus.selected_uids?.[gameKey];
+      const matching = hoyolabStatus.accounts.filter((a) => a.game === gameKey);
+      return matching.find((a) => a.uid === selectedUid) ?? matching[0] ?? null;
+    };
+
+    if (gid === "GenshinImpact") {
+      const acc = pickHoyolabAccount("GenshinImpact");
+      if (!acc) return {};
+      const lv = acc.level > 0 ? `AR ${acc.level}` : "";
+      const identity = [acc.nickname, lv].filter(Boolean).join(" · ");
+      return {
+        identity: identity || undefined,
+        largeText: identity || meta.name,
+        buttons: acc.uid
+          ? [{ label: "View Profile", url: `https://enka.network/u/${acc.uid}` }]
+          : undefined,
+      };
     }
 
-    const customOverride = /^\d{17,20}$/.test(prefs.discordRpcClientId.trim())
-      ? prefs.discordRpcClientId.trim()
-      : "";
-
-    const resolveAccountOverlay = (
-      gid: GameId
-    ): {
-      identity?: string;
-      largeText?: string;
-      buttons?: Array<{ label: string; url: string }>;
-    } => {
-      if (!prefs.discordRpcShowAccountDetails) return {};
-      const meta = GAMES[gid];
-
-      const pickHoyolabAccount = (gameKey: string) => {
-        if (!hoyolabStatus?.connected) return null;
-        const selectedUid = hoyolabStatus.selected_uids?.[gameKey];
-        const matching = hoyolabStatus.accounts.filter((a) => a.game === gameKey);
-        return (
-          matching.find((a) => a.uid === selectedUid) ?? matching[0] ?? null
-        );
+    if (gid === "StarRail") {
+      const acc = pickHoyolabAccount("StarRail");
+      if (!acc) return {};
+      const lv = acc.level > 0 ? `TL ${acc.level}` : "";
+      const identity = [acc.nickname, lv].filter(Boolean).join(" · ");
+      return {
+        identity: identity || undefined,
+        largeText: identity || meta.name,
+        buttons: acc.uid
+          ? [{ label: "View Profile", url: `https://enka.network/hsr/${acc.uid}` }]
+          : undefined,
       };
+    }
 
-      if (gid === "GenshinImpact") {
-        const acc = pickHoyolabAccount("GenshinImpact");
-        if (!acc) return {};
-        const lv = acc.level > 0 ? `AR ${acc.level}` : "";
-        const identity = [acc.nickname, lv].filter(Boolean).join(" · ");
-        return {
-          identity: identity || undefined,
-          largeText: identity || meta.name,
-          buttons: acc.uid
-            ? [{ label: "View Profile", url: `https://enka.network/u/${acc.uid}` }]
-            : undefined,
-        };
-      }
+    if (gid === "ZenlessZoneZero") {
+      const acc = pickHoyolabAccount("ZenlessZoneZero");
+      if (!acc) return {};
+      const lv = acc.level > 0 ? `IK ${acc.level}` : "";
+      const identity = [acc.nickname, lv].filter(Boolean).join(" · ");
+      return {
+        identity: identity || undefined,
+        largeText: identity || meta.name,
+        buttons: acc.uid
+          ? [{ label: "View Profile", url: `https://enka.network/zzz/${acc.uid}` }]
+          : undefined,
+      };
+    }
 
-      if (gid === "StarRail") {
-        const acc = pickHoyolabAccount("StarRail");
-        if (!acc) return {};
-        const lv = acc.level > 0 ? `TL ${acc.level}` : "";
-        const identity = [acc.nickname, lv].filter(Boolean).join(" · ");
-        return {
-          identity: identity || undefined,
-          largeText: identity || meta.name,
-          buttons: acc.uid
-            ? [{ label: "View Profile", url: `https://enka.network/hsr/${acc.uid}` }]
-            : undefined,
-        };
-      }
+    if (gid === "Endfield") {
+      const n = endfieldNotes?.connected ? endfieldNotes.note : null;
+      const acc = endfieldStatus?.connected
+        ? endfieldStatus.accounts.find(
+            (a) => a.role_id === endfieldStatus.selected_role_id
+          ) ?? endfieldStatus.accounts[0] ?? null
+        : null;
+      if (!n && !acc) return {};
+      const levelVal = n?.level || acc?.level || 0;
+      const lv = levelVal > 0 ? `Lv. ${levelVal}` : "";
+      const nick = n?.nickname || acc?.nickname || "";
+      const identity = [nick, lv].filter(Boolean).join(" · ");
+      return {
+        identity: identity || undefined,
+        largeText: identity || meta.name,
+      };
+    }
 
-      if (gid === "ZenlessZoneZero") {
-        const acc = pickHoyolabAccount("ZenlessZoneZero");
-        if (!acc) return {};
-        const lv = acc.level > 0 ? `IK ${acc.level}` : "";
-        const identity = [acc.nickname, lv].filter(Boolean).join(" · ");
-        return {
-          identity: identity || undefined,
-          largeText: identity || meta.name,
-          buttons: acc.uid
-            ? [{ label: "View Profile", url: `https://enka.network/zzz/${acc.uid}` }]
-            : undefined,
-        };
-      }
+    if (gid === "Arknights") {
+      const n = arknightsNotes?.connected ? arknightsNotes.note : null;
+      const acc = arknightsStatus?.connected ? arknightsStatus.account : null;
+      if (!n && !acc) return {};
+      const levelVal = n?.level || acc?.level || 0;
+      const lv = levelVal > 0 ? `Lv. ${levelVal}` : "";
+      const nick = n?.nickname || acc?.nickname || "";
+      const doctor = nick ? `Dr. ${nick}` : "";
+      const identity = [doctor, lv].filter(Boolean).join(" · ");
+      return {
+        identity: identity || undefined,
+        largeText: identity || meta.name,
+      };
+    }
 
-      if (gid === "Endfield") {
-        const n = endfieldNotes?.connected ? endfieldNotes.note : null;
-        const acc = endfieldStatus?.connected
-          ? endfieldStatus.accounts.find(
-              (a) => a.role_id === endfieldStatus.selected_role_id
-            ) ?? endfieldStatus.accounts[0] ?? null
-          : null;
-        if (!n && !acc) return {};
-        const levelVal = n?.level || acc?.level || 0;
-        const lv = levelVal > 0 ? `Lv. ${levelVal}` : "";
-        const nick = n?.nickname || acc?.nickname || "";
-        const identity = [nick, lv].filter(Boolean).join(" · ");
-        return {
-          identity: identity || undefined,
-          largeText: identity || meta.name,
-        };
-      }
+    if (gid === "Nikke") {
+      const n = nikkeNotes?.connected ? nikkeNotes.note : null;
+      const acc = nikkeStatus?.connected ? nikkeStatus.account : null;
+      if (!n && !acc) return {};
+      const cmdLv = n?.commander_level || acc?.commander_level || 0;
+      const lv = cmdLv > 0 ? `Lv. ${cmdLv}` : "";
+      const nick = n?.nickname || acc?.nickname || "";
+      const identity = [nick, lv].filter(Boolean).join(" · ");
+      return {
+        identity: identity || undefined,
+        largeText: identity || meta.name,
+      };
+    }
 
-      if (gid === "Arknights") {
-        const n = arknightsNotes?.connected ? arknightsNotes.note : null;
-        const acc = arknightsStatus?.connected ? arknightsStatus.account : null;
-        if (!n && !acc) return {};
-        const levelVal = n?.level || acc?.level || 0;
-        const lv = levelVal > 0 ? `Lv. ${levelVal}` : "";
-        const nick = n?.nickname || acc?.nickname || "";
-        const doctor = nick ? `Dr. ${nick}` : "";
-        const identity = [doctor, lv].filter(Boolean).join(" · ");
-        return {
-          identity: identity || undefined,
-          largeText: identity || meta.name,
-        };
-      }
+    if (gid === "Morimens") {
+      const p = morimensProfile?.connected ? morimensProfile.profile : null;
+      const acc = morimensStatus?.connected ? morimensStatus.account : null;
+      if (!p && !acc) return {};
+      const levelVal = p?.level || acc?.level || 0;
+      const lv = levelVal > 0 ? `Lv. ${levelVal}` : "";
+      const nick = p?.name || acc?.name || "";
+      const uid = p?.uid || acc?.uid || "";
+      const identity = [nick, lv].filter(Boolean).join(" · ");
+      return {
+        identity: identity || undefined,
+        largeText: identity || meta.name,
+        buttons: uid
+          ? [{ label: "View Profile", url: `https://eremora.com/u/${uid}` }]
+          : undefined,
+      };
+    }
 
-      if (gid === "Nikke") {
-        const n = nikkeNotes?.connected ? nikkeNotes.note : null;
-        const acc = nikkeStatus?.connected ? nikkeStatus.account : null;
-        if (!n && !acc) return {};
-        const cmdLv = n?.commander_level || acc?.commander_level || 0;
-        const lv = cmdLv > 0 ? `Lv. ${cmdLv}` : "";
-        const nick = n?.nickname || acc?.nickname || "";
-        const identity = [nick, lv].filter(Boolean).join(" · ");
-        return {
-          identity: identity || undefined,
-          largeText: identity || meta.name,
-        };
-      }
+    if (gid === "WutheringWaves") {
+      const p = wuwaProfile?.connected ? wuwaProfile : null;
+      const st = wuwaStatus?.connected ? wuwaStatus : null;
+      if (!p && !st) return {};
+      const nick = p?.name || st?.name || "";
+      const levelVal = p?.level || st?.level || 0;
+      const lv = levelVal > 0 ? `UL ${levelVal}` : "";
+      const wp = p
+        ? `${p.waveplates}/${p.max_waveplates > 0 ? p.max_waveplates : 240} WP`
+        : "";
+      const identity = [nick, lv, wp].filter(Boolean).join(" · ");
+      return {
+        identity: identity || undefined,
+        largeText: identity || meta.name,
+      };
+    }
 
-      if (gid === "Morimens") {
-        const p = morimensProfile?.connected ? morimensProfile.profile : null;
-        const acc = morimensStatus?.connected ? morimensStatus.account : null;
-        if (!p && !acc) return {};
-        const levelVal = p?.level || acc?.level || 0;
-        const lv = levelVal > 0 ? `Lv. ${levelVal}` : "";
-        const nick = p?.name || acc?.name || "";
-        const uid = p?.uid || acc?.uid || "";
-        const identity = [nick, lv].filter(Boolean).join(" · ");
-        return {
-          identity: identity || undefined,
-          largeText: identity || meta.name,
-          buttons: uid
-            ? [{ label: "View Profile", url: `https://eremora.com/u/${uid}` }]
-            : undefined,
-        };
-      }
-
-      return {};
-    };
-
-    const syncRpc = () => {
-      const targetGameId = activeBotRpcGameId ?? activePlayingRpcGameId;
-      const isAutomatingGame = activeBotRpcGameId !== null;
-
-      if (targetGameId && prefs.discordRpcShowGame) {
-        const meta = GAMES[targetGameId];
-        const perGameCustom = prefs.discordRpcGameClientIds?.[targetGameId]?.trim() ?? "";
-        const validPerGame = /^\d{17,20}$/.test(perGameCustom) ? perGameCustom : "";
-        const resolvedClientId =
-          validPerGame || customOverride || DISCORD_RPC_APPS[targetGameId];
-        const usesSharedHalcyonApp = resolvedClientId === DISCORD_RPC_APPS.Halcyon;
-        const accountOverlay = resolveAccountOverlay(targetGameId);
-        const details = isAutomatingGame
-          ? usesSharedHalcyonApp
-            ? `${meta.name} · Automating dailies`
-            : "Automating dailies"
-          : usesSharedHalcyonApp
-            ? `${meta.name} · In Game`
-            : "In Game";
-        const activityState = isAutomatingGame
-          ? accountOverlay.identity ?? meta.botName
-          : accountOverlay.identity ?? "";
-        setDiscordRpc({
-          enabled: true,
-          clientId: resolvedClientId,
-          details,
-          activityState,
-          largeImage: DISCORD_RPC_GAME_ASSETS[targetGameId],
-          largeText: accountOverlay.largeText ?? meta.name,
-          smallImage: DISCORD_RPC_HALCYON_ICON,
-          smallText: "Halcyon",
-          buttons: accountOverlay.buttons,
-        }).catch(() => {});
-      } else if (activeRunGame || activeRoutineId) {
-        const activeRoutine = activeRoutineId
-          ? routines.find((r) => r.id === activeRoutineId)
-          : null;
-        const label = activeRoutine
-          ? activeRoutine.name
-          : activeRunGame === "All"
-          ? "All Dailies"
-          : activeRunGame && activeRunGame in GAMES
-          ? GAMES[activeRunGame as GameId].name
-          : activeRunGame || "Dailies";
-        setDiscordRpc({
-          enabled: true,
-          clientId: customOverride || DISCORD_RPC_APPS.Halcyon,
-          details: prefs.discordRpcShowGame ? `Running ${label}` : "Automating dailies",
-          activityState: "",
-          largeImage: DISCORD_RPC_HALCYON_ICON,
-          largeText: "Halcyon",
-        }).catch(() => {});
-      } else if (prefs.discordRpcShowIdle) {
-        setDiscordRpc({
-          enabled: true,
-          clientId: customOverride || DISCORD_RPC_APPS.Halcyon,
-          details: "Idle in Halcyon",
-          activityState: "Ready for daily routines",
-          largeImage: DISCORD_RPC_HALCYON_ICON,
-          largeText: "Halcyon Automation Hub",
-        }).catch(() => {});
-      } else {
-        clearDiscordRpc().catch(() => {});
-      }
-    };
-
-    syncRpc();
-    const timer = window.setInterval(syncRpc, 20_000);
-    return () => window.clearInterval(timer);
+    return {};
   }, [
     prefs.discordRpcEnabled,
     prefs.discordRpcShowGame,
     prefs.discordRpcShowAccountDetails,
-    prefs.discordRpcShowIdle,
-    prefs.discordRpcClientId,
-    prefs.discordRpcGameClientIds,
-    activeRunGame,
-    activeRoutineId,
-    activeBotRpcGameId,
-    activePlayingRpcGameId,
+    rpcTargetGameId,
     hoyolabStatus,
-    hoyolabNotes,
     endfieldStatus,
     endfieldNotes,
     arknightsStatus,
@@ -1081,8 +1894,134 @@ export default function App() {
     nikkeNotes,
     morimensStatus,
     morimensProfile,
-    routines,
+    wuwaStatus,
+    wuwaProfile,
   ]);
+
+  const rpcActiveRoutineName = useMemo(() => {
+    if (!activeRoutineId) return null;
+    return routines.find((r) => r.id === activeRoutineId)?.name ?? null;
+  }, [activeRoutineId, routines]);
+
+  const discordRpcPayload = useMemo(() => {
+    if (!prefs.discordRpcEnabled) return null;
+
+    const customOverride = /^\d{17,20}$/.test(prefs.discordRpcClientId.trim())
+      ? prefs.discordRpcClientId.trim()
+      : "";
+    const isAutomatingGame = activeBotRpcGameId !== null;
+
+    if (rpcTargetGameId && prefs.discordRpcShowGame) {
+      const meta = GAMES[rpcTargetGameId];
+      const perGameCustom = prefs.discordRpcGameClientIds?.[rpcTargetGameId]?.trim() ?? "";
+      const validPerGame = /^\d{17,20}$/.test(perGameCustom) ? perGameCustom : "";
+      const resolvedClientId =
+        validPerGame || customOverride || DISCORD_RPC_APPS[rpcTargetGameId];
+      const usesSharedHalcyonApp = resolvedClientId === DISCORD_RPC_APPS.Halcyon;
+      const details = isAutomatingGame
+        ? usesSharedHalcyonApp
+          ? `${meta.name} · Automating dailies`
+          : "Automating dailies"
+        : usesSharedHalcyonApp
+          ? `${meta.name} · In Game`
+          : "In Game";
+      const activityState = isAutomatingGame
+        ? rpcAccountOverlay.identity ?? meta.botName
+        : rpcAccountOverlay.identity ?? "";
+      return {
+        enabled: true as const,
+        clientId: resolvedClientId,
+        details,
+        activityState,
+        largeImage: DISCORD_RPC_GAME_ASSETS[rpcTargetGameId],
+        largeText: rpcAccountOverlay.largeText ?? meta.name,
+        smallImage: DISCORD_RPC_HALCYON_ICON,
+        smallText: "Halcyon",
+        buttons: rpcAccountOverlay.buttons,
+      };
+    }
+
+    if (activeRunGame || activeRoutineId) {
+      const label = rpcActiveRoutineName
+        ? rpcActiveRoutineName
+        : activeRunGame === "All"
+        ? "All Dailies"
+        : activeRunGame && activeRunGame in GAMES
+        ? GAMES[activeRunGame as GameId].name
+        : activeRunGame || "Dailies";
+      return {
+        enabled: true as const,
+        clientId: customOverride || DISCORD_RPC_APPS.Halcyon,
+        details: prefs.discordRpcShowGame ? `Running ${label}` : "Automating dailies",
+        activityState: "",
+        largeImage: DISCORD_RPC_HALCYON_ICON,
+        largeText: "Halcyon",
+      };
+    }
+
+    if (prefs.discordRpcShowIdle) {
+      return {
+        enabled: true as const,
+        clientId: customOverride || DISCORD_RPC_APPS.Halcyon,
+        details: "Idle in Halcyon",
+        activityState: "Ready for daily routines",
+        largeImage: DISCORD_RPC_HALCYON_ICON,
+        largeText: "Halcyon Automation Hub",
+      };
+    }
+
+    return null;
+  }, [
+    prefs.discordRpcEnabled,
+    prefs.discordRpcShowGame,
+    prefs.discordRpcShowIdle,
+    prefs.discordRpcClientId,
+    prefs.discordRpcGameClientIds,
+    activeRunGame,
+    activeRoutineId,
+    activeBotRpcGameId,
+    rpcTargetGameId,
+    rpcActiveRoutineName,
+    rpcAccountOverlay,
+  ]);
+
+  const discordRpcPayloadKey = useMemo(
+    () => (discordRpcPayload ? JSON.stringify(discordRpcPayload) : ""),
+    [discordRpcPayload]
+  );
+  const discordRpcPayloadRef = useRef(discordRpcPayload);
+  discordRpcPayloadRef.current = discordRpcPayload;
+  const wasDiscordRpcActiveRef = useRef(false);
+
+  // Discord Rich Presence sync: memoized payload key, clear ONCE on idle with NO 20s idle timer
+  useEffect(() => {
+    if (!discordRpcPayloadKey) {
+      if (wasDiscordRpcActiveRef.current) {
+        wasDiscordRpcActiveRef.current = false;
+        clearDiscordRpc().catch(() => {});
+      }
+      return;
+    }
+
+    wasDiscordRpcActiveRef.current = true;
+    const syncRpc = () => {
+      const payload = discordRpcPayloadRef.current;
+      if (!payload) return;
+      setDiscordRpc(payload).catch(() => {});
+    };
+
+    syncRpc();
+    const timer = window.setInterval(syncRpc, 20_000);
+    return () => window.clearInterval(timer);
+  }, [discordRpcPayloadKey]);
+
+  const handleChangePrefs = useCallback((patch: Partial<AppPreferences>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      localStorage.setItem(STORAGE_PREFS, JSON.stringify(next));
+      return next;
+    });
+  }, []);
 
   const handleChangeWindowSize = useCallback(
     async (preset: WindowSizePreset) => {
@@ -1093,7 +2032,7 @@ export default function App() {
         toast.error(typeof err === "string" ? err : "Could not resize window");
       }
     },
-    []
+    [handleChangePrefs]
   );
 
   const handleChangeShortcut = useCallback(
@@ -1114,21 +2053,13 @@ export default function App() {
     toast.message("Reset keyboard shortcuts to defaults");
   }, []);
 
-  const toggleGroup = (key: string) => {
+  const toggleGroup = useCallback((key: string) => {
     setCollapsedGroups((prev) => {
       const next = { ...prev, [key]: !prev[key] };
       localStorage.setItem(STORAGE_COLLAPSED, JSON.stringify(next));
       return next;
     });
-  };
-
-  const handleChangePrefs = (patch: Partial<AppPreferences>) => {
-    setPrefs((prev) => {
-      const next = { ...prev, ...patch };
-      localStorage.setItem(STORAGE_PREFS, JSON.stringify(next));
-      return next;
-    });
-  };
+  }, []);
 
   const handleChangeWidgets = useCallback((next: OverviewWidgetInstance[]) => {
     const clean = normalizeGridLayout(next, getWidgetLimits);
@@ -1279,6 +2210,82 @@ export default function App() {
     }
   }, []);
 
+  const handleSyncWuwa = useCallback(async (force = false, silent = false) => {
+    const reqId = ++wuwaSyncReqIdRef.current;
+    setWuwaSyncing(true);
+    try {
+      const res = await fetchWuwaProfile(force);
+      if (!wuwaMountedRef.current || reqId !== wuwaSyncReqIdRef.current) return;
+      setWuwaProfile(res);
+      if (res.connected) {
+        setWuwaStatus((prev) => ({
+          connected: true,
+          uid: res.uid || prev?.uid || null,
+          name: res.name || prev?.name || null,
+          region: res.region || prev?.region || null,
+          level: res.level || prev?.level || null,
+          last_synced: res.fetched_at || prev?.last_synced || null,
+          has_convene_cache: prev?.has_convene_cache ?? false,
+        }));
+      }
+      if (res.error && !silent) {
+        toast.error(res.error);
+      } else if (!silent && res.connected) {
+        toast.success("Synced Wuthering Waves profile via Kuro Pass");
+      }
+    } catch (err) {
+      if (!wuwaMountedRef.current || reqId !== wuwaSyncReqIdRef.current) return;
+      if (!silent) {
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : typeof err === "string"
+            ? err
+            : "Could not sync Wuthering Waves profile"
+        );
+      }
+    } finally {
+      if (wuwaMountedRef.current && reqId === wuwaSyncReqIdRef.current) {
+        setWuwaSyncing(false);
+      }
+    }
+  }, []);
+
+  const handleWuwaStatusChange = useCallback(
+    (nextStatus: WuwaStatus, nextProfile?: WuwaProfile | null) => {
+      setWuwaStatus(nextStatus);
+      if (!nextStatus.connected) {
+        wuwaSyncReqIdRef.current += 1;
+        setWuwaProfile(null);
+        setWuwaSyncing(false);
+        return;
+      }
+      if (nextProfile) {
+        setWuwaProfile(nextProfile);
+      } else {
+        void handleSyncWuwa(false, true);
+      }
+    },
+    [handleSyncWuwa]
+  );
+
+  const handleDisconnectWuwa = useCallback(async () => {
+    await disconnectWuwa();
+    if (!wuwaMountedRef.current) return;
+    wuwaSyncReqIdRef.current += 1;
+    setWuwaStatus((prev) => ({
+      connected: false,
+      uid: null,
+      name: null,
+      region: null,
+      level: null,
+      last_synced: null,
+      has_convene_cache: prev?.has_convene_cache ?? false,
+    }));
+    setWuwaProfile(null);
+    setWuwaSyncing(false);
+  }, []);
+
   const refreshArknightsNotes = useCallback(async (silent = true) => {
     setArknightsSyncing(true);
     try {
@@ -1304,9 +2311,18 @@ export default function App() {
     getUiState()
       .then((saved) => {
         if (!active) return;
+        let hydratedWidgets = overviewWidgets;
+        let hydratedGames = enabledGames;
+        let hydratedPrefs = prefs;
+        let hydratedCollapsed = collapsedGroups;
+        let hydratedShortcuts = shortcuts;
+        let hydratedRegion = serverRegion;
+        let hydratedNotes = quickNotes;
+
         if (saved && typeof saved === "object") {
           if (Array.isArray(saved.widgets) && saved.widgets.length > 0) {
             const norm = normalizeGridWidgets(saved.widgets);
+            hydratedWidgets = norm;
             setOverviewWidgets(norm);
             localStorage.setItem(STORAGE_WIDGETS, JSON.stringify(norm));
           }
@@ -1318,6 +2334,13 @@ export default function App() {
                 g.push("Morimens");
               }
             }
+            if (!localStorage.getItem(STORAGE_WUWA_UI_MIGRATED)) {
+              localStorage.setItem(STORAGE_WUWA_UI_MIGRATED, "1");
+              if (!g.includes("WutheringWaves")) {
+                g.push("WutheringWaves");
+              }
+            }
+            hydratedGames = g;
             setEnabledGames(g);
             localStorage.setItem(STORAGE_GAMES, JSON.stringify(g));
           }
@@ -1326,11 +2349,13 @@ export default function App() {
               ...DEFAULT_APP_PREFERENCES,
               ...(saved.prefs as Partial<AppPreferences>),
             };
+            hydratedPrefs = merged;
             setPrefs(merged);
             localStorage.setItem(STORAGE_PREFS, JSON.stringify(merged));
           }
           if (saved.collapsedGroups && typeof saved.collapsedGroups === "object") {
             const cg = saved.collapsedGroups as Record<string, boolean>;
+            hydratedCollapsed = cg;
             setCollapsedGroups(cg);
             localStorage.setItem(STORAGE_COLLAPSED, JSON.stringify(cg));
           }
@@ -1339,6 +2364,7 @@ export default function App() {
               ...getDefaultShortcuts(),
               ...(saved.shortcuts as Partial<ShortcutMap>),
             };
+            hydratedShortcuts = sc;
             setShortcuts(sc);
             saveShortcuts(sc);
           }
@@ -1353,12 +2379,14 @@ export default function App() {
             const remoteRegion = normalizeServerRegion(rawSavedRegion);
             if (!regionMigrated && remoteRegion === "Asia" && localRegion && localRegion !== "Asia") {
               localStorage.setItem(STORAGE_REGION_UI_MIGRATED, "1");
+              hydratedRegion = localRegion;
               setServerRegion(localRegion);
               saveUiState({ serverRegion: localRegion }).catch(() => {});
             } else {
               if (!regionMigrated) {
                 localStorage.setItem(STORAGE_REGION_UI_MIGRATED, "1");
               }
+              hydratedRegion = remoteRegion;
               setServerRegion(remoteRegion);
               try {
                 localStorage.setItem(
@@ -1371,6 +2399,7 @@ export default function App() {
             }
           } else if (localRegion) {
             localStorage.setItem(STORAGE_REGION_UI_MIGRATED, "1");
+            hydratedRegion = localRegion;
             setServerRegion(localRegion);
             saveUiState({ serverRegion: localRegion }).catch(() => {});
           }
@@ -1387,15 +2416,6 @@ export default function App() {
           }
           const notesMigrated =
             localStorage.getItem(STORAGE_NOTES_UI_MIGRATED) === "1";
-
-          const serializeQuickNotes = (list: QuickNoteItem[]) =>
-            list.map(({ id, text, done, game, weekly }) => ({
-              id,
-              text,
-              done,
-              ...(game ? { game } : {}),
-              ...(typeof weekly === "boolean" ? { weekly } : {}),
-            }));
 
           const applyMondayWeeklyReset = (
             list: QuickNoteItem[]
@@ -1439,9 +2459,10 @@ export default function App() {
             ) {
               localStorage.setItem(STORAGE_NOTES_UI_MIGRATED, "1");
               const { next: finalNotes } = applyMondayWeeklyReset(localNotes);
+              hydratedNotes = finalNotes;
               setQuickNotes(finalNotes);
               saveUiState({
-                quickNotes: serializeQuickNotes(finalNotes),
+                quickNotes: serializeQuickNotesForSync(finalNotes),
               }).catch(() => {});
             } else {
               if (!notesMigrated) {
@@ -1466,6 +2487,7 @@ export default function App() {
               });
               const { next: finalNotes, changed: weeklyChanged } =
                 applyMondayWeeklyReset(mergedNotes);
+              hydratedNotes = finalNotes;
               setQuickNotes(finalNotes);
               try {
                 localStorage.setItem(
@@ -1477,19 +2499,30 @@ export default function App() {
               }
               if (weeklyChanged) {
                 saveUiState({
-                  quickNotes: serializeQuickNotes(finalNotes),
+                  quickNotes: serializeQuickNotesForSync(finalNotes),
                 }).catch(() => {});
               }
             }
           } else if (!notesMigrated && localNotes && localNotes.length > 0) {
             localStorage.setItem(STORAGE_NOTES_UI_MIGRATED, "1");
             const { next: finalNotes } = applyMondayWeeklyReset(localNotes);
+            hydratedNotes = finalNotes;
             setQuickNotes(finalNotes);
             saveUiState({
-              quickNotes: serializeQuickNotes(finalNotes),
+              quickNotes: serializeQuickNotesForSync(finalNotes),
             }).catch(() => {});
           }
         }
+        lastSavedUiStateRef.current = JSON.stringify({
+          widgets: hydratedWidgets,
+          enabledGames: hydratedGames,
+          theme: "dark",
+          prefs: hydratedPrefs,
+          collapsedGroups: hydratedCollapsed,
+          shortcuts: hydratedShortcuts,
+          serverRegion: hydratedRegion,
+          quickNotes: serializeQuickNotesForSync(hydratedNotes),
+        });
         uiStateHydratedRef.current = true;
       })
       .catch(() => {
@@ -1498,27 +2531,26 @@ export default function App() {
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     if (!uiStateHydratedRef.current) return;
+    const payload = {
+      widgets: overviewWidgets,
+      enabledGames,
+      theme: "dark",
+      prefs,
+      collapsedGroups,
+      shortcuts,
+      serverRegion,
+      quickNotes: serializeQuickNotesForSync(quickNotes),
+    };
+    const serialized = JSON.stringify(payload);
+    if (serialized === lastSavedUiStateRef.current) return;
     const timer = window.setTimeout(() => {
-      saveUiState({
-        widgets: overviewWidgets,
-        enabledGames,
-        theme: "dark",
-        prefs,
-        collapsedGroups,
-        shortcuts,
-        serverRegion,
-        quickNotes: quickNotes.map(({ id, text, done, game, weekly }) => ({
-          id,
-          text,
-          done,
-          ...(game ? { game } : {}),
-          ...(typeof weekly === "boolean" ? { weekly } : {}),
-        })),
-      }).catch(() => {});
+      lastSavedUiStateRef.current = serialized;
+      saveUiState(payload).catch(() => {});
     }, 600);
     return () => window.clearTimeout(timer);
   }, [
@@ -1545,6 +2577,7 @@ export default function App() {
         nkStatus,
         akStatus,
         moriStatus,
+        wwStatus,
         routineList,
         activeRout,
       ] = await Promise.all([
@@ -1559,6 +2592,7 @@ export default function App() {
         getNikkeStatus(),
         getArknightsStatus(),
         getMorimensStatus(),
+        getWuwaStatus().catch(() => null),
         listRoutines(),
         getActiveRoutine(),
       ]);
@@ -1573,6 +2607,9 @@ export default function App() {
       setNikkeStatus(nkStatus);
       setArknightsStatus(akStatus);
       setMorimensStatus(moriStatus);
+      if (wwStatus) {
+        setWuwaStatus(wwStatus);
+      }
       setRoutines(routineList);
       setActiveRoutineId(activeRout?.routineId ?? null);
       getPitySummary()
@@ -1593,6 +2630,9 @@ export default function App() {
       if (moriStatus.connected) {
         refreshMorimensProfile(true);
       }
+      if (wwStatus?.connected) {
+        void handleSyncWuwa(false, true);
+      }
     } finally {
       setInitialLoading(false);
     }
@@ -1602,6 +2642,7 @@ export default function App() {
     refreshNikkeNotes,
     refreshArknightsNotes,
     refreshMorimensProfile,
+    handleSyncWuwa,
   ]);
 
   const handleToggleAutostart = async (enabled: boolean) => {
@@ -1647,7 +2688,20 @@ export default function App() {
     }
   };
 
-  const handleLaunchGame = async (target: GameId) => {
+  const applyRuntimeSnapshot = useCallback(
+    (games: Record<string, GameRuntimeEntry>) => {
+      if (!runtimeMapsEqual(gameRuntimeMapRef.current, games)) {
+        gameRuntimeMapRef.current = games;
+        setGameRuntimeMap(games);
+        setRuntimeSyncedAtMs(Date.now());
+      }
+      setLaunchingGame((cur) => (cur && games[cur]?.running ? null : cur));
+      setStoppingGame((cur) => (cur && !games[cur]?.running ? null : cur));
+    },
+    []
+  );
+
+  const handleLaunchGame = useCallback(async (target: GameId) => {
     setLaunchingGame(target);
     try {
       const msg = await launchGame(target);
@@ -1656,8 +2710,7 @@ export default function App() {
       window.setTimeout(() => {
         getGameRuntimeStatus()
           .then((snap) => {
-            setGameRuntimeMap(snap.games);
-            setRuntimeSyncedAtMs(Date.now());
+            applyRuntimeSnapshot(snap.games);
             if (snap.games[target]?.running) {
               setLaunchingGame((cur) => (cur === target ? null : cur));
             }
@@ -1677,17 +2730,16 @@ export default function App() {
           : `Could not launch ${GAMES[target].name}`
       );
     }
-  };
+  }, [applyRuntimeSnapshot]);
 
-  const handleStopGame = async (target: GameId) => {
+  const handleStopGame = useCallback(async (target: GameId) => {
     setStoppingGame(target);
     try {
       const msg = await stopGame(target);
       toast.message(msg);
       const snap = await getGameRuntimeStatus().catch(() => null);
       if (snap) {
-        setGameRuntimeMap(snap.games);
-        setRuntimeSyncedAtMs(Date.now());
+        applyRuntimeSnapshot(snap.games);
       }
     } catch (err) {
       toast.error(
@@ -1700,7 +2752,7 @@ export default function App() {
     } finally {
       setStoppingGame((cur) => (cur === target ? null : cur));
     }
-  };
+  }, [applyRuntimeSnapshot]);
 
   const handleDisconnectHoyolab = async () => {
     try {
@@ -2020,6 +3072,28 @@ export default function App() {
         recSec: arknightsNotes.note.ap_recovery_sec,
       });
     }
+    if (wuwaProfile?.connected) {
+      const maxWp = wuwaProfile.max_waveplates > 0 ? wuwaProfile.max_waveplates : 240;
+      const nowSec = Math.floor(nowMs / 1000);
+      const ts = wuwaProfile.waveplates_recover_ts;
+      const recSec =
+        wuwaProfile.waveplates >= maxWp
+          ? 0
+          : ts > 1_000_000_000_000
+          ? Math.max(0, Math.floor((ts - nowMs) / 1000))
+          : ts > 1_000_000_000
+          ? Math.max(0, ts - nowSec)
+          : ts > 0
+          ? ts
+          : Math.max(0, (maxWp - wuwaProfile.waveplates) * 360);
+      checks.push({
+        id: "WutheringWaves",
+        resource: "Waveplates",
+        cur: wuwaProfile.waveplates,
+        max: maxWp,
+        recSec,
+      });
+    }
 
     const discordBatch: Array<{
       game_id: string;
@@ -2107,6 +3181,7 @@ export default function App() {
     hoyolabNotes,
     endfieldNotes,
     arknightsNotes,
+    wuwaProfile,
     pushNotification,
   ]);
 
@@ -2375,113 +3450,92 @@ export default function App() {
     }
   };
 
-  // Live game process watcher & playtime sync (Steam / Collapse style)
+  // Live game process watcher & playtime sync (push-first on desktop; visibility-aware resync)
   useEffect(() => {
     let mounted = true;
     let unlisten: (() => void) | null = null;
 
-    const applySnapshot = (games: Record<string, GameRuntimeEntry>) => {
+    const safeApply = (games: Record<string, GameRuntimeEntry>) => {
       if (!mounted) return;
-      setGameRuntimeMap(games);
-      setRuntimeSyncedAtMs(Date.now());
-      setRuntimeNowMs(Date.now());
-      setLaunchingGame((cur) => (cur && games[cur]?.running ? null : cur));
-      setStoppingGame((cur) => (cur && !games[cur]?.running ? null : cur));
+      applyRuntimeSnapshot(games);
     };
 
     getGameRuntimeStatus()
-      .then((snap) => applySnapshot(snap.games))
+      .then((snap) => safeApply(snap.games))
       .catch(() => {});
 
-    onGameRuntime((snap) => applySnapshot(snap.games))
+    onGameRuntime((snap) => safeApply(snap.games))
       .then((fn) => {
         if (mounted) unlisten = fn;
         else fn();
       })
       .catch(() => {});
 
-    const pollId = window.setInterval(() => {
+    const onVisibilityChange = () => {
       if (!document.hidden) {
         getGameRuntimeStatus()
-          .then((snap) => applySnapshot(snap.games))
+          .then((snap) => safeApply(snap.games))
           .catch(() => {});
       }
-    }, 15_000);
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
       mounted = false;
-      window.clearInterval(pollId);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       unlisten?.();
     };
-  }, []);
+  }, [applyRuntimeSnapshot]);
 
-  const anyGameRunning = useMemo(
-    () => Object.values(gameRuntimeMap).some((g) => g.running),
-    [gameRuntimeMap]
+  // Web-bridge fallback poll only when not in native Tauri desktop mode
+  useVisibleInterval(
+    () => {
+      getGameRuntimeStatus()
+        .then((snap) => applyRuntimeSnapshot(snap.games))
+        .catch(() => {});
+    },
+    isTauriEnv() ? null : 15_000,
+    false
   );
 
-  useEffect(() => {
-    if (!anyGameRunning) return;
-    const id = window.setInterval(() => {
-      setRuntimeNowMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [anyGameRunning]);
+  // Periodic gentle HoYoLAB sync every 15 minutes when connected & visible
+  useVisibleInterval(
+    () => {
+      refreshHoyolabNotes(true);
+    },
+    hoyolabStatus?.connected ? 15 * 60 * 1000 : null,
+    true
+  );
 
-  const liveGameRuntime = useMemo<Record<string, GameRuntimeEntry>>(() => {
-    const extraSecs = Math.max(0, Math.floor((runtimeNowMs - runtimeSyncedAtMs) / 1000));
-    if (extraSecs === 0 || !anyGameRunning) return gameRuntimeMap;
-    const out: Record<string, GameRuntimeEntry> = {};
-    for (const [k, entry] of Object.entries(gameRuntimeMap)) {
-      out[k] = entry.running
-        ? {
-            ...entry,
-            current_session_secs: entry.current_session_secs + extraSecs,
-            total_seconds: entry.total_seconds + extraSecs,
-            today_seconds: entry.today_seconds + extraSecs,
-            week_seconds: entry.week_seconds + extraSecs,
-          }
-        : entry;
-    }
-    return out;
-  }, [gameRuntimeMap, runtimeNowMs, runtimeSyncedAtMs, anyGameRunning]);
+  // Periodic gentle SKPort sync every 15 minutes when connected & visible
+  useVisibleInterval(
+    () => {
+      refreshEndfieldNotes(true);
+    },
+    endfieldStatus?.connected ? 15 * 60 * 1000 : null,
+    true
+  );
 
-  // Periodic gentle HoYoLAB sync every 15 minutes when connected
-  useEffect(() => {
-    if (!hoyolabStatus?.connected) return;
-    const id = window.setInterval(() => {
-      if (!document.hidden) {
-        refreshHoyolabNotes(true);
-      }
-    }, 15 * 60 * 1000);
-    return () => window.clearInterval(id);
-  }, [hoyolabStatus?.connected, refreshHoyolabNotes]);
+  // Periodic gentle BlaBlaLink sync every 15 minutes when connected & visible
+  useVisibleInterval(
+    () => {
+      refreshNikkeNotes(true);
+    },
+    nikkeStatus?.connected ? 15 * 60 * 1000 : null,
+    true
+  );
 
-  // Periodic gentle SKPort sync every 15 minutes when connected
-  useEffect(() => {
-    if (!endfieldStatus?.connected) return;
-    const id = window.setInterval(() => {
-      if (!document.hidden) {
-        refreshEndfieldNotes(true);
-      }
-    }, 15 * 60 * 1000);
-    return () => window.clearInterval(id);
-  }, [endfieldStatus?.connected, refreshEndfieldNotes]);
+  // Periodic gentle Wuthering Waves sync every 15 minutes when connected & visible
+  useVisibleInterval(
+    () => {
+      void handleSyncWuwa(false, true);
+    },
+    wuwaStatus?.connected ? 15 * 60 * 1000 : null,
+    true
+  );
 
-  // Periodic gentle BlaBlaLink sync every 15 minutes when connected
+  // Crash-safe override recovery check once on startup
   useEffect(() => {
-    if (!nikkeStatus?.connected) return;
-    const id = window.setInterval(() => {
-      if (!document.hidden) {
-        refreshNikkeNotes(true);
-      }
-    }, 15 * 60 * 1000);
-    return () => window.clearInterval(id);
-  }, [nikkeStatus?.connected, refreshNikkeNotes]);
-
-  useEffect(() => {
-    refreshData();
-    // Crash-safe override recovery check on startup
     recoverInterruptedOverrides()
       .then((rep) => {
         if (rep.recovered) {
@@ -2494,9 +3548,16 @@ export default function App() {
         }
       })
       .catch(() => {});
-  }, [refreshData, pushNotification]);
+  }, [pushNotification]);
+
+  // Skip startup refreshData while Onboarding is mounted (Onboarding performs its own initial scan)
+  useEffect(() => {
+    if (!onboarded) return;
+    refreshData();
+  }, [onboarded, refreshData]);
 
   useEffect(() => {
+    let active = true;
     let unlistenLog: (() => void) | undefined;
     let unlistenState: (() => void) | undefined;
     let unlistenNode: (() => void) | undefined;
@@ -2504,12 +3565,17 @@ export default function App() {
     let unlistenPower: (() => void) | undefined;
 
     onRunnerLog((ev) => {
-      setLogs((prev) => [...prev.slice(-240), ev]);
-    }).then((fn) => {
-      unlistenLog = fn;
-    });
+      if (!active) return;
+      pushLiveLog(ev);
+    })
+      .then((fn) => {
+        if (active) unlistenLog = fn;
+        else fn();
+      })
+      .catch(() => {});
 
     onRunnerState((ev) => {
+      if (!active) return;
       if (ev.running) {
         setActiveRunGame(ev.game ?? "All");
       } else {
@@ -2528,24 +3594,40 @@ export default function App() {
         listScreenshots().then(setScreenshots).catch(() => {});
         scanEnvironment().then(setScan).catch(() => {});
       }
-    }).then((fn) => {
-      unlistenState = fn;
-    });
+    })
+      .then((fn) => {
+        if (active) unlistenState = fn;
+        else fn();
+      })
+      .catch(() => {});
 
     onRoutineNodeState((ev) => {
-      setLiveNodeStates((prev) => ({
-        ...prev,
-        [`${ev.routineId}:${ev.nodeId}`]: ev,
-      }));
-    }).then((fn) => {
-      unlistenNode = fn;
-    });
+      if (!active) return;
+      setLiveNodeState(`${ev.routineId}:${ev.nodeId}`, ev);
+      if (ev.status === "running") {
+        const routine = routinesRef.current.find((r) => r.id === ev.routineId);
+        const node = routine?.nodes.find((n) => n.id === ev.nodeId);
+        if (node?.type === "game") {
+          const g = node.data?.gameId ?? node.data?.game;
+          if (typeof g === "string" && g in GAMES) {
+            setActiveRoutineGame(g as GameId);
+          }
+        }
+      }
+    })
+      .then((fn) => {
+        if (active) unlistenNode = fn;
+        else fn();
+      })
+      .catch(() => {});
 
     onRoutineState((ev) => {
+      if (!active) return;
       if (ev.running) {
         setActiveRoutineId(ev.routineId);
       } else {
         setActiveRoutineId(null);
+        setActiveRoutineGame(null);
         if (ev.message && notifyOnFinishRef.current) {
           pushNotification(
             ev.message,
@@ -2559,17 +3641,25 @@ export default function App() {
         listScreenshots().then(setScreenshots).catch(() => {});
         scanEnvironment().then(setScan).catch(() => {});
       }
-    }).then((fn) => {
-      unlistenRoutine = fn;
-    });
+    })
+      .then((fn) => {
+        if (active) unlistenRoutine = fn;
+        else fn();
+      })
+      .catch(() => {});
 
     onPowerCountdown((ev) => {
+      if (!active) return;
       setPowerCountdown(ev.active ? ev : null);
-    }).then((fn) => {
-      unlistenPower = fn;
-    });
+    })
+      .then((fn) => {
+        if (active) unlistenPower = fn;
+        else fn();
+      })
+      .catch(() => {});
 
     return () => {
+      active = false;
       unlistenLog?.();
       unlistenState?.();
       unlistenNode?.();
@@ -2628,48 +3718,65 @@ export default function App() {
     ]
   );
 
-  // Silent background check on launch if enabled so Titlebar pill appears automatically
+  // Silent background check on launch if enabled so Titlebar pill appears automatically (one attempt per session)
+  const launchUpdateAttemptedRef = useRef(false);
   useEffect(() => {
-    if (onboarded && prefs.checkUpdatesOnLaunch && updates === null && !checkingUpdates) {
+    if (
+      onboarded &&
+      prefs.checkUpdatesOnLaunch &&
+      updates === null &&
+      !checkingUpdates &&
+      !launchUpdateAttemptedRef.current
+    ) {
+      launchUpdateAttemptedRef.current = true;
       handleCheckUpdates();
     }
   }, [onboarded, prefs.checkUpdatesOnLaunch, updates, checkingUpdates, handleCheckUpdates]);
 
+  const updatesPageAttemptedRef = useRef(false);
   useEffect(() => {
-    if (page === "updates" && updates === null && !checkingUpdates) {
+    if (
+      page === "updates" &&
+      updates === null &&
+      !checkingUpdates &&
+      !updatesPageAttemptedRef.current
+    ) {
+      updatesPageAttemptedRef.current = true;
       handleCheckUpdates();
     }
   }, [page, updates, checkingUpdates, handleCheckUpdates]);
 
-  const handleCompleteOnboarding = (selected: GameId[]) => {
-    localStorage.setItem(STORAGE_ONBOARDED, "true");
-    localStorage.setItem(STORAGE_GAMES, JSON.stringify(selected));
-    const colsPerRow = selected.length === 1 ? 1 : selected.length === 2 ? 2 : 3;
-    const perW = 6 / colsPerRow;
-    const gameRows = Math.max(1, Math.ceil(selected.length / colsPerRow));
-    const seededWidgets: OverviewWidgetInstance[] = [
-      ...selected.map((g, i) => ({
-        id: gameIdToWidgetId(g),
-        x: (i % colsPerRow) * perW,
-        y: Math.floor(i / colsPerRow),
-        w: perW,
-        h: 1,
-      })),
-      { id: "quick_routines", x: 0, y: gameRows, w: 3, h: 1 },
-      { id: "reset_countdowns", x: 3, y: gameRows, w: 3, h: 1 },
-      { id: "captures", x: 0, y: gameRows + 1, w: 6, h: 1 },
-      { id: "recent_runs", x: 0, y: gameRows + 2, w: 6, h: 2 },
-    ];
-    localStorage.setItem(STORAGE_WIDGETS, JSON.stringify(seededWidgets));
-    setEnabledGames(selected);
-    setOverviewWidgets(seededWidgets);
-    setOnboarded(true);
-    setPage("overview");
-    if (effectiveVisualPrefs.enableAnimations) {
-      triggerDashboardArrive();
-    }
-    refreshData();
-  };
+  const handleCompleteOnboarding = useCallback(
+    (selected: GameId[]) => {
+      localStorage.setItem(STORAGE_ONBOARDED, "true");
+      localStorage.setItem(STORAGE_GAMES, JSON.stringify(selected));
+      const colsPerRow = selected.length === 1 ? 1 : selected.length === 2 ? 2 : 3;
+      const perW = 6 / colsPerRow;
+      const gameRows = Math.max(1, Math.ceil(selected.length / colsPerRow));
+      const seededWidgets: OverviewWidgetInstance[] = [
+        ...selected.map((g, i) => ({
+          id: gameIdToWidgetId(g),
+          x: (i % colsPerRow) * perW,
+          y: Math.floor(i / colsPerRow),
+          w: perW,
+          h: 1,
+        })),
+        { id: "quick_routines", x: 0, y: gameRows, w: 3, h: 1 },
+        { id: "reset_countdowns", x: 3, y: gameRows, w: 3, h: 1 },
+        { id: "captures", x: 0, y: gameRows + 1, w: 6, h: 1 },
+        { id: "recent_runs", x: 0, y: gameRows + 2, w: 6, h: 2 },
+      ];
+      localStorage.setItem(STORAGE_WIDGETS, JSON.stringify(seededWidgets));
+      setEnabledGames(selected);
+      setOverviewWidgets(seededWidgets);
+      setOnboarded(true);
+      setPage("overview");
+      if (effectiveVisualPrefs.enableAnimations) {
+        triggerDashboardArrive();
+      }
+    },
+    [effectiveVisualPrefs.enableAnimations, setPage, triggerDashboardArrive]
+  );
 
   // Cold-launch boot veil: dissolves smoothly once initial scan settles (min 420ms, max 950ms)
   useEffect(() => {
@@ -2677,7 +3784,13 @@ export default function App() {
     const dismiss = () => {
       setBootVeil("fading");
       triggerDashboardArrive();
-      window.setTimeout(() => setBootVeil("hidden"), 320);
+      if (bootVeilHideTimerRef.current !== null) {
+        window.clearTimeout(bootVeilHideTimerRef.current);
+      }
+      bootVeilHideTimerRef.current = window.setTimeout(() => {
+        bootVeilHideTimerRef.current = null;
+        setBootVeil("hidden");
+      }, 320);
     };
     const elapsed = Date.now() - bootMountedAtRef.current;
     if (!initialLoading) {
@@ -2689,49 +3802,57 @@ export default function App() {
     return () => window.clearTimeout(maxTimer);
   }, [bootVeil, initialLoading, triggerDashboardArrive]);
 
-  const handleReplayOnboarding = () => {
+  const handleReplayOnboarding = useCallback(() => {
     setOnboarded(false);
-  };
+  }, []);
 
-  const handleToggleGame = (id: GameId) => {
-    setEnabledGames((prev) => {
-      const exists = prev.includes(id);
-      const next = exists ? prev.filter((g) => g !== id) : [...prev, id];
-      if (next.length === 0) {
-        toast.message("Keep at least one game enabled");
-        return prev;
-      }
-      localStorage.setItem(STORAGE_GAMES, JSON.stringify(next));
-      if (page === id && !next.includes(id)) {
-        setPage("overview");
-      }
-      return next;
-    });
-  };
+  const handleToggleGame = useCallback(
+    (id: GameId) => {
+      setEnabledGames((prev) => {
+        const exists = prev.includes(id);
+        const next = exists ? prev.filter((g) => g !== id) : [...prev, id];
+        if (next.length === 0) {
+          toast.message("Keep at least one game enabled");
+          return prev;
+        }
+        localStorage.setItem(STORAGE_GAMES, JSON.stringify(next));
+        if (page === id && !next.includes(id)) {
+          setPage("overview");
+        }
+        return next;
+      });
+    },
+    [page, setPage]
+  );
 
-  const handleRun = async (target: "All" | GameId) => {
-    setLogs([]);
-    try {
-      await runDailies(target);
-      pushNotification(
-        target === "All"
-          ? "Started all dailies"
-          : `Started ${GAMES[target].shortName} dailies`,
-        "info"
-      );
-    } catch (err) {
-      pushNotification(
-        typeof err === "string" ? err : "Failed to start dailies",
-        "error",
-        undefined,
-        true
-      );
-    }
-  };
+  const handleRun = useCallback(
+    async (target: "All" | GameId) => {
+      clearLiveLogs();
+      try {
+        await runDailies(target);
+        pushNotification(
+          target === "All"
+            ? "Started all dailies"
+            : `Started ${GAMES[target].shortName} dailies`,
+          "info"
+        );
+      } catch (err) {
+        pushNotification(
+          typeof err === "string" ? err : "Failed to start dailies",
+          "error",
+          undefined,
+          true
+        );
+      }
+    },
+    [pushNotification]
+  );
 
   const handleRunRoutine = useCallback(
     async (routineId: string) => {
-      setLogs([]);
+      clearLiveLogs();
+      clearLiveNodeStates();
+      setActiveRoutineGame(null);
       try {
         const active = await runRoutine(routineId);
         setActiveRoutineId(active.routineId);
@@ -2755,9 +3876,9 @@ export default function App() {
     } else {
       handleRun("All");
     }
-  }, [routines, handleRunRoutine]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [routines, handleRunRoutine, handleRun]);
 
-  const handleStop = async () => {
+  const handleStop = useCallback(async () => {
     try {
       if (activeRoutineId) {
         await stopRoutine();
@@ -2773,7 +3894,7 @@ export default function App() {
         true
       );
     }
-  };
+  }, [activeRoutineId, pushNotification]);
 
   const handleOpenNotifications = useCallback(() => {
     setNotifOpen((prev) => {
@@ -2862,7 +3983,7 @@ export default function App() {
     setPage,
   ]);
 
-  const handleCleanup = async () => {
+  const handleCleanup = useCallback(async () => {
     const id = toast.loading("Cleaning up leftover game processes...");
     try {
       await cleanupProcesses();
@@ -2870,21 +3991,20 @@ export default function App() {
     } catch (err) {
       toast.error(typeof err === "string" ? err : "Cleanup failed", { id });
     }
-  };
+  }, []);
 
-  const handleOpenFolder = async () => {
+  const handleOpenFolder = useCallback(async () => {
     try {
       await openAutomationFolder();
     } catch (err) {
       toast.error(typeof err === "string" ? err : "Could not open C:\\Automation");
     }
-  };
+  }, []);
 
-  const handleViewRunLog = async (run: RunRecord) => {
+  const handleViewRunLog = useCallback(async (run: RunRecord) => {
     const title = `Run log · ${
       run.timestamp ? new Date(run.timestamp).toLocaleString() : "Recent run"
     }`;
-    setCopiedLog(false);
     if (run.log_file) {
       setLogModal({ title, path: run.log_file, content: "", loading: true });
       try {
@@ -2906,12 +4026,11 @@ export default function App() {
         loading: false,
       });
     }
-  };
+  }, []);
 
-  const handleViewBotLog = async (gameId: GameId) => {
+  const handleViewBotLog = useCallback(async (gameId: GameId) => {
     const meta = GAMES[gameId];
     const title = `${meta.name} · ${meta.botName} log`;
-    setCopiedLog(false);
     setLogModal({ title, path: "Loading...", content: "", loading: true });
     try {
       const res = await readBotLog(gameId);
@@ -2924,18 +4043,81 @@ export default function App() {
         loading: false,
       });
     }
-  };
+  }, []);
 
-  const handleCopyLog = async () => {
-    if (!logModal?.content) return;
-    try {
-      await navigator.clipboard.writeText(logModal.content);
-      setCopiedLog(true);
-      window.setTimeout(() => setCopiedLog(false), 1800);
-    } catch {
-      toast.error("Could not copy to clipboard");
-    }
-  };
+  const handleOpenScreenshot = useCallback(
+    (
+      src: string,
+      label: string,
+      filePath?: string | null,
+      gallery?: { items: LightboxItem[]; initialIndex: number }
+    ) => {
+      setLightbox({
+        src,
+        label,
+        filePath,
+        items: gallery?.items,
+        initialIndex: gallery?.initialIndex,
+      });
+    },
+    []
+  );
+
+  const handleOpenCommandPalette = useCallback(() => setCmdOpen(true), []);
+  const handleOpenRoutines = useCallback(() => setPage("routines"), [setPage]);
+  const handleOpenHistory = useCallback(() => setPage("history"), [setPage]);
+  const handleOpenUpdates = useCallback(() => setPage("updates"), [setPage]);
+  const handleOpenSettingsAccounts = useCallback(() => {
+    setSettingsInitialCategory("accounts");
+    setPage("settings");
+  }, [setPage]);
+  const handleOpenSettingsAppearance = useCallback(() => {
+    setSettingsInitialCategory("appearance");
+    setPage("settings");
+  }, [setPage]);
+  const handleRefreshHoyolabManual = useCallback(
+    () => refreshHoyolabNotes(false),
+    [refreshHoyolabNotes]
+  );
+  const handleRefreshEndfieldManual = useCallback(
+    () => refreshEndfieldNotes(false),
+    [refreshEndfieldNotes]
+  );
+  const handleRefreshArknightsManual = useCallback(
+    () => refreshArknightsNotes(false),
+    [refreshArknightsNotes]
+  );
+  const handleRefreshNikkeManual = useCallback(
+    () => refreshNikkeNotes(false),
+    [refreshNikkeNotes]
+  );
+  const handleRefreshMorimensManual = useCallback(
+    () => refreshMorimensProfile(false),
+    [refreshMorimensProfile]
+  );
+  const handleSyncWuwaManual = useCallback(
+    (force = true) => handleSyncWuwa(force, false),
+    [handleSyncWuwa]
+  );
+
+  const accountConnectedMap = useMemo(
+    () => ({
+      hoyolab: hoyolabStatus ? hoyolabStatus.connected : null,
+      endfield: endfieldStatus ? endfieldStatus.connected : null,
+      arknights: arknightsStatus ? arknightsStatus.connected : null,
+      nikke: nikkeStatus ? nikkeStatus.connected : null,
+      morimens: morimensStatus ? morimensStatus.connected : null,
+      wuwa: wuwaStatus ? wuwaStatus.connected : null,
+    }),
+    [
+      hoyolabStatus?.connected,
+      endfieldStatus?.connected,
+      arknightsStatus?.connected,
+      nikkeStatus?.connected,
+      morimensStatus?.connected,
+      wuwaStatus?.connected,
+    ]
+  );
 
   const todayStatusByGame = useMemo(() => {
     const map: Partial<Record<GameId, "success" | "failed">> = {};
@@ -2972,8 +4154,23 @@ export default function App() {
     return map;
   }, [history]);
 
-  const sidebarGames = GAME_LIST.filter((g) => enabledGames.includes(g.id));
-  const updatesCount = updates?.filter((u) => u.update_available).length ?? 0;
+  const updatesCount = useMemo(
+    () => updates?.filter((u) => u.update_available).length ?? 0,
+    [updates]
+  );
+
+  const unreadNotifications = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications]
+  );
+
+  const activeRoutineDoc = useMemo(
+    () =>
+      activeRoutineId
+        ? routines.find((r) => r.id === activeRoutineId) ?? null
+        : null,
+    [activeRoutineId, routines]
+  );
 
   return (
     <VisualPrefsContext.Provider value={effectiveVisualPrefs}>
@@ -3010,14 +4207,10 @@ export default function App() {
         sidebarOpen={sidebarOpen}
         canGoBack={canGoBack}
         canGoForward={canGoForward}
-        unreadNotifications={notifications.filter((n) => !n.read).length}
+        unreadNotifications={unreadNotifications}
         notificationsOpen={notifOpen}
         onToggleNotifications={handleOpenNotifications}
-        onToggleSidebar={() => {
-          clearHoverTimers();
-          setHoveredGame(null);
-          handleToggleSidebar();
-        }}
+        onToggleSidebar={handleToggleSidebar}
         onGoBack={handleGoBack}
         onGoForward={handleGoForward}
         onPeekScreen={onboarded ? handlePeekScreen : undefined}
@@ -3032,586 +4225,49 @@ export default function App() {
       />
 
       {!onboarded ? (
-        <Onboarding
-          prefs={prefs}
-          autostart={autostart}
-          onApplyPrefs={handleChangePrefs}
-          onAutostartUpdated={setAutostartState}
-          onScheduleUpdated={setSchedule}
-          onComplete={handleCompleteOnboarding}
-          onLogNotification={(title, kind, detail) =>
-            pushNotification(title, kind, detail, false)
-          }
-        />
+        <Suspense fallback={<ViewLoadingFallback />}>
+          <Onboarding
+            prefs={prefs}
+            autostart={autostart}
+            onApplyPrefs={handleChangePrefs}
+            onAutostartUpdated={setAutostartState}
+            onScheduleUpdated={setSchedule}
+            onComplete={handleCompleteOnboarding}
+            onLogNotification={(title, kind, detail) =>
+              pushNotification(title, kind, detail, false)
+            }
+          />
+        </Suspense>
       ) : (
         <div className="relative flex flex-1 min-h-0 bg-[var(--bg-sidebar)]">
-          {/* Stationary sidebar underneath: main page curtains smoothly over it between 232px and 56px icon rail */}
-          <aside
-            className={cn(
-              "sidebar-shell relative z-0 shrink-0 overflow-hidden bg-[var(--bg-sidebar)]",
-              sidebarOpen ? "w-[232px]" : "w-[56px]",
-              dashboardArrive ? "animate-sidebar-arrive" : ""
-            )}
-          >
-            {/* Organic Ask-style dithered texture at the bottom of the sidebar */}
-            <DitherTexture
-              variant="sidebar"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-32 w-full"
-            />
-
-            {/* Unified stationary 232px sidebar: every icon sits in the exact left 12px..44px lane so expanding/collapsing morphs seamlessly with zero jump */}
-            <div
-              ref={sidebarRailRef}
-              className="relative z-10 flex h-full w-[232px] flex-col justify-between px-3 py-2.5 overflow-hidden"
-            >
-              {/* Single gliding active selection highlight pill covering Hub, Games, Updates & Settings */}
-              <span
-                aria-hidden="true"
-                style={{
-                  transform: `translate3d(0, ${sidebarPill.top}px, 0)`,
-                  height: `${sidebarPill.height}px`,
-                  width: sidebarOpen
-                    ? page === "settings"
-                      ? "170px"
-                      : "208px"
-                    : "32px",
-                  opacity: sidebarPill.visible ? 1 : 0,
-                  transition:
-                    "transform 220ms var(--ease-drawer), height 220ms var(--ease-drawer), width 220ms var(--ease-drawer), opacity 160ms var(--ease-out)",
-                }}
-                className="pointer-events-none absolute left-3 top-0 z-0 rounded-lg bg-[var(--bg-hover)]"
-              />
-
-              {/* Top: Search + Open Automation folder (folder curtains under <main> when collapsed) */}
-              <div className="relative z-10 mb-2.5 flex shrink-0 items-center">
-                <button
-                  type="button"
-                  onClick={() => setCmdOpen(true)}
-                  title={!sidebarOpen ? "Quick actions (Ctrl+K)" : undefined}
-                  aria-label="Quick actions"
-                  className={cn(
-                    "btn-press flex h-8 shrink-0 items-center overflow-hidden rounded-lg border text-[12px] text-[var(--text-muted)] transition-[width,background-color,border-color,color] duration-[220ms] ease-[var(--ease-drawer)] hover:text-[var(--text-primary)]",
-                    sidebarOpen
-                      ? "w-[170px] border-[var(--border-hairline)] bg-[var(--bg-surface)] pr-2 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
-                      : "w-8 border-transparent bg-transparent hover:bg-[var(--bg-elevated)]"
-                  )}
-                >
-                  <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
-                    <Search className="h-3.5 w-3.5" />
-                  </span>
-                  <span
-                    className={cn(
-                      "flex flex-1 min-w-0 items-center justify-between gap-2 transition-opacity duration-150",
-                      sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-                    )}
-                  >
-                    <span className="truncate">Search...</span>
-                    <kbd className="font-mono-tech shrink-0 rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-subtle)]">
-                      Ctrl+K
-                    </kbd>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleOpenFolder}
-                  tabIndex={sidebarOpen ? 0 : -1}
-                  aria-hidden={!sidebarOpen}
-                  title="Open C:\Automation folder"
-                  aria-label="Open C:\Automation folder"
-                  className={cn(
-                    "btn-press ml-1.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)] transition-opacity duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
-                    sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-                  )}
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              {/* Scrollable middle navigation: Hub, Games, Coming soon */}
-              <div
-                ref={sidebarScrollRef}
-                className={cn(
-                  "relative z-10 flex flex-1 flex-col min-h-0 overflow-y-auto",
-                  sidebarOpen ? "pr-0.5" : "no-scrollbar"
-                )}
-              >
-                <nav ref={sidebarNavRef} className="relative space-y-2.5">
-                  {/* Hub */}
-                  <div className="relative z-10">
-                    <div className="collapsible-grid" data-open={sidebarOpen}>
-                      <div>
-                        <button
-                          type="button"
-                          onClick={() => toggleGroup("hub")}
-                          tabIndex={sidebarOpen ? 0 : -1}
-                          className="group flex w-[208px] items-center justify-between px-2 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
-                        >
-                          <span>Hub</span>
-                          <ChevronDown
-                            className={cn(
-                              "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
-                              collapsedGroups.hub ? "-rotate-90" : ""
-                            )}
-                          />
-                        </button>
-                      </div>
-                    </div>
-                    <div
-                      className="collapsible-grid"
-                      data-open={!sidebarOpen || !collapsedGroups.hub}
-                    >
-                      <div className="space-y-1">
-                        <button
-                          ref={(el) => {
-                            sidebarItemRefs.current["overview"] = el;
-                          }}
-                          type="button"
-                          onClick={() => setPage("overview")}
-                          title={!sidebarOpen ? "Overview" : undefined}
-                          aria-label="Overview"
-                          className={cn(
-                            "btn-press flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
-                            sidebarOpen ? "w-[208px] pr-2.5" : "w-8",
-                            page === "overview"
-                              ? "text-[var(--text-primary)] font-medium"
-                              : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
-                          )}
-                        >
-                          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
-                            <LayoutGrid className="h-[15px] w-[15px]" />
-                          </span>
-                          <span
-                            className={cn(
-                              "truncate transition-opacity duration-150",
-                              sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-                            )}
-                          >
-                            Overview
-                          </span>
-                        </button>
-
-                        <button
-                          ref={(el) => {
-                            sidebarItemRefs.current["routines"] = el;
-                          }}
-                          type="button"
-                          onClick={() => setPage("routines")}
-                          title={!sidebarOpen ? "Routines" : undefined}
-                          aria-label="Routines"
-                          className={cn(
-                            "btn-press flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
-                            sidebarOpen ? "w-[208px] pr-2.5" : "w-8",
-                            page === "routines"
-                              ? "text-[var(--text-primary)] font-medium"
-                              : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
-                          )}
-                        >
-                          <span className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center">
-                            <Workflow className="h-[15px] w-[15px]" />
-                            {activeRoutineId && !sidebarOpen && (
-                              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--tone-info)]" />
-                            )}
-                          </span>
-                          <span
-                            className={cn(
-                              "flex flex-1 min-w-0 items-center justify-between gap-2 transition-opacity duration-150",
-                              sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-                            )}
-                          >
-                            <span className="truncate">Routines</span>
-                            {activeRoutineId && (
-                              <ThinkingOrb variant="braille" color="#7E97B8" />
-                            )}
-                          </span>
-                        </button>
-
-                        <button
-                          ref={(el) => {
-                            sidebarItemRefs.current["history"] = el;
-                          }}
-                          type="button"
-                          onClick={() => setPage("history")}
-                          title={!sidebarOpen ? "History" : undefined}
-                          aria-label="History"
-                          className={cn(
-                            "btn-press flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
-                            sidebarOpen ? "w-[208px] pr-2.5" : "w-8",
-                            page === "history"
-                              ? "text-[var(--text-primary)] font-medium"
-                              : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
-                          )}
-                        >
-                          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
-                            <History className="h-[15px] w-[15px]" />
-                          </span>
-                          <span
-                            className={cn(
-                              "truncate transition-opacity duration-150",
-                              sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-                            )}
-                          >
-                            History
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Subtle hairline separator visible in collapsed rail between Hub and Games */}
-                  <div
-                    aria-hidden="true"
-                    className={cn(
-                      "h-px bg-[var(--border-hairline)] transition-[width,opacity,margin] duration-[200ms] ease-[var(--ease-out)]",
-                      sidebarOpen ? "my-0 w-0 opacity-0" : "my-1.5 w-8 opacity-100"
-                    )}
-                  />
-
-                  {/* Games — dot glides smoothly to corner badge while monogram fades in on collapse */}
-                  <div className="relative z-10">
-                    <div className="collapsible-grid" data-open={sidebarOpen}>
-                      <div>
-                        <button
-                          type="button"
-                          onClick={() => toggleGroup("games")}
-                          tabIndex={sidebarOpen ? 0 : -1}
-                          className="group flex w-[208px] items-center justify-between px-2 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
-                        >
-                          <span>Games</span>
-                          <ChevronDown
-                            className={cn(
-                              "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
-                              collapsedGroups.games ? "-rotate-90" : ""
-                            )}
-                          />
-                        </button>
-                      </div>
-                    </div>
-                    <div
-                      className="collapsible-grid"
-                      data-open={!sidebarOpen || !collapsedGroups.games}
-                    >
-                      <div className="space-y-1">
-                        {sidebarGames.map((game) => {
-                          const active = page === game.id;
-                          const isBotRunningThis =
-                            activeRunGame === game.id || activeRunGame === "All";
-                          const isGameOpenThis = Boolean(liveGameRuntime[game.id]?.running);
-                          const isRunningThis = isBotRunningThis || isGameOpenThis;
-                          const todayStatus = todayStatusByGame[game.id];
-                          const mono =
-                            game.id === "GenshinImpact"
-                              ? "GI"
-                              : game.id === "StarRail"
-                              ? "SR"
-                              : game.id === "Endfield"
-                              ? "EF"
-                              : game.id === "Arknights"
-                              ? "AK"
-                              : game.id === "Nikke"
-                              ? "NK"
-                              : game.id === "Morimens"
-                              ? "MR"
-                              : "ZZ";
-
-                          return (
-                            <button
-                              key={game.id}
-                              ref={(el) => {
-                                sidebarItemRefs.current[game.id] = el;
-                              }}
-                              type="button"
-                              onClick={() => {
-                                clearHoverTimers();
-                                setHoveredGame(null);
-                                setPage(game.id);
-                              }}
-                              onMouseEnter={(e) =>
-                                handleSidebarGameEnter(
-                                  { kind: "active", id: game.id },
-                                  e.currentTarget
-                                )
-                              }
-                              onMouseLeave={handleSidebarGameLeave}
-                              aria-label={game.name}
-                              className={cn(
-                                "btn-press relative flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
-                                sidebarOpen ? "w-[208px] pr-2.5" : "w-8",
-                                active
-                                  ? "text-[var(--text-primary)] font-medium"
-                                  : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
-                              )}
-                            >
-                              {active && (
-                                <SidebarPillDither
-                                  gameId={game.id}
-                                  accent={game.accent}
-                                  className="pointer-events-none absolute inset-0 h-full w-full"
-                                />
-                              )}
-
-                              {/* Anchored 32x32 morphing slot: center dot <-> monogram + corner status dot */}
-                              <span className="relative z-10 inline-flex h-8 w-8 shrink-0 items-center justify-center">
-                                <span
-                                  aria-hidden={sidebarOpen}
-                                  className={cn(
-                                    "font-mono-tech text-[10.5px] font-semibold leading-none tracking-[-0.02em] transition-[opacity,transform] duration-[200ms] ease-[var(--ease-out)]",
-                                    sidebarOpen
-                                      ? "opacity-0 scale-75"
-                                      : "opacity-100 scale-100"
-                                  )}
-                                  style={{
-                                    color: active || isRunningThis ? game.accent : undefined,
-                                  }}
-                                >
-                                  {mono}
-                                </span>
-                                <span
-                                  className="pointer-events-none absolute h-2 w-2 rounded-full transition-[transform,background-color,opacity] duration-[220ms] ease-[var(--ease-drawer)]"
-                                  style={{
-                                    transform: sidebarOpen
-                                      ? "translate3d(0, 0, 0) scale(1)"
-                                      : "translate3d(10px, -10px, 0) scale(0.75)",
-                                    backgroundColor: sidebarOpen
-                                      ? active || isRunningThis
-                                        ? game.accent
-                                        : "var(--border-strong)"
-                                      : isRunningThis
-                                      ? game.accent
-                                      : todayStatus === "success"
-                                      ? "var(--tone-success)"
-                                      : todayStatus === "failed"
-                                      ? "var(--tone-warning)"
-                                      : game.accent,
-                                    opacity: sidebarOpen
-                                      ? 1
-                                      : active || isRunningThis || todayStatus
-                                      ? 1
-                                      : 0.5,
-                                  }}
-                                />
-                              </span>
-
-                              <span
-                                className={cn(
-                                  "relative z-10 flex flex-1 min-w-0 items-center justify-between gap-1.5 transition-opacity duration-150",
-                                  sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-                                )}
-                              >
-                                <span className="truncate">{game.name}</span>
-                                <span className="shrink-0 flex items-center">
-                                  {isRunningThis ? (
-                                    <ThinkingOrb variant="braille" color={game.accent} />
-                                  ) : todayStatus === "success" ? (
-                                    <Check
-                                      className="h-3.5 w-3.5 text-[var(--tone-success)]"
-                                      aria-label="Completed today"
-                                    />
-                                  ) : todayStatus === "failed" ? (
-                                    <AlertCircle
-                                      className="h-3.5 w-3.5 text-[var(--tone-warning)]"
-                                      aria-label="Needs attention"
-                                    />
-                                  ) : null}
-                                </span>
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Coming soon — smoothly folds away in collapsed icon rail */}
-                  <div className="collapsible-grid relative z-10" data-open={sidebarOpen}>
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => toggleGroup("comingSoon")}
-                        tabIndex={sidebarOpen ? 0 : -1}
-                        className="group flex w-[208px] items-center justify-between px-2 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
-                      >
-                        <span>Coming soon</span>
-                        <ChevronDown
-                          className={cn(
-                            "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
-                            collapsedGroups.comingSoon ? "-rotate-90" : ""
-                          )}
-                        />
-                      </button>
-                      <div
-                        className="collapsible-grid"
-                        data-open={!collapsedGroups.comingSoon}
-                      >
-                        <div className="space-y-0.5">
-                          {COMING_SOON_LIST.map((game) => {
-                            const active = page === game.id;
-                            return (
-                              <button
-                                key={game.id}
-                                ref={(el) => {
-                                  sidebarItemRefs.current[game.id] = el;
-                                }}
-                                type="button"
-                                tabIndex={sidebarOpen ? 0 : -1}
-                                onClick={() => {
-                                  clearHoverTimers();
-                                  setHoveredGame(null);
-                                  setPage(game.id);
-                                }}
-                                onMouseEnter={(e) =>
-                                  handleSidebarGameEnter(
-                                    { kind: "comingSoon", id: game.id },
-                                    e.currentTarget
-                                  )
-                                }
-                                onMouseLeave={handleSidebarGameLeave}
-                                className={cn(
-                                  "btn-press relative overflow-hidden flex h-8 w-[208px] items-center rounded-lg pr-2.5 text-[12.5px]",
-                                  active
-                                    ? "text-[var(--text-primary)] font-medium"
-                                    : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
-                                )}
-                              >
-                                {active && (
-                                  <SidebarPillDither
-                                    gameId={game.id}
-                                    accent={game.accent}
-                                    className="pointer-events-none absolute inset-0 h-full w-full"
-                                  />
-                                )}
-                                <span className="relative z-10 inline-flex h-8 w-8 shrink-0 items-center justify-center">
-                                  <span
-                                    className="h-1.5 w-1.5 rounded-full opacity-80"
-                                    style={{
-                                      backgroundColor: active
-                                        ? game.accent
-                                        : "var(--border-strong)",
-                                    }}
-                                  />
-                                </span>
-                                <span className="relative z-10 truncate">{game.name}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </nav>
-              </div>
-
-              {/* Bottom: Unified Updates & Settings Rail */}
-              <div className="relative z-10 shrink-0 pt-2">
-                {/* Morphing bottom divider */}
-                <div
-                  aria-hidden="true"
-                  className={cn(
-                    "mb-2 h-px bg-[var(--border-subtle)] transition-[width] duration-[220ms] ease-[var(--ease-drawer)]",
-                    sidebarOpen ? "w-[208px]" : "w-8"
-                  )}
-                />
-
-                <div className="space-y-1">
-                  {/* Updates — stays anchored in the left 32px lane & participates in gliding sidebarPill */}
-                  <button
-                    ref={(el) => {
-                      sidebarItemRefs.current["updates"] = el;
-                    }}
-                    type="button"
-                    onClick={() => setPage("updates")}
-                    title={
-                      !sidebarOpen
-                        ? updatesCount > 0
-                          ? `Updates (${updatesCount} available)`
-                          : "Updates"
-                        : undefined
-                    }
-                    aria-label="Updates"
-                    className={cn(
-                      "btn-press relative z-10 flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
-                      sidebarOpen ? "w-[208px]" : "w-8",
-                      page === "updates"
-                        ? "text-[var(--text-primary)] font-medium"
-                        : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
-                    )}
-                  >
-                    <span className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center">
-                      <ArrowDownCircle className="h-[15px] w-[15px]" />
-                      {!sidebarOpen && updatesCount > 0 && (
-                        <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--tone-warning)]" />
-                      )}
-                    </span>
-                    <span
-                      className={cn(
-                        "flex flex-1 min-w-0 items-center justify-between transition-opacity duration-150",
-                        sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-                      )}
-                    >
-                      <span className="truncate">Updates</span>
-                      {updatesCount > 0 && (
-                        <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
-                          <span className="tabular-nums-ui inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-md bg-[var(--tone-warning)]/14 px-1 text-[10.5px] font-medium leading-none text-[var(--tone-warning)]">
-                            {updatesCount}
-                          </span>
-                        </span>
-                      )}
-                    </span>
-                  </button>
-
-                  {/* Settings (anchored at left & participates in gliding sidebarPill) + Cleanup (curtains under <main> when collapsed) */}
-                  <div className="flex items-center">
-                    <button
-                      ref={(el) => {
-                        sidebarItemRefs.current["settings"] = el;
-                      }}
-                      type="button"
-                      onClick={() => {
-                        setSettingsInitialCategory("appearance");
-                        setPage("settings");
-                      }}
-                      title={!sidebarOpen ? "Settings" : undefined}
-                      aria-label="Settings"
-                      className={cn(
-                        "btn-press relative z-10 flex h-8 shrink-0 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
-                        sidebarOpen ? "w-[170px] pr-2.5" : "w-8",
-                        page === "settings"
-                          ? "text-[var(--text-primary)] font-medium"
-                          : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
-                      )}
-                    >
-                      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
-                        <SettingsIcon className="h-[15px] w-[15px]" />
-                      </span>
-                      <span
-                        className={cn(
-                          "truncate transition-opacity duration-150",
-                          sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-                        )}
-                      >
-                        Settings
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={activeRunGame !== null}
-                      onClick={handleCleanup}
-                      tabIndex={sidebarOpen ? 0 : -1}
-                      aria-hidden={!sidebarOpen}
-                      title="Clean up leftover game & bot processes"
-                      aria-label="Clean up leftover processes"
-                      className={cn(
-                        "btn-press ml-1.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition-opacity duration-150 hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-35",
-                        sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-                      )}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </aside>
+          <AppSidebar
+            page={page}
+            sidebarOpen={sidebarOpen}
+            dashboardArrive={dashboardArrive}
+            collapsedGroups={collapsedGroups}
+            enabledGames={enabledGames}
+            activeRunGame={activeRunGame}
+            activeRoutineId={activeRoutineId}
+            gameRuntimeMap={gameRuntimeMap}
+            runtimeSyncedAtMs={runtimeSyncedAtMs}
+            todayStatusByGame={todayStatusByGame}
+            latestRunByGame={latestRunByGame}
+            updatesCount={updatesCount}
+            updates={updates}
+            scan={scan}
+            hoyolabNotes={hoyolabNotes}
+            endfieldNotes={endfieldNotes}
+            nikkeNotes={nikkeNotes}
+            morimensProfile={morimensProfile}
+            wuwaProfile={wuwaProfile}
+            arknightsNotes={arknightsNotes}
+            onSelectPage={setPage}
+            onOpenSettingsAppearance={handleOpenSettingsAppearance}
+            onOpenCommandPalette={handleOpenCommandPalette}
+            onOpenFolder={handleOpenFolder}
+            onCleanup={handleCleanup}
+            onToggleGroup={toggleGroup}
+          />
 
           {/* Main Content — elevated curtain sheet that slides smoothly over the stationary sidebar */}
           <main className="sidebar-curtain-page relative z-10 flex flex-1 min-w-0 flex-col border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
@@ -3626,13 +4282,7 @@ export default function App() {
                 updates={updates}
                 history={history}
                 schedule={schedule}
-                accountConnected={{
-                  hoyolab: hoyolabStatus ? hoyolabStatus.connected : null,
-                  endfield: endfieldStatus ? endfieldStatus.connected : null,
-                  arknights: arknightsStatus ? arknightsStatus.connected : null,
-                  nikke: nikkeStatus ? nikkeStatus.connected : null,
-                  morimens: morimensStatus ? morimensStatus.connected : null,
-                }}
+                accountConnected={accountConnectedMap}
                 hoyolabNotes={hoyolabNotes}
                 hoyolabCheckin={hoyolabCheckin}
                 claimingCheckinGame={claimingCheckinGame}
@@ -3640,7 +4290,7 @@ export default function App() {
                 onClaimEndfieldAttendance={handleClaimEndfieldAttendance}
                 onClaimAllCheckins={handleClaimAllCheckins}
                 hoyolabSyncing={hoyolabSyncing}
-                onRefreshHoyolab={() => refreshHoyolabNotes(false)}
+                onRefreshHoyolab={handleRefreshHoyolabManual}
                 endgameSummary={endgameSummary}
                 endgameSyncing={endgameSyncing}
                 onRefreshEndgame={refreshEndgameSummary}
@@ -3649,19 +4299,22 @@ export default function App() {
                 onSyncPity={handleSyncPity}
                 endfieldNotes={endfieldNotes}
                 endfieldSyncing={endfieldSyncing}
-                onRefreshEndfield={() => refreshEndfieldNotes(false)}
+                onRefreshEndfield={handleRefreshEndfieldManual}
                 nikkeNotes={nikkeNotes}
                 morimensProfile={morimensProfile}
+                wuwaProfile={wuwaProfile}
+                wuwaSyncing={wuwaSyncing}
+                onSyncWuwa={handleSyncWuwaManual}
                 arknightsNotes={arknightsNotes}
                 arknightsSyncing={arknightsSyncing}
-                onRefreshArknights={() => refreshArknightsNotes(false)}
+                onRefreshArknights={handleRefreshArknightsManual}
                 routines={routines}
                 activeRunGame={activeRunGame}
-                logs={logs}
                 onRun={handleRun}
                 onLaunchGame={handleLaunchGame}
                 onStopGame={handleStopGame}
-                gameRuntime={liveGameRuntime}
+                gameRuntime={gameRuntimeMap}
+                runtimeSyncedAtMs={runtimeSyncedAtMs}
                 launchingGame={launchingGame}
                 stoppingGame={stoppingGame}
                 onRunRoutine={handleRunRoutine}
@@ -3677,45 +4330,35 @@ export default function App() {
                     ? halcyonUpdate.latest_version
                     : null
                 }
-                onOpenRoutines={() => setPage("routines")}
-                onOpenHistory={() => setPage("history")}
-                onOpenSettings={() => {
-                  setSettingsInitialCategory("accounts");
-                  setPage("settings");
-                }}
-                onOpenUpdates={() => setPage("updates")}
+                onOpenRoutines={handleOpenRoutines}
+                onOpenHistory={handleOpenHistory}
+                onOpenSettings={handleOpenSettingsAccounts}
+                onOpenUpdates={handleOpenUpdates}
                 onLaunchUpdater={handleLaunchBotUpdater}
                 onApplyLayoutPreset={handleApplyLayoutPreset}
                 onStop={handleStop}
                 onCleanup={handleCleanup}
-                onSelectGame={(id) => setPage(id)}
-                onOpenScreenshot={(src, label, filePath, gallery) =>
-                  setLightbox({
-                    src,
-                    label,
-                    filePath,
-                    items: gallery?.items,
-                    initialIndex: gallery?.initialIndex,
-                  })
-                }
+                onSelectGame={setPage}
+                onOpenScreenshot={handleOpenScreenshot}
                 onViewRunLog={handleViewRunLog}
               />
             )}
 
             {page === "routines" && (
-              <RoutinesView
-                routines={routines}
-                onRoutinesChanged={setRoutines}
-                activeRoutineId={activeRoutineId}
-                isAnyRunActive={activeRunGame !== null}
-                liveNodeStates={liveNodeStates}
-                sidebarOpen={sidebarOpen}
-                onToggleSidebar={handleToggleSidebar}
-                onRunRoutine={handleRunRoutine}
-                onStopRun={handleStop}
-                schedule={schedule}
-                onScheduleUpdated={setSchedule}
-              />
+              <Suspense fallback={<ViewLoadingFallback />}>
+                <RoutinesView
+                  routines={routines}
+                  onRoutinesChanged={setRoutines}
+                  activeRoutineId={activeRoutineId}
+                  isAnyRunActive={activeRunGame !== null}
+                  sidebarOpen={sidebarOpen}
+                  onToggleSidebar={handleToggleSidebar}
+                  onRunRoutine={handleRunRoutine}
+                  onStopRun={handleStop}
+                  schedule={schedule}
+                  onScheduleUpdated={setSchedule}
+                />
+              </Suspense>
             )}
 
             {(page === "GenshinImpact" ||
@@ -3724,7 +4367,8 @@ export default function App() {
               page === "Endfield" ||
               page === "Arknights" ||
               page === "Nikke" ||
-              page === "Morimens") && (
+              page === "Morimens" ||
+              page === "WutheringWaves") && (
               <GameDetailView
                 gameId={page}
                 accountConnected={
@@ -3740,6 +4384,10 @@ export default function App() {
                     ? morimensStatus
                       ? morimensStatus.connected
                       : null
+                    : page === "WutheringWaves"
+                    ? wuwaStatus
+                      ? wuwaStatus.connected
+                      : null
                     : page === "Arknights"
                     ? arknightsStatus
                       ? arknightsStatus.connected
@@ -3754,7 +4402,7 @@ export default function App() {
                 hoyolabCheckin={hoyolabCheckin}
                 onClaimHoyolabCheckin={handleClaimHoyolabCheckin}
                 hoyolabSyncing={hoyolabSyncing}
-                onRefreshHoyolab={() => refreshHoyolabNotes(false)}
+                onRefreshHoyolab={handleRefreshHoyolabManual}
                 endgameSummary={endgameSummary}
                 endgameSyncing={endgameSyncing}
                 onRefreshEndgame={refreshEndgameSummary}
@@ -3763,86 +4411,81 @@ export default function App() {
                 onSyncPity={handleSyncPity}
                 endfieldNotes={endfieldNotes}
                 endfieldSyncing={endfieldSyncing}
-                onRefreshEndfield={() => refreshEndfieldNotes(false)}
+                onRefreshEndfield={handleRefreshEndfieldManual}
                 onClaimEndfieldAttendance={handleClaimEndfieldAttendance}
                 nikkeNotes={nikkeNotes}
                 nikkeSyncing={nikkeSyncing}
-                onRefreshNikke={() => refreshNikkeNotes(false)}
+                onRefreshNikke={handleRefreshNikkeManual}
                 morimensProfile={morimensProfile}
                 morimensSyncing={morimensSyncing}
                 onConnectMorimens={handleConnectMorimens}
                 onDisconnectMorimens={handleDisconnectMorimens}
-                onRefreshMorimens={() => refreshMorimensProfile(false)}
+                onRefreshMorimens={handleRefreshMorimensManual}
+                wuwaStatus={wuwaStatus}
+                wuwaProfile={wuwaProfile}
+                wuwaSyncing={wuwaSyncing}
+                onSyncWuwa={handleSyncWuwaManual}
+                onWuwaStatusChange={handleWuwaStatusChange}
+                onDisconnectWuwa={handleDisconnectWuwa}
                 arknightsNotes={arknightsNotes}
                 arknightsSyncing={arknightsSyncing}
-                onRefreshArknights={() => refreshArknightsNotes(false)}
+                onRefreshArknights={handleRefreshArknightsManual}
                 activeRunGame={activeRunGame}
-                logs={logs}
                 onRun={handleRun}
                 onLaunchGame={handleLaunchGame}
                 onStopGame={handleStopGame}
-                gameRuntime={liveGameRuntime[page] ?? null}
+                gameRuntime={gameRuntimeMap[page] ?? null}
+                runtimeSyncedAtMs={runtimeSyncedAtMs}
                 isLaunchingGame={launchingGame === page}
                 isStoppingGame={stoppingGame === page}
                 onStop={handleStop}
-                onOpenScreenshot={(src, label, filePath, gallery) =>
-                  setLightbox({
-                    src,
-                    label,
-                    filePath,
-                    items: gallery?.items,
-                    initialIndex: gallery?.initialIndex,
-                  })
-                }
+                onOpenScreenshot={handleOpenScreenshot}
                 onViewRunLog={handleViewRunLog}
                 onViewBotLog={handleViewBotLog}
                 onConnectHoyolab={handleConnectHoyolab}
                 onConnectEndfield={handleConnectEndfield}
                 onConnectNikke={handleConnectNikke}
-                onOpenSettings={() => {
-                  setSettingsInitialCategory("accounts");
-                  setPage("settings");
-                }}
+                onOpenSettings={handleOpenSettingsAccounts}
               />
             )}
 
-            {isComingSoonPage(page) && <ComingSoonView gameId={page} />}
+            {isComingSoonPage(page) && (
+              <Suspense fallback={<ViewLoadingFallback />}>
+                <ComingSoonView gameId={page} />
+              </Suspense>
+            )}
 
             {page === "history" && (
-              <HistoryView
-                history={history}
-                screenshots={screenshots}
-                onRefresh={() => {
-                  refreshData();
-                  toast.success("Refreshed run history");
-                }}
-                onOpenScreenshot={(src, label, filePath, gallery) =>
-                  setLightbox({
-                    src,
-                    label,
-                    filePath,
-                    items: gallery?.items,
-                    initialIndex: gallery?.initialIndex,
-                  })
-                }
-                onViewRunLog={handleViewRunLog}
-              />
+              <Suspense fallback={<ViewLoadingFallback />}>
+                <HistoryView
+                  history={history}
+                  screenshots={screenshots}
+                  onRefresh={() => {
+                    refreshData();
+                    toast.success("Refreshed run history");
+                  }}
+                  onOpenScreenshot={handleOpenScreenshot}
+                  onViewRunLog={handleViewRunLog}
+                />
+              </Suspense>
             )}
 
             {page === "updates" && (
-              <UpdatesView
-                updates={updates}
-                halcyonUpdate={halcyonUpdate}
-                checking={checkingUpdates}
-                autoTranslate={prefs.autoTranslateNotes}
-                botUpdateMethod={prefs.botUpdateMethod}
-                botUpdateMirror={
-                  prefs.botUpdateMirror === "custom"
-                    ? prefs.customMirrorUrl
-                    : prefs.botUpdateMirror
-                }
-                onCheckUpdates={handleCheckUpdates}
-              />
+              <Suspense fallback={<ViewLoadingFallback />}>
+                <UpdatesView
+                  updates={updates}
+                  halcyonUpdate={halcyonUpdate}
+                  checking={checkingUpdates}
+                  autoTranslate={prefs.autoTranslateNotes}
+                  botUpdateMethod={prefs.botUpdateMethod}
+                  botUpdateMirror={
+                    prefs.botUpdateMirror === "custom"
+                      ? prefs.customMirrorUrl
+                      : prefs.botUpdateMirror
+                  }
+                  onCheckUpdates={handleCheckUpdates}
+                />
+              </Suspense>
             )}
 
             {page === "settings" && (
@@ -3852,7 +4495,7 @@ export default function App() {
                 onChangeWindowSize={handleChangeWindowSize}
                 onOpenShortcutsModal={() => setShortcutsOpen(true)}
                 onResetShortcuts={handleResetShortcuts}
-                onOpenUpdates={() => setPage("updates")}
+                onOpenUpdates={handleOpenUpdates}
                 enabledGames={enabledGames}
                 onToggleGame={handleToggleGame}
                 scan={scan}
@@ -3864,31 +4507,36 @@ export default function App() {
                 onConnectHoyolab={handleConnectHoyolab}
                 onSelectHoyolabAccount={handleSelectHoyolabAccount}
                 onDisconnectHoyolab={handleDisconnectHoyolab}
-                onRefreshHoyolab={() => refreshHoyolabNotes(false)}
+                onRefreshHoyolab={handleRefreshHoyolabManual}
                 endfieldStatus={endfieldStatus}
                 endfieldSyncing={endfieldSyncing}
                 onConnectEndfield={handleConnectEndfield}
                 onSelectEndfieldAccount={handleSelectEndfieldAccount}
                 onDisconnectEndfield={handleDisconnectEndfield}
-                onRefreshEndfield={() => refreshEndfieldNotes(false)}
+                onRefreshEndfield={handleRefreshEndfieldManual}
                 onClaimEndfieldAttendance={handleClaimEndfieldAttendance}
                 nikkeStatus={nikkeStatus}
                 nikkeSyncing={nikkeSyncing}
                 onConnectNikke={handleConnectNikke}
                 onDisconnectNikke={handleDisconnectNikke}
-                onRefreshNikke={() => refreshNikkeNotes(false)}
+                onRefreshNikke={handleRefreshNikkeManual}
                 morimensStatus={morimensStatus}
                 morimensSyncing={morimensSyncing}
                 onConnectMorimens={handleConnectMorimens}
                 onDisconnectMorimens={handleDisconnectMorimens}
-                onRefreshMorimens={() => refreshMorimensProfile(false)}
+                onRefreshMorimens={handleRefreshMorimensManual}
+                wuwaStatus={wuwaStatus}
+                wuwaSyncing={wuwaSyncing}
+                onWuwaStatusChange={handleWuwaStatusChange}
+                onDisconnectWuwa={handleDisconnectWuwa}
+                onSyncWuwa={handleSyncWuwaManual}
                 arknightsStatus={arknightsStatus}
                 arknightsSyncing={arknightsSyncing}
                 onSendArknightsCode={handleSendArknightsCode}
                 onVerifyArknightsCode={handleVerifyArknightsCode}
                 onSaveArknightsToken={handleSaveArknightsToken}
                 onDisconnectArknights={handleDisconnectArknights}
-                onRefreshArknights={() => refreshArknightsNotes(false)}
+                onRefreshArknights={handleRefreshArknightsManual}
                 onScheduleUpdated={setSchedule}
                 onRefreshScan={() => {
                   refreshData();
@@ -3904,77 +4552,37 @@ export default function App() {
         </div>
       )}
 
-      {/* Sidebar Game Hover Card */}
-      {onboarded && hoveredGame && (
-        <GameHoverCard
-          hovered={hoveredGame}
-          sidebarOpen={sidebarOpen}
-          probe={
-            hoveredGame.kind === "active"
-              ? scan?.games.find((g) => g.id === hoveredGame.id)
-              : undefined
-          }
-          latestRun={
-            hoveredGame.kind === "active"
-              ? latestRunByGame[hoveredGame.id]
-              : undefined
-          }
-          updateInfo={
-            hoveredGame.kind === "active"
-              ? updates?.find((u) => u.id === hoveredGame.id)
-              : undefined
-          }
-          hoyolabNotes={hoyolabNotes}
-          endfieldNotes={endfieldNotes}
-          nikkeNotes={nikkeNotes}
-          morimensProfile={morimensProfile}
-          arknightsNotes={arknightsNotes}
-          runtime={
-            hoveredGame.kind === "active"
-              ? liveGameRuntime[hoveredGame.id]
-              : undefined
-          }
-          isRunning={
-            hoveredGame.kind === "active" &&
-            (activeRunGame === hoveredGame.id || activeRunGame === "All")
-          }
-          todayStatus={
-            hoveredGame.kind === "active"
-              ? todayStatusByGame[hoveredGame.id]
-              : undefined
-          }
-        />
-      )}
-
       {/* Ctrl+K Command Palette */}
-      {onboarded && (
-        <CommandPalette
-          open={cmdOpen}
-          onOpenChange={setCmdOpen}
-          enabledGames={enabledGames}
-          routines={routines}
-          activeRunGame={activeRunGame}
-          onNavigate={setPage}
-          onRun={handleRun}
-          onRunRoutine={handleRunRoutine}
-          onStop={handleStop}
-          onCleanup={handleCleanup}
-          onOpenFolder={handleOpenFolder}
-          onReplayOnboarding={handleReplayOnboarding}
-        />
+      {onboarded && cmdOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={cmdOpen}
+            onOpenChange={setCmdOpen}
+            enabledGames={enabledGames}
+            routines={routines}
+            activeRunGame={activeRunGame}
+            onNavigate={setPage}
+            onRun={handleRun}
+            onRunRoutine={handleRunRoutine}
+            onStop={handleStop}
+            onCleanup={handleCleanup}
+            onOpenFolder={handleOpenFolder}
+            onReplayOnboarding={handleReplayOnboarding}
+          />
+        </Suspense>
       )}
 
       {/* Log Viewer Modal */}
       {logModal && (
-        <LogViewerModal
-          title={logModal.title}
-          path={logModal.path}
-          content={logModal.content}
-          loading={logModal.loading}
-          copied={copiedLog}
-          onCopy={handleCopyLog}
-          onClose={() => setLogModal(null)}
-        />
+        <Suspense fallback={null}>
+          <LogViewerModal
+            title={logModal.title}
+            path={logModal.path}
+            content={logModal.content}
+            loading={logModal.loading}
+            onClose={() => setLogModal(null)}
+          />
+        </Suspense>
       )}
 
       {/* Global In-House Tooltip Layer */}
@@ -3994,8 +4602,8 @@ export default function App() {
             refreshData();
             toast.message("Refreshed dashboard data");
           }}
-          onOpenCommandPalette={() => setCmdOpen(true)}
-          onOpenRoutines={() => setPage("routines")}
+          onOpenCommandPalette={handleOpenCommandPalette}
+          onOpenRoutines={handleOpenRoutines}
           onRunDefault={handleRunDefaultRoutine}
           onStop={handleStop}
           onToggleSidebar={handleToggleSidebar}
@@ -4010,21 +4618,19 @@ export default function App() {
       )}
 
       {/* Live Run Console Slide-over Drawer (Titlebar running pill) */}
-      <LiveRunDrawer
-        open={liveRunDrawerOpen}
-        activeRunGame={activeRunGame}
-        activeRoutine={
-          activeRoutineId
-            ? routines.find((r) => r.id === activeRoutineId) ?? null
-            : null
-        }
-        liveNodeStates={liveNodeStates}
-        logs={logs}
-        peekingScreen={peekingScreen}
-        onPeekScreen={handlePeekScreen}
-        onStop={handleStop}
-        onClose={() => setLiveRunDrawerOpen(false)}
-      />
+      {liveRunDrawerOpen && (
+        <Suspense fallback={null}>
+          <LiveRunDrawer
+            open={liveRunDrawerOpen}
+            activeRunGame={activeRunGame}
+            activeRoutine={activeRoutineDoc}
+            peekingScreen={peekingScreen}
+            onPeekScreen={handlePeekScreen}
+            onStop={handleStop}
+            onClose={() => setLiveRunDrawerOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {/* Slide-over Notification Tray */}
       <NotificationTray
@@ -4038,46 +4644,56 @@ export default function App() {
       />
 
       {/* Editable Keyboard Shortcuts Modal */}
-      <ShortcutsModal
-        open={shortcutsOpen}
-        shortcuts={shortcuts}
-        onChangeShortcut={handleChangeShortcut}
-        onResetDefaults={handleResetShortcuts}
-        onClose={() => setShortcutsOpen(false)}
-      />
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <ShortcutsModal
+            open={shortcutsOpen}
+            shortcuts={shortcuts}
+            onChangeShortcut={handleChangeShortcut}
+            onResetDefaults={handleResetShortcuts}
+            onClose={() => setShortcutsOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {/* 30-second Cancelable Power Countdown Modal (Sleep / Shutdown) */}
-      <PowerCountdownModal
-        event={powerCountdown}
-        onDismiss={() => setPowerCountdown(null)}
-      />
+      {powerCountdown?.active && (
+        <Suspense fallback={null}>
+          <PowerCountdownModal
+            event={powerCountdown}
+            onDismiss={() => setPowerCountdown(null)}
+          />
+        </Suspense>
+      )}
 
       {/* Screenshot Lightbox Modal */}
       {lightbox && (
-        <ImageLightbox
-          src={lightbox.src}
-          label={lightbox.label}
-          filePath={lightbox.filePath}
-          items={lightbox.items}
-          initialIndex={lightbox.initialIndex}
-          onRefreshLive={
-            lightbox.isLiveScreen
-              ? async () => {
-                  try {
-                    return await captureDesktopScreenBase64();
-                  } catch (err) {
-                    toast.error(
-                      typeof err === "string"
-                        ? err
-                        : "Could not refresh PC screen"
-                    );
-                    return null;
+        <Suspense fallback={null}>
+          <ImageLightbox
+            src={lightbox.src}
+            label={lightbox.label}
+            filePath={lightbox.filePath}
+            items={lightbox.items}
+            initialIndex={lightbox.initialIndex}
+            onRefreshLive={
+              lightbox.isLiveScreen
+                ? async () => {
+                    try {
+                      return await captureDesktopScreenBase64();
+                    } catch (err) {
+                      toast.error(
+                        typeof err === "string"
+                          ? err
+                          : "Could not refresh PC screen"
+                      );
+                      return null;
+                    }
                   }
-                }
-              : undefined
-          }
-          onClose={() => setLightbox(null)}
-        />
+                : undefined
+            }
+            onClose={() => setLightbox(null)}
+          />
+        </Suspense>
       )}
 
       {/* Cold-launch boot veil (brief Halcyon orbital pulse dissolving into the dashboard) */}

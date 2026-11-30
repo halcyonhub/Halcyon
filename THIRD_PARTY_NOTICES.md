@@ -17,9 +17,8 @@ Halcyon **does not** bundle or redistribute the source code of these automation 
 | **MAA** (`MaaAssistantArknights`) | Arknights | **AGPL-3.0** | [MaaAssistantArknights/MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights) |
 | **NIKKEAutoScript** (`NKAS`) | Goddess of Victory: NIKKE | **GPL-3.0** | [megumiss/NIKKEAutoScript](https://github.com/megumiss/NIKKEAutoScript) |
 | **MaaFramework** *(underlying framework)* | Arknights / Endfield ecosystem | **LGPL-3.0** | [MaaXYZ/MaaFramework](https://github.com/MaaXYZ/MaaFramework) |
-| **ok-wuthering-waves** *(roadmap)* | Wuthering Waves | **GPL-3.0** | [ok-oldking/ok-wuthering-waves](https://github.com/ok-oldking/ok-wuthering-waves) |
 
-*(Note: **Morimens** is supported as a direct game launcher and profile companion only — no automation bot is integrated.)*
+*(Note: **Morimens** and planned **Wuthering Waves** support are direct game launcher and read-only profile/tracking companions only — no automation bots are integrated.)*
 
 ### Community Data Feeds & Asset Repositories
 - **HoYoverse Profile Enrichment & Namecards:** [Enka.Network](https://enka.network) and [EnkaNetwork/API-docs](https://github.com/EnkaNetwork/API-docs) *(Genshin Impact, Honkai: Star Rail, and Zenless Zone Zero)*
@@ -38,6 +37,7 @@ Halcyon **does not** bundle or redistribute the source code of these automation 
 - **[base64](https://crates.io/crates/base64)** — MIT / Apache-2.0
 - **[md5](https://crates.io/crates/md5)** — MIT / Apache-2.0
 - **[open](https://crates.io/crates/open)** — MIT
+- **[ureq](https://crates.io/crates/ureq)** — MIT / Apache-2.0
 - **Transitive MPL-2.0 crates** (via Tauri): `cssparser`, `cssparser-macros`, `selectors`, `dtoa-short`, `option-ext` — [MPL-2.0](https://www.mozilla.org/en-US/MPL/2.0/) (unmodified)
 
 ### Frontend (TypeScript / React)
@@ -46,8 +46,7 @@ Halcyon **does not** bundle or redistribute the source code of these automation 
 - **[Tauri JS API](https://tauri.app)** (`@tauri-apps/api`, `@tauri-apps/plugin-opener`) — MIT / Apache-2.0
 - **[Tailwind CSS v4](https://tailwindcss.com)** (`tailwindcss`, `@tailwindcss/vite`) — MIT *(build-time CSS bundler uses `lightningcss`, MPL-2.0)*
 - **[React Flow (`@xyflow/react`)](https://reactflow.dev)** — MIT
-- **[Lucide Icons (`lucide-react`)](https://lucide.dev)** — ISC
-- **[Tabler Icons (`@tabler/icons-react`)](https://tabler.io/icons)** — MIT
+- **[Hugeicons (`@hugeicons/react`, `@hugeicons/core-free-icons`)](https://hugeicons.com)** — MIT
 - **[Sonner](https://sonner.emilkowal.ski)** — MIT
 - **[cmdk](https://cmdk.paco.me)** — MIT
 - **[class-variance-authority](https://cva.style)** — Apache-2.0

@@ -3,28 +3,15 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const HOYOLAB_OS_SALT: &str = "6s25p5ox5y14umn1p61aqyyvbvvl3lrt";
 const USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 
-fn hidden_cmd(program: &str) -> Command {
-    let mut cmd = Command::new(program);
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
-}
+static DS_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 fn storage_path() -> PathBuf {
     let base = std::env::var("APPDATA")
@@ -151,8 +138,11 @@ fn generate_ds() -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     let t = now.as_secs();
-    // Deterministic-free 6-char lowercase alphanumeric salt
-    let mut seed = now.as_nanos() as u64 ^ (t.wrapping_mul(6364136223846793005));
+    let seq = DS_COUNTER.fetch_add(1, Ordering::Relaxed);
+    // Mix monotonic counter with nanosecond clock so concurrent same-second calls never collide
+    let mut seed = (now.as_nanos() as u64)
+        ^ t.wrapping_mul(6364136223846793005)
+        ^ seq.wrapping_mul(0x9E3779B97F4A7C15);
     const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let mut r = String::with_capacity(6);
     for _ in 0..6 {
@@ -167,41 +157,31 @@ fn generate_ds() -> String {
     format!("{t},{r},{digest}")
 }
 
-fn hoyo_get(url: &str, cookie: &str) -> Result<Value, String> {
+fn hoyo_get_with_code(url: &str, cookie: &str) -> Result<Value, (Option<i64>, String)> {
+    let _permit = crate::http_client::acquire_hoyolab_slot();
     let ds = generate_ds();
-    let out = hidden_cmd("curl.exe")
-        .args([
-            "-sSL",
-            "--max-time",
-            "8",
-            "-H",
-            &format!("Cookie: {cookie}"),
-            "-H",
-            &format!("DS: {ds}"),
-            "-H",
-            "x-rpc-app_version: 1.5.0",
-            "-H",
-            "x-rpc-client_type: 5",
-            "-H",
-            "x-rpc-language: en-us",
-            "-H",
-            &format!("User-Agent: {USER_AGENT}"),
-            "-H",
-            "Referer: https://act.hoyolab.com/",
-            "-H",
-            "Origin: https://act.hoyolab.com",
-            url,
-        ])
-        .output()
-        .map_err(|e| format!("Failed to reach HoYoLAB: {e}"))?;
+    let resp = crate::http_client::get(
+        url,
+        &[
+            ("Cookie", cookie),
+            ("DS", &ds),
+            ("x-rpc-app_version", "1.5.0"),
+            ("x-rpc-client_type", "5"),
+            ("x-rpc-language", "en-us"),
+            ("User-Agent", USER_AGENT),
+            ("Referer", "https://act.hoyolab.com/"),
+            ("Origin", "https://act.hoyolab.com"),
+        ],
+        8,
+    )
+    .map_err(|e| (None, format!("Failed to reach HoYoLAB: {e}")))?;
 
-    if !out.status.success() {
-        return Err("HoYoLAB request failed".to_string());
+    if !resp.is_success() {
+        return Err((None, format!("HoYoLAB request failed (HTTP {})", resp.status)));
     }
 
-    let text = String::from_utf8_lossy(&out.stdout);
-    let parsed: Value = serde_json::from_str(text.trim())
-        .map_err(|e| format!("Invalid response from HoYoLAB: {e}"))?;
+    let mut parsed: Value = serde_json::from_slice(&resp.body)
+        .map_err(|e| (None, format!("Invalid response from HoYoLAB: {e}")))?;
 
     let retcode = parsed.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-1);
     if retcode != 0 {
@@ -210,15 +190,25 @@ fn hoyo_get(url: &str, cookie: &str) -> Result<Value, String> {
             .and_then(|v| v.as_str())
             .unwrap_or("HoYoLAB API error");
         if retcode == 1034 {
-            return Err("HoYoLAB triggered a CAPTCHA verification check — try again later.".to_string());
+            return Err((
+                Some(retcode),
+                "HoYoLAB triggered a CAPTCHA verification check — try again later.".to_string(),
+            ));
         }
         if retcode == 10001 || retcode == -100 {
-            return Err("HoYoLAB cookie expired or invalid. Please reconnect in Settings.".to_string());
+            return Err((
+                Some(retcode),
+                "HoYoLAB cookie expired or invalid. Please reconnect in Settings.".to_string(),
+            ));
         }
-        return Err(format!("HoYoLAB error ({retcode}): {msg}"));
+        return Err((Some(retcode), format!("HoYoLAB error ({retcode}): {msg}")));
     }
 
-    Ok(parsed.get("data").cloned().unwrap_or(Value::Null))
+    Ok(parsed.get_mut("data").map(Value::take).unwrap_or(Value::Null))
+}
+
+fn hoyo_get(url: &str, cookie: &str) -> Result<Value, String> {
+    hoyo_get_with_code(url, cookie).map_err(|(_, msg)| msg)
 }
 
 fn load_stored() -> Option<StoredHoyolab> {
@@ -411,13 +401,9 @@ pub fn save_hoyolab_cookie_sync(cookie: String) -> Result<HoyolabStatus, String>
         selected_uids: selected_uids.clone(),
     };
     let path = storage_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create config directory: {e}"))?;
-    }
     let json_str = serde_json::to_string_pretty(&stored)
         .map_err(|e| format!("Failed to serialize HoYoLAB config: {e}"))?;
-    fs::write(&path, json_str)
+    crate::http_client::atomic_write(&path, json_str.as_bytes())
         .map_err(|e| format!("Failed to save HoYoLAB credentials: {e}"))?;
 
     Ok(HoyolabStatus {
@@ -446,7 +432,7 @@ pub fn set_hoyolab_account_sync(game: String, uid: String) -> Result<HoyolabStat
     let path = storage_path();
     let json_str = serde_json::to_string_pretty(&stored)
         .map_err(|e| format!("Failed to serialize HoYoLAB config: {e}"))?;
-    fs::write(&path, json_str)
+    crate::http_client::atomic_write(&path, json_str.as_bytes())
         .map_err(|e| format!("Failed to save selected account: {e}"))?;
 
     Ok(HoyolabStatus {
@@ -513,21 +499,25 @@ pub fn fetch_hoyolab_notes_sync() -> HoyolabNotesResponse {
         };
     };
 
-    let gi_acc = resolve_account(&stored, "GenshinImpact").cloned();
-    let hsr_acc = resolve_account(&stored, "StarRail").cloned();
-    let zzz_acc = resolve_account(&stored, "ZenlessZoneZero").cloned();
+    let gi_acc = resolve_account(&stored, "GenshinImpact");
+    let hsr_acc = resolve_account(&stored, "StarRail");
+    let zzz_acc = resolve_account(&stored, "ZenlessZoneZero");
+    let cookie = stored.cookie.as_str();
 
-    let c1 = stored.cookie.clone();
-    let c2 = stored.cookie.clone();
-    let c3 = stored.cookie.clone();
-
-    let h_gi = thread::spawn(move || gi_acc.map(|a| fetch_genshin_note(&c1, &a)));
-    let h_hsr = thread::spawn(move || hsr_acc.map(|a| fetch_hsr_note(&c2, &a)));
-    let h_zzz = thread::spawn(move || zzz_acc.map(|a| fetch_zzz_note(&c3, &a)));
+    let (gi_res, hsr_res, zzz_res) = thread::scope(|s| {
+        let h_gi = gi_acc.map(|acc| s.spawn(move || fetch_genshin_note(cookie, acc)));
+        let h_hsr = hsr_acc.map(|acc| s.spawn(move || fetch_hsr_note(cookie, acc)));
+        let h_zzz = zzz_acc.map(|acc| s.spawn(move || fetch_zzz_note(cookie, acc)));
+        (
+            h_gi.and_then(|h| h.join().ok()),
+            h_hsr.and_then(|h| h.join().ok()),
+            h_zzz.and_then(|h| h.join().ok()),
+        )
+    });
 
     let mut first_err: Option<String> = None;
 
-    let genshin = match h_gi.join().ok().flatten() {
+    let genshin = match gi_res {
         Some(Ok(n)) => Some(n),
         Some(Err(e)) => {
             first_err.get_or_insert(e);
@@ -535,7 +525,7 @@ pub fn fetch_hoyolab_notes_sync() -> HoyolabNotesResponse {
         }
         None => None,
     };
-    let star_rail = match h_hsr.join().ok().flatten() {
+    let star_rail = match hsr_res {
         Some(Ok(n)) => Some(n),
         Some(Err(e)) => {
             first_err.get_or_insert(e);
@@ -543,7 +533,7 @@ pub fn fetch_hoyolab_notes_sync() -> HoyolabNotesResponse {
         }
         None => None,
     };
-    let zzz = match h_zzz.join().ok().flatten() {
+    let zzz = match zzz_res {
         Some(Ok(n)) => Some(n),
         Some(Err(e)) => {
             first_err.get_or_insert(e);
@@ -624,39 +614,32 @@ fn curl_hoyolab_checkin(
     signgame: Option<&str>,
     body: Option<&str>,
 ) -> Result<Value, String> {
-    let mut cmd = hidden_cmd("curl.exe");
-    cmd.args([
-        "-sS",
-        "--max-time",
-        "12",
-        "-X",
-        method,
-        "-H",
-        &format!("Cookie: {cookie}"),
-        "-H",
-        &format!("User-Agent: {USER_AGENT}"),
-        "-H",
-        "Origin: https://act.hoyolab.com",
-        "-H",
-        "Referer: https://act.hoyolab.com/",
-        "-H",
-        "Accept: application/json, text/plain, */*",
-    ]);
+    let _permit = crate::http_client::acquire_hoyolab_slot();
+    let mut headers: Vec<(&str, &str)> = vec![
+        ("Cookie", cookie),
+        ("User-Agent", USER_AGENT),
+        ("Origin", "https://act.hoyolab.com"),
+        ("Referer", "https://act.hoyolab.com/"),
+        ("Accept", "application/json, text/plain, */*"),
+    ];
     if let Some(sg) = signgame {
-        cmd.args(["-H", &format!("x-rpc-signgame: {sg}")]);
+        headers.push(("x-rpc-signgame", sg));
     }
-    if let Some(b) = body {
-        cmd.args(["-H", "Content-Type: application/json", "--data-raw", b]);
-    }
-    cmd.arg(url);
 
-    let out = cmd
-        .output()
-        .map_err(|e| format!("Failed to reach HoYoLAB check-in: {e}"))?;
-    if !out.status.success() {
-        return Err("HoYoLAB check-in request failed".to_string());
+    let resp = match (method, body) {
+        ("POST", Some(b)) => crate::http_client::post_json(url, &headers, b, 12),
+        ("POST", None) => crate::http_client::post_empty(url, &headers, 12),
+        _ => crate::http_client::get(url, &headers, 12),
     }
-    serde_json::from_slice(&out.stdout)
+    .map_err(|e| format!("Failed to reach HoYoLAB check-in: {e}"))?;
+
+    if !resp.is_success() {
+        return Err(format!(
+            "HoYoLAB check-in request failed (HTTP {})",
+            resp.status
+        ));
+    }
+    serde_json::from_slice(&resp.body)
         .map_err(|e| format!("Invalid HoYoLAB check-in response: {e}"))
 }
 
@@ -686,38 +669,25 @@ pub fn get_hoyolab_checkin_status_sync() -> HoyolabCheckinStatus {
     let has_gi = resolve_account(&stored, "GenshinImpact").is_some();
     let has_hsr = resolve_account(&stored, "StarRail").is_some();
     let has_zzz = resolve_account(&stored, "ZenlessZoneZero").is_some();
+    let cookie = stored.cookie.as_str();
 
-    let c1 = stored.cookie.clone();
-    let c2 = stored.cookie.clone();
-    let c3 = stored.cookie.clone();
-
-    let h1 = thread::spawn(move || {
-        if has_gi {
-            query_game_checkin_sync(&c1, "GenshinImpact")
-        } else {
-            None
-        }
-    });
-    let h2 = thread::spawn(move || {
-        if has_hsr {
-            query_game_checkin_sync(&c2, "StarRail")
-        } else {
-            None
-        }
-    });
-    let h3 = thread::spawn(move || {
-        if has_zzz {
-            query_game_checkin_sync(&c3, "ZenlessZoneZero")
-        } else {
-            None
-        }
+    let (genshin, star_rail, zzz) = thread::scope(|s| {
+        let h1 = has_gi.then(|| s.spawn(move || query_game_checkin_sync(cookie, "GenshinImpact")));
+        let h2 = has_hsr.then(|| s.spawn(move || query_game_checkin_sync(cookie, "StarRail")));
+        let h3 =
+            has_zzz.then(|| s.spawn(move || query_game_checkin_sync(cookie, "ZenlessZoneZero")));
+        (
+            h1.and_then(|h| h.join().ok().flatten()),
+            h2.and_then(|h| h.join().ok().flatten()),
+            h3.and_then(|h| h.join().ok().flatten()),
+        )
     });
 
     HoyolabCheckinStatus {
         connected: true,
-        genshin: h1.join().ok().flatten(),
-        star_rail: h2.join().ok().flatten(),
-        zzz: h3.join().ok().flatten(),
+        genshin,
+        star_rail,
+        zzz,
     }
 }
 
@@ -838,15 +808,35 @@ fn region_utc_offset(region: &str) -> i64 {
 }
 
 fn fetch_genshin_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeEntry> {
-    let mut modes = Vec::new();
     let tz = region_utc_offset(&acc.region);
-
-    // 1. Spiral Abyss
     let abyss_url = format!(
         "https://bbs-api-os.hoyolab.com/game_record/genshin/api/spiralAbyss?schedule_type=1&server={}&role_id={}",
         acc.region, acc.uid
     );
-    if let Ok(d) = hoyo_get(&abyss_url, cookie) {
+    let theater_url = format!(
+        "https://bbs-api-os.hoyolab.com/game_record/genshin/api/role_combat?server={}&role_id={}&need_detail=false",
+        acc.region, acc.uid
+    );
+    let hard_url = format!(
+        "https://bbs-api-os.hoyolab.com/game_record/genshin/api/hard_challenge?server={}&role_id={}&need_detail=false",
+        acc.region, acc.uid
+    );
+
+    let (abyss_res, theater_res, hard_res) = thread::scope(|s| {
+        let h1 = s.spawn(|| hoyo_get(&abyss_url, cookie));
+        let h2 = s.spawn(|| hoyo_get(&theater_url, cookie));
+        let h3 = s.spawn(|| hoyo_get(&hard_url, cookie));
+        (
+            h1.join().ok().and_then(Result::ok),
+            h2.join().ok().and_then(Result::ok),
+            h3.join().ok().and_then(Result::ok),
+        )
+    });
+
+    let mut modes = Vec::with_capacity(3);
+
+    // 1. Spiral Abyss
+    if let Some(d) = abyss_res {
         let stars = parse_i32(&d, "total_star");
         let max_floor = d
             .get("max_floor")
@@ -872,11 +862,7 @@ fn fetch_genshin_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeE
     }
 
     // 2. Imaginarium Theater
-    let theater_url = format!(
-        "https://bbs-api-os.hoyolab.com/game_record/genshin/api/role_combat?server={}&role_id={}&need_detail=false",
-        acc.region, acc.uid
-    );
-    if let Ok(d) = hoyo_get(&theater_url, cookie) {
+    if let Some(d) = theater_res {
         if let Some(cur) = d.get("data").and_then(|v| v.as_array()).and_then(|a| a.first()) {
             let stat = cur.get("stat").unwrap_or(&Value::Null);
             let sched = cur.get("schedule").unwrap_or(&Value::Null);
@@ -937,11 +923,7 @@ fn fetch_genshin_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeE
     }
 
     // 3. Stygian Onslaught (hard_challenge)
-    let hard_url = format!(
-        "https://bbs-api-os.hoyolab.com/game_record/genshin/api/hard_challenge?server={}&role_id={}&need_detail=false",
-        acc.region, acc.uid
-    );
-    if let Ok(d) = hoyo_get(&hard_url, cookie) {
+    if let Some(d) = hard_res {
         if let Some(cur) = d.get("data").and_then(|v| v.as_array()).and_then(|a| a.first()) {
             let sched = cur.get("schedule").unwrap_or(&Value::Null);
             let end_time = parse_hoyo_timestamp(
@@ -991,7 +973,6 @@ fn fetch_genshin_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeE
 }
 
 fn fetch_hsr_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeEntry> {
-    let mut modes = Vec::new();
     let tz = region_utc_offset(&acc.region);
 
     let endpoints = [
@@ -1015,12 +996,26 @@ fn fetch_hsr_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeEntry
         ),
     ];
 
-    for (id, name, base, max_stars) in endpoints {
-        let url = format!(
-            "{base}?schedule_type=1&server={}&role_id={}&need_all=true",
-            acc.region, acc.uid
-        );
-        if let Ok(d) = hoyo_get(&url, cookie) {
+    let results: Vec<(&str, &str, i32, Option<Value>)> = thread::scope(|s| {
+        let handles: Vec<_> = endpoints
+            .into_iter()
+            .map(|(id, name, base, max_stars)| {
+                let url = format!(
+                    "{base}?schedule_type=1&server={}&role_id={}&need_all=true",
+                    acc.region, acc.uid
+                );
+                s.spawn(move || (id, name, max_stars, hoyo_get(&url, cookie).ok()))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .collect()
+    });
+
+    let mut modes = Vec::with_capacity(results.len());
+    for (id, name, max_stars, res) in results {
+        if let Some(d) = res {
             let stars = parse_i32(&d, "star_num");
             let max_floor = d
                 .get("max_floor")
@@ -1058,10 +1053,8 @@ fn fetch_hsr_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeEntry
 }
 
 fn fetch_zzz_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeEntry> {
-    let mut modes = Vec::new();
     let tz = region_utc_offset(&acc.region);
 
-    // 1. Shiyu Defense (uses server + role_id)
     let shiyu_v2 = format!(
         "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/hadal_info_v2?schedule_type=1&server={}&role_id={}",
         acc.region, acc.uid
@@ -1070,8 +1063,28 @@ fn fetch_zzz_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeEntry
         "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/challenge?schedule_type=1&server={}&role_id={}",
         acc.region, acc.uid
     );
-    let shiyu_data = hoyo_get(&shiyu_v2, cookie).or_else(|_| hoyo_get(&shiyu_v1, cookie));
-    if let Ok(d) = shiyu_data {
+    let da_url = format!(
+        "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/mem_detail?schedule_type=1&uid={}&region={}",
+        acc.uid, acc.region
+    );
+
+    let (shiyu_data, da_data) = thread::scope(|s| {
+        let h_shiyu = s.spawn(|| match hoyo_get_with_code(&shiyu_v2, cookie) {
+            Ok(v) => Some(v),
+            Err((Some(1034 | 10001 | -100), _)) => None,
+            Err(_) => hoyo_get(&shiyu_v1, cookie).ok(),
+        });
+        let h_da = s.spawn(|| hoyo_get(&da_url, cookie).ok());
+        (
+            h_shiyu.join().ok().flatten(),
+            h_da.join().ok().flatten(),
+        )
+    });
+
+    let mut modes = Vec::with_capacity(2);
+
+    // 1. Shiyu Defense (uses server + role_id)
+    if let Some(d) = shiyu_data {
         let end_time = parse_hoyo_timestamp(
             d.get("hadal_end_time")
                 .or_else(|| d.get("end_time"))
@@ -1123,11 +1136,7 @@ fn fetch_zzz_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeEntry
     }
 
     // 2. Deadly Assault (uses uid + region)
-    let da_url = format!(
-        "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/mem_detail?schedule_type=1&uid={}&region={}",
-        acc.uid, acc.region
-    );
-    if let Ok(d) = hoyo_get(&da_url, cookie) {
+    if let Some(d) = da_data {
         let total_star = parse_i32(&d, "total_star");
         let total_score = parse_i64(&d, "total_score");
         let end_time = parse_hoyo_timestamp(
@@ -1163,29 +1172,26 @@ pub fn fetch_hoyolab_endgame_sync() -> EndgameSummaryResponse {
         };
     };
 
-    let cookie = stored.cookie.clone();
-    let gi = resolve_account(&stored, "GenshinImpact").cloned();
-    let hsr = resolve_account(&stored, "StarRail").cloned();
-    let zzz = resolve_account(&stored, "ZenlessZoneZero").cloned();
+    let cookie = stored.cookie.as_str();
+    let gi = resolve_account(&stored, "GenshinImpact");
+    let hsr = resolve_account(&stored, "StarRail");
+    let zzz = resolve_account(&stored, "ZenlessZoneZero");
 
-    let c1 = cookie.clone();
-    let h1 = thread::spawn(move || {
-        gi.map(|a| fetch_genshin_endgame(&c1, &a))
-            .unwrap_or_default()
-    });
-    let c2 = cookie.clone();
-    let h2 = thread::spawn(move || {
-        hsr.map(|a| fetch_hsr_endgame(&c2, &a)).unwrap_or_default()
-    });
-    let c3 = cookie;
-    let h3 = thread::spawn(move || {
-        zzz.map(|a| fetch_zzz_endgame(&c3, &a)).unwrap_or_default()
+    let (gi_modes, hsr_modes, zzz_modes) = thread::scope(|s| {
+        let h1 = gi.map(|a| s.spawn(move || fetch_genshin_endgame(cookie, a)));
+        let h2 = hsr.map(|a| s.spawn(move || fetch_hsr_endgame(cookie, a)));
+        let h3 = zzz.map(|a| s.spawn(move || fetch_zzz_endgame(cookie, a)));
+        (
+            h1.and_then(|h| h.join().ok()).unwrap_or_default(),
+            h2.and_then(|h| h.join().ok()).unwrap_or_default(),
+            h3.and_then(|h| h.join().ok()).unwrap_or_default(),
+        )
     });
 
-    let mut modes = Vec::new();
-    modes.extend(h1.join().unwrap_or_default());
-    modes.extend(h2.join().unwrap_or_default());
-    modes.extend(h3.join().unwrap_or_default());
+    let mut modes = Vec::with_capacity(gi_modes.len() + hsr_modes.len() + zzz_modes.len());
+    modes.extend(gi_modes);
+    modes.extend(hsr_modes);
+    modes.extend(zzz_modes);
 
     EndgameSummaryResponse {
         connected: true,
@@ -1216,22 +1222,13 @@ pub struct RedeemCodeResult {
 
 fn fetch_codes_for_game(api_slug: &str, game_id: &str) -> Vec<RedeemCodeEntry> {
     let url = format!("https://hoyo-codes.seria.moe/codes?game={api_slug}");
-    let out = hidden_cmd("curl.exe")
-        .args([
-            "-sSL",
-            "--max-time",
-            "8",
-            "-H",
-            &format!("User-Agent: {USER_AGENT}"),
-            &url,
-        ])
-        .output();
-    let Ok(o) = out else { return Vec::new() };
-    if !o.status.success() {
+    let Ok(resp) = crate::http_client::get(&url, &[("User-Agent", USER_AGENT)], 8) else {
+        return Vec::new();
+    };
+    if !resp.is_success() {
         return Vec::new();
     }
-    let raw = String::from_utf8_lossy(&o.stdout);
-    let Ok(parsed) = serde_json::from_str::<Value>(raw.trim()) else {
+    let Ok(parsed) = serde_json::from_slice::<Value>(&resp.body) else {
         return Vec::new();
     };
     let Some(arr) = parsed.get("codes").and_then(|v| v.as_array()) else {
@@ -1303,26 +1300,20 @@ pub fn redeem_hoyolab_code_sync(game: String, code: String) -> Result<RedeemCode
         _ => return Err(format!("Code redemption is not supported for {game}")),
     };
 
-    let out = hidden_cmd("curl.exe")
-        .args([
-            "-sSL",
-            "--max-time",
-            "10",
-            "-H",
-            &format!("Cookie: {}", stored.cookie),
-            "-H",
-            &format!("User-Agent: {USER_AGENT}"),
-            "-H",
-            "Referer: https://act.hoyolab.com/",
-            "-H",
-            "Origin: https://act.hoyolab.com",
-            &url,
-        ])
-        .output()
-        .map_err(|e| format!("Failed to reach HoYoLAB redeem API: {e}"))?;
+    let _permit = crate::http_client::acquire_hoyolab_slot();
+    let resp = crate::http_client::get(
+        &url,
+        &[
+            ("Cookie", &stored.cookie),
+            ("User-Agent", USER_AGENT),
+            ("Referer", "https://act.hoyolab.com/"),
+            ("Origin", "https://act.hoyolab.com"),
+        ],
+        10,
+    )
+    .map_err(|e| format!("Failed to reach HoYoLAB redeem API: {e}"))?;
 
-    let text = String::from_utf8_lossy(&out.stdout);
-    let parsed: Value = serde_json::from_str(text.trim())
+    let parsed: Value = serde_json::from_slice(&resp.body)
         .map_err(|e| format!("Unexpected response from HoYoLAB redeem API: {e}"))?;
 
     let retcode = parsed.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-1);

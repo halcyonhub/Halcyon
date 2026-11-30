@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { RotateCcw, Save, AlertCircle, FileCode2, ChevronDown } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { RotateCcw, Save, AlertCircle, FileCode2, ChevronDown } from "./icons";
 import { toast } from "sonner";
 import {
   DomainPickerField,
@@ -311,10 +311,18 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
     };
   }, [gameId]);
 
-  const dirty =
-    original !== null &&
-    draft !== null &&
-    JSON.stringify(original) !== JSON.stringify(draft);
+  const originalJson = useMemo(
+    () => (original !== null ? JSON.stringify(original) : null),
+    [original]
+  );
+
+  const dirty = useMemo(
+    () =>
+      originalJson !== null &&
+      draft !== null &&
+      originalJson !== JSON.stringify(draft),
+    [originalJson, draft]
+  );
 
   const handleSave = async () => {
     if (!draft) return;

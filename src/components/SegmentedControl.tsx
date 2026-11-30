@@ -37,26 +37,38 @@ export function SegmentedControl<T extends string>({
     animate: boolean;
   }>({ left: 0, width: 0, animate: false });
 
+  const optionsKey = options
+    .map((o) => `${o.id}:${o.label}:${o.badge ?? ""}`)
+    .join("|");
+
   useLayoutEffect(() => {
     const update = () => {
       const btn = itemRefs.current[value];
       if (!btn) return;
+      const nextLeft = btn.offsetLeft;
+      const nextWidth = btn.offsetWidth;
       const shouldAnimate = hasMeasuredRef.current;
       hasMeasuredRef.current = true;
-      setIndicator({
-        left: btn.offsetLeft,
-        width: btn.offsetWidth,
-        animate: shouldAnimate,
-      });
+      setIndicator((prev) =>
+        prev.left === nextLeft &&
+        prev.width === nextWidth &&
+        prev.animate === shouldAnimate
+          ? prev
+          : {
+              left: nextLeft,
+              width: nextWidth,
+              animate: shouldAnimate,
+            }
+      );
     };
 
     update();
     const el = containerRef.current;
-    if (!el) return;
+    if (!el || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [value, options]);
+  }, [value, optionsKey]);
 
   const isUnderline = variant === "underline";
 

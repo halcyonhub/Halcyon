@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, RotateCcw, SlidersHorizontal } from "lucide-react";
+import { Check, RotateCcw, SlidersHorizontal } from "../icons";
 import { GAMES, cn, type GameId } from "../../lib/utils";
 
 export interface WidgetConfigPopoverProps {
@@ -18,6 +18,7 @@ const GAME_WIDGET_TO_GAME_ID: Record<string, GameId> = {
   game_arknights: "Arknights",
   game_nikke: "Nikke",
   game_morimens: "Morimens",
+  game_wuwa: "WutheringWaves",
 };
 
 const CONFIGURABLE_NON_GAME_WIDGETS = new Set<string>([
@@ -36,7 +37,7 @@ function isAutomatedGameWidget(widgetId: string): boolean {
   if (gameId) {
     return !GAMES[gameId].launcherOnly;
   }
-  return widgetId !== "game_morimens";
+  return widgetId !== "game_morimens" && widgetId !== "game_wuwa";
 }
 
 export function widgetHasConfig(widgetId: string): boolean {

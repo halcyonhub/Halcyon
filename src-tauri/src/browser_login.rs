@@ -1,13 +1,20 @@
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
+use crate::wuwa_api::{WuwaGeetestResult, KURO_GEETEST_CAPTCHA_ID};
+
 const LOGIN_WINDOW_LABEL: &str = "account-login";
+const WUWA_GEETEST_WINDOW_LABEL: &str = "wuwa-geetest";
 const CHROME_UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 
 static ACTIVE_LOGIN_GEN: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_WUWA_GEETEST_GEN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginProvider {
@@ -51,19 +58,12 @@ impl LoginProvider {
             ],
             Self::Skport => &[
                 "https://www.skport.com/",
-                "https://game.skport.com/",
-                "https://skport.com/",
-                "https://zonai.skport.com/",
-                "https://web-api.skport.com/",
                 "https://as.gryphline.com/",
                 "https://user.gryphline.com/",
-                "https://web-api.gryphline.com/",
-                "https://gryphline.com/",
             ],
             Self::Blablalink => &[
                 "https://www.blablalink.com/",
                 "https://api.blablalink.com/",
-                "https://blablalink.com/",
             ],
         }
     }
@@ -144,6 +144,7 @@ impl LoginProvider {
   }
 })();"#,
             Self::Skport => r#"(function(){
+  var storageTimer = null;
   function toHex(str) {
     var out = '';
     for (var i = 0; i < str.length; i++) {
@@ -159,6 +160,10 @@ impl LoginProvider {
     if (tok.length < 16 || tok.length > 256 || /\s/.test(tok)) return;
     var hex = toHex(tok);
     if (!hex) return;
+    if (storageTimer !== null) {
+      clearInterval(storageTimer);
+      storageTimer = null;
+    }
     try {
       document.cookie = '__halcyon_skport_token=' + hex + '; path=/; max-age=300; SameSite=Lax';
     } catch (_) {}
@@ -167,6 +172,11 @@ impl LoginProvider {
         window.top.postMessage({ __halcyonSkportToken: tok }, '*');
       }
     } catch (_) {}
+  }
+  function isAuthTokenUrl(url) {
+    return typeof url === 'string'
+      && url.indexOf('as.gryphline.com') !== -1
+      && (url.indexOf('/user/auth/') !== -1 || url.indexOf('/token') !== -1);
   }
   function inspectUrlAndBody(url, body) {
     if (!url || typeof url !== 'string') return;
@@ -183,9 +193,7 @@ impl LoginProvider {
     } catch (_) {}
   }
   function inspectResponseText(url, text) {
-    if (!url || typeof url !== 'string' || typeof text !== 'string') return;
-    if (url.indexOf('as.gryphline.com') === -1) return;
-    if (url.indexOf('/user/auth/') === -1 && url.indexOf('/token') === -1) return;
+    if (!isAuthTokenUrl(url) || typeof text !== 'string') return;
     try {
       var j = JSON.parse(text);
       if (j && j.data && typeof j.data.token === 'string') {
@@ -211,7 +219,7 @@ impl LoginProvider {
         var url = typeof input === 'string' ? input : (input && input.url) || '';
         inspectUrlAndBody(url, init && init.body);
         var p = origFetch.apply(this, arguments);
-        if (url && url.indexOf('as.gryphline.com') !== -1 && p && typeof p.then === 'function') {
+        if (isAuthTokenUrl(url) && p && typeof p.then === 'function') {
           p.then(function(res) {
             try {
               res.clone().text().then(function(txt) { inspectResponseText(url, txt); }).catch(function(){});
@@ -234,7 +242,7 @@ impl LoginProvider {
     XMLHttpRequest.prototype.send = function(body) {
       var url = this.__halcyonUrl || '';
       inspectUrlAndBody(url, body);
-      if (url.indexOf('as.gryphline.com') !== -1) {
+      if (isAuthTokenUrl(url)) {
         this.addEventListener('load', function() {
           try { inspectResponseText(url, this.responseText); } catch (_) {}
         });
@@ -260,7 +268,7 @@ impl LoginProvider {
       }
     } catch (_) {}
   }
-  setInterval(scanStorage, 1000);
+  storageTimer = setInterval(scanStorage, 1000);
 
   // Auto-open SKPort's login dialog on the main skport.com page
   if (window !== window.top) return;
@@ -504,24 +512,22 @@ fn clean_cookie_value(raw: &str) -> String {
 pub fn cancel_account_login_impl(app: &AppHandle) {
     ACTIVE_LOGIN_GEN.fetch_add(1, Ordering::SeqCst);
     if let Some(win) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
-        let _ = win.close();
+        let _ = win.destroy();
     }
 }
 
 fn collect_provider_cookies(
     win: &tauri::WebviewWindow,
-    provider: LoginProvider,
+    cookie_urls: &[Url],
 ) -> BTreeMap<String, String> {
     let mut merged = BTreeMap::new();
-    for raw_url in provider.cookie_urls() {
-        if let Ok(url) = Url::parse(raw_url) {
-            if let Ok(list) = win.cookies_for_url(url) {
-                for c in list {
-                    let name = c.name().trim().to_string();
-                    let val = c.value().trim().to_string();
-                    if !name.is_empty() && !val.is_empty() {
-                        merged.insert(name, val);
-                    }
+    for url in cookie_urls {
+        if let Ok(list) = win.cookies_for_url(url.clone()) {
+            for c in list {
+                let name = c.name().trim().to_string();
+                let val = c.value().trim().to_string();
+                if !name.is_empty() && !val.is_empty() {
+                    merged.insert(name, val);
                 }
             }
         }
@@ -533,9 +539,9 @@ pub fn open_account_login_blocking(app: AppHandle, provider_str: String) -> Resu
     let provider = LoginProvider::parse(&provider_str)?;
     let my_gen = ACTIVE_LOGIN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
 
-    // Close any previous login window cleanly first
+    // Destroy any previous login window cleanly first (bypasses beforeunload traps)
     if let Some(existing) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
-        let _ = existing.close();
+        let _ = existing.destroy();
         for _ in 0..20 {
             if app.get_webview_window(LOGIN_WINDOW_LABEL).is_none() {
                 break;
@@ -546,6 +552,11 @@ pub fn open_account_login_blocking(app: AppHandle, provider_str: String) -> Resu
 
     let start_url = Url::parse(provider.start_url())
         .map_err(|e| format!("Invalid login URL: {e}"))?;
+    let cookie_urls: Vec<Url> = provider
+        .cookie_urls()
+        .iter()
+        .filter_map(|raw| Url::parse(raw).ok())
+        .collect();
 
     let win = WebviewWindowBuilder::new(&app, LOGIN_WINDOW_LABEL, WebviewUrl::External(start_url))
         .title(provider.window_title())
@@ -571,8 +582,10 @@ pub fn open_account_login_blocking(app: AppHandle, provider_str: String) -> Resu
         }
 
         if started.elapsed() > timeout {
-            if let Some(w) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
-                let _ = w.close();
+            if ACTIVE_LOGIN_GEN.load(Ordering::SeqCst) == my_gen {
+                if let Some(w) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
+                    let _ = w.destroy();
+                }
             }
             return Err("Sign-in timed out after 5 minutes. Please try again.".to_string());
         }
@@ -581,18 +594,24 @@ pub fn open_account_login_blocking(app: AppHandle, provider_str: String) -> Resu
             return Err("Sign-in cancelled.".to_string());
         };
 
-        let cookies = collect_provider_cookies(&current_win, provider);
+        let cookies = collect_provider_cookies(&current_win, &cookie_urls);
         if provider.has_required_cookies(&cookies) {
             // Brief settle pause so companion cookies (e.g. cookie_token_v2, game_uid) finish writing
             std::thread::sleep(Duration::from_millis(1000));
+            if ACTIVE_LOGIN_GEN.load(Ordering::SeqCst) != my_gen {
+                return Err("Sign-in cancelled.".to_string());
+            }
+
             let final_cookies = app
                 .get_webview_window(LOGIN_WINDOW_LABEL)
-                .map(|w| collect_provider_cookies(&w, provider))
+                .map(|w| collect_provider_cookies(&w, &cookie_urls))
                 .filter(|m| provider.has_required_cookies(m))
                 .unwrap_or(cookies);
 
-            if let Some(w) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
-                let _ = w.close();
+            if ACTIVE_LOGIN_GEN.load(Ordering::SeqCst) == my_gen {
+                if let Some(w) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
+                    let _ = w.destroy();
+                }
             }
 
             let captured = provider.format_captured(&final_cookies);
@@ -602,7 +621,384 @@ pub fn open_account_login_blocking(app: AppHandle, provider_str: String) -> Resu
             return Ok(captured);
         }
 
-        std::thread::sleep(Duration::from_millis(550));
+        std::thread::sleep(Duration::from_millis(950));
+    }
+}
+
+/* ===========================
+   WUTHERING WAVES GEETEST V4
+=========================== */
+
+fn sanitize_geetest_lang(lang: Option<String>) -> &'static str {
+    match lang
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("en")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "zh-cn" | "zh-hans" | "zh" | "zho" => "zho",
+        "zh-tw" | "zh-hk" | "zh-hant" => "zho-tw",
+        "ja" | "jp" | "jpn" => "jpn",
+        "ko" | "kr" | "kor" => "kor",
+        "fr" | "fra" => "fra",
+        "de" | "deu" => "deu",
+        "es" | "spa" => "spa",
+        _ => "eng",
+    }
+}
+
+fn build_wuwa_geetest_html(captcha_id: &str, lang: &str) -> String {
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Kuro Verification</title>
+  <style>
+    * {{ box-sizing: border-box; }}
+    html, body {{
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #141210;
+      color: #ece5d8;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }}
+    .wrap {{
+      width: 100%;
+      max-width: 360px;
+      padding: 24px;
+      text-align: center;
+    }}
+    .badge {{
+      display: inline-block;
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #6db8ae;
+      background: rgba(109, 184, 174, 0.12);
+      border: 1px solid rgba(109, 184, 174, 0.28);
+      border-radius: 999px;
+      padding: 4px 10px;
+      margin-bottom: 14px;
+    }}
+    h1 {{
+      margin: 0 0 8px 0;
+      font-size: 18px;
+      font-weight: 600;
+      color: #ece5d8;
+    }}
+    p {{
+      margin: 0 0 18px 0;
+      font-size: 13px;
+      line-height: 1.5;
+      color: #a9a195;
+    }}
+    .btn {{
+      display: none;
+      margin: 0 auto;
+      padding: 9px 18px;
+      border-radius: 8px;
+      border: 1px solid rgba(109, 184, 174, 0.45);
+      background: rgba(109, 184, 174, 0.16);
+      color: #ece5d8;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }}
+    .btn:hover {{ background: rgba(109, 184, 174, 0.26); }}
+  </style>
+  <script src="https://static.geetest.com/v4/gt4.js"></script>
+</head>
+<body>
+  <div class="wrap">
+    <div class="badge">Kuro Account</div>
+    <h1>Verification Required</h1>
+    <p id="status">Loading Kuro verification challenge...</p>
+    <button id="retry" class="btn" type="button">Show Verification</button>
+  </div>
+  <script>
+    (function() {{
+      var statusEl = document.getElementById('status');
+      var retryBtn = document.getElementById('retry');
+      var captchaInstance = null;
+
+      function setStatus(msg) {{
+        if (statusEl) statusEl.textContent = msg;
+      }}
+
+      retryBtn.addEventListener('click', function() {{
+        if (captchaInstance) {{
+          retryBtn.style.display = 'none';
+          setStatus('Complete the slider to continue signing in.');
+          captchaInstance.showCaptcha();
+        }} else {{
+          location.reload();
+        }}
+      }});
+
+      if (typeof window.initGeetest4 !== 'function') {{
+        setStatus('Could not load GeeTest script. Check your network connection.');
+        retryBtn.textContent = 'Retry';
+        retryBtn.style.display = 'inline-block';
+        return;
+      }}
+
+      window.initGeetest4(
+        {{
+          captchaId: "{captcha_id}",
+          product: "bind",
+          language: "{lang}"
+        }},
+        function(captcha) {{
+          captchaInstance = captcha;
+          captcha.onReady(function() {{
+            setStatus('Complete the slider to continue signing in.');
+            captcha.showCaptcha();
+          }});
+          captcha.onSuccess(function() {{
+            var result = captcha.getValidate();
+            setStatus('Verification complete — signing in...');
+            retryBtn.style.display = 'none';
+            fetch('/result', {{
+              method: 'POST',
+              headers: {{ 'Content-Type': 'application/json' }},
+              body: JSON.stringify(result || {{}})
+            }}).catch(function() {{
+              setStatus('Could not return verification result. Please close and retry.');
+            }});
+          }});
+          captcha.onClose(function() {{
+            setStatus('Verification paused. Click below to reopen or close this window to cancel.');
+            retryBtn.textContent = 'Show Verification';
+            retryBtn.style.display = 'inline-block';
+          }});
+          captcha.onError(function(err) {{
+            setStatus('Verification error: ' + ((err && err.msg) || 'Please try again.'));
+            retryBtn.textContent = 'Retry';
+            retryBtn.style.display = 'inline-block';
+          }});
+        }}
+      );
+    }})();
+  </script>
+</body>
+</html>"#
+    )
+}
+
+fn handle_geetest_http_conn(
+    mut stream: TcpStream,
+    html: &str,
+    tx: &mpsc::Sender<WuwaGeetestResult>,
+) -> bool {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+    let mut raw = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 2048];
+    let mut header_end: Option<usize> = None;
+    let mut content_length: usize = 0;
+
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                raw.extend_from_slice(&chunk[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let hend = pos + 4;
+                        header_end = Some(hend);
+                        let headers_str = String::from_utf8_lossy(&raw[..pos]);
+                        for line in headers_str.lines().skip(1) {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_length = v.trim().parse::<usize>().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(hend) = header_end {
+                    if raw.len() >= hend + content_length {
+                        break;
+                    }
+                }
+                if raw.len() > 128 * 1024 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    let Some(hend) = header_end else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&raw[..hend]);
+    let first_line = head.lines().next().unwrap_or("");
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("/");
+
+    if method == "POST" && path == "/result" {
+        let body_end = (hend + content_length).min(raw.len());
+        let body = &raw[hend..body_end];
+        if let Ok(res) = serde_json::from_slice::<WuwaGeetestResult>(body) {
+            if !res.lot_number.trim().is_empty()
+                && !res.captcha_output.trim().is_empty()
+                && !res.pass_token.trim().is_empty()
+                && !res.gen_time.trim().is_empty()
+            {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+                );
+                let _ = stream.flush();
+                let _ = tx.send(res);
+                return true;
+            }
+        }
+        let _ = stream.write_all(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        let _ = stream.flush();
+        return false;
+    }
+
+    if path == "/favicon.ico" {
+        let _ = stream.write_all(
+            b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        let _ = stream.flush();
+        return false;
+    }
+
+    let resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        html.len(),
+        html
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+    false
+}
+
+/// Open a small centered WebView2 window rendering official GeeTest v4 (`gt4.js`) so the user
+/// can complete Kuro's slider verification directly, then return the resulting validation payload.
+pub fn open_wuwa_geetest_blocking(
+    app: AppHandle,
+    lang: Option<String>,
+) -> Result<WuwaGeetestResult, String> {
+    let my_gen = ACTIVE_WUWA_GEETEST_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+
+    if let Some(existing) = app.get_webview_window(WUWA_GEETEST_WINDOW_LABEL) {
+        let _ = existing.destroy();
+        for _ in 0..20 {
+            if app.get_webview_window(WUWA_GEETEST_WINDOW_LABEL).is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Failed to start local verification host: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed to inspect local verification port: {e}"))?
+        .port();
+    let _ = listener.set_nonblocking(true);
+
+    let html = build_wuwa_geetest_html(KURO_GEETEST_CAPTCHA_ID, sanitize_geetest_lang(lang));
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let server_stop = Arc::clone(&stop_flag);
+    let (tx, rx) = mpsc::channel::<WuwaGeetestResult>();
+
+    std::thread::spawn(move || {
+        while !server_stop.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    if handle_geetest_http_conn(stream, &html, &tx) {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let start_url = Url::parse(&format!("http://127.0.0.1:{port}/"))
+        .map_err(|e| format!("Invalid verification URL: {e}"))?;
+
+    let win = match WebviewWindowBuilder::new(
+        &app,
+        WUWA_GEETEST_WINDOW_LABEL,
+        WebviewUrl::External(start_url),
+    )
+    .title("Kuro Verification")
+    .inner_size(440.0, 500.0)
+    .center()
+    .resizable(false)
+    .decorations(true)
+    .incognito(true)
+    .user_agent(CHROME_UA)
+    .build()
+    {
+        Ok(w) => w,
+        Err(e) => {
+            stop_flag.store(true, Ordering::Relaxed);
+            return Err(format!("Could not open Kuro verification window: {e}"));
+        }
+    };
+
+    let _ = win.set_focus();
+
+    let started = Instant::now();
+    let timeout = Duration::from_secs(180);
+
+    loop {
+        if let Ok(result) = rx.try_recv() {
+            stop_flag.store(true, Ordering::Relaxed);
+            if ACTIVE_WUWA_GEETEST_GEN.load(Ordering::SeqCst) == my_gen {
+                if let Some(w) = app.get_webview_window(WUWA_GEETEST_WINDOW_LABEL) {
+                    let _ = w.destroy();
+                }
+            }
+            return Ok(result);
+        }
+
+        if ACTIVE_WUWA_GEETEST_GEN.load(Ordering::SeqCst) != my_gen {
+            stop_flag.store(true, Ordering::Relaxed);
+            return Err("Kuro verification cancelled.".to_string());
+        }
+
+        if started.elapsed() > timeout {
+            stop_flag.store(true, Ordering::Relaxed);
+            if ACTIVE_WUWA_GEETEST_GEN.load(Ordering::SeqCst) == my_gen {
+                if let Some(w) = app.get_webview_window(WUWA_GEETEST_WINDOW_LABEL) {
+                    let _ = w.destroy();
+                }
+            }
+            return Err("Kuro verification timed out. Please try again.".to_string());
+        }
+
+        if app.get_webview_window(WUWA_GEETEST_WINDOW_LABEL).is_none() {
+            stop_flag.store(true, Ordering::Relaxed);
+            return Err("Kuro verification cancelled.".to_string());
+        }
+
+        std::thread::sleep(Duration::from_millis(80));
     }
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, Layers, Plus, Search, X } from "lucide-react";
+import { Check, Layers, Plus, Search, X } from "../icons";
 import { DitherTexture } from "../DitherTexture";
 import { SegmentedControl } from "../SegmentedControl";
 import { GAMES, SIDEBAR_GAME_ASCII, cn, type GameId } from "../../lib/utils";
@@ -70,6 +70,7 @@ const GAME_WIDGET_TO_GAME_ID: Record<string, GameId> = {
   game_arknights: "Arknights",
   game_nikke: "Nikke",
   game_morimens: "Morimens",
+  game_wuwa: "WutheringWaves",
 };
 
 function isGameCardWidget(item: WidgetPickerCatalogItem): boolean {

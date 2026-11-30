@@ -8,8 +8,9 @@ import {
   Terminal,
   X,
   XCircle,
-} from "lucide-react";
+} from "./icons";
 import { ThinkingOrb } from "./ThinkingOrb";
+import { useLiveLogs, useLiveNodeStates } from "../lib/liveStores";
 import type {
   NodeStateEvent,
   RoutineDocument,
@@ -21,44 +22,69 @@ interface LiveRunDrawerProps {
   open: boolean;
   activeRunGame: string | null;
   activeRoutine: RoutineDocument | null;
-  liveNodeStates: Record<string, NodeStateEvent>;
-  logs: RunnerLogEvent[];
+  liveNodeStates?: Record<string, NodeStateEvent>;
+  logs?: RunnerLogEvent[];
   peekingScreen?: boolean;
   onPeekScreen: () => void;
   onStop: () => void;
   onClose: () => void;
 }
 
-export function LiveRunDrawer({
-  open,
+export function LiveRunDrawer(props: LiveRunDrawerProps) {
+  if (!props.open) return null;
+  return <LiveRunDrawerBody {...props} />;
+}
+
+function LiveRunDrawerBody({
   activeRunGame,
   activeRoutine,
-  liveNodeStates,
-  logs,
+  liveNodeStates: liveNodeStatesProp,
+  logs: logsProp,
   peekingScreen = false,
   onPeekScreen,
   onStop,
   onClose,
 }: LiveRunDrawerProps) {
+  const liveLogsSnapshot = useLiveLogs();
+  const liveNodeStatesStore = useLiveNodeStates();
+  const logs = logsProp ?? liveLogsSnapshot.logs;
+  const scrollSeq = logsProp ? logsProp.length : liveLogsSnapshot.seq;
+  const liveNodeStates = liveNodeStatesProp ?? liveNodeStatesStore;
+
   const [autoScroll, setAutoScroll] = useState(true);
   const [copied, setCopied] = useState(false);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!open || !autoScroll) return;
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [open, autoScroll, logs.length]);
+    if (!autoScroll) return;
+    let rafId = window.requestAnimationFrame(() => {
+      rafId = 0;
+      const el = scrollContainerRef.current;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [autoScroll, scrollSeq]);
 
   useEffect(() => {
-    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [onClose]);
 
-  if (!open) return null;
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
 
   const isRunning = activeRunGame !== null || activeRoutine !== null;
   const accent =
@@ -83,7 +109,13 @@ export function LiveRunDrawer({
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     } catch {
       // ignore
     }
@@ -222,7 +254,10 @@ export function LiveRunDrawer({
         </div>
 
         {/* Monospace live log stream */}
-        <div className="font-mono-tech flex-1 overflow-y-auto bg-[var(--bg-canvas)] px-4 py-3 text-[11.5px] leading-relaxed text-[var(--text-secondary)] select-text">
+        <div
+          ref={scrollContainerRef}
+          className="font-mono-tech flex-1 overflow-y-auto bg-[var(--bg-canvas)] px-4 py-3 text-[11.5px] leading-relaxed text-[var(--text-secondary)] select-text"
+        >
           {logs.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center py-10 text-center">
               <pre
@@ -236,7 +271,7 @@ export function LiveRunDrawer({
               </span>
             </div>
           ) : (
-            logs.slice(-250).map((entry, idx) => (
+            logs.map((entry, idx) => (
               <div
                 key={idx}
                 className={cn(
@@ -248,7 +283,6 @@ export function LiveRunDrawer({
               </div>
             ))
           )}
-          <div ref={bottomRef} />
         </div>
 
         {/* Footer actions */}

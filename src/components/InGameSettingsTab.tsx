@@ -10,7 +10,7 @@ import {
   Volume2,
   Languages,
   Sliders,
-} from "lucide-react";
+} from "./icons";
 import { toast } from "sonner";
 import { HalcyonSelect, type SelectOption } from "./HalcyonSelect";
 import { SegmentedControl } from "./SegmentedControl";
@@ -268,6 +268,12 @@ const MORIMENS_TEXT_LANGS: SelectOption[] = [
   { value: "VN", label: "Tiếng Việt" },
 ];
 
+const DISPLAY_MODE_OPTIONS = [
+  { id: "windowed", label: "Windowed" },
+  { id: "borderless", label: "Borderless" },
+  { id: "fullscreen", label: "Fullscreen" },
+] as const;
+
 /* ===========================
    UI PRIMITIVES (COZY DARK)
 =========================== */
@@ -439,22 +445,36 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
   const [initial, setInitial] = useState<FullGameSettings | null>(null);
   const [draft, setDraft] = useState<FullGameSettings | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const loadReqIdRef = useRef(0);
 
-  const load = async () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const load = async (targetGameId: GameId = gameId) => {
+    const reqId = ++loadReqIdRef.current;
     setLoading(true);
     try {
-      const res = await getFullGameSettings(gameId);
+      const res = await getFullGameSettings(targetGameId);
+      if (!mountedRef.current || reqId !== loadReqIdRef.current) return;
       setInitial(res);
       setDraft(res);
     } catch (err) {
+      if (!mountedRef.current || reqId !== loadReqIdRef.current) return;
       toast.error(typeof err === "string" ? err : "Could not read game registry settings");
     } finally {
-      setLoading(false);
+      if (mountedRef.current && reqId === loadReqIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    load();
+    void load(gameId);
   }, [gameId]);
 
   const dirty = useMemo(
@@ -579,7 +599,7 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
           </p>
           <button
             type="button"
-            onClick={load}
+            onClick={() => void load(gameId)}
             className="btn-press mt-3 inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-3 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
           >
             <RotateCcw className="h-3 w-3" />
@@ -602,7 +622,7 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
       ? HSR_FPS
       : gameId === "Endfield"
       ? ENDFIELD_FPS
-      : gameId === "Arknights" || gameId === "Nikke" || gameId === "Morimens"
+      : gameId === "Arknights" || gameId === "Nikke" || gameId === "Morimens" || gameId === "WutheringWaves"
       ? ARKNIGHTS_FPS
       : ZZZ_FPS;
 
@@ -713,11 +733,7 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
               <SegmentedControl
                 value={draft.display_mode}
                 onChange={(m) => patch({ display_mode: m })}
-                options={[
-                  { id: "windowed", label: "Windowed" },
-                  { id: "borderless", label: "Borderless" },
-                  { id: "fullscreen", label: "Fullscreen" },
-                ]}
+                options={DISPLAY_MODE_OPTIONS}
               />
             </div>
 
@@ -1251,12 +1267,20 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
                   "NIKKE stores in-game graphics presets inside its client config. Display flags, custom Unity CLI start-up arguments, and process priority boost configured here are applied whenever you launch via Halcyon's Play button."}
               </div>
             )}
+
+            {/* WUTHERING WAVES GRAPHICS NOTE */}
+            {gameId === "WutheringWaves" && (
+              <div className="rounded-xl bg-[var(--bg-sidebar)]/70 p-4 text-[12.5px] leading-relaxed text-[var(--text-muted)]">
+                {draft.note ||
+                  "Wuthering Waves stores in-game graphics and audio presets inside its Unreal Engine config. Custom launch flags (such as -dx11, -dx12, or -windowed) and process priority boost configured here are applied whenever you launch via Halcyon's Play button."}
+              </div>
+            )}
           </div>
         </div>
       </section>
 
       {/* 2. AUDIO SETTINGS */}
-      {gameId !== "Nikke" && (
+      {gameId !== "Nikke" && gameId !== "WutheringWaves" && (
         <section className="surface-card rounded-xl overflow-hidden">
           <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-5 py-3">
             <Volume2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
@@ -1342,7 +1366,7 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
       )}
 
       {/* 3. LANGUAGE SETTINGS */}
-      {gameId !== "Nikke" && (
+      {gameId !== "Nikke" && gameId !== "WutheringWaves" && (
         <section className="surface-card rounded-xl overflow-hidden">
           <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-5 py-3">
             <Languages className="h-3.5 w-3.5 text-[var(--text-muted)]" />
@@ -1400,18 +1424,33 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
             disabled={!draft.use_custom_args}
             value={draft.custom_args}
             onChange={(e) => patch({ custom_args: e.target.value })}
-            placeholder="-popupwindow -screen-width 1920 -screen-height 1080"
+            placeholder={
+              gameId === "WutheringWaves"
+                ? "-dx11 -windowed -ResX=1920 -ResY=1080"
+                : "-popupwindow -screen-width 1920 -screen-height 1080"
+            }
             className="font-mono-tech h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)] disabled:opacity-45"
           />
           <p className="text-[11.5px] text-[var(--text-subtle)]">
-            Supports standard Unity Standalone Player CLI flags (e.g.{" "}
-            <span className="font-mono-tech text-[var(--text-muted)]">-popupwindow</span>,{" "}
-            <span className="font-mono-tech text-[var(--text-muted)]">-monitor N</span>,{" "}
-            <span className="font-mono-tech text-[var(--text-muted)]">-window-mode exclusive</span>).
-            {(gameId === "GenshinImpact" ||
-              gameId === "StarRail" ||
-              gameId === "ZenlessZoneZero") &&
-              " Synced directly with CollapseLauncher_CustomArgs in Registry."}
+            {gameId === "WutheringWaves" ? (
+              <>
+                Supports standard Unreal Engine CLI flags (e.g.{" "}
+                <span className="font-mono-tech text-[var(--text-muted)]">-dx11</span>,{" "}
+                <span className="font-mono-tech text-[var(--text-muted)]">-dx12</span>,{" "}
+                <span className="font-mono-tech text-[var(--text-muted)]">-windowed</span>).
+              </>
+            ) : (
+              <>
+                Supports standard Unity Standalone Player CLI flags (e.g.{" "}
+                <span className="font-mono-tech text-[var(--text-muted)]">-popupwindow</span>,{" "}
+                <span className="font-mono-tech text-[var(--text-muted)]">-monitor N</span>,{" "}
+                <span className="font-mono-tech text-[var(--text-muted)]">-window-mode exclusive</span>).
+                {(gameId === "GenshinImpact" ||
+                  gameId === "StarRail" ||
+                  gameId === "ZenlessZoneZero") &&
+                  " Synced directly with CollapseLauncher_CustomArgs in Registry."}
+              </>
+            )}
           </p>
         </div>
       </section>

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ChevronDown,
   Compass,
@@ -6,7 +6,7 @@ import {
   Loader2,
   RefreshCw,
   Search,
-} from "lucide-react";
+} from "../icons";
 import { cn } from "../../lib/utils";
 import {
   classifyCritStat,
@@ -56,6 +56,58 @@ const GI_ELEMENTS = [
 
 type GiTab = "overview" | "characters" | "world";
 const GI_TAB_ORDER: readonly GiTab[] = ["overview", "characters", "world"];
+
+const GI_PORTRAIT_DEFAULT_FOCAL = "50% 14%";
+/**
+ * Empirically audited `object-position` overrides for Genshin 5:4 full-body
+ * portraits whose upper body / head sits off-center due to asymmetric poses,
+ * companions, or sweeping outfits.
+ */
+const GI_PORTRAIT_FOCAL_OVERRIDES: Record<number, string> = {
+  10000016: "38% 14%", // Diluc
+  10000020: "30% 14%", // Razor
+  10000024: "40% 14%", // Beidou
+  10000027: "60% 14%", // Ningguang
+  10000036: "58% 14%", // Chongyun
+  10000044: "38% 14%", // Xinyan
+  10000046: "18% 14%", // Hu Tao
+  10000047: "42% 14%", // Kaedehara Kazuha
+  10000048: "40% 14%", // Yanfei
+  10000050: "28% 14%", // Thoma
+  10000051: "56% 14%", // Eula
+  10000054: "38% 14%", // Sangonomiya Kokomi
+  10000058: "30% 14%", // Yae Miko
+  10000059: "58% 14%", // Shikanoin Heizou
+  10000061: "32% 14%", // Kirara
+  10000062: "40% 14%", // Aloy
+  10000063: "58% 14%", // Shenhe
+  10000065: "58% 14%", // Kuki Shinobu
+  10000067: "40% 14%", // Collei
+  10000072: "32% 14%", // Candace
+  10000073: "38% 14%", // Nahida
+  10000080: "38% 14%", // Mika
+  10000083: "56% 14%", // Lynette
+  10000085: "64% 14%", // Freminet
+  10000096: "28% 14%", // Arlecchino
+  10000106: "28% 14%", // Mavuika
+  10000108: "38% 14%", // Lan Yan
+  10000110: "38% 14%", // Iansan
+  10000113: "64% 14%", // Ifa
+  10000114: "38% 14%", // Skirk
+  10000116: "28% 14%", // Ineffa
+  10000119: "40% 14%", // Lauma
+  10000120: "26% 14%", // Flins
+  10000121: "24% 14%", // Aino
+  10000124: "28% 14%", // Jahoda
+  10000127: "38% 14%", // Illuga
+  10000131: "58% 14%", // Nicole
+  10000140: "100% 14%", // Vodyanitsa
+  10000148: "26% 14%", // Alyosha
+};
+
+function getGenshinPortraitFocal(id: number): string {
+  return GI_PORTRAIT_FOCAL_OVERRIDES[id] ?? GI_PORTRAIT_DEFAULT_FOCAL;
+}
 
 function toGiSquadMembers(avatars: HoyoMiniAvatar[]): EndgameSquadMember[] {
   return avatars.map((av) => ({
@@ -178,6 +230,7 @@ export function GenshinProfileView({
   const [cyclePeriod, setCyclePeriod] = useState<"current" | "previous">("current");
   const [elementFilter, setElementFilter] = useState<string>("All");
   const [rosterSearch, setRosterSearch] = useState("");
+  const [visibleRosterCount, setVisibleRosterCount] = useState(36);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loadedDetails, setLoadedDetails] = useState<Record<number, HoyoCharacter>>({});
   const [loadingDetailId, setLoadingDetailId] = useState<number | null>(null);
@@ -215,6 +268,15 @@ export function GenshinProfileView({
       return true;
     });
   }, [allCharacters, elementFilter, rosterSearch]);
+
+  useEffect(() => {
+    setVisibleRosterCount(36);
+  }, [elementFilter, rosterSearch]);
+
+  const visibleRoster = useMemo(
+    () => filteredRoster.slice(0, visibleRosterCount),
+    [filteredRoster, visibleRosterCount]
+  );
 
   const selectedChar =
     selectedId !== null
@@ -587,12 +649,9 @@ export function GenshinProfileView({
               >
                 <div
                   aria-hidden="true"
-                  className="chrome-dither pointer-events-none absolute right-0 top-0 z-10 h-20 w-24 opacity-45"
+                  className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
                   style={{
-                    maskImage:
-                      "radial-gradient(ellipse at top right, black 18%, transparent 74%)",
-                    WebkitMaskImage:
-                      "radial-gradient(ellipse at top right, black 18%, transparent 74%)",
+                    backgroundPosition: `${(selectedChar.id * 73) % 240}px ${(selectedChar.id * 131) % 240}px`,
                   }}
                 />
                 <PortraitFrame
@@ -600,10 +659,10 @@ export function GenshinProfileView({
                   fallbackSrc={selectedChar.icon_url}
                   alt={selectedChar.name}
                   variant="bust"
-                  focalPosition="50% 16%"
+                  focalPosition={getGenshinPortraitFocal(selectedChar.id)}
                   scrim={false}
                   accentColor={selectedPalette.bright}
-                  className="absolute inset-0 h-full w-full !bg-transparent"
+                  className="!absolute inset-0 z-10 h-full w-full !bg-transparent"
                 />
                 <div
                   aria-hidden="true"
@@ -1541,6 +1600,13 @@ export function GenshinProfileView({
                         >
                           <div
                             aria-hidden="true"
+                            className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+                            style={{
+                              backgroundPosition: `${(ch.id * 73) % 240}px ${(ch.id * 131) % 240}px`,
+                            }}
+                          />
+                          <div
+                            aria-hidden="true"
                             className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px]"
                             style={{ backgroundColor: pal.bright }}
                           />
@@ -1549,17 +1615,17 @@ export function GenshinProfileView({
                             fallbackSrc={ch.icon_url}
                             alt={ch.name}
                             variant="bust"
-                            focalPosition="50% 18%"
+                            focalPosition={getGenshinPortraitFocal(ch.id)}
                             accentColor={pal.bright}
                             hoverScale
-                            className="h-full w-full !bg-transparent"
+                            className="relative z-10 h-full w-full !bg-transparent"
                           />
                           <div
                             aria-hidden="true"
-                            className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-[#131215]/92 via-[#131215]/42 to-transparent"
+                            className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-24 bg-gradient-to-t from-[#131215]/92 via-[#131215]/42 to-transparent"
                           />
-                          <div className="absolute inset-x-2 top-2 z-10 flex items-center justify-between gap-1.5">
-                            <span className="inline-flex items-center gap-1 rounded bg-[#131215]/78 px-1.5 py-0.5 text-[10px] font-medium text-[#ece7df] ring-1 ring-white/10 backdrop-blur-[2px]">
+                          <div className="absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1.5">
+                            <span className="inline-flex items-center gap-1 rounded bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-medium text-[#ece7df] ring-1 ring-white/10">
                               <GenshinElementIcon
                                 element={ch.element}
                                 className="h-3 w-3 shrink-0"
@@ -1571,7 +1637,7 @@ export function GenshinProfileView({
                               Lv. {ch.level}
                             </span>
                           </div>
-                          <div className="absolute inset-x-3 bottom-2.5 z-10">
+                          <div className="absolute inset-x-3 bottom-2.5 z-20">
                             <div className="font-display text-[16px] font-semibold leading-tight text-[#ece7df] truncate">
                               {ch.name}
                             </div>
@@ -1671,8 +1737,9 @@ export function GenshinProfileView({
             {renderCharacterInspector()}
 
             {filteredRoster.length > 0 ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
-                {filteredRoster.map((ch) => {
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
+                  {visibleRoster.map((ch) => {
                   const pal = getGenshinElementPalette(ch.element);
                   const isSelected = selectedId === ch.id;
                   return (
@@ -1680,49 +1747,113 @@ export function GenshinProfileView({
                       key={ch.id}
                       type="button"
                       aria-pressed={isSelected}
+                      title={
+                        ch.weapon
+                          ? `${ch.name} · ${ch.weapon.name} R${ch.weapon.refinement}`
+                          : ch.name
+                      }
                       onClick={() => handleSelectCharacter(ch)}
                       style={getInteractiveCardStyle(pal.cssVar, isSelected)}
-                      className="surface-card group flex items-center gap-2.5 rounded-lg p-2 text-left"
+                      className="surface-card btn-press group relative flex flex-col overflow-hidden rounded-xl text-left"
                     >
-                      <PortraitFrame
-                        src={ch.icon_url}
-                        fallbackSrc={ch.portrait_url}
-                        alt={ch.name}
-                        variant="avatar"
-                        isCroppedFace
-                        accentColor={pal.cssVar}
-                        hoverScale
-                        className="h-10 w-10 shrink-0 rounded-lg"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-baseline justify-between gap-1">
-                          <span className="text-[12px] font-medium text-[var(--text-primary)] truncate">
+                      <div
+                        className="relative aspect-[3/3.5] w-full overflow-hidden bg-[#131215]"
+                        style={{
+                          background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${pal.bright} 20%, transparent), #131215 76%)`,
+                        }}
+                      >
+                        <div
+                          aria-hidden="true"
+                          className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+                          style={{
+                            backgroundPosition: `${(ch.id * 73) % 240}px ${(ch.id * 131) % 240}px`,
+                          }}
+                        />
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px]"
+                          style={{ backgroundColor: pal.bright }}
+                        />
+                        <PortraitFrame
+                          src={ch.portrait_url || ch.icon_url}
+                          fallbackSrc={ch.icon_url}
+                          alt={ch.name}
+                          variant="bust"
+                          focalPosition={getGenshinPortraitFocal(ch.id)}
+                          scrim={false}
+                          accentColor={pal.bright}
+                          hoverScale
+                          className="relative z-10 h-full w-full !bg-transparent"
+                        />
+                        <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1">
+                          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#131215]/88 ring-1 ring-white/12">
+                            <GenshinElementIcon
+                              element={ch.element}
+                              className="h-3.5 w-3.5"
+                              style={{ color: pal.bright }}
+                            />
+                          </span>
+                          <span
+                            className="tabular-nums-ui rounded bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-white/10"
+                            style={{ color: pal.bright }}
+                          >
+                            C{ch.rank}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="space-y-0.5 border-t border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2.5 py-2">
+                        <div className="flex items-baseline justify-between gap-1.5 min-w-0">
+                          <span
+                            className="truncate text-[12px] font-medium leading-[1.2] text-[var(--text-primary)]"
+                            title={ch.name}
+                          >
                             {ch.name}
                           </span>
-                          <span className="tabular-nums-ui shrink-0 text-[10.5px] text-[var(--text-muted)]">
+                          <span className="tabular-nums-ui shrink-0 text-[10.5px] text-[var(--text-secondary)]">
                             Lv. {ch.level}
                           </span>
                         </div>
-                        <div className="mt-0.5 flex items-center justify-between gap-1 text-[10.5px]">
-                          <span
-                            className="inline-flex items-center gap-1 min-w-0 truncate"
-                            style={{ color: pal.cssVar }}
-                          >
+                        <div className="flex items-center justify-between gap-1.5 text-[10.5px]">
+                          <span className="inline-flex items-center gap-1 min-w-0 truncate text-[var(--text-muted)]">
                             <GenshinElementIcon
                               element={ch.element}
                               className="h-3 w-3 shrink-0"
                               style={{ color: pal.cssVar }}
                             />
-                            <span className="truncate">{ch.element}</span>
+                            <span className="truncate">{ch.element || pal.label}</span>
                           </span>
-                          <span className="tabular-nums-ui font-medium text-[var(--text-secondary)]">
-                            C{ch.rank}
+                          <span className="tabular-nums-ui shrink-0 text-[var(--text-subtle)]">
+                            {ch.role || `${ch.rarity}★`}
                           </span>
                         </div>
                       </div>
                     </button>
                   );
                 })}
+                </div>
+                {filteredRoster.length > visibleRoster.length && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="tabular-nums-ui text-[11px] text-[var(--text-muted)]">
+                      Showing {visibleRoster.length} of {filteredRoster.length} characters
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleRosterCount((c) => c + 36)}
+                        className="btn-press rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
+                      >
+                        Show {Math.min(36, filteredRoster.length - visibleRoster.length)} more
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVisibleRosterCount(filteredRoster.length)}
+                        className="btn-press rounded-lg px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                      >
+                        Show all ({filteredRoster.length})
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="surface-strip flex items-center justify-between rounded-xl px-4 py-5 text-[12px] text-[var(--text-muted)]">

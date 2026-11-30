@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Award,
   Building2,
@@ -11,8 +11,9 @@ import {
   Search,
   Shield,
   Users,
-} from "lucide-react";
+} from "../icons";
 import { cn } from "../../lib/utils";
+import { useLiveSecondClock } from "../../lib/liveStores";
 import type {
   ArknightsDepotItem,
   ArknightsOperator,
@@ -51,8 +52,20 @@ const AK_TAB_ORDER: readonly AkTab[] = ["overview", "base", "roster", "depot"];
 type RosterSort = "investment" | "rarity" | "name";
 type DepotCategory = "all" | "upgrade" | "chips_books" | "consumable" | "other";
 
-const ROSTER_PAGE_SIZE = 36;
+const ROSTER_PAGE_SIZE = 30;
 const DEPOT_PAGE_SIZE = 60;
+
+function ditherPosition(seed: string | number): string {
+  const s = String(seed);
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const x = ((h >>> 0) * 73) % 240;
+  const y = (((h >>> 16) ^ (h & 0xffff)) * 131) % 240;
+  return `${x}px ${y}px`;
+}
 
 function formatDurationSec(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
@@ -354,6 +367,183 @@ function IsBannerCard({
   );
 }
 
+function computeLiveDrones(base: ArknightsProfile["base"], nowSec: number) {
+  if (!base || !base.drones_max) return null;
+  const max = base.drones_max;
+  const baseVal = base.drones_base_value ?? base.drones_current ?? 0;
+  const lastTs = base.drones_last_update_ts ?? 0;
+  const regenSec = base.drones_regen_sec ?? 360;
+  let current = base.drones_current ?? baseVal;
+  if (lastTs > 0 && regenSec > 0 && nowSec > lastTs) {
+    current = Math.min(max, baseVal + Math.floor((nowSec - lastTs) / regenSec));
+  }
+  const fullEta =
+    base.drones_full_ts && base.drones_full_ts > nowSec
+      ? base.drones_full_ts - nowSec
+      : 0;
+  return { current, max, fullEta };
+}
+
+type LiveArknightsEtaProps =
+  | {
+      kind: "recruit-slot";
+      slot: ArknightsRecruitSlot;
+    }
+  | {
+      kind: "training";
+      state: string;
+      finishTs: number;
+    }
+  | {
+      kind: "drones-inline";
+      base: ArknightsProfile["base"];
+    }
+  | {
+      kind: "drones-full";
+      base: ArknightsProfile["base"];
+    }
+  | {
+      kind: "recruit-summary";
+      slots: ArknightsRecruitSlot[];
+    };
+
+/**
+ * Isolated 1s live countdown leaf for Arknights recruitment, training, and drone ETAs.
+ * Subscribes to the shared visibility-aware clock so the 2,090-line parent view never re-renders per second.
+ */
+function LiveArknightsEta(props: LiveArknightsEtaProps) {
+  const needsTick = (() => {
+    if (props.kind === "recruit-slot") {
+      return props.slot.state === "recruiting" && props.slot.finish_ts > 0;
+    }
+    if (props.kind === "training") {
+      return props.state === "training" && props.finishTs > 0;
+    }
+    if (props.kind === "drones-inline" || props.kind === "drones-full") {
+      return Boolean(props.base?.drones_max && (props.base.drones_full_ts ?? 0) > 0);
+    }
+    return props.slots.some((s) => s.state === "recruiting" && s.finish_ts > 0);
+  })();
+
+  const nowMs = useLiveSecondClock(needsTick);
+  const nowSec = Math.floor(nowMs / 1000);
+
+  if (props.kind === "recruit-slot") {
+    const { slot } = props;
+    const isReady =
+      slot.state === "ready" ||
+      (slot.state === "recruiting" && slot.finish_ts > 0 && slot.finish_ts <= nowSec);
+    const remaining =
+      slot.state === "recruiting" && slot.finish_ts > nowSec
+        ? slot.finish_ts - nowSec
+        : 0;
+    return (
+      <span
+        className={cn(
+          "tabular-nums-ui text-[11.5px] font-medium",
+          isReady
+            ? "text-[var(--tone-success)]"
+            : slot.state === "recruiting"
+            ? "text-[var(--ak-prts)]"
+            : "text-[var(--text-muted)]"
+        )}
+      >
+        {slot.state === "locked"
+          ? "Locked"
+          : isReady
+          ? "Ready to hire"
+          : slot.state === "recruiting"
+          ? formatDurationSec(remaining)
+          : "Idle"}
+      </span>
+    );
+  }
+
+  if (props.kind === "training") {
+    const isReady =
+      props.state === "ready" ||
+      (props.finishTs > 0 && props.finishTs <= nowSec);
+    return (
+      <span
+        className={cn(
+          "tabular-nums-ui inline-flex items-center gap-1 text-[11.5px] font-medium",
+          isReady ? "text-[var(--tone-success)]" : "text-[var(--ak-prts)]"
+        )}
+      >
+        <Clock aria-hidden="true" className="h-3 w-3" />
+        {isReady
+          ? "Mastery ready"
+          : props.finishTs > 0
+          ? formatDurationSec(props.finishTs - nowSec)
+          : "In progress"}
+      </span>
+    );
+  }
+
+  if (props.kind === "drones-inline") {
+    const drones = computeLiveDrones(props.base, nowSec);
+    return <>{drones ? `${drones.current}/${drones.max}` : "—"}</>;
+  }
+
+  if (props.kind === "drones-full") {
+    const drones = computeLiveDrones(props.base, nowSec);
+    if (!drones) return null;
+    return (
+      <div className="tabular-nums-ui flex items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
+        <span>
+          Drones{" "}
+          <strong className="font-medium text-[var(--text-primary)]">
+            {drones.current}/{drones.max}
+          </strong>
+        </span>
+        {drones.fullEta > 0 && (
+          <span className="text-[var(--text-muted)]">
+            · Full in {formatDurationSec(drones.fullEta)}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  // recruit-summary
+  let topOp = false;
+  let seniorOp = false;
+  let readyCount = 0;
+  let activeCount = 0;
+  for (const s of props.slots) {
+    if (s.has_top_operator) topOp = true;
+    if (s.has_senior_operator) seniorOp = true;
+    const isReady =
+      s.state === "ready" ||
+      (s.state === "recruiting" && s.finish_ts > 0 && s.finish_ts <= nowSec);
+    if (isReady) readyCount += 1;
+    else if (s.state === "recruiting") activeCount += 1;
+  }
+
+  return (
+    <div
+      className={cn(
+        "tabular-nums-ui mt-0.5 text-[13px] font-medium truncate",
+        topOp
+          ? "text-[var(--ak-6star)]"
+          : seniorOp
+          ? "text-[var(--ak-5star)]"
+          : readyCount > 0
+          ? "text-[var(--tone-success)]"
+          : "text-[var(--text-primary)]"
+      )}
+    >
+      {topOp
+        ? "Top Operator waiting"
+        : seniorOp
+        ? "Senior Operator waiting"
+        : readyCount > 0
+        ? `${readyCount} ready to hire`
+        : `${activeCount}/${props.slots.length} active`}
+    </div>
+  );
+}
+
 export function ArknightsProfileView({
   profile,
 }: {
@@ -377,9 +567,6 @@ export function ArknightsProfileView({
   const [depotCategory, setDepotCategory] = useState<DepotCategory>("all");
   const [depotPage, setDepotPage] = useState(0);
 
-  // Live clock for Recruitment / Mastery / Drones
-  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
-
   const recruitSlots = profile.recruit_slots ?? [];
   const depotItems = profile.depot ?? [];
   const baseRooms = profile.base?.rooms ?? [];
@@ -393,54 +580,12 @@ export function ArknightsProfileView({
     return set;
   }, [profile.operators, profile.support_units, profile.secretary]);
 
-  const hasActiveTimers = useMemo(() => {
-    const recruiting = recruitSlots.some(
-      (s) => s.state === "recruiting" && s.finish_ts > nowSec
-    );
-    const trainingActive =
-      training?.state === "training" && training.finish_ts > nowSec;
-    const dronesRegen =
-      profile.base &&
-      (profile.base.drones_max ?? 0) > 0 &&
-      (profile.base.drones_full_ts ?? 0) > nowSec;
-    return Boolean(recruiting || trainingActive || dronesRegen);
-  }, [recruitSlots, training, profile.base, nowSec]);
-
-  useEffect(() => {
-    if (activeTab !== "base" && activeTab !== "overview") return;
-    setNowSec(Math.floor(Date.now() / 1000));
-    if (!hasActiveTimers) return;
-    const id = window.setInterval(() => {
-      setNowSec(Math.floor(Date.now() / 1000));
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [activeTab, hasActiveTimers]);
-
-  // Live Drones calculation
-  const liveDrones = useMemo(() => {
-    const b = profile.base;
-    if (!b || !b.drones_max) return null;
-    const max = b.drones_max;
-    const baseVal = b.drones_base_value ?? b.drones_current ?? 0;
-    const lastTs = b.drones_last_update_ts ?? 0;
-    const regenSec = b.drones_regen_sec ?? 360;
-    let current = b.drones_current ?? baseVal;
-    if (lastTs > 0 && regenSec > 0 && nowSec > lastTs) {
-      current = Math.min(max, baseVal + Math.floor((nowSec - lastTs) / regenSec));
-    }
-    const fullEta =
-      b.drones_full_ts && b.drones_full_ts > nowSec
-        ? b.drones_full_ts - nowSec
-        : 0;
-    return { current, max, fullEta };
-  }, [profile.base, nowSec]);
-
-  // Recruitment actionable signals
-  const recruitSummary = useMemo(() => {
+  // Snapshot recruitment badge for tab label (live ticking is isolated inside LiveArknightsEta)
+  const baseBadge = useMemo(() => {
+    const nowSec = Math.floor(Date.now() / 1000);
     let topOp = false;
     let seniorOp = false;
     let readyCount = 0;
-    let activeCount = 0;
     for (const s of recruitSlots) {
       if (s.has_top_operator) topOp = true;
       if (s.has_senior_operator) seniorOp = true;
@@ -448,18 +593,22 @@ export function ArknightsProfileView({
         s.state === "ready" ||
         (s.state === "recruiting" && s.finish_ts > 0 && s.finish_ts <= nowSec);
       if (isReady) readyCount += 1;
-      else if (s.state === "recruiting") activeCount += 1;
     }
-    return { topOp, seniorOp, readyCount, activeCount };
-  }, [recruitSlots, nowSec]);
+    if (topOp) return "Top Op";
+    if (seniorOp) return "Senior Op";
+    if (readyCount > 0) return `${readyCount} ready`;
+    return undefined;
+  }, [recruitSlots]);
 
-  const baseBadge = recruitSummary.topOp
-    ? "Top Op"
-    : recruitSummary.seniorOp
-    ? "Senior Op"
-    : recruitSummary.readyCount > 0
-    ? `${recruitSummary.readyCount} ready`
-    : undefined;
+  const orderedIsThemes = useMemo(
+    () =>
+      [...profile.integrated_strategies].sort(
+        (a, b) =>
+          getIsThemeOrder(b.theme_id, b.name) -
+          getIsThemeOrder(a.theme_id, a.name)
+      ),
+    [profile.integrated_strategies]
+  );
 
   // Filtered & sorted full roster
   const filteredOps = useMemo(() => {
@@ -669,15 +818,20 @@ export function ArknightsProfileView({
           >
             <div
               aria-hidden="true"
-              className="chrome-dither pointer-events-none absolute inset-0 opacity-25"
+              className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+              style={{
+                backgroundPosition: ditherPosition(
+                  selectedOp.inst_id || selectedOp.char_id
+                ),
+              }}
             />
-            <div className="relative flex-1 min-h-[202px] overflow-hidden">
+            <div className="relative z-10 flex-1 min-h-[202px] overflow-hidden">
               <PortraitFrame
                 src={selectedOp.portrait_url || selectedOp.avatar_url}
                 fallbackSrc={selectedOp.avatar_url}
                 alt={selectedOp.name}
                 variant="bust"
-                focalPosition={selectedOp.portrait_url ? "50% 14%" : "50% 50%"}
+                focalPosition={selectedOp.portrait_url ? "50% 10%" : "50% 50%"}
                 scrim={false}
                 accentColor={selectedPal.bright}
                 className="absolute inset-0 h-full w-full !bg-transparent"
@@ -857,13 +1011,6 @@ export function ArknightsProfileView({
   );
 
   const renderRecruitSlotCard = (slot: ArknightsRecruitSlot) => {
-    const isReady =
-      slot.state === "ready" ||
-      (slot.state === "recruiting" && slot.finish_ts > 0 && slot.finish_ts <= nowSec);
-    const remaining =
-      slot.state === "recruiting" && slot.finish_ts > nowSec
-        ? slot.finish_ts - nowSec
-        : 0;
     const isTop = slot.has_top_operator;
     const isSenior = !isTop && slot.has_senior_operator;
 
@@ -895,24 +1042,7 @@ export function ArknightsProfileView({
               </span>
             )}
           </div>
-          <span
-            className={cn(
-              "tabular-nums-ui text-[11.5px] font-medium",
-              isReady
-                ? "text-[var(--tone-success)]"
-                : slot.state === "recruiting"
-                ? "text-[var(--ak-prts)]"
-                : "text-[var(--text-muted)]"
-            )}
-          >
-            {slot.state === "locked"
-              ? "Locked"
-              : isReady
-              ? "Ready to hire"
-              : slot.state === "recruiting"
-              ? formatDurationSec(remaining)
-              : "Idle"}
-          </span>
+          <LiveArknightsEta kind="recruit-slot" slot={slot} />
         </div>
 
         {slot.tags.length > 0 ? (
@@ -1027,26 +1157,7 @@ export function ArknightsProfileView({
                       <div className="text-[10.5px] text-[var(--text-muted)]">
                         Recruitment
                       </div>
-                      <div
-                        className={cn(
-                          "tabular-nums-ui mt-0.5 text-[13px] font-medium truncate",
-                          recruitSummary.topOp
-                            ? "text-[var(--ak-6star)]"
-                            : recruitSummary.seniorOp
-                            ? "text-[var(--ak-5star)]"
-                            : recruitSummary.readyCount > 0
-                            ? "text-[var(--tone-success)]"
-                            : "text-[var(--text-primary)]"
-                        )}
-                      >
-                        {recruitSummary.topOp
-                          ? "Top Operator waiting"
-                          : recruitSummary.seniorOp
-                          ? "Senior Operator waiting"
-                          : recruitSummary.readyCount > 0
-                          ? `${recruitSummary.readyCount} ready to hire`
-                          : `${recruitSummary.activeCount}/${recruitSlots.length} active`}
-                      </div>
+                      <LiveArknightsEta kind="recruit-summary" slots={recruitSlots} />
                     </div>
 
                     <div className="bg-[var(--bg-sidebar)] px-3.5 py-2.5">
@@ -1054,7 +1165,7 @@ export function ArknightsProfileView({
                         RIIC Drones
                       </div>
                       <div className="tabular-nums-ui mt-0.5 text-[13px] font-medium text-[var(--text-primary)]">
-                        {liveDrones ? `${liveDrones.current}/${liveDrones.max}` : "—"}
+                        <LiveArknightsEta kind="drones-inline" base={profile.base} />
                       </div>
                     </div>
 
@@ -1141,12 +1252,21 @@ export function ArknightsProfileView({
                           <div
                             className="relative w-[96px] shrink-0 overflow-hidden border-r border-[var(--border-hairline)] bg-[#131215]"
                             style={{
-                              background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${pal.bright} 16%, transparent), #131215 76%)`,
+                              background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${pal.bright} 18%, transparent), #131215 76%)`,
                             }}
                           >
+                            <div
+                              aria-hidden="true"
+                              className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+                              style={{
+                                backgroundPosition: ditherPosition(
+                                  op.inst_id || op.char_id
+                                ),
+                              }}
+                            />
                             <span
                               aria-hidden="true"
-                              className="absolute inset-x-0 top-0 z-10 h-[2px]"
+                              className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px]"
                               style={{ backgroundColor: pal.bright }}
                             />
                             <PortraitFrame
@@ -1158,13 +1278,13 @@ export function ArknightsProfileView({
                               scrim={false}
                               accentColor={pal.bright}
                               hoverScale
-                              className="h-full w-full !bg-transparent"
+                              className="relative z-10 h-full w-full !bg-transparent"
                             />
                             <span
                               aria-hidden="true"
-                              className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[#131215]/75 to-transparent"
+                              className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-8 bg-gradient-to-t from-[#131215]/75 to-transparent"
                             />
-                            <span className="tabular-nums-ui absolute bottom-1.5 left-1.5 z-10 rounded bg-[#131215]/84 px-1.5 py-0.5 text-[10px] font-semibold text-[#ece7df] ring-1 ring-white/10">
+                            <span className="tabular-nums-ui absolute bottom-1.5 left-1.5 z-20 rounded bg-[#131215]/84 px-1.5 py-0.5 text-[10px] font-semibold text-[#ece7df] ring-1 ring-white/10">
                               <span style={{ color: pal.bright }}>E{op.evolve_phase}</span>{" "}
                               Lv.{op.level}
                             </span>
@@ -1352,15 +1472,10 @@ export function ArknightsProfileView({
               </div>
 
               {/* Integrated Strategies Official Banner Art Showcase */}
-              {profile.integrated_strategies.length > 0 && (() => {
-                const ordered = [...profile.integrated_strategies].sort(
-                  (a, b) =>
-                    getIsThemeOrder(b.theme_id, b.name) -
-                    getIsThemeOrder(a.theme_id, a.name)
-                );
-                const hasFeatured = ordered.length % 2 === 1;
-                const featuredTheme = hasFeatured ? ordered[0] : null;
-                const gridThemes = hasFeatured ? ordered.slice(1) : ordered;
+              {orderedIsThemes.length > 0 && (() => {
+                const hasFeatured = orderedIsThemes.length % 2 === 1;
+                const featuredTheme = hasFeatured ? orderedIsThemes[0] : null;
+                const gridThemes = hasFeatured ? orderedIsThemes.slice(1) : orderedIsThemes;
 
                 return (
                   <div className="space-y-2.5">
@@ -1369,7 +1484,7 @@ export function ArknightsProfileView({
                         Integrated Strategies
                       </span>
                       <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-                        {ordered.length} {ordered.length === 1 ? "theme" : "themes"}
+                        {orderedIsThemes.length} {orderedIsThemes.length === 1 ? "theme" : "themes"}
                       </span>
                     </div>
 
@@ -1521,23 +1636,11 @@ export function ArknightsProfileView({
                       />
                       <span>Training room</span>
                     </span>
-                    <span
-                      className={cn(
-                        "tabular-nums-ui inline-flex items-center gap-1 text-[11.5px] font-medium",
-                        training.state === "ready" ||
-                          (training.finish_ts > 0 && training.finish_ts <= nowSec)
-                          ? "text-[var(--tone-success)]"
-                          : "text-[var(--ak-prts)]"
-                      )}
-                    >
-                      <Clock aria-hidden="true" className="h-3 w-3" />
-                      {training.state === "ready" ||
-                      (training.finish_ts > 0 && training.finish_ts <= nowSec)
-                        ? "Mastery ready"
-                        : training.finish_ts > 0
-                        ? formatDurationSec(training.finish_ts - nowSec)
-                        : "In progress"}
-                    </span>
+                    <LiveArknightsEta
+                      kind="training"
+                      state={training.state}
+                      finishTs={training.finish_ts}
+                    />
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1595,21 +1698,7 @@ export function ArknightsProfileView({
                     <Building2 aria-hidden="true" className="h-3.5 w-3.5 text-[var(--ak-6star)]" />
                     <span>RIIC facilities</span>
                   </h3>
-                  {liveDrones && (
-                    <div className="tabular-nums-ui flex items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
-                      <span>
-                        Drones{" "}
-                        <strong className="font-medium text-[var(--text-primary)]">
-                          {liveDrones.current}/{liveDrones.max}
-                        </strong>
-                      </span>
-                      {liveDrones.fullEta > 0 && (
-                        <span className="text-[var(--text-muted)]">
-                          · Full in {formatDurationSec(liveDrones.fullEta)}
-                        </span>
-                      )}
-                    </div>
-                  )}
+                  <LiveArknightsEta kind="drones-full" base={profile.base} />
                 </div>
 
                 {renderOperatorInspector()}
@@ -1840,7 +1929,7 @@ export function ArknightsProfileView({
 
             {pagedOps.length > 0 ? (
               <>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
                   {pagedOps.map((op) => {
                     const pal = getArknightsRarityPalette(op.rarity);
                     const isSelected = selectedInstId === op.inst_id;
@@ -1848,46 +1937,107 @@ export function ArknightsProfileView({
                       (m, sk) => Math.max(m, sk.specialize_level),
                       0
                     );
+                    const potRank = op.potential_rank + 1;
                     return (
                       <button
                         key={op.inst_id}
                         type="button"
                         aria-pressed={isSelected}
+                        title={
+                          op.module_code
+                            ? `${op.name} · ${op.module_code} Stg. ${op.equip_level ?? 1}`
+                            : op.name
+                        }
                         onClick={() =>
                           setSelectedInstId((cur) =>
                             cur === op.inst_id ? null : op.inst_id
                           )
                         }
                         style={getInteractiveCardStyle(pal.cssVar, isSelected)}
-                        className="surface-card flex items-center gap-2.5 rounded-lg p-2 text-left"
+                        className="surface-card btn-press group relative flex flex-col overflow-hidden rounded-xl text-left"
                       >
-                        <PortraitFrame
-                          src={op.avatar_url}
-                          fallbackSrc={op.portrait_url}
-                          alt={op.name}
-                          variant="avatar"
-                          isCroppedFace
-                          accentColor={pal.cssVar}
-                          className="h-10 w-10 shrink-0 rounded-lg"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-baseline justify-between gap-1">
-                            <span className="text-[12px] font-medium text-[var(--text-primary)] truncate">
-                              {op.name}
+                        <div
+                          className="relative aspect-[3/3.6] w-full overflow-hidden bg-[#131215]"
+                          style={{
+                            background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${pal.bright} 20%, transparent), #131215 76%)`,
+                          }}
+                        >
+                          <div
+                            aria-hidden="true"
+                            className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+                            style={{
+                              backgroundPosition: ditherPosition(
+                                op.inst_id || op.char_id
+                              ),
+                            }}
+                          />
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px]"
+                            style={{ backgroundColor: pal.bright }}
+                          />
+                          <PortraitFrame
+                            src={op.portrait_url || op.avatar_url}
+                            fallbackSrc={op.avatar_url}
+                            alt={op.name}
+                            variant="bust"
+                            focalPosition={op.portrait_url ? "50% 10%" : "50% 50%"}
+                            scrim={false}
+                            accentColor={pal.bright}
+                            hoverScale
+                            className="relative z-10 h-full w-full !bg-transparent"
+                          />
+                          <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1">
+                            <span
+                              className="tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10"
+                              style={{ color: pal.bright }}
+                            >
+                              {op.rarity}★
                             </span>
                             <span
-                              className="tabular-nums-ui shrink-0 text-[10.5px] font-semibold"
-                              style={{ color: pal.cssVar }}
+                              className={cn(
+                                "font-mono-tech tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10",
+                                potRank <= 1 && "text-[#ece7df]"
+                              )}
+                              style={potRank > 1 ? { color: pal.bright } : undefined}
                             >
-                              E{op.evolve_phase} {op.level}
+                              P{potRank}
                             </span>
                           </div>
-                          <div className="mt-0.5 flex items-center justify-between gap-1 text-[10.5px] text-[var(--text-muted)]">
-                            <span className="truncate">{op.profession}</span>
-                            <span className="tabular-nums-ui shrink-0">
-                              {maxMastery > 0 ? `M${maxMastery} · ` : ""}
-                              {op.module_code ? `${op.module_code} · ` : ""}
-                              P{op.potential_rank + 1}
+                        </div>
+
+                        <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2.5 py-2 space-y-1">
+                          <div className="flex items-center justify-between gap-1.5 min-w-0">
+                            <span
+                              title={op.name}
+                              className="text-[12px] font-semibold text-[var(--text-primary)] truncate"
+                            >
+                              {op.name}
+                            </span>
+                            {maxMastery > 0 ? (
+                              <span
+                                className="font-mono-tech tabular-nums-ui shrink-0 text-[10.5px] font-bold leading-none"
+                                style={{
+                                  color:
+                                    maxMastery >= 3
+                                      ? pal.cssVar
+                                      : "var(--ak-prts)",
+                                }}
+                              >
+                                M{maxMastery}
+                              </span>
+                            ) : op.module_code ? (
+                              <span className="font-mono-tech shrink-0 text-[10px] font-semibold leading-none text-[var(--ak-prts)]">
+                                {op.module_code}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="flex items-center justify-between gap-1.5 text-[10.5px] min-w-0">
+                            <span className="truncate text-[var(--text-muted)]">
+                              {op.profession}
+                            </span>
+                            <span className="tabular-nums-ui shrink-0 text-[var(--text-secondary)]">
+                              E{op.evolve_phase} Lv.{op.level}
                             </span>
                           </div>
                         </div>

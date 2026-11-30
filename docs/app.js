@@ -716,7 +716,13 @@
     { id: "hsr", name: "Honkai: Star Rail", icon: "./assets/icon-hsr.jpg", accent: "#a696d6", cur: 214, max: 300, after: 14, unit: "Power", task: "Clearing Cavern of Corrosion..." },
     { id: "zzz", name: "Zenless Zone Zero", icon: "./assets/icon-zzz.jpg", accent: "#e08e52", cur: 182, max: 240, after: 22, unit: "Battery", task: "Coffee, scratch card & HIA..." },
     { id: "endfield", name: "Arknights: Endfield", icon: "./assets/icon-endfield.jpg", accent: "#cfc96c", cur: 205, max: 240, after: 45, unit: "Sanity", task: "Collecting factory output..." },
+    { id: "arknights", name: "Arknights", icon: "./assets/icon-arknights.jpg", accent: "#62a8dc", cur: 118, max: 135, after: 10, unit: "Sanity", task: "Rotating RIIC shifts & 1-7..." },
+    { id: "nikke", name: "NIKKE", icon: "./assets/icon-nikke.jpg", accent: "#e07589", cur: 92, max: 100, after: 0, unit: "Outpost", isPct: true, task: "Collecting Outpost & Sim Room..." },
   ];
+
+  function formatHeroStamina(g, val) {
+    return g.isPct ? `${val}% ${g.unit}` : `${val}/${g.max} ${g.unit}`;
+  }
 
   const staminaListEl = document.getElementById("hero-stamina-list");
   const runBtnEl = document.getElementById("hero-run-btn");
@@ -739,7 +745,7 @@
           <div class="cc-row-mid">
             <div class="cc-row-head">
               <span class="cc-row-name">${g.name}</span>
-              <span class="cc-row-val tabular">${g.cur}/${g.max} ${g.unit}</span>
+              <span class="cc-row-val tabular">${formatHeroStamina(g, g.cur)}</span>
             </div>
             <div class="cc-bar"><i style="--bar-ratio: ${ratio}; background: ${g.accent}"></i></div>
           </div>
@@ -786,7 +792,7 @@
     }
 
     if (prefersReducedMotion) {
-      ref.valEl.textContent = `${g.after}/${g.max} ${g.unit}`;
+      ref.valEl.textContent = formatHeroStamina(g, g.after);
       return;
     }
 
@@ -796,7 +802,7 @@
       const p = Math.min(1, (now - start) / dur);
       const eased = 1 - Math.pow(1 - p, 3);
       const val = Math.round(g.cur + (g.after - g.cur) * eased);
-      ref.valEl.textContent = `${val}/${g.max} ${g.unit}`;
+      ref.valEl.textContent = formatHeroStamina(g, val);
       if (p < 1) drainRaf = requestAnimationFrame(step);
     }
     drainRaf = requestAnimationFrame(step);
@@ -817,11 +823,11 @@
       if (isReset) {
         ref.barEl.classList.add("is-resetting");
         ref.barEl.style.setProperty("--bar-ratio", (g.cur / g.max).toFixed(4));
-        ref.valEl.textContent = `${g.cur}/${g.max} ${g.unit}`;
+        ref.valEl.textContent = formatHeroStamina(g, g.cur);
       } else if (isDone) {
         ref.barEl.classList.remove("is-resetting");
         ref.barEl.style.setProperty("--bar-ratio", (g.after / g.max).toFixed(4));
-        ref.valEl.textContent = `${g.after}/${g.max} ${g.unit}`;
+        ref.valEl.textContent = formatHeroStamina(g, g.after);
       }
     });
   }
@@ -878,10 +884,10 @@
         if (sweepIndex >= HERO_STAMINA.length) {
           sweepIndex = HERO_STAMINA.length;
           if (sweepBadgeEl) {
-            sweepBadgeEl.textContent = "All 4 finished";
+            sweepBadgeEl.textContent = `All ${HERO_STAMINA.length} finished`;
             sweepBadgeEl.classList.remove("is-running");
           }
-          if (sweepLogEl) sweepLogEl.textContent = "Discord summary sent · 4 captures saved";
+          if (sweepLogEl) sweepLogEl.textContent = `Discord summary sent · ${HERO_STAMINA.length} captures saved`;
           stopSweep(false);
           return;
         }

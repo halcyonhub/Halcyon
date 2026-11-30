@@ -12,7 +12,8 @@ export type GameId =
   | "Endfield"
   | "Arknights"
   | "Nikke"
-  | "Morimens";
+  | "Morimens"
+  | "WutheringWaves";
 
 export interface GameMeta {
   id: GameId;
@@ -90,6 +91,16 @@ export const GAMES: Record<GameId, GameMeta> = {
     tagline: "Direct game launcher & live Eremora account profile viewer",
     launcherOnly: true,
   },
+  WutheringWaves: {
+    id: "WutheringWaves",
+    name: "Wuthering Waves",
+    shortName: "WuWa",
+    botName: "Launcher & profile",
+    accent: "#6db8ae",
+    accentSoft: "rgba(109, 184, 174, 0.14)",
+    tagline: "Direct launcher, live Waveplates, Rover dossier & Convene pity tracking",
+    launcherOnly: true,
+  },
 };
 
 export const GAME_LIST: GameMeta[] = [
@@ -100,13 +111,14 @@ export const GAME_LIST: GameMeta[] = [
   GAMES.Arknights,
   GAMES.Nikke,
   GAMES.Morimens,
+  GAMES.WutheringWaves,
 ];
 
 export const AUTOMATED_GAME_LIST: GameMeta[] = GAME_LIST.filter(
   (g) => !g.launcherOnly
 );
 
-export type ComingSoonGameId = "FateGrandOrder" | "WutheringWaves";
+export type ComingSoonGameId = "FateGrandOrder";
 
 export interface ComingSoonGameMeta {
   id: ComingSoonGameId;
@@ -114,7 +126,8 @@ export interface ComingSoonGameMeta {
   shortName: string;
   botName: string;
   framework: string;
-  repoUrl: string;
+  repoUrl?: string;
+  launcherOnly?: boolean;
   accent: string;
   tagline: string;
   description: string;
@@ -143,31 +156,10 @@ export const COMING_SOON_GAMES: Record<ComingSoonGameId, ComingSoonGameMeta> = {
     ],
     platforms: "Android Emulators (MuMuPlayer)",
   },
-  WutheringWaves: {
-    id: "WutheringWaves",
-    name: "Wuthering Waves",
-    shortName: "WuWa",
-    botName: "ok-wuthering-waves (ok-ww)",
-    framework: "ok-script CV",
-    repoUrl: "https://github.com/ok-oldking/ok-wuthering-waves",
-    accent: "#6db8ae",
-    tagline: "Background mode, auto-combat, Tacet Fields, and Echo merging",
-    description:
-      "Built on the ok-script CV framework. Supports true background mode while minimized or occluded, auto-combat with character recognition, daily tasks, Tacet Field & material domain farming, and Echo merging/enhancing.",
-    features: [
-      "Background mode (runs while minimized/occluded)",
-      "Auto-combat with character recognition",
-      "Daily tasks, Tacet Fields & material domains",
-      "Automated Echo merging & enhancing",
-      "Fast native Windows CV capture",
-    ],
-    platforms: "Windows PC",
-  },
 };
 
 export const COMING_SOON_LIST: ComingSoonGameMeta[] = [
   COMING_SOON_GAMES.FateGrandOrder,
-  COMING_SOON_GAMES.WutheringWaves,
 ];
 
 // Signature miniature ASCII/symbol texture shown softly inside the active sidebar pill
@@ -224,6 +216,29 @@ export function formatLastPlayed(unixSec?: number | null): string {
   return formatRelativeTimestamp(new Date(unixSec * 1000).toISOString());
 }
 
+const SHORT_MONTH_DAY_FMT = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+});
+
+const CLOCK_TIME_FMT = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+const CAPTURE_HEADING_SAME_YEAR_FMT = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+});
+
+const CAPTURE_HEADING_WITH_YEAR_FMT = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+});
+
 export function formatRelativeTimestamp(iso?: string | null): string {
   if (!iso) return "Never";
   const date = new Date(iso);
@@ -237,19 +252,14 @@ export function formatRelativeTimestamp(iso?: string | null): string {
   const diffDays = Math.floor(diffHr / 24);
   if (diffDays === 1) return "Yesterday";
   if (diffDays < 7) return `${diffDays}d ago`;
-  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return SHORT_MONTH_DAY_FMT.format(date);
 }
 
 export function formatClockTime(iso?: string | null): string {
   if (!iso) return "—";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return CLOCK_TIME_FMT.format(date);
 }
 
 export function parseCaptureTimestamp(input?: string | null): Date | null {
@@ -298,11 +308,9 @@ export function parseCaptureTimestamp(input?: string | null): Date | null {
 export function formatCaptureDateHeading(date: Date): string {
   const now = new Date();
   const sameYear = date.getFullYear() === now.getFullYear();
-  return date.toLocaleDateString("en-GB", {
-    day: "numeric",
-    month: "short",
-    ...(sameYear ? {} : { year: "numeric" }),
-  });
+  return sameYear
+    ? CAPTURE_HEADING_SAME_YEAR_FMT.format(date)
+    : CAPTURE_HEADING_WITH_YEAR_FMT.format(date);
 }
 
 export function formatCaptureTime(date: Date): string {

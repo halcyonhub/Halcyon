@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use crate::events::EventSink;
@@ -166,6 +166,7 @@ pub struct RoutineState {
     pub cancel_flag: Arc<AtomicBool>,
     pub child_pid: Arc<Mutex<Option<u32>>>,
     pub power_signal: Arc<Mutex<PowerSignal>>,
+    pub power_cv: Arc<Condvar>,
     pub startup_recovery: Arc<Mutex<Option<OverrideRecoveryReport>>>,
 }
 
@@ -1291,17 +1292,7 @@ Register-ScheduledTask -TaskName '{task_name}' -Action $action -Trigger $trigger
 =========================== */
 
 fn current_local_weekday() -> u8 {
-    let out = hidden_cmd("powershell.exe")
-        .args(["-NoProfile", "-Command", "[int](Get-Date).DayOfWeek"])
-        .output();
-    if let Ok(o) = out {
-        if o.status.success() {
-            if let Ok(v) = String::from_utf8_lossy(&o.stdout).trim().parse::<u8>() {
-                return v % 7;
-            }
-        }
-    }
-    0
+    crate::runner::current_local_weekday_win()
 }
 
 fn runner_supports_skip_cleanup() -> bool {
@@ -1528,6 +1519,7 @@ fn run_single_game_step(
         .map_err(|e| format!("Failed to spawn runner for {game_id}: {e}"))?;
 
     let pid = child.id();
+    let started_at = now_iso_like();
     if let Ok(mut g) = child_pid_arc.lock() {
         *g = Some(pid);
     }
@@ -1535,7 +1527,7 @@ fn run_single_game_step(
         *g = Some(ActiveRun {
             pid,
             game: game_id.to_string(),
-            started_at: now_iso_like(),
+            started_at,
         });
     }
 
@@ -1624,6 +1616,7 @@ fn run_single_game_step(
 fn execute_power_action_with_countdown(
     events: &EventSink,
     power_signal: &Arc<Mutex<PowerSignal>>,
+    power_cv: &Arc<Condvar>,
     cancel_flag: &Arc<AtomicBool>,
     action: &str,
     routine_name: &str,
@@ -1641,26 +1634,34 @@ fn execute_power_action_with_countdown(
         routine_name: routine_name.to_string(),
     });
 
-    let start = Instant::now();
+    let deadline = Instant::now() + Duration::from_secs(30);
     let mut cancelled = false;
-    while start.elapsed() < Duration::from_secs(30) {
-        if cancel_flag.load(Ordering::SeqCst) {
-            cancelled = true;
-            break;
-        }
-        if let Ok(sig) = power_signal.lock() {
-            if sig.cancel {
+    if let Ok(mut sig) = power_signal.lock() {
+        loop {
+            if cancel_flag.load(Ordering::SeqCst) || sig.cancel {
                 cancelled = true;
                 break;
             }
             if sig.run_now {
                 break;
             }
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let (next_sig, wait_res) = match power_cv.wait_timeout(sig, remaining) {
+                Ok(pair) => pair,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            sig = next_sig;
+            if wait_res.timed_out() {
+                if cancel_flag.load(Ordering::SeqCst) || sig.cancel {
+                    cancelled = true;
+                }
+                break;
+            }
         }
-        thread::sleep(Duration::from_millis(200));
-    }
-
-    if let Ok(mut sig) = power_signal.lock() {
         sig.active = false;
         sig.cancel = false;
         sig.run_now = false;
@@ -1696,6 +1697,31 @@ fn execute_power_action_with_countdown(
     }
 }
 
+struct RoutineSlotRollbackGuard {
+    routine_active: Arc<Mutex<Option<ActiveRoutineRun>>>,
+    runner_active: Arc<Mutex<Option<ActiveRun>>>,
+    armed: bool,
+}
+
+impl RoutineSlotRollbackGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RoutineSlotRollbackGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            if let Ok(mut g) = self.routine_active.lock() {
+                *g = None;
+            }
+            if let Ok(mut g) = self.runner_active.lock() {
+                *g = None;
+            }
+        }
+    }
+}
+
 pub fn start_routine_internal(
     events: EventSink,
     routine_state: &RoutineState,
@@ -1707,26 +1733,6 @@ pub fn start_routine_internal(
         .into_iter()
         .find(|r| r.id == routine_id)
         .ok_or_else(|| format!("Routine '{routine_id}' not found"))?;
-
-    // Ensure no routine or manual dailies run is already active
-    {
-        let r_guard = routine_state
-            .active
-            .lock()
-            .map_err(|_| "Routine state lock poisoned")?;
-        if let Some(cur) = r_guard.as_ref() {
-            return Err(format!("Routine '{}' is already running", cur.routine_name));
-        }
-    }
-    {
-        let g = runner_state
-            .active
-            .lock()
-            .map_err(|_| "Runner state lock poisoned")?;
-        if let Some(cur) = g.as_ref() {
-            return Err(format!("A run is already active ({})", cur.game));
-        }
-    }
 
     let trigger_node = routine
         .nodes
@@ -1740,55 +1746,72 @@ pub fn start_routine_internal(
         initial_states.insert(n.id.clone(), "pending".to_string());
     }
 
+    let started_at = now_iso_like();
     let active_info = ActiveRoutineRun {
         routine_id: routine.id.clone(),
         routine_name: routine.name.clone(),
-        started_at: now_iso_like(),
+        started_at: started_at.clone(),
         node_states: initial_states,
     };
 
-    routine_state.cancel_flag.store(false, Ordering::SeqCst);
+    // Atomically verify & reserve both active slots under a consistent lock order
+    // (`routine_state.active` -> `runner_state.active`) to prevent double-click races.
     {
         let mut r_guard = routine_state
             .active
             .lock()
             .map_err(|_| "Routine state lock poisoned")?;
-        *r_guard = Some(active_info.clone());
-    }
-    {
+        if let Some(cur) = r_guard.as_ref() {
+            return Err(format!("Routine '{}' is already running", cur.routine_name));
+        }
         let mut g = runner_state
             .active
             .lock()
             .map_err(|_| "Runner state lock poisoned")?;
+        if let Some(cur) = g.as_ref() {
+            return Err(format!("A run is already active ({})", cur.game));
+        }
+        routine_state.cancel_flag.store(false, Ordering::SeqCst);
+        *r_guard = Some(active_info.clone());
         *g = Some(ActiveRun {
             pid: 0,
             game: format!("Routine: {}", routine.name),
-            started_at: active_info.started_at.clone(),
+            started_at,
         });
     }
 
-    events.emit_routine_state(RoutineStateEvent {
-        running: true,
-        routine_id: Some(routine.id.clone()),
-        routine_name: Some(routine.name.clone()),
-        had_failure: false,
-        message: Some(format!("Started routine: {}", routine.name)),
-    });
-    events.emit_runner_state(RunnerStateEvent {
-        running: true,
-        game: Some(format!("Routine: {}", routine.name)),
-        exit_code: None,
-        message: Some(format!("Started routine: {}", routine.name)),
-    });
+    let mut rollback = RoutineSlotRollbackGuard {
+        routine_active: Arc::clone(&routine_state.active),
+        runner_active: Arc::clone(&runner_state.active),
+        armed: true,
+    };
 
     let active_arc = Arc::clone(&routine_state.active);
     let cancel_flag = Arc::clone(&routine_state.cancel_flag);
     let child_pid_arc = Arc::clone(&routine_state.child_pid);
     let power_signal = Arc::clone(&routine_state.power_signal);
+    let power_cv = Arc::clone(&routine_state.power_cv);
     let runner_active_arc = Arc::clone(&runner_state.active);
 
-    thread::spawn(move || {
-        let events_ref = &events;
+    let events_for_thread = events;
+
+    thread::Builder::new()
+        .name(format!("halcyon-routine-{}", sanitize_task_id(&routine.id)))
+        .spawn(move || {
+        let events_ref = &events_for_thread;
+        events_ref.emit_routine_state(RoutineStateEvent {
+            running: true,
+            routine_id: Some(routine.id.clone()),
+            routine_name: Some(routine.name.clone()),
+            had_failure: false,
+            message: Some(format!("Started routine: {}", routine.name)),
+        });
+        events_ref.emit_runner_state(RunnerStateEvent {
+            running: true,
+            game: Some(format!("Routine: {}", routine.name)),
+            exit_code: None,
+            message: Some(format!("Started routine: {}", routine.name)),
+        });
         let mut had_failure = false;
         let mut visited: HashSet<String> = HashSet::new();
 
@@ -2064,6 +2087,7 @@ pub fn start_routine_internal(
                                 match execute_power_action_with_countdown(
                                     events_ref,
                                     &power_signal,
+                                    &power_cv,
                                     &cancel_flag,
                                     action_type,
                                     &routine.name,
@@ -2198,7 +2222,10 @@ pub fn start_routine_internal(
             final_msg,
             step_summaries,
         );
-    });
+    })
+    .map_err(|e| format!("Failed to spawn routine worker thread: {e}"))?;
+
+    rollback.disarm();
 
     Ok(active_info)
 }
@@ -2212,31 +2239,30 @@ pub fn stop_routine_internal(
     if let Ok(mut sig) = routine_state.power_signal.lock() {
         sig.cancel = true;
     }
+    routine_state.power_cv.notify_all();
 
+    // Collect & deduplicate PIDs under locks, then release all locks BEFORE invoking taskkill.exe
+    let mut pids: Vec<u32> = Vec::with_capacity(2);
     if let Ok(mut g) = routine_state.child_pid.lock() {
         if let Some(pid) = g.take() {
-            #[cfg(windows)]
-            {
-                let _ = hidden_cmd("taskkill.exe")
-                    .args(["/PID", &pid.to_string(), "/T", "/F"])
-                    .output();
+            if pid > 0 {
+                pids.push(pid);
+            }
+        }
+    }
+    if let Ok(mut g) = runner_state.active.lock() {
+        if let Some(run) = g.take() {
+            if run.pid > 0 && !pids.contains(&run.pid) {
+                pids.push(run.pid);
             }
         }
     }
 
-    // Also clear runner_state if PID 0 placeholder
-    if let Ok(mut g) = runner_state.active.lock() {
-        if let Some(run) = g.as_ref() {
-            if run.pid > 0 {
-                #[cfg(windows)]
-                {
-                    let _ = hidden_cmd("taskkill.exe")
-                        .args(["/PID", &run.pid.to_string(), "/T", "/F"])
-                        .output();
-                }
-            }
-        }
-        *g = None;
+    #[cfg(windows)]
+    for pid in pids {
+        let _ = hidden_cmd("taskkill.exe")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .output();
     }
 
     Ok(())
@@ -2250,6 +2276,7 @@ pub fn cancel_power_action_internal(state: &RoutineState) -> Result<(), String> 
     if let Ok(mut sig) = state.power_signal.lock() {
         sig.cancel = true;
     }
+    state.power_cv.notify_all();
     Ok(())
 }
 
@@ -2257,5 +2284,6 @@ pub fn execute_power_action_now_internal(state: &RoutineState) -> Result<(), Str
     if let Ok(mut sig) = state.power_signal.lock() {
         sig.run_now = true;
     }
+    state.power_cv.notify_all();
     Ok(())
 }

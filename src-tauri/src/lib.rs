@@ -10,6 +10,7 @@ pub mod game_registry;
 pub mod game_tracker;
 pub mod hoyo_profile;
 pub mod hoyolab;
+pub mod http_client;
 pub mod morimens_api;
 pub mod nikke_api;
 pub mod pity_tracker;
@@ -20,6 +21,7 @@ pub mod skport_nikke_profile;
 pub mod startup;
 pub mod ui_state;
 pub mod web_bridge;
+pub mod wuwa_api;
 
 pub use events::{CoreEvent, EventSink};
 pub use startup::{
@@ -108,7 +110,7 @@ pub fn run() {
         .manage(WindowBehaviorState::default())
         .setup(move |app| {
             // Bridge unified CoreServices EventSink -> Tauri frontend events
-            let event_rx = core.events.subscribe();
+            let event_rx = core.events.subscribe_desktop();
             let forward_handle = app.handle().clone();
             std::thread::spawn(move || {
                 while let Ok(ev) = event_rx.recv() {
@@ -132,6 +134,7 @@ pub fn run() {
                                     let _ = win.show();
                                     let _ = win.unminimize();
                                     let _ = win.set_focus();
+                                    crate::game_tracker::set_main_window_visible(true);
                                 }
                             }
                             let _ = forward_handle.emit("routine:power_countdown", payload);
@@ -183,18 +186,22 @@ pub fn run() {
                             let _ = window.show();
                             let _ = window.unminimize();
                             let _ = window.set_focus();
+                            crate::game_tracker::set_main_window_visible(true);
                         }
                     }
                     "run_all" => {
-                        let core = app.state::<CoreServices>();
-                        let _ = start_run_internal(
-                            core.events.clone(),
-                            Arc::clone(&core.runner.active),
-                            "All".to_string(),
-                        );
+                        let core = app.state::<CoreServices>().inner().clone();
+                        std::thread::spawn(move || {
+                            let _ = start_run_internal(
+                                core.events.clone(),
+                                Arc::clone(&core.runner.active),
+                                "All".to_string(),
+                            );
+                        });
                     }
                     "quit" => {
                         let core = app.state::<CoreServices>();
+                        let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
                         let _ = core.ui_state.flush();
                         app.exit(0);
                     }
@@ -212,6 +219,7 @@ pub fn run() {
                             let _ = window.show();
                             let _ = window.unminimize();
                             let _ = window.set_focus();
+                            crate::game_tracker::set_main_window_visible(true);
                         }
                     }
                 });
@@ -232,9 +240,11 @@ pub fn run() {
                 if behavior.minimize_to_tray.load(Ordering::Relaxed) {
                     // Hide to system tray instead of closing
                     let _ = window.hide();
+                    crate::game_tracker::set_main_window_visible(false);
                     api.prevent_close();
                 } else {
                     let core = window.state::<CoreServices>();
+                    let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
                     let _ = core.ui_state.flush();
                 }
             }
@@ -306,6 +316,13 @@ pub fn run() {
             save_morimens_uid,
             disconnect_morimens,
             fetch_morimens_profile,
+            get_wuwa_status,
+            wuwa_login,
+            open_wuwa_geetest,
+            fetch_wuwa_profile,
+            sync_wuwa_convene,
+            get_wuwa_convene_cache,
+            disconnect_wuwa,
             fetch_hoyo_profile,
             fetch_hoyo_character_detail,
             fetch_hoyo_ledgers,
@@ -345,6 +362,13 @@ pub fn run() {
             cancel_power_action,
             execute_power_action_now,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                let core = app_handle.state::<CoreServices>();
+                let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
+                let _ = core.ui_state.flush();
+            }
+        });
 }

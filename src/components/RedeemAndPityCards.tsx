@@ -10,7 +10,7 @@ import {
   RefreshCw,
   Sparkles,
   X,
-} from "lucide-react";
+} from "./icons";
 import { toast } from "sonner";
 import {
   fetchActiveRedeemCodes,
@@ -20,6 +20,7 @@ import {
   type GamePitySummary,
   type RedeemCodeEntry,
 } from "../lib/tauri";
+import { cachedFetch, invalidateCache } from "../lib/fetchCache";
 import { GAMES, cn, formatRelativeTimestamp, type GameId } from "../lib/utils";
 import { HalcyonSelect } from "./HalcyonSelect";
 
@@ -89,6 +90,24 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
+const CARD_DITHER_TR_MASK =
+  "radial-gradient(ellipse 85% 82% at 100% 0%, black 0%, rgba(0, 0, 0, 0.48) 44%, transparent 78%)";
+const CARD_DITHER_BR_MASK =
+  "radial-gradient(ellipse 84% 82% at 100% 100%, black 0%, rgba(0, 0, 0, 0.48) 44%, transparent 78%)";
+const CALM_AURA_DITHER_MASK =
+  "radial-gradient(ellipse 88% 84% at 50% 50%, rgba(0, 0, 0, 0.36) 0%, rgba(0, 0, 0, 0.92) 56%, transparent 100%)";
+
+function hashCardDitherOffset(seed: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const x = (h >>> 0) % 240;
+  const y = (((h >>> 8) ^ (h >>> 16)) >>> 0) % 240;
+  return `${x}px ${y}px`;
+}
+
 /* ===========================
    1-CLICK REDEEM CODES WIDGET
 =========================== */
@@ -127,6 +146,8 @@ export function RedeemCodesWidget({
   const [customFormOpen, setCustomFormOpen] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const loadReqIdRef = useRef(0);
 
   const isNarrow = cols !== undefined && cols <= 2;
   const isCompact = rows === 1 || isNarrow;
@@ -138,7 +159,9 @@ export function RedeemCodesWidget({
   }, [config?.hideClaimed]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
@@ -148,26 +171,36 @@ export function RedeemCodesWidget({
   const persistRedeemed = (next: Set<string>) => {
     const arr = Array.from(next).slice(-120);
     saveRedeemedSet(next);
+    invalidateCache("ui-state");
     saveUiState({ redeemedCodes: arr }).catch(() => {});
   };
 
-  const loadCodes = async () => {
+  const loadCodes = async (force = false) => {
+    const reqId = ++loadReqIdRef.current;
     setLoading(true);
     try {
-      const list = await fetchActiveRedeemCodes();
+      const list = await cachedFetch(
+        "active-redeem-codes",
+        5 * 60_000,
+        fetchActiveRedeemCodes,
+        force
+      );
+      if (!mountedRef.current || reqId !== loadReqIdRef.current) return;
       setCodes(list);
     } catch {
       // ignore network error cleanly
     } finally {
-      setLoading(false);
+      if (mountedRef.current && reqId === loadReqIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    void loadCodes();
+    void loadCodes(false);
     // Sync claimed codes with shared %APPDATA%\Halcyon\ui_state.json (Desktop <-> Tailscale)
     let active = true;
-    getUiState()
+    cachedFetch("ui-state", 15_000, getUiState)
       .then((saved) => {
         if (!active || !saved || !Array.isArray(saved.redeemedCodes)) return;
         const remote = saved.redeemedCodes.map(String);
@@ -186,6 +219,7 @@ export function RedeemCodesWidget({
           }
           // If local had codes missing on disk, push merged set up
           if (merged.size > remote.length) {
+            invalidateCache("ui-state");
             saveUiState({ redeemedCodes: Array.from(merged).slice(-120) }).catch(() => {});
           }
           return prev;
@@ -231,12 +265,15 @@ export function RedeemCodesWidget({
       toast.error("Could not copy code to clipboard");
       return;
     }
+    if (!mountedRef.current) return;
     setCopiedKey(key);
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
     }
     copyTimerRef.current = window.setTimeout(() => {
-      setCopiedKey((cur) => (cur === key ? null : cur));
+      if (mountedRef.current) {
+        setCopiedKey((cur) => (cur === key ? null : cur));
+      }
       copyTimerRef.current = null;
     }, 1500);
     toast.message(`Copied ${code}`);
@@ -251,13 +288,13 @@ export function RedeemCodesWidget({
       const res = await redeemHoyolabCode(game, clean);
       const isAsync = game === "StarRail" || game === "ZenlessZoneZero";
       if (res.already_claimed) {
-        markRedeemed(key, "already");
+        if (mountedRef.current) markRedeemed(key, "already");
         toast.message(`${GAMES[game].shortName} (${clean}): Already redeemed`);
       } else if (isAsync) {
-        markRedeemed(key, "submitted");
+        if (mountedRef.current) markRedeemed(key, "submitted");
         toast.success(`${GAMES[game].shortName} (${clean}): ${res.message}`);
       } else {
-        markRedeemed(key, "redeemed");
+        if (mountedRef.current) markRedeemed(key, "redeemed");
         toast.success(`${GAMES[game].shortName} (${clean}): ${res.message}`);
       }
     } catch (err) {
@@ -269,7 +306,7 @@ export function RedeemCodesWidget({
           : "Redemption failed";
       toast.error(detail);
     } finally {
-      setBusyKey(null);
+      if (mountedRef.current) setBusyKey(null);
     }
   };
 
@@ -305,6 +342,7 @@ export function RedeemCodesWidget({
     let errCount = 0;
     try {
       for (let i = 0; i < queue.length; i++) {
+        if (!mountedRef.current) break;
         setBatchProgress({ current: i + 1, total: queue.length });
         const entry = queue[i];
         const key = `${entry.game}:${entry.code.toUpperCase()}`;
@@ -313,23 +351,26 @@ export function RedeemCodesWidget({
           const isAsync =
             entry.game === "StarRail" || entry.game === "ZenlessZoneZero";
           if (res.already_claimed) {
-            markRedeemed(key, "already");
+            if (mountedRef.current) markRedeemed(key, "already");
             alreadyCount += 1;
           } else {
-            markRedeemed(key, isAsync ? "submitted" : "redeemed");
+            if (mountedRef.current)
+              markRedeemed(key, isAsync ? "submitted" : "redeemed");
             okCount += 1;
           }
         } catch {
           errCount += 1;
         }
         // HoYoLAB enforces ~5s cooldown between consecutive cdkey calls
-        if (i < queue.length - 1) {
+        if (i < queue.length - 1 && mountedRef.current) {
           await new Promise((r) => setTimeout(r, 5200));
         }
       }
     } finally {
-      setBatchProgress(null);
-      setBusyKey(null);
+      if (mountedRef.current) {
+        setBatchProgress(null);
+        setBusyKey(null);
+      }
     }
     if (okCount > 0) {
       toast.success(
@@ -345,10 +386,22 @@ export function RedeemCodesWidget({
   };
 
   const showCustomForm = !isCompact || customFormOpen;
+  const isCalmState = !connected || codes.length === 0 || visibleCodes.length === 0;
 
   return (
-    <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
-      <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
+    <div className="surface-card relative rounded-xl p-4 h-full flex flex-col overflow-hidden">
+      {!isCalmState && (
+        <div
+          aria-hidden="true"
+          className="chrome-dither pointer-events-none absolute right-0 top-0 h-28 max-h-[70%] w-52 max-w-[70%] opacity-[0.28]"
+          style={{
+            maskImage: CARD_DITHER_TR_MASK,
+            WebkitMaskImage: CARD_DITHER_TR_MASK,
+            backgroundPosition: "52px 118px",
+          }}
+        />
+      )}
+      <div className="relative z-10 flex items-center justify-between gap-2 mb-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <Gift className="h-3.5 w-3.5 text-[var(--tone-warning)] shrink-0" />
           <h3 className="text-[13px] font-medium text-[var(--text-primary)] truncate">
@@ -421,7 +474,7 @@ export function RedeemCodesWidget({
           <button
             type="button"
             disabled={loading}
-            onClick={() => void loadCodes()}
+            onClick={() => void loadCodes(true)}
             title="Refresh active codes"
             className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
           >
@@ -431,14 +484,23 @@ export function RedeemCodesWidget({
       </div>
 
       {!connected ? (
-        <div className="flex flex-1 flex-col items-center justify-center text-center px-2">
-          <p className="text-[12px] text-[var(--text-muted)]">
+        <div className="relative z-10 flex flex-1 flex-col items-center justify-center overflow-hidden rounded-lg text-center px-2">
+          <div
+            aria-hidden="true"
+            className="chrome-dither pointer-events-none absolute inset-0 opacity-[0.34]"
+            style={{
+              maskImage: CALM_AURA_DITHER_MASK,
+              WebkitMaskImage: CALM_AURA_DITHER_MASK,
+              backgroundPosition: "128px 64px",
+            }}
+          />
+          <p className="relative z-10 text-[12px] text-[var(--text-muted)]">
             Connect HoYoLAB in Settings to redeem Genshin, Star Rail, and ZZZ codes in 1 click.
           </p>
           <button
             type="button"
             onClick={onOpenSettings}
-            className="btn-press mt-2.5 inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="btn-press relative z-10 mt-2.5 inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
           >
             <span>Open Game Accounts</span>
             <ArrowUpRight className="h-3 w-3" />
@@ -446,28 +508,46 @@ export function RedeemCodesWidget({
         </div>
       ) : (
         <>
-          <div className="flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto overflow-x-hidden pr-0.5">
+          <div className="relative z-10 flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto overflow-x-hidden pr-0.5">
             {codes.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-6 text-center">
-                <span className="font-mono-tech text-[10px] text-[var(--text-subtle)] opacity-60">
+              <div className="relative flex min-h-[96px] flex-col items-center justify-center overflow-hidden rounded-lg py-6 text-center">
+                <div
+                  aria-hidden="true"
+                  className="chrome-dither pointer-events-none absolute inset-0 opacity-[0.34]"
+                  style={{
+                    maskImage: CALM_AURA_DITHER_MASK,
+                    WebkitMaskImage: CALM_AURA_DITHER_MASK,
+                    backgroundPosition: "184px 36px",
+                  }}
+                />
+                <span className="font-mono-tech relative z-10 text-[10px] text-[var(--text-subtle)] opacity-60">
                   ·  ∘  ┄┄┄┄┄  ∘  ·
                 </span>
-                <span className="mt-1.5 text-[11.5px] text-[var(--text-subtle)]">
+                <span className="relative z-10 mt-1.5 text-[11.5px] text-[var(--text-subtle)]">
                   {loading ? "Checking active codes..." : "No active codes right now."}
                 </span>
               </div>
             ) : visibleCodes.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-5 text-center">
-                <span className="font-mono-tech text-[10px] text-[var(--text-subtle)] opacity-60">
+              <div className="relative flex min-h-[96px] flex-col items-center justify-center overflow-hidden rounded-lg py-5 text-center">
+                <div
+                  aria-hidden="true"
+                  className="chrome-dither pointer-events-none absolute inset-0 opacity-[0.34]"
+                  style={{
+                    maskImage: CALM_AURA_DITHER_MASK,
+                    WebkitMaskImage: CALM_AURA_DITHER_MASK,
+                    backgroundPosition: "28px 164px",
+                  }}
+                />
+                <span className="font-mono-tech relative z-10 text-[10px] text-[var(--text-subtle)] opacity-60">
                   ·  ∘  ┄┄┄┄┄  ∘  ·
                 </span>
-                <span className="mt-1 text-[11.5px] text-[var(--text-subtle)]">
+                <span className="relative z-10 mt-1 text-[11.5px] text-[var(--text-subtle)]">
                   All active codes claimed.
                 </span>
                 <button
                   type="button"
                   onClick={() => setHideClaimed(false)}
-                  className="btn-press mt-1.5 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  className="btn-press relative z-10 mt-1.5 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 >
                   Show claimed
                 </button>
@@ -581,7 +661,7 @@ export function RedeemCodesWidget({
                 setCustomCode("");
                 void handleRedeemOne(customGame, code);
               }}
-              className="mt-2 flex items-center gap-1.5 shrink-0"
+              className="relative z-10 mt-2 flex items-center gap-1.5 shrink-0"
             >
               <HalcyonSelect
                 value={customGame}
@@ -673,8 +753,22 @@ export function GamePitySection({
   const midLabel = gameId === "ZenlessZoneZero" ? "A-Rank" : "4★";
 
   return (
-    <section className="mt-4 surface-card rounded-xl p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+    <section className="surface-card relative mt-4 overflow-hidden rounded-xl p-4">
+      <div
+        aria-hidden="true"
+        className={cn(
+          "chrome-dither pointer-events-none absolute right-0 top-0",
+          hasPulls
+            ? "h-24 w-48 max-w-[55%] opacity-[0.26]"
+            : "h-full w-64 max-w-[75%] opacity-[0.34]"
+        )}
+        style={{
+          maskImage: CARD_DITHER_TR_MASK,
+          WebkitMaskImage: CARD_DITHER_TR_MASK,
+          backgroundPosition: hashCardDitherOffset(`game-pity:${gameId}`),
+        }}
+      />
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 mb-3">
         <div className="flex items-center gap-2 min-w-0">
           <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: accent }} />
           <h2 className="text-[13px] font-medium text-[var(--text-primary)]">
@@ -699,7 +793,7 @@ export function GamePitySection({
       </div>
 
       {!hasPulls ? (
-        <p className="text-[12px] text-[var(--text-muted)] leading-relaxed">
+        <p className="relative z-10 text-[12px] text-[var(--text-muted)] leading-relaxed">
           No pulls cached yet. Open your in-game{" "}
           {gameId === "GenshinImpact"
             ? "Wish"
@@ -709,7 +803,7 @@ export function GamePitySection({
           history once on PC, then click <span className="text-[var(--text-primary)] font-medium">Sync from game cache</span> to track live {rarityLabel} pity and 50/50 status.
         </p>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="relative z-10 grid grid-cols-1 md:grid-cols-3 gap-3">
           {summary!.banners
             .filter((b) => b.total_pulls > 0 || b.key === "character")
             .map((b) => {
@@ -717,12 +811,26 @@ export function GamePitySection({
               const soft = softPityThreshold(hard);
               const pct = Math.min(100, Math.round((b.current_pity / hard) * 100));
               const softPct = Math.min(98, Math.max(2, (soft / hard) * 100));
+              const isSparseBanner = b.recent_five_stars.length === 0;
               return (
                 <div
                   key={b.key}
-                  className="rounded-lg bg-[var(--bg-sidebar)]/80 p-3 flex flex-col justify-between gap-2.5"
+                  className="relative overflow-hidden rounded-lg bg-[var(--bg-sidebar)]/80 p-3 flex flex-col justify-between gap-2.5"
                 >
-                  <div>
+                  {isSparseBanner && (
+                    <div
+                      aria-hidden="true"
+                      className="chrome-dither pointer-events-none absolute right-0 bottom-0 h-20 w-36 max-w-[75%] opacity-25"
+                      style={{
+                        maskImage: CARD_DITHER_BR_MASK,
+                        WebkitMaskImage: CARD_DITHER_BR_MASK,
+                        backgroundPosition: hashCardDitherOffset(
+                          `pity-banner:${gameId}:${b.key}`
+                        ),
+                      }}
+                    />
+                  )}
+                  <div className="relative z-10">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[12px] font-medium text-[var(--text-primary)] truncate">
                         {b.label}
@@ -783,7 +891,7 @@ export function GamePitySection({
                   </div>
 
                   {b.recent_five_stars.length > 0 ? (
-                    <div className="flex flex-wrap gap-1 pt-1 border-t border-[var(--border-subtle)]">
+                    <div className="relative z-10 flex flex-wrap gap-1 pt-1 border-t border-[var(--border-subtle)]">
                       {b.recent_five_stars.slice(0, 4).map((f, idx) => (
                         <span
                           key={`${f.name}-${idx}`}
@@ -799,7 +907,7 @@ export function GamePitySection({
                       ))}
                     </div>
                   ) : (
-                    <div className="tabular-nums-ui text-[10.5px] text-[var(--text-subtle)]">
+                    <div className="relative z-10 tabular-nums-ui text-[10.5px] text-[var(--text-subtle)]">
                       {b.total_pulls} total pulls tracked
                     </div>
                   )}
@@ -897,9 +1005,27 @@ export function PityTrackerWidget({
     }
   };
 
+  const isSparsePity =
+    rowsData.every((r) => r.gameTotal === 0) ||
+    rowsData.every((r) => r.bannerTotal === 0);
+
   return (
-    <div className="surface-card rounded-xl p-4 h-full flex flex-col overflow-hidden">
-      <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
+    <div className="surface-card relative rounded-xl p-4 h-full flex flex-col overflow-hidden">
+      <div
+        aria-hidden="true"
+        className={cn(
+          "chrome-dither pointer-events-none absolute right-0 bottom-0",
+          isSparsePity
+            ? "h-32 max-h-[82%] w-60 max-w-[78%] opacity-[0.34]"
+            : "h-28 max-h-[70%] w-52 max-w-[68%] opacity-[0.28]"
+        )}
+        style={{
+          maskImage: CARD_DITHER_BR_MASK,
+          WebkitMaskImage: CARD_DITHER_BR_MASK,
+          backgroundPosition: "204px 132px",
+        }}
+      />
+      <div className="relative z-10 flex items-center justify-between gap-2 mb-2 shrink-0">
         <div className="flex items-center gap-1.5 min-w-0">
           <Sparkles className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" />
           <h3 className="text-[13px] font-medium text-[var(--text-primary)] truncate">
@@ -954,7 +1080,7 @@ export function PityTrackerWidget({
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto overflow-x-hidden pr-0.5">
+      <div className="relative z-10 flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto overflow-x-hidden pr-0.5">
         {rowsData.map((r) => {
           const hard = Math.max(1, r.hard);
           const soft = softPityThreshold(hard);

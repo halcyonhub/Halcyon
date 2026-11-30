@@ -1,20 +1,15 @@
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { cn } from "../lib/utils";
 import { useVisualPrefs } from "../lib/preferences";
+import { useVisibleInterval } from "../lib/liveStores";
 
 const BRAILLE_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-// 3x3 dot-matrix orbital intensity frames
-const MATRIX_FRAMES: number[][] = [
-  [1, 0.45, 0.15, 0.45, 0.25, 0.15, 0.15, 0.15, 0.15],
-  [0.45, 1, 0.45, 0.15, 0.35, 0.15, 0.15, 0.15, 0.15],
-  [0.15, 0.45, 1, 0.15, 0.25, 0.45, 0.15, 0.15, 0.15],
-  [0.15, 0.15, 0.45, 0.15, 0.35, 1, 0.15, 0.15, 0.45],
-  [0.15, 0.15, 0.15, 0.15, 0.25, 0.45, 0.15, 0.45, 1],
-  [0.15, 0.15, 0.15, 0.15, 0.35, 0.15, 0.45, 1, 0.45],
-  [0.15, 0.15, 0.15, 0.45, 0.25, 0.15, 1, 0.45, 0.15],
-  [0.45, 0.15, 0.15, 1, 0.35, 0.15, 0.45, 0.15, 0.15],
-];
+// Static fallback opacities when reduced motion / animations are disabled
+const STATIC_MATRIX_OPACITIES = [1, 0.45, 0.15, 0.45, 0.25, 0.15, 0.15, 0.15, 0.15];
+
+// Clockwise orbital step index (0..7) for each outer cell in the 3x3 grid; -1 is the center dot
+const MATRIX_RING_STEP = [0, 1, 2, 7, -1, 3, 6, 5, 4] as const;
 
 interface ThinkingOrbProps {
   variant?: "matrix" | "braille";
@@ -32,18 +27,20 @@ export function ThinkingOrb({
   const { enableAnimations } = useVisualPrefs();
   const [frame, setFrame] = useState(0);
 
-  useEffect(() => {
-    if (!enableAnimations) return;
-    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    if (mq.matches) return;
+  const reducedMotion =
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const shouldAnimate = enableAnimations && !reducedMotion;
 
-    const total = variant === "matrix" ? MATRIX_FRAMES.length : BRAILLE_FRAMES.length;
-    const interval = window.setInterval(() => {
-      setFrame((f) => (f + 1) % total);
-    }, variant === "matrix" ? 85 : 75);
+  const advanceBraille = useCallback(() => {
+    setFrame((f) => (f + 1) % BRAILLE_FRAMES.length);
+  }, []);
 
-    return () => window.clearInterval(interval);
-  }, [variant, enableAnimations]);
+  // Only the braille text variant needs a JS interval; pauses automatically when document.hidden
+  useVisibleInterval(
+    advanceBraille,
+    variant === "braille" && shouldAnimate ? 75 : null
+  );
 
   if (variant === "braille") {
     return (
@@ -57,7 +54,6 @@ export function ThinkingOrb({
     );
   }
 
-  const dots = MATRIX_FRAMES[frame % MATRIX_FRAMES.length];
   const dotSize = size === "sm" ? 2.5 : 3.5;
   const gap = size === "sm" ? 1.5 : 2;
 
@@ -67,19 +63,26 @@ export function ThinkingOrb({
       style={{ gap: `${gap}px` }}
       aria-hidden="true"
     >
-      {dots.map((opacity, i) => (
-        <span
-          key={i}
-          className="rounded-full"
-          style={{
-            width: `${dotSize}px`,
-            height: `${dotSize}px`,
-            backgroundColor: color,
-            opacity,
-            transition: "opacity 90ms linear",
-          }}
-        />
-      ))}
+      {MATRIX_RING_STEP.map((ringStep, i) => {
+        const isCenter = ringStep === -1;
+        const delayMs = isCenter ? 0 : ringStep * 85 - 680;
+        return (
+          <span
+            key={i}
+            className={cn(
+              "rounded-full",
+              shouldAnimate && (isCenter ? "thinking-orb-center" : "thinking-orb-dot")
+            )}
+            style={{
+              width: `${dotSize}px`,
+              height: `${dotSize}px`,
+              backgroundColor: color,
+              opacity: shouldAnimate ? undefined : STATIC_MATRIX_OPACITIES[i],
+              animationDelay: shouldAnimate && !isCenter ? `${delayMs}ms` : undefined,
+            }}
+          />
+        );
+      })}
     </span>
   );
 }

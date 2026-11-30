@@ -3,15 +3,18 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::runner::{hidden_cmd, now_iso_like};
+use crate::runner::now_iso_like;
 
 const HOYOLAB_OS_SALT: &str = "6s25p5ox5y14umn1p61aqyyvbvvl3lrt";
 const USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+static DS_OS_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /* ===========================
    UNIFIED HOYO PROFILE MODELS
@@ -403,18 +406,17 @@ fn resolve_account<'a>(stored: &'a StoredHoyolab, game: &str) -> Option<&'a Stor
 }
 
 fn generate_ds_os() -> String {
-    let now = SystemTime::now()
+    let dur = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(123456);
+        .unwrap_or_default();
+    let now = dur.as_secs();
+    let nanos = dur.subsec_nanos();
+    let seq = DS_OS_COUNTER.fetch_add(1, Ordering::Relaxed);
     const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     let mut seed = now
         .wrapping_mul(6364136223846793005)
-        .wrapping_add(nanos as u64);
+        .wrapping_add(nanos as u64)
+        ^ seq.wrapping_mul(0x9E3779B97F4A7C15);
     let mut r = String::with_capacity(6);
     for _ in 0..6 {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -426,77 +428,64 @@ fn generate_ds_os() -> String {
     format!("{now},{r},{digest:x}")
 }
 
-fn hoyolab_get(url: &str, cookie: &str) -> Result<Value, String> {
-    let ds = generate_ds_os();
-    let out = hidden_cmd("curl.exe")
-        .args([
-            "-sSL",
-            "--max-time",
-            "15",
-            "-H",
-            &format!("Cookie: {cookie}"),
-            "-H",
-            &format!("DS: {ds}"),
-            "-H",
-            "x-rpc-app_version: 1.5.0",
-            "-H",
-            "x-rpc-client_type: 5",
-            "-H",
-            "x-rpc-language: en-us",
-            "-H",
-            "Origin: https://act.hoyolab.com",
-            "-H",
-            "Referer: https://act.hoyolab.com/",
-            "-H",
-            &format!("User-Agent: {USER_AGENT}"),
-            url,
-        ])
-        .output()
-        .map_err(|e| format!("Failed to reach HoYoLAB: {e}"))?;
-    if !out.status.success() {
-        return Err("Network error contacting HoYoLAB.".to_string());
+fn is_hoyo_auth_or_captcha(resp: &Result<Value, String>) -> bool {
+    if let Ok(v) = resp {
+        if let Some(rc) = v.get("retcode").and_then(|x| x.as_i64()) {
+            return matches!(rc, 1034 | 10001 | -100);
+        }
     }
-    serde_json::from_slice(&out.stdout).map_err(|e| format!("Invalid HoYoLAB JSON: {e}"))
+    false
+}
+
+fn hoyolab_get(url: &str, cookie: &str) -> Result<Value, String> {
+    let _permit = crate::http_client::acquire_hoyolab_slot();
+    let ds = generate_ds_os();
+    let resp = crate::http_client::get(
+        url,
+        &[
+            ("Cookie", cookie),
+            ("DS", &ds),
+            ("x-rpc-app_version", "1.5.0"),
+            ("x-rpc-client_type", "5"),
+            ("x-rpc-language", "en-us"),
+            ("Origin", "https://act.hoyolab.com"),
+            ("Referer", "https://act.hoyolab.com/"),
+            ("User-Agent", USER_AGENT),
+        ],
+        15,
+    )
+    .map_err(|e| format!("Failed to reach HoYoLAB: {e}"))?;
+    if !resp.is_success() {
+        return Err(format!("Network error contacting HoYoLAB (HTTP {}).", resp.status));
+    }
+    serde_json::from_slice(&resp.body).map_err(|e| format!("Invalid HoYoLAB JSON: {e}"))
 }
 
 fn hoyolab_post(url: &str, cookie: &str, body: &Value) -> Result<Value, String> {
+    let _permit = crate::http_client::acquire_hoyolab_slot();
     let ds = generate_ds_os();
     let payload = body.to_string();
-    let out = hidden_cmd("curl.exe")
-        .args([
-            "-sSL",
-            "--max-time",
-            "15",
-            "-X",
-            "POST",
-            "-H",
-            "Content-Type: application/json",
-            "-H",
-            &format!("Cookie: {cookie}"),
-            "-H",
-            &format!("DS: {ds}"),
-            "-H",
-            "x-rpc-app_version: 1.5.0",
-            "-H",
-            "x-rpc-client_type: 5",
-            "-H",
-            "x-rpc-language: en-us",
-            "-H",
-            "Origin: https://act.hoyolab.com",
-            "-H",
-            "Referer: https://act.hoyolab.com/",
-            "-H",
-            &format!("User-Agent: {USER_AGENT}"),
-            "--data-raw",
-            &payload,
-            url,
-        ])
-        .output()
-        .map_err(|e| format!("Failed to reach HoYoLAB: {e}"))?;
-    if !out.status.success() {
-        return Err("Network error contacting HoYoLAB.".to_string());
+    let resp = crate::http_client::post_json(
+        url,
+        &[
+            ("Content-Type", "application/json"),
+            ("Cookie", cookie),
+            ("DS", &ds),
+            ("x-rpc-app_version", "1.5.0"),
+            ("x-rpc-client_type", "5"),
+            ("x-rpc-language", "en-us"),
+            ("Origin", "https://act.hoyolab.com"),
+            ("Referer", "https://act.hoyolab.com/"),
+            ("User-Agent", USER_AGENT),
+        ],
+        &payload,
+        15,
+    )
+    .map_err(|e| format!("Failed to reach HoYoLAB: {e}"))?;
+    if !resp.is_success() {
+        return Err(format!("Network error contacting HoYoLAB (HTTP {}).", resp.status));
     }
-    serde_json::from_slice(&out.stdout).map_err(|e| format!("Invalid HoYoLAB JSON: {e}"))
+    serde_json::from_slice(&resp.body).map_err(|e| format!("Invalid HoYoLAB JSON: {e}"))
 }
 
 fn unwrap_hoyo_data(resp: &Value) -> Result<&Value, String> {
@@ -542,8 +531,18 @@ struct EnkaNamecardDisk {
     icons: HashMap<String, String>,
 }
 
-fn enka_namecard_cache() -> &'static Mutex<HashMap<String, HashMap<String, String>>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, HashMap<String, String>>>> = OnceLock::new();
+const ENKA_CACHE_MAX_ENTRIES: usize = 32;
+const ENKA_HIT_TTL_SECS: u64 = 300;
+const ENKA_MISS_TTL_SECS: u64 = 60;
+const ENKA_NAMECARD_RETRY_COOLDOWN_SECS: u64 = 600;
+
+struct EnkaNamecardState {
+    icons: HashMap<String, String>,
+    last_fetch: Option<Instant>,
+}
+
+fn enka_namecard_cache() -> &'static Mutex<HashMap<String, EnkaNamecardState>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, EnkaNamecardState>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -581,9 +580,16 @@ fn resolve_enka_namecard_url(game: &str, card_id: i64) -> String {
     };
 
     if let Ok(guard) = enka_namecard_cache().lock() {
-        if let Some(map) = guard.get(store_key) {
-            if let Some(icon) = map.get(&id_str) {
+        if let Some(state) = guard.get(store_key) {
+            if let Some(icon) = state.icons.get(&id_str) {
                 return format_icon(icon);
+            }
+            // Negative-cache cooldown: don't re-fetch GitHub repeatedly on unknown card IDs
+            if state
+                .last_fetch
+                .is_some_and(|t| t.elapsed().as_secs() < ENKA_NAMECARD_RETRY_COOLDOWN_SECS)
+            {
+                return String::new();
             }
         }
     }
@@ -607,12 +613,11 @@ fn resolve_enka_namecard_url(game: &str, card_id: i64) -> String {
     }
 
     if icons.is_empty() || !icons.contains_key(&id_str) {
-        if let Ok(out) = hidden_cmd("curl.exe")
-            .args(["-sSL", "--max-time", "10", "-H", "User-Agent: Halcyon/0.3.0", store_url])
-            .output()
+        if let Ok(resp) =
+            crate::http_client::get(store_url, &[("User-Agent", "Halcyon/0.3.0")], 10)
         {
-            if out.status.success() {
-                if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&out.stdout) {
+            if resp.is_success() {
+                if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&resp.body) {
                     let mut fresh = HashMap::new();
                     for (k, v) in map {
                         let ic = jstr(v.get("Icon").or_else(|| v.get("icon")));
@@ -622,15 +627,12 @@ fn resolve_enka_namecard_url(game: &str, card_id: i64) -> String {
                     }
                     if !fresh.is_empty() {
                         icons = fresh;
-                        if let Some(parent) = cache_path.parent() {
-                            let _ = fs::create_dir_all(parent);
-                        }
                         let disk = EnkaNamecardDisk {
                             fetched_at: now,
                             icons: icons.clone(),
                         };
                         if let Ok(text) = serde_json::to_string(&disk) {
-                            let _ = fs::write(&cache_path, text);
+                            let _ = crate::http_client::atomic_write(&cache_path, text.as_bytes());
                         }
                     }
                 }
@@ -643,10 +645,14 @@ fn resolve_enka_namecard_url(game: &str, card_id: i64) -> String {
         .map(|ic| format_icon(ic))
         .unwrap_or_default();
 
-    if !icons.is_empty() {
-        if let Ok(mut guard) = enka_namecard_cache().lock() {
-            guard.insert(store_key.to_string(), icons);
-        }
+    if let Ok(mut guard) = enka_namecard_cache().lock() {
+        guard.insert(
+            store_key.to_string(),
+            EnkaNamecardState {
+                icons,
+                last_fetch: Some(Instant::now()),
+            },
+        );
     }
 
     resolved
@@ -661,7 +667,12 @@ fn fetch_enka_enrichment(game: &str, uid: &str) -> EnkaEnrichment {
     let key = format!("{game}:{uid}");
     if let Ok(guard) = enka_cache().lock() {
         if let Some((at, cached)) = guard.get(&key) {
-            if at.elapsed().as_secs() < 300 {
+            let ttl = if cached.hit {
+                ENKA_HIT_TTL_SECS
+            } else {
+                ENKA_MISS_TTL_SECS
+            };
+            if at.elapsed().as_secs() < ttl {
                 return cached.clone();
             }
         }
@@ -675,19 +686,9 @@ fn fetch_enka_enrichment(game: &str, uid: &str) -> EnkaEnrichment {
     };
 
     let mut result = EnkaEnrichment::default();
-    if let Ok(out) = hidden_cmd("curl.exe")
-        .args([
-            "-sS",
-            "--max-time",
-            "4",
-            "-H",
-            "User-Agent: Halcyon/0.3.0",
-            &url,
-        ])
-        .output()
-    {
-        if out.status.success() {
-            if let Ok(val) = serde_json::from_slice::<Value>(&out.stdout) {
+    if let Ok(resp) = crate::http_client::get(&url, &[("User-Agent", "Halcyon/0.3.0")], 4) {
+        if resp.is_success() {
+            if let Ok(val) = serde_json::from_slice::<Value>(&resp.body) {
                 match game {
                     "GenshinImpact" => {
                         if let Some(pi) = val.get("playerInfo") {
@@ -758,10 +759,28 @@ fn fetch_enka_enrichment(game: &str, uid: &str) -> EnkaEnrichment {
         }
     }
 
-    if result.hit {
-        if let Ok(mut guard) = enka_cache().lock() {
-            guard.insert(key, (Instant::now(), result.clone()));
+    // Cache both hits (5m) and failures/misses (60s) in a bounded 32-entry cache
+    if let Ok(mut guard) = enka_cache().lock() {
+        if guard.len() >= ENKA_CACHE_MAX_ENTRIES && !guard.contains_key(&key) {
+            guard.retain(|_, (at, val)| {
+                let ttl = if val.hit {
+                    ENKA_HIT_TTL_SECS
+                } else {
+                    ENKA_MISS_TTL_SECS
+                };
+                at.elapsed().as_secs() < ttl
+            });
+            if guard.len() >= ENKA_CACHE_MAX_ENTRIES {
+                if let Some(oldest_key) = guard
+                    .iter()
+                    .min_by_key(|(_, (at, _))| *at)
+                    .map(|(k, _)| k.clone())
+                {
+                    guard.remove(&oldest_key);
+                }
+            }
         }
+        guard.insert(key, (Instant::now(), result.clone()));
     }
     result
 }
@@ -1810,113 +1829,122 @@ fn parse_gi_spiral_abyss(
 =========================== */
 
 fn fetch_genshin_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<HoyoProfile, String> {
-    let region = acc.region.clone();
-    let uid = acc.uid.clone();
-    let ck = cookie.to_string();
+    let ck_ref = cookie;
+    let uid_ref = acc.uid.as_str();
+    let region_ref = acc.region.as_str();
 
-    let ck_ref = ck.as_str();
-    let uid_ref = uid.as_str();
-    let region_ref = region.as_str();
-    let ((index_res, list_res, abyss_res, theater_res, stygian_res, enka), (abyss_prev_res, ledger_res, tcg_res)) =
-        thread::scope(|s| {
-            let h_idx = s.spawn(move || {
-                let u1 = format!(
-                    "https://bbs-api-os.hoyolab.com/game_record/genshin/api/index?server={region_ref}&role_id={uid_ref}"
-                );
-                hoyolab_get(&u1, ck_ref)
-            });
-
-            let h_list = s.spawn(move || {
-                let body_list = json!({ "role_id": uid_ref, "server": region_ref, "sort_type": 1 });
-                hoyolab_post(
-                    "https://bbs-api-os.hoyolab.com/game_record/genshin/api/character/list",
-                    ck_ref,
-                    &body_list,
-                )
-            });
-
-            let h_ab = s.spawn(move || {
-                let u_ab = format!(
-                    "https://bbs-api-os.hoyolab.com/game_record/genshin/api/spiralAbyss?schedule_type=1&server={region_ref}&role_id={uid_ref}"
-                );
-                hoyolab_get(&u_ab, ck_ref)
-            });
-
-            let h_th = s.spawn(move || {
-                let u_th = format!(
-                    "https://bbs-api-os.hoyolab.com/game_record/genshin/api/role_combat?server={region_ref}&role_id={uid_ref}&need_detail=true"
-                );
-                hoyolab_get(&u_th, ck_ref)
-            });
-
-            let h_st = s.spawn(move || {
-                let u_st = format!(
-                    "https://bbs-api-os.hoyolab.com/game_record/genshin/api/hard_challenge?server={region_ref}&role_id={uid_ref}&need_detail=true"
-                );
-                hoyolab_get(&u_st, ck_ref)
-            });
-
-            let h_enka = s.spawn(move || fetch_enka_enrichment("GenshinImpact", uid_ref));
-
-            let h_ab_prev = s.spawn(move || {
-                let u = format!(
-                    "https://bbs-api-os.hoyolab.com/game_record/genshin/api/spiralAbyss?schedule_type=2&server={region_ref}&role_id={uid_ref}"
-                );
-                hoyolab_get(&u, ck_ref)
-            });
-
-            let h_ledger = s.spawn(move || {
-                let u = format!(
-                    "https://sg-hk4e-api.hoyolab.com/event/ysledgeros/month_info?month=0&lang=en-us&uid={uid_ref}&region={region_ref}"
-                );
-                hoyolab_get(&u, ck_ref)
-            });
-
-            let h_tcg = s.spawn(move || {
-                let u = format!(
-                    "https://bbs-api-os.hoyolab.com/game_record/genshin/api/gcg/basicInfo?server={region_ref}&role_id={uid_ref}"
-                );
-                hoyolab_get(&u, ck_ref)
-            });
-
-            (
-                (
-                    h_idx.join().unwrap_or_else(|_| Err("Index thread failed".into())),
-                    h_list.join().unwrap_or_else(|_| Err("List thread failed".into())),
-                    h_ab.join().unwrap_or_else(|_| Err("Abyss thread failed".into())),
-                    h_th.join().unwrap_or_else(|_| Err("Theater thread failed".into())),
-                    h_st.join().unwrap_or_else(|_| Err("Stygian thread failed".into())),
-                    h_enka.join().unwrap_or_default(),
-                ),
-                (
-                    h_ab_prev.join().unwrap_or_else(|_| Err("Abyss prev failed".into())),
-                    h_ledger.join().unwrap_or_else(|_| Err("Ledger failed".into())),
-                    h_tcg.join().unwrap_or_else(|_| Err("TCG failed".into())),
-                ),
-            )
+    // Cap concurrency to 4 HoYoLAB worker threads + 1 Enka thread (5 threads total)
+    let (
+        (index_res, list_res, abyss_res, theater_res, stygian_res, enka),
+        (abyss_prev_res, ledger_res, tcg_res),
+    ) = thread::scope(|s| {
+        let w1 = s.spawn(move || {
+            let u1 = format!(
+                "https://bbs-api-os.hoyolab.com/game_record/genshin/api/index?server={region_ref}&role_id={uid_ref}"
+            );
+            let idx = hoyolab_get(&u1, ck_ref);
+            let u_ab_prev = format!(
+                "https://bbs-api-os.hoyolab.com/game_record/genshin/api/spiralAbyss?schedule_type=2&server={region_ref}&role_id={uid_ref}"
+            );
+            let ab_prev = if is_hoyo_auth_or_captcha(&idx) {
+                Err("Skipped after auth/captcha error".into())
+            } else {
+                hoyolab_get(&u_ab_prev, ck_ref)
+            };
+            (idx, ab_prev)
         });
+
+        let w2 = s.spawn(move || {
+            let body_list = json!({ "role_id": uid_ref, "server": region_ref, "sort_type": 1 });
+            let list = hoyolab_post(
+                "https://bbs-api-os.hoyolab.com/game_record/genshin/api/character/list",
+                ck_ref,
+                &body_list,
+            );
+            let u_ledger = format!(
+                "https://sg-hk4e-api.hoyolab.com/event/ysledgeros/month_info?month=0&lang=en-us&uid={uid_ref}&region={region_ref}"
+            );
+            let ledger = if is_hoyo_auth_or_captcha(&list) {
+                Err("Skipped after auth/captcha error".into())
+            } else {
+                hoyolab_get(&u_ledger, ck_ref)
+            };
+            (list, ledger)
+        });
+
+        let w3 = s.spawn(move || {
+            let u_ab = format!(
+                "https://bbs-api-os.hoyolab.com/game_record/genshin/api/spiralAbyss?schedule_type=1&server={region_ref}&role_id={uid_ref}"
+            );
+            let ab = hoyolab_get(&u_ab, ck_ref);
+            let u_tcg = format!(
+                "https://bbs-api-os.hoyolab.com/game_record/genshin/api/gcg/basicInfo?server={region_ref}&role_id={uid_ref}"
+            );
+            let tcg = if is_hoyo_auth_or_captcha(&ab) {
+                Err("Skipped after auth/captcha error".into())
+            } else {
+                hoyolab_get(&u_tcg, ck_ref)
+            };
+            (ab, tcg)
+        });
+
+        let w4 = s.spawn(move || {
+            let u_th = format!(
+                "https://bbs-api-os.hoyolab.com/game_record/genshin/api/role_combat?server={region_ref}&role_id={uid_ref}&need_detail=true"
+            );
+            let th = hoyolab_get(&u_th, ck_ref);
+            let u_st = format!(
+                "https://bbs-api-os.hoyolab.com/game_record/genshin/api/hard_challenge?server={region_ref}&role_id={uid_ref}&need_detail=true"
+            );
+            let st = if is_hoyo_auth_or_captcha(&th) {
+                Err("Skipped after auth/captcha error".into())
+            } else {
+                hoyolab_get(&u_st, ck_ref)
+            };
+            (th, st)
+        });
+
+        let h_enka = s.spawn(move || fetch_enka_enrichment("GenshinImpact", uid_ref));
+
+        let (idx, ab_prev) = w1
+            .join()
+            .unwrap_or_else(|_| (Err("Index thread failed".into()), Err("Abyss prev failed".into())));
+        let (list, ledger) = w2
+            .join()
+            .unwrap_or_else(|_| (Err("List thread failed".into()), Err("Ledger failed".into())));
+        let (ab, tcg) = w3
+            .join()
+            .unwrap_or_else(|_| (Err("Abyss thread failed".into()), Err("TCG failed".into())));
+        let (th, st) = w4
+            .join()
+            .unwrap_or_else(|_| (Err("Theater thread failed".into()), Err("Stygian thread failed".into())));
+        let enka = h_enka.join().unwrap_or_default();
+
+        ((idx, list, ab, th, st, enka), (ab_prev, ledger, tcg))
+    });
 
     let idx_val = index_res?;
     let idx = unwrap_hoyo_data(&idx_val)?;
     let role = idx.get("role").unwrap_or(&Value::Null);
     let stats = idx.get("stats").unwrap_or(&Value::Null);
 
-    // Parse full roster from character/list (fallback to index.avatars)
+    // Parse full roster from character/list (fallback to index.avatars) without cloning Value trees
     let mut roster: Vec<HoyoCharacter> = Vec::new();
-    let list_arr = list_res
+    let list_arr: Option<&[Value]> = list_res
+        .as_ref()
         .ok()
-        .and_then(|v| unwrap_hoyo_data(&v).ok().cloned())
+        .and_then(|v| unwrap_hoyo_data(v).ok())
         .and_then(|d| {
             d.get("list")
                 .or_else(|| d.get("avatars"))
                 .and_then(|a| a.as_array())
-                .cloned()
+                .map(Vec::as_slice)
         });
-    let index_avatars = idx
+    let index_avatars: &[Value] = idx
         .get("avatars")
         .and_then(|a| a.as_array())
-        .cloned()
-        .unwrap_or_default();
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
     let index_chosen: HashSet<i64> = index_avatars
         .iter()
         .filter(|a| a.get("is_chosen").and_then(|b| b.as_bool()).unwrap_or(false))
@@ -1924,8 +1952,8 @@ fn fetch_genshin_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<Hoy
         .collect();
     let enka_set: HashSet<i64> = enka.showcase_ids.iter().copied().collect();
 
-    let raw_roster = list_arr.unwrap_or_else(|| index_avatars.clone());
-    for a in &raw_roster {
+    let raw_roster: &[Value] = list_arr.unwrap_or(index_avatars);
+    for a in raw_roster {
         let id = ji64(a.get("id"));
         let name = jstr(a.get("name"));
         if id == 0 || name.is_empty() {
@@ -2728,130 +2756,166 @@ fn parse_hsr_challenge_cycle(
 }
 
 fn fetch_starrail_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<HoyoProfile, String> {
-    let region = acc.region.clone();
-    let uid = acc.uid.clone();
-    let ck = cookie.to_string();
+    let ck_ref = cookie;
+    let uid_ref = acc.uid.as_str();
+    let region_ref = acc.region.as_str();
 
-    let ck_ref = ck.as_str();
-    let uid_ref = uid.as_str();
-    let region_ref = region.as_str();
+    // Cap concurrency to 4 HoYoLAB worker threads + 1 Enka thread (5 threads instead of 13)
     let (
         (idx_res, av_res, moc_res, pf_res, as_res, peak_res, enka),
         (moc_prev_res, pf_prev_res, as_prev_res, ledger_res, su_res, du_res),
     ) = thread::scope(|s| {
-        let h_idx = s.spawn(move || {
+        let w1 = s.spawn(move || {
             let u_idx = format!(
                 "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/index?server={region_ref}&role_id={uid_ref}"
             );
-            hoyolab_get(&u_idx, ck_ref)
+            let idx = hoyolab_get(&u_idx, ck_ref);
+            if is_hoyo_auth_or_captcha(&idx) {
+                return (
+                    idx,
+                    Err("Skipped after auth/captcha error".into()),
+                    Err("Skipped after auth/captcha error".into()),
+                );
+            }
+            let u_moc_p = format!(
+                "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/challenge?schedule_type=2&server={region_ref}&role_id={uid_ref}&need_all=true"
+            );
+            let moc_p = hoyolab_get(&u_moc_p, ck_ref);
+            let u_su = format!(
+                "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/rogue?server={region_ref}&role_id={uid_ref}&schedule_type=3&need_detail=true"
+            );
+            let su = if is_hoyo_auth_or_captcha(&moc_p) {
+                Err("Skipped after auth/captcha error".into())
+            } else {
+                hoyolab_get(&u_su, ck_ref)
+            };
+            (idx, moc_p, su)
         });
 
-        let h_av = s.spawn(move || {
+        let w2 = s.spawn(move || {
             let u_av = format!(
                 "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/avatar/info?server={region_ref}&role_id={uid_ref}&need_wiki=true"
             );
-            hoyolab_get(&u_av, ck_ref)
+            let av = hoyolab_get(&u_av, ck_ref);
+            if is_hoyo_auth_or_captcha(&av) {
+                return (
+                    av,
+                    Err("Skipped after auth/captcha error".into()),
+                    Err("Skipped after auth/captcha error".into()),
+                );
+            }
+            let u_pf_p = format!(
+                "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/challenge_story?schedule_type=2&server={region_ref}&role_id={uid_ref}&need_all=true"
+            );
+            let pf_p = hoyolab_get(&u_pf_p, ck_ref);
+            let u_du = format!(
+                "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/rogue_tourn?server={region_ref}&role_id={uid_ref}&need_detail=true"
+            );
+            let du = if is_hoyo_auth_or_captcha(&pf_p) {
+                Err("Skipped after auth/captcha error".into())
+            } else {
+                hoyolab_get(&u_du, ck_ref)
+            };
+            (av, pf_p, du)
         });
 
-        let h_moc = s.spawn(move || {
+        let w3 = s.spawn(move || {
             let u_moc = format!(
                 "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/challenge?schedule_type=1&server={region_ref}&role_id={uid_ref}&need_all=true"
             );
-            hoyolab_get(&u_moc, ck_ref)
-        });
-
-        let h_pf = s.spawn(move || {
-            let u_pf = format!(
-                "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/challenge_story?schedule_type=1&server={region_ref}&role_id={uid_ref}&need_all=true"
-            );
-            hoyolab_get(&u_pf, ck_ref)
-        });
-
-        let h_as = s.spawn(move || {
+            let moc = hoyolab_get(&u_moc, ck_ref);
+            if is_hoyo_auth_or_captcha(&moc) {
+                return (
+                    moc,
+                    Err("Skipped after auth/captcha error".into()),
+                    Err("Skipped after auth/captcha error".into()),
+                );
+            }
             let u_as = format!(
                 "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/challenge_boss?schedule_type=1&server={region_ref}&role_id={uid_ref}&need_all=true"
             );
-            hoyolab_get(&u_as, ck_ref)
+            let as_r = hoyolab_get(&u_as, ck_ref);
+            let u_as_p = format!(
+                "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/challenge_boss?schedule_type=2&server={region_ref}&role_id={uid_ref}&need_all=true"
+            );
+            let as_p = if is_hoyo_auth_or_captcha(&as_r) {
+                Err("Skipped after auth/captcha error".into())
+            } else {
+                hoyolab_get(&u_as_p, ck_ref)
+            };
+            (moc, as_r, as_p)
         });
 
-        let h_peak = s.spawn(move || {
+        let w4 = s.spawn(move || {
+            let u_pf = format!(
+                "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/challenge_story?schedule_type=1&server={region_ref}&role_id={uid_ref}&need_all=true"
+            );
+            let pf = hoyolab_get(&u_pf, ck_ref);
+            if is_hoyo_auth_or_captcha(&pf) {
+                return (
+                    pf,
+                    Err("Skipped after auth/captcha error".into()),
+                    Err("Skipped after auth/captcha error".into()),
+                );
+            }
             let u_peak = format!(
                 "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/challenge_peak?schedule_type=3&server={region_ref}&role_id={uid_ref}"
             );
             let r = hoyolab_get(&u_peak, ck_ref);
-            if r.as_ref().ok().and_then(|v| unwrap_hoyo_data(v).ok()).is_some() {
+            let peak = if r.as_ref().ok().and_then(|v| unwrap_hoyo_data(v).ok()).is_some()
+                || is_hoyo_auth_or_captcha(&r)
+            {
                 r
             } else {
                 let u_fb = format!(
                     "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/challenge_peak?schedule_type=1&server={region_ref}&role_id={uid_ref}"
                 );
                 hoyolab_get(&u_fb, ck_ref)
-            }
+            };
+            let u_ledger = format!(
+                "https://sg-public-api.hoyolab.com/event/srledger/month_info?uid={uid_ref}&region={region_ref}&month=&lang=en-us"
+            );
+            let ledger = if is_hoyo_auth_or_captcha(&peak) {
+                Err("Skipped after auth/captcha error".into())
+            } else {
+                hoyolab_get(&u_ledger, ck_ref)
+            };
+            (pf, peak, ledger)
         });
 
         let h_enka = s.spawn(move || fetch_enka_enrichment("StarRail", uid_ref));
 
-        let h_moc_p = s.spawn(move || {
-            let u = format!(
-                "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/challenge?schedule_type=2&server={region_ref}&role_id={uid_ref}&need_all=true"
-            );
-            hoyolab_get(&u, ck_ref)
-        });
-
-        let h_pf_p = s.spawn(move || {
-            let u = format!(
-                "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/challenge_story?schedule_type=2&server={region_ref}&role_id={uid_ref}&need_all=true"
-            );
-            hoyolab_get(&u, ck_ref)
-        });
-
-        let h_as_p = s.spawn(move || {
-            let u = format!(
-                "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/challenge_boss?schedule_type=2&server={region_ref}&role_id={uid_ref}&need_all=true"
-            );
-            hoyolab_get(&u, ck_ref)
-        });
-
-        let h_ledger = s.spawn(move || {
-            let u = format!(
-                "https://sg-public-api.hoyolab.com/event/srledger/month_info?uid={uid_ref}&region={region_ref}&month=&lang=en-us"
-            );
-            hoyolab_get(&u, ck_ref)
-        });
-
-        let h_su = s.spawn(move || {
-            let u = format!(
-                "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/rogue?server={region_ref}&role_id={uid_ref}&schedule_type=3&need_detail=true"
-            );
-            hoyolab_get(&u, ck_ref)
-        });
-
-        let h_du = s.spawn(move || {
-            let u = format!(
-                "https://bbs-api-os.hoyolab.com/game_record/hkrpg/api/rogue_tourn?server={region_ref}&role_id={uid_ref}&need_detail=true"
-            );
-            hoyolab_get(&u, ck_ref)
-        });
-
-        (
+        let (idx, moc_p, su) = w1.join().unwrap_or_else(|_| {
             (
-                h_idx.join().unwrap_or_else(|_| Err("Index failed".into())),
-                h_av.join().unwrap_or_else(|_| Err("Avatar info failed".into())),
-                h_moc.join().unwrap_or_else(|_| Err("MoC failed".into())),
-                h_pf.join().unwrap_or_else(|_| Err("PF failed".into())),
-                h_as.join().unwrap_or_else(|_| Err("AS failed".into())),
-                h_peak.join().unwrap_or_else(|_| Err("Peak failed".into())),
-                h_enka.join().unwrap_or_default(),
-            ),
+                Err("Index failed".into()),
+                Err("MoC prev failed".into()),
+                Err("SU failed".into()),
+            )
+        });
+        let (av, pf_p, du) = w2.join().unwrap_or_else(|_| {
             (
-                h_moc_p.join().unwrap_or_else(|_| Err("MoC prev failed".into())),
-                h_pf_p.join().unwrap_or_else(|_| Err("PF prev failed".into())),
-                h_as_p.join().unwrap_or_else(|_| Err("AS prev failed".into())),
-                h_ledger.join().unwrap_or_else(|_| Err("Ledger failed".into())),
-                h_su.join().unwrap_or_else(|_| Err("SU failed".into())),
-                h_du.join().unwrap_or_else(|_| Err("DU failed".into())),
-            ),
-        )
+                Err("Avatar info failed".into()),
+                Err("PF prev failed".into()),
+                Err("DU failed".into()),
+            )
+        });
+        let (moc, as_r, as_p) = w3.join().unwrap_or_else(|_| {
+            (
+                Err("MoC failed".into()),
+                Err("AS failed".into()),
+                Err("AS prev failed".into()),
+            )
+        });
+        let (pf, peak, ledger) = w4.join().unwrap_or_else(|_| {
+            (
+                Err("PF failed".into()),
+                Err("Peak failed".into()),
+                Err("Ledger failed".into()),
+            )
+        });
+        let enka = h_enka.join().unwrap_or_default();
+
+        ((idx, av, moc, pf, as_r, peak, enka), (moc_p, pf_p, as_p, ledger, su, du))
     });
 
     let idx_val = idx_res?;
@@ -3642,120 +3706,134 @@ fn parse_zzz_detailed_agent(a: &Value, is_featured: bool) -> Option<HoyoCharacte
 }
 
 fn fetch_zzz_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<HoyoProfile, String> {
-    let region = acc.region.clone();
-    let uid = acc.uid.clone();
-    let ck = cookie.to_string();
+    let region = acc.region.as_str();
+    let uid = acc.uid.as_str();
+    let ck = cookie;
 
-    let ck_ref = ck.as_str();
-    let uid_ref = uid.as_str();
-    let region_ref = region.as_str();
-    let ((idx_res, basic_res, shiyu_res, da_res, enka), (shiyu_prev_res, da_prev_res, ledger_res, hollow_res)) =
-        thread::scope(|s| {
-            let h_idx = s.spawn(move || {
-                let u_idx = format!(
-                    "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/index?server={region_ref}&role_id={uid_ref}"
-                );
-                hoyolab_get(&u_idx, ck_ref)
-            });
-
-            let h_basic = s.spawn(move || {
-                let u_basic = format!(
-                    "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/avatar/basic?server={region_ref}&role_id={uid_ref}"
-                );
-                hoyolab_get(&u_basic, ck_ref)
-            });
-
-            let h_shiyu = s.spawn(move || {
-                let u_shiyu = format!(
-                    "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/hadal_info_v2?schedule_type=1&server={region_ref}&role_id={uid_ref}"
-                );
-                let r = hoyolab_get(&u_shiyu, ck_ref);
-                if r.as_ref().ok().and_then(|v| unwrap_hoyo_data(v).ok()).is_some() {
-                    r
-                } else {
-                    let u_fb = format!(
-                        "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/challenge?schedule_type=1&server={region_ref}&role_id={uid_ref}"
-                    );
-                    hoyolab_get(&u_fb, ck_ref)
-                }
-            });
-
-            let h_da = s.spawn(move || {
-                let u_da = format!(
-                    "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/mem_detail?schedule_type=1&uid={uid_ref}&region={region_ref}"
-                );
-                hoyolab_get(&u_da, ck_ref)
-            });
-
-            let h_enka = s.spawn(move || fetch_enka_enrichment("ZenlessZoneZero", uid_ref));
-
-            let h_shiyu_p = s.spawn(move || {
-                let u_shiyu = format!(
-                    "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/hadal_info_v2?schedule_type=2&server={region_ref}&role_id={uid_ref}"
-                );
-                let r = hoyolab_get(&u_shiyu, ck_ref);
-                if r.as_ref().ok().and_then(|v| unwrap_hoyo_data(v).ok()).is_some() {
-                    r
-                } else {
-                    let u_fb = format!(
-                        "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/challenge?schedule_type=2&server={region_ref}&role_id={uid_ref}"
-                    );
-                    hoyolab_get(&u_fb, ck_ref)
-                }
-            });
-
-            let h_da_p = s.spawn(move || {
-                let u_da = format!(
-                    "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/mem_detail?schedule_type=2&uid={uid_ref}&region={region_ref}"
-                );
-                hoyolab_get(&u_da, ck_ref)
-            });
-
-            let h_ledger = s.spawn(move || {
-                let u = format!(
-                    "https://sg-public-api.hoyolab.com/event/nap_ledger/month_info?uid={uid_ref}&region={region_ref}&month=&lang=en-us"
-                );
-                hoyolab_get(&u, ck_ref)
-            });
-
-            let h_hollow = s.spawn(move || {
-                let u = format!(
-                    "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/abyss_abstract?server={region_ref}&role_id={uid_ref}"
-                );
-                hoyolab_get(&u, ck_ref)
-            });
-
-            (
-                (
-                    h_idx.join().unwrap_or_else(|_| Err("Index failed".into())),
-                    h_basic.join().unwrap_or_else(|_| Err("Basic failed".into())),
-                    h_shiyu.join().unwrap_or_else(|_| Err("Shiyu failed".into())),
-                    h_da.join().unwrap_or_else(|_| Err("DA failed".into())),
-                    h_enka.join().unwrap_or_default(),
-                ),
-                (
-                    h_shiyu_p.join().unwrap_or_else(|_| Err("Shiyu prev failed".into())),
-                    h_da_p.join().unwrap_or_else(|_| Err("DA prev failed".into())),
-                    h_ledger.join().unwrap_or_else(|_| Err("Ledger failed".into())),
-                    h_hollow.join().unwrap_or_else(|_| Err("Hollow failed".into())),
-                ),
-            )
+    // Cap concurrency to 4 HoYoLAB worker threads + 1 Enka thread (5 threads total)
+    let (
+        (idx_res, basic_res, shiyu_res, da_res, enka),
+        (shiyu_prev_res, da_prev_res, ledger_res, hollow_res),
+    ) = thread::scope(|s| {
+        let w1 = s.spawn(move || {
+            let u_idx = format!(
+                "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/index?server={region}&role_id={uid}"
+            );
+            let idx = hoyolab_get(&u_idx, ck);
+            let u_hollow = format!(
+                "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/abyss_abstract?server={region}&role_id={uid}"
+            );
+            let hollow = if is_hoyo_auth_or_captcha(&idx) {
+                Err("Skipped after auth/captcha error".into())
+            } else {
+                hoyolab_get(&u_hollow, ck)
+            };
+            (idx, hollow)
         });
+
+        let w2 = s.spawn(move || {
+            let u_basic = format!(
+                "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/avatar/basic?server={region}&role_id={uid}"
+            );
+            let basic = hoyolab_get(&u_basic, ck);
+            let u_ledger = format!(
+                "https://sg-public-api.hoyolab.com/event/nap_ledger/month_info?uid={uid}&region={region}&month=&lang=en-us"
+            );
+            let ledger = if is_hoyo_auth_or_captcha(&basic) {
+                Err("Skipped after auth/captcha error".into())
+            } else {
+                hoyolab_get(&u_ledger, ck)
+            };
+            (basic, ledger)
+        });
+
+        let w3 = s.spawn(move || {
+            let u_shiyu = format!(
+                "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/hadal_info_v2?schedule_type=1&server={region}&role_id={uid}"
+            );
+            let r = hoyolab_get(&u_shiyu, ck);
+            let shiyu = if r.as_ref().ok().and_then(|v| unwrap_hoyo_data(v).ok()).is_some()
+                || is_hoyo_auth_or_captcha(&r)
+            {
+                r
+            } else {
+                let u_fb = format!(
+                    "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/challenge?schedule_type=1&server={region}&role_id={uid}"
+                );
+                hoyolab_get(&u_fb, ck)
+            };
+
+            let shiyu_prev = if is_hoyo_auth_or_captcha(&shiyu) {
+                Err("Skipped after auth/captcha error".into())
+            } else {
+                let u_shiyu_p = format!(
+                    "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/hadal_info_v2?schedule_type=2&server={region}&role_id={uid}"
+                );
+                let rp = hoyolab_get(&u_shiyu_p, ck);
+                if rp.as_ref().ok().and_then(|v| unwrap_hoyo_data(v).ok()).is_some()
+                    || is_hoyo_auth_or_captcha(&rp)
+                {
+                    rp
+                } else {
+                    let u_fb = format!(
+                        "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/challenge?schedule_type=2&server={region}&role_id={uid}"
+                    );
+                    hoyolab_get(&u_fb, ck)
+                }
+            };
+            (shiyu, shiyu_prev)
+        });
+
+        let w4 = s.spawn(move || {
+            let u_da = format!(
+                "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/mem_detail?schedule_type=1&uid={uid}&region={region}"
+            );
+            let da = hoyolab_get(&u_da, ck);
+            let u_da_p = format!(
+                "https://sg-public-api.hoyolab.com/event/game_record_zzz/api/zzz/mem_detail?schedule_type=2&uid={uid}&region={region}"
+            );
+            let da_p = if is_hoyo_auth_or_captcha(&da) {
+                Err("Skipped after auth/captcha error".into())
+            } else {
+                hoyolab_get(&u_da_p, ck)
+            };
+            (da, da_p)
+        });
+
+        let h_enka = s.spawn(move || fetch_enka_enrichment("ZenlessZoneZero", uid));
+
+        let (idx, hollow) = w1
+            .join()
+            .unwrap_or_else(|_| (Err("Index failed".into()), Err("Hollow failed".into())));
+        let (basic, ledger) = w2
+            .join()
+            .unwrap_or_else(|_| (Err("Basic failed".into()), Err("Ledger failed".into())));
+        let (shiyu, shiyu_prev) = w3
+            .join()
+            .unwrap_or_else(|_| (Err("Shiyu failed".into()), Err("Shiyu prev failed".into())));
+        let (da, da_prev) = w4
+            .join()
+            .unwrap_or_else(|_| (Err("DA failed".into()), Err("DA prev failed".into())));
+        let enka = h_enka.join().unwrap_or_default();
+
+        ((idx, basic, shiyu, da, enka), (shiyu_prev, da_prev, ledger, hollow))
+    });
 
     let idx_val = idx_res?;
     let idx = unwrap_hoyo_data(&idx_val)?;
     let stats = idx.get("stats").unwrap_or(&Value::Null);
 
     let enka_set: HashSet<i64> = enka.showcase_ids.iter().copied().collect();
-    let basic_arr = basic_res
+    let basic_arr: &[Value] = basic_res
+        .as_ref()
         .ok()
-        .and_then(|v| unwrap_hoyo_data(&v).ok().cloned())
-        .and_then(|d| d.get("avatar_list").and_then(|a| a.as_array()).cloned())
+        .and_then(|v| unwrap_hoyo_data(v).ok())
+        .and_then(|d| d.get("avatar_list").and_then(|a| a.as_array()).map(Vec::as_slice))
         .unwrap_or_else(|| {
             idx.get("avatar_list")
                 .and_then(|a| a.as_array())
-                .cloned()
-                .unwrap_or_default()
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
         });
 
     let mut roster: Vec<HoyoCharacter> = basic_arr
@@ -3841,9 +3919,9 @@ fn fetch_zzz_profile(acc: &StoredHoyolabAccount, cookie: &str) -> Result<HoyoPro
             let handles: Vec<_> = chunks
                 .into_iter()
                 .map(|chunk| {
-                    let r_ref = &region;
-                    let u_ref = &uid;
-                    let c_ref = &ck;
+                    let r_ref = region;
+                    let u_ref = uid;
+                    let c_ref = ck;
                     let es_ref = &enka_set;
                     s.spawn(move || {
                         let qs: String = chunk

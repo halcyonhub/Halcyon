@@ -1,12 +1,15 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::Read;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::runner::{hidden_cmd, now_iso_like};
+use crate::runner::now_iso_like;
 use crate::setup_manager::load_paths_config_sync;
 
 const USER_AGENT: &str =
@@ -76,12 +79,10 @@ fn load_cache() -> StoredPityCache {
 
 fn save_cache(cache: &StoredPityCache) -> Result<(), String> {
     let p = cache_path();
-    if let Some(parent) = p.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Could not create config dir: {e}"))?;
-    }
     let text =
         serde_json::to_string_pretty(cache).map_err(|e| format!("Failed to serialize cache: {e}"))?;
-    fs::write(p, text).map_err(|e| format!("Failed to write pity cache: {e}"))
+    crate::http_client::atomic_write(&p, text.as_bytes())
+        .map_err(|e| format!("Failed to write pity cache: {e}"))
 }
 
 fn is_standard_five_star(game: &str, name: &str) -> bool {
@@ -366,43 +367,146 @@ fn find_webcache_data2(game: &str) -> Result<PathBuf, String> {
         })
 }
 
-fn extract_latest_gacha_url(data2: &Path, game: &str) -> Result<String, String> {
-    // Copy to temp so reading succeeds even while the game holds a handle on data_2
-    let tmp = std::env::temp_dir().join(format!("halcyon_webcache_{game}.bin"));
-    fs::copy(data2, &tmp).map_err(|e| format!("Failed to read game webcache: {e}"))?;
-    let bytes = fs::read(&tmp).map_err(|e| format!("Failed to read copied webcache: {e}"))?;
-    let _ = fs::remove_file(&tmp);
+struct TempFileGuard(PathBuf);
 
-    // Scan chunks split by NUL bytes for the newest gacha log URL
-    let text = String::from_utf8_lossy(&bytes);
-    let mut found: Vec<String> = Vec::new();
-    for segment in text.split('\0') {
-        if let Some(idx) = segment.find("https://") {
-            let candidate = &segment[idx..];
-            let url_end = candidate
-                .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == '<' || c == '>')
-                .unwrap_or(candidate.len());
-            let url = &candidate[..url_end];
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn open_webcache_shared(data2: &Path, game: &str) -> Result<(File, Option<TempFileGuard>), String> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        opts.share_mode(0x7);
+    }
+    if let Ok(f) = opts.open(data2) {
+        return Ok((f, None));
+    }
+
+    // Fallback: copy to a unique temp file wrapped in RAII guard so it is always cleaned up
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "halcyon_webcache_{game}_{}_{stamp:x}.bin",
+        std::process::id()
+    ));
+    let guard = TempFileGuard(tmp.clone());
+    fs::copy(data2, &tmp).map_err(|e| format!("Failed to read game webcache: {e}"))?;
+    let f = File::open(&tmp).map_err(|e| format!("Failed to read copied webcache: {e}"))?;
+    Ok((f, Some(guard)))
+}
+
+fn scan_segment_for_gacha_url(segment: &[u8], game: &str, last_found: &mut Option<String>) {
+    const PREFIX: &[u8] = b"https://";
+    let mut pos = 0usize;
+    while pos + PREFIX.len() <= segment.len() {
+        let Some(rel) = segment[pos..]
+            .windows(PREFIX.len())
+            .position(|w| w == PREFIX)
+        else {
+            break;
+        };
+        let start = pos + rel;
+        let rest = &segment[start..];
+        let url_end = rest
+            .iter()
+            .position(|&b| {
+                b <= 0x20 || b >= 0x7f || matches!(b, b'"' | b'\'' | b'<' | b'>')
+            })
+            .unwrap_or(rest.len());
+        if let Ok(url) = std::str::from_utf8(&rest[..url_end]) {
             let matches_game = match game {
                 "GenshinImpact" => {
-                    url.contains("getGachaLog") && (url.contains("hk4e") || url.contains("hoyoverse.com"))
+                    url.contains("getGachaLog")
+                        && (url.contains("hk4e") || url.contains("hoyoverse.com"))
                 }
                 "StarRail" => {
                     (url.contains("getGachaLog") || url.contains("getLdGachaLog"))
                         && url.contains("hkrpg")
                 }
-                "ZenlessZoneZero" => {
-                    url.contains("getGachaLog") && url.contains("nap")
-                }
+                "ZenlessZoneZero" => url.contains("getGachaLog") && url.contains("nap"),
                 _ => false,
             };
             if matches_game && url.contains("authkey=") {
-                found.push(url.to_string());
+                *last_found = Some(url.to_string());
             }
+        }
+        pos = start + url_end.max(PREFIX.len());
+    }
+}
+
+fn extract_latest_gacha_url(data2: &Path, game: &str) -> Result<String, String> {
+    let (mut file, _tmp_guard) = open_webcache_shared(data2, game)?;
+
+    const CHUNK_SIZE: usize = 64 * 1024;
+    const MAX_CARRY: usize = 16 * 1024;
+    const OVERLAP: usize = 4096;
+
+    let mut buf = vec![0u8; CHUNK_SIZE];
+    let mut carry: Vec<u8> = Vec::with_capacity(MAX_CARRY);
+    let mut last_found: Option<String> = None;
+
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Failed to read game webcache: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        let chunk = &buf[..n];
+        if let Some(first_nul) = chunk.iter().position(|&b| b == 0) {
+            if !carry.is_empty() {
+                carry.extend_from_slice(&chunk[..first_nul]);
+                scan_segment_for_gacha_url(&carry, game, &mut last_found);
+                carry.clear();
+            } else if first_nul > 0 {
+                scan_segment_for_gacha_url(&chunk[..first_nul], game, &mut last_found);
+            }
+
+            let mut seg_start = first_nul + 1;
+            while seg_start < chunk.len() {
+                if let Some(rel_nul) = chunk[seg_start..].iter().position(|&b| b == 0) {
+                    if rel_nul > 0 {
+                        scan_segment_for_gacha_url(
+                            &chunk[seg_start..seg_start + rel_nul],
+                            game,
+                            &mut last_found,
+                        );
+                    }
+                    seg_start += rel_nul + 1;
+                } else {
+                    let tail = &chunk[seg_start..];
+                    if tail.len() <= MAX_CARRY {
+                        carry.extend_from_slice(tail);
+                    } else {
+                        scan_segment_for_gacha_url(tail, game, &mut last_found);
+                        carry.extend_from_slice(&tail[tail.len() - OVERLAP..]);
+                    }
+                    break;
+                }
+            }
+        } else if carry.len() + chunk.len() <= MAX_CARRY {
+            carry.extend_from_slice(chunk);
+        } else {
+            carry.extend_from_slice(chunk);
+            scan_segment_for_gacha_url(&carry, game, &mut last_found);
+            let keep = carry.len().min(OVERLAP);
+            let drain_end = carry.len() - keep;
+            carry.drain(..drain_end);
         }
     }
 
-    found.pop().ok_or_else(|| {
+    if !carry.is_empty() {
+        scan_segment_for_gacha_url(&carry, game, &mut last_found);
+    }
+
+    last_found.ok_or_else(|| {
         "No Wish/Warp/Signal Search URL found in cache. Open your in-game pull history page (scroll 1 page), then click Sync Pity again.".to_string()
     })
 }
@@ -439,24 +543,14 @@ fn strip_and_rebuild_url(base_url: &str, gacha_type: &str, end_id: &str, game: &
 }
 
 fn fetch_gacha_page(url: &str) -> Result<Vec<PullRecord>, String> {
-    let out = hidden_cmd("curl.exe")
-        .args([
-            "-sSL",
-            "--max-time",
-            "10",
-            "-H",
-            &format!("User-Agent: {USER_AGENT}"),
-            url,
-        ])
-        .output()
+    let resp = crate::http_client::get(url, &[("User-Agent", USER_AGENT)], 10)
         .map_err(|e| format!("Failed to reach HoYo gacha log API: {e}"))?;
 
-    if !out.status.success() {
+    if !resp.is_success() {
         return Err("Network error fetching pull history.".to_string());
     }
-    let raw = String::from_utf8_lossy(&out.stdout);
     let parsed: Value =
-        serde_json::from_str(raw.trim()).map_err(|e| format!("Invalid gacha log JSON: {e}"))?;
+        serde_json::from_slice(&resp.body).map_err(|e| format!("Invalid gacha log JSON: {e}"))?;
     let retcode = parsed.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-1);
     if retcode != 0 {
         let msg = parsed

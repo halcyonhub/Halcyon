@@ -15,7 +15,8 @@ import {
   RefreshCw,
   Settings,
   X,
-} from "lucide-react";
+} from "../icons";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
 import { cn } from "../../lib/utils";
 import { isTauriEnv, type HoyoMonthlyLedger } from "../../lib/tauri";
@@ -265,7 +266,6 @@ export async function openProfileExternal(url: string) {
   if (!url) return;
   try {
     if (isTauriEnv()) {
-      const { openUrl } = await import("@tauri-apps/plugin-opener");
       await openUrl(url);
       return;
     }
@@ -552,6 +552,26 @@ export function SafeIcon({
    DOSSIER HEADER & STAT STRIP
 =========================== */
 
+const CORNER_DITHER_TR_MASK =
+  "radial-gradient(ellipse 86% 82% at 100% 0%, black 0%, rgba(0, 0, 0, 0.48) 44%, transparent 78%)";
+const CORNER_DITHER_BR_MASK =
+  "radial-gradient(ellipse 86% 86% at 100% 100%, black 0%, rgba(0, 0, 0, 0.46) 44%, transparent 78%)";
+const EMPTY_AURA_DITHER_MASK =
+  "radial-gradient(ellipse 88% 84% at 50% 50%, rgba(0, 0, 0, 0.36) 0%, rgba(0, 0, 0, 0.92) 56%, transparent 100%)";
+const PROFILE_EMPTY_BANNER_MASK =
+  "radial-gradient(ellipse 78% 110% at 86% 24%, black 0%, rgba(0, 0, 0, 0.54) 44%, transparent 82%)";
+
+function hashProfileDitherOffset(seed: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const x = (h >>> 0) % 240;
+  const y = (((h >>> 8) ^ (h >>> 16)) >>> 0) % 240;
+  return `${x}px ${y}px`;
+}
+
 export interface DossierStatCell {
   label: string;
   value: string | number;
@@ -566,15 +586,27 @@ export function DossierStatStrip({
   className?: string;
 }) {
   if (stats.length === 0) return null;
+  const offset = hashProfileDitherOffset(
+    stats.map((s) => s.label).join("|") || "dossier-strip"
+  );
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-4 sm:px-5 py-2.5",
+        "relative overflow-hidden flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-4 sm:px-5 py-2.5",
         className
       )}
     >
+      <div
+        aria-hidden="true"
+        className="chrome-dither pointer-events-none absolute right-0 bottom-0 h-full w-48 max-w-[60%] opacity-25"
+        style={{
+          maskImage: CORNER_DITHER_BR_MASK,
+          WebkitMaskImage: CORNER_DITHER_BR_MASK,
+          backgroundPosition: offset,
+        }}
+      />
       {stats.map((item) => (
-        <div key={item.label} className="min-w-0">
+        <div key={item.label} className="relative z-10 min-w-0">
           <div className="text-[10.5px] text-[var(--text-muted)] truncate">
             {item.label}
           </div>
@@ -662,10 +694,11 @@ export function DossierHeaderShell({
       {ditherCorner && (
         <div
           aria-hidden="true"
-          className="chrome-dither pointer-events-none absolute right-0 top-0 h-28 w-44 opacity-50"
+          className="chrome-dither pointer-events-none absolute right-0 top-0 h-28 w-52 max-w-[65%] opacity-[0.34]"
           style={{
-            maskImage: "radial-gradient(ellipse at top right, black 20%, transparent 75%)",
-            WebkitMaskImage: "radial-gradient(ellipse at top right, black 20%, transparent 75%)",
+            maskImage: CORNER_DITHER_TR_MASK,
+            WebkitMaskImage: CORNER_DITHER_TR_MASK,
+            backgroundPosition: hashProfileDitherOffset(uid || name),
           }}
         />
       )}
@@ -1091,6 +1124,9 @@ export function EndgameCycleGrid({
         const barColor = item.cleared ? "var(--tone-success)" : item.accentColor;
         const subtitle = getDistinctSubtitle(item.name, item.subtitle);
 
+        const isSparse = (!item.cleared && item.progress <= 0) || !item.hasDetails;
+        const ditherPos = hashProfileDitherOffset(`${item.id}:${item.name}`);
+
         return (
           <div
             key={item.id}
@@ -1099,14 +1135,28 @@ export function EndgameCycleGrid({
                 ? getSelectedCardStyle(barColor, { topTint: true })
                 : undefined
             }
-            className="surface-card flex flex-col overflow-hidden rounded-xl transition-[border-color,background-color,box-shadow] duration-150"
+            className="surface-card relative flex flex-col overflow-hidden rounded-xl transition-[border-color,background-color,box-shadow] duration-150"
           >
+            <div
+              aria-hidden="true"
+              className={cn(
+                "chrome-dither pointer-events-none absolute",
+                isSparse
+                  ? "right-0 bottom-0 h-24 w-44 max-w-[75%] opacity-[0.32]"
+                  : "right-0 top-0 h-20 w-40 max-w-[68%] opacity-[0.24]"
+              )}
+              style={{
+                maskImage: isSparse ? CORNER_DITHER_BR_MASK : CORNER_DITHER_TR_MASK,
+                WebkitMaskImage: isSparse ? CORNER_DITHER_BR_MASK : CORNER_DITHER_TR_MASK,
+                backgroundPosition: ditherPos,
+              }}
+            />
             <span
               aria-hidden="true"
-              className="h-[2px] w-full shrink-0 transition-opacity duration-150"
+              className="relative z-10 h-[2px] w-full shrink-0 transition-opacity duration-150"
               style={{ backgroundColor: barColor, opacity: expanded ? 0.95 : 0.72 }}
             />
-            <div className="flex flex-col gap-3 p-4">
+            <div className="relative z-10 flex flex-col gap-3 p-4">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="text-[13.5px] font-medium text-[var(--text-primary)] truncate">
@@ -1167,7 +1217,7 @@ export function EndgameCycleGrid({
                 aria-expanded={expanded}
                 onClick={() => onToggle(item.id)}
                 className={cn(
-                  "btn-press mt-auto flex w-full items-center justify-between border-t border-[var(--border-hairline)] px-4 py-2 text-[11px] transition-colors",
+                  "btn-press relative z-10 mt-auto flex w-full items-center justify-between border-t border-[var(--border-hairline)] px-4 py-2 text-[11px] transition-colors",
                   expanded
                     ? "bg-[var(--bg-hover)]/65 font-medium text-[var(--text-primary)]"
                     : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1509,8 +1559,19 @@ export function HoyoMonthlyLedgerCard({
   const totalAmt = barSegments.reduce((s, x) => s + Math.max(0, x.amount), 0);
 
   return (
-    <section className="surface-card rounded-xl overflow-hidden">
-      <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
+    <section className="surface-card relative rounded-xl overflow-hidden">
+      <div
+        aria-hidden="true"
+        className="chrome-dither pointer-events-none absolute right-0 top-0 h-28 w-56 max-w-[60%] opacity-[0.30]"
+        style={{
+          maskImage: CORNER_DITHER_TR_MASK,
+          WebkitMaskImage: CORNER_DITHER_TR_MASK,
+          backgroundPosition: hashProfileDitherOffset(
+            `ledger:${ledger.month_label}:${ledger.primary_currency_label}`
+          ),
+        }}
+      />
+      <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
         {/* Left: Primary figure + MoM + pulls + secondary currencies */}
         <div className="lg:col-span-5 p-4 flex flex-col justify-between gap-3.5">
           <div>
@@ -1668,8 +1729,19 @@ export function HoyoMonthlyLedgerCard({
               </div>
             </>
           ) : (
-            <div className="py-4 text-[12px] text-[var(--text-muted)]">
-              No source breakdown recorded for this month yet.
+            <div className="relative overflow-hidden rounded-lg py-5 px-3 text-[12px] text-[var(--text-muted)]">
+              <div
+                aria-hidden="true"
+                className="chrome-dither pointer-events-none absolute inset-0 opacity-[0.32]"
+                style={{
+                  maskImage: EMPTY_AURA_DITHER_MASK,
+                  WebkitMaskImage: EMPTY_AURA_DITHER_MASK,
+                  backgroundPosition: "176px 94px",
+                }}
+              />
+              <span className="relative z-10">
+                No source breakdown recorded for this month yet.
+              </span>
             </div>
           )}
         </div>
@@ -1697,9 +1769,25 @@ export function ProfileEmptyState({
   onRetry?: () => void;
   retrying?: boolean;
 }) {
+  const ditherPos =
+    variant === "disconnected"
+      ? "44px 128px"
+      : variant === "error"
+      ? "162px 58px"
+      : "96px 192px";
+
   return (
-    <section className="surface-card-lifted rounded-xl px-5 py-7">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <section className="surface-card-lifted relative overflow-hidden rounded-xl px-5 py-7">
+      <div
+        aria-hidden="true"
+        className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+        style={{
+          maskImage: PROFILE_EMPTY_BANNER_MASK,
+          WebkitMaskImage: PROFILE_EMPTY_BANNER_MASK,
+          backgroundPosition: ditherPos,
+        }}
+      />
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-start gap-3 min-w-0">
           <span
             className={cn(

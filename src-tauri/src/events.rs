@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::ops::Deref;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 use crate::game_tracker::GameRuntimeSnapshot;
@@ -60,13 +62,50 @@ impl CoreEvent {
     }
 }
 
-/// Thread-safe, zero-runtime pub/sub event bus.
+const DEFAULT_SUBSCRIBER_CAPACITY: usize = 256;
+const DESKTOP_SUBSCRIBER_CAPACITY: usize = 2048;
+
+static NEXT_SUBSCRIBER_ID: AtomicU64 = AtomicU64::new(1);
+
+struct SubscriberEntry {
+    id: u64,
+    tx: mpsc::SyncSender<CoreEvent>,
+    drop_on_full: bool,
+}
+
+/// RAII subscription handle wrapping a bounded `mpsc::Receiver<CoreEvent>`.
 ///
-/// Cloning `EventSink` shares the underlying subscriber list. Disconnected
-/// receivers are pruned automatically on publish.
+/// Dropping this handle immediately removes the subscriber from its `EventSink`.
+pub struct EventSubscription {
+    id: u64,
+    rx: mpsc::Receiver<CoreEvent>,
+    subscribers: Arc<Mutex<Vec<SubscriberEntry>>>,
+}
+
+impl Deref for EventSubscription {
+    type Target = mpsc::Receiver<CoreEvent>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.rx
+    }
+}
+
+impl Drop for EventSubscription {
+    fn drop(&mut self) {
+        if let Ok(mut subs) = self.subscribers.lock() {
+            subs.retain(|s| s.id != self.id);
+        }
+    }
+}
+
+/// Thread-safe, zero-runtime pub/sub event bus with bounded per-subscriber queues.
+///
+/// Cloning `EventSink` shares the underlying subscriber list. Disconnected or
+/// stalled subscribers are pruned automatically on publish, and dropping an
+/// `EventSubscription` unsubscribes immediately via RAII.
 #[derive(Clone, Default)]
 pub struct EventSink {
-    subscribers: Arc<Mutex<Vec<mpsc::Sender<CoreEvent>>>>,
+    subscribers: Arc<Mutex<Vec<SubscriberEntry>>>,
 }
 
 impl EventSink {
@@ -74,19 +113,44 @@ impl EventSink {
         Self::default()
     }
 
-    /// Register a new subscriber and receive all subsequent events.
-    pub fn subscribe(&self) -> mpsc::Receiver<CoreEvent> {
-        let (tx, rx) = mpsc::channel();
+    fn subscribe_inner(&self, capacity: usize, drop_on_full: bool) -> EventSubscription {
+        let id = NEXT_SUBSCRIBER_ID.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::sync_channel(capacity);
         if let Ok(mut subs) = self.subscribers.lock() {
-            subs.push(tx);
+            subs.push(SubscriberEntry {
+                id,
+                tx,
+                drop_on_full,
+            });
         }
-        rx
+        EventSubscription {
+            id,
+            rx,
+            subscribers: Arc::clone(&self.subscribers),
+        }
     }
 
-    /// Broadcast an event to all currently connected subscribers.
+    /// Register a new bounded subscriber (capacity 256). Stalled or disconnected
+    /// subscribers are pruned cleanly on publish.
+    pub fn subscribe(&self) -> EventSubscription {
+        self.subscribe_inner(DEFAULT_SUBSCRIBER_CAPACITY, true)
+    }
+
+    /// Register a higher-capacity bounded subscriber for the in-process desktop UI
+    /// forwarder. Never blocks publishers; drops excess burst frames rather than
+    /// permanently disconnecting the desktop UI.
+    pub fn subscribe_desktop(&self) -> EventSubscription {
+        self.subscribe_inner(DESKTOP_SUBSCRIBER_CAPACITY, false)
+    }
+
+    /// Broadcast an event to all currently connected subscribers without blocking.
     pub fn emit(&self, event: CoreEvent) {
         if let Ok(mut subs) = self.subscribers.lock() {
-            subs.retain(|tx| tx.send(event.clone()).is_ok());
+            subs.retain(|entry| match entry.tx.try_send(event.clone()) {
+                Ok(()) => true,
+                Err(mpsc::TrySendError::Disconnected(_)) => false,
+                Err(mpsc::TrySendError::Full(_)) => !entry.drop_on_full,
+            });
         }
     }
 

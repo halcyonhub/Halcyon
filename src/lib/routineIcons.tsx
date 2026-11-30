@@ -14,8 +14,8 @@ import {
   Shield,
   Palette,
   Check,
-  type LucideIcon,
-} from "lucide-react";
+  type IconComponent,
+} from "../components/icons";
 import { cn } from "./utils";
 
 export type RoutineIconId =
@@ -32,7 +32,7 @@ export type RoutineIconId =
   | "rocket"
   | "shield";
 
-export const ROUTINE_ICONS: Array<{ id: RoutineIconId; label: string; Icon: LucideIcon }> = [
+export const ROUTINE_ICONS: Array<{ id: RoutineIconId; label: string; Icon: IconComponent }> = [
   { id: "workflow", label: "Flow", Icon: Workflow },
   { id: "zap", label: "Fast", Icon: Zap },
   { id: "calendar", label: "Weekly", Icon: CalendarClock },
@@ -58,7 +58,7 @@ export const ROUTINE_PRESET_COLORS: string[] = [
   "#e07589", // NIKKE Rose Pink
 ];
 
-export function getRoutineIconComponent(id?: string | null): LucideIcon {
+export function getRoutineIconComponent(id?: string | null): IconComponent {
   return ROUTINE_ICONS.find((x) => x.id === id)?.Icon ?? Workflow;
 }
 

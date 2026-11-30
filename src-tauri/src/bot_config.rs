@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -260,28 +261,40 @@ fn unquote_yaml(s: &str) -> String {
     trimmed.to_string()
 }
 
-fn yaml_get_raw(content: &str, key: &str) -> Option<String> {
-    let prefix = format!("{key}:");
+fn parse_yaml_top_level<'a>(content: &'a str) -> HashMap<&'a str, String> {
+    let mut map = HashMap::new();
     for line in content.lines() {
-        if line.starts_with(&prefix) {
-            let rest = &line[prefix.len()..];
-            let (val, _) = split_yaml_value_and_comment(rest);
-            return Some(unquote_yaml(val));
+        if line.is_empty()
+            || line.starts_with(' ')
+            || line.starts_with('\t')
+            || line.starts_with('#')
+            || line.starts_with('-')
+        {
+            continue;
+        }
+        if let Some((key, rest)) = line.split_once(':') {
+            let key = key.trim_end();
+            if !key.is_empty() && !map.contains_key(key) {
+                let (val, _) = split_yaml_value_and_comment(rest);
+                map.insert(key, unquote_yaml(val));
+            }
         }
     }
-    None
+    map
 }
 
-fn yaml_get_bool(content: &str, key: &str, default: bool) -> bool {
-    match yaml_get_raw(content, key).as_deref() {
+fn yaml_map_bool(map: &HashMap<&str, String>, key: &str, default: bool) -> bool {
+    match map.get(key).map(String::as_str) {
         Some("true") | Some("True") | Some("TRUE") => true,
         Some("false") | Some("False") | Some("FALSE") => false,
         _ => default,
     }
 }
 
-fn yaml_get_str(content: &str, key: &str, default: &str) -> String {
-    yaml_get_raw(content, key).unwrap_or_else(|| default.to_string())
+fn yaml_map_str(map: &HashMap<&str, String>, key: &str, default: &str) -> String {
+    map.get(key)
+        .cloned()
+        .unwrap_or_else(|| default.to_string())
 }
 
 pub(crate) fn format_yaml_scalar(val: &str, quote_if_needed: bool) -> String {
@@ -297,20 +310,30 @@ pub(crate) fn format_yaml_scalar(val: &str, quote_if_needed: bool) -> String {
 
 pub(crate) fn yaml_set_keys(content: &str, updates: &[(&str, String)]) -> String {
     let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let update_index: HashMap<&str, usize> = updates
+        .iter()
+        .enumerate()
+        .map(|(idx, (key, _))| (*key, idx))
+        .collect();
     let mut seen = vec![false; updates.len()];
     let mut lines: Vec<String> = content
         .lines()
         .map(|line| {
-            for (idx, (key, new_val)) in updates.iter().enumerate() {
-                let prefix = format!("{key}:");
-                if line.starts_with(&prefix) {
-                    seen[idx] = true;
-                    let rest = &line[prefix.len()..];
-                    let (_, comment) = split_yaml_value_and_comment(rest);
-                    if comment.is_empty() {
-                        return format!("{key}: {new_val}");
-                    } else {
-                        return format!("{key}: {new_val} {comment}");
+            if !line.is_empty()
+                && !line.starts_with(' ')
+                && !line.starts_with('\t')
+                && !line.starts_with('#')
+            {
+                if let Some((key, rest)) = line.split_once(':') {
+                    if let Some(&idx) = update_index.get(key) {
+                        seen[idx] = true;
+                        let (_, new_val) = &updates[idx];
+                        let (_, comment) = split_yaml_value_and_comment(rest);
+                        if comment.is_empty() {
+                            return format!("{key}: {new_val}");
+                        } else {
+                            return format!("{key}: {new_val} {comment}");
+                        }
                     }
                 }
             }
@@ -445,42 +468,43 @@ fn read_march7th_sync() -> Result<Value, String> {
     let raw = fs::read_to_string(path)
         .map_err(|e| format!("Failed to read March7thAssistant config.yaml: {e}"))?;
 
-    let instance_type = yaml_get_str(&raw, "instance_type", "拟造花萼（赤）");
+    let yaml_map = parse_yaml_top_level(&raw);
+    let instance_type = yaml_map_str(&yaml_map, "instance_type", "拟造花萼（赤）");
     let instance_name =
         yaml_get_nested_map_val(&raw, "instance_names", &instance_type).unwrap_or_default();
 
     let s = March7thSettings {
-        power_enable: yaml_get_bool(&raw, "power_enable", true),
+        power_enable: yaml_map_bool(&yaml_map, "power_enable", true),
         instance_type,
         instance_name,
-        calyx_golden_preference: yaml_get_str(&raw, "calyx_golden_preference", "Jarilo-VI"),
-        use_reserved_trailblaze_power: yaml_get_bool(&raw, "use_reserved_trailblaze_power", false),
-        use_fuel: yaml_get_bool(&raw, "use_fuel", false),
-        echo_of_war_enable: yaml_get_bool(&raw, "echo_of_war_enable", false),
-        borrow_enable: yaml_get_bool(&raw, "borrow_enable", true),
-        daily_enable: yaml_get_bool(&raw, "daily_enable", true),
-        daily_material_enable: yaml_get_bool(&raw, "daily_material_enable", true),
-        reward_enable: yaml_get_bool(&raw, "reward_enable", true),
-        reward_dispatch_enable: yaml_get_bool(&raw, "reward_dispatch_enable", true),
-        reward_mail_enable: yaml_get_bool(&raw, "reward_mail_enable", true),
-        reward_assist_enable: yaml_get_bool(&raw, "reward_assist_enable", true),
-        reward_quest_enable: yaml_get_bool(&raw, "reward_quest_enable", true),
-        reward_srpass_enable: yaml_get_bool(&raw, "reward_srpass_enable", true),
-        reward_redemption_code_enable: yaml_get_bool(&raw, "reward_redemption_code_enable", true),
-        activity_enable: yaml_get_bool(&raw, "activity_enable", true),
-        activity_dailycheckin_enable: yaml_get_bool(&raw, "activity_dailycheckin_enable", true),
-        weekly_divergent_enable: yaml_get_bool(&raw, "weekly_divergent_enable", false),
-        currencywars_enable: yaml_get_bool(&raw, "currencywars_enable", false),
-        forgottenhall_enable: yaml_get_bool(&raw, "forgottenhall_enable", false),
-        purefiction_enable: yaml_get_bool(&raw, "purefiction_enable", false),
-        apocalyptic_enable: yaml_get_bool(&raw, "apocalyptic_enable", false),
-        relic_bag_cleanup_enable: yaml_get_bool(&raw, "relic_bag_cleanup_enable", false),
-        break_down_level_four_relicset: yaml_get_bool(&raw, "break_down_level_four_relicset", false),
-        after_finish: yaml_get_str(&raw, "after_finish", "None"),
-        log_overlay_enable: yaml_get_bool(&raw, "log_overlay_enable", true),
-        exit_after_failure: yaml_get_bool(&raw, "exit_after_failure", true),
-        check_update: yaml_get_bool(&raw, "check_update", true),
-        game_path: yaml_get_str(&raw, "game_path", ""),
+        calyx_golden_preference: yaml_map_str(&yaml_map, "calyx_golden_preference", "Jarilo-VI"),
+        use_reserved_trailblaze_power: yaml_map_bool(&yaml_map, "use_reserved_trailblaze_power", false),
+        use_fuel: yaml_map_bool(&yaml_map, "use_fuel", false),
+        echo_of_war_enable: yaml_map_bool(&yaml_map, "echo_of_war_enable", false),
+        borrow_enable: yaml_map_bool(&yaml_map, "borrow_enable", true),
+        daily_enable: yaml_map_bool(&yaml_map, "daily_enable", true),
+        daily_material_enable: yaml_map_bool(&yaml_map, "daily_material_enable", true),
+        reward_enable: yaml_map_bool(&yaml_map, "reward_enable", true),
+        reward_dispatch_enable: yaml_map_bool(&yaml_map, "reward_dispatch_enable", true),
+        reward_mail_enable: yaml_map_bool(&yaml_map, "reward_mail_enable", true),
+        reward_assist_enable: yaml_map_bool(&yaml_map, "reward_assist_enable", true),
+        reward_quest_enable: yaml_map_bool(&yaml_map, "reward_quest_enable", true),
+        reward_srpass_enable: yaml_map_bool(&yaml_map, "reward_srpass_enable", true),
+        reward_redemption_code_enable: yaml_map_bool(&yaml_map, "reward_redemption_code_enable", true),
+        activity_enable: yaml_map_bool(&yaml_map, "activity_enable", true),
+        activity_dailycheckin_enable: yaml_map_bool(&yaml_map, "activity_dailycheckin_enable", true),
+        weekly_divergent_enable: yaml_map_bool(&yaml_map, "weekly_divergent_enable", false),
+        currencywars_enable: yaml_map_bool(&yaml_map, "currencywars_enable", false),
+        forgottenhall_enable: yaml_map_bool(&yaml_map, "forgottenhall_enable", false),
+        purefiction_enable: yaml_map_bool(&yaml_map, "purefiction_enable", false),
+        apocalyptic_enable: yaml_map_bool(&yaml_map, "apocalyptic_enable", false),
+        relic_bag_cleanup_enable: yaml_map_bool(&yaml_map, "relic_bag_cleanup_enable", false),
+        break_down_level_four_relicset: yaml_map_bool(&yaml_map, "break_down_level_four_relicset", false),
+        after_finish: yaml_map_str(&yaml_map, "after_finish", "None"),
+        log_overlay_enable: yaml_map_bool(&yaml_map, "log_overlay_enable", true),
+        exit_after_failure: yaml_map_bool(&yaml_map, "exit_after_failure", true),
+        check_update: yaml_map_bool(&yaml_map, "check_update", true),
+        game_path: yaml_map_str(&yaml_map, "game_path", ""),
     };
 
     Ok(json!({
@@ -862,15 +886,18 @@ fn read_onedragon_sync() -> Result<Value, String> {
     let group_yml =
         fs::read_to_string(cfg_dir.join("one_dragon").join("_group.yml")).unwrap_or_default();
 
+    let game_map = parse_yaml_top_level(&game_yml);
+    let charge_map = parse_yaml_top_level(&charge_yml);
+
     let (charge_category, charge_mission_type, charge_mission_name) =
         parse_onedragon_first_plan(&charge_yml);
 
     let s = OneDragonSettings {
-        game_language: yaml_get_str(&game_yml, "game_language", "en"),
-        game_region: yaml_get_str(&game_yml, "game_region", "asia"),
-        game_path: yaml_get_str(&game_yml, "game_path", ""),
-        charge_plan_loop: yaml_get_bool(&charge_yml, "loop", true),
-        restore_charge: yaml_get_str(&charge_yml, "restore_charge", "不使用"),
+        game_language: yaml_map_str(&game_map, "game_language", "en"),
+        game_region: yaml_map_str(&game_map, "game_region", "asia"),
+        game_path: yaml_map_str(&game_map, "game_path", ""),
+        charge_plan_loop: yaml_map_bool(&charge_map, "loop", true),
+        restore_charge: yaml_map_str(&charge_map, "restore_charge", "不使用"),
         charge_category,
         charge_mission_type,
         charge_mission_name,

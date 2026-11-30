@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   BellOff,
   BellRing,
@@ -16,7 +16,7 @@ import {
   Send,
   ShieldCheck,
   Unlink,
-} from "lucide-react";
+} from "./icons";
 import { toast } from "sonner";
 import discordAvatarImg from "../assets/discord-avatar.png";
 import {
@@ -32,9 +32,23 @@ import {
   type WebhookConfig,
   type WebhookPreviewKind,
 } from "../lib/tauri";
+import { cachedFetch, primeCache } from "../lib/fetchCache";
 import { GAME_LIST, GAMES, cn, type GameId } from "../lib/utils";
 import { SegmentedControl } from "./SegmentedControl";
 import { SecretField } from "./SecretField";
+
+const ARKNIGHTS_SERVER_OPTIONS = [
+  { id: "en", label: "Global (EN)" },
+  { id: "jp", label: "Japan" },
+  { id: "kr", label: "Korea" },
+] as const;
+
+const STAMINA_COOLDOWN_OPTIONS = [
+  { id: "0", label: "Once per cap" },
+  { id: "6", label: "6h" },
+  { id: "12", label: "12h" },
+  { id: "24", label: "Daily" },
+] as const;
 
 /* ===========================
    ARKNIGHTS (YOSTAR PASSPORT) CONNECT CARD
@@ -209,11 +223,7 @@ export function ArknightsConnectCard({
             <SegmentedControl
               value={server}
               onChange={(v) => setServer(v as "en" | "jp" | "kr")}
-              options={[
-                { id: "en", label: "Global (EN)" },
-                { id: "jp", label: "Japan" },
-                { id: "kr", label: "Korea" },
-              ]}
+              options={ARKNIGHTS_SERVER_OPTIONS}
             />
           </div>
 
@@ -353,6 +363,7 @@ const WEBHOOK_ALERT_GAMES: GameId[] = [
   "ZenlessZoneZero",
   "Endfield",
   "Arknights",
+  "WutheringWaves",
 ];
 
 const PREVIEW_TABS: readonly { id: WebhookPreviewKind; label: string }[] = [
@@ -885,8 +896,10 @@ export function DiscordWebhookCard() {
   const [dirty, setDirty] = useState(false);
 
   useEffect(() => {
-    getWebhookConfig()
+    let active = true;
+    cachedFetch("ops:webhook-config", 30_000, getWebhookConfig)
       .then((res) => {
+        if (!active) return;
         setCfg({
           ...res,
           stamina_cooldown_hours: res.stamina_cooldown_hours ?? 0,
@@ -900,7 +913,12 @@ export function DiscordWebhookCard() {
         });
         setLoaded(true);
       })
-      .catch(() => setLoaded(true));
+      .catch(() => {
+        if (active) setLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const update = (patch: Partial<WebhookConfig>) => {
@@ -920,6 +938,7 @@ export function DiscordWebhookCard() {
     setSaving(true);
     try {
       const saved = await saveWebhookConfig(cfg);
+      primeCache("ops:webhook-config", saved, 30_000);
       setCfg(saved);
       setDirty(false);
       window.dispatchEvent(
@@ -1081,12 +1100,7 @@ export function DiscordWebhookCard() {
                 variant="primary"
                 value={String(cfg.stamina_cooldown_hours)}
                 onChange={(v) => update({ stamina_cooldown_hours: Number(v) })}
-                options={[
-                  { id: "0", label: "Once per cap" },
-                  { id: "6", label: "6h" },
-                  { id: "12", label: "12h" },
-                  { id: "24", label: "Daily" },
-                ]}
+                options={STAMINA_COOLDOWN_OPTIONS}
               />
             </div>
 
@@ -1299,6 +1313,7 @@ export function DiscordRpcPreview({
     Arknights: "Arknights",
     Nikke: "Goddess of Victory NIKKE",
     Morimens: "Morimens",
+    WutheringWaves: "Wuthering Waves",
   };
   const sampleAccountOverlay: Record<
     GameId,
@@ -1331,6 +1346,10 @@ export function DiscordRpcPreview({
     Morimens: {
       identity: "Keeper · Lv. 65",
       hasProfileButton: true,
+    },
+    WutheringWaves: {
+      identity: "Rover · UL 80 · 180/240 WP",
+      hasProfileButton: false,
     },
   };
 
@@ -1545,21 +1564,44 @@ export function RemoteAccessCard() {
   const [loading, setLoading] = useState(false);
   const [toggling, setToggling] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const reqIdRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
 
-  const refresh = async () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const refresh = async (force = false) => {
+    const reqId = ++reqIdRef.current;
     setLoading(true);
     try {
-      const res = await getRemoteAccessStatus();
+      const res = await cachedFetch(
+        "ops:remote-access",
+        30_000,
+        getRemoteAccessStatus,
+        force
+      );
+      if (!mountedRef.current || reqId !== reqIdRef.current) return;
       setStatus(res);
     } catch {
       // ignore
     } finally {
-      setLoading(false);
+      if (mountedRef.current && reqId === reqIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    refresh();
+    void refresh(false);
   }, []);
 
   const handleToggleServe = async () => {
@@ -1567,6 +1609,8 @@ export function RemoteAccessCard() {
     setToggling(true);
     try {
       const next = await setTailscaleServe(!status.tailscale_serve_active);
+      primeCache("ops:remote-access", next, 30_000);
+      if (!mountedRef.current) return;
       setStatus(next);
       toast.success(
         next.tailscale_serve_active
@@ -1576,7 +1620,7 @@ export function RemoteAccessCard() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
-      setToggling(false);
+      if (mountedRef.current) setToggling(false);
     }
   };
 
@@ -1584,7 +1628,13 @@ export function RemoteAccessCard() {
     navigator.clipboard?.writeText(url).catch(() => {});
     setCopiedUrl(url);
     toast.success("Copied URL");
-    window.setTimeout(() => setCopiedUrl(null), 1800);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      if (mountedRef.current) setCopiedUrl(null);
+    }, 1800);
   };
 
   return (
@@ -1602,7 +1652,7 @@ export function RemoteAccessCard() {
         <button
           type="button"
           disabled={loading}
-          onClick={refresh}
+          onClick={() => void refresh(true)}
           className="btn-press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
         >
           <RefreshCw className={cn("h-3 w-3", loading ? "animate-spin" : "")} />

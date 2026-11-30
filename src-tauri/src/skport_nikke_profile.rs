@@ -1,11 +1,14 @@
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::runner::hidden_cmd;
+const CATALOG_TTL_SECS: i64 = 7 * 86400;
+const CATALOG_RETRY_COOLDOWN_SECS: u64 = 600;
 
 const AK_CATALOG_SCHEMA_VERSION: u32 = 3;
 const AK_CHAR_TABLE_URL: &str =
@@ -443,23 +446,111 @@ fn ak_format_module_code(t1: &str, t2: Option<&str>) -> Option<String> {
     }
 }
 
-fn fetch_json_url_compressed(url: &str) -> Option<Value> {
-    let out = hidden_cmd("curl.exe")
-        .args([
-            "-sSL",
-            "--compressed",
-            "--max-time",
-            "20",
-            "-H",
-            "User-Agent: Halcyon/0.3.0",
-            url,
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+fn fetch_typed_json_stream<T: DeserializeOwned>(url: &str) -> Option<T> {
+    crate::http_client::get_json_stream(url, &[("User-Agent", "Halcyon/0.3.0")], 20).ok()
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawAkRarity {
+    Str(String),
+    Num(i64),
+}
+
+impl RawAkRarity {
+    fn to_tier(&self) -> i32 {
+        match self {
+            RawAkRarity::Str(s) => s
+                .strip_prefix("TIER_")
+                .and_then(|n| n.parse::<i32>().ok())
+                .unwrap_or(1),
+            RawAkRarity::Num(n) => (*n + 1) as i32,
+        }
     }
-    serde_json::from_slice::<Value>(&out.stdout).ok()
+}
+
+#[derive(Deserialize)]
+struct RawAkChar {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    rarity: Option<RawAkRarity>,
+    #[serde(default)]
+    profession: Option<String>,
+    #[serde(default, rename = "subProfessionId")]
+    sub_profession_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawAkEquipTable {
+    #[serde(default, rename = "equipDict")]
+    equip_dict: HashMap<String, RawAkEquip>,
+}
+
+#[derive(Deserialize)]
+struct RawAkEquip {
+    #[serde(default, rename = "uniEquipName")]
+    uni_equip_name: Option<String>,
+    #[serde(default, rename = "typeName1")]
+    type_name1: Option<String>,
+    #[serde(default, rename = "typeName2")]
+    type_name2: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawAkSkinTable {
+    #[serde(default, rename = "charSkins")]
+    char_skins: HashMap<String, RawAkSkin>,
+}
+
+#[derive(Deserialize)]
+struct RawAkSkin {
+    #[serde(default, rename = "displaySkin")]
+    display_skin: Option<RawAkDisplaySkin>,
+}
+
+#[derive(Deserialize)]
+struct RawAkDisplaySkin {
+    #[serde(default, rename = "skinName")]
+    skin_name: Option<String>,
+    #[serde(default, rename = "skinGroupName")]
+    skin_group_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawAkItemTable {
+    #[serde(default)]
+    items: HashMap<String, RawAkItem>,
+}
+
+#[derive(Deserialize)]
+struct RawAkItem {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    rarity: Option<RawAkRarity>,
+    #[serde(default, rename = "iconId")]
+    icon_id: Option<String>,
+    #[serde(default, rename = "classifyType")]
+    classify_type: Option<String>,
+    #[serde(default, rename = "itemType")]
+    item_type: Option<String>,
+    #[serde(default, rename = "sortId")]
+    sort_id: Option<i32>,
+}
+
+#[derive(Deserialize)]
+struct RawAkGachaTable {
+    #[serde(default, rename = "gachaTags")]
+    gacha_tags: Vec<RawAkGachaTag>,
+}
+
+#[derive(Deserialize)]
+struct RawAkGachaTag {
+    #[serde(default, rename = "tagId")]
+    tag_id: Option<i32>,
+    #[serde(default, rename = "tagName")]
+    tag_name: Option<String>,
 }
 
 fn ak_catalog_path() -> PathBuf {
@@ -476,17 +567,20 @@ struct AkProfileDisk {
     profile: ArknightsProfile,
 }
 
+#[derive(Serialize)]
+struct AkProfileDiskRef<'a> {
+    fetched_at: &'a str,
+    profile: &'a ArknightsProfile,
+}
+
 pub fn save_arknights_profile_cache(profile: &ArknightsProfile, fetched_at: &str) {
     let path = ak_profile_cache_path();
-    if let Some(p) = path.parent() {
-        let _ = fs::create_dir_all(p);
-    }
-    let disk = AkProfileDisk {
-        fetched_at: fetched_at.to_string(),
-        profile: profile.clone(),
+    let disk = AkProfileDiskRef {
+        fetched_at,
+        profile,
     };
     if let Ok(text) = serde_json::to_string(&disk) {
-        let _ = fs::write(path, text);
+        let _ = crate::http_client::atomic_write(&path, text.as_bytes());
     }
 }
 
@@ -518,52 +612,88 @@ fn ak_profession_display(raw: &str) -> String {
     .to_string()
 }
 
-fn ak_rarity_num(v: Option<&Value>) -> i32 {
-    match v {
-        Some(Value::String(s)) => s
-            .strip_prefix("TIER_")
-            .and_then(|n| n.parse::<i32>().ok())
-            .unwrap_or(1),
-        Some(Value::Number(n)) => n.as_i64().map(|x| (x + 1) as i32).unwrap_or(1),
-        _ => 1,
-    }
+#[derive(Default)]
+struct AkCatalogCacheState {
+    catalog: Option<Arc<AkCatalogDisk>>,
+    last_fetch_attempt: Option<Instant>,
 }
 
-fn load_or_fetch_arknights_catalog() -> AkCatalogDisk {
-    let path = ak_catalog_path();
+static AK_CATALOG_CACHE: OnceLock<RwLock<AkCatalogCacheState>> = OnceLock::new();
+
+fn is_valid_ak_catalog(disk: &AkCatalogDisk, now: i64) -> bool {
+    disk.schema_version == AK_CATALOG_SCHEMA_VERSION
+        && !disk.chars.is_empty()
+        && now - disk.fetched_at < CATALOG_TTL_SECS
+}
+
+fn load_or_fetch_arknights_catalog() -> Arc<AkCatalogDisk> {
     let now = now_unix_secs();
-    let old_disk = fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<AkCatalogDisk>(&raw).ok());
-    if let Some(ref disk) = old_disk {
-        if disk.schema_version == AK_CATALOG_SCHEMA_VERSION
-            && !disk.chars.is_empty()
-            && now - disk.fetched_at < 7 * 86400
-        {
-            return disk.clone();
+    let lock = AK_CATALOG_CACHE.get_or_init(|| RwLock::new(AkCatalogCacheState::default()));
+
+    // Fast path: in-memory Arc cache hit
+    if let Ok(guard) = lock.read() {
+        if let Some(ref cat) = guard.catalog {
+            if is_valid_ak_catalog(cat, now) {
+                return Arc::clone(cat);
+            }
         }
+    }
+
+    let path = ak_catalog_path();
+    let mut old_disk: Option<Arc<AkCatalogDisk>> = None;
+
+    if let Ok(mut guard) = lock.write() {
+        if let Some(ref cat) = guard.catalog {
+            if is_valid_ak_catalog(cat, now) {
+                return Arc::clone(cat);
+            }
+            old_disk = Some(Arc::clone(cat));
+        } else if let Some(disk) = fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<AkCatalogDisk>(&raw).ok())
+        {
+            let arc = Arc::new(disk);
+            guard.catalog = Some(Arc::clone(&arc));
+            if is_valid_ak_catalog(&arc, now) {
+                return arc;
+            }
+            old_disk = Some(arc);
+        }
+
+        // Retry cooldown guard: avoid hammering GitHub if a recent fetch failed
+        if guard
+            .last_fetch_attempt
+            .is_some_and(|t| t.elapsed().as_secs() < CATALOG_RETRY_COOLDOWN_SECS)
+        {
+            return old_disk.unwrap_or_else(|| Arc::new(AkCatalogDisk::default()));
+        }
+        guard.last_fetch_attempt = Some(Instant::now());
     }
 
     let (chars_val, equips_val, skins_val, items_val, gacha_val) = std::thread::scope(|s| {
         let h1 = s.spawn(|| {
-            fetch_json_url_compressed(AK_CHAR_TABLE_URL)
-                .or_else(|| fetch_json_url_compressed(AK_CHAR_TABLE_FALLBACK_URL))
+            fetch_typed_json_stream::<HashMap<String, RawAkChar>>(AK_CHAR_TABLE_URL)
+                .or_else(|| {
+                    fetch_typed_json_stream::<HashMap<String, RawAkChar>>(
+                        AK_CHAR_TABLE_FALLBACK_URL,
+                    )
+                })
         });
         let h2 = s.spawn(|| {
-            fetch_json_url_compressed(AK_UNIEQUIP_TABLE_URL)
-                .or_else(|| fetch_json_url_compressed(AK_UNIEQUIP_TABLE_FALLBACK_URL))
+            fetch_typed_json_stream::<RawAkEquipTable>(AK_UNIEQUIP_TABLE_URL)
+                .or_else(|| fetch_typed_json_stream::<RawAkEquipTable>(AK_UNIEQUIP_TABLE_FALLBACK_URL))
         });
         let h3 = s.spawn(|| {
-            fetch_json_url_compressed(AK_SKIN_TABLE_URL)
-                .or_else(|| fetch_json_url_compressed(AK_SKIN_TABLE_FALLBACK_URL))
+            fetch_typed_json_stream::<RawAkSkinTable>(AK_SKIN_TABLE_URL)
+                .or_else(|| fetch_typed_json_stream::<RawAkSkinTable>(AK_SKIN_TABLE_FALLBACK_URL))
         });
         let h4 = s.spawn(|| {
-            fetch_json_url_compressed(AK_ITEM_TABLE_URL)
-                .or_else(|| fetch_json_url_compressed(AK_ITEM_TABLE_FALLBACK_URL))
+            fetch_typed_json_stream::<RawAkItemTable>(AK_ITEM_TABLE_URL)
+                .or_else(|| fetch_typed_json_stream::<RawAkItemTable>(AK_ITEM_TABLE_FALLBACK_URL))
         });
         let h5 = s.spawn(|| {
-            fetch_json_url_compressed(AK_GACHA_TABLE_URL)
-                .or_else(|| fetch_json_url_compressed(AK_GACHA_TABLE_FALLBACK_URL))
+            fetch_typed_json_stream::<RawAkGachaTable>(AK_GACHA_TABLE_URL)
+                .or_else(|| fetch_typed_json_stream::<RawAkGachaTable>(AK_GACHA_TABLE_FALLBACK_URL))
         });
         (
             h1.join().ok().flatten(),
@@ -584,42 +714,60 @@ fn load_or_fetch_arknights_catalog() -> AkCatalogDisk {
         recruit_tags: HashMap::new(),
     };
 
-    if let Some(Value::Object(map)) = chars_val {
+    if let Some(map) = chars_val {
+        disk.chars.reserve(map.len() / 2);
         for (cid, item) in map {
             if !cid.starts_with("char_") {
                 continue;
             }
-            let name = jstr(item.get("name"));
+            let name = item.name.as_deref().map(str::trim).unwrap_or("").to_string();
             if name.is_empty() {
                 continue;
             }
+            let rarity = item.rarity.as_ref().map(RawAkRarity::to_tier).unwrap_or(1);
+            let profession = ak_profession_display(item.profession.as_deref().unwrap_or("").trim());
+            let sub_profession = item
+                .sub_profession_id
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
             disk.chars.insert(
                 cid,
                 AkCatalogEntry {
                     name,
-                    rarity: ak_rarity_num(item.get("rarity")),
-                    profession: ak_profession_display(&jstr(item.get("profession"))),
-                    sub_profession: jstr(item.get("subProfessionId")),
+                    rarity,
+                    profession,
+                    sub_profession,
                 },
             );
         }
     }
 
-    if let Some(eq_map) = equips_val
-        .as_ref()
-        .and_then(|v| v.get("equipDict"))
-        .and_then(|v| v.as_object())
-    {
-        for (eid, item) in eq_map {
-            let name = jstr(item.get("uniEquipName"));
-            let type_name1 = jstr(item.get("typeName1"));
-            let type_name2 = {
-                let s = jstr(item.get("typeName2"));
-                if s.is_empty() { None } else { Some(s) }
-            };
+    if let Some(eq_table) = equips_val {
+        disk.modules.reserve(eq_table.equip_dict.len());
+        for (eid, item) in eq_table.equip_dict {
+            let name = item
+                .uni_equip_name
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            let type_name1 = item
+                .type_name1
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            let type_name2 = item
+                .type_name2
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
             if !name.is_empty() || !type_name1.is_empty() {
                 disk.modules.insert(
-                    eid.clone(),
+                    eid,
                     AkModuleCatalogEntry {
                         name,
                         type_name1,
@@ -630,35 +778,49 @@ fn load_or_fetch_arknights_catalog() -> AkCatalogDisk {
         }
     }
 
-    if let Some(sk_map) = skins_val
-        .as_ref()
-        .and_then(|v| v.get("charSkins"))
-        .and_then(|v| v.as_object())
-    {
-        for (sid, item) in sk_map {
-            let name = jstr(item.pointer("/displaySkin/skinName"));
+    if let Some(sk_table) = skins_val {
+        disk.skins.reserve(sk_table.char_skins.len());
+        for (sid, item) in sk_table.char_skins {
+            let Some(ds) = item.display_skin else {
+                continue;
+            };
+            let name = ds
+                .skin_name
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
             if name.is_empty() {
                 continue;
             }
-            let group_name = jstr(item.pointer("/displaySkin/skinGroupName"));
-            disk.skins.insert(
-                sid.clone(),
-                AkSkinCatalogEntry { name, group_name },
-            );
+            let group_name = ds
+                .skin_group_name
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            disk.skins
+                .insert(sid, AkSkinCatalogEntry { name, group_name });
         }
     }
 
-    if let Some(it_map) = items_val
-        .as_ref()
-        .and_then(|v| v.get("items"))
-        .and_then(|v| v.as_object())
-    {
-        for (iid, item) in it_map {
-            let classify = jstr(item.get("classifyType"));
+    if let Some(it_table) = items_val {
+        for (iid, item) in it_table.items {
+            let classify = item
+                .classify_type
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
             if classify != "MATERIAL" && classify != "CONSUME" && classify != "NORMAL" {
                 continue;
             }
-            let itype = jstr(item.get("itemType"));
+            let itype = item
+                .item_type
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
             if matches!(
                 itype.as_str(),
                 "CHAR"
@@ -687,33 +849,39 @@ fn load_or_fetch_arknights_catalog() -> AkCatalogDisk {
             {
                 continue;
             }
-            let name = jstr(item.get("name"));
-            let icon_id = jstr(item.get("iconId"));
+            let name = item.name.as_deref().map(str::trim).unwrap_or("").to_string();
+            let icon_id = item
+                .icon_id
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
             if name.is_empty() || icon_id.is_empty() {
                 continue;
             }
             disk.items.insert(
-                iid.clone(),
+                iid,
                 AkItemCatalogEntry {
                     name,
-                    rarity: ak_rarity_num(item.get("rarity")),
+                    rarity: item.rarity.as_ref().map(RawAkRarity::to_tier).unwrap_or(1),
                     icon_id,
                     classify_type: classify,
                     item_type: itype,
-                    sort_id: ji32(item.get("sortId")),
+                    sort_id: item.sort_id.unwrap_or(0),
                 },
             );
         }
     }
 
-    if let Some(tags_arr) = gacha_val
-        .as_ref()
-        .and_then(|v| v.get("gachaTags"))
-        .and_then(|v| v.as_array())
-    {
-        for t in tags_arr {
-            let tid = ji32(t.get("tagId"));
-            let tname = jstr(t.get("tagName"));
+    if let Some(gacha_table) = gacha_val {
+        for t in gacha_table.gacha_tags {
+            let tid = t.tag_id.unwrap_or(0);
+            let tname = t
+                .tag_name
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
             if tid > 0 && !tname.is_empty() {
                 disk.recruit_tags.insert(tid, tname);
             }
@@ -721,16 +889,21 @@ fn load_or_fetch_arknights_catalog() -> AkCatalogDisk {
     }
 
     if !disk.chars.is_empty() {
-        if let Some(p) = path.parent() {
-            let _ = fs::create_dir_all(p);
-        }
         if let Ok(text) = serde_json::to_string(&disk) {
-            let _ = fs::write(&path, text);
+            let _ = crate::http_client::atomic_write(&path, text.as_bytes());
         }
-        return disk;
+        let arc = Arc::new(disk);
+        if let Ok(mut guard) = lock.write() {
+            guard.catalog = Some(Arc::clone(&arc));
+            guard.last_fetch_attempt = Some(Instant::now());
+        }
+        return arc;
     }
 
-    old_disk.unwrap_or(disk)
+    if let Ok(mut guard) = lock.write() {
+        guard.last_fetch_attempt = Some(Instant::now());
+    }
+    old_disk.unwrap_or_else(|| Arc::new(disk))
 }
 
 fn ak_favor_to_trust_pct(fp: i64) -> i32 {
@@ -823,13 +996,17 @@ pub fn parse_arknights_profile(
     let green_certs = ji32(status.get("lggShard"));
 
     let catalog = load_or_fetch_arknights_catalog();
-    let mut by_inst: HashMap<String, ArknightsOperator> = HashMap::new();
-    let mut by_char_id: HashMap<String, ArknightsOperator> = HashMap::new();
+    let mut operators: Vec<ArknightsOperator> = Vec::new();
+    let mut inst_to_idx: HashMap<String, usize> = HashMap::new();
+    let mut char_to_idx: HashMap<String, usize> = HashMap::new();
     let mut e2_count = 0i32;
     let mut m3_skill_count = 0i32;
     let mut max_trust_count = 0i32;
 
     if let Some(chars_obj) = user.pointer("/troop/chars").and_then(|v| v.as_object()) {
+        operators.reserve(chars_obj.len());
+        inst_to_idx.reserve(chars_obj.len());
+        char_to_idx.reserve(chars_obj.len());
         for (inst_id, c) in chars_obj {
             let char_id = jstr(c.get("charId"));
             if char_id.is_empty() {
@@ -963,15 +1140,17 @@ pub fn parse_arknights_profile(
                 avatar_url,
                 portrait_url,
             };
-            by_char_id.entry(char_id).or_insert_with(|| op.clone());
-            by_inst.insert(inst_id.clone(), op);
+            let idx = operators.len();
+            operators.push(op);
+            char_to_idx.entry(char_id).or_insert(idx);
+            inst_to_idx.insert(inst_id.clone(), idx);
         }
     }
 
-    let operator_count = by_inst.len() as i32;
+    let operator_count = operators.len() as i32;
     let sec_char_id = jstr(status.get("secretary"));
     let sec_skin_id = jstr(status.get("secretarySkinId"));
-    let secretary = by_char_id.get(&sec_char_id).cloned();
+    let secretary = char_to_idx.get(&sec_char_id).map(|&idx| operators[idx].clone());
 
     // Respect the Doctor's equipped profile icon (status.avatar) & assistant skin art
     let encode_ak_skin = |skin: &str| -> String {
@@ -1011,7 +1190,8 @@ pub fn parse_arknights_profile(
     if let Some(arr) = user.pointer("/social/assistCharList").and_then(|v| v.as_array()) {
         for item in arr {
             let iid = jstr(item.get("charInstId"));
-            if let Some(mut op) = by_inst.get(&iid).cloned() {
+            if let Some(&idx) = inst_to_idx.get(&iid) {
+                let mut op = operators[idx].clone();
                 if let Some(si) = jopt_i32(item.get("skillIndex")) {
                     op.default_skill_index = si;
                 }
@@ -1019,16 +1199,6 @@ pub fn parse_arknights_profile(
             }
         }
     }
-
-    let mut operators: Vec<ArknightsOperator> = by_inst.values().cloned().collect();
-    operators.sort_by(|a, b| {
-        b.evolve_phase
-            .cmp(&a.evolve_phase)
-            .then(b.rarity.cmp(&a.rarity))
-            .then(b.level.cmp(&a.level))
-            .then(b.potential_rank.cmp(&a.potential_rank))
-            .then(a.name.cmp(&b.name))
-    });
 
     let skin_count = user
         .pointer("/skin/characterSkins")
@@ -1368,7 +1538,8 @@ pub fn parse_arknights_profile(
                             continue;
                         }
                         let iid_str = iid.to_string();
-                        if let Some(op) = by_inst.get(&iid_str) {
+                        if let Some(&op_idx) = inst_to_idx.get(&iid_str) {
+                            let op = &operators[op_idx];
                             let ap = bldg_chars
                                 .and_then(|bc| bc.get(&iid_str))
                                 .map(|c| ji64(c.get("ap")))
@@ -1528,9 +1699,9 @@ pub fn parse_arknights_profile(
                         finish_ts: 0,
                     };
                 }
-                let trainee = by_inst.get(&trainee_iid);
+                let trainee = inst_to_idx.get(&trainee_iid).map(|&i| &operators[i]);
                 let trainer = (!trainer_iid.is_empty() && trainer_iid != "0" && trainer_iid != "-1")
-                    .then(|| by_inst.get(&trainer_iid))
+                    .then(|| inst_to_idx.get(&trainer_iid).map(|&i| &operators[i]))
                     .flatten();
                 let target_skill = jopt_i32(r.pointer("/trainee/targetSkill")).unwrap_or(0);
                 let skill_index = (target_skill + 1).clamp(1, 3);
@@ -1756,6 +1927,16 @@ pub fn parse_arknights_profile(
                 seasons,
             })
         }
+    });
+
+    // Sort operators only after inst_to_idx lookups (base rooms / training) are complete
+    operators.sort_by(|a, b| {
+        b.evolve_phase
+            .cmp(&a.evolve_phase)
+            .then(b.rarity.cmp(&a.rarity))
+            .then(b.level.cmp(&a.level))
+            .then(b.potential_rank.cmp(&a.potential_rank))
+            .then(a.name.cmp(&b.name))
     });
 
     Some(ArknightsProfile {
@@ -1988,14 +2169,6 @@ pub struct EndfieldProfileResponse {
     pub error: Option<String>,
 }
 
-#[derive(Clone)]
-struct EfOpLookup {
-    id: String,
-    name: String,
-    rarity: i32,
-    avatar_sq_url: String,
-}
-
 fn ef_avatar_key(url: &str) -> String {
     let base = url.split('?').next().unwrap_or(url).trim();
     if base.is_empty() {
@@ -2168,147 +2341,130 @@ pub fn parse_endfield_profile(
         .map(|arr| arr.iter().map(|x| jstr(Some(x))).filter(|s| !s.is_empty()).collect())
         .unwrap_or_default();
 
-    let mut op_by_id: HashMap<String, EfOpLookup> = HashMap::new();
-    let mut op_by_avatar: HashMap<String, EfOpLookup> = HashMap::new();
-    let mut operators: Vec<EndfieldOperator> = detail
-        .get("chars")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|c| {
-                    let cd = c.get("charData").unwrap_or(&Value::Null);
-                    let id = jstr(c.get("id").or_else(|| cd.get("id")));
-                    let name = jstr(cd.get("name"));
-                    if name.is_empty() {
-                        return None;
-                    }
-                    let user_skills = c.get("userSkills").and_then(|v| v.as_object());
-                    let skills: Vec<EndfieldSkill> = cd
-                        .get("skills")
-                        .and_then(|v| v.as_array())
-                        .map(|sarr| {
-                            sarr.iter()
-                                .filter_map(|sk| {
-                                    let sid = jstr(sk.get("id"));
-                                    let sname = jstr(sk.get("name"));
-                                    if sname.is_empty() {
-                                        return None;
-                                    }
-                                    let us = user_skills.and_then(|m| m.get(&sid));
-                                    Some(EndfieldSkill {
-                                        id: sid,
-                                        name: sname,
-                                        skill_type: jstr(sk.pointer("/type/value")),
-                                        level: us.map(|u| ji32(u.get("level"))).unwrap_or(1),
-                                        max_level: us.map(|u| ji32(u.get("maxLevel"))).unwrap_or(10),
-                                        icon_url: jstr(sk.get("iconUrl")),
-                                    })
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-
-                    let weapon = c.get("weapon").filter(|v| !v.is_null()).and_then(|w| {
-                        let wd = w.get("weaponData").unwrap_or(&Value::Null);
-                        let wname = jstr(wd.get("name"));
-                        if wname.is_empty() {
-                            return None;
-                        }
-                        Some(EndfieldWeapon {
-                            id: jstr(wd.get("id")),
-                            name: wname,
-                            rarity: ef_rarity_num(wd.get("rarity")),
-                            weapon_type: jstr(wd.pointer("/type/value").or_else(|| wd.get("type"))),
-                            level: ji32(w.get("level")),
-                            refine_level: ji32(w.get("refineLevel")),
-                            breakthrough_level: ji32(w.get("breakthroughLevel")),
-                            icon_url: jstr(wd.get("iconUrl")),
-                            gem_icon_url: jstr(w.pointer("/gem/icon")),
-                        })
-                    });
-
-                    let mut equips = Vec::new();
-                    for (field, slot_label, inner_key) in [
-                        ("bodyEquip", "Body", "equipData"),
-                        ("armEquip", "Arm", "equipData"),
-                        ("firstAccessory", "Accessory I", "equipData"),
-                        ("secondAccessory", "Accessory II", "equipData"),
-                        ("tacticalItem", "Tactical", "itemData"),
-                    ] {
-                        if let Some(eq) = c.get(field).filter(|v| !v.is_null()) {
-                            let ed = eq
-                                .get(inner_key)
-                                .or_else(|| eq.get("tacticalItemData"))
-                                .unwrap_or(eq);
-                            let ename = jstr(ed.get("name"));
-                            if !ename.is_empty() {
-                                equips.push(EndfieldEquip {
-                                    slot: slot_label.to_string(),
-                                    name: ename,
-                                    rarity: ef_rarity_num(ed.get("rarity")),
-                                    level: ji32(ed.get("level").or_else(|| eq.get("level"))),
-                                    icon_url: jstr(ed.get("iconUrl")),
-                                });
+    let mut op_by_id: HashMap<String, usize> = HashMap::new();
+    let mut op_by_avatar: HashMap<String, usize> = HashMap::new();
+    let mut operators: Vec<EndfieldOperator> = Vec::new();
+    if let Some(arr) = detail.get("chars").and_then(|v| v.as_array()) {
+        operators.reserve(arr.len());
+        for c in arr {
+            let cd = c.get("charData").unwrap_or(&Value::Null);
+            let id = jstr(c.get("id").or_else(|| cd.get("id")));
+            let name = jstr(cd.get("name"));
+            if name.is_empty() {
+                continue;
+            }
+            let user_skills = c.get("userSkills").and_then(|v| v.as_object());
+            let skills: Vec<EndfieldSkill> = cd
+                .get("skills")
+                .and_then(|v| v.as_array())
+                .map(|sarr| {
+                    sarr.iter()
+                        .filter_map(|sk| {
+                            let sid = jstr(sk.get("id"));
+                            let sname = jstr(sk.get("name"));
+                            if sname.is_empty() {
+                                return None;
                             }
-                        }
-                    }
-
-                    let cd_id = jstr(cd.get("id"));
-                    let rarity = ef_rarity_num(cd.get("rarity"));
-                    let avatar_sq_url = jstr(cd.get("avatarSqUrl"));
-                    let avatar_rt_url = jstr(cd.get("avatarRtUrl"));
-                    let lookup = EfOpLookup {
-                        id: id.clone(),
-                        name: name.clone(),
-                        rarity,
-                        avatar_sq_url: avatar_sq_url.clone(),
-                    };
-                    if !id.is_empty() {
-                        op_by_id.insert(id.clone(), lookup.clone());
-                    }
-                    if !cd_id.is_empty() {
-                        op_by_id.insert(cd_id.clone(), lookup.clone());
-                    }
-                    let k_sq = ef_avatar_key(&avatar_sq_url);
-                    if !k_sq.is_empty() {
-                        op_by_avatar.insert(k_sq, lookup.clone());
-                    }
-                    let k_rt = ef_avatar_key(&avatar_rt_url);
-                    if !k_rt.is_empty() {
-                        op_by_avatar.entry(k_rt).or_insert(lookup);
-                    }
-
-                    Some(EndfieldOperator {
-                        is_featured: featured_ids.contains(&id)
-                            || (!cd_id.is_empty() && featured_ids.contains(&cd_id)),
-                        id,
-                        name,
-                        rarity,
-                        profession: jstr(cd.pointer("/profession/value")),
-                        property: jstr(cd.pointer("/property/value")),
-                        weapon_type: jstr(cd.pointer("/weaponType/value")),
-                        level: ji32(c.get("level")),
-                        evolve_phase: ji32(c.get("evolvePhase")),
-                        potential_level: ji32(c.get("potentialLevel")),
-                        avatar_sq_url,
-                        avatar_rt_url,
-                        illustration_url: jstr(cd.get("illustrationUrl")),
-                        skills,
-                        weapon,
-                        equips,
-                    })
+                            let us = user_skills.and_then(|m| m.get(&sid));
+                            Some(EndfieldSkill {
+                                id: sid,
+                                name: sname,
+                                skill_type: jstr(sk.pointer("/type/value")),
+                                level: us.map(|u| ji32(u.get("level"))).unwrap_or(1),
+                                max_level: us.map(|u| ji32(u.get("maxLevel"))).unwrap_or(10),
+                                icon_url: jstr(sk.get("iconUrl")),
+                            })
+                        })
+                        .collect()
                 })
-                .collect()
-        })
-        .unwrap_or_default();
+                .unwrap_or_default();
 
-    operators.sort_by(|a, b| {
-        b.is_featured
-            .cmp(&a.is_featured)
-            .then(b.level.cmp(&a.level))
-            .then(b.rarity.cmp(&a.rarity))
-            .then(a.name.cmp(&b.name))
-    });
+            let weapon = c.get("weapon").filter(|v| !v.is_null()).and_then(|w| {
+                let wd = w.get("weaponData").unwrap_or(&Value::Null);
+                let wname = jstr(wd.get("name"));
+                if wname.is_empty() {
+                    return None;
+                }
+                Some(EndfieldWeapon {
+                    id: jstr(wd.get("id")),
+                    name: wname,
+                    rarity: ef_rarity_num(wd.get("rarity")),
+                    weapon_type: jstr(wd.pointer("/type/value").or_else(|| wd.get("type"))),
+                    level: ji32(w.get("level")),
+                    refine_level: ji32(w.get("refineLevel")),
+                    breakthrough_level: ji32(w.get("breakthroughLevel")),
+                    icon_url: jstr(wd.get("iconUrl")),
+                    gem_icon_url: jstr(w.pointer("/gem/icon")),
+                })
+            });
+
+            let mut equips = Vec::new();
+            for (field, slot_label, inner_key) in [
+                ("bodyEquip", "Body", "equipData"),
+                ("armEquip", "Arm", "equipData"),
+                ("firstAccessory", "Accessory I", "equipData"),
+                ("secondAccessory", "Accessory II", "equipData"),
+                ("tacticalItem", "Tactical", "itemData"),
+            ] {
+                if let Some(eq) = c.get(field).filter(|v| !v.is_null()) {
+                    let ed = eq
+                        .get(inner_key)
+                        .or_else(|| eq.get("tacticalItemData"))
+                        .unwrap_or(eq);
+                    let ename = jstr(ed.get("name"));
+                    if !ename.is_empty() {
+                        equips.push(EndfieldEquip {
+                            slot: slot_label.to_string(),
+                            name: ename,
+                            rarity: ef_rarity_num(ed.get("rarity")),
+                            level: ji32(ed.get("level").or_else(|| eq.get("level"))),
+                            icon_url: jstr(ed.get("iconUrl")),
+                        });
+                    }
+                }
+            }
+
+            let cd_id = jstr(cd.get("id"));
+            let rarity = ef_rarity_num(cd.get("rarity"));
+            let avatar_sq_url = jstr(cd.get("avatarSqUrl"));
+            let avatar_rt_url = jstr(cd.get("avatarRtUrl"));
+            let idx = operators.len();
+            if !id.is_empty() {
+                op_by_id.insert(id.clone(), idx);
+            }
+            if !cd_id.is_empty() {
+                op_by_id.insert(cd_id.clone(), idx);
+            }
+            let k_sq = ef_avatar_key(&avatar_sq_url);
+            if !k_sq.is_empty() {
+                op_by_avatar.insert(k_sq, idx);
+            }
+            let k_rt = ef_avatar_key(&avatar_rt_url);
+            if !k_rt.is_empty() {
+                op_by_avatar.entry(k_rt).or_insert(idx);
+            }
+
+            operators.push(EndfieldOperator {
+                is_featured: featured_ids.contains(&id)
+                    || (!cd_id.is_empty() && featured_ids.contains(&cd_id)),
+                id,
+                name,
+                rarity,
+                profession: jstr(cd.pointer("/profession/value")),
+                property: jstr(cd.pointer("/property/value")),
+                weapon_type: jstr(cd.pointer("/weaponType/value")),
+                level: ji32(c.get("level")),
+                evolve_phase: ji32(c.get("evolvePhase")),
+                potential_level: ji32(c.get("potentialLevel")),
+                avatar_sq_url,
+                avatar_rt_url,
+                illustration_url: jstr(cd.get("illustrationUrl")),
+                skills,
+                weapon,
+                equips,
+            });
+        }
+    }
 
     let domains: Vec<EndfieldDomain> = detail
         .get("domain")
@@ -2426,7 +2582,7 @@ pub fn parse_endfield_profile(
                                     let officer_name = op_by_id
                                         .get(&officer_id)
                                         .or_else(|| op_by_avatar.get(&ef_avatar_key(&officer_avatar_url)))
-                                        .map(|o| o.name.clone());
+                                        .map(|&idx| operators[idx].name.clone());
                                     Some(EndfieldSettlement {
                                         id: jstr(st.get("id")),
                                         name: sn,
@@ -2484,7 +2640,8 @@ pub fn parse_endfield_profile(
                                     let raw_av = jstr(ch.get("avatarUrl"));
                                     let matched = op_by_id
                                         .get(&cid)
-                                        .or_else(|| op_by_avatar.get(&ef_avatar_key(&raw_av)));
+                                        .or_else(|| op_by_avatar.get(&ef_avatar_key(&raw_av)))
+                                        .map(|&idx| &operators[idx]);
                                     EndfieldRoomCrew {
                                         operator_id: matched.map(|m| m.id.clone()),
                                         name: matched
@@ -2556,6 +2713,14 @@ pub fn parse_endfield_profile(
                 .collect()
         })
         .unwrap_or_default();
+
+    operators.sort_by(|a, b| {
+        b.is_featured
+            .cmp(&a.is_featured)
+            .then(b.level.cmp(&a.level))
+            .then(b.rarity.cmp(&a.rarity))
+            .then(a.name.cmp(&b.name))
+    });
 
     EndfieldProfile {
         role_id,
@@ -2922,26 +3087,65 @@ fn nikke_catalog_path() -> PathBuf {
 }
 
 fn fetch_json_url(url: &str) -> Option<Value> {
-    let out = hidden_cmd("curl.exe")
-        .args(["-sSL", "--max-time", "12", "-H", "User-Agent: Halcyon/0.3.0", url])
-        .output()
-        .ok()?;
-    if !out.status.success() {
+    let resp = crate::http_client::get(url, &[("User-Agent", "Halcyon/0.3.0")], 12).ok()?;
+    if !resp.is_success() {
         return None;
     }
-    serde_json::from_slice::<Value>(&out.stdout).ok()
+    serde_json::from_slice::<Value>(&resp.body).ok()
 }
 
-fn load_or_fetch_nikke_catalog() -> NikkeCatalogDisk {
-    let path = nikke_catalog_path();
+#[derive(Default)]
+struct NikkeCatalogCacheState {
+    catalog: Option<Arc<NikkeCatalogDisk>>,
+    last_fetch_attempt: Option<Instant>,
+}
+
+static NIKKE_CATALOG_CACHE: OnceLock<RwLock<NikkeCatalogCacheState>> = OnceLock::new();
+
+fn is_valid_nikke_catalog(disk: &NikkeCatalogDisk, now: i64) -> bool {
+    !disk.units.is_empty() && !disk.costumes.is_empty() && now - disk.fetched_at < CATALOG_TTL_SECS
+}
+
+fn load_or_fetch_nikke_catalog() -> Arc<NikkeCatalogDisk> {
     let now = now_unix_secs();
-    let old_disk = fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<NikkeCatalogDisk>(&raw).ok());
-    if let Some(ref disk) = old_disk {
-        if !disk.units.is_empty() && !disk.costumes.is_empty() && now - disk.fetched_at < 7 * 86400 {
-            return disk.clone();
+    let lock = NIKKE_CATALOG_CACHE.get_or_init(|| RwLock::new(NikkeCatalogCacheState::default()));
+
+    if let Ok(guard) = lock.read() {
+        if let Some(ref cat) = guard.catalog {
+            if is_valid_nikke_catalog(cat, now) {
+                return Arc::clone(cat);
+            }
         }
+    }
+
+    let path = nikke_catalog_path();
+    let mut old_disk: Option<Arc<NikkeCatalogDisk>> = None;
+
+    if let Ok(mut guard) = lock.write() {
+        if let Some(ref cat) = guard.catalog {
+            if is_valid_nikke_catalog(cat, now) {
+                return Arc::clone(cat);
+            }
+            old_disk = Some(Arc::clone(cat));
+        } else if let Some(disk) = fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<NikkeCatalogDisk>(&raw).ok())
+        {
+            let arc = Arc::new(disk);
+            guard.catalog = Some(Arc::clone(&arc));
+            if is_valid_nikke_catalog(&arc, now) {
+                return arc;
+            }
+            old_disk = Some(arc);
+        }
+
+        if guard
+            .last_fetch_attempt
+            .is_some_and(|t| t.elapsed().as_secs() < CATALOG_RETRY_COOLDOWN_SECS)
+        {
+            return old_disk.unwrap_or_else(|| Arc::new(NikkeCatalogDisk::default()));
+        }
+        guard.last_fetch_attempt = Some(Instant::now());
     }
 
     let (units_val, cubes_val, favs_val) = std::thread::scope(|s| {
@@ -3037,16 +3241,21 @@ fn load_or_fetch_nikke_catalog() -> NikkeCatalogDisk {
     }
 
     if !disk.units.is_empty() {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         if let Ok(text) = serde_json::to_string(&disk) {
-            let _ = fs::write(&path, text);
+            let _ = crate::http_client::atomic_write(&path, text.as_bytes());
         }
-        return disk;
+        let arc = Arc::new(disk);
+        if let Ok(mut guard) = lock.write() {
+            guard.catalog = Some(Arc::clone(&arc));
+            guard.last_fetch_attempt = Some(Instant::now());
+        }
+        return arc;
     }
 
-    old_disk.unwrap_or(disk)
+    if let Ok(mut guard) = lock.write() {
+        guard.last_fetch_attempt = Some(Instant::now());
+    }
+    old_disk.unwrap_or_else(|| Arc::new(disk))
 }
 
 fn format_nikke_ol_effect(eff_id: i64, state_effects: &HashMap<String, Value>) -> Option<(String, i32)> {
@@ -3632,6 +3841,56 @@ pub fn parse_nikke_profile(
                 if !b.is_empty() { b } else { cat.map(|cu| cu.burst.clone()).unwrap_or_default() }
             };
 
+            let (
+                p_bond,
+                p_skill1,
+                p_skill2,
+                p_burst,
+                p_cube_name,
+                p_cube_level,
+                p_fav_name,
+                p_fav_rarity,
+                p_fav_phase,
+                p_fav_level,
+                p_equipments,
+                p_arena_combat,
+                p_arena_cube_name,
+                p_arena_cube_level,
+            ) = match patch {
+                Some(p) => (
+                    p.bond_level,
+                    p.skill1_lv,
+                    p.skill2_lv,
+                    p.burst_lv,
+                    p.cube_name,
+                    p.cube_level,
+                    p.favorite_item_name,
+                    p.favorite_item_rarity,
+                    p.favorite_item_phase,
+                    p.favorite_item_level,
+                    p.equipments,
+                    p.arena_combat,
+                    p.arena_cube_name,
+                    p.arena_cube_level,
+                ),
+                None => (
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                    None,
+                    None,
+                ),
+            };
+
             Some(NikkeUnit {
                 name_code,
                 resource_id: res_id,
@@ -3646,43 +3905,32 @@ pub fn parse_nikke_profile(
                 combat: ji64(c.get("combat")),
                 limit_break: ji32(c.get("limit_break").or_else(|| c.get("grade"))),
                 core_level: ji32(c.get("core").or_else(|| c.get("core_level"))),
-                bond_level: patch
-                    .as_ref()
-                    .and_then(|p| p.bond_level)
+                bond_level: p_bond
                     .or_else(|| jopt_i32(c.get("attractive_lv").or_else(|| c.get("attract_lv"))))
                     .filter(|&v| v > 0),
-                skill1_lv: patch
-                    .as_ref()
-                    .and_then(|p| p.skill1_lv)
+                skill1_lv: p_skill1
                     .or_else(|| jopt_i32(c.get("skill1_lv")))
                     .filter(|&v| v > 0),
-                skill2_lv: patch
-                    .as_ref()
-                    .and_then(|p| p.skill2_lv)
+                skill2_lv: p_skill2
                     .or_else(|| jopt_i32(c.get("skill2_lv")))
                     .filter(|&v| v > 0),
-                burst_lv: patch
-                    .as_ref()
-                    .and_then(|p| p.burst_lv)
+                burst_lv: p_burst
                     .or_else(|| jopt_i32(c.get("ulti_skill_lv")))
                     .filter(|&v| v > 0),
-                cube_name: patch.as_ref().and_then(|p| p.cube_name.clone()),
-                cube_level: patch.as_ref().and_then(|p| p.cube_level),
-                favorite_item_name: patch.as_ref().and_then(|p| p.favorite_item_name.clone()),
-                favorite_item_rarity: patch.as_ref().and_then(|p| p.favorite_item_rarity.clone()),
-                favorite_item_phase: patch.as_ref().and_then(|p| p.favorite_item_phase),
-                favorite_item_level: patch.as_ref().and_then(|p| p.favorite_item_level),
-                equipments: patch
-                    .as_ref()
-                    .map(|p| p.equipments.clone())
-                    .unwrap_or_default(),
+                cube_name: p_cube_name,
+                cube_level: p_cube_level,
+                favorite_item_name: p_fav_name,
+                favorite_item_rarity: p_fav_rarity,
+                favorite_item_phase: p_fav_phase,
+                favorite_item_level: p_fav_level,
+                equipments: p_equipments,
                 avatar_url,
                 portrait_url,
                 detail_loaded: det.is_some(),
                 equipped_costume,
-                arena_combat: patch.as_ref().and_then(|p| p.arena_combat),
-                arena_cube_name: patch.as_ref().and_then(|p| p.arena_cube_name.clone()),
-                arena_cube_level: patch.as_ref().and_then(|p| p.arena_cube_level),
+                arena_combat: p_arena_combat,
+                arena_cube_name: p_arena_cube_name,
+                arena_cube_level: p_arena_cube_level,
             })
         })
         .collect();

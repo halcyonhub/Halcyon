@@ -52,7 +52,7 @@
 
 ## Supported games
 
-Six games are wired for daily bot automation; all seven include unified profiles, pre-launch graphics/display controls, and automatic local playtime tracking.
+Six games are wired for daily bot automation; all eight include unified profiles, launch controls, and automatic local playtime tracking (with zero bot automation for Morimens and Wuthering Waves).
 
 | Game | Bot engine | Telemetry &amp; profile | Endgame timers | Check-ins / codes | Pity counter |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -63,9 +63,10 @@ Six games are wired for daily bot automation; all seven include unified profiles
 | <img src="./docs/assets/icon-arknights.jpg" width="20" height="20" alt="" align="absmiddle" /> **Arknights** | MAA | Yostar Passport | Weekly Annihilation | - | - |
 | <img src="./docs/assets/icon-nikke.jpg" width="20" height="20" alt="" align="absmiddle" /> **Goddess of Victory: NIKKE** | NIKKEAutoScript | BlaBlaLink | Outpost, Campaign, Towers | - | - |
 | <img src="./docs/assets/icon-morimens.jpg" width="20" height="20" alt="" align="absmiddle" /> **Morimens** | *Launcher &amp; profile* | Eremora (UID) | D-Zone, Phantasmal Dive | - | - |
+| <img src="./docs/assets/icon-wuwa.jpg" width="20" height="20" alt="" align="absmiddle" /> **Wuthering Waves** | *Launcher &amp; profile* | Kuro Launcher API | Waveplates, Activity, BP | - | Local `Client.log` |
 
 > [!NOTE]
-> **Coming soon:** <img src="./docs/assets/icon-wuwa.jpg" width="16" height="16" alt="" align="absmiddle" /> **Wuthering Waves** (`ok-wuthering-waves`) and <img src="./docs/assets/icon-fgo.jpg" width="16" height="16" alt="" align="absmiddle" /> **Fate/Grand Order** (`MaaFgo`) are scaffolded in-app for upcoming releases.
+> **Coming soon:** <img src="./docs/assets/icon-fgo.jpg" width="16" height="16" alt="" align="absmiddle" /> **Fate/Grand Order** (`MaaFgo`) is scaffolded in-app for upcoming releases.
 
 ---
 
@@ -260,12 +261,11 @@ Halcyon does not bundle or redistribute bot source code; installing or updating 
 - **[MAA](https://github.com/MaaAssistantArknights/MaaAssistantArknights)**: Arknights automation (`AGPL-3.0`)
 - **[NIKKEAutoScript](https://github.com/megumiss/NIKKEAutoScript)**: Goddess of Victory: NIKKE automation (`GPL-3.0`)
 - **[MaaFramework](https://github.com/MaaXYZ/MaaFramework)**: core computer-vision framework powering the MAA ecosystem (`LGPL-3.0`)
-- **[ok-wuthering-waves](https://github.com/ok-oldking/ok-wuthering-waves)**: Wuthering Waves automation, planned for an upcoming release (`GPL-3.0`)
 
 ### Data catalogs & stack
 - **Arknights data & art:** [Kengxxiao/ArknightsGameData_YoStar](https://github.com/Kengxxiao/ArknightsGameData_YoStar), [yuanyan3060/ArknightsGameResource](https://github.com/yuanyan3060/ArknightsGameResource), and [fexli/ArknightsResource](https://github.com/fexli/ArknightsResource)
 - **NIKKE data & sprites:** [NKAS BlaBlaLink Data](https://nkas.pages.dev), [nikke-db-legacy](https://nikke-db-legacy.pages.dev), and [DotGG NIKKE](https://dotgg.gg/nikke/)
-- **Core stack:** [Tauri](https://github.com/tauri-apps/tauri), [React](https://github.com/facebook/react), [Vite](https://github.com/vitejs/vite), [Tailwind CSS](https://github.com/tailwindlabs/tailwindcss), [React Flow](https://github.com/xyflow/xyflow), [Lucide](https://github.com/lucide-icons/lucide), [Tabler Icons](https://github.com/tabler/tabler-icons), [Sonner](https://github.com/emilkowal/sonner), [cmdk](https://github.com/pacocoursey/cmdk), and [Tailscale](https://tailscale.com)
+- **Core stack:** [Tauri](https://github.com/tauri-apps/tauri), [React](https://github.com/facebook/react), [Vite](https://github.com/vitejs/vite), [Tailwind CSS](https://github.com/tailwindlabs/tailwindcss), [React Flow](https://github.com/xyflow/xyflow), [Hugeicons](https://hugeicons.com), [Sonner](https://github.com/emilkowal/sonner), [cmdk](https://github.com/pacocoursey/cmdk), and [Tailscale](https://tailscale.com)
 
 ---
 

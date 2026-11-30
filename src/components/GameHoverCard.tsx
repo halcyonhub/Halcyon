@@ -7,17 +7,18 @@ import {
   Layers,
   Monitor,
   XCircle,
-} from "lucide-react";
-import inteyvatImg from "../assets/inteyvat.png";
-import astralExpressImg from "../assets/astral-express.png";
-import bangbooImg from "../assets/bangboo.png";
-import arknightsImg from "../assets/arknights.png";
-import endfieldImg from "../assets/endfield.png";
-import fgoImg from "../assets/fgo.png";
-import wuwaImg from "../assets/wuwa.png";
-import nikkeImg from "../assets/nikke.png";
-import morimensImg from "../assets/morimens.png";
+} from "./icons";
+import inteyvatImg from "../assets/inteyvat.webp";
+import astralExpressImg from "../assets/astral-express.webp";
+import bangbooImg from "../assets/bangboo.webp";
+import arknightsImg from "../assets/arknights.webp";
+import endfieldImg from "../assets/endfield.webp";
+import fgoImg from "../assets/fgo.webp";
+import wuwaImg from "../assets/wuwa.webp";
+import nikkeImg from "../assets/nikke.webp";
+import morimensImg from "../assets/morimens.webp";
 import { BrailleArtCanvas, type BrailleMotif } from "./BrailleArtCanvas";
+import { GameEnergyIcon } from "./GameEnergyIcon";
 import { HoyolabCompactStats } from "./HoyolabWidgets";
 import { ThinkingOrb } from "./ThinkingOrb";
 import { SidebarPillDither } from "./DitherTexture";
@@ -31,6 +32,7 @@ import type {
   HoyolabNotesResponse,
   MorimensNotesResponse,
   NikkeNotesResponse,
+  WuwaProfile,
 } from "../lib/tauri";
 import {
   COMING_SOON_GAMES,
@@ -80,6 +82,7 @@ interface GameHoverCardProps {
   endfieldNotes?: EndfieldNotesResponse | null;
   nikkeNotes?: NikkeNotesResponse | null;
   morimensProfile?: MorimensNotesResponse | null;
+  wuwaProfile?: WuwaProfile | null;
   arknightsNotes?: ArknightsNotesResponse | null;
   runtime?: GameRuntimeEntry;
   isRunning: boolean;
@@ -96,6 +99,7 @@ export function GameHoverCard({
   endfieldNotes,
   nikkeNotes,
   morimensProfile,
+  wuwaProfile,
   arknightsNotes,
   runtime,
   isRunning,
@@ -115,7 +119,7 @@ export function GameHoverCard({
       <div
         role="tooltip"
         style={{ top: clampedTop, left: cardLeft }}
-        className="surface-card pointer-events-none fixed z-50 w-[296px] overflow-hidden rounded-xl bg-[var(--bg-surface)]/96 shadow-[var(--shadow-popover)] backdrop-blur-md animate-popover-enter"
+        className="surface-card pointer-events-none fixed z-50 w-[296px] overflow-hidden rounded-xl bg-[var(--bg-surface)] shadow-[var(--shadow-popover)] animate-popover-enter"
       >
         {/* Subtle dithered accent header strip */}
         <div className="relative overflow-hidden border-b border-[var(--border-subtle)] px-3.5 py-2.5">
@@ -197,7 +201,7 @@ export function GameHoverCard({
     <div
       role="tooltip"
       style={{ top: clampedTop, left: cardLeft }}
-      className="surface-card pointer-events-none fixed z-50 w-[300px] overflow-hidden rounded-xl bg-[var(--bg-surface)]/96 shadow-[var(--shadow-popover)] backdrop-blur-md animate-popover-enter"
+      className="surface-card pointer-events-none fixed z-50 w-[300px] overflow-hidden rounded-xl bg-[var(--bg-surface)] shadow-[var(--shadow-popover)] animate-popover-enter"
     >
       {/* Title + live/today status with subtle game dither strip */}
       <div className="relative overflow-hidden border-b border-[var(--border-subtle)] px-3.5 py-2.5">
@@ -311,7 +315,7 @@ export function GameHoverCard({
                   <span className="text-[var(--text-subtle)]">No runs recorded yet</span>
                 )}
               </div>
-            ) : morimensProfile?.profile ? (
+            ) : hovered.id === "Morimens" && morimensProfile?.profile ? (
               <div className="flex items-center gap-2 min-w-0">
                 <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
                 <span className="flex items-baseline gap-2 min-w-0">
@@ -323,11 +327,55 @@ export function GameHoverCard({
                   </span>
                 </span>
               </div>
+            ) : hovered.id === "WutheringWaves" && wuwaProfile?.connected ? (
+              <>
+                <div className="flex items-center gap-2 min-w-0">
+                  <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
+                  <span className="flex items-baseline gap-2 min-w-0">
+                    <span className="truncate text-[var(--text-secondary)]">
+                      {wuwaProfile.name || "Rover"}
+                    </span>
+                    {wuwaProfile.level > 0 && (
+                      <span className="tabular-nums-ui shrink-0 text-[11px] text-[var(--text-muted)]">
+                        UL {wuwaProfile.level}
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <div className="tabular-nums-ui flex items-center gap-2 min-w-0 text-[var(--text-muted)]">
+                  <GameEnergyIcon
+                    gameId="WutheringWaves"
+                    className="h-3.5 w-3.5 shrink-0"
+                    style={{ color: meta.accent }}
+                  />
+                  <span className="truncate">
+                    <span
+                      className={
+                        wuwaProfile.waveplates >= 200
+                          ? "font-medium text-[var(--tone-warning)]"
+                          : "text-[var(--text-secondary)]"
+                      }
+                    >
+                      {wuwaProfile.waveplates}/
+                      {wuwaProfile.max_waveplates > 0 ? wuwaProfile.max_waveplates : 240}
+                    </span>{" "}
+                    Waveplates
+                    {wuwaProfile.stored_waveplates > 0 && (
+                      <span className="text-[var(--text-subtle)]">
+                        {" "}
+                        (+{wuwaProfile.stored_waveplates} solvent)
+                      </span>
+                    )}
+                  </span>
+                </div>
+              </>
             ) : (
               <div className="flex items-center gap-2 min-w-0">
                 <Monitor className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
                 <span className="truncate text-[var(--text-muted)]">
-                  Launcher only (anti-bot policy)
+                  {hovered.id === "WutheringWaves"
+                    ? "Direct launcher & Kuro Pass dossier"
+                    : "Launcher only (anti-bot policy)"}
                 </span>
               </div>
             )}

@@ -8,10 +8,11 @@ import {
   ExternalLink,
   Link2,
   RefreshCw,
+  Search,
   ShieldAlert,
   Unlink,
   X,
-} from "lucide-react";
+} from "./icons";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
 import {
@@ -152,6 +153,165 @@ function classifyCard(card: MorimensCardSlot): "exalt" | "basic" | "command" {
   if (card.cost === 1 && /strike|defen[cs]e/i.test(card.name)) return "basic";
   return "command";
 }
+
+/* ===========================
+   EMPIRICAL PORTRAIT FRAMING (ALL 63 AWAKENERS)
+   Tuple: [faceCenterX, faceCenterY, headHeightRatio, imageAspectRatio]
+   Measured via template-matching each Awakener's Portrait_Minihead inside
+   Portrait_Middle (0.87–1.00 NCC across all 63 Eremora Awakeners) and visually
+   verified on Roster (3/3.5), Inspector (3/4), and Showcase banner contact sheets.
+=========================== */
+
+type PortraitAnchor = readonly [fx: number, fy: number, headH: number, imgAr: number];
+
+const DEFAULT_PORTRAIT_ANCHOR: PortraitAnchor = [0.5, 0.24, 0.16, 1.333];
+
+const MORIMENS_PORTRAIT_ANCHORS: Record<string, PortraitAnchor> = {
+  C06_AF: [0.504, 0.297, 0.178, 1.333], // "24" (1024x768)
+  B06_AF: [0.379, 0.158, 0.159, 0.934], // Agrippa (956x1024)
+  B03_AF: [0.387, 0.229, 0.178, 1.333], // Aigis (1024x768)
+  C11_AF: [0.52, 0.12, 0.178, 1.333], // Alva (1024x768)
+  D10_AF: [0.533, 0.405, 0.137, 1.275], // Arachne (1024x803)
+  O05_AF: [0.387, 0.188, 0.178, 1.333], // Aurita (1024x768)
+  O04_AF: [0.492, 0.104, 0.178, 1.333], // Caecus (1024x768)
+  B11_AF: [0.465, 0.271, 0.149, 1.117], // Caraboo (1024x917)
+  D09_AF: [0.555, 0.292, 0.178, 1.333], // Casiah (1024x768)
+  D11_AF: [0.424, 0.277, 0.143, 1.328], // Castor (1024x771)
+  O09_AF: [0.654, 0.232, 0.144, 1.333], // Celeste (1024x768)
+  D13_AF: [0.691, 0.108, 0.186, 1.067], // Clementine (1024x960)
+  O10_AF: [0.482, 0.326, 0.144, 1.333], // Corposant (1024x768)
+  D02_AF: [0.516, 0.198, 0.164, 1.333], // Daffodil (1024x768)
+  C02_AF: [0.518, 0.261, 0.17, 1.143], // Doll (1024x896)
+  C02EX_AF: [0.606, 0.311, 0.159, 0.917], // Doll: Inferno (939x1024)
+  B10_AF: [0.506, 0.309, 0.123, 0.934], // Doresain (956x1024)
+  D08_AF: [0.656, 0.188, 0.178, 1.333], // Erica (1024x768)
+  B09_AF: [0.52, 0.317, 0.159, 1.288], // Faint (1024x795)
+  O03_AF: [0.473, 0.234, 0.164, 1.333], // Faros (1024x768)
+  O06_AF: [0.551, 0.267, 0.179, 1.339], // Goliath (1024x765)
+  D12_AF: [0.508, 0.177, 0.164, 1.333], // Hameln (1024x768)
+  B05_AF: [0.393, 0.185, 0.199, 1.333], // Helot (1024x768)
+  B05EX_AF: [0.674, 0.404, 0.13, 1.333], // Helot: Catena (1024x768)
+  D06_AF: [0.527, 0.203, 0.178, 1.333], // Horla (1024x768)
+  D07_AF: [0.467, 0.31, 0.144, 1.333], // Jenkin (1024x768)
+  C12_AF: [0.592, 0.19, 0.17, 1.067], // Karen (1024x960)
+  C16_AF: [0.432, 0.201, 0.199, 1.333], // Kathigu-Ra (1024x768)
+  B08_AF: [0.463, 0.142, 0.204, 1.283], // Leigh (1024x798)
+  C10_AF: [0.518, 0.258, 0.199, 1.333], // Lily (1024x768)
+  D01_AF: [0.496, 0.104, 0.164, 1.333], // Liz (1024x768)
+  C04_AF: [0.461, 0.24, 0.178, 1.333], // Lotan (1024x768)
+  C04EX_AF: [0.471, 0.326, 0.13, 1.333], // Lotan: Cetarchon (1024x768)
+  O07_AF: [0.533, 0.258, 0.144, 1.333], // Miryam (1024x768)
+  C17_AF: [0.607, 0.236, 0.143, 1.326], // Mouchette (1024x772)
+  O02_AF: [0.518, 0.31, 0.144, 1.333], // Murphy (1024x768)
+  O02EX_AF: [0.396, 0.352, 0.144, 1.333], // Murphy: Fauxborn (1024x768)
+  C07_AF: [0.262, 0.246, 0.185, 0.91], // Nautila (932x1024)
+  C08_AF: [0.35, 0.211, 0.181, 1.139], // Nymphaea (1024x899)
+  C03_AF: [0.426, 0.276, 0.178, 1.333], // Ogier (1024x768)
+  C03EX_AF: [0.484, 0.401, 0.11, 1.333], // Ogier: Oathbound (1024x768)
+  C09_AF: [0.732, 0.258, 0.185, 0.934], // Pandia (956x1024)
+  B12_AF: [0.439, 0.201, 0.144, 1.333], // Pickman (1024x768)
+  D14_AF: [0.41, 0.238, 0.146, 1.088], // Pollux (1024x941)
+  O13_AF: [0.486, 0.315, 0.13, 1.333], // Pontos (1024x768)
+  C01_AF: [0.59, 0.117, 0.185, 0.866], // Ramona (887x1024)
+  C01EX_AF: [0.525, 0.367, 0.121, 1.243], // Ramona: Timeworn (1024x824)
+  C05_AF: [0.469, 0.266, 0.178, 1.333], // Ryker (1024x768)
+  B02_AF: [0.492, 0.177, 0.164, 1.333], // Salvador (1024x768)
+  O08_AF: [0.281, 0.245, 0.178, 1.333], // Sanga (1024x768)
+  B15_AF: [0.557, 0.466, 0.13, 1.333], // Saya (1024x768)
+  B04_AF: [0.488, 0.25, 0.164, 1.333], // Sorel (1024x768)
+  C15_AF: [0.482, 0.202, 0.135, 1.247], // Tawil (1024x821)
+  B01_AF: [0.551, 0.164, 0.175, 1.315], // Thais (1024x779)
+  D03_AF: [0.445, 0.312, 0.164, 1.333], // Tinct (1024x768)
+  O01_AF: [0.506, 0.221, 0.13, 1.333], // Tulu (1024x768)
+  O01EX01_AF: [0.455, 0.229, 0.142, 1.32], // Tulu: Godking (1024x776)
+  B07_AF: [0.523, 0.234, 0.164, 1.333], // Uvhash (1024x768)
+  C20_AF: [0.722, 0.264, 0.098, 0.934], // Vivian (956x1024)
+  O11_AF: [0.545, 0.367, 0.144, 1.333], // Vortice (1024x768)
+  D04_AF: [0.484, 0.276, 0.164, 1.333], // Wanda (1024x768)
+  D05_AF: [0.339, 0.213, 0.159, 0.996], // Winkle (1020x1024)
+  B14_AF: [0.564, 0.242, 0.144, 1.333], // Xu (1024x768)
+};
+
+type MorimensPortraitSlot = "roster" | "inspector" | "showcase";
+
+interface MorimensPortraitFraming {
+  focalPosition: string;
+  scale: number;
+  transformOrigin: string;
+}
+
+const PORTRAIT_SLOT_CONFIG: Record<
+  MorimensPortraitSlot,
+  { boxAr: number; tx: number; ty: number; targetHeadH: number; maxZ: number }
+> = {
+  roster: { boxAr: 3 / 3.5, tx: 0.5, ty: 0.33, targetHeadH: 0.25, maxZ: 2.35 },
+  inspector: { boxAr: 3 / 4, tx: 0.5, ty: 0.3, targetHeadH: 0.23, maxZ: 2.35 },
+  showcase: { boxAr: 2.0, tx: 0.58, ty: 0.38, targetHeadH: 0.34, maxZ: 1.85 },
+};
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+function getMorimensPortraitFraming(
+  unit: MorimensAwakener,
+  slot: MorimensPortraitSlot
+): MorimensPortraitFraming {
+  if (!unit.image_url) {
+    return { focalPosition: "50% 50%", scale: 1, transformOrigin: "50% 50%" };
+  }
+
+  const resMatch = unit.image_url.match(/Portrait_Middle_Awaker_([A-Za-z0-9_]+)\./i);
+  const anchor =
+    (resMatch && MORIMENS_PORTRAIT_ANCHORS[resMatch[1].toUpperCase()]) ||
+    DEFAULT_PORTRAIT_ANCHOR;
+  const [fx, fy, headH, imgAr] = anchor;
+  const { boxAr, tx, ty, targetHeadH, maxZ } = PORTRAIT_SLOT_CONFIG[slot];
+
+  const rw = imgAr >= boxAr ? imgAr / boxAr : 1;
+  const rh = imgAr >= boxAr ? 1 : boxAr / imgAr;
+
+  const px = rw > 1.001 ? clamp01((fx * rw - tx) / (rw - 1)) : fx;
+  const py = rh > 1.001 ? clamp01((fy * rh - ty) / (rh - 1)) : fy;
+
+  const sx = fx * rw - px * (rw - 1);
+  const sy = fy * rh - py * (rh - 1);
+
+  const zHead = targetHeadH / Math.max(headH * rh, 0.05);
+  let zPan = 1;
+  if (sx > tx + 0.025 && sx < 0.99) {
+    zPan = Math.max(zPan, (1 - tx) / (1 - sx));
+  } else if (sx < tx - 0.025 && sx > 0.01) {
+    zPan = Math.max(zPan, tx / sx);
+  }
+  if (sy > ty + 0.04 && sy < 0.99) {
+    zPan = Math.max(zPan, (1 - ty) / (1 - sy));
+  }
+
+  const z = Math.max(1, Math.min(maxZ, Math.max(zHead, Math.min(zPan, maxZ))));
+  const ox = z > 1.005 ? clamp01((z * sx - tx) / (z - 1)) : 0.5;
+  const oy = z > 1.005 ? clamp01((z * sy - ty) / (z - 1)) : 0.5;
+
+  return {
+    focalPosition: `${(px * 100).toFixed(1)}% ${(py * 100).toFixed(1)}%`,
+    scale: Number(z.toFixed(3)),
+    transformOrigin: `${(ox * 100).toFixed(1)}% ${(oy * 100).toFixed(1)}%`,
+  };
+}
+
+function getDitherOffset(id: number, name: string): string {
+  let seed = id > 0 ? id : 0;
+  if (seed === 0) {
+    for (let i = 0; i < name.length; i++) {
+      seed = (seed * 31 + name.charCodeAt(i)) | 0;
+    }
+  }
+  const x = Math.abs(seed * 73) % 240;
+  const y = Math.abs(seed * 131) % 240;
+  return `${x}px ${y}px`;
+}
+
+const MORIMENS_REALMS = ["All", "Chaos", "Aequor", "Caro", "Ultra"] as const;
 
 /* ===========================
    SETTINGS CONNECT CARD
@@ -584,6 +744,8 @@ function SpotlightAwakenerCard({
   const realm = getRealmPalette(unit.realm);
   const rarity = formatRarityTone(unit.rarity);
   const splash = unit.image_url || unit.mini_url;
+  const framing = getMorimensPortraitFraming(unit, "showcase");
+  const ditherPos = getDitherOffset(unit.id, unit.name);
   const madness = unit.talents.find((t) => t.kind === "madness")?.level;
   const soulforge = unit.talents.find((t) => t.kind === "soulforge")?.level;
   const gnostic = unit.talents.find((t) => t.kind === "gnostic")?.level;
@@ -598,7 +760,7 @@ function SpotlightAwakenerCard({
       })}
       className="surface-card surface-card-interactive group relative flex min-h-[228px] w-full flex-col justify-between overflow-hidden rounded-xl bg-[#131215] text-left"
     >
-      {/* Subtle realm radial aura anchored behind the headshot splash */}
+      {/* Subtle realm radial aura + organic Bayer dither behind the headshot splash */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0"
@@ -606,19 +768,48 @@ function SpotlightAwakenerCard({
           background: `radial-gradient(480px 260px at 72% 48%, ${realm.bright}2b, transparent 72%)`,
         }}
       />
+      <div
+        aria-hidden="true"
+        className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+        style={{ backgroundPosition: ditherPos }}
+      />
 
-      {/* Wide upper-body / headshot splash art spanning the right ~65% of the Showcase banner */}
+      {/* Empirically framed upper-body / headshot splash art spanning the right ~65% of the Showcase banner */}
       {splash && (
-        <PortraitFrame
-          src={unit.image_url || unit.mini_url}
-          fallbackSrc={unit.mini_url}
-          alt={unit.name}
-          variant="splash"
-          focalPosition={unit.image_url ? "50% 28%" : "50% 50%"}
-          accentColor={realm.bright}
-          hoverScale
-          className="absolute inset-y-0 right-0 w-[68%] sm:w-[64%]"
-        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 w-[68%] sm:w-[64%] overflow-hidden"
+          style={{
+            maskImage:
+              "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.45) 20%, black 46%)",
+            WebkitMaskImage:
+              "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.45) 20%, black 46%)",
+          }}
+        >
+          <div
+            className="h-full w-full"
+            style={
+              framing.scale > 1.005
+                ? {
+                    transform: `scale(${framing.scale})`,
+                    transformOrigin: framing.transformOrigin,
+                  }
+                : undefined
+            }
+          >
+            <PortraitFrame
+              src={unit.image_url || unit.mini_url}
+              fallbackSrc={unit.mini_url}
+              alt={unit.name}
+              variant="bust"
+              scrim={false}
+              focalPosition={framing.focalPosition}
+              accentColor={realm.bright}
+              hoverScale
+              className="h-full w-full !bg-transparent"
+            />
+          </div>
+        </div>
       )}
 
       {/* Left readability scrim for narrow viewports */}
@@ -702,87 +893,106 @@ function TeamAwakenerCard({
 }) {
   const realm = getRealmPalette(unit.realm);
   const rarity = formatRarityTone(unit.rarity);
-  // Minihead is Eremora's official face-framed close-up crop (never slices off heads/hats)
-  const facePortrait = unit.mini_url || unit.image_url;
-  const madness = unit.talents.find((t) => t.kind === "madness")?.level;
-  const soulforge = unit.talents.find((t) => t.kind === "soulforge")?.level;
+  const portraitSrc = unit.image_url || unit.mini_url;
+  const framing = getMorimensPortraitFraming(unit, "roster");
+  const ditherPos = getDitherOffset(unit.id, unit.name);
+  const enlightBadge = formatEnlightenmentBadge(unit.potency_level);
 
   return (
     <button
       type="button"
       aria-pressed={isSelected}
+      title={`${unit.name} · ${unit.realm}${unit.role ? ` · ${unit.role}` : ""} · Lv. ${unit.level} · ${enlightBadge}`}
       onClick={onSelect}
       style={getInteractiveCardStyle(realm.cssVar, isSelected)}
-      className="surface-card relative flex items-stretch overflow-hidden rounded-xl text-left"
+      className="surface-card btn-press group relative flex flex-col overflow-hidden rounded-xl text-left"
     >
-      {/* Left 88px face-framed portrait tile */}
-      <div className="relative h-[92px] w-[88px] shrink-0 overflow-hidden bg-[#131215] border-r border-[var(--border-hairline)]">
-        <PortraitFrame
-          src={facePortrait}
-          fallbackSrc={unit.image_url}
-          alt={unit.name}
-          variant="bust"
-          focalPosition={unit.mini_url ? "50% 50%" : "50% 18%"}
-          accentColor={realm.bright}
-          className="h-full w-full"
+      {/* Tall HSR/ZZZ-style Portrait Bay */}
+      <div
+        className="relative aspect-[3/3.5] w-full overflow-hidden bg-[#131215]"
+        style={{
+          background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${realm.bright} 20%, transparent), #131215 76%)`,
+        }}
+      >
+        <div
+          aria-hidden="true"
+          className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+          style={{ backgroundPosition: ditherPos }}
         />
-        <span className="tabular-nums-ui absolute bottom-1.5 left-2 z-10 text-[10.5px] font-medium text-[#ece7df] drop-shadow">
-          Lv. {unit.level}
-        </span>
-      </div>
-
-      {/* Right clean dossier details */}
-      <div className="flex flex-1 min-w-0 flex-col justify-between px-3.5 py-2.5">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
-                {unit.name}
-              </span>
-            </div>
-            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-              <span
-                aria-hidden="true"
-                className="h-1.5 w-1.5 shrink-0 rounded-full"
-                style={{ backgroundColor: realm.cssVar }}
-              />
-              <span className="truncate">{unit.realm}</span>
-              {unit.role && (
-                <span className="truncate text-[10.5px] text-[var(--text-muted)]">
-                  {unit.role}
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1">
-            <span
-              className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-              style={{
-                color: rarity.adaptiveColor,
-                backgroundColor: `color-mix(in srgb, ${rarity.adaptiveColor} 14%, transparent)`,
-              }}
-            >
-              {unit.rarity || "SSR"}
-            </span>
-          </div>
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px]"
+          style={{ backgroundColor: realm.bright }}
+        />
+        <div
+          className="relative z-10 h-full w-full"
+          style={
+            framing.scale > 1.005
+              ? {
+                  transform: `scale(${framing.scale})`,
+                  transformOrigin: framing.transformOrigin,
+                }
+              : undefined
+          }
+        >
+          <PortraitFrame
+            src={portraitSrc}
+            fallbackSrc={unit.mini_url}
+            alt={unit.name}
+            variant="bust"
+            focalPosition={framing.focalPosition}
+            scrim={false}
+            accentColor={realm.bright}
+            hoverScale
+            className="h-full w-full !bg-transparent"
+          />
         </div>
 
-        <div className="mt-2 flex items-center justify-between gap-2">
-          <EnlightenmentPips
-            unlocked={unit.enlight_unlocked}
-            total={unit.enlight_total}
-            potency={unit.potency_level}
-            color={realm.cssVar}
-            compact
-          />
-          <div className="tabular-nums-ui flex items-center gap-2 text-[10.5px] text-[var(--text-subtle)]">
-            {madness !== undefined && <span>M{madness}</span>}
-            {soulforge !== undefined && <span>SF{soulforge}</span>}
-            <span className="hidden sm:inline text-[10px] opacity-75">
-              {slotLabel}
-            </span>
-          </div>
+        {/* Top-left Rarity & Top-right Enlightenment Corner Badges */}
+        <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1">
+          <span
+            className="rounded-[5px] px-1.5 py-0.5 text-[10px] font-semibold leading-none backdrop-blur-sm ring-1 ring-white/10"
+            style={{
+              color: rarity.text,
+              backgroundColor: `color-mix(in srgb, ${rarity.bg} 78%, rgba(19, 18, 21, 0.84))`,
+            }}
+          >
+            {unit.rarity || "SSR"}
+          </span>
+          <span
+            className="font-mono-tech tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10"
+            style={{ color: realm.bright }}
+          >
+            {enlightBadge}
+          </span>
+        </div>
+      </div>
+
+      {/* Clean 2-Line Gallery Footer */}
+      <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2.5 py-2 space-y-1">
+        <div className="flex items-center justify-between gap-1.5 min-w-0">
+          <span
+            title={unit.name}
+            className="text-[12px] font-semibold leading-[1.2] text-[var(--text-primary)] truncate"
+          >
+            {unit.name}
+          </span>
+          <span className="tabular-nums-ui shrink-0 text-[10.5px] font-medium text-[var(--text-secondary)]">
+            Lv. {unit.level}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-1.5 min-w-0 text-[10.5px]">
+          <span className="inline-flex items-center gap-1.5 min-w-0 text-[var(--text-muted)]">
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: realm.cssVar }}
+            />
+            <span className="truncate">{unit.realm}</span>
+          </span>
+          <span className="truncate text-[var(--text-subtle)]">
+            {unit.role || slotLabel}
+          </span>
         </div>
       </div>
     </button>
@@ -867,6 +1077,8 @@ function AwakenerDetailPanel({
   const realm = getRealmPalette(unit.realm);
   const rarity = formatRarityTone(unit.rarity);
   const heroPortrait = unit.image_url || unit.mini_url;
+  const inspectorFraming = getMorimensPortraitFraming(unit, "inspector");
+  const ditherPos = getDitherOffset(unit.id, unit.name);
   const exaltCards = unit.cards.filter((c) => classifyCard(c) === "exalt");
   const deckCards = unit.cards.filter((c) => classifyCard(c) !== "exalt");
   const detailedDeckCards = deckCards.filter(
@@ -952,13 +1164,18 @@ function AwakenerDetailPanel({
               borderColor: `color-mix(in srgb, ${realm.cssVar} 34%, var(--border-hairline))`,
             }}
           >
-            {/* Subtle realm radial aura */}
+            {/* Subtle realm radial aura + organic Bayer dither */}
             <div
               aria-hidden="true"
               className="pointer-events-none absolute inset-0"
               style={{
                 background: `radial-gradient(220px 180px at 50% 30%, ${realm.bright}38, transparent 74%)`,
               }}
+            />
+            <div
+              aria-hidden="true"
+              className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+              style={{ backgroundPosition: ditherPos }}
             />
 
             {/* Occult corner hairline ornaments */}
@@ -974,21 +1191,34 @@ function AwakenerDetailPanel({
             />
 
             {heroPortrait && (
-              <PortraitFrame
-                src={heroPortrait}
-                fallbackSrc={unit.mini_url}
-                alt={unit.name}
-                variant="bust"
-                focalPosition={unit.image_url ? "50% 18%" : "50% 50%"}
-                accentColor={realm.bright}
-                className="h-full w-full"
-              />
+              <div
+                className="relative z-10 h-full w-full"
+                style={
+                  inspectorFraming.scale > 1.005
+                    ? {
+                        transform: `scale(${inspectorFraming.scale})`,
+                        transformOrigin: inspectorFraming.transformOrigin,
+                      }
+                    : undefined
+                }
+              >
+                <PortraitFrame
+                  src={heroPortrait}
+                  fallbackSrc={unit.mini_url}
+                  alt={unit.name}
+                  variant="bust"
+                  scrim={false}
+                  focalPosition={inspectorFraming.focalPosition}
+                  accentColor={realm.bright}
+                  className="h-full w-full !bg-transparent"
+                />
+              </div>
             )}
 
             {/* Deep bottom vignette for legible level & enlightenment overlay */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0"
+              className="pointer-events-none absolute inset-0 z-10"
               style={{
                 background:
                   "linear-gradient(to top, rgba(19,18,21,0.95) 0%, rgba(19,18,21,0.52) 38%, rgba(19,18,21,0.08) 72%, transparent 100%)",
@@ -997,7 +1227,7 @@ function AwakenerDetailPanel({
 
             {/* Top-left rarity emblem */}
             <span
-              className="absolute left-3 top-3 z-10 rounded-md px-1.5 py-0.5 text-[10px] font-semibold tracking-wide backdrop-blur-sm"
+              className="absolute left-3 top-3 z-20 rounded-md px-1.5 py-0.5 text-[10px] font-semibold tracking-wide backdrop-blur-sm"
               style={{
                 color: rarity.text,
                 backgroundColor: `color-mix(in srgb, ${rarity.bg} 85%, rgba(19, 18, 21, 0.72))`,
@@ -1007,7 +1237,7 @@ function AwakenerDetailPanel({
             </span>
 
             {/* Bottom level & Enlightenment badge */}
-            <div className="absolute inset-x-0 bottom-0 z-10 flex flex-wrap items-end justify-between gap-2 p-3">
+            <div className="absolute inset-x-0 bottom-0 z-20 flex flex-wrap items-end justify-between gap-2 p-3">
               <div>
                 <div className="text-[10px] uppercase tracking-[0.09em] text-[#9e9890]">
                   Awakener
@@ -1515,7 +1745,7 @@ function ChallengeClearDrawer({
     names.map((name) => {
       const key = name.trim().toLowerCase();
       const match = rosterMap.get(key);
-      const iconUrl = match?.mini_url || match?.image_url || teamAvatars?.[key] || null;
+      const iconUrl = match?.mini_url || teamAvatars?.[key] || match?.image_url || null;
       const accentColor = match
         ? getRealmPalette(match.realm).cssVar
         : modeAccent.cssVar;
@@ -1774,6 +2004,8 @@ export function MorimensProfileView({
   const [copiedUid, setCopiedUid] = useState(false);
   const [selectedAwakenerKey, setSelectedAwakenerKey] = useState<string | null>(null);
   const [expandedChallengeId, setExpandedChallengeId] = useState<string | null>(null);
+  const [rosterSearch, setRosterSearch] = useState("");
+  const [realmFilter, setRealmFilter] = useState<(typeof MORIMENS_REALMS)[number]>("All");
 
   const profile = notes?.profile ?? null;
   const connected = accountConnected === true || Boolean(notes?.connected);
@@ -1840,6 +2072,28 @@ export function MorimensProfileView({
 
   const showcaseEntry = displayedAwakeners.find((a) => a.isShowcase) ?? null;
   const teamEntries = displayedAwakeners.filter((a) => !a.isShowcase);
+  const showRosterFilters = teamEntries.length > 5;
+  const filteredTeamEntries = useMemo(() => {
+    if (!showRosterFilters) return teamEntries;
+    const q = rosterSearch.trim().toLowerCase();
+    return teamEntries.filter(({ unit }) => {
+      if (
+        realmFilter !== "All" &&
+        unit.realm.trim().toLowerCase() !== realmFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      if (
+        q &&
+        !unit.name.toLowerCase().includes(q) &&
+        !unit.realm.toLowerCase().includes(q) &&
+        !unit.role.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [showRosterFilters, teamEntries, rosterSearch, realmFilter]);
   const selectedAwakener =
     displayedAwakeners.find((a) => a.key === selectedAwakenerKey) ?? null;
 
@@ -1987,20 +2241,96 @@ export function MorimensProfileView({
               )}
 
               {teamEntries.length > 0 && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {teamEntries.map((entry) => (
-                    <TeamAwakenerCard
-                      key={entry.key}
-                      unit={entry.unit}
-                      slotLabel={entry.label}
-                      isSelected={selectedAwakenerKey === entry.key}
-                      onSelect={() =>
-                        setSelectedAwakenerKey(
-                          selectedAwakenerKey === entry.key ? null : entry.key
-                        )
-                      }
-                    />
-                  ))}
+                <div className="space-y-2.5">
+                  {showRosterFilters && (
+                    <div className="flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="relative flex-1 min-w-[180px] max-w-[260px]">
+                        <Search
+                          aria-hidden="true"
+                          className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-subtle)]"
+                        />
+                        <input
+                          type="text"
+                          value={rosterSearch}
+                          onChange={(e) => setRosterSearch(e.target.value)}
+                          placeholder="Search Awakeners…"
+                          aria-label="Search Morimens Awakeners"
+                          className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] pl-8 pr-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] focus:border-[var(--border-strong)]"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {MORIMENS_REALMS.map((r) => {
+                          const active = realmFilter === r;
+                          const pal = r === "All" ? null : getRealmPalette(r);
+                          return (
+                            <button
+                              key={r}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => setRealmFilter(r)}
+                              style={
+                                active && pal
+                                  ? {
+                                      backgroundColor: `color-mix(in srgb, ${pal.cssVar} 16%, transparent)`,
+                                      color: pal.cssVar,
+                                    }
+                                  : undefined
+                              }
+                              className={cn(
+                                "btn-press inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] transition-[background-color,color] duration-150",
+                                active
+                                  ? pal
+                                    ? "font-medium"
+                                    : "bg-[var(--bg-hover)] font-medium text-[var(--text-primary)]"
+                                  : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                              )}
+                            >
+                              {pal && (
+                                <span
+                                  aria-hidden="true"
+                                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                  style={{ backgroundColor: pal.cssVar }}
+                                />
+                              )}
+                              <span>{r}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {filteredTeamEntries.length > 0 ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
+                      {filteredTeamEntries.map((entry) => (
+                        <TeamAwakenerCard
+                          key={entry.key}
+                          unit={entry.unit}
+                          slotLabel={entry.label}
+                          isSelected={selectedAwakenerKey === entry.key}
+                          onSelect={() =>
+                            setSelectedAwakenerKey(
+                              selectedAwakenerKey === entry.key ? null : entry.key
+                            )
+                          }
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="surface-strip flex items-center justify-between rounded-xl px-4 py-4 text-[12px] text-[var(--text-muted)]">
+                      <span>No Awakeners match the current filters.</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRealmFilter("All");
+                          setRosterSearch("");
+                        }}
+                        className="btn-press text-[var(--text-primary)] underline-offset-2 hover:underline"
+                      >
+                        Reset filters
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 

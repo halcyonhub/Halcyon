@@ -72,6 +72,10 @@
   --nikke-tetra: #cf889f;
   --nikke-pilgrim: #b496d6;
   --nikke-abnormal: #7fb5a6;
+  --wuwa-accent: #6db8ae;
+  --wuwa-accent-soft: rgba(109, 184, 174, 0.14);
+  --wuwa-gold: #d6b46a;
+  --wuwa-purple: #a696d6;
   --shadow-popover: 0 20px 48px -12px rgba(0, 0, 0, 0.62);
   --shadow-modal: 0 28px 72px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 248, 235, 0.07);
   --shadow-curtain: -10px 0 26px -16px rgba(0, 0, 0, 0.58);
@@ -151,6 +155,20 @@ textarea:focus-visible,
   color: transparent;
   -webkit-text-fill-color: transparent;
   -webkit-text-security: disc;
+  caret-color: transparent;
+}
+
+@keyframes secretCaretBlink {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0;
+  }
+}
+
+.secret-field-caret {
+  animation: secretCaretBlink 1.05s steps(1, end) infinite;
 }
 
 .secret-field-input-veiled::placeholder {
@@ -242,34 +260,81 @@ textarea:focus-visible,
   box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.2);
 }
 
-/* YouTube-style skeleton loading shimmer */
+/* YouTube-style skeleton loading shimmer (GPU-composited transform) */
 @keyframes skeletonShimmer {
   0% {
-    background-position: 200% 0;
+    transform: translate3d(-100%, 0, 0);
   }
   100% {
-    background-position: -200% 0;
+    transform: translate3d(100%, 0, 0);
   }
 }
 
 .skeleton-box {
-  background: linear-gradient(
-    90deg,
-    var(--bg-elevated) 25%,
-    var(--bg-hover) 50%,
-    var(--bg-elevated) 75%
-  );
-  background-size: 200% 100%;
-  animation: skeletonShimmer 1.5s ease-in-out infinite;
+  position: relative;
+  overflow: hidden;
+  background-color: var(--bg-elevated);
 }
 
-/* Subtle Ask-style woven ASCII / dithered matrix chrome texture */
+.skeleton-box::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--bg-hover) 50%,
+    transparent 100%
+  );
+  animation: skeletonShimmer 1.5s ease-in-out infinite;
+  will-change: transform;
+  pointer-events: none;
+}
+
+/* ThinkingOrb 3x3 matrix orbital indicator (pure CSS, zero JS interval) */
+@keyframes thinkingOrbDot {
+  0%, 100% {
+    opacity: 1;
+  }
+  12.5% {
+    opacity: 0.45;
+  }
+  25%, 75% {
+    opacity: 0.15;
+  }
+  87.5% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes thinkingOrbCenter {
+  0%, 100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.thinking-orb-dot {
+  animation: thinkingOrbDot 680ms linear infinite;
+  will-change: opacity;
+}
+
+.thinking-orb-center {
+  animation: thinkingOrbCenter 170ms linear infinite;
+  will-change: opacity;
+}
+
+/* Organic non-uniform FBM + 4x4 Bayer ordered-dither texture (matches DitherTexture.tsx aesthetic with zero canvas cost) */
 .chrome-dither {
-  background-image:
-    radial-gradient(var(--dither-dot) 0.9px, transparent 0.9px),
-    radial-gradient(var(--dither-dot-soft) 0.85px, transparent 0.85px);
-  background-size: 6px 6px, 12px 12px;
-  background-position: 0 0, 3px 3px;
+  background-image: url("./assets/chrome-dither-dark.svg");
+  background-size: 240px 240px;
+  background-repeat: repeat;
+}
+
+:root[data-theme="light"] .chrome-dither {
+  background-image: url("./assets/chrome-dither-light.svg");
 }
 
 .btn-press {
@@ -315,16 +380,10 @@ textarea:focus-visible,
   }
 }
 
-/* Orbiting glow border for Onboarding "Get started" CTA — warm ivory/gold rim */
-@property --glow-angle {
-  syntax: "<angle>";
-  initial-value: 0deg;
-  inherits: false;
-}
-
-@keyframes orbitGlow {
+/* Orbiting glow border for Onboarding "Get started" CTA — GPU-composited warm ivory/gold rim */
+@keyframes orbitGlowSpin {
   to {
-    --glow-angle: 360deg;
+    transform: rotate(360deg);
   }
 }
 
@@ -333,42 +392,40 @@ textarea:focus-visible,
   display: inline-flex;
   border-radius: 11px;
   padding: 1.25px;
-  background: conic-gradient(
-    from var(--glow-angle),
-    rgba(255, 248, 235, 0.08) 0deg,
-    rgba(255, 248, 235, 0.08) 235deg,
-    rgba(214, 180, 106, 0.52) 288deg,
-    rgba(236, 231, 223, 0.92) 326deg,
-    rgba(214, 180, 106, 0.42) 352deg,
-    rgba(255, 248, 235, 0.08) 360deg
-  );
-  animation: orbitGlow 3.8s linear infinite;
+  overflow: hidden;
+  isolation: isolate;
+  background: rgba(255, 248, 235, 0.08);
+  box-shadow: 0 0 18px -6px rgba(214, 180, 106, 0.26);
+  transition: box-shadow 180ms ease;
 }
 
 .glow-cta-wrap::before {
   content: "";
   position: absolute;
-  inset: -2px;
-  border-radius: 13px;
+  inset: -120%;
   background: conic-gradient(
-    from var(--glow-angle),
-    transparent 0deg,
-    transparent 250deg,
-    rgba(214, 180, 106, 0.28) 300deg,
-    rgba(236, 231, 223, 0.42) 330deg,
-    transparent 360deg
+    from 0deg,
+    rgba(255, 248, 235, 0.08) 0deg,
+    rgba(255, 248, 235, 0.08) 235deg,
+    rgba(214, 180, 106, 0.56) 288deg,
+    rgba(236, 231, 223, 0.94) 326deg,
+    rgba(214, 180, 106, 0.44) 352deg,
+    rgba(255, 248, 235, 0.08) 360deg
   );
-  filter: blur(6px);
-  opacity: 0.45;
+  animation: orbitGlowSpin 3.8s linear infinite;
+  will-change: transform;
   z-index: -1;
   pointer-events: none;
-  animation: orbitGlow 3.8s linear infinite;
-  transition: opacity 180ms ease;
+}
+
+.glow-cta-wrap > * {
+  position: relative;
+  z-index: 1;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .glow-cta-wrap:hover::before {
-    opacity: 0.72;
+  .glow-cta-wrap:hover {
+    box-shadow: 0 0 22px -4px rgba(214, 180, 106, 0.44);
   }
 }
 
@@ -704,6 +761,9 @@ textarea:focus-visible,
   .glow-cta-wrap,
   .glow-cta-wrap::before,
   .skeleton-box,
+  .skeleton-box::after,
+  .thinking-orb-dot,
+  .thinking-orb-center,
   .welcome-stagger,
   .animate-sidebar-arrive,
   .animate-titlebar-arrive,
@@ -711,10 +771,15 @@ textarea:focus-visible,
   .boot-veil-logo,
   .boot-veil-ring,
   .routine-node-running,
+  .routine-node-running::after,
   .animate-spin,
+  .animate-pulse,
   .react-flow__edge.animated path {
     animation: none !important;
     filter: none;
+  }
+  .skeleton-box::after {
+    opacity: 0 !important;
   }
   *,
   *::before,
@@ -743,12 +808,21 @@ textarea:focus-visible,
 :root[data-reduce-motion="true"] .glow-cta-wrap,
 :root[data-reduce-motion="true"] .glow-cta-wrap::before,
 :root[data-reduce-motion="true"] .animate-spin,
-:root[data-reduce-motion="true"] .skeleton-box {
+:root[data-reduce-motion="true"] .animate-pulse,
+:root[data-reduce-motion="true"] .thinking-orb-dot,
+:root[data-reduce-motion="true"] .thinking-orb-center,
+:root[data-reduce-motion="true"] .skeleton-box,
+:root[data-reduce-motion="true"] .skeleton-box::after {
   animation: none !important;
+}
+
+:root[data-reduce-motion="true"] .skeleton-box::after {
+  opacity: 0 !important;
 }
 
 :root[data-reduce-motion="true"] .glow-cta-wrap {
   background: rgba(255, 248, 235, 0.14) !important;
+  box-shadow: none !important;
 }
 
 :root[data-reduce-motion="true"] .glow-cta-wrap::before {
@@ -837,18 +911,33 @@ textarea:focus-visible,
 
 @keyframes routineNodePulse {
   0%, 100% {
-    box-shadow: 0 0 0 0 rgba(126, 151, 184, 0.34), 0 10px 26px -12px rgba(0, 0, 0, 0.6);
+    opacity: 0.85;
+    transform: scale(1);
   }
   50% {
-    box-shadow: 0 0 0 6px rgba(126, 151, 184, 0.09), 0 10px 28px -10px rgba(0, 0, 0, 0.65);
+    opacity: 0.22;
+    transform: scale(1.022);
   }
 }
 
 .routine-node-running {
-  animation: routineNodePulse 1.8s ease-in-out infinite;
+  position: relative;
+  box-shadow: 0 10px 26px -12px rgba(0, 0, 0, 0.6);
 }
 
-:root[data-reduce-motion="true"] .routine-node-running {
+.routine-node-running::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: 0 0 0 4px rgba(126, 151, 184, 0.34);
+  animation: routineNodePulse 1.8s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+:root[data-reduce-motion="true"] .routine-node-running,
+:root[data-reduce-motion="true"] .routine-node-running::after {
   animation: none !important;
 }
 

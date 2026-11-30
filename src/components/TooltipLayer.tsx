@@ -8,20 +8,30 @@ interface ActiveTooltip {
   instant: boolean;
 }
 
-function findTooltipHost(start: EventTarget | null): HTMLElement | null {
+interface TooltipHostMatch {
+  el: HTMLElement;
+  text: string;
+  fromTitle: boolean;
+}
+
+function findTooltipHost(
+  start: EventTarget | null,
+  suppressed: { el: HTMLElement; originalTitle: string } | null
+): TooltipHostMatch | null {
   let el = start instanceof HTMLElement ? start : null;
   while (el && el !== document.body) {
     if (el.hasAttribute("data-native-tooltip")) return null;
+    if (suppressed && el === suppressed.el) {
+      return { el, text: suppressed.originalTitle, fromTitle: true };
+    }
+    if (el.hasAttribute("data-tooltip")) {
+      const text = el.getAttribute("data-tooltip")?.trim();
+      if (text) return { el, text, fromTitle: false };
+    }
     if (el.hasAttribute("title")) {
       const text = el.getAttribute("title")?.trim();
-      if (text) {
-        el.setAttribute("data-tooltip", text);
-        el.removeAttribute("title");
-        return el;
-      }
-      el.removeAttribute("title");
+      if (text) return { el, text, fromTitle: true };
     }
-    if (el.hasAttribute("data-tooltip")) return el;
     el = el.parentElement;
   }
   return null;
@@ -31,7 +41,10 @@ export function TooltipLayer() {
   const [tip, setTip] = useState<ActiveTooltip | null>(null);
   const [clampedLeft, setClampedLeft] = useState<number | null>(null);
   const tipRef = useRef<HTMLDivElement | null>(null);
+  const tipOpenRef = useRef<boolean>(false);
   const currentHostRef = useRef<HTMLElement | null>(null);
+  const currentTextRef = useRef<string>("");
+  const suppressedTitleRef = useRef<{ el: HTMLElement; originalTitle: string } | null>(null);
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const lastClosedAtRef = useRef<number>(0);
@@ -60,8 +73,16 @@ export function TooltipLayer() {
       }
     };
 
-    const showForHost = (host: HTMLElement, instant: boolean) => {
-      const text = host.getAttribute("data-tooltip")?.trim();
+    const restoreSuppressedTitle = () => {
+      const sup = suppressedTitleRef.current;
+      if (!sup) return;
+      suppressedTitleRef.current = null;
+      if (sup.el.isConnected && !sup.el.hasAttribute("title")) {
+        sup.el.setAttribute("title", sup.originalTitle);
+      }
+    };
+
+    const showForHost = (host: HTMLElement, text: string, instant: boolean) => {
       if (!text) return;
       const rect = host.getBoundingClientRect();
       const vw = window.innerWidth;
@@ -69,6 +90,7 @@ export function TooltipLayer() {
       const preferTop = rect.bottom + 38 > vh;
       const centerX = rect.left + rect.width / 2;
       const clampedX = Math.max(12, Math.min(vw - 12, centerX));
+      tipOpenRef.current = true;
       setTip({
         text,
         x: clampedX,
@@ -79,32 +101,56 @@ export function TooltipLayer() {
     };
 
     const hideNow = () => {
+      if (
+        !tipOpenRef.current &&
+        !currentHostRef.current &&
+        openTimerRef.current === null &&
+        closeTimerRef.current === null
+      ) {
+        return;
+      }
       clearTimers();
+      restoreSuppressedTitle();
       if (currentHostRef.current) {
         lastClosedAtRef.current = Date.now();
       }
       currentHostRef.current = null;
-      setTip(null);
+      currentTextRef.current = "";
+      if (tipOpenRef.current) {
+        tipOpenRef.current = false;
+        setTip(null);
+      }
     };
 
     const onPointerOver = (e: PointerEvent) => {
-      const host = findTooltipHost(e.target);
-      if (!host) return;
-      if (host === currentHostRef.current) return;
+      const found = findTooltipHost(e.target, suppressedTitleRef.current);
+      if (!found) return;
+      if (found.el === currentHostRef.current) return;
 
       clearTimers();
       const wasRecentlyOpen =
         currentHostRef.current !== null ||
         Date.now() - lastClosedAtRef.current < 320;
-      currentHostRef.current = host;
+
+      restoreSuppressedTitle();
+      if (found.fromTitle) {
+        suppressedTitleRef.current = {
+          el: found.el,
+          originalTitle: found.text,
+        };
+        found.el.removeAttribute("title");
+      }
+
+      currentHostRef.current = found.el;
+      currentTextRef.current = found.text;
 
       if (wasRecentlyOpen) {
-        showForHost(host, true);
+        showForHost(found.el, found.text, true);
       } else {
         openTimerRef.current = window.setTimeout(() => {
           openTimerRef.current = null;
-          if (currentHostRef.current === host) {
-            showForHost(host, false);
+          if (currentHostRef.current === found.el) {
+            showForHost(found.el, currentTextRef.current, false);
           }
         }, 280);
       }
@@ -119,9 +165,14 @@ export function TooltipLayer() {
       closeTimerRef.current = window.setTimeout(() => {
         closeTimerRef.current = null;
         if (currentHostRef.current === host) {
+          restoreSuppressedTitle();
           lastClosedAtRef.current = Date.now();
           currentHostRef.current = null;
-          setTip(null);
+          currentTextRef.current = "";
+          if (tipOpenRef.current) {
+            tipOpenRef.current = false;
+            setTip(null);
+          }
         }
       }, 80);
     };
@@ -129,15 +180,16 @@ export function TooltipLayer() {
     document.addEventListener("pointerover", onPointerOver, true);
     document.addEventListener("pointerout", onPointerOut, true);
     document.addEventListener("pointerdown", hideNow, true);
-    window.addEventListener("scroll", hideNow, true);
+    window.addEventListener("scroll", hideNow, { capture: true, passive: true });
     window.addEventListener("blur", hideNow);
 
     return () => {
       clearTimers();
+      restoreSuppressedTitle();
       document.removeEventListener("pointerover", onPointerOver, true);
       document.removeEventListener("pointerout", onPointerOut, true);
       document.removeEventListener("pointerdown", hideNow, true);
-      window.removeEventListener("scroll", hideNow, true);
+      window.removeEventListener("scroll", hideNow, { capture: true });
       window.removeEventListener("blur", hideNow);
     };
   }, []);

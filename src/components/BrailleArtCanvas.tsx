@@ -54,6 +54,56 @@ interface SampledCell {
   sparkleSeed: number;
 }
 
+interface SampledMaskCacheEntry {
+  cells: SampledCell[];
+  sparkleCells: SampledCell[];
+}
+
+const BRAILLE_MASK_CACHE_MAX = 16;
+const brailleMaskCache = new Map<string, SampledMaskCacheEntry>();
+const decodedImageCache = new Map<string, HTMLImageElement>();
+
+function getCachedBrailleMask(key: string): SampledMaskCacheEntry | undefined {
+  const hit = brailleMaskCache.get(key);
+  if (!hit) return undefined;
+  // Promote to most-recently-used
+  brailleMaskCache.delete(key);
+  brailleMaskCache.set(key, hit);
+  return hit;
+}
+
+function setCachedBrailleMask(key: string, value: SampledMaskCacheEntry) {
+  if (brailleMaskCache.has(key)) {
+    brailleMaskCache.delete(key);
+  }
+  brailleMaskCache.set(key, value);
+  while (brailleMaskCache.size > BRAILLE_MASK_CACHE_MAX) {
+    const oldestKey = brailleMaskCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    brailleMaskCache.delete(oldestKey);
+  }
+}
+
+function getCachedImage(src: string): HTMLImageElement | undefined {
+  const hit = decodedImageCache.get(src);
+  if (!hit) return undefined;
+  decodedImageCache.delete(src);
+  decodedImageCache.set(src, hit);
+  return hit;
+}
+
+function setCachedImage(src: string, img: HTMLImageElement) {
+  if (decodedImageCache.has(src)) {
+    decodedImageCache.delete(src);
+  }
+  decodedImageCache.set(src, img);
+  while (decodedImageCache.size > BRAILLE_MASK_CACHE_MAX) {
+    const oldestKey = decodedImageCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    decodedImageCache.delete(oldestKey);
+  }
+}
+
 export function BrailleArtCanvas(props: BrailleArtCanvasProps) {
   const { showBrailleArt } = useVisualPrefs();
   if (!showBrailleArt) return null;
@@ -69,7 +119,7 @@ function BrailleArtCanvasInner({
   surface = "auto",
   className,
 }: BrailleArtCanvasProps) {
-  const { shimmerAsciiArt, highDpiCanvas } = useVisualPrefs();
+  const { shimmerAsciiArt, highDpiCanvas, enableAnimations } = useVisualPrefs();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pointerRef = useRef({ x: -1000, y: -1000, inside: false });
   const activeRef = useRef(active);
@@ -82,17 +132,27 @@ function BrailleArtCanvasInner({
     if (!ctx) return;
 
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const shouldAnimate = shimmerAsciiArt && !reducedMotion;
+    const shouldAnimate = enableAnimations && shimmerAsciiArt && !reducedMotion;
     let rafId = 0;
     let cancelled = false;
+    let isIntersecting = true;
     let width = 0;
     let height = 0;
     let dpr = 1;
+    let cachedRect: DOMRect | null = null;
     let sampledCells: SampledCell[] = [];
     let sparkleCells: SampledCell[] = [];
     let loadedImg: HTMLImageElement | null = null;
     let baseCanvas: HTMLCanvasElement | null = null;
     let baseTheme = "";
+
+    const releaseBaseCanvas = () => {
+      if (baseCanvas) {
+        baseCanvas.width = 0;
+        baseCanvas.height = 0;
+        baseCanvas = null;
+      }
+    };
 
     // Device-pixel-snapped dot metrics (updated in resize() for active dpr) so every dot lands
     // on identical integer device pixels — completely eliminating fractional-pixel plaid/moiré grids.
@@ -117,6 +177,7 @@ function BrailleArtCanvasInner({
     };
     updateDotMetrics(1);
 
+    // Caller must set identity transform (1, 0, 0, 1, 0, 0) once before invoking in a loop
     const drawBrailleMask = (
       targetCtx: CanvasRenderingContext2D,
       mask: number,
@@ -126,8 +187,6 @@ function BrailleArtCanvasInner({
       // Draw directly in integer device pixels to avoid any floating-point subpixel phase drift
       const baseX = Math.round(cellX * dpr) + deviceInset;
       const baseY = Math.round(cellY * dpr) + deviceInset;
-      targetCtx.save();
-      targetCtx.setTransform(1, 0, 0, 1, 0, 0);
       for (let dy = 0; dy < 4; dy++) {
         const py = baseY + dy * devicePitch;
         const rowBits = DOT_BITS[dy];
@@ -138,7 +197,6 @@ function BrailleArtCanvasInner({
           targetCtx.fillRect(baseX + devicePitch, py, deviceDot, deviceDot);
         }
       }
-      targetCtx.restore();
     };
 
     const colorForCell = (cell: SampledCell, lift: number, isLightSurface: boolean) => {
@@ -166,7 +224,10 @@ function BrailleArtCanvasInner({
     };
 
     const rebuildBaseLayer = () => {
-      if (width <= 0 || height <= 0 || sampledCells.length === 0) return;
+      if (width <= 0 || height <= 0 || sampledCells.length === 0) {
+        releaseBaseCanvas();
+        return;
+      }
       const isLightSurface =
         surface !== "dark" && document.documentElement.dataset.theme === "light";
       baseTheme = isLightSurface ? "light" : "dark";
@@ -175,24 +236,51 @@ function BrailleArtCanvasInner({
       off.width = Math.max(1, Math.round(width * dpr));
       off.height = Math.max(1, Math.round(height * dpr));
       const octx = off.getContext("2d");
-      if (!octx) return;
+      if (!octx) {
+        off.width = 0;
+        off.height = 0;
+        return;
+      }
 
+      octx.setTransform(1, 0, 0, 1, 0, 0);
       for (let i = 0; i < sampledCells.length; i++) {
         const cell = sampledCells[i];
         octx.fillStyle = colorForCell(cell, 0, isLightSurface);
         drawBrailleMask(octx, cell.mask, cell.cellX, cell.cellY);
       }
+      releaseBaseCanvas();
       baseCanvas = off;
     };
 
+    const getSampleCacheKey = (cols: number, rows: number, isLightSurface: boolean) =>
+      `${imageSrc ?? ""}|${cols}x${rows}|${anchor}|${density}|${isLightSurface ? "L" : "D"}|${devicePitch}|${dpr}`;
+
+    const tryHydrateFromCache = (): boolean => {
+      if (!imageSrc || width <= 0 || height <= 0) return false;
+      const isLightSurface =
+        surface !== "dark" && document.documentElement.dataset.theme === "light";
+      const cols = Math.max(1, Math.ceil(width / cellW));
+      const rows = Math.max(1, Math.ceil(height / cellH));
+      const cached = getCachedBrailleMask(getSampleCacheKey(cols, rows, isLightSurface));
+      if (!cached) return false;
+      baseTheme = isLightSurface ? "light" : "dark";
+      sampledCells = cached.cells;
+      sparkleCells = cached.sparkleCells;
+      rebuildBaseLayer();
+      return true;
+    };
+
     const sampleImage = () => {
-      if (!loadedImg || width <= 0 || height <= 0) return;
+      if (width <= 0 || height <= 0) return;
+      if (tryHydrateFromCache()) return;
+      if (!loadedImg) return;
       const isLightSurface =
         surface !== "dark" && document.documentElement.dataset.theme === "light";
       baseTheme = isLightSurface ? "light" : "dark";
 
       const cols = Math.max(1, Math.ceil(width / cellW));
       const rows = Math.max(1, Math.ceil(height / cellH));
+      const cacheKey = getSampleCacheKey(cols, rows, isLightSurface);
 
       const off = document.createElement("canvas");
       const sampleW = cols * 2;
@@ -353,11 +441,15 @@ function BrailleArtCanvasInner({
       }
       sampledCells = cells;
       sparkleCells = cells.filter((c) => c.lum > 0.24 && c.sparkleSeed > 0.72);
+      if (imageSrc) {
+        setCachedBrailleMask(cacheKey, { cells: sampledCells, sparkleCells });
+      }
       rebuildBaseLayer();
     };
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
+      cachedRect = rect;
       dpr = highDpiCanvas ? Math.min(window.devicePixelRatio || 1, 2) : 1;
       updateDotMetrics(dpr);
       width = rect.width;
@@ -365,14 +457,24 @@ function BrailleArtCanvasInner({
       canvas.width = Math.max(1, Math.round(width * dpr));
       canvas.height = Math.max(1, Math.round(height * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (loadedImg) sampleImage();
+      if (width <= 0 || height <= 0) {
+        releaseBaseCanvas();
+        return;
+      }
+      if (imageSrc) {
+        sampleImage();
+      }
       if (!shouldAnimate && width > 0 && height > 0) {
         render(0);
       }
     };
 
+    const invalidateRect = () => {
+      cachedRect = null;
+    };
+
     const onMove = (e: PointerEvent) => {
-      const rect = canvas.getBoundingClientRect();
+      const rect = cachedRect ?? (cachedRect = canvas.getBoundingClientRect());
       pointerRef.current = {
         x: e.clientX - rect.left,
         y: e.clientY - rect.top,
@@ -386,6 +488,8 @@ function BrailleArtCanvasInner({
     if (shouldAnimate) {
       canvas.addEventListener("pointermove", onMove, { passive: true });
       canvas.addEventListener("pointerleave", onLeave);
+      window.addEventListener("scroll", invalidateRect, { passive: true, capture: true });
+      window.addEventListener("resize", invalidateRect, { passive: true });
     }
 
     const renderProcedural = (t: number) => {
@@ -400,6 +504,8 @@ function BrailleArtCanvasInner({
       const py = pointerRef.current.y;
       const inside = pointerRef.current.inside;
 
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
           const x = c * cellW + cellW * 0.5;
@@ -556,12 +662,13 @@ function BrailleArtCanvasInner({
           drawBrailleMask(ctx, mask, c * cellW, r * cellH);
         }
       }
+      ctx.restore();
     };
 
     let lastFrameTime = 0;
     const render = (now: number) => {
       if (cancelled) return;
-      if (shouldAnimate && document.hidden) {
+      if (shouldAnimate && (document.hidden || !isIntersecting)) {
         rafId = 0;
         return;
       }
@@ -586,12 +693,11 @@ function BrailleArtCanvasInner({
           sampleImage();
         }
 
-        // 1. Single pixel-exact 1:1 blit of the pre-rendered static Braille canvas
+        // 1. Single pixel-exact 1:1 blit + hoisted identity transform for shimmer/hover loops
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
         if (baseCanvas) {
-          ctx.save();
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
           ctx.drawImage(baseCanvas, 0, 0);
-          ctx.restore();
         }
 
         if (shouldAnimate) {
@@ -600,6 +706,8 @@ function BrailleArtCanvasInner({
           const px = pointerRef.current.x;
           const py = pointerRef.current.y;
           const inside = pointerRef.current.inside;
+          const devCellW = devicePitch * 2;
+          const devCellH = devicePitch * 4;
 
           // 2. Only redraw the small subset of actively sparkling cells (clear cell first to avoid double-compositing)
           for (let i = 0; i < sparkleCells.length; i++) {
@@ -610,7 +718,12 @@ function BrailleArtCanvasInner({
               5
             );
             if (pulse < 0.08) continue;
-            ctx.clearRect(cell.cellX, cell.cellY, cellW, cellH);
+            ctx.clearRect(
+              Math.round(cell.cellX * dpr),
+              Math.round(cell.cellY * dpr),
+              devCellW,
+              devCellH
+            );
             ctx.fillStyle = colorForCell(cell, pulse * 0.36, isLightSurface);
             drawBrailleMask(ctx, cell.mask, cell.cellX, cell.cellY);
           }
@@ -626,12 +739,18 @@ function BrailleArtCanvasInner({
               const d = Math.hypot(dx, dy);
               if (d >= 105) continue;
               const falloff = 1 - d / 105;
-              ctx.clearRect(cell.cellX, cell.cellY, cellW, cellH);
+              ctx.clearRect(
+                Math.round(cell.cellX * dpr),
+                Math.round(cell.cellY * dpr),
+                devCellW,
+                devCellH
+              );
               ctx.fillStyle = colorForCell(cell, falloff * 0.32, isLightSurface);
               drawBrailleMask(ctx, cell.mask, cell.cellX, cell.cellY);
             }
           }
         }
+        ctx.restore();
       } else {
         renderProcedural(t);
       }
@@ -652,29 +771,57 @@ function BrailleArtCanvasInner({
     });
     ro.observe(canvas);
 
+    let io: IntersectionObserver | null = null;
+    if (shouldAnimate && typeof IntersectionObserver !== "undefined") {
+      io = new IntersectionObserver(
+        (entries) => {
+          const visible = entries.some((entry) => entry.isIntersecting);
+          isIntersecting = visible;
+          if (visible && !document.hidden && !cancelled && rafId === 0) {
+            lastFrameTime = 0;
+            rafId = window.requestAnimationFrame(render);
+          }
+        },
+        { threshold: 0 }
+      );
+      io.observe(canvas);
+    }
+
     if (imageSrc) {
-      const img = new Image();
-      if (/^https?:\/\//i.test(imageSrc) && !imageSrc.startsWith(window.location.origin)) {
-        img.crossOrigin = "anonymous";
-      }
-      const onReady = () => {
-        if (cancelled || loadedImg === img) return;
-        loadedImg = img;
-        sampleImage();
-        if (!shouldAnimate) {
-          render(0);
+      const cachedImg = getCachedImage(imageSrc);
+      if (cachedImg && cachedImg.complete && cachedImg.naturalWidth > 0) {
+        loadedImg = cachedImg;
+        if (sampledCells.length === 0) {
+          sampleImage();
+          if (!shouldAnimate) render(0);
         }
-      };
-      img.onload = onReady;
-      img.src = imageSrc;
-      if (img.complete && img.naturalWidth > 0) {
-        onReady();
+      } else {
+        const img = new Image();
+        if (/^https?:\/\//i.test(imageSrc) && !imageSrc.startsWith(window.location.origin)) {
+          img.crossOrigin = "anonymous";
+        }
+        const onReady = () => {
+          if (cancelled || loadedImg === img) return;
+          loadedImg = img;
+          setCachedImage(imageSrc, img);
+          if (sampledCells.length === 0) {
+            sampleImage();
+            if (!shouldAnimate) {
+              render(0);
+            }
+          }
+        };
+        img.onload = onReady;
+        img.src = imageSrc;
+        if (img.complete && img.naturalWidth > 0) {
+          onReady();
+        }
       }
     }
 
     const mo = new MutationObserver(() => {
       if (cancelled) return;
-      if (loadedImg) sampleImage();
+      if (imageSrc) sampleImage();
       if (!shouldAnimate) render(0);
     });
     mo.observe(document.documentElement, {
@@ -683,7 +830,7 @@ function BrailleArtCanvasInner({
     });
 
     const onVisibility = () => {
-      if (!document.hidden && !cancelled && shouldAnimate && rafId === 0) {
+      if (!document.hidden && isIntersecting && !cancelled && shouldAnimate && rafId === 0) {
         lastFrameTime = 0;
         rafId = window.requestAnimationFrame(render);
       }
@@ -701,19 +848,20 @@ function BrailleArtCanvasInner({
       window.cancelAnimationFrame(rafId);
       if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
       ro.disconnect();
+      io?.disconnect();
       mo.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
       if (shouldAnimate) {
         canvas.removeEventListener("pointermove", onMove);
         canvas.removeEventListener("pointerleave", onLeave);
+        window.removeEventListener("scroll", invalidateRect, true);
+        window.removeEventListener("resize", invalidateRect);
       }
-      if (baseCanvas) {
-        baseCanvas.width = 0;
-        baseCanvas.height = 0;
-        baseCanvas = null;
-      }
+      releaseBaseCanvas();
+      canvas.width = 0;
+      canvas.height = 0;
     };
-  }, [imageSrc, motif, anchor, density, surface, shimmerAsciiArt, highDpiCanvas]);
+  }, [imageSrc, motif, anchor, density, surface, shimmerAsciiArt, highDpiCanvas, enableAnimations]);
 
   return <canvas ref={canvasRef} className={className} aria-hidden="true" />;
 }

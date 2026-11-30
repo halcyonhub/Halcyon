@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Clock, Power, Hand, AlertCircle, Terminal, Download, Gamepad2, ShieldCheck } from "lucide-react";
-import inteyvatImg from "../assets/inteyvat.png";
-import astralExpressImg from "../assets/astral-express.png";
-import bangbooImg from "../assets/bangboo.png";
-import endfieldImg from "../assets/endfield.png";
-import arknightsImg from "../assets/arknights.png";
-import nikkeImg from "../assets/nikke.png";
-import morimensImg from "../assets/morimens.png";
+import { Check, Clock, Power, Hand, AlertCircle, Terminal, Download, Gamepad2, ShieldCheck } from "./icons";
+import inteyvatImg from "../assets/inteyvat.webp";
+import astralExpressImg from "../assets/astral-express.webp";
+import bangbooImg from "../assets/bangboo.webp";
+import endfieldImg from "../assets/endfield.webp";
+import arknightsImg from "../assets/arknights.webp";
+import nikkeImg from "../assets/nikke.webp";
+import morimensImg from "../assets/morimens.webp";
+import wuwaImg from "../assets/wuwa.webp";
 import { AsciiHorizon } from "./AsciiHorizon";
 import { BrailleArtCanvas } from "./BrailleArtCanvas";
 import { ThinkingOrb } from "./ThinkingOrb";
@@ -49,6 +50,7 @@ function artForGame(id: GameId) {
   if (id === "Arknights") return { src: arknightsImg, motif: "arknights" as const, anchor: "center" as const };
   if (id === "Nikke") return { src: nikkeImg, motif: "nikke" as const, anchor: "center" as const };
   if (id === "Morimens") return { src: morimensImg, motif: "morimens" as const, anchor: "center" as const };
+  if (id === "WutheringWaves") return { src: wuwaImg, motif: "wuwa" as const, anchor: "center" as const };
   return { src: bangbooImg, motif: "zzz" as const, anchor: "center" as const };
 }
 
@@ -102,7 +104,17 @@ export function Onboarding({
   const [step, setStep] = useState<Step>("welcome");
   const stepDirRef = useRef<"forward" | "back" | "enter">("enter");
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const exitTimerRef = useRef<number | null>(null);
   const [exiting, setExiting] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (exitTimerRef.current !== null) {
+        window.clearTimeout(exitTimerRef.current);
+        exitTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const initialAutostartRef = useRef<boolean | null>(
     autostart ? autostart.enabled : null
@@ -142,6 +154,7 @@ export function Onboarding({
     Arknights: true,
     Nikke: true,
     Morimens: true,
+    WutheringWaves: true,
   });
   const [verifiedCount, setVerifiedCount] = useState(0);
   const [scheduleMode, setScheduleMode] = useState<"daily" | "logon" | "manual">("daily");
@@ -165,6 +178,7 @@ export function Onboarding({
       case "Nikke":
         return "bot_nkas";
       case "Morimens":
+      case "WutheringWaves":
         return "";
     }
   };
@@ -202,6 +216,7 @@ export function Onboarding({
           Arknights: false,
           Nikke: false,
           Morimens: false,
+          WutheringWaves: false,
         };
         for (const g of res.games) {
           nextSel[g.id] = g.game_detected || g.bot_detected;
@@ -214,6 +229,7 @@ export function Onboarding({
           nextSel.Arknights = true;
           nextSel.Nikke = true;
           nextSel.Morimens = true;
+          nextSel.WutheringWaves = true;
         }
         setSelected(nextSel);
       })
@@ -277,6 +293,7 @@ export function Onboarding({
       Arknights: nextVal,
       Nikke: nextVal,
       Morimens: nextVal,
+      WutheringWaves: nextVal,
     });
   };
 
@@ -387,7 +404,11 @@ export function Onboarding({
         selectedIds.length > 0 ? selectedIds : ["GenshinImpact"];
       if (enableAnimations) {
         setExiting(true);
-        window.setTimeout(() => {
+        if (exitTimerRef.current !== null) {
+          window.clearTimeout(exitTimerRef.current);
+        }
+        exitTimerRef.current = window.setTimeout(() => {
+          exitTimerRef.current = null;
           onComplete(finalGames);
         }, 340);
       } else {
@@ -664,7 +685,7 @@ export function Onboarding({
                         ? Boolean(probe?.game_detected)
                         : Boolean(probe?.bot_detected);
                       const subtitlePath = isLauncherOnly
-                        ? probe?.game_exe || "Direct launcher & live Eremora profile"
+                        ? probe?.game_exe || meta.tagline
                         : probe?.bot_exe;
                       const spanLastSolo =
                         !hasAutomatedGame &&

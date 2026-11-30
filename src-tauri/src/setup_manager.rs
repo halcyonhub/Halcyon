@@ -2,8 +2,21 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{OnceLock, RwLock};
 
 use crate::runner::{hidden_cmd, AUTOMATION_ROOT, RUNNER_SCRIPT};
+
+static PATHS_CONFIG_CACHE: OnceLock<RwLock<Option<PathsConfig>>> = OnceLock::new();
+static PATHS_CONFIG_GEN: AtomicU64 = AtomicU64::new(1);
+
+fn paths_cache() -> &'static RwLock<Option<PathsConfig>> {
+    PATHS_CONFIG_CACHE.get_or_init(|| RwLock::new(None))
+}
+
+pub fn paths_config_generation() -> u64 {
+    PATHS_CONFIG_GEN.load(Ordering::Acquire)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct GamePathOverride {
@@ -74,6 +87,13 @@ impl Default for PathsConfig {
                 bot_exe: String::new(),
             },
         );
+        games.insert(
+            "WutheringWaves".to_string(),
+            GamePathOverride {
+                game_exe: r"C:\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe".to_string(),
+                bot_exe: String::new(),
+            },
+        );
         Self {
             automation_root: AUTOMATION_ROOT.to_string(),
             runner_script: RUNNER_SCRIPT.to_string(),
@@ -87,14 +107,8 @@ fn paths_config_file() -> PathBuf {
     PathBuf::from(base).join("Halcyon").join("paths.json")
 }
 
-pub fn load_paths_config_sync() -> PathsConfig {
+fn normalize_paths_config(mut parsed: PathsConfig) -> PathsConfig {
     let defaults = PathsConfig::default();
-    let Ok(raw) = fs::read_to_string(paths_config_file()) else {
-        return defaults;
-    };
-    let Ok(mut parsed) = serde_json::from_str::<PathsConfig>(&raw) else {
-        return defaults;
-    };
     if parsed.automation_root.trim().is_empty() {
         parsed.automation_root = defaults.automation_root;
     }
@@ -113,6 +127,29 @@ pub fn load_paths_config_sync() -> PathsConfig {
     parsed
 }
 
+fn read_paths_config_from_disk() -> PathsConfig {
+    let Ok(raw) = fs::read_to_string(paths_config_file()) else {
+        return PathsConfig::default();
+    };
+    let Ok(parsed) = serde_json::from_str::<PathsConfig>(&raw) else {
+        return PathsConfig::default();
+    };
+    normalize_paths_config(parsed)
+}
+
+pub fn load_paths_config_sync() -> PathsConfig {
+    if let Ok(guard) = paths_cache().read() {
+        if let Some(ref cached) = *guard {
+            return cached.clone();
+        }
+    }
+    let loaded = read_paths_config_from_disk();
+    if let Ok(mut guard) = paths_cache().write() {
+        *guard = Some(loaded.clone());
+    }
+    loaded
+}
+
 fn save_paths_config_sync(cfg: &PathsConfig) -> Result<(), String> {
     let path = paths_config_file();
     if let Some(parent) = path.parent() {
@@ -120,7 +157,13 @@ fn save_paths_config_sync(cfg: &PathsConfig) -> Result<(), String> {
     }
     let text = serde_json::to_string_pretty(cfg)
         .map_err(|e| format!("Failed to serialize paths config: {e}"))?;
-    fs::write(path, text).map_err(|e| format!("Failed to write paths.json: {e}"))
+    fs::write(path, text).map_err(|e| format!("Failed to write paths.json: {e}"))?;
+    let normalized = normalize_paths_config(cfg.clone());
+    if let Ok(mut guard) = paths_cache().write() {
+        *guard = Some(normalized);
+    }
+    PATHS_CONFIG_GEN.fetch_add(1, Ordering::AcqRel);
+    Ok(())
 }
 
 fn first_existing_across_drives(rel_candidates: &[&str]) -> Option<String> {
@@ -143,7 +186,7 @@ pub fn save_and_reload_paths_config_sync(config: PathsConfig) -> Result<PathsCon
 pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
     let mut cfg = load_paths_config_sync();
 
-    let game_probes: [(&str, &[&str], &[&str]); 7] = [
+    let game_probes: [(&str, &[&str], &[&str]); 8] = [
         (
             "GenshinImpact",
             &[
@@ -223,6 +266,24 @@ pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
             ],
             &[],
         ),
+        (
+            "WutheringWaves",
+            &[
+                r"Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
+                r"Wuthering Waves\Wuthering Waves Game\Client\Binaries\Win64\Client-Win64-Shipping.exe",
+                r"Wuthering Waves\launcher.exe",
+                r"Program Files\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
+                r"Program Files\Wuthering Waves\launcher.exe",
+                r"Program Files\Epic Games\WutheringWavesj3oWh\Wuthering Waves Game\Wuthering Waves.exe",
+                r"Program Files\Epic Games\WutheringWavesj3oWh\Wuthering Waves Game\Client\Binaries\Win64\Client-Win64-Shipping.exe",
+                r"Games\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
+                r"SteamLibrary\steamapps\common\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
+                r"SteamLibrary\steamapps\common\Wuthering Waves\Wuthering Waves Game\Client\Binaries\Win64\Client-Win64-Shipping.exe",
+                r"Program Files (x86)\Steam\steamapps\common\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
+                r"Steam\steamapps\common\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
+            ],
+            &[],
+        ),
     ];
 
     for (id, g_cands, b_cands) in game_probes {
@@ -264,6 +325,34 @@ pub struct SystemSetupReport {
     pub items: Vec<DependencyItem>,
 }
 
+fn resolve_exe_on_path(program: &str, skip_windows_apps: bool) -> Option<PathBuf> {
+    if program.eq_ignore_ascii_case("pwsh.exe") {
+        for standard in [
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+            r"C:\Program Files (x86)\PowerShell\7\pwsh.exe",
+        ] {
+            let p = PathBuf::from(standard);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        if skip_windows_apps {
+            let lower = dir.to_string_lossy().to_ascii_lowercase();
+            if lower.contains("windowsapps") {
+                continue;
+            }
+        }
+        let cand = dir.join(program);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
 fn check_cmd_version(program: &str, args: &[&str]) -> Option<String> {
     let out = hidden_cmd(program).args(args).output().ok()?;
     if !out.status.success() {
@@ -276,6 +365,12 @@ fn check_cmd_version(program: &str, args: &[&str]) -> Option<String> {
         .find(|l| !l.is_empty())
         .unwrap_or("Installed");
     Some(line.to_string())
+}
+
+fn check_non_stub_cmd_version(program: &str, args: &[&str], skip_windows_apps: bool) -> Option<String> {
+    let resolved = resolve_exe_on_path(program, skip_windows_apps)?;
+    let exe = resolved.to_string_lossy();
+    check_cmd_version(&exe, args)
 }
 
 fn find_7z_path() -> Option<String> {
@@ -292,14 +387,25 @@ fn find_7z_path() -> Option<String> {
 }
 
 pub fn check_system_dependencies_sync() -> SystemSetupReport {
-    let winget_available = check_cmd_version("winget.exe", &["--version"]).is_some();
     let paths = load_paths_config_sync();
-
-    let pwsh_ver = check_cmd_version("pwsh.exe", &["-Version"]);
     let seven_zip = find_7z_path();
-    let git_ver = check_cmd_version("git.exe", &["--version"]);
-    let py_ver = check_cmd_version("python.exe", &["--version"])
-        .or_else(|| check_cmd_version("py.exe", &["--version"]));
+
+    let (winget_available, pwsh_ver, git_ver, py_ver) = std::thread::scope(|s| {
+        let h_winget = s.spawn(|| check_cmd_version("winget.exe", &["--version"]).is_some());
+        let h_pwsh = s.spawn(|| check_non_stub_cmd_version("pwsh.exe", &["-Version"], false));
+        let h_git = s.spawn(|| check_non_stub_cmd_version("git.exe", &["--version"], true));
+        let h_py = s.spawn(|| {
+            check_non_stub_cmd_version("python.exe", &["--version"], true)
+                .or_else(|| check_non_stub_cmd_version("py.exe", &["--version"], true))
+        });
+
+        (
+            h_winget.join().unwrap_or(false),
+            h_pwsh.join().ok().flatten(),
+            h_git.join().ok().flatten(),
+            h_py.join().ok().flatten(),
+        )
+    });
 
     let auto_root = Path::new(&paths.automation_root);
     let runner_ok = Path::new(&paths.runner_script).exists();

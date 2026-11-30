@@ -1,11 +1,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use crate::runner::hidden_cmd;
+use std::sync::{OnceLock, RwLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const YOSTAR_MD5_SALT: &str = "886c085e4a8d30a703367b120dd8353948405ec2";
 const U8_HMAC_KEY: &[u8] = b"91240f70c09a08a6bc72af1a5c8d4670";
@@ -230,12 +229,10 @@ fn load_stored() -> StoredArknights {
 
 fn save_stored(data: &StoredArknights) -> Result<(), String> {
     let path = config_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Could not create config dir: {e}"))?;
-    }
     let text = serde_json::to_string_pretty(data)
         .map_err(|e| format!("Failed to serialize Arknights config: {e}"))?;
-    fs::write(path, text).map_err(|e| format!("Failed to write Arknights config: {e}"))
+    crate::http_client::atomic_write(&path, text.as_bytes())
+        .map_err(|e| format!("Failed to write Arknights config: {e}"))
 }
 
 fn now_unix_secs() -> i64 {
@@ -343,68 +340,26 @@ fn build_yostarplat_auth_header(
 }
 
 /* ===========================
-   HTTP HELPERS (via curl.exe)
+   HTTP HELPERS
 =========================== */
 
 fn http_get_json(url: &str) -> Result<Value, String> {
-    let out = hidden_cmd("curl.exe")
-        .args([
-            "-sS",
-            "--max-time",
-            "15",
-            "-H",
-            &format!("User-Agent: {ARKNIGHTS_UA}"),
-            url,
-        ])
-        .output()
+    let resp = crate::http_client::get(url, &[("User-Agent", ARKNIGHTS_UA)], 15)
         .map_err(|e| format!("Failed to call Arknights endpoint: {e}"))?;
-
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            "Arknights network request failed".to_string()
-        } else {
-            err
-        });
-    }
-    serde_json::from_slice(&out.stdout)
+    serde_json::from_slice(&resp.body)
         .map_err(|e| format!("Invalid JSON from Arknights server: {e}"))
 }
 
 fn http_post_json(url: &str, body_str: &str, extra_headers: &[(&str, &str)]) -> Result<Value, String> {
-    let mut cmd = hidden_cmd("curl.exe");
-    cmd.args([
-        "-sS",
-        "--max-time",
-        "20",
-        "-X",
-        "POST",
-        "-H",
-        "Content-Type: application/json",
-        "-H",
-        "X-Unity-Version: 2017.4.39f1",
-        "-H",
-        &format!("User-Agent: {ARKNIGHTS_UA}"),
-    ]);
-    for (k, v) in extra_headers {
-        cmd.arg("-H").arg(format!("{k}: {v}"));
-    }
-    cmd.args(["--data-raw", body_str, url]);
+    let mut headers: Vec<(&str, &str)> = Vec::with_capacity(3 + extra_headers.len());
+    headers.push(("Content-Type", "application/json"));
+    headers.push(("X-Unity-Version", "2017.4.39f1"));
+    headers.push(("User-Agent", ARKNIGHTS_UA));
+    headers.extend_from_slice(extra_headers);
 
-    let out = cmd
-        .output()
+    let resp = crate::http_client::post_json(url, &headers, body_str, 20)
         .map_err(|e| format!("Failed to reach Arknights server: {e}"))?;
-
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            "Arknights server request failed".to_string()
-        } else {
-            err
-        });
-    }
-
-    serde_json::from_slice(&out.stdout)
+    serde_json::from_slice(&resp.body)
         .map_err(|e| format!("Unexpected response from Arknights server: {e}"))
 }
 
@@ -426,6 +381,7 @@ fn request_yostarplat(server: &str, endpoint: &str, body: &Value, device_id: &st
     Ok(resp)
 }
 
+#[derive(Clone)]
 struct ServerDomains {
     gs: String,
     u8: String,
@@ -433,7 +389,31 @@ struct ServerDomains {
     client_version: String,
 }
 
-fn load_server_domains(server: &str) -> Result<ServerDomains, String> {
+const SERVER_DOMAINS_TTL_SECS: u64 = 6 * 3600;
+static SERVER_DOMAINS_CACHE: OnceLock<RwLock<HashMap<String, (Instant, ServerDomains)>>> =
+    OnceLock::new();
+
+fn server_domains_cache() -> &'static RwLock<HashMap<String, (Instant, ServerDomains)>> {
+    SERVER_DOMAINS_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn invalidate_server_domains(server: &str) {
+    if let Ok(mut guard) = server_domains_cache().write() {
+        guard.remove(server);
+    }
+}
+
+fn load_server_domains(server: &str, force_refresh: bool) -> Result<(ServerDomains, bool), String> {
+    if !force_refresh {
+        if let Ok(guard) = server_domains_cache().read() {
+            if let Some((at, domains)) = guard.get(server) {
+                if at.elapsed().as_secs() < SERVER_DOMAINS_TTL_SECS {
+                    return Ok((domains.clone(), true));
+                }
+            }
+        }
+    }
+
     let raw = http_get_json(network_config_url(server))?;
     let content_str = raw
         .get("content")
@@ -480,25 +460,22 @@ fn load_server_domains(server: &str) -> Result<ServerDomains, String> {
         .ok_or_else(|| "Missing clientVersion".to_string())?
         .to_string();
 
-    Ok(ServerDomains {
+    let domains = ServerDomains {
         gs,
         u8,
         res_version,
         client_version,
-    })
+    };
+
+    if let Ok(mut guard) = server_domains_cache().write() {
+        guard.insert(server.to_string(), (Instant::now(), domains.clone()));
+    }
+
+    Ok((domains, false))
 }
 
 fn is_arknights_running_locally() -> bool {
-    let out = hidden_cmd("tasklist.exe")
-        .args(["/FI", "IMAGENAME eq Arknights.exe", "/NH"])
-        .output();
-    if let Ok(o) = out {
-        let text = String::from_utf8_lossy(&o.stdout).to_ascii_lowercase();
-        if text.contains("arknights.exe") {
-            return true;
-        }
-    }
-    false
+    crate::game_tracker::is_process_running("Arknights.exe")
 }
 
 fn project_ap(base_ap: i64, max_ap: i64, last_add: i64, now: i64) -> (i64, i64) {
@@ -531,9 +508,18 @@ fn json_i64(val: Option<&Value>) -> i64 {
     }
 }
 
-fn sync_live_account(stored: &StoredArknights) -> Result<(ArknightsAccount, ArknightsNote), String> {
+fn sync_live_account(
+    stored: &StoredArknights,
+) -> Result<
+    (
+        ArknightsAccount,
+        ArknightsNote,
+        Option<crate::skport_nikke_profile::ArknightsProfile>,
+    ),
+    String,
+> {
     let server = normalize_server(Some(&stored.server));
-    let domains = load_server_domains(server)?;
+    let (mut domains, from_cache) = load_server_domains(server, false)?;
 
     // 1. Exchange Yostar (channel_uid, token) -> (ak_uid, u8_token)
     let extension = format!(
@@ -587,23 +573,39 @@ fn sync_live_account(stored: &StoredArknights) -> Result<(ArknightsAccount, Arkn
         .ok_or_else(|| "Missing u8 token from Arknights auth server".to_string())?
         .to_string();
 
-    // 2. Account login -> session secret
-    let login_body = json!({
-        "platform": 1,
-        "networkVersion": "1",
-        "assetsVersion": domains.res_version,
-        "clientVersion": domains.client_version,
-        "token": u8_token,
-        "uid": ak_uid,
-        "deviceId": stored.device_id,
-        "deviceId2": stored.device_id2,
-        "deviceId3": stored.device_id3,
-    });
-    let login_resp = http_post_json(
-        &format!("{}/account/login", domains.gs),
-        &login_body.to_string(),
-        &[("secret", ""), ("seqnum", "1"), ("uid", &ak_uid)],
-    )?;
+    // 2. Account login -> session secret (if cached domains are stale on version mismatch, invalidate and retry once)
+    let attempt_login = |dom: &ServerDomains| -> Result<Value, String> {
+        let login_body = json!({
+            "platform": 1,
+            "networkVersion": "1",
+            "assetsVersion": dom.res_version,
+            "clientVersion": dom.client_version,
+            "token": u8_token,
+            "uid": ak_uid,
+            "deviceId": stored.device_id,
+            "deviceId2": stored.device_id2,
+            "deviceId3": stored.device_id3,
+        });
+        http_post_json(
+            &format!("{}/account/login", dom.gs),
+            &login_body.to_string(),
+            &[("secret", ""), ("seqnum", "1"), ("uid", &ak_uid)],
+        )
+    };
+
+    let mut login_resp = attempt_login(&domains)?;
+    let has_secret = login_resp
+        .get("secret")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.is_empty());
+    if !has_secret && from_cache {
+        invalidate_server_domains(server);
+        if let Ok((fresh_domains, _)) = load_server_domains(server, true) {
+            domains = fresh_domains;
+            login_resp = attempt_login(&domains)?;
+        }
+    }
+
     let secret = login_resp
         .get("secret")
         .and_then(|v| v.as_str())
@@ -767,18 +769,19 @@ fn sync_live_account(stored: &StoredArknights) -> Result<(ArknightsAccount, Arkn
     };
 
     // Also extract and persist rich ArknightsProfile from the exact same syncData response
-    if let Some(prof) = crate::skport_nikke_profile::parse_arknights_profile(
+    let profile = crate::skport_nikke_profile::parse_arknights_profile(
         &sync_resp,
         server_display_name(server),
         &note.uid,
-    ) {
+    );
+    if let Some(ref prof) = profile {
         crate::skport_nikke_profile::save_arknights_profile_cache(
-            &prof,
+            prof,
             &crate::runner::now_iso_like(),
         );
     }
 
-    Ok((account, note))
+    Ok((account, note, profile))
 }
 
 pub(crate) fn fetch_arknights_stamina_sync() -> Result<(i32, i32, String), String> {
@@ -798,7 +801,7 @@ pub(crate) fn fetch_arknights_stamina_sync() -> Result<(i32, i32, String), Strin
         }
         return Err("Arknights is open and no cached Sanity snapshot is available yet.".to_string());
     }
-    let (account, note) = sync_live_account(&stored)?;
+    let (account, note, _) = sync_live_account(&stored)?;
     stored.account = Some(account);
     stored.cached_note = Some(note.clone());
     stored.cached_at = crate::runner::now_iso_like();
@@ -913,7 +916,7 @@ pub fn verify_arknights_email_code_sync(
 
     // Fetch live profile right away (unless game is currently open)
     if !is_arknights_running_locally() {
-        if let Ok((account, note)) = sync_live_account(&stored) {
+        if let Ok((account, note, _)) = sync_live_account(&stored) {
             stored.account = Some(account);
             stored.cached_note = Some(note);
             stored.cached_at = crate::runner::now_iso_like();
@@ -944,7 +947,7 @@ pub fn save_arknights_token_sync(
     stored.token = tok;
     ensure_device_ids(&mut stored);
 
-    let (account, note) = sync_live_account(&stored)?;
+    let (account, note, _) = sync_live_account(&stored)?;
     stored.account = Some(account.clone());
     stored.cached_note = Some(note);
     stored.cached_at = crate::runner::now_iso_like();
@@ -1012,7 +1015,7 @@ pub fn fetch_arknights_notes_sync() -> ArknightsNotesResponse {
     }
 
     match sync_live_account(&stored) {
-        Ok((account, note)) => {
+        Ok((account, note, _)) => {
             let now_str = crate::runner::now_iso_like();
             stored.account = Some(account);
             stored.cached_note = Some(note.clone());
@@ -1072,16 +1075,16 @@ pub fn fetch_arknights_profile_sync() -> crate::skport_nikke_profile::ArknightsP
     }
 
     match sync_live_account(&stored) {
-        Ok((account, note)) => {
+        Ok((account, note, profile)) => {
             let now_str = crate::runner::now_iso_like();
             stored.account = Some(account);
             stored.cached_note = Some(note);
             stored.cached_at = now_str.clone();
             let _ = save_stored(&stored);
-            if let Some((fetched_at, profile)) = load_arknights_profile_cache() {
+            if let Some(profile) = profile {
                 return ArknightsProfileResponse {
                     connected: true,
-                    fetched_at,
+                    fetched_at: now_str,
                     profile: Some(profile),
                     error: None,
                 };

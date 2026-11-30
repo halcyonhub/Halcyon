@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { Disc3, ExternalLink, Loader2, RefreshCw, Search } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Disc3, ExternalLink, Loader2, RefreshCw, Search } from "../icons";
 import { cn } from "../../lib/utils";
 import {
   classifyCritStat,
@@ -39,6 +39,40 @@ import {
 const ZZZ_ATTRS = ["All", "Physical", "Fire", "Ice", "Electric", "Ether"] as const;
 const CORE_LETTERS = ["A", "B", "C", "D", "E", "F"] as const;
 const ZZZ_SKILL_ORDER: readonly string[] = ["Basic", "Special", "Dodge", "Chain", "Assist"];
+
+const ZZZ_PORTRAIT_DEFAULT_FOCAL = "50% 8%";
+/**
+ * Empirically audited `object-position` overrides for ZZZ 684×356 (1.92:1)
+ * wide portrait banners cropped into vertical cards & hero bays. Keeps faces
+ * dead-center for asymmetric compositions (e.g. Aria, Nangong Yu, Rina, Norma).
+ */
+const ZZZ_PORTRAIT_FOCAL_OVERRIDES: Record<number, string> = {
+  1021: "56% 8%", // Nekomata
+  1031: "52% 8%", // Nicole
+  1041: "41% 8%", // Soldier 11
+  1081: "54% 8%", // Billy
+  1091: "43% 8%", // Miyabi
+  1101: "54% 8%", // Koleda
+  1151: "43% 8%", // Lucy
+  1161: "54% 8%", // Lighter
+  1201: "46% 8%", // Harumasa
+  1211: "71% 8%", // Rina
+  1221: "59% 8%", // Yanagi
+  1301: "45% 8%", // Orphie & Magus
+  1341: "38% 8%", // Zhao
+  1361: "45% 8%", // Trigger
+  1431: "46% 8%", // Ye Shunguang
+  1451: "56% 8%", // Lucia
+  1491: "45% 8%", // Sunna
+  1501: "18% 8%", // Aria
+  1511: "84% 8%", // Nangong Yu
+  1561: "56% 8%", // Velina
+  1571: "37% 8%", // Norma
+};
+
+function getZzzPortraitFocal(id: number): string {
+  return ZZZ_PORTRAIT_FOCAL_OVERRIDES[id] ?? ZZZ_PORTRAIT_DEFAULT_FOCAL;
+}
 
 function isZeroStatValue(raw: string): boolean {
   const trimmed = raw.trim();
@@ -283,6 +317,7 @@ export function ZzzProfileView({
   const [cyclePeriod, setCyclePeriod] = useState<"current" | "previous">("current");
   const [attrFilter, setAttrFilter] = useState<string>("All");
   const [rosterSearch, setRosterSearch] = useState("");
+  const [visibleRosterCount, setVisibleRosterCount] = useState(36);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loadedDetails, setLoadedDetails] = useState<Record<number, HoyoCharacter>>({});
   const [loadingDetailId, setLoadingDetailId] = useState<number | null>(null);
@@ -323,6 +358,15 @@ export function ZzzProfileView({
       return true;
     });
   }, [allAgents, attrFilter, rosterSearch]);
+
+  useEffect(() => {
+    setVisibleRosterCount(36);
+  }, [attrFilter, rosterSearch]);
+
+  const visibleRoster = useMemo(
+    () => filteredRoster.slice(0, visibleRosterCount),
+    [filteredRoster, visibleRosterCount]
+  );
 
   const selectedAgent =
     selectedId !== null
@@ -555,6 +599,9 @@ export function ZzzProfileView({
                 <div
                   aria-hidden="true"
                   className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+                  style={{
+                    backgroundPosition: `${(selectedAgent.id * 73) % 240}px ${(selectedAgent.id * 131) % 240}px`,
+                  }}
                 />
                 <span
                   aria-hidden="true"
@@ -566,7 +613,7 @@ export function ZzzProfileView({
                   fallbackSrc={selectedAgent.icon_url}
                   alt={selectedAgent.name}
                   variant="bust"
-                  focalPosition="50% 8%"
+                  focalPosition={getZzzPortraitFocal(selectedAgent.id)}
                   scrim={false}
                   accentColor={selectedPalette.bright}
                   className="!absolute inset-0 z-10 h-full w-full !bg-transparent"
@@ -1466,6 +1513,9 @@ export function ZzzProfileView({
                             <div
                               aria-hidden="true"
                               className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+                              style={{
+                                backgroundPosition: `${(agent.id * 73) % 240}px ${(agent.id * 131) % 240}px`,
+                              }}
                             />
                             <span
                               aria-hidden="true"
@@ -1477,7 +1527,7 @@ export function ZzzProfileView({
                               fallbackSrc={agent.icon_url}
                               alt={agent.name}
                               variant="bust"
-                              focalPosition="50% 8%"
+                              focalPosition={getZzzPortraitFocal(agent.id)}
                               scrim={false}
                               accentColor={pal.bright}
                               hoverScale
@@ -1488,7 +1538,7 @@ export function ZzzProfileView({
                             </span>
                             {isSelected && (
                               <span
-                                className="font-mono-tech pointer-events-none absolute bottom-2 left-2 z-20 rounded bg-[#131215]/88 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.04em] backdrop-blur-[2px]"
+                                className="font-mono-tech pointer-events-none absolute bottom-2 left-2 z-20 rounded bg-[#131215]/90 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.04em]"
                                 style={{
                                   color: pal.bright,
                                   boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${pal.bright} 42%, transparent)`,
@@ -1642,8 +1692,9 @@ export function ZzzProfileView({
             {renderAgentInspector()}
 
             {filteredRoster.length > 0 ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
-                {filteredRoster.map((ag) => {
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
+                  {visibleRoster.map((ag) => {
                   const attrLabel = ag.sub_element || ag.element;
                   const pal = getZzzAttributePalette(attrLabel);
                   const isSelected = selectedId === ag.id;
@@ -1665,7 +1716,10 @@ export function ZzzProfileView({
                       >
                         <div
                           aria-hidden="true"
-                          className="chrome-dither pointer-events-none absolute inset-0 opacity-30"
+                          className="chrome-dither pointer-events-none absolute inset-0 opacity-35"
+                          style={{
+                            backgroundPosition: `${(ag.id * 73) % 240}px ${(ag.id * 131) % 240}px`,
+                          }}
                         />
                         <span
                           aria-hidden="true"
@@ -1677,7 +1731,7 @@ export function ZzzProfileView({
                           fallbackSrc={ag.icon_url}
                           alt={ag.name}
                           variant="bust"
-                          focalPosition="50% 8%"
+                          focalPosition={getZzzPortraitFocal(ag.id)}
                           scrim={false}
                           accentColor={pal.bright}
                           hoverScale
@@ -1686,7 +1740,7 @@ export function ZzzProfileView({
 
                         <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1">
                           <ZzzRankStamp isSRank={isSRank} />
-                          <span className="font-mono-tech tabular-nums-ui rounded-[5px] bg-[#131215]/78 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#ece7df] ring-1 ring-white/10 backdrop-blur-[2px]">
+                          <span className="font-mono-tech tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#ece7df] ring-1 ring-white/10">
                             Lv. {ag.level}
                           </span>
                         </div>
@@ -1724,6 +1778,30 @@ export function ZzzProfileView({
                     </button>
                   );
                 })}
+                </div>
+                {filteredRoster.length > visibleRoster.length && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="tabular-nums-ui text-[11px] text-[var(--text-muted)]">
+                      Showing {visibleRoster.length} of {filteredRoster.length} agents
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleRosterCount((c) => c + 36)}
+                        className="btn-press rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
+                      >
+                        Show {Math.min(36, filteredRoster.length - visibleRoster.length)} more
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVisibleRosterCount(filteredRoster.length)}
+                        className="btn-press rounded-lg px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                      >
+                        Show all ({filteredRoster.length})
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="surface-strip flex items-center justify-between rounded-xl px-4 py-5 text-[12px] text-[var(--text-muted)]">

@@ -8,7 +8,7 @@ import {
   PanelLeftOpen,
   ArrowLeft,
   ArrowRight,
-} from "lucide-react";
+} from "./icons";
 import { isTauriEnv } from "../lib/tauri";
 import { ThinkingOrb } from "./ThinkingOrb";
 import { HalcyonLogo } from "./HalcyonLogo";
