@@ -437,7 +437,16 @@ fn exe_names_for_games() -> Vec<(String, Vec<String>)> {
                     let is_generic_launcher =
                         *id == "WutheringWaves" && lower == "launcher.exe";
                     if lower.ends_with(".exe") && !is_generic_launcher && !names.contains(&lower) {
-                        names.push(lower);
+                        names.push(lower.clone());
+                    }
+                    if *id == "FateGrandOrder"
+                        && (lower == "mumunxmain.exe" || lower == "mumunxdevice.exe")
+                    {
+                        for mumu_exe in ["mumunxmain.exe", "mumunxdevice.exe"] {
+                            if !names.iter().any(|n| n == mumu_exe) {
+                                names.push(mumu_exe.to_string());
+                            }
+                        }
                     }
                 }
             }
@@ -461,7 +470,16 @@ fn build_utf16_exe_targets() -> Vec<(&'static str, Vec<Vec<u16>>)> {
                     let is_generic_launcher =
                         *id == "WutheringWaves" && lower == "launcher.exe";
                     if lower.ends_with(".exe") && !is_generic_launcher && !names.contains(&lower) {
-                        names.push(lower);
+                        names.push(lower.clone());
+                    }
+                    if *id == "FateGrandOrder"
+                        && (lower == "mumunxmain.exe" || lower == "mumunxdevice.exe")
+                    {
+                        for mumu_exe in ["mumunxmain.exe", "mumunxdevice.exe"] {
+                            if !names.iter().any(|n| n == mumu_exe) {
+                                names.push(mumu_exe.to_string());
+                            }
+                        }
                     }
                 }
             }

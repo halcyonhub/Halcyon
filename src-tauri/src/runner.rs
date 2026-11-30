@@ -634,6 +634,11 @@ pub fn scan_environment_sync() -> EnvironmentScan {
                     }
                 }
             }
+            if id == "FateGrandOrder" && !Path::new(&game_exe).exists() {
+                if let Some(found) = crate::setup_manager::detect_fgo_emulator_exe() {
+                    game_exe = found;
+                }
+            }
             let custom_bot = override_entry
                 .map(|o| o.bot_exe.trim())
                 .filter(|s| !s.is_empty());
@@ -2989,17 +2994,22 @@ pub fn launch_game_sync(game: String) -> Result<String, String> {
     if !is_external_launcher {
         if let Ok(settings) = crate::game_registry::get_full_game_settings_sync(&game) {
             if settings.available {
-                if settings.display_mode == "borderless" {
-                    args.push("-popupwindow".to_string());
-                } else if settings.display_mode == "fullscreen" {
-                    args.push("-window-mode".to_string());
-                    args.push("exclusive".to_string());
-                }
-                if settings.use_custom_resolution && settings.width >= 640 && settings.height >= 480 {
-                    args.push("-screen-width".to_string());
-                    args.push(settings.width.to_string());
-                    args.push("-screen-height".to_string());
-                    args.push(settings.height.to_string());
+                if !matches!(game.as_str(), "FateGrandOrder" | "WutheringWaves") {
+                    if settings.display_mode == "borderless" {
+                        args.push("-popupwindow".to_string());
+                    } else if settings.display_mode == "fullscreen" {
+                        args.push("-window-mode".to_string());
+                        args.push("exclusive".to_string());
+                    }
+                    if settings.use_custom_resolution
+                        && settings.width >= 640
+                        && settings.height >= 480
+                    {
+                        args.push("-screen-width".to_string());
+                        args.push(settings.width.to_string());
+                        args.push("-screen-height".to_string());
+                        args.push(settings.height.to_string());
+                    }
                 }
                 if settings.use_custom_args && !settings.custom_args.trim().is_empty() {
                     args.extend(split_cli_args(&settings.custom_args));

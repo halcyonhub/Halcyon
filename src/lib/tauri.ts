@@ -1347,7 +1347,7 @@ export const DISCORD_RPC_APPS = {
   Nikke: "1576647666266407192",
   Morimens: "1576647725943103670",
   WutheringWaves: "1576862742328119398",
-  FateGrandOrder: "1575574401481445406",
+  FateGrandOrder: "1577000803477233765",
 } as const;
 
 export const DISCORD_RPC_HALCYON_ICON =

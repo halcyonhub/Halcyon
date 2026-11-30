@@ -175,7 +175,7 @@ fn save_paths_config_sync(cfg: &PathsConfig) -> Result<(), String> {
 }
 
 fn first_existing_across_drives(rel_candidates: &[&str]) -> Option<String> {
-    for drive in ["C:", "D:", "E:", "F:"] {
+    for drive in ["C:", "D:", "E:", "F:", "G:"] {
         for rel in rel_candidates {
             let full = format!(r"{drive}\{rel}");
             if Path::new(&full).exists() {
@@ -183,6 +183,81 @@ fn first_existing_across_drives(rel_candidates: &[&str]) -> Option<String> {
             }
         }
     }
+    None
+}
+
+pub(crate) const FGO_EMULATOR_CANDIDATES: &[&str] = &[
+    // MuMuPlayer 12 NX (v5) — primary main launcher first, then device shell
+    r"Program Files\Netease\MuMuPlayerGlobal-12.0\nx_main\MuMuNxMain.exe",
+    r"Program Files\Netease\MuMuPlayer-12.0\nx_main\MuMuNxMain.exe",
+    r"Program Files\Netease\MuMu Player 12\nx_main\MuMuNxMain.exe",
+    r"Netease\MuMuPlayerGlobal-12.0\nx_main\MuMuNxMain.exe",
+    r"Netease\MuMuPlayer-12.0\nx_main\MuMuNxMain.exe",
+    r"Program Files\Netease\MuMuPlayerGlobal-12.0\nx_device\12.0\shell\MuMuNxDevice.exe",
+    r"Program Files\Netease\MuMuPlayer-12.0\nx_device\12.0\shell\MuMuNxDevice.exe",
+    r"Program Files\Netease\MuMuPlayerGlobal-12.0\nx_device\15.0\shell\MuMuNxDevice.exe",
+    r"Program Files\Netease\MuMuPlayer-12.0\nx_device\15.0\shell\MuMuNxDevice.exe",
+    // MuMuPlayer 12 (v4)
+    r"Program Files\Netease\MuMuPlayerGlobal-12.0\shell\MuMuPlayer.exe",
+    r"Program Files\Netease\MuMuPlayer-12.0\shell\MuMuPlayer.exe",
+    r"Program Files\Netease\MuMu Player 12\shell\MuMuPlayer.exe",
+    r"Netease\MuMuPlayerGlobal-12.0\shell\MuMuPlayer.exe",
+    r"Netease\MuMuPlayer-12.0\shell\MuMuPlayer.exe",
+    // BlueStacks / LDPlayer / Nox
+    r"Program Files\BlueStacks_nxt\HD-Player.exe",
+    r"LDPlayer\LDPlayer9\dnplayer.exe",
+    r"Program Files\LDPlayer\LDPlayer9\dnplayer.exe",
+    r"LDPlayer\LDPlayer4.0\dnplayer.exe",
+    r"Program Files (x86)\Nox\bin\Nox.exe",
+    r"Program Files\Nox\bin\Nox.exe",
+];
+
+pub(crate) fn detect_fgo_emulator_exe() -> Option<String> {
+    if let Some(found) = first_existing_across_drives(FGO_EMULATOR_CANDIDATES) {
+        return Some(found);
+    }
+
+    // Fallback: inspect MaaFgo's mxu-MaaFgo.json ADB path if installed in a custom directory
+    let mxu_path = PathBuf::from(AUTOMATION_ROOT)
+        .join("bots")
+        .join("MaaFgo")
+        .join("config")
+        .join("mxu-MaaFgo.json");
+    if let Ok(raw) = fs::read_to_string(&mxu_path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(instances) = val.get("instances").and_then(|v| v.as_array()) {
+                for inst in instances {
+                    let adb = inst
+                        .pointer("/controller/adb/adb_path")
+                        .or_else(|| inst.pointer("/adb_path"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if adb.trim().is_empty() {
+                        continue;
+                    }
+                    let mut cur = Path::new(adb).parent();
+                    for _ in 0..4 {
+                        let Some(dir) = cur else { break };
+                        for rel in [
+                            r"nx_main\MuMuNxMain.exe",
+                            r"shell\MuMuPlayer.exe",
+                            r"MuMuNxMain.exe",
+                            r"MuMuPlayer.exe",
+                            r"dnplayer.exe",
+                            r"HD-Player.exe",
+                        ] {
+                            let cand = dir.join(rel);
+                            if cand.is_file() {
+                                return Some(cand.to_string_lossy().to_string());
+                            }
+                        }
+                        cur = dir.parent();
+                    }
+                }
+            }
+        }
+    }
+
     None
 }
 
@@ -294,13 +369,7 @@ pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
         ),
         (
             "FateGrandOrder",
-            &[
-                r"Program Files\Netease\MuMuPlayerGlobal-12.0\shell\MuMuPlayer.exe",
-                r"Program Files\Netease\MuMuPlayer-12.0\shell\MuMuPlayer.exe",
-                r"Program Files\Netease\MuMu Player 12\shell\MuMuPlayer.exe",
-                r"Program Files\BlueStacks_nxt\HD-Player.exe",
-                r"LDPlayer\LDPlayer9\dnplayer.exe",
-            ],
+            FGO_EMULATOR_CANDIDATES,
             &[
                 r"Automation\bots\MaaFgo\MaaFgo.exe",
                 r"Automation\bots\MaaFgo\mxu.exe",
@@ -313,7 +382,12 @@ pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
     for (id, g_cands, b_cands) in game_probes {
         let entry = cfg.games.entry(id.to_string()).or_default();
         if !Path::new(&entry.game_exe).exists() {
-            if let Some(found) = first_existing_across_drives(g_cands) {
+            let detected = if id == "FateGrandOrder" {
+                detect_fgo_emulator_exe()
+            } else {
+                first_existing_across_drives(g_cands)
+            };
+            if let Some(found) = detected {
                 entry.game_exe = found;
             }
         }

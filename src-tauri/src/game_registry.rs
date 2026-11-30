@@ -869,6 +869,87 @@ fn save_morimens_cfg(s: &FullGameSettings, w: i32, h: i32) -> Result<(), String>
 
 #[cfg(windows)]
 pub fn get_full_game_settings_sync(game: &str) -> Result<FullGameSettings, String> {
+    if matches!(game, "WutheringWaves" | "FateGrandOrder") {
+        let args_file = halcyon_custom_args_path(game);
+        let mut use_custom_args = false;
+        let mut custom_args = String::new();
+        let mut boost_game_priority = false;
+        let mut width = 1920;
+        let mut height = 1080;
+        let mut display_mode = "borderless".to_string();
+        let mut use_custom_resolution = false;
+        if let Ok(raw) = fs::read_to_string(&args_file) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                use_custom_args = v
+                    .get("use_custom_args")
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(false);
+                custom_args = v
+                    .get("custom_args")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                boost_game_priority = v
+                    .get("boost_game_priority")
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(false);
+                if let Some(w) = v.get("width").and_then(|x| x.as_i64()) {
+                    width = w as i32;
+                }
+                if let Some(h) = v.get("height").and_then(|x| x.as_i64()) {
+                    height = h as i32;
+                }
+                if let Some(dm) = v.get("display_mode").and_then(|x| x.as_str()) {
+                    if !dm.is_empty() {
+                        display_mode = dm.to_string();
+                    }
+                }
+                use_custom_resolution = v
+                    .get("use_custom_resolution")
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(false);
+            }
+        }
+        let note = Some(if game == "FateGrandOrder" {
+            "Fate/Grand Order runs on Android emulators (such as MuMuPlayer 12), so it has no Windows Registry graphics, audio, or language settings. Configure your emulator executable in Settings → Games & Paths, and optionally set launch flags or priority boost here."
+                .to_string()
+        } else {
+            "Wuthering Waves stores in-game graphics and audio presets inside its Unreal Engine config. Custom launch flags (such as -dx11, -dx12, or -windowed) and process priority boost configured here are applied whenever you launch via Halcyon's Play button."
+                .to_string()
+        });
+        return Ok(FullGameSettings {
+            game: game.to_string(),
+            available: true,
+            registry_path: args_file.to_string_lossy().to_string(),
+            note,
+            width,
+            height,
+            display_mode,
+            use_custom_resolution,
+            use_resizable_window: false,
+            vsync: false,
+            fps: 60,
+            boost_game_priority,
+            enable_hdr: false,
+            master_volume: 10,
+            bgm_volume: 10,
+            sfx_volume: 10,
+            voice_volume: 10,
+            full_dynamic_range: true,
+            use_surround_sound: false,
+            mute_when_minimized: false,
+            text_language: "en".to_string(),
+            audio_language: "en".to_string(),
+            use_custom_args,
+            custom_args,
+            genshin_graphics: None,
+            hoyo_model_graphics: None,
+            endfield_graphics: None,
+            arknights_graphics: None,
+            morimens_graphics: None,
+        });
+    }
+
     let subkey = subkey_for_game(game)?;
     let full_reg = format!("HKCU\\{subkey}");
 
@@ -1486,6 +1567,28 @@ pub fn get_full_game_settings_sync(game: &str) -> Result<FullGameSettings, Strin
 
 #[cfg(windows)]
 pub fn save_full_game_settings_sync(s: FullGameSettings) -> Result<(), String> {
+    if matches!(s.game.as_str(), "WutheringWaves" | "FateGrandOrder") {
+        let args_file = halcyon_custom_args_path(&s.game);
+        if let Some(parent) = args_file.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create settings dir: {e}"))?;
+        }
+        let payload = json!({
+            "use_custom_args": s.use_custom_args,
+            "custom_args": s.custom_args.trim(),
+            "boost_game_priority": s.boost_game_priority,
+            "width": s.width.clamp(640, 7680),
+            "height": s.height.clamp(480, 4320),
+            "display_mode": s.display_mode,
+            "use_custom_resolution": s.use_custom_resolution,
+        });
+        let text = serde_json::to_string_pretty(&payload)
+            .map_err(|e| format!("Failed to serialize {} settings: {e}", s.game))?;
+        fs::write(&args_file, text)
+            .map_err(|e| format!("Failed to save {} settings: {e}", s.game))?;
+        return Ok(());
+    }
+
     let subkey = subkey_for_game(&s.game)?;
     let reg = win_reg::RegKey::open_write(subkey)?;
 
@@ -1992,7 +2095,17 @@ mod tests {
 
     #[test]
     fn test_read_installed_games_settings_smoke() {
-        for g in ["GenshinImpact", "StarRail", "ZenlessZoneZero", "Endfield", "Arknights", "Nikke", "Morimens"] {
+        for g in [
+            "GenshinImpact",
+            "StarRail",
+            "ZenlessZoneZero",
+            "Endfield",
+            "Arknights",
+            "Nikke",
+            "Morimens",
+            "WutheringWaves",
+            "FateGrandOrder",
+        ] {
             let res = get_full_game_settings_sync(g);
             assert!(res.is_ok(), "Failed to read settings for {g}: {:?}", res);
         }
