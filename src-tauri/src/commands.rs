@@ -195,6 +195,28 @@ pub async fn check_halcyon_update() -> HalcyonUpdateInfo {
         })
 }
 
+#[tauri::command]
+pub async fn install_halcyon_update(
+    app: tauri::AppHandle,
+    core: State<'_, CoreServices>,
+) -> Result<String, String> {
+    let sink = core.events.clone();
+    let msg = tauri::async_runtime::spawn_blocking(move || {
+        runner::install_halcyon_update_sync(Some(&sink))
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))??;
+
+    // Allow the IPC response and toast to settle before exiting so NSIS can cleanly replace halcyon.exe.
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(750));
+        app_handle.exit(0);
+    });
+
+    Ok(msg)
+}
+
 /* ===========================
    BOT CONFIG & AUTOSTART
 =========================== */

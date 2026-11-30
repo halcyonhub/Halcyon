@@ -21,6 +21,7 @@ import { SegmentedControl } from "./SegmentedControl";
 import { InlineActivityBar, runTrackedActivity } from "../lib/activityToast";
 import { useLiveSecondClock } from "../lib/liveStores";
 import {
+  installHalcyonUpdate,
   isTauriEnv,
   launchBotUpdater,
   readScreenshotBase64,
@@ -1045,6 +1046,7 @@ export function UpdatesView({
   const [showOriginal, setShowOriginal] = useState<Record<string, boolean>>({});
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [updatingBot, setUpdatingBot] = useState<Record<string, boolean>>({});
+  const [updatingHalcyon, setUpdatingHalcyon] = useState(false);
 
   const toggleOriginal = (id: string) => {
     setShowOriginal((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -1072,6 +1074,24 @@ export function UpdatesView({
       window.open(url, "_blank", "noopener,noreferrer");
     }
   }, []);
+
+  const handleInstallHalcyonUpdate = async () => {
+    if (updatingHalcyon) return;
+    setUpdatingHalcyon(true);
+    try {
+      await runTrackedActivity({
+        key: "halcyon:self-update",
+        title: "Updating Halcyon",
+        initialMessage: "Fetching latest release from GitHub…",
+        accent: "#d6b46a",
+        run: () => installHalcyonUpdate(),
+      });
+    } catch {
+      // Error toast already shown by runTrackedActivity
+    } finally {
+      setUpdatingHalcyon(false);
+    }
+  };
 
   const handleRunUpdater = async (bot: BotUpdateInfo) => {
     if (updatingBot[bot.id]) return;
@@ -1376,6 +1396,26 @@ export function UpdatesView({
                       Up to date
                     </span>
                   )}
+                  {halcyonUpdate?.update_available && (
+                    <button
+                      type="button"
+                      disabled={updatingHalcyon}
+                      onClick={handleInstallHalcyonUpdate}
+                      className="btn-press btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-60"
+                    >
+                      {updatingHalcyon ? (
+                        <>
+                          <ThinkingOrb variant="braille" color="currentColor" />
+                          <span>Updating...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Download className="h-3 w-3" />
+                          <span>Update</span>
+                        </>
+                      )}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() =>
@@ -1383,11 +1423,18 @@ export function UpdatesView({
                     }
                     className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                   >
-                    <span>{halcyonUpdate?.update_available ? "Download" : "Release"}</span>
+                    <span>Release</span>
                     <ExternalLink className="h-3 w-3" />
                   </button>
                 </div>
               </div>
+
+              {updatingHalcyon && (
+                <InlineActivityBar
+                  activityKey="halcyon:self-update"
+                  className="px-4 pb-3"
+                />
+              )}
 
               {halcyonExpanded && (
                 <div className="border-t border-[var(--border-subtle)] px-4 pb-4 pt-3">

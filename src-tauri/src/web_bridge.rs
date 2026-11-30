@@ -66,6 +66,7 @@ use crate::routines::{
 };
 use crate::runner::{
     capture_desktop_screen_base64_sync, check_bot_updates_sync, check_halcyon_update_sync,
+    install_halcyon_update_sync,
     cleanup_processes_sync, get_run_history_sync, get_runner_status_sync, get_schedule_sync,
     launch_bot_updater_sync, launch_game_sync, list_screenshots_sync, open_automation_folder_sync,
     read_bot_log_sync, read_run_log_sync, read_screenshot_base64_sync, scan_environment_sync,
@@ -496,6 +497,7 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         }
         "check_bot_updates" => val_json(check_bot_updates_sync()),
         "check_halcyon_update" => val_json(check_halcyon_update_sync()),
+        "install_halcyon_update" => to_json(install_halcyon_update_sync(Some(&ctx.core.events))),
         "get_runner_status" => val_json(get_runner_status_sync(&ctx.core.runner)),
         "run_dailies" => {
             let game = req_str(&args, &["game"])?;

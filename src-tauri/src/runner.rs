@@ -3596,3 +3596,174 @@ pub fn check_halcyon_update_sync() -> HalcyonUpdateInfo {
         error: None,
     }
 }
+
+pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String, String> {
+    const KEY: &str = "halcyon:self-update";
+    const TITLE: &str = "Updating Halcyon";
+
+    emit_progress(
+        events,
+        KEY,
+        TITLE,
+        "resolving",
+        "Fetching latest Halcyon release from GitHub...",
+        None,
+        0,
+        None,
+        0,
+    );
+
+    let json = fetch_halcyon_release_json()
+        .ok_or_else(|| "Could not reach GitHub Releases to download the latest Halcyon installer.".to_string())?;
+
+    let tag = json
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Latest GitHub release is missing a version tag.".to_string())?;
+    let latest = tag.trim_start_matches(['v', 'V']).to_string();
+
+    // Prefer the NSIS x64-setup.exe asset directly from the GitHub release payload.
+    let asset_url = json
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .and_then(|assets| {
+            assets
+                .iter()
+                .find(|a| {
+                    a.get("name")
+                        .and_then(|n| n.as_str())
+                        .map(|n| n.to_ascii_lowercase().ends_with("x64-setup.exe"))
+                        .unwrap_or(false)
+                })
+                .or_else(|| {
+                    assets.iter().find(|a| {
+                        a.get("name")
+                            .and_then(|n| n.as_str())
+                            .map(|n| n.to_ascii_lowercase().ends_with("-setup.exe"))
+                            .unwrap_or(false)
+                    })
+                })
+        })
+        .and_then(|a| a.get("browser_download_url"))
+        .and_then(|u| u.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            format!(
+                "https://github.com/halcyonhub/Halcyon/releases/download/v{latest}/Halcyon_{latest}_x64-setup.exe"
+            )
+        });
+
+    let safe_ver: String = latest
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+        .collect();
+    let installer_dir = std::env::temp_dir().join("HalcyonUpdate");
+    let installer_path = installer_dir.join(format!("Halcyon_{safe_ver}_x64-setup.exe"));
+
+    let ua = format!("Halcyon/{HALCYON_DISPLAY_VERSION}");
+    let headers = [
+        ("User-Agent", ua.as_str()),
+        ("Accept", "application/octet-stream"),
+    ];
+
+    emit_progress(
+        events,
+        KEY,
+        TITLE,
+        "downloading",
+        format!("Downloading Halcyon v{latest} installer..."),
+        Some(0),
+        0,
+        None,
+        0,
+    );
+
+    let mut last_emit = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_millis(250))
+        .unwrap_or_else(std::time::Instant::now);
+
+    let bytes_written = crate::http_client::download_to_file_with_progress(
+        &asset_url,
+        &headers,
+        &installer_path,
+        300,
+        |downloaded, total, speed_bps| {
+            let now = std::time::Instant::now();
+            if now.duration_since(last_emit).as_millis() < 120
+                && total.map(|t| downloaded < t).unwrap_or(true)
+            {
+                return;
+            }
+            last_emit = now;
+            let pct = total.and_then(|t| {
+                if t > 0 {
+                    Some(((downloaded.saturating_mul(100)) / t).min(100) as u8)
+                } else {
+                    None
+                }
+            });
+            emit_progress(
+                events,
+                KEY,
+                TITLE,
+                "downloading",
+                format!("Downloading Halcyon v{latest} installer..."),
+                pct,
+                downloaded,
+                total,
+                speed_bps,
+            );
+        },
+    )?;
+
+    // Verify the downloaded payload is a real Windows PE executable (>= 1 MiB, MZ magic).
+    let valid_pe = if bytes_written >= 1024 * 1024 {
+        fs::File::open(&installer_path)
+            .and_then(|mut f| {
+                use std::io::Read;
+                let mut magic = [0u8; 2];
+                f.read_exact(&mut magic)?;
+                Ok(magic == *b"MZ")
+            })
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    if !valid_pe {
+        let _ = fs::remove_file(&installer_path);
+        return Err("Downloaded Halcyon installer was incomplete or invalid. Please retry or download from GitHub.".to_string());
+    }
+
+    emit_progress(
+        events,
+        KEY,
+        TITLE,
+        "installing",
+        format!("Launching Halcyon v{latest} installer..."),
+        Some(100),
+        bytes_written,
+        Some(bytes_written),
+        0,
+    );
+
+    Command::new(&installer_path)
+        .spawn()
+        .map_err(|e| format!("Failed to launch Halcyon v{latest} installer: {e}"))?;
+
+    emit_progress(
+        events,
+        KEY,
+        TITLE,
+        "done",
+        format!("Halcyon v{latest} installer launched — closing Halcyon to apply update."),
+        Some(100),
+        bytes_written,
+        Some(bytes_written),
+        0,
+    );
+
+    Ok(format!("Launching Halcyon v{latest} installer..."))
+}

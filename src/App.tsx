@@ -211,6 +211,7 @@ import {
   setEndfieldAccount,
   setHoyolabAccount,
   setMinimizeToTray,
+  quitApp,
   setProcessLowPriority,
   setWindowSizePreset,
   stopDailies,
@@ -4107,6 +4108,11 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (shortcutsOpen) return;
+      if (e.altKey && e.key === "F4" && isTauriEnv()) {
+        e.preventDefault();
+        void quitApp();
+        return;
+      }
       if (e.altKey && e.key === "ArrowLeft") {
         e.preventDefault();
         handleGoBack();

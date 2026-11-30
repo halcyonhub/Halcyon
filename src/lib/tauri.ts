@@ -1319,6 +1319,11 @@ export async function setMinimizeToTray(enabled: boolean): Promise<void> {
   return invoke<void>("set_minimize_to_tray", { enabled });
 }
 
+export async function quitApp(): Promise<void> {
+  if (!isTauriEnv()) return;
+  return invoke<void>("quit_app");
+}
+
 export async function setWindowSizePreset(
   preset: "default" | "small",
   recenter = true
@@ -1591,6 +1596,10 @@ export async function fetchHoyolabEndgame(): Promise<EndgameSummaryResponse> {
 
 export async function checkHalcyonUpdate(): Promise<HalcyonUpdateInfo> {
   return callBackend<HalcyonUpdateInfo>("check_halcyon_update");
+}
+
+export async function installHalcyonUpdate(): Promise<string> {
+  return callBackend<string>("install_halcyon_update");
 }
 
 export async function exportHalcyonBackup(): Promise<string> {

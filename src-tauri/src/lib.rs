@@ -68,6 +68,32 @@ fn set_minimize_to_tray(state: tauri::State<'_, WindowBehaviorState>, enabled: b
 }
 
 #[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    let core = app.state::<CoreServices>();
+    let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
+    let _ = core.ui_state.flush();
+    app.exit(0);
+}
+
+#[cfg(windows)]
+fn is_alt_f4_pressed() -> bool {
+    unsafe extern "system" {
+        fn GetAsyncKeyState(vkey: i32) -> i16;
+    }
+    const VK_MENU: i32 = 0x12; // Alt
+    const VK_F4: i32 = 0x73; // F4
+    unsafe {
+        (GetAsyncKeyState(VK_MENU) as u16 & 0x8000) != 0
+            && (GetAsyncKeyState(VK_F4) as u16 & 0x8000) != 0
+    }
+}
+
+#[cfg(not(windows))]
+fn is_alt_f4_pressed() -> bool {
+    false
+}
+
+#[tauri::command]
 fn set_window_size_preset(
     window: tauri::WebviewWindow,
     preset: String,
@@ -241,8 +267,8 @@ pub fn run() {
                     return;
                 }
                 let behavior = window.state::<WindowBehaviorState>();
-                if behavior.minimize_to_tray.load(Ordering::Relaxed) {
-                    // Hide to system tray instead of closing
+                if behavior.minimize_to_tray.load(Ordering::Relaxed) && !is_alt_f4_pressed() {
+                    // Hide to system tray instead of closing (Alt+F4 always quits the full process)
                     let _ = window.hide();
                     crate::game_tracker::set_main_window_visible(false);
                     api.prevent_close();
@@ -250,11 +276,13 @@ pub fn run() {
                     let core = window.state::<CoreServices>();
                     let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
                     let _ = core.ui_state.flush();
+                    window.app_handle().exit(0);
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
             set_minimize_to_tray,
+            quit_app,
             set_window_size_preset,
             set_process_low_priority,
             set_discord_rpc,
@@ -277,6 +305,7 @@ pub fn run() {
             launch_game,
             check_bot_updates,
             check_halcyon_update,
+            install_halcyon_update,
             get_runner_status,
             run_dailies,
             stop_dailies,
