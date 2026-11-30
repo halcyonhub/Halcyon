@@ -6,6 +6,7 @@ pub mod discord_rpc;
 pub mod discord_webhook;
 pub mod endfield_api;
 pub mod events;
+pub mod fgo_api;
 pub mod game_registry;
 pub mod game_tracker;
 pub mod hoyo_profile;
@@ -141,6 +142,9 @@ pub fn run() {
                         }
                         CoreEvent::GameRuntime(payload) => {
                             let _ = forward_handle.emit("game:runtime", payload);
+                        }
+                        CoreEvent::ActivityProgress(payload) => {
+                            let _ = forward_handle.emit("activity:progress", payload);
                         }
                     }
                 }
@@ -323,6 +327,17 @@ pub fn run() {
             sync_wuwa_convene,
             get_wuwa_convene_cache,
             disconnect_wuwa,
+            get_fgo_status,
+            save_fgo_account,
+            disconnect_fgo,
+            fetch_fgo_profile,
+            update_fgo_ap,
+            search_fgo_servants,
+            fetch_fgo_servant_detail,
+            list_fgo_battle_plans,
+            load_fgo_battle_plan,
+            save_fgo_battle_plan,
+            delete_fgo_battle_plan,
             fetch_hoyo_profile,
             fetch_hoyo_character_detail,
             fetch_hoyo_ledgers,

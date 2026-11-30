@@ -1,16 +1,16 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ExternalLink, Check, Monitor, Layers, Cpu } from "./icons";
-import fgoImg from "../assets/fgo.webp";
 import { BrailleArtCanvas, type BrailleMotif } from "./BrailleArtCanvas";
 import { DitherTexture } from "./DitherTexture";
 import { isTauriEnv } from "../lib/tauri";
-import { COMING_SOON_GAMES, type ComingSoonGameId } from "../lib/utils";
+import {
+  COMING_SOON_GAMES,
+  type ComingSoonGameId,
+  type ComingSoonGameMeta,
+} from "../lib/utils";
 
-function motifForComingSoon(id: ComingSoonGameId): BrailleMotif {
-  switch (id) {
-    case "FateGrandOrder":
-      return "fgo";
-  }
+function motifForComingSoon(_id: ComingSoonGameId): BrailleMotif {
+  return "fgo";
 }
 
 interface ComingSoonViewProps {
@@ -18,7 +18,8 @@ interface ComingSoonViewProps {
 }
 
 export function ComingSoonView({ gameId }: ComingSoonViewProps) {
-  const meta = COMING_SOON_GAMES[gameId];
+  const meta = (COMING_SOON_GAMES as Record<string, ComingSoonGameMeta>)[gameId];
+  if (!meta) return null;
 
   const handleOpenRepo = async () => {
     const url = meta.repoUrl;
@@ -56,7 +57,6 @@ export function ComingSoonView({ gameId }: ComingSoonViewProps) {
           }}
         >
           <BrailleArtCanvas
-            imageSrc={gameId === "FateGrandOrder" ? fgoImg : undefined}
             anchor="center"
             motif={motifForComingSoon(gameId)}
             density="banner"

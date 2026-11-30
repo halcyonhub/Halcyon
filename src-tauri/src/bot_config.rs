@@ -1217,6 +1217,1032 @@ fn save_nkas_sync(settings_val: Value) -> Result<(), String> {
     fs::write(&path, out).map_err(|e| format!("Failed to write NKAS config: {e}"))
 }
 
+/* ===========================
+   MAAFGO (FATE/GRAND ORDER)
+=========================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MaaFgoSettings {
+    pub preset: String,
+    pub resource_pack: String,
+    pub battle_mode: String,
+    pub chaldea_gate_type: String,
+    pub run_count: String,
+    pub apple_refill: String,
+    pub battle_plan: String,
+    pub card_strategy: String,
+    pub fill_priority: String,
+    pub preferred_dps_slot: String,
+    pub support_mode: String,
+    pub auto_cast_extra_skills: bool,
+    pub auto_login: bool,
+    pub free_fp_summon: bool,
+    pub craft_blue_apples: bool,
+    pub daily_battle: bool,
+    pub claim_present_box: bool,
+    pub stop_at_max_bond: bool,
+    pub skip_story: bool,
+    pub connect_method: String,
+    pub adb_address: String,
+    pub emulator_path: String,
+    pub after_finish: String,
+}
+
+impl Default for MaaFgoSettings {
+    fn default() -> Self {
+        Self {
+            preset: "DailyFull".to_string(),
+            resource_pack: "JP".to_string(),
+            battle_mode: "Native".to_string(),
+            chaldea_gate_type: "Ember".to_string(),
+            run_count: "3".to_string(),
+            apple_refill: "None".to_string(),
+            battle_plan: String::new(),
+            card_strategy: "balanced".to_string(),
+            fill_priority: "chain".to_string(),
+            preferred_dps_slot: "auto".to_string(),
+            support_mode: "first".to_string(),
+            auto_cast_extra_skills: true,
+            auto_login: true,
+            free_fp_summon: true,
+            craft_blue_apples: true,
+            daily_battle: true,
+            claim_present_box: false,
+            stop_at_max_bond: true,
+            skip_story: true,
+            connect_method: "MuMu".to_string(),
+            adb_address: "127.0.0.1:16384".to_string(),
+            emulator_path: String::new(),
+            after_finish: "CloseGame".to_string(),
+        }
+    }
+}
+
+pub(crate) fn resolve_maafgo_config_path() -> PathBuf {
+    let base = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"));
+    base.join("Halcyon").join("maafgo_config.json")
+}
+
+fn resolve_maafgo_root() -> PathBuf {
+    let paths = crate::setup_manager::load_paths_config_sync();
+    if let Some(entry) = paths.games.get("FateGrandOrder") {
+        let exe = entry.bot_exe.trim();
+        if !exe.is_empty() {
+            let p = PathBuf::from(exe);
+            if let Some(parent) = p.parent() {
+                if parent.exists() {
+                    return parent.to_path_buf();
+                }
+            }
+        }
+    }
+    PathBuf::from(r"C:\Automation\bots\MaaFgo")
+}
+
+fn resolve_maafgo_battle_dir() -> PathBuf {
+    resolve_maafgo_root().join("config").join("Battle")
+}
+
+fn resolve_maafgo_mxu_config_path() -> PathBuf {
+    resolve_maafgo_root().join("config").join("mxu-MaaFgo.json")
+}
+
+fn mxu_select(case_name: &str) -> Value {
+    json!({ "type": "select", "caseName": case_name })
+}
+
+fn mxu_switch(val: bool) -> Value {
+    json!({ "type": "switch", "value": val })
+}
+
+fn mxu_input(key: &str, val: &str) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert(key.to_string(), Value::String(val.to_string()));
+    json!({ "type": "input", "values": Value::Object(map) })
+}
+
+/// Sync Halcyon's English MaaFgoSettings into MXU's real `config/mxu-MaaFgo.json`
+/// under a dedicated `"Halcyon"` instance so `MaaFgo.exe --autostart --instance Halcyon --quit-after-run`
+/// runs hands-off without opening or configuring any Chinese GUI.
+pub(crate) fn sync_mxu_maafgo_config(s: &MaaFgoSettings) -> Result<PathBuf, String> {
+    let mxu_path = resolve_maafgo_mxu_config_path();
+    if let Some(parent) = mxu_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create MaaFgo config folder: {e}"))?;
+    }
+
+    let mut root: Value = if mxu_path.exists() {
+        fs::read_to_string(&mxu_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .filter(|v| {
+                v.get("version").and_then(|x| x.as_str()).is_some()
+                    && v.get("instances").and_then(|x| x.as_array()).is_some()
+                    && v.get("settings").and_then(|x| x.as_object()).is_some()
+            })
+            .unwrap_or_else(|| {
+                json!({
+                    "version": "1.0",
+                    "instances": [],
+                    "settings": { "theme": "dark", "language": "en-US" }
+                })
+            })
+    } else {
+        json!({
+            "version": "1.0",
+            "instances": [],
+            "settings": { "theme": "dark", "language": "en-US" }
+        })
+    };
+
+    let is_cn = s.resource_pack.eq_ignore_ascii_case("CN");
+    let resource_name = if is_cn {
+        "B服(小米/应用宝服)"
+    } else {
+        "日服"
+    };
+    let pkg_case = if is_cn { "B服" } else { "日服" };
+
+    let apple_case = match s.apple_refill.as_str() {
+        "Bronze" => "copper",
+        "Silver" => "silver",
+        "Gold" => "gold",
+        "Cobalt" => "blue",
+        _ => "none",
+    };
+
+    let battle_count = if s.run_count.eq_ignore_ascii_case("Unlimited") {
+        "99".to_string()
+    } else {
+        s.run_count
+            .trim()
+            .parse::<u32>()
+            .map(|n| n.clamp(1, 999).to_string())
+            .unwrap_or_else(|_| "3".to_string())
+    };
+
+    let plan_trimmed = s.battle_plan.trim();
+    let has_plan = !plan_trimmed.is_empty();
+
+    let card_preset_cn = match s.card_strategy.as_str() {
+        "mighty" => "三色",
+        "brave" => "勇猛",
+        "np" => "回收",
+        "legacy" => "旧策略",
+        _ => "平衡",
+    };
+    let fill_prio_case = if s.fill_priority == "servant" {
+        "servant"
+    } else {
+        "chain"
+    };
+
+    let mut battle_opts = serde_json::Map::new();
+    battle_opts.insert(
+        "battle_mode".to_string(),
+        mxu_select(if s.battle_mode.eq_ignore_ascii_case("BBC") {
+            "bbc"
+        } else {
+            "native"
+        }),
+    );
+    battle_opts.insert("原生自动战斗次数".to_string(), mxu_input("battle_count", &battle_count));
+    battle_opts.insert("吃苹果".to_string(), mxu_select(apple_case));
+    battle_opts.insert("原生自动战斗跳过剧情".to_string(), mxu_switch(s.skip_story));
+    battle_opts.insert("原生自动战斗羁绊满停止".to_string(), mxu_switch(s.stop_at_max_bond));
+    battle_opts.insert("原生自动战斗使用Chaldea队伍".to_string(), mxu_switch(has_plan));
+    if has_plan {
+        battle_opts.insert(
+            "Chaldea导入手动输入".to_string(),
+            mxu_input("chaldea_import_source", plan_trimmed),
+        );
+        battle_opts.insert("Chaldea编队方式".to_string(), mxu_select("手动"));
+    }
+    battle_opts.insert(
+        "原生自动战斗助战方式".to_string(),
+        mxu_select(if has_plan && s.support_mode == "plan" {
+            "使用Chaldea配置"
+        } else {
+            "首个助战"
+        }),
+    );
+    if has_plan {
+        battle_opts.insert("原生自动战斗高级策略".to_string(), mxu_select("editor"));
+    } else {
+        battle_opts.insert("原生自动战斗高级策略".to_string(), mxu_select("manual"));
+        battle_opts.insert("原生自动战斗补牌优先级".to_string(), mxu_select(fill_prio_case));
+        battle_opts.insert("原生自动战斗补牌预设".to_string(), mxu_select(card_preset_cn));
+        if matches!(s.preferred_dps_slot.as_str(), "1" | "2" | "3") {
+            battle_opts.insert("原生自动战斗主输出偏好".to_string(), mxu_select("slot"));
+            battle_opts.insert(
+                "原生自动战斗主输出位置".to_string(),
+                mxu_select(&s.preferred_dps_slot),
+            );
+        } else {
+            battle_opts.insert("原生自动战斗主输出偏好".to_string(), mxu_select("inherit"));
+        }
+        battle_opts.insert(
+            "原生自动战斗自动补放技能".to_string(),
+            mxu_switch(s.auto_cast_extra_skills),
+        );
+    }
+
+    let (battle_task_name, battle_enabled) = if !s.daily_battle || s.preset == "BlueAppleOnly" {
+        ("迦勒底之门", false)
+    } else if s.preset == "EventFarming" {
+        ("通用大活动", true)
+    } else if s.preset == "OrdealCall" || s.chaldea_gate_type == "None" {
+        battle_opts.insert("chapter".to_string(), mxu_select("OrdealCall"));
+        ("日常战斗", true)
+    } else if s.preset == "Custom" {
+        ("芥雏子学姐连续代打", true)
+    } else {
+        let gate_cn = match s.chaldea_gate_type.as_str() {
+            "Training" => "修炼场",
+            "QP" => "QP",
+            _ => "种火",
+        };
+        battle_opts.insert("chaldea_gate_quest_type".to_string(), mxu_select(gate_cn));
+        ("迦勒底之门", true)
+    };
+
+    let tasks = vec![
+        json!({
+            "id": "halcyon-login",
+            "taskName": "登录",
+            "enabled": s.auto_login,
+            "optionValues": { "包名": mxu_select(pkg_case) },
+            "expanded": false
+        }),
+        json!({
+            "id": "halcyon-fp",
+            "taskName": "免费友情10连",
+            "enabled": s.free_fp_summon,
+            "optionValues": {},
+            "expanded": false
+        }),
+        json!({
+            "id": "halcyon-blue-apples",
+            "taskName": "种树",
+            "enabled": s.craft_blue_apples,
+            "optionValues": {},
+            "expanded": false
+        }),
+        json!({
+            "id": "halcyon-battle",
+            "taskName": battle_task_name,
+            "enabled": battle_enabled,
+            "optionValues": Value::Object(battle_opts),
+            "expanded": false
+        }),
+        json!({
+            "id": "halcyon-box",
+            "taskName": "整理礼物盒",
+            "enabled": s.claim_present_box,
+            "optionValues": {},
+            "expanded": false
+        }),
+        json!({
+            "id": "halcyon-close",
+            "taskName": "关闭游戏",
+            "enabled": s.after_finish == "CloseGame",
+            "optionValues": { "包名": mxu_select(pkg_case) },
+            "expanded": false
+        }),
+    ];
+
+    let mut halcyon_instance = json!({
+        "id": "halcyon-default",
+        "name": "Halcyon",
+        "controllerName": "安卓设备",
+        "resourceName": resource_name,
+        "tasks": tasks,
+    });
+    if !s.adb_address.trim().is_empty() {
+        halcyon_instance["savedDevice"] = json!({
+            "adbDeviceAddress": s.adb_address.trim(),
+        });
+    }
+
+    if let Some(instances) = root.get_mut("instances").and_then(|v| v.as_array_mut()) {
+        if let Some(existing) = instances.iter_mut().find(|inst| {
+            inst.get("id").and_then(|v| v.as_str()) == Some("halcyon-default")
+                || inst.get("name").and_then(|v| v.as_str()) == Some("Halcyon")
+        }) {
+            *existing = halcyon_instance;
+        } else {
+            instances.push(halcyon_instance);
+        }
+    }
+
+    let out = serde_json::to_string_pretty(&root)
+        .map_err(|e| format!("Failed to serialize MXU config: {e}"))?;
+    fs::write(&mxu_path, out).map_err(|e| format!("Failed to write MXU config: {e}"))?;
+    Ok(mxu_path)
+}
+
+fn read_maafgo_sync() -> Result<Value, String> {
+    let path = resolve_maafgo_config_path();
+    let settings = if path.exists() {
+        fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<MaaFgoSettings>(&raw).ok())
+            .unwrap_or_default()
+    } else {
+        MaaFgoSettings::default()
+    };
+    Ok(json!({
+        "exists": true,
+        "path": path.to_string_lossy(),
+        "settings": settings
+    }))
+}
+
+fn save_maafgo_sync(settings_val: Value) -> Result<(), String> {
+    let s: MaaFgoSettings = serde_json::from_value(settings_val)
+        .map_err(|e| format!("Invalid MaaFgo settings payload: {e}"))?;
+    let path = resolve_maafgo_config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create Halcyon config folder: {e}"))?;
+    }
+    let out = serde_json::to_string_pretty(&s)
+        .map_err(|e| format!("Failed to serialize MaaFgo config: {e}"))?;
+    fs::write(&path, out).map_err(|e| format!("Failed to write MaaFgo config: {e}"))?;
+
+    // Also sync directly into MaaFgo's MXU instance config if MaaFgo folder exists
+    if resolve_maafgo_root().exists() {
+        let _ = sync_mxu_maafgo_config(&s);
+    }
+    Ok(())
+}
+
+/* ===========================
+   MAAFGO BATTLE PLAN BUILDER
+   (Reads/writes C:\Automation\bots\MaaFgo\config\Battle\*.json)
+=========================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FgoPlanSlot {
+    pub svt_id: Option<u64>,
+    pub name: String,
+    pub face_url: Option<String>,
+    #[serde(default)]
+    pub support: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FgoPlanStep {
+    ServantSkill {
+        slot: u8,                // 1..=3 (frontline)
+        skill: u8,               // 1..=3
+        target: Option<u8>,      // 1..=3 ally target
+        #[serde(default)]
+        enemy_target: Option<u8>, // 1..=3 on-screen left-to-right
+        /// NP card color change choice (1=Arts, 2=Buster, 3=Quick) -> delegate.tdTypeChanges
+        #[serde(default)]
+        np_type_choice: Option<u8>,
+        /// Sub-choice menu option (1=Option 1, 2=Option 2, 3=Option 3) -> delegate.skillActSelectSelections (0-based)
+        #[serde(default)]
+        skill_choice: Option<u8>,
+    },
+    MasterSkill {
+        skill: u8,               // 1..=3
+        target: Option<u8>,      // 1..=3 ally target
+        #[serde(default)]
+        enemy_target: Option<u8>, // 1..=3 on-screen left-to-right
+    },
+    OrderChange {
+        front_slot: u8,          // 1..=3
+        back_slot: u8,           // 1..=3 (relative backup 1..=3)
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FgoPlanTurn {
+    pub steps: Vec<FgoPlanStep>,
+    /// Frontline slot numbers (1..=3) whose Noble Phantasms fire in order this turn
+    pub np_slots: Vec<u8>,
+    /// On-screen enemy target (1=Left, 2=Center, 3=Right) for this turn's attack phase
+    #[serde(default)]
+    pub enemy_target: Option<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FgoBattlePlan {
+    pub file_name: String,
+    pub name: String,
+    pub mystic_code_id: u32,
+    pub slots: Vec<Option<FgoPlanSlot>>, // 6 slots: 0..2 frontline, 3..5 backline
+    pub turns: Vec<FgoPlanTurn>,
+    pub card_strategy: String,           // balanced | mighty | brave | np | legacy
+    pub fill_priority: String,           // chain | servant
+    pub preferred_dps_slot: String,      // auto | 1 | 2 | 3
+    pub auto_servant_skills: bool,
+    pub max_turns: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FgoBattlePlanSummary {
+    pub file_name: String,
+    pub name: String,
+    pub turns: usize,
+    pub skills: usize,
+    pub noble_phantasms: usize,
+    pub card_strategy: String,
+    pub mystic_code_id: u32,
+}
+
+fn sanitize_battle_plan_filename(raw: &str, fallback_name: &str) -> Result<String, String> {
+    let base = if raw.trim().is_empty() {
+        fallback_name.trim()
+    } else {
+        raw.trim()
+    };
+    let stem_raw = base.strip_suffix(".json").unwrap_or(base);
+    let mut cleaned = String::with_capacity(stem_raw.len());
+    for ch in stem_raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == ' ' {
+            cleaned.push(ch);
+        } else if !ch.is_control() && !matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            cleaned.push(ch);
+        }
+    }
+    let trimmed = cleaned.trim().trim_matches('.').to_string();
+    let final_stem = if trimmed.is_empty() {
+        "custom-battle-plan".to_string()
+    } else {
+        trimmed
+    };
+    Ok(format!("{final_stem}.json"))
+}
+
+fn parse_chaldea_plan_json(file_name: &str, raw: &Value) -> FgoBattlePlan {
+    let team = raw.get("team").and_then(|v| v.as_object());
+    let name = team
+        .and_then(|t| t.get("name"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            file_name
+                .strip_suffix(".json")
+                .unwrap_or(file_name)
+                .to_string()
+        });
+
+    let mystic_code_id = team
+        .and_then(|t| t.get("mysticCode"))
+        .and_then(|m| m.get("mysticCodeId"))
+        .and_then(|v| v.as_u64())
+        .map(|n| n as u32)
+        .unwrap_or(210);
+
+    let mut slots: Vec<Option<FgoPlanSlot>> = vec![None; 6];
+    let halcyon_meta_slots = raw
+        .get("_halcyonSlots")
+        .and_then(|v| v.as_array());
+
+    for idx in 0..6 {
+        let arr_key = if idx < 3 { "onFieldSvts" } else { "backupSvts" };
+        let sub_idx = if idx < 3 { idx } else { idx - 3 };
+        let member = team
+            .and_then(|t| t.get(arr_key))
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.get(sub_idx))
+            .and_then(|v| v.as_object());
+
+        let meta_slot = halcyon_meta_slots
+            .and_then(|arr| arr.get(idx))
+            .and_then(|v| v.as_object());
+
+        if let Some(m) = member {
+            let svt_id = m.get("svtId").and_then(|v| v.as_u64()).filter(|&n| n > 0);
+            let support = matches!(
+                m.get("supportType").and_then(|v| v.as_str()),
+                Some("friend" | "npc" | "fixed")
+            );
+            let label = meta_slot
+                .and_then(|ms| ms.get("name"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    svt_id
+                        .map(|id| format!("Servant #{id}"))
+                        .unwrap_or_else(|| format!("Slot {}", idx + 1))
+                });
+            let face_url = meta_slot
+                .and_then(|ms| ms.get("face_url"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            if svt_id.is_some() || support || meta_slot.is_some() {
+                slots[idx] = Some(FgoPlanSlot {
+                    svt_id,
+                    name: label,
+                    face_url,
+                    support,
+                });
+            }
+        } else if let Some(ms) = meta_slot {
+            let label = ms
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if !label.is_empty() {
+                slots[idx] = Some(FgoPlanSlot {
+                    svt_id: ms.get("svt_id").and_then(|v| v.as_u64()),
+                    name: label,
+                    face_url: ms.get("face_url").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                    support: ms.get("support").and_then(|v| v.as_bool()).unwrap_or(false),
+                });
+            }
+        }
+    }
+
+    let order_change_ids = [20u32, 210, 440];
+    let is_plugsuit = order_change_ids.contains(&mystic_code_id);
+    let swaps: Vec<(u8, u8)> = raw
+        .get("delegate")
+        .and_then(|d| d.get("replaceMemberIndexes"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|pair| {
+                    let a = pair.as_array()?;
+                    let f = a.first()?.as_u64()? as u8;
+                    let b_raw = a.get(1)?.as_u64()? as u8;
+                    let b = if b_raw >= 3 { b_raw - 3 } else { b_raw };
+                    if f <= 2 && b <= 2 {
+                        Some((f + 1, b + 1))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut swap_ptr = 0usize;
+
+    let mut turns: Vec<FgoPlanTurn> = Vec::new();
+    let mut cur_steps: Vec<FgoPlanStep> = Vec::new();
+    let halcyon_step_choices = raw
+        .get("_halcyonStepChoices")
+        .and_then(|v| v.as_object());
+
+    if let Some(actions) = raw.get("actions").and_then(|v| v.as_array()) {
+        for (act_idx, act) in actions.iter().enumerate() {
+            let Some(obj) = act.as_object() else {
+                continue;
+            };
+            let kind = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if kind == "skill" {
+                let skill_idx = obj.get("skill").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
+                let target = obj
+                    .get("options")
+                    .and_then(|o| o.get("playerTarget"))
+                    .and_then(|v| v.as_u64())
+                    .filter(|&t| t <= 2)
+                    .map(|t| (t as u8) + 1);
+                // Chaldea enemyTarget is right-to-left 0..2; on-screen left-to-right is 3 - raw (1..=3)
+                let enemy_target = obj
+                    .get("options")
+                    .and_then(|o| o.get("enemyTarget"))
+                    .and_then(|v| v.as_u64())
+                    .filter(|&t| t <= 2)
+                    .map(|t| 3 - (t as u8));
+                let choice_meta = halcyon_step_choices
+                    .and_then(|m| m.get(&act_idx.to_string()))
+                    .and_then(|v| v.as_object());
+                let np_type_choice = choice_meta
+                    .and_then(|m| m.get("np_type_choice"))
+                    .and_then(|v| v.as_u64())
+                    .filter(|&n| (1..=3).contains(&n))
+                    .map(|n| n as u8);
+                let skill_choice = choice_meta
+                    .and_then(|m| m.get("skill_choice"))
+                    .and_then(|v| v.as_u64())
+                    .filter(|&n| (1..=3).contains(&n))
+                    .map(|n| n as u8);
+                if let Some(svt_idx) = obj.get("svt").and_then(|v| v.as_u64()) {
+                    if svt_idx <= 2 && skill_idx <= 2 {
+                        cur_steps.push(FgoPlanStep::ServantSkill {
+                            slot: (svt_idx as u8) + 1,
+                            skill: skill_idx + 1,
+                            target,
+                            enemy_target,
+                            np_type_choice,
+                            skill_choice,
+                        });
+                    }
+                } else if skill_idx == 2 && is_plugsuit && swap_ptr < swaps.len() {
+                    let (front_slot, back_slot) = swaps[swap_ptr];
+                    swap_ptr += 1;
+                    cur_steps.push(FgoPlanStep::OrderChange {
+                        front_slot,
+                        back_slot,
+                    });
+                } else if skill_idx <= 2 {
+                    cur_steps.push(FgoPlanStep::MasterSkill {
+                        skill: skill_idx + 1,
+                        target,
+                        enemy_target,
+                    });
+                }
+            } else if kind == "attack" {
+                let mut np_slots = Vec::new();
+                let turn_enemy_target = obj
+                    .get("options")
+                    .and_then(|o| o.get("enemyTarget"))
+                    .and_then(|v| v.as_u64())
+                    .filter(|&t| t <= 2)
+                    .map(|t| 3 - (t as u8));
+                if let Some(attacks) = obj.get("attacks").and_then(|v| v.as_array()) {
+                    for card in attacks {
+                        if card.get("isTD").and_then(|v| v.as_bool()) == Some(true) {
+                            if let Some(svt) = card.get("svt").and_then(|v| v.as_u64()) {
+                                if svt <= 2 {
+                                    np_slots.push((svt as u8) + 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                turns.push(FgoPlanTurn {
+                    steps: std::mem::take(&mut cur_steps),
+                    np_slots,
+                    enemy_target: turn_enemy_target,
+                });
+            }
+        }
+    }
+    if !cur_steps.is_empty() {
+        turns.push(FgoPlanTurn {
+            steps: cur_steps,
+            np_slots: Vec::new(),
+            enemy_target: None,
+        });
+    }
+    if turns.is_empty() {
+        turns = vec![
+            FgoPlanTurn { steps: Vec::new(), np_slots: Vec::new(), enemy_target: None },
+            FgoPlanTurn { steps: Vec::new(), np_slots: Vec::new(), enemy_target: None },
+            FgoPlanTurn { steps: Vec::new(), np_slots: Vec::new(), enemy_target: None },
+        ];
+    }
+
+    let adv = raw.get("maaAdvancedStrategy").and_then(|v| v.as_object());
+    let card_strategy = adv
+        .and_then(|a| a.get("preset"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("balanced")
+        .to_string();
+    let fill_priority = adv
+        .and_then(|a| a.get("fillPriority"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("chain")
+        .to_string();
+    let preferred_dps_slot = adv
+        .and_then(|a| a.get("nativeStrategyOverrides"))
+        .and_then(|o| o.get("preferred_slots"))
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|v| v.as_u64())
+        .filter(|&n| (1..=3).contains(&n))
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "auto".to_string());
+    let auto_servant_skills = adv
+        .and_then(|a| a.get("autoServantSkills"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let max_turns = adv
+        .and_then(|a| a.get("maxTurns"))
+        .and_then(|v| v.as_u64())
+        .map(|n| n as u32)
+        .unwrap_or(40);
+
+    FgoBattlePlan {
+        file_name: file_name.to_string(),
+        name,
+        mystic_code_id,
+        slots,
+        turns,
+        card_strategy,
+        fill_priority,
+        preferred_dps_slot,
+        auto_servant_skills,
+        max_turns,
+    }
+}
+
+pub fn list_fgo_battle_plans_sync() -> Result<Vec<FgoBattlePlanSummary>, String> {
+    let dir = resolve_maafgo_battle_dir();
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    let entries = fs::read_dir(&dir)
+        .map_err(|e| format!("Failed to read MaaFgo Battle folder: {e}"))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()).map(|s| s.eq_ignore_ascii_case("json")) != Some(true) {
+            continue;
+        }
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()).map(|s| s.to_string()) else {
+            continue;
+        };
+        let Ok(raw_str) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&raw_str) else {
+            continue;
+        };
+        let plan = parse_chaldea_plan_json(&fname, &val);
+        let skills = plan.turns.iter().map(|t| t.steps.len()).sum();
+        let noble_phantasms = plan.turns.iter().map(|t| t.np_slots.len()).sum();
+        out.push(FgoBattlePlanSummary {
+            file_name: plan.file_name,
+            name: plan.name,
+            turns: plan.turns.len(),
+            skills,
+            noble_phantasms,
+            card_strategy: plan.card_strategy,
+            mystic_code_id: plan.mystic_code_id,
+        });
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(out)
+}
+
+pub fn load_fgo_battle_plan_sync(file_name: String) -> Result<FgoBattlePlan, String> {
+    let safe = sanitize_battle_plan_filename(&file_name, "plan")?;
+    let path = resolve_maafgo_battle_dir().join(&safe);
+    let raw_str = fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read battle plan {safe}: {e}"))?;
+    let val: Value = serde_json::from_str(&raw_str)
+        .map_err(|e| format!("Invalid JSON in battle plan {safe}: {e}"))?;
+    Ok(parse_chaldea_plan_json(&safe, &val))
+}
+
+pub fn save_fgo_battle_plan_sync(plan: FgoBattlePlan) -> Result<FgoBattlePlanSummary, String> {
+    let dir = resolve_maafgo_battle_dir();
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to create MaaFgo Battle folder: {e}"))?;
+    let safe_file = sanitize_battle_plan_filename(&plan.file_name, &plan.name)?;
+
+    let mut on_field: Vec<Value> = Vec::with_capacity(3);
+    let mut backup: Vec<Value> = Vec::with_capacity(3);
+    let mut halcyon_slots: Vec<Value> = Vec::with_capacity(6);
+
+    for idx in 0..6 {
+        let slot_opt = plan.slots.get(idx).and_then(|o| o.as_ref());
+        let member_val = if let Some(sl) = slot_opt {
+            if sl.svt_id.is_some() || sl.support {
+                let mut m = serde_json::Map::new();
+                if let Some(id) = sl.svt_id {
+                    m.insert("svtId".to_string(), json!(id));
+                }
+                m.insert(
+                    "supportType".to_string(),
+                    json!(if sl.support { "friend" } else { "none" }),
+                );
+                m.insert("skillLvs".to_string(), json!([10, 10, 10]));
+                m.insert("appendLvs".to_string(), json!([0, 0, 0, 0, 0]));
+                Value::Object(m)
+            } else {
+                Value::Null
+            }
+        } else {
+            Value::Null
+        };
+
+        if idx < 3 {
+            on_field.push(member_val);
+        } else {
+            backup.push(member_val);
+        }
+
+        halcyon_slots.push(match slot_opt {
+            Some(sl) => json!({
+                "svt_id": sl.svt_id,
+                "name": sl.name,
+                "face_url": sl.face_url,
+                "support": sl.support,
+            }),
+            None => Value::Null,
+        });
+    }
+
+    let mut actions: Vec<Value> = Vec::new();
+    let mut swaps: Vec<Value> = Vec::new();
+    let mut td_type_changes: Vec<Value> = Vec::new();
+    let mut skill_act_selections: Vec<Value> = Vec::new();
+    let mut halcyon_step_choices = serde_json::Map::new();
+    let mut total_skills = 0usize;
+    let mut total_nps = 0usize;
+
+    for turn in &plan.turns {
+        for step in &turn.steps {
+            total_skills += 1;
+            match step {
+                FgoPlanStep::ServantSkill {
+                    slot,
+                    skill,
+                    target,
+                    enemy_target,
+                    np_type_choice,
+                    skill_choice,
+                } => {
+                    let s_idx = slot.clamp(&1, &3) - 1;
+                    let sk_idx = skill.clamp(&1, &3) - 1;
+                    let mut act = json!({
+                        "type": "skill",
+                        "svt": s_idx,
+                        "skill": sk_idx,
+                    });
+                    let mut opts = serde_json::Map::new();
+                    if let Some(t) = target {
+                        if (1..=3).contains(t) {
+                            opts.insert("playerTarget".to_string(), json!(t - 1));
+                        }
+                    }
+                    if let Some(e) = enemy_target {
+                        if (1..=3).contains(e) {
+                            opts.insert("enemyTarget".to_string(), json!(3 - e));
+                        }
+                    }
+                    if !opts.is_empty() {
+                        act["options"] = Value::Object(opts);
+                    }
+                    let act_idx = actions.len();
+                    let mut choice_meta = serde_json::Map::new();
+                    if let Some(np_c) = np_type_choice {
+                        if (1..=3).contains(np_c) {
+                            td_type_changes.push(json!(np_c));
+                            choice_meta.insert("np_type_choice".to_string(), json!(np_c));
+                        }
+                    }
+                    if let Some(sk_c) = skill_choice {
+                        if (1..=3).contains(sk_c) {
+                            // Chaldea skillActSelectSelections is 0-based (0..=2)
+                            skill_act_selections.push(json!(sk_c - 1));
+                            choice_meta.insert("skill_choice".to_string(), json!(sk_c));
+                        }
+                    }
+                    if !choice_meta.is_empty() {
+                        halcyon_step_choices
+                            .insert(act_idx.to_string(), Value::Object(choice_meta));
+                    }
+                    actions.push(act);
+                }
+                FgoPlanStep::MasterSkill { skill, target, enemy_target } => {
+                    let sk_idx = skill.clamp(&1, &3) - 1;
+                    let mut act = json!({
+                        "type": "skill",
+                        "skill": sk_idx,
+                    });
+                    let mut opts = serde_json::Map::new();
+                    if let Some(t) = target {
+                        if (1..=3).contains(t) {
+                            opts.insert("playerTarget".to_string(), json!(t - 1));
+                        }
+                    }
+                    if let Some(e) = enemy_target {
+                        if (1..=3).contains(e) {
+                            opts.insert("enemyTarget".to_string(), json!(3 - e));
+                        }
+                    }
+                    if !opts.is_empty() {
+                        act["options"] = Value::Object(opts);
+                    }
+                    actions.push(act);
+                }
+                FgoPlanStep::OrderChange { front_slot, back_slot } => {
+                    let f_idx = front_slot.clamp(&1, &3) - 1;
+                    let b_idx = back_slot.clamp(&1, &3) - 1;
+                    swaps.push(json!([f_idx, b_idx]));
+                    actions.push(json!({
+                        "type": "skill",
+                        "skill": 2,
+                    }));
+                }
+            }
+        }
+
+        let mut attacks: Vec<Value> = Vec::new();
+        for &np_slot in turn.np_slots.iter().take(3) {
+            if (1..=3).contains(&np_slot) {
+                total_nps += 1;
+                attacks.push(json!({
+                    "svt": np_slot - 1,
+                    "card": -1,
+                    "isTD": true,
+                }));
+            }
+        }
+        while attacks.len() < 3 {
+            attacks.push(json!({ "isAuto": true }));
+        }
+        let mut atk_act = json!({
+            "type": "attack",
+            "attacks": attacks,
+        });
+        if let Some(e) = turn.enemy_target {
+            if (1..=3).contains(&e) {
+                atk_act["options"] = json!({ "enemyTarget": 3 - e });
+            }
+        }
+        actions.push(atk_act);
+    }
+
+    let mut native_overrides = serde_json::Map::new();
+    if let Ok(slot_num) = plan.preferred_dps_slot.parse::<u8>() {
+        if (1..=3).contains(&slot_num) {
+            native_overrides.insert("preferred_slots".to_string(), json!([slot_num]));
+        }
+    }
+
+    let mut doc = json!({
+        "team": {
+            "name": plan.name.trim(),
+            "onFieldSvts": on_field,
+            "backupSvts": backup,
+            "mysticCode": {
+                "mysticCodeId": plan.mystic_code_id,
+                "level": 10
+            }
+        },
+        "actions": actions,
+        "maaAdvancedStrategy": {
+            "preset": plan.card_strategy,
+            "fillPriority": plan.fill_priority,
+            "preferredAttacker": "",
+            "openingHand": {
+                "enabled": false,
+                "servantId": null,
+                "servantSlot": null,
+                "requiredColors": ["B", "Q"],
+                "maxWaitTurns": 2
+            },
+            "nativeStrategyOverrides": Value::Object(native_overrides),
+            "autoServantSkills": plan.auto_servant_skills,
+            "maxTurns": plan.max_turns.clamp(1, 100)
+        },
+        "_halcyonSlots": halcyon_slots
+    });
+
+    if !halcyon_step_choices.is_empty() {
+        doc["_halcyonStepChoices"] = Value::Object(halcyon_step_choices);
+    }
+
+    let mut delegate_obj = serde_json::Map::new();
+    if !swaps.is_empty() {
+        delegate_obj.insert("replaceMemberIndexes".to_string(), Value::Array(swaps));
+    }
+    if !td_type_changes.is_empty() {
+        delegate_obj.insert("tdTypeChanges".to_string(), Value::Array(td_type_changes));
+    }
+    if !skill_act_selections.is_empty() {
+        delegate_obj.insert(
+            "skillActSelectSelections".to_string(),
+            Value::Array(skill_act_selections),
+        );
+    }
+    if !delegate_obj.is_empty() {
+        doc["delegate"] = Value::Object(delegate_obj);
+    }
+
+    let path = dir.join(&safe_file);
+    let out = serde_json::to_string_pretty(&doc)
+        .map_err(|e| format!("Failed to serialize battle plan: {e}"))?;
+    fs::write(&path, out)
+        .map_err(|e| format!("Failed to write battle plan {safe_file}: {e}"))?;
+
+    Ok(FgoBattlePlanSummary {
+        file_name: safe_file,
+        name: plan.name.trim().to_string(),
+        turns: plan.turns.len(),
+        skills: total_skills,
+        noble_phantasms: total_nps,
+        card_strategy: plan.card_strategy,
+        mystic_code_id: plan.mystic_code_id,
+    })
+}
+
+pub fn delete_fgo_battle_plan_sync(file_name: String) -> Result<(), String> {
+    let safe = sanitize_battle_plan_filename(&file_name, "plan")?;
+    let path = resolve_maafgo_battle_dir().join(&safe);
+    if path.exists() {
+        fs::remove_file(&path)
+            .map_err(|e| format!("Failed to delete battle plan {safe}: {e}"))?;
+    }
+    Ok(())
+}
+
 pub fn get_bot_config_sync(game: &str) -> Result<Value, String> {
     match game {
         "GenshinImpact" => read_bettergi_sync(),
@@ -1225,6 +2251,7 @@ pub fn get_bot_config_sync(game: &str) -> Result<Value, String> {
         "Endfield" => read_maaend_sync(),
         "Arknights" => read_maa_sync(),
         "Nikke" => read_nkas_sync(),
+        "FateGrandOrder" => read_maafgo_sync(),
         _ => Err(format!("Unsupported game: {game}")),
     }
 }
@@ -1237,6 +2264,7 @@ pub fn save_bot_config_sync(game: &str, settings: Value) -> Result<(), String> {
         "Endfield" => save_maaend_sync(settings),
         "Arknights" => save_maa_sync(settings),
         "Nikke" => save_nkas_sync(settings),
+        "FateGrandOrder" => save_maafgo_sync(settings),
         _ => Err(format!("Unsupported game: {game}")),
     }
 }

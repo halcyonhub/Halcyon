@@ -19,6 +19,7 @@ const GAME_WIDGET_TO_GAME_ID: Record<string, GameId> = {
   game_nikke: "Nikke",
   game_morimens: "Morimens",
   game_wuwa: "WutheringWaves",
+  game_fgo: "FateGrandOrder",
 };
 
 const CONFIGURABLE_NON_GAME_WIDGETS = new Set<string>([
@@ -37,7 +38,11 @@ function isAutomatedGameWidget(widgetId: string): boolean {
   if (gameId) {
     return !GAMES[gameId].launcherOnly;
   }
-  return widgetId !== "game_morimens" && widgetId !== "game_wuwa";
+  return (
+    widgetId !== "game_morimens" &&
+    widgetId !== "game_wuwa" &&
+    widgetId !== "game_fgo"
+  );
 }
 
 export function widgetHasConfig(widgetId: string): boolean {

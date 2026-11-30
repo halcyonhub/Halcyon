@@ -4,6 +4,9 @@ use crate::{
     discord_rpc,
     discord_webhook::{self, StaminaDigestEntry, WebhookConfig},
     endfield_api::{self, EndfieldAttendanceResult, EndfieldNotesResponse, EndfieldStatus},
+    fgo_api::{
+        self, FgoApState, FgoNotesResponse, FgoServantDossier, FgoServantIndexEntry, FgoStatus,
+    },
     game_registry::{self, FullGameSettings, GameDisplayLangSettings},
     game_tracker::GameRuntimeSnapshot,
     hoyo_profile::{self, HoyoCharacterDetailResponse, HoyoLedgersBundle, HoyoProfileResponse},
@@ -78,12 +81,14 @@ pub async fn open_automation_folder() -> Result<(), String> {
 
 #[tauri::command]
 pub async fn launch_bot_updater(
+    core: State<'_, CoreServices>,
     game: String,
     method: Option<String>,
     mirror: Option<String>,
 ) -> Result<String, String> {
+    let events = core.events.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        runner::launch_bot_updater_sync(game, method, mirror)
+        runner::launch_bot_updater_sync(game, method, mirror, Some(events))
     })
     .await
     .map_err(|e| format!("Update task failed: {e}"))?
@@ -663,10 +668,16 @@ pub async fn check_system_dependencies() -> SystemSetupReport {
 }
 
 #[tauri::command]
-pub async fn install_dependency(id: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || setup_manager::install_dependency_sync(id))
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?
+pub async fn install_dependency(
+    core: State<'_, CoreServices>,
+    id: String,
+) -> Result<String, String> {
+    let events = core.events.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        setup_manager::install_dependency_sync(id, Some(events))
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -929,6 +940,83 @@ pub async fn disconnect_wuwa() -> Result<(), String> {
 }
 
 /* ===========================
+   FATE/GRAND ORDER (RAYSHIFT & ATLAS ACADEMY)
+=========================== */
+
+#[tauri::command]
+pub async fn get_fgo_status() -> Result<FgoStatus, String> {
+    tauri::async_runtime::spawn_blocking(fgo_api::get_fgo_status_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn save_fgo_account(
+    region: String,
+    friend_code: String,
+    master_name: Option<String>,
+    master_level: Option<i64>,
+) -> Result<FgoStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        fgo_api::save_fgo_account_sync(&region, &friend_code, master_name, master_level)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn disconnect_fgo() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(fgo_api::disconnect_fgo_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn fetch_fgo_profile(force_refresh: Option<bool>) -> Result<FgoNotesResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || fgo_api::fetch_fgo_profile_sync(force_refresh))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn update_fgo_ap(current_ap: i32, max_ap: Option<i32>) -> Result<FgoApState, String> {
+    tauri::async_runtime::spawn_blocking(move || fgo_api::update_fgo_ap_sync(current_ap, max_ap))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn search_fgo_servants(
+    query: String,
+    class_name: Option<String>,
+    rarity: Option<u8>,
+    region: Option<String>,
+) -> Result<Vec<FgoServantIndexEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        fgo_api::search_fgo_servants_sync(
+            &query,
+            class_name.as_deref(),
+            rarity,
+            region.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn fetch_fgo_servant_detail(
+    collection_no: i64,
+    region: Option<String>,
+) -> Result<FgoServantDossier, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        fgo_api::fetch_fgo_servant_detail_sync(collection_no, region.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+/* ===========================
    UNIFIED PER-GAME PROFILE COMMANDS
 =========================== */
 
@@ -1021,6 +1109,40 @@ pub async fn stop_game(
     let tracker = Arc::clone(&core.game_tracker);
     let events = core.events.clone();
     tauri::async_runtime::spawn_blocking(move || tracker.stop_game(&game, &events))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+/* ===========================
+   MAAFGO BATTLE PLAN BUILDER
+=========================== */
+
+#[tauri::command]
+pub async fn list_fgo_battle_plans() -> Result<Vec<bot_config::FgoBattlePlanSummary>, String> {
+    tauri::async_runtime::spawn_blocking(bot_config::list_fgo_battle_plans_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn load_fgo_battle_plan(file_name: String) -> Result<bot_config::FgoBattlePlan, String> {
+    tauri::async_runtime::spawn_blocking(move || bot_config::load_fgo_battle_plan_sync(file_name))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn save_fgo_battle_plan(
+    plan: bot_config::FgoBattlePlan,
+) -> Result<bot_config::FgoBattlePlanSummary, String> {
+    tauri::async_runtime::spawn_blocking(move || bot_config::save_fgo_battle_plan_sync(plan))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn delete_fgo_battle_plan(file_name: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || bot_config::delete_fgo_battle_plan_sync(file_name))
         .await
         .map_err(|e| format!("Task failed: {e}"))?
 }

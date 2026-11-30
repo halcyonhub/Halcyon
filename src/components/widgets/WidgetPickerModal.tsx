@@ -71,6 +71,7 @@ const GAME_WIDGET_TO_GAME_ID: Record<string, GameId> = {
   game_nikke: "Nikke",
   game_morimens: "Morimens",
   game_wuwa: "WutheringWaves",
+  game_fgo: "FateGrandOrder",
 };
 
 function isGameCardWidget(item: WidgetPickerCatalogItem): boolean {

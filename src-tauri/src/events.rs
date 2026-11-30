@@ -8,6 +8,18 @@ use crate::game_tracker::GameRuntimeSnapshot;
 use crate::routines::{NodeStateEvent, PowerCountdownEvent, RoutineStateEvent};
 use crate::runner::{RunnerLogEvent, RunnerStateEvent};
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivityProgressEvent {
+    pub key: String,
+    pub title: String,
+    pub stage: String,
+    pub message: String,
+    pub percent: Option<u8>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub speed_bps: u64,
+}
+
 /// Typed events emitted by `halcyon-core` services.
 ///
 /// Consumed concurrently by:
@@ -22,6 +34,7 @@ pub enum CoreEvent {
     RoutineState(RoutineStateEvent),
     PowerCountdown(PowerCountdownEvent),
     GameRuntime(GameRuntimeSnapshot),
+    ActivityProgress(ActivityProgressEvent),
 }
 
 impl CoreEvent {
@@ -34,6 +47,7 @@ impl CoreEvent {
             CoreEvent::RoutineState(_) => "routine:state",
             CoreEvent::PowerCountdown(_) => "routine:power_countdown",
             CoreEvent::GameRuntime(_) => "game:runtime",
+            CoreEvent::ActivityProgress(_) => "activity:progress",
         }
     }
 
@@ -46,6 +60,7 @@ impl CoreEvent {
             CoreEvent::RoutineState(ev) => serde_json::to_string(ev),
             CoreEvent::PowerCountdown(ev) => serde_json::to_string(ev),
             CoreEvent::GameRuntime(ev) => serde_json::to_string(ev),
+            CoreEvent::ActivityProgress(ev) => serde_json::to_string(ev),
         }
     }
 
@@ -58,6 +73,7 @@ impl CoreEvent {
             CoreEvent::RoutineState(ev) => serde_json::to_value(ev),
             CoreEvent::PowerCountdown(ev) => serde_json::to_value(ev),
             CoreEvent::GameRuntime(ev) => serde_json::to_value(ev),
+            CoreEvent::ActivityProgress(ev) => serde_json::to_value(ev),
         }
     }
 }
@@ -176,6 +192,10 @@ impl EventSink {
 
     pub fn emit_game_runtime(&self, ev: GameRuntimeSnapshot) {
         self.emit(CoreEvent::GameRuntime(ev));
+    }
+
+    pub fn emit_activity_progress(&self, ev: ActivityProgressEvent) {
+        self.emit(CoreEvent::ActivityProgress(ev));
     }
 
     /// Number of registered subscribers (including any not yet pruned).

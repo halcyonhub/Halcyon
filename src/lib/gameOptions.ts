@@ -490,3 +490,197 @@ export const NIKKE_SERVERS: SelectOption[] = [
   { value: "kr", label: "Korea (KR)" },
   { value: "tw", label: "HK / MO / TW" },
 ];
+
+/* ===========================
+   FATE/GRAND ORDER (MaaFgo)
+=========================== */
+
+export const FGO_PRESETS: SelectOption[] = [
+  {
+    value: "DailyFull",
+    label: "Daily Full",
+    sublabel: "Auto-login, free FP 10-pull, Cobalt Fruit crafting & daily farming",
+  },
+  {
+    value: "ChaldeaGate",
+    label: "Chaldea Gate",
+    sublabel: "Ember Gathering, Training Grounds, or Treasure Vault QP runs",
+  },
+  {
+    value: "OrdealCall",
+    label: "Bleached Earth (Ordeal Call)",
+    sublabel: "Spend daily Storm Pods on Bleached Earth free quests",
+  },
+  {
+    value: "EventFarming",
+    label: "Event Farming",
+    sublabel: "Farm active limited-time event nodes with configured support & team",
+  },
+  {
+    value: "BlueAppleOnly",
+    label: "Login & Blue Apples only",
+    sublabel: "Quick daily login, free FP summon & craft Cobalt Fruit from AP",
+  },
+  {
+    value: "Custom",
+    label: "Custom tasks",
+    sublabel: "Run only the individual MaaFgo modules toggled below",
+  },
+];
+
+export const FGO_RESOURCE_PACKS: SelectOption[] = [
+  { value: "JP", label: "Japan (JP)", sublabel: "日服资源包" },
+  { value: "CN", label: "China (Bilibili / CN)", sublabel: "B服 / 小米 / 应用宝资源包" },
+];
+
+export const FGO_BATTLE_MODES: SelectOption[] = [
+  {
+    value: "Native",
+    label: "Native Auto-Battle (Recommended)",
+    sublabel: "Built-in MaaFramework strategy or Chaldea / Battle Editor script",
+  },
+  {
+    value: "BBC",
+    label: "BBchannel (BBC)",
+    sublabel: "External BBchannel script runner (requires BBchannel folder in MaaFgo)",
+  },
+];
+
+export const FGO_CHALDEA_GATE_TYPES: SelectOption[] = [
+  { value: "Ember", label: "Ember Gathering", sublabel: "Daily EXP cards" },
+  { value: "Training", label: "Training Ground", sublabel: "Class gems & monuments" },
+  { value: "QP", label: "Treasure Vault", sublabel: "QP farming" },
+  { value: "None", label: "Free Quest / Event only", sublabel: "Skip Chaldea Gate" },
+];
+
+export const FGO_RUN_COUNTS: SelectOption[] = [
+  { value: "1", label: "1 run" },
+  { value: "3", label: "3 runs" },
+  { value: "5", label: "5 runs" },
+  { value: "10", label: "10 runs" },
+  { value: "Unlimited", label: "Until AP depleted" },
+];
+
+export const FGO_APPLE_REFILLS: SelectOption[] = [
+  { value: "None", label: "Natural AP only (No apples)" },
+  { value: "Cobalt", label: "Cobalt Fruit (Blue Apple)" },
+  { value: "Bronze", label: "Bronze Fruit" },
+  { value: "Silver", label: "Silver Fruit" },
+  { value: "Gold", label: "Golden Fruit" },
+];
+
+export const FGO_CONNECT_METHODS: SelectOption[] = [
+  { value: "MuMu", label: "MuMuPlayer 12 (Auto ADB)", sublabel: "Recommended 1280×720 (16:9)" },
+  { value: "LDPlayer", label: "LDPlayer 9 (Auto ADB)", sublabel: "Recommended 1280×720 (16:9)" },
+  { value: "ManualADB", label: "Manual ADB address", sublabel: "Connect via explicit host:port" },
+];
+
+export const FGO_AFTER_FINISH: SelectOption[] = [
+  { value: "CloseGame", label: "Close game when done" },
+  { value: "DoNothing", label: "Leave game open" },
+];
+
+export const FGO_CARD_STRATEGIES: SelectOption[] = [
+  {
+    value: "balanced",
+    label: "Balanced (Mighty + Brave Chains)",
+    sublabel: "Prioritizes Mighty Chains and Brave Chains for consistent damage & NP gain",
+  },
+  {
+    value: "mighty",
+    label: "Mighty Chain (Buster + Arts + Quick)",
+    sublabel: "Always aims for a 3-color Mighty Chain bonus",
+  },
+  {
+    value: "brave",
+    label: "Brave Chain (Same Servant)",
+    sublabel: "Focuses cards from one Servant to trigger Extra Attack",
+  },
+  {
+    value: "np",
+    label: "Arts / NP Gain",
+    sublabel: "Prioritizes Arts chains & high NP-gain cards to loop NPs",
+  },
+  {
+    value: "legacy",
+    label: "Simple / Legacy",
+    sublabel: "Basic card selection without chain weighting",
+  },
+];
+
+export const FGO_FILL_PRIORITIES: SelectOption[] = [
+  {
+    value: "chain",
+    label: "Prefer Chains",
+    sublabel: "Complete Mighty / Brave / Color chains first",
+  },
+  {
+    value: "servant",
+    label: "Prefer Main DPS Cards",
+    sublabel: "Pick your Main DPS Servant's cards over generic chains",
+  },
+];
+
+export const FGO_DPS_SLOTS: SelectOption[] = [
+  { value: "auto", label: "Auto (follow card strategy)" },
+  { value: "1", label: "Front Slot 1 (Left)" },
+  { value: "2", label: "Front Slot 2 (Center)" },
+  { value: "3", label: "Front Slot 3 (Right)" },
+];
+
+export const FGO_SUPPORT_MODES: SelectOption[] = [
+  {
+    value: "first",
+    label: "First available Support",
+    sublabel: "Fastest — picks the top friend Support on the list",
+  },
+  {
+    value: "plan",
+    label: "Match Battle Plan Support",
+    sublabel: "Matches the Support Servant configured in your active Battle Plan",
+  },
+];
+
+export const FGO_MYSTIC_CODES: Array<{
+  id: number;
+  label: string;
+  plugsuit: boolean;
+  skills: [string, string, string];
+}> = [
+  {
+    id: 210,
+    label: "Decisive-Battle Chaldea Uniform (Plugsuit)",
+    plugsuit: true,
+    skills: ["ATK & NP Up (All)", "NP +20% (1 Ally)", "Order Change (Swap)"],
+  },
+  {
+    id: 20,
+    label: "Chaldea Combat Uniform (OG Plugsuit)",
+    plugsuit: true,
+    skills: ["ATK Up (All)", "Stun (1 Enemy)", "Order Change (Swap)"],
+  },
+  {
+    id: 50,
+    label: "Atlas Academy Uniform",
+    plugsuit: false,
+    skills: ["Invincible (1 Ally)", "Remove Debuffs (1 Ally)", "Skill CD -2 (1 Ally)"],
+  },
+  {
+    id: 40,
+    label: "Mage's Association Uniform",
+    plugsuit: false,
+    skills: ["Heal (All)", "NP +20% (1 Ally)", "Shuffle Command Cards"],
+  },
+  {
+    id: 110,
+    label: "Arctic Region Chaldea Uniform",
+    plugsuit: false,
+    skills: ["Heal (1 Ally)", "ATK & NP Up (1 Ally)", "Evade (1 Ally)"],
+  },
+  {
+    id: 10,
+    label: "Chaldea Uniform",
+    plugsuit: false,
+    skills: ["Heal (1 Ally)", "ATK Up (1 Ally)", "Evade (1 Ally)"],
+  },
+];

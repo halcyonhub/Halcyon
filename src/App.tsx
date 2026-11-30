@@ -74,6 +74,7 @@ import { ThinkingOrb } from "./components/ThinkingOrb";
 import { DitherTexture, SidebarPillDither } from "./components/DitherTexture";
 import { GameHoverCard, type HoveredSidebarGame } from "./components/GameHoverCard";
 import { TooltipLayer } from "./components/TooltipLayer";
+import { runTrackedActivity } from "./lib/activityToast";
 
 const Onboarding = lazy(() =>
   import("./components/Onboarding").then((m) => ({ default: m.Onboarding }))
@@ -146,12 +147,14 @@ import {
   DISCORD_RPC_HALCYON_ICON,
   disconnectArknights,
   disconnectEndfield,
+  disconnectFgo,
   disconnectHoyolab,
   disconnectMorimens,
   disconnectNikke,
   disconnectWuwa,
   fetchArknightsNotes,
   fetchEndfieldNotes,
+  fetchFgoProfile,
   fetchHoyolabEndgame,
   fetchHoyolabNotes,
   fetchMorimensProfile,
@@ -161,6 +164,7 @@ import {
   getArknightsStatus,
   getAutostartStatus,
   getEndfieldStatus,
+  getFgoStatus,
   getGameRuntimeStatus,
   getHoyolabCheckinStatus,
   getHoyolabStatus,
@@ -192,6 +196,7 @@ import {
   runRoutine,
   saveArknightsToken,
   saveEndfieldToken,
+  saveFgoAccount,
   saveHoyolabCookie,
   saveMorimensUid,
   saveNikkeCookie,
@@ -221,6 +226,8 @@ import {
   type EndfieldStatus,
   type EndgameSummaryResponse,
   type EnvironmentScan,
+  type FgoNotesResponse,
+  type FgoStatus,
   type GamePitySummary,
   type WebhookConfig,
   type GameRuntimeEntry,
@@ -259,6 +266,8 @@ const STORAGE_MORIMENS_MIGRATED = "halcyon.morimens.migrated.v1";
 const STORAGE_MORIMENS_UI_MIGRATED = "halcyon.morimens.ui_migrated.v1";
 const STORAGE_WUWA_MIGRATED = "halcyon.wuwa.migrated.v1";
 const STORAGE_WUWA_UI_MIGRATED = "halcyon.wuwa.ui_migrated.v1";
+const STORAGE_FGO_MIGRATED = "halcyon.fgo.migrated.v1";
+const STORAGE_FGO_UI_MIGRATED = "halcyon.fgo.ui_migrated.v1";
 const STORAGE_WIDGETS = "halcyon.overview.grid.v4";
 const STORAGE_COLLAPSED = "halcyon.sidebar.collapsed.v1";
 const STORAGE_SIDEBAR_OPEN = "halcyon.sidebar.open.v1";
@@ -421,6 +430,13 @@ function loadEnabledGames(): GameId[] {
             changed = true;
           }
         }
+        if (!localStorage.getItem(STORAGE_FGO_MIGRATED)) {
+          localStorage.setItem(STORAGE_FGO_MIGRATED, "1");
+          if (!next.includes("FateGrandOrder")) {
+            next.push("FateGrandOrder");
+            changed = true;
+          }
+        }
         if (changed) {
           localStorage.setItem(STORAGE_GAMES, JSON.stringify(next));
         }
@@ -439,6 +455,7 @@ function loadEnabledGames(): GameId[] {
     "Nikke",
     "Morimens",
     "WutheringWaves",
+    "FateGrandOrder",
   ];
 }
 
@@ -572,6 +589,7 @@ interface AppSidebarProps {
   nikkeNotes: NikkeNotesResponse | null;
   morimensProfile: MorimensNotesResponse | null;
   wuwaProfile: WuwaProfile | null;
+  fgoProfile: FgoNotesResponse | null;
   arknightsNotes: ArknightsNotesResponse | null;
   onSelectPage: (page: CommandPage) => void;
   onOpenSettingsAppearance: () => void;
@@ -601,6 +619,7 @@ const AppSidebar = memo(function AppSidebar({
   nikkeNotes,
   morimensProfile,
   wuwaProfile,
+  fgoProfile,
   arknightsNotes,
   onSelectPage,
   onOpenSettingsAppearance,
@@ -1028,6 +1047,8 @@ const AppSidebar = memo(function AppSidebar({
                           ? "MR"
                           : game.id === "WutheringWaves"
                           ? "WW"
+                          : game.id === "FateGrandOrder"
+                          ? "FG"
                           : "ZZ";
 
                       return (
@@ -1115,7 +1136,19 @@ const AppSidebar = memo(function AppSidebar({
                             )}
                           >
                             <span className="truncate">{game.name}</span>
-                            <span className="shrink-0 flex items-center">
+                            <span className="shrink-0 flex items-center gap-1.5">
+                              {game.statusBadge && !isRunningThis && (
+                                <span
+                                  title={
+                                    game.statusBadge.detail
+                                      ? `${game.statusBadge.label} · ${game.statusBadge.detail}`
+                                      : game.statusBadge.label
+                                  }
+                                  className="rounded px-1.5 py-[1px] text-[9.5px] font-medium leading-tight bg-[var(--tone-warning)]/14 text-[var(--tone-warning)]"
+                                >
+                                  {game.statusBadge.label}
+                                </span>
+                              )}
                               {isRunningThis ? (
                                 <ThinkingOrb variant="braille" color={game.accent} />
                               ) : todayStatus === "success" ? (
@@ -1139,81 +1172,83 @@ const AppSidebar = memo(function AppSidebar({
               </div>
 
               {/* Coming soon — smoothly folds away in collapsed icon rail */}
-              <div className="collapsible-grid relative z-10" data-open={sidebarOpen}>
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => onToggleGroup("comingSoon")}
-                    tabIndex={sidebarOpen ? 0 : -1}
-                    className="group flex w-[208px] items-center justify-between px-2 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
-                  >
-                    <span>Coming soon</span>
-                    <ChevronDown
-                      className={cn(
-                        "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
-                        collapsedGroups.comingSoon ? "-rotate-90" : ""
-                      )}
-                    />
-                  </button>
-                  <div
-                    className="collapsible-grid"
-                    data-open={!collapsedGroups.comingSoon}
-                  >
-                    <div className="space-y-0.5">
-                      {COMING_SOON_LIST.map((game) => {
-                        const active = page === game.id;
-                        return (
-                          <button
-                            key={game.id}
-                            ref={(el) => {
-                              sidebarItemRefs.current[game.id] = el;
-                            }}
-                            type="button"
-                            tabIndex={sidebarOpen ? 0 : -1}
-                            onClick={() => {
-                              clearHoverTimers();
-                              setHoveredGame(null);
-                              onSelectPage(game.id);
-                            }}
-                            onMouseEnter={(e) =>
-                              handleSidebarGameEnter(
-                                { kind: "comingSoon", id: game.id },
-                                e.currentTarget
-                              )
-                            }
-                            onMouseLeave={handleSidebarGameLeave}
-                            className={cn(
-                              "btn-press relative overflow-hidden flex h-8 w-[208px] items-center rounded-lg pr-2.5 text-[12.5px]",
-                              active
-                                ? "text-[var(--text-primary)] font-medium"
-                                : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
-                            )}
-                          >
-                            {active && (
-                              <SidebarPillDither
-                                gameId={game.id}
-                                accent={game.accent}
-                                className="pointer-events-none absolute inset-0 h-full w-full"
-                              />
-                            )}
-                            <span className="relative z-10 inline-flex h-8 w-8 shrink-0 items-center justify-center">
-                              <span
-                                className="h-1.5 w-1.5 rounded-full opacity-80"
-                                style={{
-                                  backgroundColor: active
-                                    ? game.accent
-                                    : "var(--border-strong)",
-                                }}
-                              />
-                            </span>
-                            <span className="relative z-10 truncate">{game.name}</span>
-                          </button>
-                        );
-                      })}
+              {COMING_SOON_LIST.length > 0 && (
+                <div className="collapsible-grid relative z-10" data-open={sidebarOpen}>
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => onToggleGroup("comingSoon")}
+                      tabIndex={sidebarOpen ? 0 : -1}
+                      className="group flex w-[208px] items-center justify-between px-2 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
+                    >
+                      <span>Coming soon</span>
+                      <ChevronDown
+                        className={cn(
+                          "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
+                          collapsedGroups.comingSoon ? "-rotate-90" : ""
+                        )}
+                      />
+                    </button>
+                    <div
+                      className="collapsible-grid"
+                      data-open={!collapsedGroups.comingSoon}
+                    >
+                      <div className="space-y-0.5">
+                        {COMING_SOON_LIST.map((game) => {
+                          const active = page === game.id;
+                          return (
+                            <button
+                              key={game.id}
+                              ref={(el) => {
+                                sidebarItemRefs.current[game.id] = el;
+                              }}
+                              type="button"
+                              tabIndex={sidebarOpen ? 0 : -1}
+                              onClick={() => {
+                                clearHoverTimers();
+                                setHoveredGame(null);
+                                onSelectPage(game.id);
+                              }}
+                              onMouseEnter={(e) =>
+                                handleSidebarGameEnter(
+                                  { kind: "comingSoon", id: game.id },
+                                  e.currentTarget
+                                )
+                              }
+                              onMouseLeave={handleSidebarGameLeave}
+                              className={cn(
+                                "btn-press relative overflow-hidden flex h-8 w-[208px] items-center rounded-lg pr-2.5 text-[12.5px]",
+                                active
+                                  ? "text-[var(--text-primary)] font-medium"
+                                  : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                              )}
+                            >
+                              {active && (
+                                <SidebarPillDither
+                                  gameId={game.id}
+                                  accent={game.accent}
+                                  className="pointer-events-none absolute inset-0 h-full w-full"
+                                />
+                              )}
+                              <span className="relative z-10 inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                                <span
+                                  className="h-1.5 w-1.5 rounded-full opacity-80"
+                                  style={{
+                                    backgroundColor: active
+                                      ? game.accent
+                                      : "var(--border-strong)",
+                                  }}
+                                />
+                              </span>
+                              <span className="relative z-10 truncate">{game.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
+              )}
             </nav>
           </div>
 
@@ -1352,6 +1387,7 @@ const AppSidebar = memo(function AppSidebar({
           nikkeNotes={nikkeNotes}
           morimensProfile={morimensProfile}
           wuwaProfile={wuwaProfile}
+          fgoProfile={fgoProfile}
           arknightsNotes={arknightsNotes}
           runtime={hoveredRuntime}
           isRunning={
@@ -1636,6 +1672,18 @@ export default function App() {
       wuwaSyncReqIdRef.current += 1;
     };
   }, []);
+  const [fgoStatus, setFgoStatus] = useState<FgoStatus | null>(null);
+  const [fgoProfile, setFgoProfile] = useState<FgoNotesResponse | null>(null);
+  const [fgoSyncing, setFgoSyncing] = useState(false);
+  const fgoMountedRef = useRef(true);
+  const fgoSyncReqIdRef = useRef(0);
+  useEffect(() => {
+    fgoMountedRef.current = true;
+    return () => {
+      fgoMountedRef.current = false;
+      fgoSyncReqIdRef.current += 1;
+    };
+  }, []);
   const [launchingGame, setLaunchingGame] = useState<GameId | null>(null);
   const [stoppingGame, setStoppingGame] = useState<GameId | null>(null);
   const [arknightsStatus, setArknightsStatus] = useState<ArknightsStatus | null>(null);
@@ -1879,6 +1927,29 @@ export default function App() {
       };
     }
 
+    if (gid === "FateGrandOrder") {
+      const fp = fgoProfile?.connected ? fgoProfile.profile : null;
+      const acc = fp?.account ?? (fgoStatus?.connected ? fgoStatus.account : null);
+      if (!fp && !acc) return {};
+      const nick = acc?.master_name || "Master";
+      const levelVal = acc?.master_level || 0;
+      const lv = levelVal > 0 ? `Lv. ${levelVal}` : "";
+      const region = acc?.region || "";
+      const deckLabel =
+        fp && fp.decks.length > 0
+          ? `${fp.decks.length} support ${fp.decks.length === 1 ? "deck" : "decks"}`
+          : "";
+      const identity = [nick, lv, region, deckLabel].filter(Boolean).join(" · ");
+      const rayshiftUrl = acc?.rayshift_url?.trim() || "";
+      return {
+        identity: identity || undefined,
+        largeText: identity || meta.name,
+        buttons: rayshiftUrl
+          ? [{ label: "View Profile", url: rayshiftUrl }]
+          : undefined,
+      };
+    }
+
     return {};
   }, [
     prefs.discordRpcEnabled,
@@ -1896,6 +1967,8 @@ export default function App() {
     morimensProfile,
     wuwaStatus,
     wuwaProfile,
+    fgoStatus,
+    fgoProfile,
   ]);
 
   const rpcActiveRoutineName = useMemo(() => {
@@ -2286,6 +2359,98 @@ export default function App() {
     setWuwaSyncing(false);
   }, []);
 
+  const refreshFgoProfile = useCallback(async (silent = true, force = false) => {
+    const reqId = ++fgoSyncReqIdRef.current;
+    setFgoSyncing(true);
+    try {
+      const res = await fetchFgoProfile(force);
+      if (!fgoMountedRef.current || reqId !== fgoSyncReqIdRef.current) return;
+      setFgoProfile(res);
+      if (res.connected && res.profile) {
+        setFgoStatus({
+          connected: true,
+          account: res.profile.account,
+        });
+      }
+      if (res.error && !silent) {
+        toast.error(res.error);
+      } else if (!silent && res.connected) {
+        toast.success("Synced Fate/Grand Order profile");
+      }
+    } catch (err) {
+      if (!fgoMountedRef.current || reqId !== fgoSyncReqIdRef.current) return;
+      if (!silent) {
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : typeof err === "string"
+            ? err
+            : "Could not sync Fate/Grand Order profile"
+        );
+      }
+    } finally {
+      if (fgoMountedRef.current && reqId === fgoSyncReqIdRef.current) {
+        setFgoSyncing(false);
+      }
+    }
+  }, []);
+
+  const handleConnectFgo = useCallback(
+    async (input: {
+      region: string;
+      friendCode: string;
+      masterName?: string;
+      masterLevel?: number;
+    }) => {
+      try {
+        const st = await saveFgoAccount(
+          input.region,
+          input.friendCode,
+          input.masterName,
+          input.masterLevel
+        );
+        if (!fgoMountedRef.current) return;
+        setFgoStatus(st);
+        toast.success(
+          `Linked Fate/Grand Order Master${
+            st.account?.master_name ? ` (${st.account.master_name})` : ""
+          }`
+        );
+        void refreshFgoProfile(true, true);
+      } catch (err) {
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : typeof err === "string"
+            ? err
+            : "Could not link Fate/Grand Order account"
+        );
+        throw err;
+      }
+    },
+    [refreshFgoProfile]
+  );
+
+  const handleDisconnectFgo = useCallback(async () => {
+    try {
+      await disconnectFgo();
+      if (!fgoMountedRef.current) return;
+      fgoSyncReqIdRef.current += 1;
+      setFgoStatus({ connected: false, account: null });
+      setFgoProfile(null);
+      setFgoSyncing(false);
+      toast.message("Disconnected Fate/Grand Order account");
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : typeof err === "string"
+          ? err
+          : "Could not disconnect Fate/Grand Order"
+      );
+    }
+  }, []);
+
   const refreshArknightsNotes = useCallback(async (silent = true) => {
     setArknightsSyncing(true);
     try {
@@ -2338,6 +2503,12 @@ export default function App() {
               localStorage.setItem(STORAGE_WUWA_UI_MIGRATED, "1");
               if (!g.includes("WutheringWaves")) {
                 g.push("WutheringWaves");
+              }
+            }
+            if (!localStorage.getItem(STORAGE_FGO_UI_MIGRATED)) {
+              localStorage.setItem(STORAGE_FGO_UI_MIGRATED, "1");
+              if (!g.includes("FateGrandOrder")) {
+                g.push("FateGrandOrder");
               }
             }
             hydratedGames = g;
@@ -2578,6 +2749,7 @@ export default function App() {
         akStatus,
         moriStatus,
         wwStatus,
+        fgoSt,
         routineList,
         activeRout,
       ] = await Promise.all([
@@ -2593,6 +2765,7 @@ export default function App() {
         getArknightsStatus(),
         getMorimensStatus(),
         getWuwaStatus().catch(() => null),
+        getFgoStatus().catch(() => null),
         listRoutines(),
         getActiveRoutine(),
       ]);
@@ -2609,6 +2782,9 @@ export default function App() {
       setMorimensStatus(moriStatus);
       if (wwStatus) {
         setWuwaStatus(wwStatus);
+      }
+      if (fgoSt) {
+        setFgoStatus(fgoSt);
       }
       setRoutines(routineList);
       setActiveRoutineId(activeRout?.routineId ?? null);
@@ -2633,6 +2809,9 @@ export default function App() {
       if (wwStatus?.connected) {
         void handleSyncWuwa(false, true);
       }
+      if (fgoSt?.connected) {
+        void refreshFgoProfile(true, false);
+      }
     } finally {
       setInitialLoading(false);
     }
@@ -2643,6 +2822,7 @@ export default function App() {
     refreshArknightsNotes,
     refreshMorimensProfile,
     handleSyncWuwa,
+    refreshFgoProfile,
   ]);
 
   const handleToggleAutostart = async (enabled: boolean) => {
@@ -3094,7 +3274,6 @@ export default function App() {
         recSec,
       });
     }
-
     const discordBatch: Array<{
       game_id: string;
       game: string;
@@ -3182,6 +3361,7 @@ export default function App() {
     endfieldNotes,
     arknightsNotes,
     wuwaProfile,
+    fgoProfile,
     pushNotification,
   ]);
 
@@ -3534,6 +3714,15 @@ export default function App() {
     true
   );
 
+  // Periodic gentle Fate/Grand Order sync every 15 minutes when connected & visible
+  useVisibleInterval(
+    () => {
+      void refreshFgoProfile(true, false);
+    },
+    fgoStatus?.connected ? 15 * 60 * 1000 : null,
+    true
+  );
+
   // Crash-safe override recovery check once on startup
   useEffect(() => {
     recoverInterruptedOverrides()
@@ -3692,22 +3881,30 @@ export default function App() {
         prefs.botUpdateMirror === "custom"
           ? prefs.customMirrorUrl
           : prefs.botUpdateMirror;
-      const toastId = toast.loading(
-        method === "launcher"
-          ? `Launching ${meta.botName} updater...`
-          : `Updating ${meta.botName} silently via Git / GitHub...`
-      );
-      try {
-        const msg = await launchBotUpdater(game, method, mirror);
-        toast.success(msg, { id: toastId });
-        if (method === "silent") {
-          handleCheckUpdates();
+      if (method === "launcher") {
+        const toastId = toast.loading(`Launching ${meta.botName} updater...`);
+        try {
+          const msg = await launchBotUpdater(game, method, mirror);
+          toast.success(msg, { id: toastId });
+        } catch (err) {
+          toast.error(
+            typeof err === "string" ? err : `Could not update ${meta.botName}`,
+            { id: toastId }
+          );
         }
-      } catch (err) {
-        toast.error(
-          typeof err === "string" ? err : `Could not update ${meta.botName}`,
-          { id: toastId }
-        );
+      } else {
+        try {
+          await runTrackedActivity({
+            key: game,
+            title: `Updating ${meta.botName}`,
+            initialMessage: "Fetching latest release from GitHub…",
+            accent: meta.accent,
+            run: () => launchBotUpdater(game, method, mirror),
+          });
+          handleCheckUpdates();
+        } catch {
+          // Error toast already shown by runTrackedActivity
+        }
       }
     },
     [
@@ -4099,6 +4296,12 @@ export default function App() {
     (force = true) => handleSyncWuwa(force, false),
     [handleSyncWuwa]
   );
+  const handleRefreshFgoManual = useCallback(
+    (force = true) => {
+      void refreshFgoProfile(false, force);
+    },
+    [refreshFgoProfile]
+  );
 
   const accountConnectedMap = useMemo(
     () => ({
@@ -4108,6 +4311,7 @@ export default function App() {
       nikke: nikkeStatus ? nikkeStatus.connected : null,
       morimens: morimensStatus ? morimensStatus.connected : null,
       wuwa: wuwaStatus ? wuwaStatus.connected : null,
+      fgo: fgoStatus ? fgoStatus.connected : null,
     }),
     [
       hoyolabStatus?.connected,
@@ -4116,6 +4320,7 @@ export default function App() {
       nikkeStatus?.connected,
       morimensStatus?.connected,
       wuwaStatus?.connected,
+      fgoStatus?.connected,
     ]
   );
 
@@ -4260,6 +4465,7 @@ export default function App() {
             nikkeNotes={nikkeNotes}
             morimensProfile={morimensProfile}
             wuwaProfile={wuwaProfile}
+            fgoProfile={fgoProfile}
             arknightsNotes={arknightsNotes}
             onSelectPage={setPage}
             onOpenSettingsAppearance={handleOpenSettingsAppearance}
@@ -4305,6 +4511,9 @@ export default function App() {
                 wuwaProfile={wuwaProfile}
                 wuwaSyncing={wuwaSyncing}
                 onSyncWuwa={handleSyncWuwaManual}
+                fgoProfile={fgoProfile}
+                fgoSyncing={fgoSyncing}
+                onRefreshFgo={handleRefreshFgoManual}
                 arknightsNotes={arknightsNotes}
                 arknightsSyncing={arknightsSyncing}
                 onRefreshArknights={handleRefreshArknightsManual}
@@ -4368,7 +4577,8 @@ export default function App() {
               page === "Arknights" ||
               page === "Nikke" ||
               page === "Morimens" ||
-              page === "WutheringWaves") && (
+              page === "WutheringWaves" ||
+              page === "FateGrandOrder") && (
               <GameDetailView
                 gameId={page}
                 accountConnected={
@@ -4387,6 +4597,10 @@ export default function App() {
                     : page === "WutheringWaves"
                     ? wuwaStatus
                       ? wuwaStatus.connected
+                      : null
+                    : page === "FateGrandOrder"
+                    ? fgoStatus
+                      ? fgoStatus.connected
                       : null
                     : page === "Arknights"
                     ? arknightsStatus
@@ -4427,6 +4641,12 @@ export default function App() {
                 onSyncWuwa={handleSyncWuwaManual}
                 onWuwaStatusChange={handleWuwaStatusChange}
                 onDisconnectWuwa={handleDisconnectWuwa}
+                fgoStatus={fgoStatus}
+                fgoProfile={fgoProfile}
+                fgoSyncing={fgoSyncing}
+                onConnectFgo={handleConnectFgo}
+                onDisconnectFgo={handleDisconnectFgo}
+                onRefreshFgo={handleRefreshFgoManual}
                 arknightsNotes={arknightsNotes}
                 arknightsSyncing={arknightsSyncing}
                 onRefreshArknights={handleRefreshArknightsManual}
@@ -4530,6 +4750,11 @@ export default function App() {
                 onWuwaStatusChange={handleWuwaStatusChange}
                 onDisconnectWuwa={handleDisconnectWuwa}
                 onSyncWuwa={handleSyncWuwaManual}
+                fgoStatus={fgoStatus}
+                fgoSyncing={fgoSyncing}
+                onConnectFgo={handleConnectFgo}
+                onDisconnectFgo={handleDisconnectFgo}
+                onRefreshFgo={handleRefreshFgoManual}
                 arknightsStatus={arknightsStatus}
                 arknightsSyncing={arknightsSyncing}
                 onSendArknightsCode={handleSendArknightsCode}

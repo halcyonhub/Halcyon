@@ -8,8 +8,8 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
-use crate::events::EventSink;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use crate::events::{ActivityProgressEvent, EventSink};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -572,6 +572,14 @@ pub fn scan_environment_sync() -> EnvironmentScan {
             "",
             "",
         ),
+        (
+            "FateGrandOrder",
+            "Fate/Grand Order",
+            "MaaFgo",
+            "",
+            r"C:\Automation\bots\MaaFgo\MaaFgo.exe",
+            r"C:\Automation\screenshots\latest_FateGrandOrder.png",
+        ),
     ];
 
     let games = defs
@@ -640,6 +648,9 @@ pub fn scan_environment_sync() -> EnvironmentScan {
                         "Nikke" => find_nkas_exe()
                             .map(|p| p.to_string_lossy().to_string())
                             .unwrap_or_else(|| cb.to_string()),
+                        "FateGrandOrder" => find_maafgo_exe()
+                            .map(|p| p.to_string_lossy().to_string())
+                            .unwrap_or_else(|| cb.to_string()),
                         _ => cb.to_string(),
                     }
                 }
@@ -649,6 +660,9 @@ pub fn scan_environment_sync() -> EnvironmentScan {
                         .map(|p| p.to_string_lossy().to_string())
                         .unwrap_or_else(|| default_bot_exe.to_string()),
                     "Nikke" => find_nkas_exe()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_else(|| default_bot_exe.to_string()),
+                    "FateGrandOrder" => find_maafgo_exe()
                         .map(|p| p.to_string_lossy().to_string())
                         .unwrap_or_else(|| default_bot_exe.to_string()),
                     _ => default_bot_exe.to_string(),
@@ -909,6 +923,17 @@ pub fn read_bot_log_sync(game: String) -> Result<LogFileContent, String> {
                 .next()
                 .unwrap_or_else(|| dir.join("nkas.log"))
         }
+        "FateGrandOrder" => {
+            let candidates = [
+                PathBuf::from(r"C:\Automation\bots\MaaFgo\debug\maa.log"),
+                PathBuf::from(r"C:\Automation\bots\MaaFgo\logs\maa.log"),
+                PathBuf::from(r"C:\Automation\bots\MaaFgo\debug\gui.log"),
+            ];
+            candidates
+                .into_iter()
+                .find(|p| p.exists())
+                .unwrap_or_else(|| PathBuf::from(r"C:\Automation\bots\MaaFgo\debug\maa.log"))
+        }
         _ => return Err(format!("Unknown game: {game}")),
     };
 
@@ -978,6 +1003,23 @@ fn find_maaend_exe() -> Option<PathBuf> {
         r"C:\Automation\bots\MaaEnd\MaaEnd.exe",
         r"C:\Automation\bots\MaaEnd\MFAAvalonia.exe",
         r"C:\Automation\bots\MaaEnd\MaaPiCli.exe",
+    ];
+    for c in candidates {
+        let p = PathBuf::from(c);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn find_maafgo_exe() -> Option<PathBuf> {
+    let candidates = [
+        r"C:\Automation\bots\run_fgo_dailies.cmd",
+        r"C:\Automation\bots\MaaFgo\MaaFgo.exe",
+        r"C:\Automation\bots\MaaFgo\mxu.exe",
+        r"C:\Automation\bots\MaaFgo\MFAAvalonia.exe",
+        r"C:\Automation\bots\MaaFgo\MaaPiCli.exe",
     ];
     for c in candidates {
         let p = PathBuf::from(c);
@@ -1135,7 +1177,76 @@ fn fetch_latest_release_json(repo: &str) -> Result<serde_json::Value, String> {
     })
 }
 
-fn copy_dir_overlay(src: &Path, dst: &Path, skip_rel_prefixes: &[&str], root: &Path) -> Result<(), String> {
+fn emit_progress(
+    events: Option<&EventSink>,
+    key: &str,
+    title: &str,
+    stage: &str,
+    message: impl Into<String>,
+    percent: Option<u8>,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+    speed_bps: u64,
+) {
+    if let Some(sink) = events {
+        sink.emit_activity_progress(ActivityProgressEvent {
+            key: key.to_string(),
+            title: title.to_string(),
+            stage: stage.to_string(),
+            message: message.into(),
+            percent,
+            downloaded_bytes,
+            total_bytes,
+            speed_bps,
+        });
+    }
+}
+
+fn should_skip_rel(rel_lower: &str, skip_rel_prefixes: &[&str]) -> bool {
+    skip_rel_prefixes.iter().any(|p| {
+        let pl = p.to_lowercase();
+        rel_lower == pl || rel_lower.starts_with(&format!("{pl}/"))
+    })
+}
+
+fn count_copy_files(src: &Path, skip_rel_prefixes: &[&str], root: &Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = fs::read_dir(src) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_lowercase();
+        if should_skip_rel(&rel, skip_rel_prefixes) {
+            continue;
+        }
+        if path.is_dir() {
+            total += count_copy_files(&path, skip_rel_prefixes, root);
+        } else {
+            total += 1;
+        }
+    }
+    total
+}
+
+fn copy_dir_overlay_progress<F>(
+    src: &Path,
+    dst: &Path,
+    skip_rel_prefixes: &[&str],
+    root: &Path,
+    copied: &mut u64,
+    total: u64,
+    last_emit: &mut Instant,
+    on_copy: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(u64, u64),
+{
     fs::create_dir_all(dst).map_err(|e| format!("Failed to create {}: {e}", dst.display()))?;
     for entry in fs::read_dir(src).map_err(|e| format!("Failed to read {}: {e}", src.display()))? {
         let entry = entry.map_err(|e| format!("Failed to read entry: {e}"))?;
@@ -1146,18 +1257,112 @@ fn copy_dir_overlay(src: &Path, dst: &Path, skip_rel_prefixes: &[&str], root: &P
             .to_string_lossy()
             .replace('\\', "/");
         let rel_lower = rel.to_lowercase();
-        if skip_rel_prefixes.iter().any(|p| {
-            let pl = p.to_lowercase();
-            rel_lower == pl || rel_lower.starts_with(&format!("{pl}/"))
-        }) {
+        if should_skip_rel(&rel_lower, skip_rel_prefixes) {
             continue;
         }
         let target = dst.join(entry.file_name());
         if path.is_dir() {
-            copy_dir_overlay(&path, &target, skip_rel_prefixes, root)?;
+            copy_dir_overlay_progress(
+                &path,
+                &target,
+                skip_rel_prefixes,
+                root,
+                copied,
+                total,
+                last_emit,
+                on_copy,
+            )?;
         } else {
             let _ = fs::copy(&path, &target);
+            *copied += 1;
+            if *copied == total || last_emit.elapsed() >= Duration::from_millis(160) {
+                *last_emit = Instant::now();
+                on_copy(*copied, total);
+            }
         }
+    }
+    Ok(())
+}
+
+fn parse_seven_zip_percent(chunk: &str) -> Option<u8> {
+    let bytes = chunk.as_bytes();
+    let mut best: Option<u8> = None;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'%' && idx > 0 {
+            let mut start = idx;
+            while start > 0 && bytes[start - 1].is_ascii_digit() {
+                start -= 1;
+            }
+            if start < idx {
+                if let Ok(num) = chunk[start..idx].parse::<u16>() {
+                    if num <= 100 {
+                        best = Some(num as u8);
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+fn extract_archive_with_progress(
+    seven_zip: &str,
+    archive_path: &Path,
+    stage_dir: &Path,
+    asset_name: &str,
+    events: Option<&EventSink>,
+    activity_key: &str,
+    bot_name: &str,
+) -> Result<(), String> {
+    let mut child = hidden_cmd(seven_zip)
+        .args([
+            "x",
+            "-y",
+            "-bsp1",
+            &format!("-o{}", stage_dir.to_string_lossy()),
+            &archive_path.to_string_lossy(),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to extract {asset_name}: {e}"))?;
+
+    if let Some(mut stdout) = child.stdout.take() {
+        let mut buf = [0u8; 512];
+        let mut last_pct: Option<u8> = None;
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+        while let Ok(n) = stdout.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            let text = String::from_utf8_lossy(&buf[..n]);
+            if let Some(pct) = parse_seven_zip_percent(&text) {
+                if last_pct != Some(pct)
+                    && (pct == 100 || last_emit.elapsed() >= Duration::from_millis(180))
+                {
+                    last_pct = Some(pct);
+                    last_emit = Instant::now();
+                    emit_progress(
+                        events,
+                        activity_key,
+                        bot_name,
+                        "extracting",
+                        format!("Extracting {asset_name}…"),
+                        Some(pct),
+                        0,
+                        None,
+                        0,
+                    );
+                }
+            }
+        }
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("Failed waiting for 7-Zip on {asset_name}: {e}"))?;
+    if !status.success() {
+        return Err(format!("Failed to extract {asset_name}."));
     }
     Ok(())
 }
@@ -1174,6 +1379,7 @@ fn apply_mirror_url(url: &str, mirror: Option<&str>) -> String {
 }
 
 fn update_from_7z_release(
+    activity_key: &str,
     bot_name: &str,
     repo: &str,
     target_dir: &Path,
@@ -1181,9 +1387,23 @@ fn update_from_7z_release(
     asset_matcher: impl Fn(&str) -> bool,
     skip_rel_prefixes: &[&str],
     mirror: Option<&str>,
+    events: Option<&EventSink>,
 ) -> Result<String, String> {
     let seven_zip = find_seven_zip()
         .ok_or_else(|| "7-Zip not found. Install 7-Zip to enable silent updates.".to_string())?;
+
+    emit_progress(
+        events,
+        activity_key,
+        bot_name,
+        "checking",
+        format!("Fetching latest {bot_name} release from GitHub…"),
+        None,
+        0,
+        None,
+        0,
+    );
+
     let rel = fetch_latest_release_json(repo)?;
     let tag = rel
         .get("tag_name")
@@ -1210,6 +1430,10 @@ fn update_from_7z_release(
         .get("name")
         .and_then(|v| v.as_str())
         .unwrap_or("update.7z");
+    let asset_size_hint = asset
+        .get("size")
+        .and_then(|v| v.as_u64())
+        .filter(|&n| n > 0);
     let raw_download_url = asset
         .get("browser_download_url")
         .and_then(|v| v.as_str())
@@ -1220,11 +1444,40 @@ fn update_from_7z_release(
     let archive_path = tmp_guard.path().join(asset_name);
     let stage_dir = tmp_guard.path().join("stage");
 
-    crate::http_client::download_to_file(
+    emit_progress(
+        events,
+        activity_key,
+        bot_name,
+        "downloading",
+        format!("Downloading {asset_name}"),
+        Some(0),
+        0,
+        asset_size_hint,
+        0,
+    );
+
+    crate::http_client::download_to_file_with_progress(
         &download_url,
         &[("User-Agent", "Halcyon-App")],
         &archive_path,
-        300,
+        600,
+        |downloaded, content_len, speed_bps| {
+            let total = content_len.or(asset_size_hint);
+            let pct = total
+                .filter(|&t| t > 0)
+                .map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
+            emit_progress(
+                events,
+                activity_key,
+                bot_name,
+                "downloading",
+                format!("Downloading {asset_name}"),
+                pct,
+                downloaded,
+                total,
+                speed_bps,
+            );
+        },
     )
     .map_err(|e| format!("Failed to download {asset_name} from release mirror: {e}"))?;
 
@@ -1233,19 +1486,27 @@ fn update_from_7z_release(
         .args(["/IM", process_name, "/F"])
         .output();
 
-    let extract = hidden_cmd(&seven_zip)
-        .args([
-            "x",
-            "-y",
-            &format!("-o{}", stage_dir.to_string_lossy()),
-            &archive_path.to_string_lossy(),
-        ])
-        .output()
-        .map_err(|e| format!("Failed to extract {asset_name}: {e}"))?;
+    emit_progress(
+        events,
+        activity_key,
+        bot_name,
+        "extracting",
+        format!("Extracting {asset_name}…"),
+        Some(0),
+        0,
+        None,
+        0,
+    );
 
-    if !extract.status.success() {
-        return Err(format!("Failed to extract {asset_name}."));
-    }
+    extract_archive_with_progress(
+        &seven_zip,
+        &archive_path,
+        &stage_dir,
+        asset_name,
+        events,
+        activity_key,
+        bot_name,
+    )?;
 
     // Unwrap single top-level folder if archive contains one (e.g. BetterGI/ or March7thAssistant_full/)
     let mut copy_root = stage_dir.clone();
@@ -1257,22 +1518,102 @@ fn update_from_7z_release(
         }
     }
 
-    copy_dir_overlay(&copy_root, target_dir, skip_rel_prefixes, &copy_root)?;
+    let total_files = count_copy_files(&copy_root, skip_rel_prefixes, &copy_root);
+    emit_progress(
+        events,
+        activity_key,
+        bot_name,
+        "installing",
+        if total_files > 0 {
+            format!("Installing files (0 / {total_files})…")
+        } else {
+            "Installing files…".to_string()
+        },
+        if total_files > 0 { Some(0) } else { None },
+        0,
+        None,
+        0,
+    );
+
+    let mut copied = 0u64;
+    let mut last_copy_emit = Instant::now();
+    copy_dir_overlay_progress(
+        &copy_root,
+        target_dir,
+        skip_rel_prefixes,
+        &copy_root,
+        &mut copied,
+        total_files,
+        &mut last_copy_emit,
+        &mut |done, tot| {
+            let pct = if tot > 0 {
+                Some(((done.saturating_mul(100)) / tot).min(100) as u8)
+            } else {
+                None
+            };
+            emit_progress(
+                events,
+                activity_key,
+                bot_name,
+                "installing",
+                format!("Installing files ({done} / {tot})…"),
+                pct,
+                0,
+                None,
+                0,
+            );
+        },
+    )?;
+
+    emit_progress(
+        events,
+        activity_key,
+        bot_name,
+        "done",
+        format!("{bot_name} {tag} ready"),
+        Some(100),
+        0,
+        None,
+        0,
+    );
 
     Ok(format!("Updated {bot_name} silently to {tag}"))
 }
 
-pub(crate) fn update_bot_silent_pub(game: String, mirror: Option<String>) -> Result<String, String> {
-    update_bot_silent_sync(game, mirror)
+pub(crate) fn update_bot_silent_pub(
+    game: String,
+    mirror: Option<String>,
+    activity_key: Option<&str>,
+    events: Option<&EventSink>,
+) -> Result<String, String> {
+    update_bot_silent_sync(game, mirror, activity_key, events)
 }
 
-fn update_bot_silent_sync(game: String, mirror: Option<String>) -> Result<String, String> {
+fn update_bot_silent_sync(
+    game: String,
+    mirror: Option<String>,
+    activity_key: Option<&str>,
+    events: Option<&EventSink>,
+) -> Result<String, String> {
+    let key = activity_key.unwrap_or(game.as_str());
     let mirror_ref = mirror.as_deref();
     match game.as_str() {
         "ZenlessZoneZero" => {
             let dir = find_onedragon_dir()
                 .ok_or_else(|| "OneDragon folder not found.".to_string())?;
             let dir_str = dir.to_string_lossy().to_string();
+
+            emit_progress(
+                events,
+                key,
+                "OneDragon",
+                "downloading",
+                "Fetching latest OneDragon commits via git…",
+                None,
+                0,
+                None,
+                0,
+            );
 
             // Fetch latest tags/branches silently (optionally via mirror URL)
             let remote_url = apply_mirror_url(
@@ -1294,6 +1635,18 @@ fn update_bot_silent_sync(game: String, mirror: Option<String>) -> Result<String
                 return Err(format!("OneDragon git fetch failed: {err}"));
             }
 
+            emit_progress(
+                events,
+                key,
+                "OneDragon",
+                "checking",
+                "Resolving latest OneDragon release tag…",
+                None,
+                0,
+                None,
+                0,
+            );
+
             // Get latest release tag from GitHub (or fall back to latest git tag)
             let target_tag = fetch_latest_release_json("OneDragon-Anything/ZenlessZoneZero-OneDragon")
                 .ok()
@@ -1313,6 +1666,18 @@ fn update_bot_silent_sync(game: String, mirror: Option<String>) -> Result<String
                 })
                 .unwrap_or_else(|| "origin/main".to_string());
 
+            emit_progress(
+                events,
+                key,
+                "OneDragon",
+                "installing",
+                format!("Checking out {target_tag}…"),
+                None,
+                0,
+                None,
+                0,
+            );
+
             let checkout = hidden_cmd("git")
                 .args(["-C", &dir_str, "checkout", "-f", &target_tag])
                 .output()
@@ -1322,6 +1687,18 @@ fn update_bot_silent_sync(game: String, mirror: Option<String>) -> Result<String
                 return Err(format!("OneDragon git checkout failed: {err}"));
             }
 
+            emit_progress(
+                events,
+                key,
+                "OneDragon",
+                "done",
+                format!("OneDragon {target_tag} ready"),
+                Some(100),
+                0,
+                None,
+                0,
+            );
+
             Ok(format!("Updated OneDragon silently via git to {target_tag}"))
         }
         "StarRail" => {
@@ -1330,6 +1707,7 @@ fn update_bot_silent_sync(game: String, mirror: Option<String>) -> Result<String
                 return Err("March7thAssistant folder not found.".to_string());
             }
             update_from_7z_release(
+                key,
                 "March7thAssistant",
                 "moesnow/March7thAssistant",
                 target,
@@ -1337,6 +1715,7 @@ fn update_bot_silent_sync(game: String, mirror: Option<String>) -> Result<String
                 |name| name.eq_ignore_ascii_case("update.7z"),
                 &["config.yaml", "logs"],
                 mirror_ref,
+                events,
             )
         }
         "GenshinImpact" => {
@@ -1345,6 +1724,7 @@ fn update_bot_silent_sync(game: String, mirror: Option<String>) -> Result<String
                 return Err("BetterGI folder not found.".to_string());
             }
             update_from_7z_release(
+                key,
                 "BetterGI",
                 "babalae/better-genshin-impact",
                 target,
@@ -1352,6 +1732,7 @@ fn update_bot_silent_sync(game: String, mirror: Option<String>) -> Result<String
                 |name| name.to_lowercase().ends_with(".7z"),
                 &["User", "log"],
                 mirror_ref,
+                events,
             )
         }
         "Endfield" => {
@@ -1361,6 +1742,7 @@ fn update_bot_silent_sync(game: String, mirror: Option<String>) -> Result<String
                     .map_err(|e| format!("Failed to create MaaEnd folder: {e}"))?;
             }
             update_from_7z_release(
+                key,
                 "MaaEnd",
                 "MaaEnd/MaaEnd",
                 target,
@@ -1371,6 +1753,7 @@ fn update_bot_silent_sync(game: String, mirror: Option<String>) -> Result<String
                 },
                 &["config", "debug", "logs"],
                 mirror_ref,
+                events,
             )
         }
         "Arknights" => {
@@ -1380,6 +1763,7 @@ fn update_bot_silent_sync(game: String, mirror: Option<String>) -> Result<String
                     .map_err(|e| format!("Failed to create MAA folder: {e}"))?;
             }
             update_from_7z_release(
+                key,
                 "MAA",
                 "MaaAssistantArknights/MaaAssistantArknights",
                 target,
@@ -1390,6 +1774,7 @@ fn update_bot_silent_sync(game: String, mirror: Option<String>) -> Result<String
                 },
                 &["config", "debug", "cache"],
                 mirror_ref,
+                events,
             )
         }
         "Nikke" => {
@@ -1399,6 +1784,7 @@ fn update_bot_silent_sync(game: String, mirror: Option<String>) -> Result<String
                     .map_err(|e| format!("Failed to create NKAS folder: {e}"))?;
             }
             update_from_7z_release(
+                key,
                 "NIKKEAutoScript",
                 "megumiss/NIKKEAutoScript",
                 &target,
@@ -1409,6 +1795,28 @@ fn update_bot_silent_sync(game: String, mirror: Option<String>) -> Result<String
                 },
                 &["config", "log"],
                 mirror_ref,
+                events,
+            )
+        }
+        "FateGrandOrder" => {
+            let target = Path::new(r"C:\Automation\bots\MaaFgo");
+            if !target.exists() {
+                fs::create_dir_all(target)
+                    .map_err(|e| format!("Failed to create MaaFgo folder: {e}"))?;
+            }
+            update_from_7z_release(
+                key,
+                "MaaFgo",
+                "xlxyvergil/MaaFgo",
+                target,
+                "MaaFgo.exe",
+                |name| {
+                    let lower = name.to_lowercase();
+                    lower.contains("win-x86_64") && (lower.ends_with(".zip") || lower.ends_with(".7z"))
+                },
+                &["config", "debug", "logs"],
+                mirror_ref,
+                events,
             )
         }
         _ => Err(format!("Unknown game: {game}")),
@@ -1447,6 +1855,11 @@ fn launch_bot_updater_gui_sync(game: String) -> Result<String, String> {
             r"C:\Automation\bots\NKAS",
             "NIKKEAutoScript",
         ),
+        "FateGrandOrder" => (
+            r"C:\Automation\bots\MaaFgo\MaaFgo.exe",
+            r"C:\Automation\bots\MaaFgo",
+            "MaaFgo",
+        ),
         _ => return Err(format!("Unknown game: {game}")),
     };
 
@@ -1471,12 +1884,14 @@ pub fn launch_bot_updater_sync(
     game: String,
     method: Option<String>,
     mirror: Option<String>,
+    events: Option<EventSink>,
 ) -> Result<String, String> {
     let use_launcher = method.as_deref() == Some("launcher");
     if use_launcher {
         launch_bot_updater_gui_sync(game)
     } else {
-        update_bot_silent_sync(game, mirror)
+        let key = game.clone();
+        update_bot_silent_sync(game, mirror, Some(&key), events.as_ref())
     }
 }
 
@@ -1691,6 +2106,20 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
                 }
             }
             None
+        }
+        "FateGrandOrder" => {
+            let iface = Path::new(r"C:\Automation\bots\MaaFgo\interface.json");
+            if let Ok(raw) = fs::read_to_string(iface) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(ver) = v.get("version").and_then(|x| x.as_str()) {
+                        let t = ver.trim();
+                        if !t.is_empty() && !t.contains("114514") {
+                            return Some(t.to_string());
+                        }
+                    }
+                }
+            }
+            probe_exe_version(r"C:\Automation\bots\MaaFgo\MaaFgo.exe")
         }
         _ => None,
     }
@@ -2154,12 +2583,18 @@ pub fn check_bot_updates_sync() -> Vec<BotUpdateInfo> {
             "NIKKEAutoScript",
             "megumiss/NIKKEAutoScript",
         ),
+        (
+            "FateGrandOrder",
+            "Fate/Grand Order",
+            "MaaFgo",
+            "xlxyvergil/MaaFgo",
+        ),
     ];
 
     let existing_cache = load_bot_updates_cache();
     let now = now_unix_secs_runner();
 
-    // Run all 6 bot release checks + translations concurrently
+    // Run all 7 bot release checks + translations concurrently
     let handles: Vec<_> = bots
         .into_iter()
         .map(|(id, game_name, bot_name, repo)| {
@@ -2505,6 +2940,29 @@ pub fn launch_game_sync(game: String) -> Result<String, String> {
     let mut launched_label = probe.display_name.clone();
     let mut is_external_launcher = false;
 
+    if game == "FateGrandOrder" {
+        let trimmed = probe.game_exe.trim();
+        if trimmed.is_empty() {
+            return Err(
+                "No emulator or shortcut path configured for Fate/Grand Order. Set your emulator executable or .lnk/.url shortcut in Settings → Paths."
+                    .to_string(),
+            );
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let is_shortcut_or_uri = lower.ends_with(".lnk")
+            || lower.ends_with(".url")
+            || lower.contains("://");
+        if is_shortcut_or_uri {
+            if !lower.contains("://") && !Path::new(trimmed).exists() {
+                return Err(format!(
+                    "Fate/Grand Order shortcut not found at {trimmed}"
+                ));
+            }
+            crate::open_path_or_url(trimmed)?;
+            return Ok(format!("Launched {launched_label}"));
+        }
+    }
+
     if game == "Nikke" {
         // NIKKE requires signing in through Level Infinite's launcher rather than running nikke.exe directly
         if let Some(launcher) = resolve_nikke_launcher_exe(&exe_path) {
@@ -2669,6 +3127,7 @@ pub fn start_run_internal(
         "Endfield",
         "Arknights",
         "Nikke",
+        "FateGrandOrder",
     ];
     if !allowed.contains(&game.as_str()) {
         return Err(format!("Unsupported game target: {game}"));

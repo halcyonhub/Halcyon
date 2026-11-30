@@ -62,6 +62,7 @@ import type {
   EndgameModeEntry,
   EndgameSummaryResponse,
   EnvironmentScan,
+  FgoNotesResponse,
   GameRuntimeEntry,
   HoyolabCheckinStatus,
   HoyolabNotesResponse,
@@ -88,6 +89,7 @@ export type OverviewWidgetId =
   | "game_nikke"
   | "game_morimens"
   | "game_wuwa"
+  | "game_fgo"
   | "stamina_tracker"
   | "endgame_tracker"
   | "daily_checkins"
@@ -141,6 +143,7 @@ export const GAME_WIDGET_TO_ID: Partial<Record<OverviewWidgetId, GameId>> = {
   game_nikke: "Nikke",
   game_morimens: "Morimens",
   game_wuwa: "WutheringWaves",
+  game_fgo: "FateGrandOrder",
 };
 
 export function gameIdToWidgetId(gameId: GameId): OverviewWidgetId {
@@ -151,6 +154,7 @@ export function gameIdToWidgetId(gameId: GameId): OverviewWidgetId {
   if (gameId === "Nikke") return "game_nikke";
   if (gameId === "Morimens") return "game_morimens";
   if (gameId === "WutheringWaves") return "game_wuwa";
+  if (gameId === "FateGrandOrder") return "game_fgo";
   return "game_zzz";
 }
 
@@ -267,6 +271,20 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     minH: 1,
     maxH: 2,
     accent: GAMES.WutheringWaves.accent,
+  },
+  {
+    id: "game_fgo",
+    title: "Fate/Grand Order",
+    description:
+      "MaaFgo game widget with Braille art, Chaldea Master summary, Rayshift decks, and quick Run / Play.",
+    category: "Game Cards",
+    defaultW: 2,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: GAMES.FateGrandOrder.accent,
   },
 
   // Live Account
@@ -595,6 +613,8 @@ export function widgetIcon(
       return Moon;
     case "game_wuwa":
       return Sparkles;
+    case "game_fgo":
+      return Star;
     case "action_queue":
       return Inbox;
     case "stamina_tracker":
@@ -892,6 +912,7 @@ export interface StaminaTrackerWidgetProps
   endfieldNotes?: EndfieldNotesResponse | null;
   arknightsNotes?: ArknightsNotesResponse | null;
   wuwaProfile?: WuwaProfile | null;
+  fgoProfile?: FgoNotesResponse | null;
   anyAccountConnected?: boolean;
   enabledGames?: GameId[];
   syncing: boolean;
@@ -1120,7 +1141,7 @@ export function StaminaTrackerWidget({
       {!anyConnected ? (
         <WidgetCalmState
           title="No game accounts linked"
-          subtitle="Connect HoYoLAB, SKPort, Yostar Passport, or Kuro Pass to track live Resin, Power, Sanity, and Waveplates."
+          subtitle="Connect HoYoLAB, SKPort, Yostar Passport, Kuro Pass, or FGO to track live Resin, Power, Sanity, Waveplates, and AP."
           action={
             <button
               type="button"
@@ -1572,7 +1593,31 @@ export interface ResetCountdownsWidgetProps
     WidgetConfigProps {
   serverRegion?: ServerRegionKey;
   wuwaRegion?: string | null;
+  fgoRegion?: string | null;
   onServerRegionChange?: (r: ServerRegionKey) => void;
+}
+
+function resolveFgoResetTz(
+  fgoRegion: string | null | undefined,
+  fallbackRegion: ServerRegionKey
+): { offsetHours: number; resetHour: number; tzLabel: string; label: string } {
+  const norm = fgoRegion?.trim().toUpperCase() ?? "";
+  if (norm === "JP") {
+    return { offsetHours: 9, resetHour: 4, tzLabel: "19:00 UTC", label: "FGO (JP)" };
+  }
+  if (norm === "CN" || norm === "TW") {
+    return { offsetHours: 8, resetHour: 4, tzLabel: "04:00 UTC+8", label: `FGO (${norm})` };
+  }
+  if (norm === "KR") {
+    return { offsetHours: 9, resetHour: 4, tzLabel: "04:00 KST", label: "FGO (KR)" };
+  }
+  if (norm === "NA") {
+    return { offsetHours: 0, resetHour: 4, tzLabel: "04:00 UTC", label: "FGO (NA)" };
+  }
+  if (fallbackRegion === "Asia") {
+    return { offsetHours: 9, resetHour: 4, tzLabel: "19:00 UTC", label: "FGO (JP)" };
+  }
+  return { offsetHours: 0, resetHour: 4, tzLabel: "04:00 UTC", label: "FGO (NA)" };
 }
 
 function resolveWuwaResetTz(
@@ -1601,6 +1646,7 @@ export function ResetCountdownsWidget({
   rows = 1,
   serverRegion,
   wuwaRegion,
+  fgoRegion,
   onServerRegionChange,
 }: ResetCountdownsWidgetProps = {}) {
   const [localRegion, setLocalRegion] = useState<ServerRegionKey>(() =>
@@ -1636,6 +1682,10 @@ export function ResetCountdownsWidget({
   const wuwaTz = resolveWuwaResetTz(wuwaRegion, activeRegion);
   const wuwaReset = showSecondary
     ? computeResetRemaining(wuwaTz.offsetHours, 4, nowMs)
+    : null;
+  const fgoTz = resolveFgoResetTz(fgoRegion, activeRegion);
+  const fgoReset = showSecondary
+    ? computeResetRemaining(fgoTz.offsetHours, fgoTz.resetHour, nowMs)
     : null;
 
   return (
@@ -1705,7 +1755,7 @@ export function ResetCountdownsWidget({
         </div>
       </div>
 
-      {showSecondary && akReset && nikkeReset && wuwaReset && (
+      {showSecondary && akReset && nikkeReset && wuwaReset && fgoReset && (
         <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-hairline)] pt-1.5">
           {[
             {
@@ -1713,6 +1763,12 @@ export function ResetCountdownsWidget({
               label: wuwaRegion ? `Wuthering Waves (${wuwaRegion})` : "Wuthering Waves",
               tz: wuwaTz.tzLabel,
               reset: wuwaReset,
+            },
+            {
+              game: GAMES.FateGrandOrder,
+              label: fgoTz.label,
+              tz: fgoTz.tzLabel,
+              reset: fgoReset,
             },
             {
               game: GAMES.Arknights,

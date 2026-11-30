@@ -317,30 +317,31 @@ export function CommandPalette({
                 </Command.Item>
               ))}
 
-              {COMING_SOON_LIST.map((game) => (
-                <Command.Item
-                  key={`soon-${game.id}`}
-                  value={`coming soon ${game.name} ${game.shortName} ${game.botName}`}
-                  onSelect={() => runAndClose(() => onNavigate(game.id))}
-                  className={itemClass}
-                >
-                  <span className="flex items-center gap-2">
-                    <span className="inline-flex w-4 shrink-0 items-center justify-center">
-                      <span
-                        className="h-2 w-2 rounded-full opacity-75"
-                        style={{ backgroundColor: game.accent }}
-                      />
+              {COMING_SOON_LIST.length > 0 &&
+                COMING_SOON_LIST.map((game) => (
+                  <Command.Item
+                    key={`soon-${game.id}`}
+                    value={`coming soon ${game.name} ${game.shortName} ${game.botName}`}
+                    onSelect={() => runAndClose(() => onNavigate(game.id))}
+                    className={itemClass}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                        <span
+                          className="h-2 w-2 rounded-full opacity-75"
+                          style={{ backgroundColor: game.accent }}
+                        />
+                      </span>
+                      <span>{game.name}</span>
                     </span>
-                    <span>{game.name}</span>
-                  </span>
-                  <span className="flex items-center gap-2 shrink-0">
-                    <span className="text-[11px] text-[var(--text-subtle)]">
-                      Coming soon
+                    <span className="flex items-center gap-2 shrink-0">
+                      <span className="text-[11px] text-[var(--text-subtle)]">
+                        Coming soon
+                      </span>
+                      <EnterHint />
                     </span>
-                    <EnterHint />
-                  </span>
-                </Command.Item>
-              ))}
+                  </Command.Item>
+                ))}
 
               <Command.Item
                 value="go to history logs screenshots"

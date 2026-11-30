@@ -8,6 +8,7 @@ import arknightsImg from "../assets/arknights.webp";
 import nikkeImg from "../assets/nikke.webp";
 import morimensImg from "../assets/morimens.webp";
 import wuwaImg from "../assets/wuwa.webp";
+import fgoImg from "../assets/fgo.webp";
 import { AsciiHorizon } from "./AsciiHorizon";
 import { BrailleArtCanvas } from "./BrailleArtCanvas";
 import { ThinkingOrb } from "./ThinkingOrb";
@@ -28,6 +29,7 @@ import {
 } from "../lib/tauri";
 import { GAMES, GAME_LIST, cn, type GameId } from "../lib/utils";
 import { toast } from "sonner";
+import { InlineActivityBar, runTrackedActivity } from "../lib/activityToast";
 
 import type { NotificationKind } from "./NotificationTray";
 
@@ -51,6 +53,7 @@ function artForGame(id: GameId) {
   if (id === "Nikke") return { src: nikkeImg, motif: "nikke" as const, anchor: "center" as const };
   if (id === "Morimens") return { src: morimensImg, motif: "morimens" as const, anchor: "center" as const };
   if (id === "WutheringWaves") return { src: wuwaImg, motif: "wuwa" as const, anchor: "center" as const };
+  if (id === "FateGrandOrder") return { src: fgoImg, motif: "fgo" as const, anchor: "center" as const };
   return { src: bangbooImg, motif: "zzz" as const, anchor: "center" as const };
 }
 
@@ -155,6 +158,7 @@ export function Onboarding({
     Nikke: true,
     Morimens: true,
     WutheringWaves: true,
+    FateGrandOrder: true,
   });
   const [verifiedCount, setVerifiedCount] = useState(0);
   const [scheduleMode, setScheduleMode] = useState<"daily" | "logon" | "manual">("daily");
@@ -163,7 +167,7 @@ export function Onboarding({
   const [depsReport, setDepsReport] = useState<SystemSetupReport | null>(null);
   const [installingId, setInstallingId] = useState<string | null>(null);
 
-  const botDepIdForGame = (id: GameId): string => {
+  const botDepIdForGame = (id: GameId): string | null => {
     switch (id) {
       case "GenshinImpact":
         return "bot_bettergi";
@@ -177,26 +181,32 @@ export function Onboarding({
         return "bot_maa";
       case "Nikke":
         return "bot_nkas";
+      case "FateGrandOrder":
+        return "bot_maafgo";
       case "Morimens":
       case "WutheringWaves":
-        return "";
+        return null;
     }
   };
 
-  const handleInstallItem = async (depId: string, label: string) => {
+  const handleInstallItem = async (depId: string, label: string, accent?: string) => {
     setInstallingId(depId);
-    const tid = toast.loading(`Installing ${label}...`);
     try {
-      const msg = await installDependency(depId);
-      toast.success(msg, { id: tid });
+      await runTrackedActivity({
+        key: depId,
+        title: `Installing ${label}`,
+        initialMessage: "Preparing installation…",
+        accent,
+        run: () => installDependency(depId),
+      });
       const [freshScan, freshDeps] = await Promise.all([
         scanEnvironment(),
         checkSystemDependencies(),
       ]);
       setScan(freshScan);
       setDepsReport(freshDeps);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err), { id: tid });
+    } catch {
+      // Error toast already shown by runTrackedActivity
     } finally {
       setInstallingId(null);
     }
@@ -217,6 +227,7 @@ export function Onboarding({
           Nikke: false,
           Morimens: false,
           WutheringWaves: false,
+          FateGrandOrder: false,
         };
         for (const g of res.games) {
           nextSel[g.id] = g.game_detected || g.bot_detected;
@@ -230,6 +241,7 @@ export function Onboarding({
           nextSel.Nikke = true;
           nextSel.Morimens = true;
           nextSel.WutheringWaves = true;
+          nextSel.FateGrandOrder = true;
         }
         setSelected(nextSel);
       })
@@ -294,6 +306,7 @@ export function Onboarding({
       Nikke: nextVal,
       Morimens: nextVal,
       WutheringWaves: nextVal,
+      FateGrandOrder: nextVal,
     });
   };
 
@@ -696,70 +709,79 @@ export function Onboarding({
                         <div
                           key={id}
                           className={cn(
-                            "flex items-center justify-between gap-3 bg-[var(--bg-surface)] px-4 py-3",
+                            "flex flex-col gap-2.5 bg-[var(--bg-surface)] px-4 py-3",
                             spanLastSolo ? "md:col-span-2" : ""
                           )}
                         >
-                          <div className="flex items-start gap-2.5 min-w-0">
-                            <span
-                              className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
-                              style={{ backgroundColor: meta.accent }}
-                            />
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
-                                  {isLauncherOnly ? meta.name : meta.botName}
-                                </span>
-                                <span className="text-[11.5px] text-[var(--text-subtle)] truncate">
-                                  {isLauncherOnly ? "Launcher only" : meta.shortName}
-                                </span>
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <span
+                                className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+                                style={{ backgroundColor: meta.accent }}
+                              />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+                                    {isLauncherOnly ? meta.name : meta.botName}
+                                  </span>
+                                  <span className="text-[11.5px] text-[var(--text-subtle)] truncate">
+                                    {isLauncherOnly ? "Launcher only" : meta.shortName}
+                                  </span>
+                                </div>
+                                {subtitlePath && (
+                                  <div className="font-mono-tech mt-0.5 text-[10.5px] text-[var(--text-subtle)] truncate">
+                                    {subtitlePath}
+                                  </div>
+                                )}
                               </div>
-                              {subtitlePath && (
-                                <div className="font-mono-tech mt-0.5 text-[10.5px] text-[var(--text-subtle)] truncate">
-                                  {subtitlePath}
+                            </div>
+
+                            <div className="flex items-center gap-1.5 text-[12px] shrink-0">
+                              {!checked ? (
+                                <>
+                                  <ThinkingOrb variant="matrix" color={meta.accent} size="sm" />
+                                  <span className="text-[var(--text-muted)] text-[11.5px]">Checking</span>
+                                </>
+                              ) : ok ? (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-[#82be90]/25 bg-[#82be90]/10 px-2.5 py-0.5 text-[11px] text-[#82be90]">
+                                  <Check className="h-3 w-3" />
+                                  {isLauncherOnly ? "Launcher ready" : "Ready"}
+                                </span>
+                              ) : isLauncherOnly ? (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11px] text-[var(--text-muted)]">
+                                  <Gamepad2 className="h-3 w-3" />
+                                  Direct launch
+                                </span>
+                              ) : (
+                                <div className="flex items-center gap-1.5">
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-[#d6b46a]/25 bg-[#d6b46a]/10 px-2 py-0.5 text-[11px] text-[#d6b46a]">
+                                    <AlertCircle className="h-3 w-3" />
+                                    Missing
+                                  </span>
+                                  {depId && (
+                                    <button
+                                      type="button"
+                                      disabled={installingId !== null}
+                                      onClick={() => handleInstallItem(depId, meta.botName, meta.accent)}
+                                      className="btn-press inline-flex h-6.5 items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                                    >
+                                      <Download className="h-3 w-3" />
+                                      <span>
+                                        {installingId === depId ? "Installing..." : "Install"}
+                                      </span>
+                                    </button>
+                                  )}
                                 </div>
                               )}
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-1.5 text-[12px] shrink-0">
-                            {!checked ? (
-                              <>
-                                <ThinkingOrb variant="matrix" color={meta.accent} size="sm" />
-                                <span className="text-[var(--text-muted)] text-[11.5px]">Checking</span>
-                              </>
-                            ) : ok ? (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-[#82be90]/25 bg-[#82be90]/10 px-2.5 py-0.5 text-[11px] text-[#82be90]">
-                                <Check className="h-3 w-3" />
-                                {isLauncherOnly ? "Launcher ready" : "Ready"}
-                              </span>
-                            ) : isLauncherOnly ? (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11px] text-[var(--text-muted)]">
-                                <Gamepad2 className="h-3 w-3" />
-                                Direct launch
-                              </span>
-                            ) : (
-                              <div className="flex items-center gap-1.5">
-                                <span className="inline-flex items-center gap-1 rounded-full border border-[#d6b46a]/25 bg-[#d6b46a]/10 px-2 py-0.5 text-[11px] text-[#d6b46a]">
-                                  <AlertCircle className="h-3 w-3" />
-                                  Missing
-                                </span>
-                                {depId && (
-                                  <button
-                                    type="button"
-                                    disabled={installingId !== null}
-                                    onClick={() => handleInstallItem(depId, meta.botName)}
-                                    className="btn-press inline-flex h-6.5 items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                                  >
-                                    <Download className="h-3 w-3" />
-                                    <span>
-                                      {installingId === depId ? "Installing..." : "Install"}
-                                    </span>
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </div>
+                          {depId && installingId === depId && (
+                            <InlineActivityBar
+                              activityKey={depId}
+                              className="space-y-1 pl-4.5"
+                            />
+                          )}
                         </div>
                       );
                     })}

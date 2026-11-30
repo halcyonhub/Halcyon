@@ -213,7 +213,7 @@ export function TooltipLayer() {
         transform:
           tip.placement === "top" ? "translateY(-100%)" : "translateY(0)",
       }}
-      className={`surface-card pointer-events-none fixed z-[100] inline-flex items-center gap-1.5 max-w-[280px] rounded-lg bg-[var(--bg-surface)]/96 px-2.5 py-1 text-[11.5px] font-medium leading-snug text-[var(--text-primary)] shadow-[0_12px_30px_rgba(0,0,0,0.55)] backdrop-blur-md whitespace-nowrap ${
+      className={`surface-card pointer-events-none fixed z-[100] inline-flex items-center gap-1.5 w-max max-w-[340px] rounded-lg bg-[var(--bg-surface)]/96 px-2.5 py-1 text-[11.5px] font-medium leading-snug text-[var(--text-primary)] shadow-[0_12px_30px_rgba(0,0,0,0.55)] backdrop-blur-md whitespace-normal break-words ${
         tip.instant ? "" : "animate-modal-enter"
       }`}
     >

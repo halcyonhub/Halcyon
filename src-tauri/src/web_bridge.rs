@@ -16,7 +16,9 @@ use crate::arknights_api::{
     verify_arknights_email_code_sync,
 };
 use crate::bot_config::{
-    get_autostart_sync, get_bot_config_sync, save_bot_config_sync, set_autostart_sync,
+    delete_fgo_battle_plan_sync, get_autostart_sync, get_bot_config_sync,
+    list_fgo_battle_plans_sync, load_fgo_battle_plan_sync, save_bot_config_sync,
+    save_fgo_battle_plan_sync, set_autostart_sync, FgoBattlePlan,
 };
 use crate::discord_rpc::{clear_discord_rpc_sync, set_discord_rpc_sync};
 use crate::discord_webhook::{
@@ -30,6 +32,10 @@ use crate::endfield_api::{
     set_endfield_account_sync,
 };
 use crate::events::EventSubscription;
+use crate::fgo_api::{
+    disconnect_fgo_sync, fetch_fgo_profile_sync, fetch_fgo_servant_detail_sync,
+    get_fgo_status_sync, save_fgo_account_sync, search_fgo_servants_sync, update_fgo_ap_sync,
+};
 use crate::game_registry::{
     get_full_game_settings_sync, get_game_display_lang_sync, save_full_game_settings_sync,
     save_game_display_lang_sync,
@@ -477,7 +483,12 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
             let game = req_str(&args, &["game"])?;
             let method = opt_str(&args, &["method"]);
             let mirror = opt_str(&args, &["mirror"]);
-            to_json(launch_bot_updater_sync(game, method, mirror))
+            to_json(launch_bot_updater_sync(
+                game,
+                method,
+                mirror,
+                Some(ctx.core.events.clone()),
+            ))
         }
         "launch_game" => {
             let game = req_str(&args, &["game"])?;
@@ -579,7 +590,7 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         "check_system_dependencies" => val_json(check_system_dependencies_sync()),
         "install_dependency" => {
             let id = req_str(&args, &["id"])?;
-            to_json(install_dependency_sync(id))
+            to_json(install_dependency_sync(id, Some(ctx.core.events.clone())))
         }
         "get_endfield_status" => val_json(get_endfield_status_sync()),
         "save_endfield_token" => {
@@ -639,6 +650,89 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         }
         "get_wuwa_convene_cache" => val_json(get_wuwa_convene_cache_sync()),
         "disconnect_wuwa" => to_json(disconnect_wuwa_sync()),
+        "get_fgo_status" => val_json(get_fgo_status_sync()),
+        "save_fgo_account" => {
+            let region = opt_str(&args, &["region"]).unwrap_or_else(|| "NA".to_string());
+            let friend_code = opt_str(&args, &["friendCode", "friend_code"]).unwrap_or_default();
+            let master_name = opt_str(&args, &["masterName", "master_name"]);
+            let master_level = args
+                .get("masterLevel")
+                .or_else(|| args.get("master_level"))
+                .and_then(|v| v.as_i64());
+            to_json(save_fgo_account_sync(
+                &region,
+                &friend_code,
+                master_name,
+                master_level,
+            ))
+        }
+        "disconnect_fgo" => to_json(disconnect_fgo_sync()),
+        "fetch_fgo_profile" => {
+            let force_refresh = args
+                .get("forceRefresh")
+                .or_else(|| args.get("force_refresh"))
+                .and_then(|v| v.as_bool());
+            val_json(fetch_fgo_profile_sync(force_refresh))
+        }
+        "update_fgo_ap" => {
+            let current_ap = args
+                .get("currentAp")
+                .or_else(|| args.get("current_ap"))
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| "Missing required argument: currentAp".to_string())?
+                as i32;
+            let max_ap = args
+                .get("maxAp")
+                .or_else(|| args.get("max_ap"))
+                .and_then(|v| v.as_i64())
+                .map(|n| n as i32);
+            to_json(update_fgo_ap_sync(current_ap, max_ap))
+        }
+        "search_fgo_servants" => {
+            let query = opt_str(&args, &["query"]).unwrap_or_default();
+            let class_name = opt_str(&args, &["className", "class_name"]);
+            let rarity = args
+                .get("rarity")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u8);
+            let region = opt_str(&args, &["region"]);
+            to_json(search_fgo_servants_sync(
+                &query,
+                class_name.as_deref(),
+                rarity,
+                region.as_deref(),
+            ))
+        }
+        "fetch_fgo_servant_detail" => {
+            let collection_no = args
+                .get("collectionNo")
+                .or_else(|| args.get("collection_no"))
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| "Missing required argument: collectionNo".to_string())?;
+            let region = opt_str(&args, &["region"]);
+            to_json(fetch_fgo_servant_detail_sync(
+                collection_no,
+                region.as_deref(),
+            ))
+        }
+        "list_fgo_battle_plans" => to_json(list_fgo_battle_plans_sync()),
+        "load_fgo_battle_plan" => {
+            let file_name = req_str(&args, &["fileName", "file_name"])?;
+            to_json(load_fgo_battle_plan_sync(file_name))
+        }
+        "save_fgo_battle_plan" => {
+            let plan_val = args
+                .get("plan")
+                .cloned()
+                .ok_or_else(|| "Missing required argument: plan".to_string())?;
+            let plan: FgoBattlePlan = serde_json::from_value(plan_val)
+                .map_err(|e| format!("Invalid battle plan payload: {e}"))?;
+            to_json(save_fgo_battle_plan_sync(plan))
+        }
+        "delete_fgo_battle_plan" => {
+            let file_name = req_str(&args, &["fileName", "file_name"])?;
+            to_json(delete_fgo_battle_plan_sync(file_name))
+        }
         "fetch_hoyo_profile" => {
             let game = req_str(&args, &["game"])?;
             val_json(fetch_hoyo_profile_sync(&game))

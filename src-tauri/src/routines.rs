@@ -614,6 +614,7 @@ fn backup_files_for_game(game: &str) -> Result<Vec<PathBuf>, String> {
         "Endfield" => Ok(vec![crate::bot_config::resolve_maaend_config_path()]),
         "Arknights" => Ok(vec![crate::bot_config::resolve_maa_config_path()]),
         "Nikke" => Ok(vec![crate::bot_config::resolve_nkas_config_path()]),
+        "FateGrandOrder" => Ok(vec![crate::bot_config::resolve_maafgo_config_path()]),
         _ => Err(format!("Unsupported game for overrides: {game}")),
     }
 }
@@ -1022,10 +1023,11 @@ fn mutate_bot_config_with_overrides(
 
             Ok(())
         }
-        "Endfield" | "Arknights" | "Nikke" => {
+        "Endfield" | "Arknights" | "Nikke" | "FateGrandOrder" => {
             let path = match game {
                 "Arknights" => crate::bot_config::resolve_maa_config_path(),
                 "Nikke" => crate::bot_config::resolve_nkas_config_path(),
+                "FateGrandOrder" => crate::bot_config::resolve_maafgo_config_path(),
                 _ => crate::bot_config::resolve_maaend_config_path(),
             };
             let mut val: Value = if path.exists() {

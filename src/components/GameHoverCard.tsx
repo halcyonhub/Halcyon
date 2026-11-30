@@ -26,6 +26,7 @@ import type {
   ArknightsNotesResponse,
   BotUpdateInfo,
   EndfieldNotesResponse,
+  FgoNotesResponse,
   GameProbe,
   GameRunResult,
   GameRuntimeEntry,
@@ -42,6 +43,7 @@ import {
   formatRelativeTimestamp,
   formatSessionClock,
   type ComingSoonGameId,
+  type ComingSoonGameMeta,
   type GameId,
 } from "../lib/utils";
 
@@ -83,6 +85,7 @@ interface GameHoverCardProps {
   nikkeNotes?: NikkeNotesResponse | null;
   morimensProfile?: MorimensNotesResponse | null;
   wuwaProfile?: WuwaProfile | null;
+  fgoProfile?: FgoNotesResponse | null;
   arknightsNotes?: ArknightsNotesResponse | null;
   runtime?: GameRuntimeEntry;
   isRunning: boolean;
@@ -100,6 +103,7 @@ export function GameHoverCard({
   nikkeNotes,
   morimensProfile,
   wuwaProfile,
+  fgoProfile,
   arknightsNotes,
   runtime,
   isRunning,
@@ -114,7 +118,8 @@ export function GameHoverCard({
   const art = HOVER_ART[hovered.id];
 
   if (hovered.kind === "comingSoon") {
-    const meta = COMING_SOON_GAMES[hovered.id];
+    const meta = (COMING_SOON_GAMES as Record<string, ComingSoonGameMeta>)[hovered.id];
+    if (!meta) return null;
     return (
       <div
         role="tooltip"
@@ -369,12 +374,62 @@ export function GameHoverCard({
                   </span>
                 </div>
               </>
+            ) : hovered.id === "FateGrandOrder" && fgoProfile?.connected && fgoProfile.profile ? (
+              (() => {
+                const fp = fgoProfile.profile;
+                const deckCount = fp.decks.length;
+                const activeCount = fp.active_events.length + fp.active_campaigns.length;
+                return (
+                  <>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
+                      <span className="flex items-baseline gap-2 min-w-0">
+                        <span className="truncate text-[var(--text-secondary)]">
+                          {fp.account.master_name || "Master"}
+                        </span>
+                        {fp.account.master_level > 0 && (
+                          <span className="tabular-nums-ui shrink-0 text-[11px] text-[var(--text-muted)]">
+                            Lv. {fp.account.master_level}
+                          </span>
+                        )}
+                        <span className="font-mono-tech shrink-0 text-[10.5px] text-[var(--text-subtle)]">
+                          {fp.account.region}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="tabular-nums-ui flex items-center gap-2 min-w-0 text-[var(--text-muted)]">
+                      <GameEnergyIcon
+                        gameId="FateGrandOrder"
+                        className="h-3.5 w-3.5 shrink-0"
+                        style={{ color: meta.accent }}
+                      />
+                      <span className="truncate">
+                        {deckCount > 0 ? (
+                          <span className="text-[var(--text-secondary)]">
+                            {deckCount} support {deckCount === 1 ? "deck" : "decks"}
+                          </span>
+                        ) : (
+                          <span>Chaldea connected</span>
+                        )}
+                        {activeCount > 0 && (
+                          <span className="text-[var(--text-subtle)]">
+                            {" "}
+                            · {activeCount} active {activeCount === 1 ? "event" : "events"}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  </>
+                );
+              })()
             ) : (
               <div className="flex items-center gap-2 min-w-0">
                 <Monitor className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
                 <span className="truncate text-[var(--text-muted)]">
                   {hovered.id === "WutheringWaves"
                     ? "Direct launcher & Kuro Pass dossier"
+                    : hovered.id === "FateGrandOrder"
+                    ? "Chaldea Master dossier & Rayshift hub"
                     : "Launcher only (anti-bot policy)"}
                 </span>
               </div>

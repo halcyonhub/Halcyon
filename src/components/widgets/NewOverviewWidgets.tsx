@@ -48,6 +48,7 @@ import {
   type ArknightsRecruitSlot,
   type EndfieldNotesResponse,
   type EndgameSummaryResponse,
+  type FgoNotesResponse,
   type GameRuntimeEntry,
   type HoyoLedgersBundle,
   type HoyoMonthlyLedger,
@@ -251,6 +252,7 @@ export interface ActionQueueWidgetProps
   arknightsNotes?: ArknightsNotesResponse | null;
   morimensProfile?: MorimensNotesResponse | null;
   wuwaProfile?: WuwaProfile | null;
+  fgoProfile?: FgoNotesResponse | null;
   endgameSummary?: EndgameSummaryResponse | null;
   history?: RunHistoryResponse | null;
   unredeemedCodesCount?: number;
@@ -289,6 +291,7 @@ export function ActionQueueWidget({
   arknightsNotes,
   morimensProfile,
   wuwaProfile,
+  fgoProfile,
   endgameSummary,
   history,
   unredeemedCodesCount,
@@ -579,7 +582,6 @@ export function ActionQueueWidget({
         recoverySec: wuwaLive.recoverySec,
       });
     }
-
     for (const s of staminaRows) {
       if (s.max <= 0) continue;
       const pct = (s.cur / s.max) * 100;
@@ -667,6 +669,29 @@ export function ActionQueueWidget({
       }
     }
 
+    // 5c. FGO active events ending within 48h
+    if (
+      enabledSet.has("FateGrandOrder") &&
+      fgoProfile?.connected &&
+      fgoProfile.profile?.active_events
+    ) {
+      for (const ev of fgoProfile.profile.active_events) {
+        const remaining =
+          ev.ended_at > 0 ? ev.ended_at - nowSec : ev.ends_in_secs;
+        if (remaining <= 0 || remaining > 48 * 3600) continue;
+        list.push({
+          id: `fgo-event-${ev.id}`,
+          priority: remaining < 12 * 3600 ? 2 : 4,
+          tone: "warning",
+          game: "FateGrandOrder",
+          accent: GAMES.FateGrandOrder.accent,
+          title: `${ev.name} ends soon`,
+          detail: `FGO ${fgoProfile.profile.account.region} · ${formatEtaShort(remaining)} left`,
+          onClick: () => onSelectGame("FateGrandOrder"),
+        });
+      }
+    }
+
     // 6. Unredeemed promo codes count
     if (effectiveUnredeemed > 0) {
       list.push({
@@ -698,6 +723,7 @@ export function ActionQueueWidget({
     endgameSummary,
     morimensProfile,
     wuwaProfile,
+    fgoProfile,
     effectiveUnredeemed,
     isRunning,
     onSelectGame,
@@ -823,6 +849,7 @@ export interface LaunchDockWidgetProps
   nikkeNotes?: NikkeNotesResponse | null;
   morimensProfile?: MorimensNotesResponse | null;
   wuwaProfile?: WuwaProfile | null;
+  fgoProfile?: FgoNotesResponse | null;
   gameRuntime?: Record<string, GameRuntimeEntry>;
   runtimeSyncedAtMs?: number;
   activeRunGame?: string | null;
@@ -844,6 +871,7 @@ export function LaunchDockWidget({
   nikkeNotes,
   morimensProfile,
   wuwaProfile,
+  fgoProfile,
   gameRuntime,
   runtimeSyncedAtMs,
   activeRunGame,
@@ -927,13 +955,24 @@ export function LaunchDockWidget({
         tone: high ? "warn" : "muted",
       };
     }
+    if (id === "FateGrandOrder" && fgoProfile?.connected && fgoProfile.profile) {
+      const acc = fgoProfile.profile.account;
+      return {
+        text: `Master Lv.${acc.master_level} · ${acc.region}`,
+        tone: "muted",
+      };
+    }
     return { text: GAMES[id].botName, tone: "muted" };
   };
 
   const gridColsClass =
     cols >= 6
       ? rows === 1
-        ? "grid-cols-2 sm:grid-cols-4 lg:grid-cols-7"
+        ? games.length >= 8
+          ? "grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9"
+          : "grid-cols-2 sm:grid-cols-4 lg:grid-cols-7"
+        : games.length >= 8
+        ? "grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"
         : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-4"
       : cols >= 4
       ? "grid-cols-2 sm:grid-cols-3"
@@ -1463,6 +1502,7 @@ export interface DailyRadarWidgetProps
   endfieldNotes?: EndfieldNotesResponse | null;
   arknightsNotes?: ArknightsNotesResponse | null;
   wuwaProfile?: WuwaProfile | null;
+  fgoProfile?: FgoNotesResponse | null;
   enabledGames: GameId[];
   onSelectGame: (id: GameId) => void;
   onRefreshNotes?: () => void;
@@ -1486,6 +1526,7 @@ export function DailyRadarWidget({
   endfieldNotes,
   arknightsNotes,
   wuwaProfile,
+  fgoProfile,
   enabledGames,
   onSelectGame,
   onRefreshNotes,
@@ -1507,7 +1548,8 @@ export function DailyRadarWidget({
     hoyolabNotes?.connected ||
       endfieldNotes?.connected ||
       arknightsNotes?.connected ||
-      wuwaProfile?.connected
+      wuwaProfile?.connected ||
+      fgoProfile?.connected
   );
 
   const allItems = useMemo<RadarItem[]>(() => {
@@ -1778,8 +1820,50 @@ export function DailyRadarWidget({
       }
     }
 
+    // Fate/Grand Order
+    if (
+      enabledSet.has("FateGrandOrder") &&
+      fgoProfile?.connected &&
+      fgoProfile.profile
+    ) {
+      const fp = fgoProfile.profile;
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (fp.weekly_missions) {
+        const wm = fp.weekly_missions;
+        const remaining =
+          wm.ended_at > 0 ? wm.ended_at - nowSec : wm.ends_in_secs;
+        const endingSoon = remaining > 0 && remaining <= 48 * 3600;
+        list.push({
+          id: "fgo-weekly-missions",
+          game: "FateGrandOrder",
+          label: "Weekly Master Missions",
+          value:
+            remaining > 0
+              ? `${wm.missions.length} tasks · ${formatEtaShort(remaining)} left`
+              : `${wm.missions.length} tasks`,
+          pending: true,
+          tone: endingSoon ? "warning" : "info",
+        });
+      }
+
+      if (fp.daily_gate) {
+        const dg = fp.daily_gate;
+        const embers = dg.ember_classes.slice(0, 3).join("/");
+        list.push({
+          id: "fgo-chaldea-gate",
+          game: "FateGrandOrder",
+          label: `Chaldea Gate (${dg.day_name})`,
+          value: embers
+            ? `${dg.training_class} · ${embers}`
+            : dg.training_class,
+          pending: false,
+          tone: "muted",
+        });
+      }
+    }
+
     return list;
-  }, [enabledGames, hoyolabNotes, endfieldNotes, arknightsNotes, wuwaProfile]);
+  }, [enabledGames, hoyolabNotes, endfieldNotes, arknightsNotes, wuwaProfile, fgoProfile]);
 
   const pendingCount = useMemo(
     () => allItems.filter((i) => i.pending).length,
@@ -2829,6 +2913,7 @@ export interface AutomationOpsWidgetProps
   endfieldNotes?: EndfieldNotesResponse | null;
   arknightsNotes?: ArknightsNotesResponse | null;
   wuwaProfile?: WuwaProfile | null;
+  fgoProfile?: FgoNotesResponse | null;
   onOpenSettings: () => void;
 }
 
@@ -3014,7 +3099,6 @@ export function AutomationOpsWidget({
         recovery_sec: live.recoverySec,
       });
     }
-
     if (entries.length === 0) {
       toast.info("No live stamina data loaded to send");
       return;

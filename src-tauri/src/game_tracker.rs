@@ -35,6 +35,7 @@ pub const TRACKED_GAMES: &[(&str, &str, &[&str])] = &[
     ("Nikke", "Goddess of Victory: NIKKE", &["nikke.exe"]),
     ("Morimens", "Morimens", &["morimens.exe"]),
     ("WutheringWaves", "Wuthering Waves", &["client-win64-shipping.exe"]),
+    ("FateGrandOrder", "Fate/Grand Order", &[]),
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

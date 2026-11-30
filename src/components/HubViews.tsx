@@ -62,6 +62,7 @@ import arknightsImg from "../assets/arknights.webp";
 import nikkeImg from "../assets/nikke.webp";
 import morimensImg from "../assets/morimens.webp";
 import wuwaImg from "../assets/wuwa.webp";
+import fgoImg from "../assets/fgo.webp";
 import { GameOverviewConnectBanner } from "./AccountConnectPrimitives";
 import { BrailleArtCanvas } from "./BrailleArtCanvas";
 import { DitherTexture } from "./DitherTexture";
@@ -157,12 +158,20 @@ const WuwaConnectCard = lazy(() =>
     default: m.WuwaConnectCard,
   }))
 );
+const FgoProfileView = lazy(() =>
+  import("./FgoProfileView").then((m) => ({ default: m.FgoProfileView }))
+);
 const PathsAndSetupCard = lazy(() =>
   import("./PathsSetupCard").then((m) => ({ default: m.PathsAndSetupCard }))
 );
 const ArknightsConnectCard = lazy(() =>
   import("./IntegrationsCards").then((m) => ({
     default: m.ArknightsConnectCard,
+  }))
+);
+const FgoConnectCard = lazy(() =>
+  import("./IntegrationsCards").then((m) => ({
+    default: m.FgoConnectCard,
   }))
 );
 const DiscordRpcPreview = lazy(() =>
@@ -201,6 +210,8 @@ import {
   type EndfieldStatus,
   type EndgameSummaryResponse,
   type EnvironmentScan,
+  type FgoNotesResponse,
+  type FgoStatus,
   type GamePitySummary,
   type GameRunResult,
   type GameRuntimeEntry,
@@ -208,6 +219,7 @@ import {
   type HoyolabNotesResponse,
   type HoyolabStatus,
   type MaaEndSettings,
+  type MaaFgoSettings,
   type MaaSettings,
   type March7thSettings,
   type NikkeNotesResponse,
@@ -227,6 +239,8 @@ import {
 import {
   ARKNIGHTS_STAGES,
   ENDFIELD_PRESETS,
+  FGO_CHALDEA_GATE_TYPES,
+  FGO_PRESETS,
   GENSHIN_DOMAINS,
   HSR_INSTANCE_TYPES,
   HSR_STAGES_BY_TYPE,
@@ -280,7 +294,8 @@ function motifFor(
   | "arknights"
   | "nikke"
   | "morimens"
-  | "wuwa" {
+  | "wuwa"
+  | "fgo" {
   if (id === "GenshinImpact") return "genshin";
   if (id === "StarRail") return "hsr";
   if (id === "Endfield") return "endfield";
@@ -288,6 +303,7 @@ function motifFor(
   if (id === "Nikke") return "nikke";
   if (id === "Morimens") return "morimens";
   if (id === "WutheringWaves") return "wuwa";
+  if (id === "FateGrandOrder") return "fgo";
   return "zzz";
 }
 
@@ -299,6 +315,7 @@ function imageFor(id: GameId): string | undefined {
   if (id === "Nikke") return nikkeImg;
   if (id === "Morimens") return morimensImg;
   if (id === "WutheringWaves") return wuwaImg;
+  if (id === "FateGrandOrder") return fgoImg;
   return bangbooImg;
 }
 
@@ -715,6 +732,7 @@ interface OverviewViewProps {
     nikke: boolean | null;
     morimens: boolean | null;
     wuwa: boolean | null;
+    fgo: boolean | null;
   };
   hoyolabNotes: HoyolabNotesResponse | null;
   hoyolabCheckin?: HoyolabCheckinStatus | null;
@@ -742,6 +760,9 @@ interface OverviewViewProps {
   wuwaProfile?: WuwaProfile | null;
   wuwaSyncing?: boolean;
   onSyncWuwa?: (force?: boolean) => Promise<void> | void;
+  fgoProfile?: FgoNotesResponse | null;
+  fgoSyncing?: boolean;
+  onRefreshFgo?: (force?: boolean) => void;
   arknightsNotes?: ArknightsNotesResponse | null;
   arknightsSyncing?: boolean;
   onRefreshArknights?: () => void;
@@ -815,6 +836,9 @@ export const OverviewView = memo(function OverviewView({
   wuwaProfile,
   wuwaSyncing,
   onSyncWuwa,
+  fgoProfile,
+  fgoSyncing,
+  onRefreshFgo,
   arknightsNotes,
   arknightsSyncing,
   onRefreshArknights,
@@ -889,7 +913,8 @@ export const OverviewView = memo(function OverviewView({
       const nikkeReady = Boolean(nikkeNotes?.connected);
       const moriReady = Boolean(morimensProfile?.connected);
       const wuwaReady = Boolean(wuwaProfile?.connected);
-      const anyStamina = hoyoReady || skportReady || akReady || wuwaReady;
+      const fgoReady = Boolean(fgoProfile?.connected);
+      const anyStamina = hoyoReady || skportReady || akReady || wuwaReady || fgoReady;
       const anyCheckin = hoyoReady || skportReady;
       const anyEndgame =
         Boolean(endgameSummary?.connected) || hoyoReady || akReady || moriReady;
@@ -903,7 +928,7 @@ export const OverviewView = memo(function OverviewView({
             : { ready: false, label: "Needs linked account" },
         stamina_tracker: anyStamina
           ? { ready: true, label: "Live ready" }
-          : { ready: false, label: "Needs HoYo / SKPort / AK / WuWa" },
+          : { ready: false, label: "Needs HoYo / SKPort / AK / WuWa / FGO" },
         endgame_tracker: anyEndgame
           ? { ready: true, label: "Live ready" }
           : { ready: false, label: "Needs HoYoLAB / AK / Morimens" },
@@ -918,7 +943,7 @@ export const OverviewView = memo(function OverviewView({
           : { ready: false, label: "Sync webcache" },
         daily_radar: anyStamina
           ? { ready: true, label: "Live ready" }
-          : { ready: false, label: "Needs HoYo / SKPort / AK / WuWa" },
+          : { ready: false, label: "Needs HoYo / SKPort / AK / WuWa / FGO" },
         currency_ledger: anyCurrency
           ? { ready: true, label: "Live ready" }
           : { ready: false, label: "Needs HoYoLAB / AK / NIKKE" },
@@ -948,6 +973,11 @@ export const OverviewView = memo(function OverviewView({
               wuwaReady || probe?.game_detected
                 ? { ready: true, label: wuwaReady ? "Live ready" : "Detected" }
                 : { ready: false, label: "Sign in Kuro Pass" };
+          } else if (gid === "FateGrandOrder") {
+            map[wid] =
+              fgoReady || probe?.game_detected
+                ? { ready: true, label: fgoReady ? "Live ready" : "Detected" }
+                : { ready: false, label: "Link Friend Code" };
           } else {
             map[wid] =
               moriReady || probe?.game_detected
@@ -970,6 +1000,7 @@ export const OverviewView = memo(function OverviewView({
       nikkeNotes?.connected,
       morimensProfile?.connected,
       wuwaProfile?.connected,
+      fgoProfile?.connected,
       endgameSummary?.connected,
       pitySummary,
       history.runs.length,
@@ -1480,6 +1511,19 @@ export const OverviewView = memo(function OverviewView({
           wuwaProfile.stored_waveplates > 0
             ? `+${wuwaProfile.stored_waveplates} solvent · ${wuwaProfile.activity_points}/${maxAct} activity`
             : `${wuwaProfile.activity_points}/${maxAct} activity · UL ${wuwaProfile.level}`;
+      } else if (game.id === "FateGrandOrder" && fgoProfile?.connected && fgoProfile.profile) {
+        const fp = fgoProfile.profile;
+        const activeCount = fp.active_events.length + fp.active_campaigns.length;
+        extraCue = [
+          `Lv. ${fp.account.master_level}`,
+          fp.account.region,
+          fp.decks.length > 0
+            ? `${fp.decks.length} ${fp.decks.length === 1 ? "deck" : "decks"}`
+            : null,
+          activeCount > 0 ? `${activeCount} active` : null,
+        ]
+          .filter(Boolean)
+          .join(" · ");
       }
 
       const staminaPct =
@@ -1614,6 +1658,18 @@ export const OverviewView = memo(function OverviewView({
                   <span className="text-[14px] font-medium text-[var(--text-primary)] truncate">
                     {game.name}
                   </span>
+                  {game.statusBadge && (
+                    <span
+                      title={
+                        game.statusBadge.detail
+                          ? `${game.statusBadge.label} · ${game.statusBadge.detail}`
+                          : game.statusBadge.label
+                      }
+                      className="shrink-0 rounded-full border border-[var(--tone-warning)]/25 bg-[var(--tone-warning)]/12 px-2 py-0.5 text-[10px] font-medium leading-none text-[var(--tone-warning)]"
+                    >
+                      {game.statusBadge.label}
+                    </span>
+                  )}
                 </div>
                 <div className="mt-1 flex items-center gap-2 text-[12px] text-[var(--text-muted)]">
                   <span className="truncate">
@@ -1622,6 +1678,8 @@ export const OverviewView = memo(function OverviewView({
                         ? "Direct launcher"
                         : game.id === "WutheringWaves"
                         ? "Path not set"
+                        : game.id === "FateGrandOrder"
+                        ? "Chaldea hub"
                         : "Steam launcher"
                       : `${game.botName}${probe && !probe.bot_detected ? " (not found)" : ""}`}
                   </span>
@@ -1738,6 +1796,26 @@ export const OverviewView = memo(function OverviewView({
                                 Kuro Pass &amp; Convene
                               </span>
                             )
+                          ) : game.id === "FateGrandOrder" ? (
+                            fgoProfile?.connected && fgoProfile.profile ? (
+                              <span className="flex items-baseline gap-2 min-w-0">
+                                <span className="truncate text-[var(--text-secondary)]">
+                                  {fgoProfile.profile.account.master_name || "Master"}
+                                </span>
+                                {fgoProfile.profile.account.master_level > 0 && (
+                                  <span className="tabular-nums-ui shrink-0 text-[11px] text-[var(--text-muted)]">
+                                    Lv. {fgoProfile.profile.account.master_level}
+                                  </span>
+                                )}
+                                <span className="font-mono-tech shrink-0 text-[10.5px] text-[var(--text-subtle)]">
+                                  {fgoProfile.profile.account.region}
+                                </span>
+                              </span>
+                            ) : (
+                              <span className="text-[var(--text-secondary)]">
+                                Rayshift &amp; Atlas Academy
+                              </span>
+                            )
                           ) : morimensProfile?.profile ? (
                             <span className="flex items-baseline gap-2 min-w-0">
                               <span className="truncate text-[var(--text-secondary)]">
@@ -1766,6 +1844,10 @@ export const OverviewView = memo(function OverviewView({
                         ? wuwaProfile?.connected && staminaInfo
                           ? `${staminaInfo.cur}/${staminaInfo.max} Waveplates`
                           : "Sign in via Kuro Pass"
+                        : game.id === "FateGrandOrder"
+                        ? fgoProfile?.connected && fgoProfile.profile && staminaInfo
+                          ? `${staminaInfo.cur}/${staminaInfo.max} AP · ${fgoProfile.profile.daily_gate.training_class}`
+                          : "Link Friend Code"
                         : morimensProfile?.profile
                         ? `${morimensProfile.profile.collection_count.toLocaleString()} collected`
                         : "Link UID via Eremora"}
@@ -1794,6 +1876,34 @@ export const OverviewView = memo(function OverviewView({
                         )}
                       </div>
                     )}
+                    {game.id === "FateGrandOrder" &&
+                      fgoProfile?.connected &&
+                      fgoProfile.profile &&
+                      staminaInfo && (
+                        <div className="tabular-nums-ui mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                          <GameEnergyIcon
+                            gameId="FateGrandOrder"
+                            className="h-3 w-3 shrink-0"
+                            style={{ color: game.accent }}
+                          />
+                          <span
+                            className={cn(
+                              "font-medium",
+                              staminaNearCap
+                                ? "text-[var(--tone-warning)]"
+                                : "text-[var(--text-secondary)]"
+                            )}
+                          >
+                            {staminaInfo.cur}/{staminaInfo.max} AP
+                          </span>
+                          {fgoProfile.profile.decks.length > 0 && (
+                            <span className="text-[var(--text-subtle)]">
+                              · {fgoProfile.profile.decks.length}{" "}
+                              {fgoProfile.profile.decks.length === 1 ? "deck" : "decks"}
+                            </span>
+                          )}
+                        </div>
+                      )}
                   </>
                 ) : (
                   <>
@@ -1845,6 +1955,26 @@ export const OverviewView = memo(function OverviewView({
                     />
                   </div>
                 )}
+                {game.id === "FateGrandOrder" &&
+                  fgoProfile?.connected &&
+                  fgoProfile.profile && (
+                    <div className="tabular-nums-ui mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                      <GameEnergyIcon
+                        gameId="FateGrandOrder"
+                        className="h-3 w-3 shrink-0"
+                        style={{ color: game.accent }}
+                      />
+                      <span className="truncate font-medium text-[var(--text-secondary)]">
+                        {fgoProfile.profile.account.master_name || "Master"}
+                      </span>
+                      {fgoProfile.profile.account.master_level > 0 && (
+                        <span>Lv.{fgoProfile.profile.account.master_level}</span>
+                      )}
+                      <span className="font-mono-tech text-[10px] text-[var(--text-subtle)]">
+                        {fgoProfile.profile.account.region}
+                      </span>
+                    </div>
+                  )}
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
@@ -1957,6 +2087,7 @@ export const OverviewView = memo(function OverviewView({
           arknightsNotes={arknightsNotes}
           morimensProfile={morimensProfile}
           wuwaProfile={wuwaProfile}
+          fgoProfile={fgoProfile}
           endgameSummary={endgameSummary}
           history={history}
           isRunning={isRunning}
@@ -1988,6 +2119,7 @@ export const OverviewView = memo(function OverviewView({
           nikkeNotes={nikkeNotes}
           morimensProfile={morimensProfile}
           wuwaProfile={wuwaProfile}
+          fgoProfile={fgoProfile}
           gameRuntime={gameRuntime}
           runtimeSyncedAtMs={effectiveRuntimeSyncedAtMs}
           activeRunGame={activeRunGame}
@@ -2029,6 +2161,7 @@ export const OverviewView = memo(function OverviewView({
           endfieldNotes={endfieldNotes}
           arknightsNotes={arknightsNotes}
           wuwaProfile={wuwaProfile}
+          fgoProfile={fgoProfile}
           enabledGames={enabledGames}
           onSelectGame={onSelectGame}
           onRefreshNotes={() => {
@@ -2036,12 +2169,14 @@ export const OverviewView = memo(function OverviewView({
             if (endfieldNotes?.connected) onRefreshEndfield?.();
             if (arknightsNotes?.connected) onRefreshArknights?.();
             if (wuwaProfile?.connected) void onSyncWuwa?.(true);
+            if (fgoProfile?.connected) onRefreshFgo?.(true);
           }}
           refreshingNotes={
             hoyolabSyncing ||
             Boolean(endfieldSyncing) ||
             Boolean(arknightsSyncing) ||
-            Boolean(wuwaSyncing)
+            Boolean(wuwaSyncing) ||
+            Boolean(fgoSyncing)
           }
           onOpenSettings={onOpenSettings}
         />
@@ -2091,6 +2226,7 @@ export const OverviewView = memo(function OverviewView({
           endfieldNotes={endfieldNotes}
           arknightsNotes={arknightsNotes}
           wuwaProfile={wuwaProfile}
+          fgoProfile={fgoProfile}
           onOpenSettings={onOpenSettings}
         />
       );
@@ -2125,24 +2261,28 @@ export const OverviewView = memo(function OverviewView({
           endfieldNotes={endfieldNotes}
           arknightsNotes={arknightsNotes}
           wuwaProfile={wuwaProfile}
+          fgoProfile={fgoProfile}
           anyAccountConnected={Boolean(
             accountConnected?.hoyolab === true ||
               accountConnected?.endfield === true ||
               accountConnected?.arknights === true ||
-              accountConnected?.wuwa === true
+              accountConnected?.wuwa === true ||
+              accountConnected?.fgo === true
           )}
           enabledGames={enabledGames}
           syncing={
             hoyolabSyncing ||
             Boolean(endfieldSyncing) ||
             Boolean(arknightsSyncing) ||
-            Boolean(wuwaSyncing)
+            Boolean(wuwaSyncing) ||
+            Boolean(fgoSyncing)
           }
           onRefresh={() => {
             if (accountConnected?.hoyolab === true || hoyolabNotes?.connected) onRefreshHoyolab();
             if (accountConnected?.endfield === true || endfieldNotes?.connected) onRefreshEndfield?.();
             if (accountConnected?.arknights === true || arknightsNotes?.connected) onRefreshArknights?.();
             if (accountConnected?.wuwa === true || wuwaProfile?.connected) void onSyncWuwa?.(true);
+            if (accountConnected?.fgo === true || fgoProfile?.connected) onRefreshFgo?.(true);
           }}
           onOpenSettings={onOpenSettings}
           onSelectGame={onSelectGame}
@@ -2243,6 +2383,7 @@ export const OverviewView = memo(function OverviewView({
           config={config}
           serverRegion={serverRegion}
           wuwaRegion={wuwaProfile?.region ?? null}
+          fgoRegion={fgoProfile?.profile?.account.region ?? null}
           onServerRegionChange={onServerRegionChange}
         />
       );
@@ -3115,6 +3256,17 @@ interface GameDetailViewProps {
   onSyncWuwa?: (force?: boolean) => Promise<void> | void;
   onWuwaStatusChange?: (status: WuwaStatus, profile?: WuwaProfile | null) => void;
   onDisconnectWuwa?: () => Promise<void>;
+  fgoStatus?: FgoStatus | null;
+  fgoProfile?: FgoNotesResponse | null;
+  fgoSyncing?: boolean;
+  onConnectFgo?: (input: {
+    region: string;
+    friendCode: string;
+    masterName?: string;
+    masterLevel?: number;
+  }) => Promise<void>;
+  onDisconnectFgo?: () => Promise<void>;
+  onRefreshFgo?: (force?: boolean) => void;
   arknightsNotes?: ArknightsNotesResponse | null;
   arknightsSyncing?: boolean;
   onRefreshArknights?: () => void;
@@ -3176,6 +3328,12 @@ export const GameDetailView = memo(function GameDetailView({
   onSyncWuwa,
   onWuwaStatusChange,
   onDisconnectWuwa,
+  fgoStatus,
+  fgoProfile,
+  fgoSyncing,
+  onConnectFgo,
+  onDisconnectFgo,
+  onRefreshFgo,
   arknightsNotes,
   arknightsSyncing,
   onRefreshArknights,
@@ -3305,6 +3463,23 @@ export const GameDetailView = memo(function GameDetailView({
           setActiveTarget(
             enabledTasks.length > 0 ? enabledTasks.join(" · ") : "Daily routine"
           );
+        } else if (gameId === "FateGrandOrder") {
+          const res = await getBotConfig<MaaFgoSettings>("FateGrandOrder");
+          if (!alive) return;
+          const s = res.settings;
+          if (!s) {
+            setActiveTarget(null);
+            return;
+          }
+          const presetLabel =
+            FGO_PRESETS.find((p) => p.value === s.preset)?.label ?? s.preset;
+          const gateLabel =
+            s.daily_battle && s.chaldea_gate_type !== "None"
+              ? FGO_CHALDEA_GATE_TYPES.find((g) => g.value === s.chaldea_gate_type)?.label
+              : null;
+          setActiveTarget(
+            gateLabel ? `${presetLabel} · ${gateLabel}` : presetLabel
+          );
         }
       } catch {
         if (alive) setActiveTarget(null);
@@ -3324,6 +3499,8 @@ export const GameDetailView = memo(function GameDetailView({
       ? Boolean(morimensProfile?.connected)
       : gameId === "WutheringWaves"
       ? Boolean(wuwaStatus?.connected || wuwaProfile?.connected)
+      : gameId === "FateGrandOrder"
+      ? Boolean(fgoStatus?.connected || fgoProfile?.connected)
       : gameId === "Arknights"
       ? Boolean(arknightsNotes?.connected)
       : Boolean(hoyolabNotes?.connected);
@@ -3337,6 +3514,8 @@ export const GameDetailView = memo(function GameDetailView({
       ? Boolean(morimensSyncing)
       : gameId === "WutheringWaves"
       ? Boolean(wuwaSyncing)
+      : gameId === "FateGrandOrder"
+      ? Boolean(fgoSyncing)
       : gameId === "Arknights"
       ? Boolean(arknightsSyncing)
       : hoyolabSyncing;
@@ -3344,7 +3523,8 @@ export const GameDetailView = memo(function GameDetailView({
     accountConnected === false &&
     !rawNotesConnected &&
     !notesSyncing &&
-    !meta.launcherOnly;
+    !meta.launcherOnly &&
+    gameId !== "FateGrandOrder";
   const handleRefreshNotes =
     gameId === "Endfield"
       ? () => onRefreshEndfield?.()
@@ -3354,6 +3534,8 @@ export const GameDetailView = memo(function GameDetailView({
       ? () => onRefreshMorimens?.()
       : gameId === "WutheringWaves"
       ? () => void onSyncWuwa?.(true)
+      : gameId === "FateGrandOrder"
+      ? () => onRefreshFgo?.(true)
       : gameId === "Arknights"
       ? () => onRefreshArknights?.()
       : () => {
@@ -3373,6 +3555,8 @@ export const GameDetailView = memo(function GameDetailView({
         ? morimensProfile?.fetched_at?.trim()
         : gameId === "WutheringWaves"
         ? (wuwaProfile?.fetched_at ?? wuwaStatus?.last_synced ?? "")?.trim()
+        : gameId === "FateGrandOrder"
+        ? fgoProfile?.fetched_at?.trim()
         : gameId === "Arknights"
         ? arknightsNotes?.fetched_at?.trim()
         : hoyolabNotes?.fetched_at?.trim();
@@ -3395,6 +3579,7 @@ export const GameDetailView = memo(function GameDetailView({
     morimensProfile?.fetched_at,
     wuwaProfile?.fetched_at,
     wuwaStatus?.last_synced,
+    fgoProfile?.fetched_at,
     arknightsNotes?.fetched_at,
   ]);
   const probe = scan?.games.find((g) => g.id === gameId);
@@ -3470,6 +3655,7 @@ export const GameDetailView = memo(function GameDetailView({
         {/* Left foreground controls */}
         <div className="relative z-10 p-6 max-w-[460px]">
           {/* Telemetry chip for bot engine OR launcher-only status */}
+          <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-stretch overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/90 shadow-sm">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-medium tracking-[-0.01em] text-[var(--text-primary)]">
               {meta.launcherOnly ? (
@@ -3502,7 +3688,15 @@ export const GameDetailView = memo(function GameDetailView({
                   <span className="inline-flex items-center gap-1.5 bg-[var(--tone-warning)]/12 px-2.5 py-1 text-[10.5px] font-medium text-[var(--tone-warning)]">
                     <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-warning)]" />
                     <span>
-                      {gameId === "WutheringWaves" ? "Not detected" : "Steam launch"}
+                      {gameId === "WutheringWaves"
+                        ? "Not detected"
+                        : gameId === "FateGrandOrder"
+                        ? fgoStatus?.connected || fgoProfile?.connected
+                          ? fgoProfile?.profile?.account.region ||
+                            fgoStatus?.account?.region ||
+                            "Linked"
+                          : "Emulator optional"
+                        : "Steam launch"}
                     </span>
                   </span>
                 )
@@ -3539,6 +3733,16 @@ export const GameDetailView = memo(function GameDetailView({
                 <span>Checking</span>
               </span>
             )}
+          </div>
+          {meta.statusBadge && (
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--tone-warning)]/25 bg-[var(--tone-warning)]/12 px-2.5 py-1 text-[10.5px] font-medium text-[var(--tone-warning)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-warning)]" />
+              <span>
+                {meta.statusBadge.label}
+                {meta.statusBadge.detail ? ` · ${meta.statusBadge.detail}` : ""}
+              </span>
+            </span>
+          )}
           </div>
 
           <h1 className="font-display mt-3 text-[28px] font-semibold leading-[1.1] tracking-[-0.032em] text-[var(--text-primary)]">
@@ -3650,6 +3854,44 @@ export const GameDetailView = memo(function GameDetailView({
                 );
               })()}
 
+            {gameId === "FateGrandOrder" &&
+              fgoProfile?.connected &&
+              fgoProfile.profile &&
+              (() => {
+                const fp = fgoProfile.profile;
+                const activeCount =
+                  fp.active_events.length + fp.active_campaigns.length;
+                return (
+                  <span
+                    className="tabular-nums-ui inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/85 px-3 text-[12px] font-medium text-[var(--text-secondary)]"
+                    title={`${fp.account.master_name} · ${fp.decks.length} support decks`}
+                  >
+                    <GameEnergyIcon
+                      gameId="FateGrandOrder"
+                      className="h-3.5 w-3.5 shrink-0"
+                      style={{ color: meta.accent }}
+                    />
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      Lv. {fp.account.master_level}
+                    </span>
+                    {activeCount > 0 && (
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        · {activeCount} live
+                      </span>
+                    )}
+                    <span
+                      className="font-mono-tech rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                      style={{
+                        backgroundColor: `${meta.accent}1f`,
+                        color: meta.accent,
+                      }}
+                    >
+                      {fp.account.region}
+                    </span>
+                  </span>
+                );
+              })()}
+
             {!meta.launcherOnly && (
               <>
                 {isThisRunning ? (
@@ -3752,9 +3994,13 @@ export const GameDetailView = memo(function GameDetailView({
             )}
             <button
               type="button"
-              disabled={activeTab === "profile" ? profileSyncing : notesSyncing}
+              disabled={
+                activeTab === "profile" && gameId !== "FateGrandOrder"
+                  ? profileSyncing
+                  : notesSyncing
+              }
               onClick={() => {
-                if (activeTab === "profile") {
+                if (activeTab === "profile" && gameId !== "FateGrandOrder") {
                   setProfileRefreshNonce((n) => n + 1);
                   if (
                     gameId === "GenshinImpact" ||
@@ -3772,13 +4018,17 @@ export const GameDetailView = memo(function GameDetailView({
               <RefreshCw
                 className={cn(
                   "h-3 w-3",
-                  (activeTab === "profile" ? profileSyncing : notesSyncing)
+                  (activeTab === "profile" && gameId !== "FateGrandOrder"
+                    ? profileSyncing
+                    : notesSyncing)
                     ? "animate-spin"
                     : ""
                 )}
               />
               <span>
-                {(activeTab === "profile" ? profileSyncing : notesSyncing)
+                {(activeTab === "profile" && gameId !== "FateGrandOrder"
+                  ? profileSyncing
+                  : notesSyncing)
                   ? "Syncing..."
                   : "Refresh"}
               </span>
@@ -3790,16 +4040,31 @@ export const GameDetailView = memo(function GameDetailView({
       {!meta.launcherOnly && activeTab === "profile" ? (
         <ProfileTabPanel tabKey={`${gameId}-profile`} direction={tabDirection}>
           <Suspense fallback={<LazySectionFallback heightClass="mt-4 h-72" />}>
-            <GameProfileTab
-              gameId={gameId}
-              endgameModes={endgameSummary?.modes ?? []}
-              refreshNonce={profileRefreshNonce}
-              onOpenSettings={onOpenSettings}
-              onSyncStateChange={(syncing, syncedAt) => {
-                setProfileSyncing(syncing);
-                if (syncedAt) setProfileSyncedAt(syncedAt);
-              }}
-            />
+            {gameId === "FateGrandOrder" ? (
+              <FgoProfileView
+                status={fgoStatus ?? null}
+                profile={fgoProfile ?? null}
+                syncing={Boolean(fgoSyncing)}
+                onConnect={async (input) => {
+                  if (onConnectFgo) await onConnectFgo(input);
+                }}
+                onDisconnect={async () => {
+                  if (onDisconnectFgo) await onDisconnectFgo();
+                }}
+                onRefresh={(force) => onRefreshFgo?.(force)}
+              />
+            ) : (
+              <GameProfileTab
+                gameId={gameId}
+                endgameModes={endgameSummary?.modes ?? []}
+                refreshNonce={profileRefreshNonce}
+                onOpenSettings={onOpenSettings}
+                onSyncStateChange={(syncing, syncedAt) => {
+                  setProfileSyncing(syncing);
+                  if (syncedAt) setProfileSyncedAt(syncedAt);
+                }}
+              />
+            )}
           </Suspense>
         </ProfileTabPanel>
       ) : !meta.launcherOnly && activeTab === "settings" ? (
@@ -3810,14 +4075,19 @@ export const GameDetailView = memo(function GameDetailView({
         </ProfileTabPanel>
       ) : activeTab === "game_settings" ? (
         <ProfileTabPanel tabKey={`${gameId}-game`} direction={tabDirection}>
-          {gameId === "WutheringWaves" && (
+          {(gameId === "WutheringWaves" || gameId === "FateGrandOrder") && (
             <div className="mt-4 surface-strip flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-[12px]">
               <div className="min-w-0">
                 <div className="font-medium text-[var(--text-primary)]">
-                  Wuthering Waves executable path
+                  {gameId === "FateGrandOrder"
+                    ? "Emulator or shortcut executable path"
+                    : "Wuthering Waves executable path"}
                 </div>
                 <div className="font-mono-tech mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
-                  {probe?.game_exe || "Not detected — configure Wuthering Waves.exe in Settings → Games & Paths"}
+                  {probe?.game_exe ||
+                    (gameId === "FateGrandOrder"
+                      ? "Not set — optionally configure MuMuPlayer, BlueStacks, or a shortcut in Settings → Games & Paths"
+                      : "Not detected — configure Wuthering Waves.exe in Settings → Games & Paths")}
                 </div>
               </div>
               {onOpenSettings && (
@@ -3869,6 +4139,58 @@ export const GameDetailView = memo(function GameDetailView({
         </ProfileTabPanel>
       ) : (
         <ProfileTabPanel tabKey={`${gameId}-overview`} direction={tabDirection}>
+          {gameId === "FateGrandOrder" && (
+            <div className="mt-4 surface-card-lifted rounded-xl px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
+                  <span>MaaFgo automation</span>
+                  <span
+                    className={cn(
+                      "rounded-md px-2 py-0.5 text-[10.5px] font-medium",
+                      probe?.bot_detected
+                        ? "bg-[var(--tone-success)]/14 text-[var(--tone-success)]"
+                        : "bg-[var(--tone-warning)]/14 text-[var(--tone-warning)]"
+                    )}
+                  >
+                    {probe?.bot_detected ? "Detected" : "Not installed"}
+                  </span>
+                  {activeTarget && (
+                    <span className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]">
+                      {activeTarget}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[12px] text-[var(--text-muted)]">
+                  {probe?.bot_detected
+                    ? `Ready at ${probe.bot_exe} — configure presets, Chaldea Gate targets, and ADB connection in Config.`
+                    : "Install MaaFgo (xlxyvergil/MaaFgo) in one click from Settings → Games & Paths, or set its path manually."}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("profile")}
+                  className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                >
+                  <span>Chaldea Profile</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    probe?.bot_detected
+                      ? setActiveTab("settings")
+                      : onOpenSettings?.()
+                  }
+                  className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
+                >
+                  <span>
+                    {probe?.bot_detected ? "Configure MaaFgo" : "Install MaaFgo"}
+                  </span>
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
           {showConnectBanner && (
             <GameOverviewConnectBanner
               gameId={gameId}
@@ -4215,6 +4537,16 @@ interface SettingsViewProps {
   onWuwaStatusChange: (status: WuwaStatus, profile?: WuwaProfile | null) => void;
   onDisconnectWuwa: () => Promise<void>;
   onSyncWuwa: (force?: boolean) => Promise<void> | void;
+  fgoStatus: FgoStatus | null;
+  fgoSyncing: boolean;
+  onConnectFgo: (input: {
+    region: string;
+    friendCode: string;
+    masterName?: string;
+    masterLevel?: number;
+  }) => Promise<void>;
+  onDisconnectFgo: () => Promise<void>;
+  onRefreshFgo: (force?: boolean) => void;
   arknightsStatus: ArknightsStatus | null;
   arknightsSyncing: boolean;
   onSendArknightsCode: (email: string, server: string) => Promise<void>;
@@ -4271,6 +4603,11 @@ export function SettingsView({
   onWuwaStatusChange,
   onDisconnectWuwa,
   onSyncWuwa,
+  fgoStatus,
+  fgoSyncing,
+  onConnectFgo,
+  onDisconnectFgo,
+  onRefreshFgo,
   arknightsStatus,
   arknightsSyncing,
   onSendArknightsCode,
@@ -4564,6 +4901,9 @@ export function SettingsView({
   const showWuwaSection = matches(
     "wuthering waves wuwa kuro pass rover waveplates crystal solvent pioneer podcast convene solaris profile account sync"
   );
+  const showFgoSection = matches(
+    "fgo fate grand order chaldea rayshift atlas academy servant support friend code master ap profile account sync"
+  );
   const showArknightsSection = matches(
     "arknights yostar passport sanity doctor recruitment orundum lmd drones email code token sync"
   );
@@ -4621,6 +4961,7 @@ export function SettingsView({
     showBlablalinkSection ||
     showMorimensSection ||
     showWuwaSection ||
+    showFgoSection ||
     showArknightsSection ||
     showWebhookSection ||
     showDiscordRpcSection ||
@@ -4654,7 +4995,7 @@ export function SettingsView({
     accounts: {
       title: "Game accounts",
       subtitle:
-        "Connect HoYoLAB, SKPort, BlaBlaLink, and Yostar Passport for live stamina and check-ins.",
+        "Connect HoYoLAB, SKPort, BlaBlaLink, Yostar Passport, Eremora, Kuro Pass, and FGO for live stamina and profiles.",
     },
     discord: {
       title: "Discord & alerts",
@@ -5128,6 +5469,7 @@ export function SettingsView({
               showBlablalinkSection ||
               showMorimensSection ||
               showWuwaSection ||
+              showFgoSection ||
               matches("privacy local token cookie password security data server")
           ) && (
             <div className="surface-strip flex items-start gap-3 rounded-xl px-4 py-3.5">
@@ -5209,6 +5551,17 @@ export function SettingsView({
               />
             </Suspense>
           )}
+          {visible("accounts", showFgoSection) && (
+            <Suspense fallback={<LazySectionFallback heightClass="h-36" />}>
+              <FgoConnectCard
+                status={fgoStatus}
+                syncing={fgoSyncing}
+                onConnect={onConnectFgo}
+                onDisconnect={onDisconnectFgo}
+                onRefresh={() => onRefreshFgo(true)}
+              />
+            </Suspense>
+          )}
 
           {/* Discord & Alerts */}
           {visible("discord", showWebhookSection) && (
@@ -5219,7 +5572,7 @@ export function SettingsView({
           {visible(
             "discord",
             matches(
-              "stamina sanity overcap alerts resin trailblaze battery waveplates discord threshold notify"
+              "stamina sanity overcap alerts resin trailblaze battery waveplates ap fgo discord threshold notify"
             )
           ) && (
             <section className="surface-card rounded-xl overflow-hidden">
@@ -5229,7 +5582,7 @@ export function SettingsView({
                   <span>Stamina &amp; Sanity overcap alerts</span>
                 </h2>
                 <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-                  Notify you once per cap cycle when Resin, Trailblaze Power, Battery Charge, Sanity, or Waveplates approaches full.
+                  Notify you once per cap cycle when Resin, Trailblaze Power, Battery Charge, Sanity, Waveplates, or FGO AP approaches full.
                 </p>
               </div>
               <div className="divide-y divide-[var(--border-subtle)]">
@@ -5414,7 +5767,7 @@ export function SettingsView({
                       </Suspense>
                     )}
                     <div className="text-[11.5px] text-[var(--text-muted)]">
-                      Supports all 8 games (Genshin, Star Rail, ZZZ, Endfield, Arknights, NIKKE, Morimens, Wuthering Waves) &mdash; shows active game &amp; bot status automatically whenever Discord is open on this PC.
+                      Supports all 9 games (Genshin, Star Rail, ZZZ, Endfield, Arknights, NIKKE, Morimens, Wuthering Waves, Fate/Grand Order) &mdash; shows active game &amp; bot status automatically whenever Discord is open on this PC.
                     </div>
                   </div>
                 </div>
@@ -5845,7 +6198,7 @@ export function SettingsView({
                 </div>
 
                 <p className="text-[12.5px] leading-relaxed text-[var(--text-muted)]">
-                  Unified gacha launcher &amp; automation hub with Visual Routines, native game settings, live HoYoLAB, SKPort, BlaBlaLink &amp; Yostar Passport notes, Discord notifications, and Tailscale remote access.
+                  Unified gacha launcher &amp; automation hub across 9 games with Visual Routines, native game settings, live HoYoLAB, SKPort, BlaBlaLink, Yostar Passport, Eremora, Kuro Pass &amp; Rayshift/Atlas Academy profiles, Discord notifications, and Tailscale remote access.
                 </p>
               </div>
 

@@ -586,6 +586,22 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
   }
 
   if (!draft || !draft.available) {
+    if (gameId === "FateGrandOrder") {
+      return (
+        <div className="mt-5 surface-card rounded-xl p-5 flex items-start gap-3">
+          <Monitor className="h-4 w-4 shrink-0 mt-0.5" style={{ color: meta.accent }} />
+          <div>
+            <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
+              Fate/Grand Order runs on Android &amp; emulators
+            </div>
+            <p className="mt-1 text-[12.5px] text-[var(--text-muted)] leading-relaxed">
+              {draft?.note ||
+                "Fate/Grand Order does not have native Windows Registry graphics, audio, or language keys. Configure an optional Android emulator or shortcut executable (such as MuMuPlayer or BlueStacks) in Settings → Games & Paths to launch it directly from Halcyon."}
+            </p>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="mt-5 surface-card rounded-xl p-5 flex items-start gap-3">
         <AlertCircle className="h-4 w-4 text-[#d6b46a] shrink-0 mt-0.5" />
@@ -622,7 +638,11 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
       ? HSR_FPS
       : gameId === "Endfield"
       ? ENDFIELD_FPS
-      : gameId === "Arknights" || gameId === "Nikke" || gameId === "Morimens" || gameId === "WutheringWaves"
+      : gameId === "Arknights" ||
+        gameId === "Nikke" ||
+        gameId === "Morimens" ||
+        gameId === "WutheringWaves" ||
+        gameId === "FateGrandOrder"
       ? ARKNIGHTS_FPS
       : ZZZ_FPS;
 
@@ -1275,12 +1295,22 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
                   "Wuthering Waves stores in-game graphics and audio presets inside its Unreal Engine config. Custom launch flags (such as -dx11, -dx12, or -windowed) and process priority boost configured here are applied whenever you launch via Halcyon's Play button."}
               </div>
             )}
+
+            {/* FATE/GRAND ORDER GRAPHICS NOTE */}
+            {gameId === "FateGrandOrder" && (
+              <div className="rounded-xl bg-[var(--bg-sidebar)]/70 p-4 text-[12.5px] leading-relaxed text-[var(--text-muted)]">
+                {draft.note ||
+                  "Fate/Grand Order runs on Android and emulators, so it has no Windows Registry graphics, audio, or language settings. Configure your emulator or shortcut executable in Settings → Games & Paths, and optionally set launch flags or priority boost here."}
+              </div>
+            )}
           </div>
         </div>
       </section>
 
       {/* 2. AUDIO SETTINGS */}
-      {gameId !== "Nikke" && gameId !== "WutheringWaves" && (
+      {gameId !== "Nikke" &&
+        gameId !== "WutheringWaves" &&
+        gameId !== "FateGrandOrder" && (
         <section className="surface-card rounded-xl overflow-hidden">
           <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-5 py-3">
             <Volume2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
@@ -1366,7 +1396,9 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
       )}
 
       {/* 3. LANGUAGE SETTINGS */}
-      {gameId !== "Nikke" && gameId !== "WutheringWaves" && (
+      {gameId !== "Nikke" &&
+        gameId !== "WutheringWaves" &&
+        gameId !== "FateGrandOrder" && (
         <section className="surface-card rounded-xl overflow-hidden">
           <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-5 py-3">
             <Languages className="h-3.5 w-3.5 text-[var(--text-muted)]" />
@@ -1427,6 +1459,8 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
             placeholder={
               gameId === "WutheringWaves"
                 ? "-dx11 -windowed -ResX=1920 -ResY=1080"
+                : gameId === "FateGrandOrder"
+                ? "-v 0 -p com.aniplex.fategrandorder.en"
                 : "-popupwindow -screen-width 1920 -screen-height 1080"
             }
             className="font-mono-tech h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)] disabled:opacity-45"
@@ -1438,6 +1472,10 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
                 <span className="font-mono-tech text-[var(--text-muted)]">-dx11</span>,{" "}
                 <span className="font-mono-tech text-[var(--text-muted)]">-dx12</span>,{" "}
                 <span className="font-mono-tech text-[var(--text-muted)]">-windowed</span>).
+              </>
+            ) : gameId === "FateGrandOrder" ? (
+              <>
+                Optional CLI arguments passed to your configured emulator or shortcut executable (configured in Settings → Games &amp; Paths).
               </>
             ) : (
               <>

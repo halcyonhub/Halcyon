@@ -72,6 +72,8 @@ import {
 import {
   ARKNIGHTS_STAGES,
   ENDFIELD_PRESETS,
+  FGO_CHALDEA_GATE_TYPES,
+  FGO_PRESETS,
   GENSHIN_DOMAINS,
   HSR_INSTANCE_TYPES,
   HSR_STAGES_BY_TYPE,
@@ -92,6 +94,7 @@ import {
   syncRoutineSchedule,
   type BetterGiSettings,
   type MaaEndSettings,
+  type MaaFgoSettings,
   type MaaSettings,
   type March7thSettings,
   type NkasSettings,
@@ -124,6 +127,7 @@ interface LoadedBotConfigs {
   Endfield: MaaEndSettings | null;
   Arknights: MaaSettings | null;
   Nikke: NkasSettings | null;
+  FateGrandOrder: MaaFgoSettings | null;
 }
 
 const EMPTY_BOT_CONFIGS: LoadedBotConfigs = {
@@ -133,6 +137,7 @@ const EMPTY_BOT_CONFIGS: LoadedBotConfigs = {
   Endfield: null,
   Arknights: null,
   Nikke: null,
+  FateGrandOrder: null,
 };
 
 interface RoutineRuntimeContextValue {
@@ -515,6 +520,48 @@ function computeEffectiveGameSummary(
     return {
       primaryTarget: "Daily Ark & Outpost",
       targetOverridden: false,
+      tasks,
+    };
+  }
+
+  if (gameId === "FateGrandOrder") {
+    const cfg = configs.FateGrandOrder;
+    const presetOverridden = "preset" in overrides;
+    const presetVal = presetOverridden
+      ? String(overrides.preset ?? "DailyFull")
+      : cfg?.preset ?? "DailyFull";
+    const presetLabel =
+      FGO_PRESETS.find((p) => p.value === presetVal)?.label ?? presetVal;
+
+    const boolFor = (key: keyof MaaFgoSettings, fallback: boolean) => {
+      const ov = key in overrides;
+      const val = ov ? Boolean(overrides[key]) : Boolean(cfg?.[key] ?? fallback);
+      return { ov, val };
+    };
+
+    const battle = boolFor("daily_battle", true);
+    const blueApples = boolFor("craft_blue_apples", true);
+    const fp = boolFor("free_fp_summon", true);
+    const box = boolFor("claim_present_box", false);
+
+    if (battle.val) tasks.push({ label: "Daily Battle", overridden: battle.ov, tone: "on" });
+    else if (battle.ov) tasks.push({ label: "Skip Battle", overridden: true, tone: "off" });
+
+    if (blueApples.val) tasks.push({ label: "Blue Apples", overridden: blueApples.ov, tone: "on" });
+    else if (blueApples.ov) tasks.push({ label: "Skip Apples", overridden: true, tone: "off" });
+
+    if (fp.val) tasks.push({ label: "Free FP 10x", overridden: fp.ov, tone: "on" });
+    else if (fp.ov) tasks.push({ label: "Skip FP", overridden: true, tone: "off" });
+
+    if (box.val) tasks.push({ label: "Present Box", overridden: box.ov, tone: "on" });
+    else if (box.ov) tasks.push({ label: "Skip Box", overridden: true, tone: "off" });
+
+    tasks.sort((a, b) => Number(b.overridden) - Number(a.overridden));
+
+    return {
+      primaryTarget: `Preset: ${presetLabel}`,
+      primarySublabel: presetOverridden ? "MaaFgo Preset" : undefined,
+      targetOverridden: presetOverridden,
       tasks,
     };
   }
@@ -1279,7 +1326,8 @@ function RoutinesEditorInner({
       getBotConfig<MaaEndSettings>("Endfield").catch(() => null),
       getBotConfig<MaaSettings>("Arknights").catch(() => null),
       getBotConfig<NkasSettings>("Nikke").catch(() => null),
-    ]).then(([gi, hsr, zzz, ef, ak, nk]) => {
+      getBotConfig<MaaFgoSettings>("FateGrandOrder").catch(() => null),
+    ]).then(([gi, hsr, zzz, ef, ak, nk, fgo]) => {
       if (!active) return;
       setBotConfigs({
         GenshinImpact: gi?.settings ?? null,
@@ -1288,6 +1336,7 @@ function RoutinesEditorInner({
         Endfield: ef?.settings ?? null,
         Arknights: ak?.settings ?? null,
         Nikke: nk?.settings ?? null,
+        FateGrandOrder: fgo?.settings ?? null,
       });
     });
     return () => {
@@ -2758,6 +2807,7 @@ function RoutinesEditorInner({
                 const efCfg = botConfigs.Endfield;
                 const akCfg = botConfigs.Arknights;
                 const nkCfg = botConfigs.Nikke;
+                const fgoCfg = botConfigs.FateGrandOrder;
                 const zzzAppVal = (id: string, fallback = false) =>
                   zzzCfg?.apps.find((a) => a.app_id === id)?.enabled ?? fallback;
 
@@ -3663,6 +3713,155 @@ function RoutinesEditorInner({
                                 setOverrideKey(selectedNode.id, "advise", undefined)
                               }
                             />
+                          </div>
+                        );
+                      })()}
+
+                      {/* Fate/Grand Order (MaaFgo) Direct Controls */}
+                      {gameId === "FateGrandOrder" && (() => {
+                        const cfgPreset = fgoCfg?.preset || "DailyFull";
+                        const effectivePreset = has("preset")
+                          ? String(overrides.preset ?? cfgPreset)
+                          : cfgPreset;
+                        const cfgGate = fgoCfg?.chaldea_gate_type || "Ember";
+                        const effectiveGate = has("chaldea_gate_type")
+                          ? String(overrides.chaldea_gate_type ?? cfgGate)
+                          : cfgGate;
+                        const cfgBattle = fgoCfg?.daily_battle ?? true;
+                        const cfgApples = fgoCfg?.craft_blue_apples ?? true;
+                        const cfgFp = fgoCfg?.free_fp_summon ?? true;
+                        const cfgBox = fgoCfg?.claim_present_box ?? false;
+
+                        return (
+                          <div className="space-y-3">
+                            <div className="space-y-1.5">
+                              <CustomBadgeRow
+                                label="MaaFgo preset"
+                                isCustom={has("preset")}
+                                accent={meta.accent}
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "preset", undefined)
+                                }
+                              />
+                              <HalcyonSelect
+                                className="sm:w-full"
+                                value={effectivePreset}
+                                options={FGO_PRESETS}
+                                onChange={(v) =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "preset",
+                                    v === cfgPreset ? undefined : v
+                                  )
+                                }
+                              />
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <CustomBadgeRow
+                                label="Chaldea Gate target"
+                                isCustom={has("chaldea_gate_type")}
+                                accent={meta.accent}
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "chaldea_gate_type",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <HalcyonSelect
+                                className="sm:w-full"
+                                value={effectiveGate}
+                                options={FGO_CHALDEA_GATE_TYPES}
+                                onChange={(v) =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "chaldea_gate_type",
+                                    v === cfgGate ? undefined : v
+                                  )
+                                }
+                              />
+                            </div>
+
+                            <div className="space-y-0.5 pt-1 border-t border-[var(--border-subtle)]">
+                              <DirectToggleRow
+                                label="Daily battle / quest farming"
+                                checked={
+                                  has("daily_battle")
+                                    ? Boolean(overrides.daily_battle)
+                                    : cfgBattle
+                                }
+                                isCustom={has("daily_battle")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("daily_battle", cfgBattle, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "daily_battle", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Craft Cobalt Fruit (Blue Apples)"
+                                checked={
+                                  has("craft_blue_apples")
+                                    ? Boolean(overrides.craft_blue_apples)
+                                    : cfgApples
+                                }
+                                isCustom={has("craft_blue_apples")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("craft_blue_apples", cfgApples, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "craft_blue_apples",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Daily free FP 10-pull"
+                                checked={
+                                  has("free_fp_summon")
+                                    ? Boolean(overrides.free_fp_summon)
+                                    : cfgFp
+                                }
+                                isCustom={has("free_fp_summon")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("free_fp_summon", cfgFp, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "free_fp_summon",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Organize Present Box"
+                                checked={
+                                  has("claim_present_box")
+                                    ? Boolean(overrides.claim_present_box)
+                                    : cfgBox
+                                }
+                                isCustom={has("claim_present_box")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("claim_present_box", cfgBox, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "claim_present_box",
+                                    undefined
+                                  )
+                                }
+                              />
+                            </div>
                           </div>
                         );
                       })()}

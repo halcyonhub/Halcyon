@@ -258,6 +258,8 @@ fn canonical_game_key(raw: &str) -> &'static str {
         "morimens"
     } else if lower.contains("wuthering") || lower.contains("wuwa") {
         "wutheringwaves"
+    } else if lower.contains("fate") || lower.contains("fgo") || lower.contains("grand order") {
+        "fategrandorder"
     } else {
         ""
     }
@@ -273,6 +275,7 @@ fn short_game_name(raw: &str) -> String {
         "nikke" => "NIKKE".to_string(),
         "morimens" => "Morimens".to_string(),
         "wutheringwaves" => "WuWa".to_string(),
+        "fategrandorder" => "FGO".to_string(),
         _ => raw.to_string(),
     }
 }
@@ -299,6 +302,7 @@ fn game_color(name_or_id: &str) -> u32 {
         "nikke" => 0xE07589,           // Crimson rose pink
         "morimens" => 0x8FB5B0,        // Mist teal
         "wutheringwaves" => 0x6DB8AE,  // Tidal jade teal
+        "fategrandorder" => 0x86A0D4,  // Chaldea sapphire blue
         _ => 0xD7D0C5,                 // Warm cream
     }
 }

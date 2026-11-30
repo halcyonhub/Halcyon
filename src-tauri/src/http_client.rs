@@ -1,10 +1,10 @@
 use serde::de::DeserializeOwned;
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Maximum in-memory response body size (64 MiB — accommodates large static game catalogs).
 const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
@@ -98,6 +98,23 @@ pub fn get(url: &str, headers: &[(&str, &str)], timeout_secs: u64) -> Result<Htt
         .call()
         .map_err(|e| format!("HTTP GET request failed: {e}"))?;
     read_response(resp)
+}
+
+/// Fast HTTP HEAD probe checking that a remote image URL responds 2xx with an `image/*` content type.
+pub fn head_ok_image(url: &str, timeout_secs: u64) -> bool {
+    let req = apply_timeouts(agent().head(url), timeout_secs);
+    let Ok(resp) = req.call() else {
+        return false;
+    };
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        return false;
+    }
+    resp.headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| ct.to_ascii_lowercase().starts_with("image/"))
+        .unwrap_or(true)
 }
 
 /// Stream-deserialize a JSON response directly from the HTTP reader without buffering the full
@@ -242,6 +259,19 @@ pub fn download_to_file(
     dest: &Path,
     timeout_secs: u64,
 ) -> Result<u64, String> {
+    download_to_file_with_progress(url, headers, dest, timeout_secs, |_, _, _| {})
+}
+
+pub fn download_to_file_with_progress<F>(
+    url: &str,
+    headers: &[(&str, &str)],
+    dest: &Path,
+    timeout_secs: u64,
+    mut on_progress: F,
+) -> Result<u64, String>
+where
+    F: FnMut(u64, Option<u64>, u64),
+{
     let mut req = apply_timeouts(agent().get(url), timeout_secs);
     for &(k, v) in headers {
         req = req.header(k, v);
@@ -254,6 +284,13 @@ pub fn download_to_file(
         return Err(format!("Download failed with HTTP {status}"));
     }
 
+    let content_length: Option<u64> = resp
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0);
+
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create destination directory: {e}"))?;
@@ -264,9 +301,53 @@ pub fn download_to_file(
         let file = File::create(&tmp_path)?;
         let mut writer = BufWriter::with_capacity(64 * 1024, file);
         let mut reader = resp.body_mut().as_reader();
-        let written = io::copy(&mut reader, &mut writer)?;
+        let mut buf = [0u8; 64 * 1024];
+        let mut downloaded: u64 = 0;
+        let started = Instant::now();
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+        let mut window_start = started;
+        let mut window_bytes: u64 = 0;
+        let mut smoothed_bps: f64 = 0.0;
+
+        on_progress(0, content_length, 0);
+
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            writer.write_all(&buf[..n])?;
+            downloaded += n as u64;
+            window_bytes += n as u64;
+
+            let now = Instant::now();
+            if now.duration_since(last_emit) >= Duration::from_millis(200) {
+                let win_secs = now.duration_since(window_start).as_secs_f64();
+                let inst_bps = if win_secs > 0.05 {
+                    window_bytes as f64 / win_secs
+                } else {
+                    let total_secs = now.duration_since(started).as_secs_f64().max(0.05);
+                    downloaded as f64 / total_secs
+                };
+                smoothed_bps = if smoothed_bps <= 1.0 {
+                    inst_bps
+                } else {
+                    smoothed_bps * 0.65 + inst_bps * 0.35
+                };
+                if win_secs >= 1.2 {
+                    window_start = now;
+                    window_bytes = 0;
+                }
+                last_emit = now;
+                on_progress(downloaded, content_length, smoothed_bps.round() as u64);
+            }
+        }
+
         writer.flush()?;
-        Ok(written)
+        let total_secs = started.elapsed().as_secs_f64().max(0.05);
+        let final_bps = (downloaded as f64 / total_secs).round() as u64;
+        on_progress(downloaded, content_length.or(Some(downloaded)), final_bps);
+        Ok(downloaded)
     })();
 
     match copy_res {

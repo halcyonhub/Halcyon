@@ -7,6 +7,7 @@ import {
   type DomainOption,
   type SelectOption,
 } from "./HalcyonSelect";
+import { FgoBattlePlanEditor } from "./FgoBattlePlanEditor";
 import {
   ARKNIGHTS_IS_THEMES,
   ARKNIGHTS_SERVERS,
@@ -15,6 +16,18 @@ import {
   ENDFIELD_CONTROLLER_MODES,
   ENDFIELD_PRESETS,
   ENDFIELD_PROTOCOL_RUNS,
+  FGO_AFTER_FINISH,
+  FGO_APPLE_REFILLS,
+  FGO_BATTLE_MODES,
+  FGO_CARD_STRATEGIES,
+  FGO_CHALDEA_GATE_TYPES,
+  FGO_CONNECT_METHODS,
+  FGO_DPS_SLOTS,
+  FGO_FILL_PRIORITIES,
+  FGO_PRESETS,
+  FGO_RESOURCE_PACKS,
+  FGO_RUN_COUNTS,
+  FGO_SUPPORT_MODES,
   GENSHIN_DOMAINS,
   HSR_AFTER_FINISH,
   HSR_CALYX_REGIONS,
@@ -32,7 +45,9 @@ import {
   getBotConfig,
   saveBotConfig,
   type BetterGiSettings,
+  type FgoBattlePlanSummary,
   type MaaEndSettings,
+  type MaaFgoSettings,
   type MaaSettings,
   type March7thSettings,
   type NkasSettings,
@@ -286,6 +301,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
   const [original, setOriginal] = useState<unknown>(null);
   const [draft, setDraft] = useState<unknown>(null);
   const [error, setError] = useState<string | null>(null);
+  const [fgoPlans, setFgoPlans] = useState<FgoBattlePlanSummary[]>([]);
 
   useEffect(() => {
     let active = true;
@@ -1353,6 +1369,231 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
                 mono
                 value={s.game_path}
                 onChange={(v) => patch({ game_path: v })}
+              />
+            </CollapsibleSectionCard>
+          </div>
+        );
+      })()}
+
+      {/* MaaFgo (Fate/Grand Order) */}
+      {gameId === "FateGrandOrder" && (() => {
+        const s = draft as MaaFgoSettings;
+        const patch = (p: Partial<MaaFgoSettings>) => setDraft({ ...s, ...p });
+        const planSelectOptions: SelectOption[] = [
+          {
+            value: "",
+            label: "Auto-Battle (Card Priority only)",
+            sublabel: "No fixed turn script — uses your Card Priority & Main DPS rules below",
+          },
+          ...fgoPlans.map((p) => ({
+            value: p.file_name,
+            label: p.name,
+            sublabel: `${p.turns}T · ${p.skills} skills · ${p.noble_phantasms} NP`,
+          })),
+        ];
+        if (
+          s.battle_plan &&
+          !planSelectOptions.some((o) => o.value === s.battle_plan)
+        ) {
+          planSelectOptions.push({
+            value: s.battle_plan,
+            label: s.battle_plan,
+            sublabel: "Custom plan / Chaldea share ID",
+          });
+        }
+
+        const handleActivateBattlePlan = async (fileName: string) => {
+          const nextSettings: MaaFgoSettings = { ...s, battle_plan: fileName };
+          setDraft(nextSettings);
+          try {
+            await saveBotConfig("FateGrandOrder", nextSettings);
+            setOriginal(nextSettings);
+          } catch {
+            // Leave draft updated so user can click Save manually
+          }
+        };
+
+        return (
+          <div className="space-y-4">
+            <SectionCard title="Daily preset & farming" accent={meta.accent}>
+              <SelectRow
+                title="Active MaaFgo preset"
+                info="Selects the MaaFgo routine preset Halcyon runs headlessly via --autostart --instance Halcyon."
+                value={s.preset}
+                options={FGO_PRESETS}
+                onChange={(v) => patch({ preset: v })}
+              />
+              <ToggleRow
+                title="Daily battle / quest farming"
+                info="Runs Chaldea Gate, Bleached Earth (Ordeal Call), Free Quests, or active Event farming nodes."
+                checked={s.daily_battle}
+                onToggle={() => patch({ daily_battle: !s.daily_battle })}
+              />
+              {s.daily_battle && (
+                <>
+                  <SelectRow
+                    title="Active battle plan"
+                    info="Choose a scripted Turn 1/2/3 plan built below, or use Card Priority Auto-Battle."
+                    value={s.battle_plan || ""}
+                    options={planSelectOptions}
+                    onChange={(v) => patch({ battle_plan: v })}
+                  />
+                  <SelectRow
+                    title="Chaldea Gate target"
+                    info="Preferred Chaldea Gate daily quest when farming Ember, Training Grounds, or Treasure Vault QP."
+                    value={s.chaldea_gate_type}
+                    options={FGO_CHALDEA_GATE_TYPES}
+                    onChange={(v) => patch({ chaldea_gate_type: v })}
+                  />
+                  <SelectRow
+                    title="Battle run limit"
+                    info="Maximum quest clears per run before stopping."
+                    value={s.run_count}
+                    options={FGO_RUN_COUNTS}
+                    onChange={(v) => patch({ run_count: v })}
+                  />
+                  <SelectRow
+                    title="AP refill apples"
+                    info="Type of Fruit MaaFgo is allowed to consume when AP runs out."
+                    value={s.apple_refill}
+                    options={FGO_APPLE_REFILLS}
+                    onChange={(v) => patch({ apple_refill: v })}
+                  />
+                  <SelectRow
+                    title="Support selection"
+                    info="How MaaFgo picks a friend Support before entering battle."
+                    value={s.support_mode || "first"}
+                    options={FGO_SUPPORT_MODES}
+                    onChange={(v) => patch({ support_mode: v })}
+                  />
+                  {!s.battle_plan && (
+                    <>
+                      <SelectRow
+                        title="Card priority strategy"
+                        info="Controls how MaaFgo selects command cards instead of picking randomly."
+                        value={s.card_strategy || "balanced"}
+                        options={FGO_CARD_STRATEGIES}
+                        onChange={(v) => patch({ card_strategy: v })}
+                      />
+                      <SelectRow
+                        title="Card fill priority"
+                        info="Whether to complete Chains first or prioritize your Main DPS Servant's cards."
+                        value={s.fill_priority || "chain"}
+                        options={FGO_FILL_PRIORITIES}
+                        onChange={(v) => patch({ fill_priority: v })}
+                      />
+                      <SelectRow
+                        title="Preferred Main DPS slot"
+                        info="Frontline Servant slot whose cards are prioritized during auto-battle."
+                        value={s.preferred_dps_slot || "auto"}
+                        options={FGO_DPS_SLOTS}
+                        onChange={(v) => patch({ preferred_dps_slot: v })}
+                      />
+                    </>
+                  )}
+                </>
+              )}
+              <ToggleRow
+                title="Stop at max Bond"
+                info="Halts repeated farming automatically if a party Servant hits their Bond level cap."
+                checked={s.stop_at_max_bond}
+                onToggle={() => patch({ stop_at_max_bond: !s.stop_at_max_bond })}
+              />
+              <ToggleRow
+                title="Skip story dialogues"
+                info="Automatically skips story cutscenes during automated quest clearing."
+                checked={s.skip_story}
+                onToggle={() => patch({ skip_story: !s.skip_story })}
+              />
+            </SectionCard>
+
+            {/* Native English Battle Plan Builder */}
+            <FgoBattlePlanEditor
+              activePlanFile={s.battle_plan || ""}
+              resourcePack={s.resource_pack || "JP"}
+              onActivatePlan={handleActivateBattlePlan}
+              onPlansChanged={setFgoPlans}
+            />
+
+            <SectionCard title="Daily routines & Chaldea tasks" accent={meta.accent}>
+              <ToggleRow
+                title="Auto login"
+                info="Launches Fate/Grand Order inside the emulator and claims daily login bonuses."
+                checked={s.auto_login}
+                onToggle={() => patch({ auto_login: !s.auto_login })}
+              />
+              <ToggleRow
+                title="Daily free Friend Point 10-pull"
+                info="Performs the free daily 10x Friend Point Summon automatically."
+                checked={s.free_fp_summon}
+                onToggle={() => patch({ free_fp_summon: !s.free_fp_summon })}
+              />
+              <ToggleRow
+                title="Craft Cobalt Fruit (Blue Apples)"
+                info="Converts spare AP into Cobalt Fruit using Bronze Saplings when not farming."
+                checked={s.craft_blue_apples}
+                onToggle={() => patch({ craft_blue_apples: !s.craft_blue_apples })}
+              />
+              <ToggleRow
+                title="Organize Present Box"
+                info="Collects EXP Embers and configured reward stacks from the Present Box."
+                checked={s.claim_present_box}
+                onToggle={() => patch({ claim_present_box: !s.claim_present_box })}
+              />
+            </SectionCard>
+
+            <CollapsibleSectionCard
+              title="Advanced"
+              subtitle="Resource pack, Chaldea share import, battle engine, ADB emulator & post-run action"
+            >
+              <InputRow
+                title="Chaldea / Laplace share link or plan filename"
+                info="Optional: paste a chaldea.center/laplace URL, Team ID, or filename inside config/Battle/."
+                mono
+                value={s.battle_plan || ""}
+                onChange={(v) => patch({ battle_plan: v })}
+              />
+              <SelectRow
+                title="MaaFgo resource pack"
+                info="Server asset pack used by MaaFgo (xlxyvergil/MaaFgo supports JP and CN/Bilibili resources)."
+                value={s.resource_pack}
+                options={FGO_RESOURCE_PACKS}
+                onChange={(v) => patch({ resource_pack: v })}
+              />
+              <SelectRow
+                title="Auto-battle engine"
+                info="Native MaaFramework auto-battle (executes plans built above) or external BBchannel."
+                value={s.battle_mode}
+                options={FGO_BATTLE_MODES}
+                onChange={(v) => patch({ battle_mode: v })}
+              />
+              <SelectRow
+                title="Emulator ADB connection"
+                info="How MaaFgo connects to your Android emulator (1280×720 16:9 landscape recommended)."
+                value={s.connect_method}
+                options={FGO_CONNECT_METHODS}
+                onChange={(v) => patch({ connect_method: v })}
+              />
+              <InputRow
+                title="ADB address"
+                info="Host and port of your emulator's ADB endpoint (e.g. 127.0.0.1:16384 for MuMu 12). Synced into MaaFgo's Halcyon instance."
+                mono
+                value={s.adb_address}
+                onChange={(v) => patch({ adb_address: v })}
+              />
+              <SelectRow
+                title="After finish"
+                info="Action MaaFgo takes once all daily modules complete."
+                value={s.after_finish}
+                options={FGO_AFTER_FINISH}
+                onChange={(v) => patch({ after_finish: v })}
+              />
+              <InputRow
+                title="Emulator executable path"
+                info="Optional path to MuMuPlayer.exe, dnplayer.exe, or HD-Player.exe."
+                mono
+                value={s.emulator_path}
+                onChange={(v) => patch({ emulator_path: v })}
               />
             </CollapsibleSectionCard>
           </div>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   X,
   ZoomIn,
@@ -348,10 +349,10 @@ export function ImageLightbox({
     }
   };
 
-  return (
+  const overlay = (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/78 p-5"
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/78 p-5"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -642,4 +643,8 @@ export function ImageLightbox({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined"
+    ? createPortal(overlay, document.body)
+    : overlay;
 }

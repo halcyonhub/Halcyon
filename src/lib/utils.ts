@@ -13,7 +13,8 @@ export type GameId =
   | "Arknights"
   | "Nikke"
   | "Morimens"
-  | "WutheringWaves";
+  | "WutheringWaves"
+  | "FateGrandOrder";
 
 export interface GameMeta {
   id: GameId;
@@ -24,6 +25,10 @@ export interface GameMeta {
   accentSoft: string;
   tagline: string;
   launcherOnly?: boolean;
+  statusBadge?: {
+    label: string;
+    detail?: string;
+  };
 }
 
 export const GAMES: Record<GameId, GameMeta> = {
@@ -101,6 +106,19 @@ export const GAMES: Record<GameId, GameMeta> = {
     tagline: "Direct launcher, live Waveplates, Rover dossier & Convene pity tracking",
     launcherOnly: true,
   },
+  FateGrandOrder: {
+    id: "FateGrandOrder",
+    name: "Fate/Grand Order",
+    shortName: "FGO",
+    botName: "MaaFgo",
+    accent: "#86a0d4",
+    accentSoft: "rgba(134, 160, 212, 0.14)",
+    tagline: "MaaFgo automation, Master dossier, Rayshift Support Lists & Servant index",
+    statusBadge: {
+      label: "Alpha",
+      detail: "Heavy WIP",
+    },
+  },
 };
 
 export const GAME_LIST: GameMeta[] = [
@@ -112,13 +130,14 @@ export const GAME_LIST: GameMeta[] = [
   GAMES.Nikke,
   GAMES.Morimens,
   GAMES.WutheringWaves,
+  GAMES.FateGrandOrder,
 ];
 
 export const AUTOMATED_GAME_LIST: GameMeta[] = GAME_LIST.filter(
   (g) => !g.launcherOnly
 );
 
-export type ComingSoonGameId = "FateGrandOrder";
+export type ComingSoonGameId = never;
 
 export interface ComingSoonGameMeta {
   id: ComingSoonGameId;
@@ -135,32 +154,9 @@ export interface ComingSoonGameMeta {
   platforms: string;
 }
 
-export const COMING_SOON_GAMES: Record<ComingSoonGameId, ComingSoonGameMeta> = {
-  FateGrandOrder: {
-    id: "FateGrandOrder",
-    name: "Fate/Grand Order",
-    shortName: "FGO",
-    botName: "MaaFgo",
-    framework: "MaaFramework",
-    repoUrl: "https://github.com/MaaXYZ/MaaFramework",
-    accent: "#86a0d4",
-    tagline: "Node farming, skill rotations, support selection, and lottery boxes",
-    description:
-      "Powered by MaaFramework for Fate/Grand Order. Automates farming nodes, scripted skill rotations, support Servant & Craft Essence selection, lottery box openings, and friend point gacha.",
-    features: [
-      "Automated farming nodes & skill rotations",
-      "Smart support Servant & CE matching",
-      "Lottery box opening & friend point gacha",
-      "Native MaaFramework CV pipeline",
-      "Supports NA / JP / CN / TW / KR servers",
-    ],
-    platforms: "Android Emulators (MuMuPlayer)",
-  },
-};
+export const COMING_SOON_GAMES = {} as Record<ComingSoonGameId, ComingSoonGameMeta>;
 
-export const COMING_SOON_LIST: ComingSoonGameMeta[] = [
-  COMING_SOON_GAMES.FateGrandOrder,
-];
+export const COMING_SOON_LIST: ComingSoonGameMeta[] = [];
 
 // Signature miniature ASCII/symbol texture shown softly inside the active sidebar pill
 export const SIDEBAR_GAME_ASCII: Record<GameId | ComingSoonGameId, string> = {

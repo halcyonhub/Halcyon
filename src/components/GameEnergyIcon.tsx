@@ -232,5 +232,29 @@ export function GameEnergyIcon({
           />
         </svg>
       );
+
+    case "FateGrandOrder":
+      // Chaldea AP / Saint Quartz & Golden Apple sigil: octagonal Saint Quartz prism with inner 4-point Chaldea star
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          aria-hidden="true"
+          className={className}
+          style={style}
+        >
+          {title ? <title>{title}</title> : null}
+          <path
+            d="M12 2.3 L18.9 5.5 L21.7 12 L18.9 18.5 L12 21.7 L5.1 18.5 L2.3 12 L5.1 5.5 Z"
+            stroke="currentColor"
+            strokeWidth="1.85"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M12 5.4 L14.1 9.9 L18.6 12 L14.1 14.1 L12 18.6 L9.9 14.1 L5.4 12 L9.9 9.9 Z"
+            fill="currentColor"
+          />
+        </svg>
+      );
   }
 }

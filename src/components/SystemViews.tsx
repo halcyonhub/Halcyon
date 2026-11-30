@@ -18,6 +18,7 @@ import { HalcyonLogo } from "./HalcyonLogo";
 import { DitherTexture } from "./DitherTexture";
 import { RollingCounter } from "./OverviewWidgets";
 import { SegmentedControl } from "./SegmentedControl";
+import { InlineActivityBar, runTrackedActivity } from "../lib/activityToast";
 import { useLiveSecondClock } from "../lib/liveStores";
 import {
   isTauriEnv,
@@ -655,6 +656,19 @@ function computeGameReset(gameId: GameId, region: ServerRegion, now: Date) {
       serverClock: "09:00 UTC+8",
     };
   }
+  // Fate/Grand Order: NA daily login reset 04:00 UTC; JP 19:00 UTC (04:00 JST)
+  if (gameId === "FateGrandOrder") {
+    if (region === "asia") {
+      return {
+        ...computeNextResetAtUtcHour(19, now),
+        serverClock: "19:00 UTC (JP)",
+      };
+    }
+    return {
+      ...computeNextResetAtUtcHour(4, now),
+      serverClock: "04:00 UTC (NA)",
+    };
+  }
   // HoYoverse (Genshin, HSR, ZZZ), Endfield & Wuthering Waves: 04:00 in selected region server time
   const offset = REGION_OFFSET_HOURS[region].utcOffset;
   return {
@@ -1062,22 +1076,32 @@ export function UpdatesView({
   const handleRunUpdater = async (bot: BotUpdateInfo) => {
     if (updatingBot[bot.id]) return;
     setUpdatingBot((prev) => ({ ...prev, [bot.id]: true }));
-    const toastId = toast.loading(
-      botUpdateMethod === "launcher"
-        ? `Launching ${bot.bot_name} updater...`
-        : `Updating ${bot.bot_name} silently via Git / GitHub...`
-    );
+    const accent = bot.id in GAMES ? GAMES[bot.id as GameId].accent : undefined;
+    const isMissing = !bot.installed_version && !bot.error;
     try {
-      const msg = await launchBotUpdater(bot.id, botUpdateMethod, botUpdateMirror);
-      toast.success(msg, { id: toastId });
-      if (botUpdateMethod === "silent") {
+      if (botUpdateMethod === "launcher") {
+        const toastId = toast.loading(`Launching ${bot.bot_name} updater...`);
+        try {
+          const msg = await launchBotUpdater(bot.id, botUpdateMethod, botUpdateMirror);
+          toast.success(msg, { id: toastId });
+        } catch (err) {
+          toast.error(
+            typeof err === "string" ? err : `Could not update ${bot.bot_name}`,
+            { id: toastId }
+          );
+        }
+      } else {
+        await runTrackedActivity({
+          key: bot.id,
+          title: `${isMissing ? "Installing" : "Updating"} ${bot.bot_name}`,
+          initialMessage: "Fetching latest release from GitHub…",
+          accent,
+          run: () => launchBotUpdater(bot.id, botUpdateMethod, botUpdateMirror),
+        });
         onCheckUpdates();
       }
-    } catch (err) {
-      toast.error(
-        typeof err === "string" ? err : `Could not update ${bot.bot_name}`,
-        { id: toastId }
-      );
+    } catch {
+      // Error toast already shown by runTrackedActivity
     } finally {
       setUpdatingBot((prev) => ({ ...prev, [bot.id]: false }));
     }
@@ -1199,6 +1223,10 @@ export function UpdatesView({
             </button>
           </div>
         </div>
+
+        {updatingBot[bot.id] && (
+          <InlineActivityBar activityKey={bot.id} className="px-4 pb-3" />
+        )}
 
         {expanded && (bot.error || bot.notes_en || bot.notes) && (
           <div className="border-t border-[var(--border-subtle)] px-4 pb-4 pt-3">

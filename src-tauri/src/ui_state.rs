@@ -60,6 +60,7 @@ fn default_enabled_games() -> Vec<String> {
         "Nikke".to_string(),
         "Morimens".to_string(),
         "WutheringWaves".to_string(),
+        "FateGrandOrder".to_string(),
     ]
 }
 

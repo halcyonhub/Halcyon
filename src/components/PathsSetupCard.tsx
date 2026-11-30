@@ -9,6 +9,7 @@ import {
   Wrench,
 } from "./icons";
 import { toast } from "sonner";
+import { InlineActivityBar, runTrackedActivity } from "../lib/activityToast";
 import {
   autoDetectPaths,
   checkSystemDependencies,
@@ -134,18 +135,19 @@ export function PathsAndSetupCard({
 
   const handleInstall = async (id: string, name: string) => {
     setInstallingId(id);
-    const toastId = toast.loading(`Installing ${name}...`);
     try {
-      const msg = await installDependency(id);
-      toast.success(msg, { id: toastId });
+      await runTrackedActivity({
+        key: id,
+        title: `Installing ${name}`,
+        initialMessage: "Preparing installation…",
+        run: () => installDependency(id),
+      });
       if (mountedRef.current) {
         await loadAll();
       }
       onPathsChanged?.();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err), {
-        id: toastId,
-      });
+    } catch {
+      // Error toast already shown by runTrackedActivity
     } finally {
       if (mountedRef.current) setInstallingId(null);
     }
@@ -185,46 +187,55 @@ export function PathsAndSetupCard({
             return (
               <div
                 key={item.id}
-                className="flex items-center justify-between gap-4 px-5 py-2.5"
+                className="flex flex-col gap-2 px-5 py-2.5"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={cn(
-                        "h-1.5 w-1.5 shrink-0 rounded-full",
-                        item.installed ? "bg-[#82be90]" : "bg-[#d6b46a]"
-                      )}
-                    />
-                    <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
-                      {item.name}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 pl-3.5 text-[11px] text-[var(--text-muted)] truncate">
-                    {item.installed && item.version_or_path ? (
-                      <span className="font-mono-tech text-[var(--text-subtle)]">
-                        {item.version_or_path}
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 shrink-0 rounded-full",
+                          item.installed ? "bg-[#82be90]" : "bg-[#d6b46a]"
+                        )}
+                      />
+                      <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                        {item.name}
                       </span>
-                    ) : (
-                      item.description
-                    )}
+                    </div>
+                    <div className="mt-0.5 pl-3.5 text-[11px] text-[var(--text-muted)] truncate">
+                      {item.installed && item.version_or_path ? (
+                        <span className="font-mono-tech text-[var(--text-subtle)]">
+                          {item.version_or_path}
+                        </span>
+                      ) : (
+                        item.description
+                      )}
+                    </div>
                   </div>
+
+                  {item.installed ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-[#82be90]">
+                      <Check className="h-3 w-3" />
+                      <span>Ready</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy || installingId !== null || !item.installable}
+                      onClick={() => handleInstall(item.id, item.name)}
+                      className="btn-press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                    >
+                      <Download className="h-3 w-3" />
+                      <span>{busy ? "Installing..." : "Install"}</span>
+                    </button>
+                  )}
                 </div>
 
-                {item.installed ? (
-                  <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-[#82be90]">
-                    <Check className="h-3 w-3" />
-                    <span>Ready</span>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={busy || installingId !== null || !item.installable}
-                    onClick={() => handleInstall(item.id, item.name)}
-                    className="btn-press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                  >
-                    <Download className="h-3 w-3" />
-                    <span>{busy ? "Installing..." : "Install"}</span>
-                  </button>
+                {busy && (
+                  <InlineActivityBar
+                    activityKey={item.id}
+                    className="space-y-1 pl-3.5"
+                  />
                 )}
               </div>
             );
@@ -322,8 +333,12 @@ export function PathsAndSetupCard({
                   >
                     <div className="space-y-1">
                       <label className="block text-[10.5px] text-[var(--text-subtle)]">
-                        {game.launcherOnly
+                        {game.id === "Morimens"
                           ? "Game executable (falls back to Steam App 3052450 if blank)"
+                          : game.id === "WutheringWaves"
+                          ? "Wuthering Waves executable (Client-Win64-Shipping.exe or launcher)"
+                          : game.id === "FateGrandOrder"
+                          ? "Emulator or shortcut executable (e.g. MuMuPlayer / BlueStacks, optional)"
                           : "Game executable"}
                       </label>
                       <input

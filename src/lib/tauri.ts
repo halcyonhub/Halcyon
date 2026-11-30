@@ -227,6 +227,86 @@ export interface NkasSettings {
   game_path: string;
 }
 
+export interface MaaFgoSettings {
+  preset: string;
+  resource_pack: string;
+  battle_mode: string;
+  chaldea_gate_type: string;
+  run_count: string;
+  apple_refill: string;
+  battle_plan: string;
+  card_strategy: string;
+  fill_priority: string;
+  preferred_dps_slot: string;
+  support_mode: string;
+  auto_cast_extra_skills: boolean;
+  auto_login: boolean;
+  free_fp_summon: boolean;
+  craft_blue_apples: boolean;
+  daily_battle: boolean;
+  claim_present_box: boolean;
+  stop_at_max_bond: boolean;
+  skip_story: boolean;
+  connect_method: string;
+  adb_address: string;
+  emulator_path: string;
+  after_finish: string;
+}
+
+export interface FgoPlanSlot {
+  svt_id: number | null;
+  name: string;
+  face_url: string | null;
+  support: boolean;
+}
+
+export type FgoPlanStep =
+  | {
+      kind: "servant_skill";
+      slot: number;
+      skill: number;
+      target: number | null;
+      enemy_target?: number | null;
+      np_type_choice?: number | null; // 1=Arts, 2=Buster, 3=Quick
+      skill_choice?: number | null;   // 1=Option 1, 2=Option 2, 3=Option 3
+    }
+  | {
+      kind: "master_skill";
+      skill: number;
+      target: number | null;
+      enemy_target?: number | null;
+    }
+  | { kind: "order_change"; front_slot: number; back_slot: number };
+
+export interface FgoPlanTurn {
+  steps: FgoPlanStep[];
+  np_slots: number[];
+  enemy_target?: number | null;
+}
+
+export interface FgoBattlePlan {
+  file_name: string;
+  name: string;
+  mystic_code_id: number;
+  slots: Array<FgoPlanSlot | null>;
+  turns: FgoPlanTurn[];
+  card_strategy: string;
+  fill_priority: string;
+  preferred_dps_slot: string;
+  auto_servant_skills: boolean;
+  max_turns: number;
+}
+
+export interface FgoBattlePlanSummary {
+  file_name: string;
+  name: string;
+  turns: number;
+  skills: number;
+  noble_phantasms: number;
+  card_strategy: string;
+  mystic_code_id: number;
+}
+
 export interface BotConfigResponse<T> {
   exists: boolean;
   path: string;
@@ -965,6 +1045,10 @@ const LONG_BRIDGE_COMMANDS = new Set([
   "fetch_endfield_profile",
   "fetch_nikke_profile",
   "fetch_morimens_profile",
+  "save_fgo_account",
+  "fetch_fgo_profile",
+  "fetch_fgo_servant_detail",
+  "search_fgo_servants",
 ]);
 
 async function callBackend<T>(
@@ -1258,6 +1342,7 @@ export const DISCORD_RPC_APPS = {
   Nikke: "1576647666266407192",
   Morimens: "1576647725943103670",
   WutheringWaves: "1576862742328119398",
+  FateGrandOrder: "1575574401481445406",
 } as const;
 
 export const DISCORD_RPC_HALCYON_ICON =
@@ -1272,6 +1357,7 @@ export const DISCORD_RPC_GAME_ASSETS: Record<GameId, string> = {
   Nikke: "https://halcyonhub.github.io/assets/icon-nikke.jpg",
   Morimens: "https://halcyonhub.github.io/assets/icon-morimens.jpg",
   WutheringWaves: "https://halcyonhub.github.io/assets/icon-wuwa.jpg",
+  FateGrandOrder: "https://halcyonhub.github.io/assets/icon-fgo.jpg",
 };
 
 export interface DiscordRpcButton {
@@ -1407,6 +1493,28 @@ export async function onRoutineState(
     return subscribeBridgeEvent<RoutineStateEvent>("routine:state", cb);
   }
   return listen<RoutineStateEvent>("routine:state", (e) => cb(e.payload));
+}
+
+export interface ActivityProgressEvent {
+  key: string;
+  title: string;
+  stage: string;
+  message: string;
+  percent: number | null;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  speed_bps: number;
+}
+
+export async function onActivityProgress(
+  cb: (event: ActivityProgressEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriEnv()) {
+    return subscribeBridgeEvent<ActivityProgressEvent>("activity:progress", cb);
+  }
+  return listen<ActivityProgressEvent>("activity:progress", (e) =>
+    cb(e.payload)
+  );
 }
 
 export async function onPowerCountdown(
@@ -2743,4 +2851,307 @@ export async function getWuwaConveneCache(): Promise<WuwaConveneSummary | null> 
 
 export async function disconnectWuwa(): Promise<void> {
   return callBackend<void>("disconnect_wuwa");
+}
+
+/* ===========================
+   FATE/GRAND ORDER (RAYSHIFT & ATLAS ACADEMY)
+=========================== */
+
+export interface FgoAccount {
+  region: string;
+  friend_code: string;
+  formatted_friend_code: string;
+  master_name: string;
+  master_level: number;
+  message: string;
+  rayshift_synced: boolean;
+  rayshift_url: string;
+  last_login: number;
+  last_rayshift_update: number;
+}
+
+export interface FgoStatus {
+  connected: boolean;
+  account: FgoAccount | null;
+}
+
+export interface FgoApState {
+  current_ap: number;
+  max_ap: number;
+  ap_regen_interval_secs: number;
+  secs_until_next_ap: number;
+  secs_until_full: number;
+  updated_at: number;
+  is_capped: boolean;
+  is_overflow: boolean;
+}
+
+export interface FgoCommandCode {
+  collection_no: number;
+  name: string;
+  rarity: number;
+  icon_url: string;
+  detail: string;
+  card_index: number;
+}
+
+export interface FgoSupportCe {
+  collection_no: number;
+  name: string;
+  rarity: number;
+  level: number;
+  atk: number;
+  hp: number;
+  mlb: boolean;
+  face_url: string;
+  portrait_url: string;
+  effect: string;
+  mlb_effect: string;
+  atlas_url: string;
+}
+
+export interface FgoServantSkill {
+  num: number;
+  name: string;
+  level: number;
+  upgraded: boolean;
+  cooldown: number;
+  icon_url: string;
+  detail: string;
+}
+
+export interface FgoAppendSkill {
+  num: number;
+  name: string;
+  level: number;
+  icon_url: string;
+  detail: string;
+}
+
+export interface FgoNoblePhantasm {
+  name: string;
+  card: string;
+  rank: string;
+  np_type: string;
+  level: number;
+  detail: string;
+}
+
+export interface FgoSupportServant {
+  slot_index: number;
+  slot_class: string;
+  collection_no: number;
+  servant_id: number;
+  name: string;
+  class_name: string;
+  rarity: number;
+  attribute: string;
+  level: number;
+  np_level: number;
+  atk: number;
+  hp: number;
+  fou_atk: number;
+  fou_hp: number;
+  skill_levels: number[];
+  append_levels: number[];
+  cards: string[];
+  face_url: string;
+  portrait_url: string;
+  ascension_urls: string[];
+  narrow_url: string;
+  skills: FgoServantSkill[];
+  append_skills: FgoAppendSkill[];
+  noble_phantasm: FgoNoblePhantasm | null;
+  command_codes: FgoCommandCode[];
+  ce: FgoSupportCe | null;
+  atlas_url: string;
+}
+
+export interface FgoSupportDeck {
+  key: string;
+  label: string;
+  kind: string;
+  deck_index: number;
+  deck_bit: number;
+  image_url: string;
+  servants: FgoSupportServant[];
+}
+
+export interface FgoEventItem {
+  id: number;
+  name: string;
+  event_type: string;
+  category: string;
+  started_at: number;
+  ended_at: number;
+  ends_in_secs: number;
+  starts_in_secs: number;
+  atlas_url: string;
+  banner_url?: string;
+}
+
+export interface FgoMasterMission {
+  id: number;
+  detail: string;
+}
+
+export interface FgoMasterMissionGroup {
+  id: number;
+  title: string;
+  is_weekly: boolean;
+  started_at: number;
+  ended_at: number;
+  ends_in_secs: number;
+  missions: FgoMasterMission[];
+}
+
+export interface FgoDailyGate {
+  day_name: string;
+  server_label: string;
+  ember_classes: string[];
+  training_class: string;
+  daily_reset_in_secs: number;
+  weekly_reset_in_secs: number;
+}
+
+export interface FgoServantIndexEntry {
+  id: number;
+  collection_no: number;
+  name: string;
+  class_name: string;
+  rarity: number;
+  face_url: string;
+  atk_max: number;
+  hp_max: number;
+}
+
+export interface FgoServantDossier {
+  id: number;
+  collection_no: number;
+  name: string;
+  original_name: string;
+  class_name: string;
+  rarity: number;
+  cost: number;
+  attribute: string;
+  gender: string;
+  atk_base: number;
+  atk_max: number;
+  hp_base: number;
+  hp_max: number;
+  lv_max: number;
+  cards: string[];
+  face_url: string;
+  ascension_urls: string[];
+  narrow_url: string;
+  skills: FgoServantSkill[];
+  append_skills: FgoAppendSkill[];
+  passive_skills: FgoServantSkill[];
+  noble_phantasm: FgoNoblePhantasm | null;
+  atlas_url: string;
+}
+
+export interface FgoProfile {
+  account: FgoAccount;
+  ap: FgoApState;
+  daily_gate: FgoDailyGate;
+  decks: FgoSupportDeck[];
+  active_events: FgoEventItem[];
+  active_campaigns: FgoEventItem[];
+  upcoming_events: FgoEventItem[];
+  weekly_missions: FgoMasterMissionGroup | null;
+  campaign_missions: FgoMasterMissionGroup[];
+  servant_count_in_region: number;
+  stale: boolean;
+}
+
+export interface FgoNotesResponse {
+  connected: boolean;
+  fetched_at: string;
+  profile: FgoProfile | null;
+  error: string | null;
+}
+
+export async function getFgoStatus(): Promise<FgoStatus> {
+  return callBackend<FgoStatus>("get_fgo_status");
+}
+
+export async function saveFgoAccount(
+  region: string,
+  friendCode: string,
+  masterName?: string,
+  masterLevel?: number
+): Promise<FgoStatus> {
+  return callBackend<FgoStatus>("save_fgo_account", {
+    region,
+    friendCode,
+    masterName: masterName ?? null,
+    masterLevel: masterLevel ?? null,
+  });
+}
+
+export async function disconnectFgo(): Promise<void> {
+  return callBackend<void>("disconnect_fgo");
+}
+
+export async function fetchFgoProfile(
+  forceRefresh?: boolean
+): Promise<FgoNotesResponse> {
+  return callBackend<FgoNotesResponse>("fetch_fgo_profile", {
+    forceRefresh: forceRefresh ?? false,
+  });
+}
+
+export async function updateFgoAp(
+  currentAp: number,
+  maxAp?: number
+): Promise<FgoApState> {
+  return callBackend<FgoApState>("update_fgo_ap", {
+    currentAp,
+    maxAp: maxAp ?? null,
+  });
+}
+
+export async function searchFgoServants(
+  query: string,
+  className?: string,
+  rarity?: number,
+  region?: string
+): Promise<FgoServantIndexEntry[]> {
+  return callBackend<FgoServantIndexEntry[]>("search_fgo_servants", {
+    query,
+    className: className ?? null,
+    rarity: rarity ?? null,
+    region: region ?? null,
+  });
+}
+
+export async function fetchFgoServantDetail(
+  collectionNo: number,
+  region?: string
+): Promise<FgoServantDossier> {
+  return callBackend<FgoServantDossier>("fetch_fgo_servant_detail", {
+    collectionNo,
+    region: region ?? null,
+  });
+}
+
+export async function listFgoBattlePlans(): Promise<FgoBattlePlanSummary[]> {
+  return callBackend<FgoBattlePlanSummary[]>("list_fgo_battle_plans");
+}
+
+export async function loadFgoBattlePlan(
+  fileName: string
+): Promise<FgoBattlePlan> {
+  return callBackend<FgoBattlePlan>("load_fgo_battle_plan", { fileName });
+}
+
+export async function saveFgoBattlePlan(
+  plan: FgoBattlePlan
+): Promise<FgoBattlePlanSummary> {
+  return callBackend<FgoBattlePlanSummary>("save_fgo_battle_plan", { plan });
+}
+
+export async function deleteFgoBattlePlan(fileName: string): Promise<void> {
+  return callBackend<void>("delete_fgo_battle_plan", { fileName });
 }

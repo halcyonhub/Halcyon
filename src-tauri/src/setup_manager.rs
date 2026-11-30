@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
+use crate::events::{ActivityProgressEvent, EventSink};
 use crate::runner::{hidden_cmd, AUTOMATION_ROOT, RUNNER_SCRIPT};
 
 static PATHS_CONFIG_CACHE: OnceLock<RwLock<Option<PathsConfig>>> = OnceLock::new();
@@ -92,6 +93,13 @@ impl Default for PathsConfig {
             GamePathOverride {
                 game_exe: r"C:\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe".to_string(),
                 bot_exe: String::new(),
+            },
+        );
+        games.insert(
+            "FateGrandOrder".to_string(),
+            GamePathOverride {
+                game_exe: String::new(),
+                bot_exe: r"C:\Automation\bots\MaaFgo\MaaFgo.exe".to_string(),
             },
         );
         Self {
@@ -186,7 +194,7 @@ pub fn save_and_reload_paths_config_sync(config: PathsConfig) -> Result<PathsCon
 pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
     let mut cfg = load_paths_config_sync();
 
-    let game_probes: [(&str, &[&str], &[&str]); 8] = [
+    let game_probes: [(&str, &[&str], &[&str]); 9] = [
         (
             "GenshinImpact",
             &[
@@ -283,6 +291,22 @@ pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
                 r"Steam\steamapps\common\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
             ],
             &[],
+        ),
+        (
+            "FateGrandOrder",
+            &[
+                r"Program Files\Netease\MuMuPlayerGlobal-12.0\shell\MuMuPlayer.exe",
+                r"Program Files\Netease\MuMuPlayer-12.0\shell\MuMuPlayer.exe",
+                r"Program Files\Netease\MuMu Player 12\shell\MuMuPlayer.exe",
+                r"Program Files\BlueStacks_nxt\HD-Player.exe",
+                r"LDPlayer\LDPlayer9\dnplayer.exe",
+            ],
+            &[
+                r"Automation\bots\MaaFgo\MaaFgo.exe",
+                r"Automation\bots\MaaFgo\mxu.exe",
+                r"Automation\bots\MaaFgo\MFAAvalonia.exe",
+                r"Automation\bots\MaaFgo\MaaPiCli.exe",
+            ],
         ),
     ];
 
@@ -471,6 +495,7 @@ pub fn check_system_dependencies_sync() -> SystemSetupReport {
         ("bot_maaend", "Endfield", "MaaEnd (Arknights: Endfield)"),
         ("bot_maa", "Arknights", "MAA (Arknights)"),
         ("bot_nkas", "Nikke", "NIKKEAutoScript (NIKKE)"),
+        ("bot_maafgo", "FateGrandOrder", "MaaFgo (Fate/Grand Order)"),
     ];
 
     for (dep_id, game_id, label) in bot_defs {
@@ -529,13 +554,49 @@ fn run_winget_install(pkg_id: &str, label: &str) -> Result<String, String> {
     }
 }
 
-pub fn install_dependency_sync(id: String) -> Result<String, String> {
+fn emit_dep_progress(
+    events: Option<&EventSink>,
+    key: &str,
+    title: &str,
+    stage: &str,
+    message: impl Into<String>,
+    percent: Option<u8>,
+) {
+    if let Some(sink) = events {
+        sink.emit_activity_progress(ActivityProgressEvent {
+            key: key.to_string(),
+            title: title.to_string(),
+            stage: stage.to_string(),
+            message: message.into(),
+            percent,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            speed_bps: 0,
+        });
+    }
+}
+
+pub fn install_dependency_sync(id: String, events: Option<EventSink>) -> Result<String, String> {
+    let ev_ref = events.as_ref();
     match id.as_str() {
-        "pwsh" => run_winget_install("Microsoft.PowerShell", "PowerShell 7"),
-        "7zip" => run_winget_install("7zip.7zip", "7-Zip"),
-        "git" => run_winget_install("Git.Git", "Git"),
-        "python" => run_winget_install("Python.Python.3.12", "Python 3.12"),
+        "pwsh" => {
+            emit_dep_progress(ev_ref, "pwsh", "PowerShell 7", "installing", "Installing PowerShell 7 via winget…", None);
+            run_winget_install("Microsoft.PowerShell", "PowerShell 7")
+        }
+        "7zip" => {
+            emit_dep_progress(ev_ref, "7zip", "7-Zip", "installing", "Installing 7-Zip via winget…", None);
+            run_winget_install("7zip.7zip", "7-Zip")
+        }
+        "git" => {
+            emit_dep_progress(ev_ref, "git", "Git", "installing", "Installing Git via winget…", None);
+            run_winget_install("Git.Git", "Git")
+        }
+        "python" => {
+            emit_dep_progress(ev_ref, "python", "Python 3.12", "installing", "Installing Python 3.12 via winget…", None);
+            run_winget_install("Python.Python.3.12", "Python 3.12")
+        }
         "automation_workspace" => {
+            emit_dep_progress(ev_ref, "automation_workspace", "Workspace", "installing", "Creating C:\\Automation folders…", Some(50));
             let paths = load_paths_config_sync();
             let root = Path::new(&paths.automation_root);
             for sub in ["", "bots", "logs", "screenshots"] {
@@ -547,31 +608,44 @@ pub fn install_dependency_sync(id: String) -> Result<String, String> {
                 fs::create_dir_all(&p)
                     .map_err(|e| format!("Failed to create {}: {e}", p.display()))?;
             }
+            emit_dep_progress(ev_ref, "automation_workspace", "Workspace", "done", "Workspace ready", Some(100));
             Ok(format!("Prepared workspace folders under {}", root.display()))
         }
         "bot_bettergi" => {
             fs::create_dir_all(r"C:\Automation\bots\BetterGI\BetterGI").ok();
-            crate::runner::update_bot_silent_pub("GenshinImpact".to_string(), None)
+            crate::runner::update_bot_silent_pub("GenshinImpact".to_string(), None, Some("bot_bettergi"), ev_ref)
         }
         "bot_march7th" => {
             fs::create_dir_all(r"C:\Automation\bots\March7thAssistant\March7thAssistant_full").ok();
-            crate::runner::update_bot_silent_pub("StarRail".to_string(), None)
+            crate::runner::update_bot_silent_pub("StarRail".to_string(), None, Some("bot_march7th"), ev_ref)
         }
         "bot_maaend" => {
             fs::create_dir_all(r"C:\Automation\bots\MaaEnd").ok();
-            crate::runner::update_bot_silent_pub("Endfield".to_string(), None)
+            crate::runner::update_bot_silent_pub("Endfield".to_string(), None, Some("bot_maaend"), ev_ref)
         }
         "bot_maa" => {
             fs::create_dir_all(r"C:\Automation\bots\MAA").ok();
-            crate::runner::update_bot_silent_pub("Arknights".to_string(), None)
+            crate::runner::update_bot_silent_pub("Arknights".to_string(), None, Some("bot_maa"), ev_ref)
         }
         "bot_nkas" => {
             fs::create_dir_all(r"C:\Automation\bots\NKAS").ok();
-            crate::runner::update_bot_silent_pub("Nikke".to_string(), None)
+            crate::runner::update_bot_silent_pub("Nikke".to_string(), None, Some("bot_nkas"), ev_ref)
+        }
+        "bot_maafgo" => {
+            fs::create_dir_all(r"C:\Automation\bots\MaaFgo").ok();
+            crate::runner::update_bot_silent_pub("FateGrandOrder".to_string(), None, Some("bot_maafgo"), ev_ref)
         }
         "bot_onedragon" => {
             let target = Path::new(r"C:\Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon");
             if !target.exists() {
+                emit_dep_progress(
+                    ev_ref,
+                    "bot_onedragon",
+                    "OneDragon",
+                    "downloading",
+                    "Cloning ZenlessZoneZero-OneDragon via git…",
+                    None,
+                );
                 fs::create_dir_all(r"C:\Automation\bots\OneDragon-Env").ok();
                 let out = hidden_cmd("git.exe")
                     .args([
@@ -587,9 +661,10 @@ pub fn install_dependency_sync(id: String) -> Result<String, String> {
                     let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
                     return Err(format!("OneDragon clone failed: {err}"));
                 }
+                emit_dep_progress(ev_ref, "bot_onedragon", "OneDragon", "done", "OneDragon cloned", Some(100));
                 return Ok("Cloned ZenlessZoneZero-OneDragon into C:\\Automation\\bots\\OneDragon-Env".to_string());
             }
-            crate::runner::update_bot_silent_pub("ZenlessZoneZero".to_string(), None)
+            crate::runner::update_bot_silent_pub("ZenlessZoneZero".to_string(), None, Some("bot_onedragon"), ev_ref)
         }
         _ => Err(format!("Unknown dependency id: {id}")),
     }

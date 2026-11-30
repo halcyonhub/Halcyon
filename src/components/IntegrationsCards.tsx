@@ -28,6 +28,7 @@ import {
   setTailscaleServe,
   testDiscordWebhook,
   type ArknightsStatus,
+  type FgoStatus,
   type RemoteAccessStatus,
   type WebhookConfig,
   type WebhookPreviewKind,
@@ -42,6 +43,225 @@ const ARKNIGHTS_SERVER_OPTIONS = [
   { id: "jp", label: "Japan" },
   { id: "kr", label: "Korea" },
 ] as const;
+
+const FGO_REGION_OPTIONS = [
+  { id: "NA", label: "NA" },
+  { id: "JP", label: "JP" },
+  { id: "CN", label: "CN" },
+  { id: "TW", label: "TW" },
+  { id: "KR", label: "KR" },
+] as const;
+
+type FgoRegionOption = (typeof FGO_REGION_OPTIONS)[number]["id"];
+
+/* ===========================
+   FATE/GRAND ORDER (RAYSHIFT & ATLAS ACADEMY) CONNECT CARD
+=========================== */
+
+export function FgoConnectCard({
+  status,
+  syncing,
+  onConnect,
+  onDisconnect,
+  onRefresh,
+}: {
+  status: FgoStatus | null;
+  syncing: boolean;
+  onConnect: (input: {
+    region: string;
+    friendCode: string;
+    masterName?: string;
+    masterLevel?: number;
+  }) => Promise<void>;
+  onDisconnect: () => Promise<void>;
+  onRefresh: () => void;
+}) {
+  const [region, setRegion] = useState<FgoRegionOption>("NA");
+  const [friendCode, setFriendCode] = useState("");
+  const [masterName, setMasterName] = useState("");
+  const [masterLevel, setMasterLevel] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const fgoMeta = GAMES.FateGrandOrder;
+  const account = status?.account ?? null;
+
+  const handleConnect = async () => {
+    const trimmedCode = friendCode.trim();
+    if (!trimmedCode) {
+      toast.error("Enter a 9-digit Friend Code or Rayshift.io profile URL");
+      return;
+    }
+    const parsedLv = masterLevel.trim() ? Number(masterLevel.trim()) : undefined;
+    if (
+      parsedLv !== undefined &&
+      (!Number.isFinite(parsedLv) || parsedLv < 1 || parsedLv > 200)
+    ) {
+      toast.error("Master level must be between 1 and 200");
+      return;
+    }
+    setSaving(true);
+    try {
+      await onConnect({
+        region,
+        friendCode: trimmedCode,
+        masterName: masterName.trim() || undefined,
+        masterLevel: parsedLv !== undefined ? Math.round(parsedLv) : undefined,
+      });
+      setFriendCode("");
+      setMasterName("");
+      setMasterLevel("");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="surface-card rounded-xl overflow-hidden">
+      <div className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5">
+        <div>
+          <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+            Fate/Grand Order (Rayshift &amp; Atlas Academy)
+          </h2>
+          <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+            Sync Rayshift Support Lists, daily Chaldea Gate rotation, weekly Master Missions, and active Atlas Academy events.
+          </p>
+        </div>
+        {status?.connected && (
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-[#82be90]">
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            Connected
+          </span>
+        )}
+      </div>
+
+      {status?.connected ? (
+        <div className="p-5 space-y-4">
+          <div
+            style={{ borderColor: `${fgoMeta.accent}66` }}
+            className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border bg-[var(--bg-hover)]/80 px-3.5 py-2.5 text-[12.5px]"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ backgroundColor: fgoMeta.accent }}
+              />
+              <span className="font-medium text-[var(--text-primary)] truncate">
+                {account?.master_name || "Master"}
+              </span>
+              {(account?.formatted_friend_code || account?.friend_code) && (
+                <span className="font-mono-tech tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+                  {account?.formatted_friend_code || account?.friend_code}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2.5 text-[11.5px] text-[var(--text-muted)] shrink-0">
+              {account && account.master_level > 0 && (
+                <>
+                  <span className="tabular-nums-ui">Lv. {account.master_level}</span>
+                  <span className="text-[var(--text-subtle)]">·</span>
+                </>
+              )}
+              <span className="font-mono-tech">{account?.region || "NA"}</span>
+              <span
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                style={{
+                  color: fgoMeta.accent,
+                  backgroundColor: `${fgoMeta.accent}18`,
+                }}
+              >
+                <CheckCircle2 className="h-2.5 w-2.5" />
+                {account?.rayshift_synced ? "Rayshift synced" : "Active"}
+              </span>
+            </div>
+          </div>
+
+          <p className="m-0 text-[11.5px] text-[var(--text-muted)]">
+            Support Lists, active events, weekly Master Missions, and the Servant Index sync automatically from Rayshift.io and Atlas Academy.
+          </p>
+
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={onRefresh}
+              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <RefreshCw className={cn("h-3 w-3", syncing ? "animate-spin" : "")} />
+              <span>{syncing ? "Syncing..." : "Sync profile now"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onDisconnect}
+              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 text-[12px] text-[var(--danger-text)] hover:bg-[var(--danger-hover)]"
+            >
+              <Unlink className="h-3 w-3" />
+              <span>Disconnect</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[12px] text-[var(--text-muted)]">Server region</span>
+            <SegmentedControl
+              value={region}
+              onChange={(v) => setRegion(v as FgoRegionOption)}
+              options={FGO_REGION_OPTIONS}
+            />
+          </div>
+
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+            <input
+              type="text"
+              value={friendCode}
+              onChange={(e) => setFriendCode(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && friendCode.trim() && !saving) {
+                  void handleConnect();
+                }
+              }}
+              placeholder="9-digit Friend Code (e.g. 123,456,789) or Rayshift.io URL"
+              className="font-mono-tech h-9 flex-1 min-w-[200px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+            />
+            <button
+              type="button"
+              disabled={saving || !friendCode.trim()}
+              onClick={handleConnect}
+              className="btn-press btn-tactile inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              <span>{saving ? "Connecting..." : "Connect"}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input
+              type="text"
+              value={masterName}
+              onChange={(e) => setMasterName(e.target.value)}
+              placeholder="Master name (optional override)"
+              className="h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+            />
+            <input
+              type="number"
+              min={1}
+              max={200}
+              value={masterLevel}
+              onChange={(e) => setMasterLevel(e.target.value)}
+              placeholder="Master Lv. (optional, sets Max AP)"
+              className="tabular-nums-ui h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+            />
+          </div>
+
+          <p className="m-0 text-[11px] leading-relaxed text-[var(--text-subtle)]">
+            No login or password required — Halcyon reads public Support Lists from Rayshift.io and official event/servant data from Atlas Academy.
+          </p>
+        </div>
+      )}
+    </section>
+  );
+}
 
 const STAMINA_COOLDOWN_OPTIONS = [
   { id: "0", label: "Once per cap" },
@@ -364,6 +584,7 @@ const WEBHOOK_ALERT_GAMES: GameId[] = [
   "Endfield",
   "Arknights",
   "WutheringWaves",
+  "FateGrandOrder",
 ];
 
 const PREVIEW_TABS: readonly { id: WebhookPreviewKind; label: string }[] = [
@@ -1314,6 +1535,7 @@ export function DiscordRpcPreview({
     Nikke: "Goddess of Victory NIKKE",
     Morimens: "Morimens",
     WutheringWaves: "Wuthering Waves",
+    FateGrandOrder: "Fate/Grand Order",
   };
   const sampleAccountOverlay: Record<
     GameId,
@@ -1350,6 +1572,10 @@ export function DiscordRpcPreview({
     WutheringWaves: {
       identity: "Rover · UL 80 · 180/240 WP",
       hasProfileButton: false,
+    },
+    FateGrandOrder: {
+      identity: "Master Lv.170 · NA · 4 support decks",
+      hasProfileButton: true,
     },
   };
 
