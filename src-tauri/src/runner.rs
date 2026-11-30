@@ -3457,13 +3457,13 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.3.0";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.4.0";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Overview Widget Catalog Revamp** — Added 8 new Overview widgets along with an upgraded widget picker modal, per-widget configuration popovers, and refreshed widget primitives.
-- **1-Click In-App Account Sign-In** — Added built-in WebView2 login for HoYoLAB, SKPort, and BlaBlaLink with forgiving cookie/cURL/header parsing, visual manual fallback guides, a unified local-only privacy banner, and dismissible per-game connect prompts.
-- **7-Game Discord Rich Presence Revamp** — Added dedicated Discord App IDs for all 7 games (including Endfield, Arknights, NIKKE, and Morimens), live HTTPS assets, live gameplay tracking alongside bot runs, opt-in linked profile buttons (Enka.Network / Eremora), and a 1:1 live Rich Presence preview in Settings -> Discord.
-- **Elevated Windows Release Manifest & UI Polish** — Embedded `requireAdministrator` in Windows release builds for reliable bot orchestration and autostart, plus fixes for `SecretField` plaintext flash/selection leaks, clipped Stamina empty states, and `BrailleArtCanvas` fractional-DPI moiré."#;
+- **Wuthering Waves Hub** — Added full Wuthering Waves integration with Kuro Global PC SDK auth + WebView2 GeeTest v4 sign-in, live Waveplates/Crystal Solvent/exploration telemetry, local `Client.log` Convene pity tracker, Overview widgets, and dedicated Discord RPC.
+- **Fate/Grand Order (Alpha) & MaaFgo Battle Skill Maker** — Added the FGO hub with MaaFgo automation support, a visual 3-turn Battle Plan / Skill Maker editor, live bot install progress toasts, and FGO profile & roster views (expanding Halcyon to 9 supported games).
+- **Art-Directed Profiles & Custom Game Icons** — Redesigned character inspectors with player-priority stat hierarchies across all games, added custom per-game energy icons and authentic element/attribute emblems, unified 5-column portrait galleries, and refreshed `.chrome-dither` card surfaces.
+- **Major Performance & Architecture Overhaul** — Replaced `curl.exe` and PowerShell spawns with pooled `ureq` (`rustls` + `gzip`) and Win32 FFI, bounded SSE/IPC channels and caches, migrated icons to `@hugeicons/react`, added Vite Rolldown code-splitting, `React.lazy` routes, WebP asset optimization, and hardened WebView2 login & GitHub release update fallbacks."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HalcyonUpdateInfo {
