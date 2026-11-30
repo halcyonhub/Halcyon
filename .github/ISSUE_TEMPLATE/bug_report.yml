@@ -6,8 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        **Privacy reminder:** Never paste HoYoLAB/BlaBlaLink cookies, SKPort/Yostar tokens, or Discord webhook URLs into an issue.
-        If the issue is inside an upstream automation bot (BetterGI, March7thAssistant, OneDragon, MaaEnd, MAA, or NKAS), please report it on that bot's repository listed in `THIRD_PARTY_NOTICES.md`.
+        **Privacy reminder:** Never paste HoYoLAB/BlaBlaLink cookies, SKPort/Yostar/Kuro Pass tokens, or Discord webhook URLs into an issue.
+        If the issue is inside an upstream automation bot (BetterGI, March7thAssistant, OneDragon, MaaEnd, MAA, NKAS, or MaaFgo), please report it on that bot's repository listed in `THIRD_PARTY_NOTICES.md`.
 
   - type: input
     id: version
@@ -57,6 +57,8 @@ body:
         - Arknights (MAA)
         - Goddess of Victory: NIKKE (NIKKEAutoScript)
         - Morimens
+        - Wuthering Waves
+        - Fate/Grand Order (MaaFgo — Alpha)
 
   - type: textarea
     id: description

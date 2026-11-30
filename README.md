@@ -18,7 +18,7 @@
 
   <p>
     <strong>Wake up to finished gacha dailies.</strong><br />
-    A native Windows hub built with Tauri v2, Rust, and React 19 that brings scheduled community bots, visual routines, unified 7-game profiles, pre-launch graphics settings, playtime tracking, and Discord alerts into one 11.1 MB app.
+    A native Windows hub built with Tauri v2, Rust, and React 19 that brings scheduled community bots, visual routines, unified 9-game profiles, pre-launch graphics settings, playtime tracking, and Discord alerts into one 11.1 MB app.
   </p>
 </div>
 
@@ -43,7 +43,7 @@
 1. Click **Download Setup (.exe)** above *(recommended for Windows 10/11)*, or view [all releases](https://github.com/halcyonhub/Halcyon/releases).
 2. Run the installer and open **Halcyon**.
 3. Follow the **Onboarding Wizard** to choose your games, auto-detect installed paths or download missing bots in one click, and pick a daily schedule.
-4. *(Optional)* Open **Settings → Game accounts** to connect HoYoLAB, SKPort, Yostar Passport, BlaBlaLink, or your Morimens Eremora UID for live stamina, profiles, endgame timers, web check-ins, and redeem codes.
+4. *(Optional)* Open **Settings → Game accounts** to connect HoYoLAB, SKPort, and BlaBlaLink via 1-click WebView2 sign-in—plus Yostar Passport, Kuro Pass, Morimens Eremora UID, or your Fate/Grand Order Rayshift Friend Code—for live stamina, profiles, endgame timers, web check-ins, and redeem codes.
 
 > [!TIP]
 > Halcyon runs as Administrator so bots can send inputs to games and manage Windows schedules cleanly. Turn on **Settings → Behavior → Start Halcyon with Windows** to launch it automatically at sign-in via Task Scheduler with no UAC prompt.
@@ -52,7 +52,7 @@
 
 ## Supported games
 
-Six games are wired for daily bot automation; all eight include unified profiles, launch controls, and automatic local playtime tracking (with zero bot automation for Morimens and Wuthering Waves).
+Seven games are wired for daily bot automation (including **Fate/Grand Order** in Alpha with `MaaFgo`); all nine include unified profiles, launch controls, and automatic local playtime tracking (with zero bot automation for Morimens and Wuthering Waves).
 
 | Game | Bot engine | Telemetry &amp; profile | Endgame timers | Check-ins / codes | Pity counter |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -63,10 +63,8 @@ Six games are wired for daily bot automation; all eight include unified profiles
 | <img src="./docs/assets/icon-arknights.jpg" width="20" height="20" alt="" align="absmiddle" /> **Arknights** | MAA | Yostar Passport | Weekly Annihilation | - | - |
 | <img src="./docs/assets/icon-nikke.jpg" width="20" height="20" alt="" align="absmiddle" /> **Goddess of Victory: NIKKE** | NIKKEAutoScript | BlaBlaLink | Outpost, Campaign, Towers | - | - |
 | <img src="./docs/assets/icon-morimens.jpg" width="20" height="20" alt="" align="absmiddle" /> **Morimens** | *Launcher &amp; profile* | Eremora (UID) | D-Zone, Phantasmal Dive | - | - |
-| <img src="./docs/assets/icon-wuwa.jpg" width="20" height="20" alt="" align="absmiddle" /> **Wuthering Waves** | *Launcher &amp; profile* | Kuro Launcher API | Waveplates, Activity, BP | - | Local `Client.log` |
-
-> [!NOTE]
-> **Coming soon:** <img src="./docs/assets/icon-fgo.jpg" width="16" height="16" alt="" align="absmiddle" /> **Fate/Grand Order** (`MaaFgo`) is scaffolded in-app for upcoming releases.
+| <img src="./docs/assets/icon-wuwa.jpg" width="20" height="20" alt="" align="absmiddle" /> **Wuthering Waves** | *Launcher &amp; profile* | Kuro Pass + Wuthery | Waveplates, Activity, BP | - | Local `Client.log` |
+| <img src="./docs/assets/icon-fgo.jpg" width="20" height="20" alt="" align="absmiddle" /> **Fate/Grand Order** *(Alpha)* | MaaFgo *(Alpha)* | Rayshift + Atlas Academy | Live NA/JP Events | - | - |
 
 ---
 
@@ -81,10 +79,10 @@ Chain multi-game daily and weekly schedules on an interactive node canvas withou
 
 - **4 node types:** Wire **Trigger** (Manual, Schedule by time/weekdays, or At Windows sign-in), **Condition** (weekday, bot ready, or live Stamina/Sanity across Genshin, Star Rail, ZZZ, Endfield, and Arknights), **Game**, and **End Action** (Close all, Leave last open, Lock, Sleep, or Shut down with a 30s cancelable countdown that skips on failure).
 - **Per-node config overrides:** Temporarily swap a game's domain, stage, or weekly tasks (such as Divergent Universe on Sundays) with crash-safe config snapshots and automatic recovery on startup.
-- **Auto-layout, dry-run & stage pickers:** Organize graphs in one click, sync per-routine Windows Task Scheduler jobs (`HalcyonRoutine_<id>`), simulate which branch runs right now, and pick stages directly for BetterGI, March7thAssistant, all 76 OneDragon ZZZ stages, MaaEnd, MAA, and NKAS.
+- **Auto-layout, dry-run & stage pickers:** Organize graphs in one click, sync per-routine Windows Task Scheduler jobs (`HalcyonRoutine_<id>`), simulate which branch runs right now, and pick stages directly for BetterGI, March7thAssistant, all 76 OneDragon ZZZ stages, MaaEnd, MAA, NKAS, and MaaFgo (complete with an in-app **Battle Plan / Skill Maker** for 3-turn FGO farming scripts).
 
 ### Unified game profiles & build inspector
-View cohesive in-app dossiers across all seven games without hopping between HoYoLAB, SKPort, BlaBlaLink, Enka, and Eremora:
+View cohesive in-app dossiers across all nine games without hopping between HoYoLAB, SKPort, BlaBlaLink, Kuro Pass, Rayshift, Atlas Academy, Enka, and Eremora:
 
 <p align="center">
   <img src="./.github/assets/feature-profiles.png" alt="Halcyon Unified Game Profile Dossier with endgame cycles, monthly pull ledger, and character showcase" width="860" />
@@ -101,19 +99,21 @@ View cohesive in-app dossiers across all seven games without hopping between HoY
 - **Arknights: Endfield (SKPort):** Endministrator card, field squad and operator inspector (skills, weapons, Protocol gear), expandable Talos-II domains/zones/settlements, and Dijiang spaceship rooms with assigned crew.
 - **Goddess of Victory: NIKKE (BlaBlaLink):** Commander file, Pinned and Top-5 Squad CP, searchable roster with on-demand Overload gear, cube, and Favorite Item inspection, Tribe and Manufacturer Towers, Recycling Room, Sim Room Overclock, and currencies.
 - **Morimens (Eremora UID):** Keeper profile, Awakener showcase and teams with Enlightenment pips, talents, and card slots, story progression, and D-Zone / Phantasmal Dive challenge cycle history.
+- **Wuthering Waves (Kuro Pass + `Client.log`):** Rover card, live Waveplates & Crystal Solvent overflow timers, Daily Activity and Pioneer Podcast progress, plus local `Client.log` Convene history with 5★/4★ pity and 50/50 tracking.
+- **Fate/Grand Order — Alpha (Rayshift + Atlas Academy):** Master Support Lists (Servants, Skills, Append Skills, Noble Phantasms, Craft Essences, and Command Codes), searchable Servant Index with full Atlas Academy dossiers, live NA/JP event schedules, and a visual **MaaFgo Battle Plan / Skill Maker**.
 
 </details>
 
 ### Overview dashboard, telemetry & rewards
 
 <p align="center">
-  <img src="./.github/assets/feature-overview.png" alt="Halcyon customizable 6-column Overview dashboard with all 7 games, Quick routines, and Server resets" width="860" />
+  <img src="./.github/assets/feature-overview.png" alt="Halcyon customizable 6-column Overview dashboard with game cards, Quick routines, and Server resets" width="860" />
 </p>
 
-- **6-column overview grid:** Drag and resize from 19 widgets, including all 7 dithered Braille game cards, Stamina/Resin/Sanity, Endgame & Resets, Daily Web Check-ins, Redeem Codes, Banner Pity, Quick Routines, Server Reset Odometers, Bot Health, Latest Captures, Recent Runs, and Farming Checklist.
+- **6-column overview grid:** Drag and resize from 29 widgets (or switch between 3 one-click presets: *Balanced Hub*, *Daily Command*, *Compact Focus*), including all 9 dithered Braille game cards, Action Queue, Launch Dock, Playtime Pulse, Daily Radar, Currency Ledger, Arknights RIIC, Automation Ops, Live Screen, Stamina/Resin/Sanity, Endgame & Resets, Daily Web Check-ins, Redeem Codes, Banner Pity, Quick Routines, Server Reset Odometers, Bot Health, Latest Captures, Recent Runs, and Quick Notes.
 - **9 live endgame trackers:** Clear progress and exact reset countdowns for Spiral Abyss, Imaginarium Theater, Stygian Onslaught, Memory of Chaos, Pure Fiction, Apocalyptic Shadow, Shiyu Defense, Deadly Assault, and Arknights Weekly Annihilation.
 - **Auto web check-ins & redeem codes:** Claims HoYoLAB and SKPort daily attendance once per day and redeems active Genshin, Star Rail, and ZZZ codes with rate-limited **Redeem all**.
-- **Local 5★ / S-Rank pity counter:** Safely reads a temp copy of each HoYo game's local Chromium `webCaches` to compute 5★/4★ pity, 50/50 vs. Guaranteed status, average pity, and pull history.
+- **Local 5★ / S-Rank pity counter:** Safely reads a temp copy of each HoYo game's local Chromium `webCaches`—and Wuthering Waves' local `Client.log`—to compute 5★/4★ pity, 50/50 vs. Guaranteed status, average pity, and pull history.
 
 ### Pre-launch settings, playtime & Discord alerts
 
@@ -137,16 +137,17 @@ View cohesive in-app dossiers across all seven games without hopping between HoY
   - *Star Rail & ZZZ:* 120 FPS and NVIDIA DLSS (HSR), Unlimited FPS (ZZZ), and full graphics controls
   - *Endfield & Arknights:* 120 FPS, Frame Generation, quality presets, controller haptics (Endfield), Performance Rate, AA, and Bloom (Arknights)
   - *Morimens & NIKKE:* Graphic quality (`z1_use.cfg`) and 15 text languages (Morimens), display and custom CLI args (NIKKE)
-- **Automatic local playtime tracking:** Tracks active session clock, today's time, 7-day history, total hours, and session count across all 7 games with 1-click **Play** and **Stop**.
-- **Discord Rich Presence & webhooks:** Local Discord IPC presence across all 7 games plus 5 structured webhook embeds (Daily run, Routine timeline, Failure, Stamina watch/digest, Reset radar) with completion screenshots, circular avatar sync, and a 1:1 Settings preview.
+- **Automatic local playtime tracking:** Tracks active session clock, today's time, 7-day history, total hours, and session count across all 9 games with 1-click **Play** and **Stop**.
+- **Discord Rich Presence & webhooks:** Local Discord IPC presence across all 9 games plus 5 structured webhook embeds (Daily run, Routine timeline, Failure, Stamina watch/digest, Reset radar) with completion screenshots, circular avatar sync, and a 1:1 Settings preview.
 
 <details>
 <summary><strong>Webhook controls, guided setup & maintenance tools</strong></summary>
 
 - **Anti-annoyance webhook controls:** Stamina repeat cooldown (`0` / `6` / `12` / `24h`), multi-game Stamina Digest batching, local quiet hours, `@silent` delivery, compact mode, per-game alert mutes, and optional failure mentions.
-- **Fresh-PC onboarding:** Auto-detects games and bots across drives (`C:`–`F:`) and installs missing prerequisites (`PowerShell 7`, `7-Zip`, `Git`, `Python 3`) and community bots in one click.
+- **1-click WebView2 account sign-in:** Connect HoYoLAB, SKPort, and BlaBlaLink inside a built-in Edge WebView2 sign-in window with automatic cookie extraction—no DevTools copy-pasting required.
+- **Fresh-PC onboarding:** Auto-detects games and bots across drives (`C:`–`F:`) and installs missing prerequisites (`PowerShell 7`, `7-Zip`, `Git`, `Python 3`) and community bots in one click with live download progress.
 - **Elevated Windows scheduling:** Runs elevated for reliable bot input and silent Task Scheduler sync (`HalcyonGachaDailies`, routines, and UAC-free sign-in autostart).
-- **Silent update checks:** Monitors GitHub Releases for Halcyon and all 6 community bots with auto-translated English patch notes.
+- **Silent update checks:** Monitors GitHub Releases for Halcyon and all 7 community bots with auto-translated English patch notes.
 - **History & secret-free backups:** Daily streak, 7-day pass rate, average run duration, structured JSON run logs, capture gallery with keyboard-navigable Lightbox, and `.json` backup export/import.
 
 </details>
@@ -250,6 +251,7 @@ Halcyon would not be possible without these community projects. Please check the
 - **[Collapse Launcher](https://github.com/CollapseLauncher/Collapse)** ([@neon-nyan](https://github.com/neon-nyan) & contributors): daily launcher I used for years before starting Halcyon, and a direct inspiration for how a community gacha hub should feel.
 - **[Enka.Network](https://enka.network)** ([EnkaNetwork/API-docs](https://github.com/EnkaNetwork/API-docs)): powers HoYo showcase enrichment, namecards, and build data across Genshin Impact, Honkai: Star Rail, and Zenless Zone Zero.
 - **[Eremora](https://eremora.com)**: powers Morimens UID profiles, Awakener showcases, and D-Zone / Phantasmal Dive challenge history.
+- **[Atlas Academy](https://atlasacademy.io)** & **[Rayshift.io](https://rayshift.io)**: power Fate/Grand Order Support Lists, Servant/Craft Essence/Command Code dossiers, and live NA/JP event schedules.
 - **[hoyo-codes.seria.moe](https://hoyo-codes.seria.moe)** ([@seriaati](https://github.com/seriaati)): keeps active Genshin, Star Rail, and ZZZ redeem codes up to date for 1-click claiming.
 
 ### Automation engines
@@ -260,11 +262,13 @@ Halcyon does not bundle or redistribute bot source code; installing or updating 
 - **[MaaEnd](https://github.com/MaaEnd/MaaEnd)**: Arknights: Endfield automation (`AGPL-3.0`)
 - **[MAA](https://github.com/MaaAssistantArknights/MaaAssistantArknights)**: Arknights automation (`AGPL-3.0`)
 - **[NIKKEAutoScript](https://github.com/megumiss/NIKKEAutoScript)**: Goddess of Victory: NIKKE automation (`GPL-3.0`)
+- **[MaaFgo](https://github.com/xlxyvergil/MaaFgo)**: Fate/Grand Order automation — Alpha (`AGPL-3.0`)
 - **[MaaFramework](https://github.com/MaaXYZ/MaaFramework)**: core computer-vision framework powering the MAA ecosystem (`LGPL-3.0`)
 
 ### Data catalogs & stack
 - **Arknights data & art:** [Kengxxiao/ArknightsGameData_YoStar](https://github.com/Kengxxiao/ArknightsGameData_YoStar), [yuanyan3060/ArknightsGameResource](https://github.com/yuanyan3060/ArknightsGameResource), and [fexli/ArknightsResource](https://github.com/fexli/ArknightsResource)
 - **NIKKE data & sprites:** [NKAS BlaBlaLink Data](https://nkas.pages.dev), [nikke-db-legacy](https://nikke-db-legacy.pages.dev), and [DotGG NIKKE](https://dotgg.gg/nikke/)
+- **Wuthering Waves & FGO catalogs:** [Wuthery](https://files.wuthery.com) *(Wuthering Waves metadata)*, [Atlas Academy](https://atlasacademy.io), and [Rayshift.io](https://rayshift.io)
 - **Core stack:** [Tauri](https://github.com/tauri-apps/tauri), [React](https://github.com/facebook/react), [Vite](https://github.com/vitejs/vite), [Tailwind CSS](https://github.com/tailwindlabs/tailwindcss), [React Flow](https://github.com/xyflow/xyflow), [Hugeicons](https://hugeicons.com), [Sonner](https://github.com/emilkowal/sonner), [cmdk](https://github.com/pacocoursey/cmdk), and [Tailscale](https://tailscale.com)
 
 ---
@@ -276,6 +280,7 @@ Halcyon is free and open-source software licensed under the **[GNU Affero Genera
 <p align="center">
   <sub>
     Halcyon is an independent, fan-made utility and is not affiliated with HoYoverse / COGNOSPHERE,
-    Hypergryph / GRYPHLINE, Yostar, SHIFT UP / Level Infinite, B.I.A.V. Studio, or Discord Inc.
+    Hypergryph / GRYPHLINE, Yostar, SHIFT UP / Level Infinite, B.I.A.V. Studio, Kuro Games,
+    TYPE-MOON / Aniplex / Lasengle, or Discord Inc.
   </sub>
 </p>

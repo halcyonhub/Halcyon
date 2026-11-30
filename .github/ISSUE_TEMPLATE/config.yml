@@ -5,7 +5,7 @@ contact_links:
     about: Feature overview, FAQ, and native footprint breakdown.
   - name: Upstream Bot Issues
     url: https://github.com/halcyonhub/Halcyon/blob/main/THIRD_PARTY_NOTICES.md
-    about: Report bot-specific gameplay/OCR issues directly to BetterGI, March7thAssistant, OneDragon, MaaEnd, MAA, or NKAS.
+    about: Report bot-specific gameplay/OCR issues directly to BetterGI, March7thAssistant, OneDragon, MaaEnd, MAA, NKAS, or MaaFgo.
   - name: Report a Security Vulnerability
     url: https://github.com/halcyonhub/Halcyon/blob/main/SECURITY.md
     about: Do not open a public issue for security bugs — follow our private reporting process.

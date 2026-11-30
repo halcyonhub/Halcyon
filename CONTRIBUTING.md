@@ -39,4 +39,4 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - **Design system:** Reuse the Cozy Dark design tokens in `src/index.css` and verify changes remain legible in Light mode as well.
 - **Privacy & safety:** Never commit cookies, auth tokens, Discord webhook URLs, personal game paths, or local `.archive/` / agent scratch files.
 - **Attributions:** If you add a new crate, frontend package, community bot, or external data feed, update [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) in the same PR.
-- **Upstream bot issues:** Bugs inside community automation bots (`BetterGI`, `March7thAssistant`, `OneDragon`, `MaaEnd`, `MAA`, `NIKKEAutoScript`) belong on each project's upstream repository.
+- **Upstream bot issues:** Bugs inside community automation bots (`BetterGI`, `March7thAssistant`, `OneDragon`, `MaaEnd`, `MAA`, `NIKKEAutoScript`, `MaaFgo`) belong on each project's upstream repository.
