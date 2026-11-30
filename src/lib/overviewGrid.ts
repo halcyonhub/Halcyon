@@ -72,7 +72,7 @@ export const OVERVIEW_LAYOUT_PRESETS: OverviewLayoutPreset[] = [
       presetItem("endgame_tracker", 3, 1, 3, 2),
       presetItem("reset_countdowns", 0, 3, 3, 1),
       presetItem("daily_checkins", 3, 3, 3, 1),
-      presetItem("recent_runs", 0, 4, 6, 2),
+      presetItem("recent_runs", 0, 4, 6, 1),
     ],
   },
   {

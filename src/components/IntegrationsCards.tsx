@@ -1376,12 +1376,10 @@ export function DiscordRpcPreview({
     if (showGame) {
       const sample = sampleAccountOverlay[activeGameId];
       appTitle = usesSharedHalcyonApp ? "Halcyon" : discordAppName[activeGameId];
-      details = showAccountDetails
-        ? sample.identity
-        : usesSharedHalcyonApp
-          ? `Playing ${meta.name}`
-          : "In-game";
-      stateLine = "";
+      details = usesSharedHalcyonApp
+        ? `${meta.name} · In Game`
+        : "In Game";
+      stateLine = showAccountDetails ? sample.identity : "";
       largeImageUrl = DISCORD_RPC_GAME_ASSETS[activeGameId];
       largeText = showAccountDetails ? sample.identity : meta.name;
       showSmallBadge = true;

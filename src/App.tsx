@@ -1007,11 +1007,12 @@ export default function App() {
           ? usesSharedHalcyonApp
             ? `${meta.name} · Automating dailies`
             : "Automating dailies"
-          : accountOverlay.identity ??
-            (usesSharedHalcyonApp ? `Playing ${meta.name}` : "In-game");
+          : usesSharedHalcyonApp
+            ? `${meta.name} · In Game`
+            : "In Game";
         const activityState = isAutomatingGame
           ? accountOverlay.identity ?? meta.botName
-          : "";
+          : accountOverlay.identity ?? "";
         setDiscordRpc({
           enabled: true,
           clientId: resolvedClientId,
@@ -2986,6 +2987,11 @@ export default function App() {
           warning: <AlertTriangle className="h-4 w-4 text-[var(--tone-warning)]" />,
           error: <XCircle className="h-4 w-4 text-[var(--tone-error)]" />,
           info: <Info className="h-4 w-4 text-[var(--tone-info)]" />,
+          loading: (
+            <span className="inline-flex h-4 w-4 items-center justify-center">
+              <ThinkingOrb variant="braille" color="#d6b46a" size="md" />
+            </span>
+          ),
         }}
         toastOptions={{
           style: {
@@ -3620,6 +3626,13 @@ export default function App() {
                 updates={updates}
                 history={history}
                 schedule={schedule}
+                accountConnected={{
+                  hoyolab: hoyolabStatus ? hoyolabStatus.connected : null,
+                  endfield: endfieldStatus ? endfieldStatus.connected : null,
+                  arknights: arknightsStatus ? arknightsStatus.connected : null,
+                  nikke: nikkeStatus ? nikkeStatus.connected : null,
+                  morimens: morimensStatus ? morimensStatus.connected : null,
+                }}
                 hoyolabNotes={hoyolabNotes}
                 hoyolabCheckin={hoyolabCheckin}
                 claimingCheckinGame={claimingCheckinGame}
@@ -3714,6 +3727,27 @@ export default function App() {
               page === "Morimens") && (
               <GameDetailView
                 gameId={page}
+                accountConnected={
+                  page === "Endfield"
+                    ? endfieldStatus
+                      ? endfieldStatus.connected
+                      : null
+                    : page === "Nikke"
+                    ? nikkeStatus
+                      ? nikkeStatus.connected
+                      : null
+                    : page === "Morimens"
+                    ? morimensStatus
+                      ? morimensStatus.connected
+                      : null
+                    : page === "Arknights"
+                    ? arknightsStatus
+                      ? arknightsStatus.connected
+                      : null
+                    : hoyolabStatus
+                    ? hoyolabStatus.connected
+                    : null
+                }
                 scan={scan}
                 history={history}
                 hoyolabNotes={hoyolabNotes}

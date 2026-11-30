@@ -25,9 +25,15 @@ import {
 } from "../lib/tauri";
 import { cn } from "../lib/utils";
 import {
+  EndgameResetPill,
+  EndgameSquadStrip,
   PortraitFrame,
   ProfileSkeleton,
-  SafeIcon,
+  formatEndgameCountdown,
+  getDistinctSubtitle,
+  getInteractiveCardStyle,
+  getSelectedCardStyle,
+  type EndgameSquadMember,
 } from "./profiles/ProfilePrimitives";
 
 const MORIMENS_ACCENT = "var(--tone-morimens)";
@@ -38,25 +44,6 @@ function openExternal(url: string) {
   } else {
     window.open(url, "_blank", "noopener,noreferrer");
   }
-}
-
-function formatCountdown(endTimeSec: number, fallbackEndsIn: number): {
-  label: string;
-  urgent: boolean;
-} {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const diff = endTimeSec > 0 ? endTimeSec - nowSec : fallbackEndsIn;
-  if (diff <= 0) return { label: "Resetting", urgent: true };
-  const days = Math.floor(diff / 86400);
-  const hours = Math.floor((diff % 86400) / 3600);
-  const mins = Math.floor((diff % 3600) / 60);
-  if (days > 0) {
-    return { label: `Resets in ${days}d ${hours}h`, urgent: days < 2 };
-  }
-  if (hours > 0) {
-    return { label: `Resets in ${hours}h ${mins}m`, urgent: true };
-  }
-  return { label: `Resets in ${mins}m`, urgent: true };
 }
 
 interface RealmPalette {
@@ -606,17 +593,10 @@ function SpotlightAwakenerCard({
       type="button"
       aria-pressed={isSelected}
       onClick={onSelect}
-      style={
-        isSelected
-          ? { boxShadow: `inset 0 0 0 1.5px ${realm.bright}` }
-          : undefined
-      }
-      className={cn(
-        "btn-press group relative flex min-h-[228px] w-full flex-col justify-between overflow-hidden rounded-xl border bg-[#131215] text-left transition-[border-color,box-shadow] duration-150",
-        isSelected
-          ? "border-transparent"
-          : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
-      )}
+      style={getInteractiveCardStyle(realm.bright, isSelected, {
+        elevateBackground: false,
+      })}
+      className="surface-card surface-card-interactive group relative flex min-h-[228px] w-full flex-col justify-between overflow-hidden rounded-xl bg-[#131215] text-left"
     >
       {/* Subtle realm radial aura anchored behind the headshot splash */}
       <div
@@ -732,17 +712,8 @@ function TeamAwakenerCard({
       type="button"
       aria-pressed={isSelected}
       onClick={onSelect}
-      style={
-        isSelected
-          ? { boxShadow: `inset 0 0 0 1.5px ${realm.cssVar}` }
-          : undefined
-      }
-      className={cn(
-        "surface-card btn-press relative flex items-stretch overflow-hidden rounded-xl text-left transition-[border-color,background-color,box-shadow] duration-150",
-        isSelected
-          ? "bg-[var(--bg-elevated)]"
-          : "hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
-      )}
+      style={getInteractiveCardStyle(realm.cssVar, isSelected)}
+      className="surface-card relative flex items-stretch overflow-hidden rounded-xl text-left"
     >
       {/* Left 88px face-framed portrait tile */}
       <div className="relative h-[92px] w-[88px] shrink-0 overflow-hidden bg-[#131215] border-r border-[var(--border-hairline)]">
@@ -822,6 +793,58 @@ function TeamAwakenerCard({
    3. TACTILE DECK & ENLIGHTENMENT INSPECTOR
 =========================== */
 
+const TALENT_ORDER = ["unique", "madness", "soulforge", "gnostic"] as const;
+
+function ArithmeticaCostBadge({
+  cost,
+  accent,
+  isBasic,
+}: {
+  cost: number | null;
+  accent: string;
+  isBasic: boolean;
+}) {
+  const hasCost = cost !== null;
+  const isTinted = hasCost && !isBasic && cost > 0;
+
+  return (
+    <span
+      className="relative inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center"
+      title={hasCost ? `${cost} Arithmetica` : "Passive / 0 cost"}
+    >
+      <span
+        aria-hidden="true"
+        className="absolute h-[17px] w-[17px] rotate-45 rounded-[2.5px] border transition-colors"
+        style={
+          isTinted
+            ? {
+                borderColor: `color-mix(in srgb, ${accent} 58%, transparent)`,
+                backgroundColor: `color-mix(in srgb, ${accent} 14%, var(--bg-elevated))`,
+              }
+            : hasCost
+            ? {
+                borderColor: "var(--border-strong)",
+                backgroundColor: "var(--bg-elevated)",
+              }
+            : {
+                borderColor: "var(--border-hairline)",
+                backgroundColor: "var(--bg-sidebar)",
+              }
+        }
+      />
+      <span
+        className={cn(
+          "tabular-nums-ui relative z-10 font-semibold leading-none",
+          hasCost ? "text-[11px]" : "text-[10px] text-[var(--text-muted)]"
+        )}
+        style={isTinted ? { color: accent } : hasCost ? { color: "var(--text-primary)" } : undefined}
+      >
+        {hasCost ? cost : "—"}
+      </span>
+    </span>
+  );
+}
+
 function AwakenerDetailPanel({
   unit,
   slotLabel,
@@ -842,9 +865,25 @@ function AwakenerDetailPanel({
   }, [onClose]);
 
   const realm = getRealmPalette(unit.realm);
-  const avatar = unit.mini_url || unit.image_url;
+  const rarity = formatRarityTone(unit.rarity);
+  const heroPortrait = unit.image_url || unit.mini_url;
   const exaltCards = unit.cards.filter((c) => classifyCard(c) === "exalt");
   const deckCards = unit.cards.filter((c) => classifyCard(c) !== "exalt");
+  const detailedDeckCards = deckCards.filter(
+    (c) => Boolean(c.desc && c.desc.trim().length > 0)
+  );
+  const compactDeckCards = deckCards.filter(
+    (c) => !c.desc || c.desc.trim().length === 0
+  );
+  const orderedTalents = [...unit.talents].sort((a, b) => {
+    const ai = TALENT_ORDER.indexOf(
+      a.kind.toLowerCase() as (typeof TALENT_ORDER)[number]
+    );
+    const bi = TALENT_ORDER.indexOf(
+      b.kind.toLowerCase() as (typeof TALENT_ORDER)[number]
+    );
+    return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+  });
   const enlPct =
     unit.enlight_total > 0
       ? Math.min(100, Math.round((unit.enlight_unlocked / unit.enlight_total) * 100))
@@ -852,58 +891,44 @@ function AwakenerDetailPanel({
 
   return (
     <div className="animate-panel-enter surface-card-lifted rounded-xl overflow-hidden">
-      {/* Subtle top realm hairline */}
+      {/* Occult top realm hairline */}
       <div
         aria-hidden="true"
         className="h-[2px] w-full"
-        style={{ backgroundColor: realm.cssVar, opacity: 0.78 }}
+        style={{
+          background: `linear-gradient(90deg, ${realm.cssVar} 0%, color-mix(in srgb, ${realm.cssVar} 55%, transparent) 68%, transparent 100%)`,
+        }}
       />
 
-      {/* Inspector header */}
+      {/* Sleek Awakener Sheet Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-4 py-3">
         <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-          {avatar && (
-            <PortraitFrame
-              src={avatar}
-              fallbackSrc={unit.image_url}
-              alt={unit.name}
-              variant="avatar"
-              isCroppedFace={Boolean(unit.mini_url)}
-              accentColor={realm.cssVar}
-              className="h-8 w-8 shrink-0 rounded-lg"
-            />
-          )}
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-display text-[16px] font-semibold leading-none text-[var(--text-primary)]">
-                {unit.name}
-              </span>
-              <span className="rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
-                {slotLabel}
-              </span>
-              <span className="tabular-nums-ui text-[11.5px] text-[var(--text-muted)]">
-                Lv. {unit.level}
-              </span>
-              <span
-                className="tabular-nums-ui rounded-md px-1.5 py-0.5 text-[10.5px] font-semibold"
-                style={{
-                  color: realm.cssVar,
-                  backgroundColor: `color-mix(in srgb, ${realm.cssVar} 14%, transparent)`,
-                }}
-              >
-                {formatEnlightenmentBadge(unit.potency_level)}
-              </span>
-            </div>
-            <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--text-subtle)]">
-              <span className="inline-flex items-center gap-1">
-                <span
-                  className="h-1.5 w-1.5 rounded-full"
-                  style={{ backgroundColor: realm.cssVar }}
-                />
-                <span>{unit.realm}</span>
-              </span>
-              {unit.role && <span>{unit.role}</span>}
-            </div>
+          <span
+            aria-hidden="true"
+            className="h-2.5 w-2.5 shrink-0 rotate-45 rounded-[1.5px]"
+            style={{
+              backgroundColor: realm.cssVar,
+              boxShadow: `0 0 0 3px color-mix(in srgb, ${realm.cssVar} 18%, transparent)`,
+            }}
+          />
+          <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1 min-w-0">
+            <span className="font-display text-[17px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)]">
+              {unit.name}
+            </span>
+            <span className="rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
+              {slotLabel}
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
+              <span style={{ color: realm.cssVar }}>{unit.realm}</span>
+              {unit.role && (
+                <>
+                  <span aria-hidden="true" className="text-[var(--text-subtle)]">
+                    ·
+                  </span>
+                  <span>{unit.role}</span>
+                </>
+              )}
+            </span>
           </div>
         </div>
 
@@ -917,26 +942,283 @@ function AwakenerDetailPanel({
         </button>
       </div>
 
-      {/* Inline talents strip */}
-      {unit.talents.length > 0 && (
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-4 py-2 text-[11.5px]">
-          {unit.talents.map((t) => (
-            <span key={t.kind} className="tabular-nums-ui inline-flex items-baseline gap-1.5">
-              <span className="text-[var(--text-muted)]">
-                {formatTalentKind(t.kind)}
-              </span>
-              <span className="font-medium text-[var(--text-primary)]">
-                Lv. {t.level}
-              </span>
-            </span>
-          ))}
-        </div>
-      )}
-
-      {/* 12-Col Body: Left Enlightenment Constellation Spine, Right Skill Deck */}
+      {/* 12-Col Occult Arcana Body: Hero Portrait & Talents (3) | Skill Deck (5) | Enlightenment Spine (4) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
-        {/* Left: Enlightenment Spine */}
+        {/* Left: Atmospheric Vertical Portrait Bay & Talents */}
+        <div className="lg:col-span-3 flex flex-col gap-3 bg-[var(--bg-recessed)]/55 p-4">
+          <div
+            className="relative overflow-hidden rounded-xl border bg-[#131215] aspect-[16/10] sm:aspect-[16/9] lg:aspect-[3/4] lg:min-h-[220px]"
+            style={{
+              borderColor: `color-mix(in srgb, ${realm.cssVar} 34%, var(--border-hairline))`,
+            }}
+          >
+            {/* Subtle realm radial aura */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background: `radial-gradient(220px 180px at 50% 30%, ${realm.bright}38, transparent 74%)`,
+              }}
+            />
+
+            {/* Occult corner hairline ornaments */}
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-2 top-2 z-20 h-2.5 w-2.5 border-l border-t"
+              style={{ borderColor: `${realm.bright}66` }}
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute right-2 top-2 z-20 h-2.5 w-2.5 border-r border-t"
+              style={{ borderColor: `${realm.bright}66` }}
+            />
+
+            {heroPortrait && (
+              <PortraitFrame
+                src={heroPortrait}
+                fallbackSrc={unit.mini_url}
+                alt={unit.name}
+                variant="bust"
+                focalPosition={unit.image_url ? "50% 18%" : "50% 50%"}
+                accentColor={realm.bright}
+                className="h-full w-full"
+              />
+            )}
+
+            {/* Deep bottom vignette for legible level & enlightenment overlay */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background:
+                  "linear-gradient(to top, rgba(19,18,21,0.95) 0%, rgba(19,18,21,0.52) 38%, rgba(19,18,21,0.08) 72%, transparent 100%)",
+              }}
+            />
+
+            {/* Top-left rarity emblem */}
+            <span
+              className="absolute left-3 top-3 z-10 rounded-md px-1.5 py-0.5 text-[10px] font-semibold tracking-wide backdrop-blur-sm"
+              style={{
+                color: rarity.text,
+                backgroundColor: `color-mix(in srgb, ${rarity.bg} 85%, rgba(19, 18, 21, 0.72))`,
+              }}
+            >
+              {unit.rarity || "SSR"}
+            </span>
+
+            {/* Bottom level & Enlightenment badge */}
+            <div className="absolute inset-x-0 bottom-0 z-10 flex flex-wrap items-end justify-between gap-2 p-3">
+              <div>
+                <div className="text-[10px] uppercase tracking-[0.09em] text-[#9e9890]">
+                  Awakener
+                </div>
+                <div className="font-display tabular-nums-ui text-[19px] font-semibold leading-tight text-[#ece7df] drop-shadow-sm">
+                  Lv. {unit.level}
+                </div>
+              </div>
+              <span
+                className="tabular-nums-ui inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[10.5px] font-semibold backdrop-blur-sm"
+                style={{
+                  color: realm.bright,
+                  backgroundColor: "rgba(19, 18, 21, 0.8)",
+                  border: `1px solid ${realm.bright}52`,
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 rotate-45 rounded-[0.5px]"
+                  style={{ backgroundColor: realm.bright }}
+                />
+                <span>
+                  Enlightenment {formatEnlightenmentBadge(unit.potency_level)}
+                </span>
+              </span>
+            </div>
+          </div>
+
+          {/* 4 Crisp Talent Pills (Unique, Madness, Soulforge, Gnostic) */}
+          {orderedTalents.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[10.5px] font-medium uppercase tracking-[0.08em] text-[var(--text-subtle)]">
+                <span>Talents</span>
+                <span className="tabular-nums-ui">
+                  {orderedTalents.length}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-1 xl:grid-cols-2 gap-1.5">
+                {orderedTalents.map((t) => (
+                  <div
+                    key={t.kind}
+                    className="flex items-center justify-between gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)]/85 px-2.5 py-1.5"
+                  >
+                    <span className="truncate text-[11px] text-[var(--text-muted)]">
+                      {formatTalentKind(t.kind)}
+                    </span>
+                    <span className="tabular-nums-ui shrink-0 text-[11.5px] font-semibold text-[var(--text-primary)]">
+                      Lv. {t.level}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Center (Main Column): Priority Skill Deck */}
         <div className="lg:col-span-5 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-medium text-[var(--text-secondary)]">
+              Skill deck
+            </span>
+            <span className="tabular-nums-ui text-[11px] text-[var(--text-muted)]">
+              {unit.cards.length} {unit.cards.length === 1 ? "card" : "cards"}
+            </span>
+          </div>
+
+          {unit.cards.length === 0 ? (
+            <div className="rounded-lg bg-[var(--bg-recessed)] px-3 py-3 text-[11.5px] text-[var(--text-muted)]">
+              No skill deck cards returned for this Awakener.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {/* Elevated Exalt Card(s) */}
+              {exaltCards.map((card, idx) => (
+                <div
+                  key={`exalt-${card.name}-${idx}`}
+                  className="relative overflow-hidden rounded-xl border p-3.5"
+                  style={{
+                    borderColor: `color-mix(in srgb, ${realm.cssVar} 44%, var(--border-hairline))`,
+                    background: `linear-gradient(128deg, color-mix(in srgb, ${realm.cssVar} 17%, var(--bg-recessed)) 0%, color-mix(in srgb, ${realm.cssVar} 5%, var(--bg-recessed)) 58%, var(--bg-recessed) 100%)`,
+                    boxShadow: `inset 0 1px 0 color-mix(in srgb, ${realm.cssVar} 26%, transparent)`,
+                  }}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 left-0 w-[3px]"
+                    style={{ backgroundColor: realm.cssVar }}
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0"
+                    style={{
+                      background: `radial-gradient(200px 90px at 100% 0%, color-mix(in srgb, ${realm.cssVar} 14%, transparent), transparent 74%)`,
+                    }}
+                  />
+
+                  <div className="relative z-10">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="tabular-nums-ui inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold tracking-wide"
+                          style={{
+                            color: realm.cssVar,
+                            borderColor: `color-mix(in srgb, ${realm.cssVar} 46%, transparent)`,
+                            backgroundColor: `color-mix(in srgb, ${realm.cssVar} 16%, var(--bg-surface))`,
+                          }}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="h-1.5 w-1.5 rotate-45 rounded-[0.5px]"
+                            style={{ backgroundColor: realm.cssVar }}
+                          />
+                          <span>{card.cost} Aliemus</span>
+                        </span>
+                        <span className="font-display truncate text-[14px] font-semibold text-[var(--text-primary)]">
+                          {card.name}
+                        </span>
+                      </div>
+                      <span className="tabular-nums-ui shrink-0 rounded-md bg-[var(--bg-elevated)]/85 px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                        Lv. {card.level}
+                      </span>
+                    </div>
+
+                    {card.desc && card.desc.trim().length > 0 && (
+                      <p className="mt-2 text-[12px] leading-[1.55] text-[var(--text-secondary)]">
+                        {card.desc}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ))}
+
+              {/* Command & Basic Cards with Descriptions */}
+              {detailedDeckCards.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {detailedDeckCards.map((card, idx) => {
+                    const kind = classifyCard(card);
+                    return (
+                      <div
+                        key={`card-${card.name}-${idx}`}
+                        className={cn(
+                          "flex flex-col rounded-xl border border-[var(--border-hairline)] p-3",
+                          kind === "basic"
+                            ? "bg-[var(--bg-recessed)]/70"
+                            : "bg-[var(--bg-recessed)]"
+                        )}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <ArithmeticaCostBadge
+                              cost={card.cost}
+                              accent={realm.cssVar}
+                              isBasic={kind === "basic"}
+                            />
+                            <span className="truncate text-[12.5px] font-medium text-[var(--text-primary)]">
+                              {card.name}
+                            </span>
+                          </div>
+                          <span className="tabular-nums-ui shrink-0 text-[10.5px] text-[var(--text-muted)]">
+                            Lv. {card.level}
+                          </span>
+                        </div>
+                        <p className="mt-2 text-[11.5px] leading-[1.5] text-[var(--text-secondary)]">
+                          {card.desc}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Compact Passive / Token Chips (cards with empty descriptions) */}
+              {compactDeckCards.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[10.5px] font-medium uppercase tracking-[0.08em] text-[var(--text-subtle)]">
+                    Passives &amp; tokens
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {compactDeckCards.map((card, idx) => {
+                      const kind = classifyCard(card);
+                      return (
+                        <div
+                          key={`compact-${card.name}-${idx}`}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-recessed)]/75 px-3 py-2"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <ArithmeticaCostBadge
+                              cost={card.cost}
+                              accent={realm.cssVar}
+                              isBasic={kind === "basic"}
+                            />
+                            <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
+                              {card.name}
+                            </span>
+                          </div>
+                          <span className="tabular-nums-ui shrink-0 text-[10.5px] text-[var(--text-muted)]">
+                            Lv. {card.level}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Right: Enlightenment Tarot Spine */}
+        <div className="lg:col-span-4 p-4 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[12px] font-medium text-[var(--text-secondary)]">
               Enlightenment
@@ -963,7 +1245,7 @@ function AwakenerDetailPanel({
 
           {unit.enlightenment.length > 0 ? (
             <div className="relative pl-5">
-              {/* Continuous vertical progression rail */}
+              {/* Continuous vertical tarot rail */}
               <span
                 aria-hidden="true"
                 className="pointer-events-none absolute left-[4.5px] top-2 bottom-2 w-px bg-[var(--border-hairline)]"
@@ -972,20 +1254,17 @@ function AwakenerDetailPanel({
                 {unit.enlightenment.map((node, idx) => (
                   <div
                     key={`${node.name}-${idx}`}
-                    className={cn(
-                      "relative py-2.5 first:pt-0.5 last:pb-0.5",
-                      node.unlocked ? "" : "opacity-60"
-                    )}
+                    className="relative py-2 first:pt-0.5 last:pb-0.5"
                   >
                     {/* Tarot diamond node marker */}
                     <span
                       aria-hidden="true"
-                      className="absolute -left-[20px] top-[7px] h-[9px] w-[9px] rotate-45 rounded-[1.5px]"
+                      className="absolute -left-[20px] top-[6px] h-[9px] w-[9px] rotate-45 rounded-[1.5px]"
                       style={
                         node.unlocked
                           ? {
                               backgroundColor: realm.cssVar,
-                              boxShadow: `0 0 0 3px color-mix(in srgb, ${realm.cssVar} 18%, transparent)`,
+                              boxShadow: `0 0 0 3px color-mix(in srgb, ${realm.cssVar} 20%, transparent)`,
                             }
                           : {
                               backgroundColor: "var(--bg-notes-card)",
@@ -994,22 +1273,36 @@ function AwakenerDetailPanel({
                       }
                     />
                     <div className="flex items-baseline justify-between gap-2">
-                      <span className="text-[12px] font-medium text-[var(--text-primary)]">
+                      <span
+                        className={cn(
+                          "text-[12px] leading-snug",
+                          node.unlocked
+                            ? "font-semibold text-[var(--text-primary)]"
+                            : "font-medium text-[var(--text-muted)]"
+                        )}
+                      >
                         {node.name}
                       </span>
                       <span
                         className={cn(
-                          "tabular-nums-ui shrink-0 text-[10.5px]",
+                          "tabular-nums-ui shrink-0 text-[10.5px] font-medium",
                           node.unlocked
                             ? "text-[var(--tone-success)]"
-                            : "text-[var(--text-muted)]"
+                            : "text-[var(--text-subtle)]"
                         )}
                       >
                         {node.unlocked ? "Unlocked" : "Dormant"}
                       </span>
                     </div>
                     {node.desc && (
-                      <p className="mt-1 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+                      <p
+                        className={cn(
+                          "mt-1 text-[11.5px] leading-[1.5]",
+                          node.unlocked
+                            ? "text-[var(--text-secondary)]"
+                            : "text-[var(--text-subtle)]"
+                        )}
+                      >
                         {node.desc}
                       </p>
                     )}
@@ -1023,113 +1316,6 @@ function AwakenerDetailPanel({
             </div>
           )}
         </div>
-
-        {/* Right: Skill Card Deck */}
-        <div className="lg:col-span-7 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] font-medium text-[var(--text-secondary)]">
-              Skill deck
-            </span>
-            <span className="tabular-nums-ui text-[11px] text-[var(--text-muted)]">
-              {unit.cards.length} cards
-            </span>
-          </div>
-
-          {unit.cards.length === 0 ? (
-            <div className="rounded-lg bg-[var(--bg-recessed)] px-3 py-3 text-[11.5px] text-[var(--text-muted)]">
-              No skill deck cards returned for this Awakener.
-            </div>
-          ) : (
-            <>
-              {/* Featured Exalt banner(s) */}
-              {exaltCards.map((card, idx) => (
-                <div
-                  key={`exalt-${card.name}-${idx}`}
-                  className="rounded-lg p-3"
-                  style={{
-                    background: `linear-gradient(120deg, color-mix(in srgb, ${realm.cssVar} 11%, var(--bg-recessed)), var(--bg-recessed) 72%)`,
-                  }}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="tabular-nums-ui shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] font-semibold"
-                        style={{
-                          color: realm.cssVar,
-                          backgroundColor: `color-mix(in srgb, ${realm.cssVar} 16%, transparent)`,
-                        }}
-                      >
-                        {card.cost} Aliemus
-                      </span>
-                      <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
-                        {card.name}
-                      </span>
-                    </div>
-                    <span className="tabular-nums-ui shrink-0 text-[11px] font-medium text-[var(--text-secondary)]">
-                      Lv. {card.level}
-                    </span>
-                  </div>
-                  {card.desc && (
-                    <p className="mt-1.5 text-[11.5px] leading-[1.5] text-[var(--text-muted)]">
-                      {card.desc}
-                    </p>
-                  )}
-                </div>
-              ))}
-
-              {/* 2-Column Command & Basic Card Deck */}
-              {deckCards.length > 0 && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {deckCards.map((card, idx) => {
-                    const kind = classifyCard(card);
-                    return (
-                      <div
-                        key={`card-${card.name}-${idx}`}
-                        className={cn(
-                          "rounded-lg p-2.5",
-                          kind === "basic"
-                            ? "bg-[var(--bg-recessed)] opacity-85"
-                            : "bg-[var(--bg-recessed)]"
-                        )}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className={cn(
-                                "tabular-nums-ui inline-flex h-[22px] min-w-[22px] shrink-0 items-center justify-center rounded-md px-1 text-[11px] font-semibold",
-                                card.cost !== null
-                                  ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                                  : "bg-[var(--bg-sidebar)] text-[var(--text-muted)] text-[10px]"
-                              )}
-                              title={
-                                card.cost !== null
-                                  ? `${card.cost} Arithmetica`
-                                  : "Passive / 0 cost"
-                              }
-                            >
-                              {card.cost !== null ? card.cost : "—"}
-                            </span>
-                            <span className="text-[12px] font-medium text-[var(--text-primary)] truncate">
-                              {card.name}
-                            </span>
-                          </div>
-                          <span className="tabular-nums-ui shrink-0 text-[10.5px] text-[var(--text-muted)]">
-                            Lv. {card.level}
-                          </span>
-                        </div>
-                        {card.desc && (
-                          <p className="mt-1.5 text-[11px] leading-[1.5] text-[var(--text-muted)]">
-                            {card.desc}
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </>
-          )}
-        </div>
       </div>
     </div>
   );
@@ -1138,35 +1324,6 @@ function AwakenerDetailPanel({
 /* ===========================
    4. ATMOSPHERIC CHALLENGE CYCLE CARD
 =========================== */
-
-function AwakenerChip({
-  name,
-  rosterMap,
-  teamAvatars,
-}: {
-  name: string;
-  rosterMap: Map<string, MorimensAwakener>;
-  teamAvatars?: Record<string, string>;
-}) {
-  const key = name.trim().toLowerCase();
-  const match = rosterMap.get(key);
-  const avatarUrl = match?.mini_url || teamAvatars?.[key] || "";
-  return (
-    <span
-      title={name}
-      className="flex min-w-0 items-center gap-1.5 rounded-md bg-[var(--bg-recessed)] px-1.5 py-1 text-[10.5px] text-[var(--text-secondary)]"
-    >
-      <SafeIcon
-        src={avatarUrl || null}
-        alt=""
-        fallbackText={name.trim().charAt(0)}
-        fit="cover"
-        className="h-4 w-4 shrink-0 rounded-[3px] bg-[var(--bg-icon-well)] object-top"
-      />
-      <span className="truncate">{name}</span>
-    </span>
-  );
-}
 
 function ChallengeCard({
   challenge,
@@ -1177,7 +1334,14 @@ function ChallengeCard({
   expanded: boolean;
   onToggle: () => void;
 }) {
-  const timer = formatCountdown(challenge.end_time, challenge.ends_in);
+  const endUnix =
+    challenge.end_time > 0
+      ? challenge.end_time
+      : challenge.ends_in > 0
+      ? Math.floor(Date.now() / 1000) + challenge.ends_in
+      : 0;
+  const timer = formatEndgameCountdown(endUnix);
+  const cleared = Boolean(challenge.latest_score && challenge.latest_score > 0);
   const modeAccent = getChallengeAccent(challenge.id);
   const hasDetails =
     challenge.stages.length > 0 || challenge.latest_team.length > 0;
@@ -1189,23 +1353,22 @@ function ChallengeCard({
       ? Math.min(100, Math.round((challenge.latest_score / challenge.career_best) * 100))
       : null;
 
+  const challengeSubtitle = getDistinctSubtitle(challenge.name, challenge.subtitle);
+
   return (
     <div
       style={
         expanded
-          ? { boxShadow: `inset 0 0 0 1px ${modeAccent.cssVar}` }
+          ? getSelectedCardStyle(modeAccent.cssVar, { topTint: true })
           : undefined
       }
-      className={cn(
-        "surface-card rounded-xl overflow-hidden flex flex-col transition-[border-color,background-color,box-shadow] duration-150",
-        expanded ? "bg-[var(--bg-elevated)]" : ""
-      )}
+      className="surface-card rounded-xl overflow-hidden flex flex-col transition-[border-color,background-color,box-shadow] duration-150"
     >
       {/* Mode-tinted top hairline */}
       <span
         aria-hidden="true"
-        className="h-[2px] w-full shrink-0"
-        style={{ backgroundColor: modeAccent.cssVar, opacity: expanded ? 1 : 0.7 }}
+        className="h-[2px] w-full shrink-0 transition-opacity duration-150"
+        style={{ backgroundColor: modeAccent.cssVar, opacity: expanded ? 0.95 : 0.7 }}
       />
 
       <div className="p-4 flex flex-col gap-3">
@@ -1215,20 +1378,18 @@ function ChallengeCard({
             <div className="text-[13.5px] font-medium text-[var(--text-primary)] truncate">
               {challenge.name}
             </div>
-            <div className="mt-0.5 text-[11px] text-[var(--text-subtle)] truncate">
-              {challenge.subtitle}
-            </div>
-          </div>
-          <span
-            className={cn(
-              "tabular-nums-ui shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-medium",
-              timer.urgent
-                ? "bg-[var(--tone-warning)]/14 text-[var(--tone-warning)]"
-                : "bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+            {challengeSubtitle && (
+              <div className="mt-0.5 text-[11px] text-[var(--text-subtle)] truncate">
+                {challengeSubtitle}
+              </div>
             )}
-          >
-            {timer.label}
-          </span>
+          </div>
+          <EndgameResetPill
+            label={timer.label}
+            tier={timer.tier}
+            cleared={cleared}
+            expanded={expanded}
+          />
         </div>
 
         {/* Hero Best Score + Latest vs Best gauge */}
@@ -1278,7 +1439,10 @@ function ChallengeCard({
               aria-valuenow={scoreRatio}
               aria-valuemin={0}
               aria-valuemax={100}
-              className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]"
+              className={cn(
+                "h-1 w-full overflow-hidden rounded-full",
+                expanded ? "bg-[var(--bg-recessed)]" : "bg-[var(--bg-elevated)]"
+              )}
             >
               <div
                 className="h-full rounded-full transition-[width] duration-300"
@@ -1299,7 +1463,12 @@ function ChallengeCard({
           type="button"
           aria-expanded={expanded}
           onClick={onToggle}
-          className="btn-press mt-auto flex w-full items-center justify-between border-t border-[var(--border-hairline)] px-4 py-2 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          className={cn(
+            "btn-press mt-auto flex w-full items-center justify-between border-t border-[var(--border-hairline)] px-4 py-2 text-[11px] transition-colors",
+            expanded
+              ? "bg-[var(--bg-hover)]/65 font-medium text-[var(--text-primary)]"
+              : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          )}
         >
           <span>
             {challenge.stages.length > 0
@@ -1308,6 +1477,7 @@ function ChallengeCard({
           </span>
           <ChevronDown
             aria-hidden="true"
+            style={expanded ? { color: modeAccent.cssVar } : undefined}
             className={cn(
               "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
               expanded ? "rotate-180" : ""
@@ -1341,6 +1511,21 @@ function ChallengeClearDrawer({
   }, [onClose]);
 
   const modeAccent = getChallengeAccent(challenge.id);
+  const toSquadMembers = (names: string[]): EndgameSquadMember[] =>
+    names.map((name) => {
+      const key = name.trim().toLowerCase();
+      const match = rosterMap.get(key);
+      const iconUrl = match?.mini_url || match?.image_url || teamAvatars?.[key] || null;
+      const accentColor = match
+        ? getRealmPalette(match.realm).cssVar
+        : modeAccent.cssVar;
+      return {
+        name,
+        iconUrl,
+        accentColor,
+      };
+    });
+
   return (
     <div className="animate-panel-enter surface-card-lifted rounded-xl overflow-hidden">
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-2.5">
@@ -1367,9 +1552,24 @@ function ChallengeClearDrawer({
       </div>
 
       {challenge.stages.length > 0 ? (
-        <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-px bg-[var(--border-hairline)]">
+        <div
+          className={cn(
+            challenge.stages.length === 3
+              ? "grid grid-cols-1 md:grid-cols-3 gap-3 bg-[var(--bg-recessed)] p-3.5"
+              : challenge.stages.length === 1
+              ? "grid grid-cols-1 bg-[var(--bg-recessed)] p-3.5"
+              : "grid grid-cols-1 md:grid-cols-2 gap-px bg-[var(--border-hairline)]"
+          )}
+        >
           {challenge.stages.map((st, idx) => (
-            <div key={`${st.name}-${idx}`} className="bg-[var(--bg-surface)] p-3.5 space-y-2">
+            <div
+              key={`${st.name}-${idx}`}
+              className={cn(
+                "bg-[var(--bg-surface)] p-3.5 space-y-2.5",
+                (challenge.stages.length === 3 || challenge.stages.length === 1) &&
+                  "rounded-xl border border-[var(--border-hairline)]"
+              )}
+            >
               <div className="flex items-baseline justify-between gap-2 text-[12px]">
                 <div className="flex items-baseline gap-1.5 min-w-0">
                   <span className="font-medium text-[var(--text-primary)] truncate">
@@ -1397,31 +1597,24 @@ function ChallengeClearDrawer({
                 </div>
               )}
               {st.team.length > 0 && (
-                <div className="grid grid-cols-2 gap-1.5">
-                  {st.team.map((member) => (
-                    <AwakenerChip
-                      key={member}
-                      name={member}
-                      rosterMap={rosterMap}
-                      teamAvatars={teamAvatars}
-                    />
-                  ))}
-                </div>
+                <EndgameSquadStrip
+                  members={toSquadMembers(st.team)}
+                  layout={challenge.stages.length === 3 ? "row" : "tile"}
+                  columns={4}
+                  compact
+                />
               )}
             </div>
           ))}
         </div>
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-canvas)]/26 px-4 py-3">
-          <div className="grid flex-1 min-w-[260px] grid-cols-2 sm:grid-cols-4 gap-1.5">
-            {challenge.latest_team.map((member) => (
-              <AwakenerChip
-                key={member}
-                name={member}
-                rosterMap={rosterMap}
-                teamAvatars={teamAvatars}
-              />
-            ))}
+          <div className="flex-1 min-w-[260px]">
+            <EndgameSquadStrip
+              members={toSquadMembers(challenge.latest_team)}
+              columns={4}
+              compact
+            />
           </div>
           {challenge.keeper_skill && (
             <div className="inline-flex items-center gap-1.5 rounded bg-[var(--bg-elevated)]/85 px-2 py-0.5 text-[10.5px] text-[var(--text-muted)]">
@@ -1562,12 +1755,14 @@ function ChronicleCareerSection({ profile }: { profile: MorimensProfile }) {
 
 export function MorimensProfileView({
   notes,
+  accountConnected = null,
   syncing,
   onConnectUid,
   onDisconnect,
   onRefresh,
 }: {
   notes: MorimensNotesResponse | null;
+  accountConnected?: boolean | null;
   syncing: boolean;
   onConnectUid: (uid: string) => Promise<void>;
   onDisconnect: () => Promise<void>;
@@ -1581,7 +1776,9 @@ export function MorimensProfileView({
   const [expandedChallengeId, setExpandedChallengeId] = useState<string | null>(null);
 
   const profile = notes?.profile ?? null;
-  const connected = Boolean(notes?.connected);
+  const connected = accountConnected === true || Boolean(notes?.connected);
+  const showDisconnectedLinker =
+    editingUid || (accountConnected === false && !connected && !syncing);
 
   const handleLink = async () => {
     const trimmed = uidInput.trim();
@@ -1649,7 +1846,7 @@ export function MorimensProfileView({
   return (
     <div className="mt-4 space-y-5 pb-6">
       {/* Inline UID Linker when disconnected or switching UID */}
-      {(!connected || editingUid) && (
+      {showDisconnectedLinker && (
         <section className="surface-card-lifted rounded-xl p-5">
           <div className="flex items-start justify-between gap-3">
             <div>

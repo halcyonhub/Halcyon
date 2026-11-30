@@ -361,6 +361,13 @@ interface OverviewViewProps {
   updates: BotUpdateInfo[] | null;
   history: RunHistoryResponse;
   schedule: ScheduleInfo | null;
+  accountConnected?: {
+    hoyolab: boolean | null;
+    endfield: boolean | null;
+    arknights: boolean | null;
+    nikke: boolean | null;
+    morimens: boolean | null;
+  };
   hoyolabNotes: HoyolabNotesResponse | null;
   hoyolabCheckin?: HoyolabCheckinStatus | null;
   claimingCheckinGame?: string | null;
@@ -433,6 +440,7 @@ export function OverviewView({
   updates,
   history,
   schedule,
+  accountConnected,
   hoyolabNotes,
   hoyolabCheckin,
   claimingCheckinGame,
@@ -1547,12 +1555,17 @@ export function OverviewView({
           notes={hoyolabNotes}
           endfieldNotes={endfieldNotes}
           arknightsNotes={arknightsNotes}
+          anyAccountConnected={Boolean(
+            accountConnected?.hoyolab === true ||
+              accountConnected?.endfield === true ||
+              accountConnected?.arknights === true
+          )}
           enabledGames={enabledGames}
           syncing={hoyolabSyncing || Boolean(endfieldSyncing) || Boolean(arknightsSyncing)}
           onRefresh={() => {
-            if (hoyolabNotes?.connected) onRefreshHoyolab();
-            if (endfieldNotes?.connected) onRefreshEndfield?.();
-            if (arknightsNotes?.connected) onRefreshArknights?.();
+            if (accountConnected?.hoyolab === true || hoyolabNotes?.connected) onRefreshHoyolab();
+            if (accountConnected?.endfield === true || endfieldNotes?.connected) onRefreshEndfield?.();
+            if (accountConnected?.arknights === true || arknightsNotes?.connected) onRefreshArknights?.();
           }}
           onOpenSettings={onOpenSettings}
           onSelectGame={onSelectGame}
@@ -1606,7 +1619,7 @@ export function OverviewView({
           cols={cols}
           rows={rows}
           config={config}
-          connected={Boolean(hoyolabNotes?.connected)}
+          connected={accountConnected?.hoyolab === true || Boolean(hoyolabNotes?.connected)}
           onOpenSettings={onOpenSettings}
         />
       );
@@ -2543,6 +2556,7 @@ export function OverviewView({
 
 interface GameDetailViewProps {
   gameId: GameId;
+  accountConnected?: boolean | null;
   scan: EnvironmentScan | null;
   history: RunHistoryResponse;
   hoyolabNotes: HoyolabNotesResponse | null;
@@ -2600,6 +2614,7 @@ interface GameDetailViewProps {
 
 export function GameDetailView({
   gameId,
+  accountConnected = null,
   scan,
   history,
   hoyolabNotes,
@@ -2763,7 +2778,7 @@ export function GameDetailView({
     };
   }, [gameId, activeTab]);
 
-  const notesConnected =
+  const rawNotesConnected =
     gameId === "Endfield"
       ? Boolean(endfieldNotes?.connected)
       : gameId === "Nikke"
@@ -2773,6 +2788,7 @@ export function GameDetailView({
       : gameId === "Arknights"
       ? Boolean(arknightsNotes?.connected)
       : Boolean(hoyolabNotes?.connected);
+  const notesConnected = accountConnected === true || rawNotesConnected;
   const notesSyncing =
     gameId === "Endfield"
       ? Boolean(endfieldSyncing)
@@ -2783,6 +2799,11 @@ export function GameDetailView({
       : gameId === "Arknights"
       ? Boolean(arknightsSyncing)
       : hoyolabSyncing;
+  const showConnectBanner =
+    accountConnected === false &&
+    !rawNotesConnected &&
+    !notesSyncing &&
+    !meta.launcherOnly;
   const handleRefreshNotes =
     gameId === "Endfield"
       ? () => onRefreshEndfield?.()
@@ -3189,6 +3210,7 @@ export function GameDetailView({
         <ProfileTabPanel tabKey="morimens-overview" direction={tabDirection}>
           <MorimensProfileView
             notes={morimensProfile ?? null}
+            accountConnected={accountConnected}
             syncing={Boolean(morimensSyncing)}
             onConnectUid={async (uid) => {
               if (onConnectMorimens) await onConnectMorimens(uid);
@@ -3201,7 +3223,7 @@ export function GameDetailView({
         </ProfileTabPanel>
       ) : (
         <ProfileTabPanel tabKey={`${gameId}-overview`} direction={tabDirection}>
-          {!notesConnected && !meta.launcherOnly && (
+          {showConnectBanner && (
             <GameOverviewConnectBanner
               gameId={gameId}
               onDirectConnect={

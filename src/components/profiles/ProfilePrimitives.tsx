@@ -1,8 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import {
   AlertCircle,
   Check,
   ChevronDown,
+  Clock,
   Copy,
   RefreshCw,
   Settings,
@@ -20,6 +28,71 @@ export interface AccentPalette {
   cssVar: string;
   bright: string;
   label: string;
+}
+
+/**
+ * Cohesive selected-card treatment that sits cleanly on the card's outer border
+ * (never occluded by full-bleed portraits or clashing with top status bars).
+ */
+export function getSelectedCardStyle(
+  accentColor: string,
+  options?: {
+    elevateBackground?: boolean;
+    topTint?: boolean;
+    subtle?: boolean;
+  }
+): CSSProperties {
+  const elevateBg = options?.elevateBackground !== false;
+  const subtle = Boolean(options?.subtle);
+  const style: CSSProperties = {
+    borderColor: subtle
+      ? `color-mix(in srgb, ${accentColor} 64%, transparent)`
+      : `color-mix(in srgb, ${accentColor} 78%, transparent)`,
+    boxShadow: subtle
+      ? `0 0 0 1px color-mix(in srgb, ${accentColor} 28%, transparent), 0 4px 14px -8px color-mix(in srgb, ${accentColor} 24%, transparent)`
+      : `0 0 0 1px color-mix(in srgb, ${accentColor} 32%, transparent), 0 8px 20px -10px color-mix(in srgb, ${accentColor} 28%, transparent)`,
+  };
+  if (elevateBg) {
+    style.backgroundColor = "var(--bg-elevated)";
+  }
+  if (options?.topTint) {
+    style.backgroundImage = `linear-gradient(to bottom, color-mix(in srgb, ${accentColor} 8%, transparent), transparent 46%)`;
+  }
+  return style;
+}
+
+/**
+ * Wires per-card `--card-accent` for tactile CSS hover states on clickable
+ * `.surface-card` buttons, and layers `getSelectedCardStyle` when selected.
+ */
+export function getInteractiveCardStyle(
+  accentColor: string,
+  isSelected: boolean,
+  options?: {
+    elevateBackground?: boolean;
+    topTint?: boolean;
+    subtle?: boolean;
+  }
+): CSSProperties {
+  const base = {
+    "--card-accent": accentColor,
+  } as CSSProperties;
+  if (!isSelected) return base;
+  return {
+    ...base,
+    ...getSelectedCardStyle(accentColor, options),
+  };
+}
+
+export function getDistinctSubtitle(
+  title?: string | null,
+  subtitle?: string | null
+): string | null {
+  const s = (subtitle ?? "").trim();
+  if (!s) return null;
+  const t = (title ?? "").trim();
+  if (t && s.toLowerCase() === t.toLowerCase()) return null;
+  return s;
 }
 
 export function getGenshinElementPalette(el: string): AccentPalette {
@@ -71,19 +144,121 @@ export function getNikkeManufacturerPalette(m: string): AccentPalette {
   return { cssVar: "var(--nikke-accent)", bright: "#e07589", label: m || "Ark" };
 }
 
+export type EndgameCountdownTier = "calm" | "soon" | "imminent" | "critical";
+
 export function formatEndgameCountdown(endUnix: number): {
   label: string;
   urgent: boolean;
+  tier: EndgameCountdownTier;
+  secondsLeft: number;
 } {
-  if (!endUnix || endUnix <= 0) return { label: "Active cycle", urgent: false };
+  if (!endUnix || endUnix <= 0) {
+    return { label: "Active cycle", urgent: false, tier: "calm", secondsLeft: -1 };
+  }
   const diff = Math.max(0, endUnix - Math.floor(Date.now() / 1000));
-  if (diff <= 0) return { label: "Resetting", urgent: true };
+  if (diff <= 0) {
+    return { label: "Resetting", urgent: true, tier: "critical", secondsLeft: 0 };
+  }
   const days = Math.floor(diff / 86400);
   const hrs = Math.floor((diff % 86400) / 3600);
   const mins = Math.floor((diff % 3600) / 60);
-  if (days > 0) return { label: `Resets in ${days}d ${hrs}h`, urgent: days < 2 };
-  if (hrs > 0) return { label: `Resets in ${hrs}h ${mins}m`, urgent: true };
-  return { label: `Resets in ${mins}m`, urgent: true };
+  const tier: EndgameCountdownTier =
+    diff <= 6 * 3600
+      ? "critical"
+      : diff <= 24 * 3600
+      ? "imminent"
+      : diff <= 72 * 3600
+      ? "soon"
+      : "calm";
+  const urgent = tier !== "calm";
+  if (days > 0) {
+    return { label: `Resets in ${days}d ${hrs}h`, urgent, tier, secondsLeft: diff };
+  }
+  if (hrs > 0) {
+    return { label: `Resets in ${hrs}h ${mins}m`, urgent: true, tier, secondsLeft: diff };
+  }
+  return { label: `Resets in ${Math.max(1, mins)}m`, urgent: true, tier, secondsLeft: diff };
+}
+
+export function EndgameResetPill({
+  label,
+  tier,
+  cleared = false,
+  expanded = false,
+}: {
+  label: string;
+  tier: EndgameCountdownTier;
+  cleared?: boolean;
+  expanded?: boolean;
+}) {
+  if (tier === "critical") {
+    const toneColor = cleared ? "var(--tone-warning)" : "var(--tone-error)";
+    return (
+      <span
+        className="tabular-nums-ui inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-0.5 text-[10.5px] font-semibold"
+        style={{
+          color: toneColor,
+          backgroundColor: `color-mix(in srgb, ${toneColor} 16%, transparent)`,
+          boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${toneColor} 34%, transparent)`,
+        }}
+      >
+        <span
+          aria-hidden="true"
+          className="h-1.5 w-1.5 rounded-full animate-pulse"
+          style={{ backgroundColor: toneColor }}
+        />
+        <span>{label}</span>
+      </span>
+    );
+  }
+
+  if (tier === "imminent") {
+    const toneColor = "var(--tone-warning)";
+    return (
+      <span
+        className="tabular-nums-ui inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-medium"
+        style={{
+          color: toneColor,
+          backgroundColor: cleared
+            ? `color-mix(in srgb, ${toneColor} 11%, transparent)`
+            : `color-mix(in srgb, ${toneColor} 16%, transparent)`,
+          boxShadow: cleared
+            ? `inset 0 0 0 1px color-mix(in srgb, ${toneColor} 24%, transparent)`
+            : `inset 0 0 0 1px color-mix(in srgb, ${toneColor} 34%, transparent)`,
+        }}
+      >
+        <Clock aria-hidden="true" className="h-2.5 w-2.5 shrink-0" />
+        <span>{label}</span>
+      </span>
+    );
+  }
+
+  if (tier === "soon" && !cleared) {
+    return (
+      <span
+        className="tabular-nums-ui inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-warning)]"
+        style={{
+          backgroundColor: "color-mix(in srgb, var(--tone-warning) 11%, transparent)",
+        }}
+      >
+        <Clock aria-hidden="true" className="h-2.5 w-2.5 shrink-0 opacity-85" />
+        <span>{label}</span>
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className={cn(
+        "tabular-nums-ui shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-medium",
+        expanded
+          ? "bg-[var(--bg-recessed)] text-[var(--text-secondary)]"
+          : "bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+      )}
+    >
+      {label}
+    </span>
+  );
 }
 
 export async function openProfileExternal(url: string) {
@@ -770,13 +945,24 @@ export function InspectorDrawer({
     const reduceMotion =
       document.documentElement.dataset.reduceMotion === "true" ||
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const rect = drawerRef.current.getBoundingClientRect();
-    if (rect.top < 60 || rect.bottom > window.innerHeight - 20) {
-      drawerRef.current.scrollIntoView({
-        behavior: reduceMotion ? "auto" : "smooth",
-        block: "nearest",
-      });
-    }
+    const scrollIntoViewIfNeeded = () => {
+      const el = drawerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.top < 60 || rect.bottom > window.innerHeight - 24) {
+        el.scrollIntoView({
+          behavior: reduceMotion ? "auto" : "smooth",
+          block: "nearest",
+        });
+      }
+    };
+    // Run once immediately and once after the collapsible-grid expansion opens height
+    const raf = window.requestAnimationFrame(scrollIntoViewIfNeeded);
+    const timer = window.setTimeout(scrollIntoViewIfNeeded, 210);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
   }, [open, title]);
 
   return (
@@ -815,9 +1001,9 @@ export function InspectorDrawer({
                   </span>
                   {badge}
                 </div>
-                {subtitle && (
+                {getDistinctSubtitle(title, subtitle) && (
                   <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)] truncate">
-                    {subtitle}
+                    {getDistinctSubtitle(title, subtitle)}
                   </div>
                 )}
               </div>
@@ -895,7 +1081,7 @@ export function EndgameCycleGrid({
     <div className={cn("grid gap-3 items-stretch", colsClass)}>
       {items.map((item) => {
         const timer = item.isPrevious
-          ? { label: formatPastEndDate(item.endTime), urgent: false }
+          ? { label: formatPastEndDate(item.endTime), urgent: false, tier: "calm" as const, secondsLeft: -1 }
           : formatEndgameCountdown(item.endTime);
         const expanded = expandedId === item.id;
         const hasBar = item.maxProgress > 0;
@@ -903,24 +1089,22 @@ export function EndgameCycleGrid({
           ? Math.min(100, Math.round((item.progress / item.maxProgress) * 100))
           : 0;
         const barColor = item.cleared ? "var(--tone-success)" : item.accentColor;
+        const subtitle = getDistinctSubtitle(item.name, item.subtitle);
 
         return (
           <div
             key={item.id}
             style={
               expanded
-                ? { boxShadow: `inset 0 0 0 1px ${item.accentColor}` }
+                ? getSelectedCardStyle(barColor, { topTint: true })
                 : undefined
             }
-            className={cn(
-              "surface-card flex flex-col overflow-hidden rounded-xl transition-[border-color,background-color,box-shadow] duration-150",
-              expanded ? "bg-[var(--bg-elevated)]" : ""
-            )}
+            className="surface-card flex flex-col overflow-hidden rounded-xl transition-[border-color,background-color,box-shadow] duration-150"
           >
             <span
               aria-hidden="true"
-              className="h-[2px] w-full shrink-0"
-              style={{ backgroundColor: barColor, opacity: expanded ? 1 : 0.72 }}
+              className="h-[2px] w-full shrink-0 transition-opacity duration-150"
+              style={{ backgroundColor: barColor, opacity: expanded ? 0.95 : 0.72 }}
             />
             <div className="flex flex-col gap-3 p-4">
               <div className="flex flex-wrap items-start justify-between gap-2">
@@ -928,20 +1112,18 @@ export function EndgameCycleGrid({
                   <div className="text-[13.5px] font-medium text-[var(--text-primary)] truncate">
                     {item.name}
                   </div>
-                  <div className="mt-0.5 text-[11px] text-[var(--text-muted)] truncate">
-                    {item.subtitle}
-                  </div>
-                </div>
-                <span
-                  className={cn(
-                    "tabular-nums-ui shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-medium",
-                    timer.urgent && !item.cleared
-                      ? "bg-[var(--tone-warning)]/14 text-[var(--tone-warning)]"
-                      : "bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+                  {subtitle && (
+                    <div className="mt-0.5 text-[11px] text-[var(--text-muted)] truncate">
+                      {subtitle}
+                    </div>
                   )}
-                >
-                  {timer.label}
-                </span>
+                </div>
+                <EndgameResetPill
+                  label={timer.label}
+                  tier={timer.tier}
+                  cleared={item.cleared}
+                  expanded={expanded}
+                />
               </div>
 
               <div className="space-y-2">
@@ -965,7 +1147,10 @@ export function EndgameCycleGrid({
                     aria-valuenow={item.progress}
                     aria-valuemin={0}
                     aria-valuemax={item.maxProgress}
-                    className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]"
+                    className={cn(
+                      "h-1 w-full overflow-hidden rounded-full",
+                      expanded ? "bg-[var(--bg-recessed)]" : "bg-[var(--bg-elevated)]"
+                    )}
                   >
                     <div
                       className="h-full rounded-full transition-[width] duration-300 ease-[var(--ease-out)]"
@@ -981,11 +1166,17 @@ export function EndgameCycleGrid({
                 type="button"
                 aria-expanded={expanded}
                 onClick={() => onToggle(item.id)}
-                className="btn-press mt-auto flex w-full items-center justify-between border-t border-[var(--border-hairline)] px-4 py-2 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className={cn(
+                  "btn-press mt-auto flex w-full items-center justify-between border-t border-[var(--border-hairline)] px-4 py-2 text-[11px] transition-colors",
+                  expanded
+                    ? "bg-[var(--bg-hover)]/65 font-medium text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                )}
               >
                 <span>{item.detailsLabel || "View clear log"}</span>
                 <ChevronDown
                   aria-hidden="true"
+                  style={expanded ? { color: barColor } : undefined}
                   className={cn(
                     "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
                     expanded ? "rotate-180" : ""
@@ -1057,6 +1248,205 @@ export function EndgameClearDrawer({
           <div>{children}</div>
         </div>
       </div>
+    </div>
+  );
+}
+
+export interface EndgameSquadMember {
+  id?: string | number;
+  name: string;
+  iconUrl?: string | null;
+  badge?: string | null;
+  accentColor?: string | null;
+  rarity?: number | null;
+}
+
+export function EndgameSquadStrip({
+  members,
+  companion,
+  columns = 4,
+  compact = false,
+  layout = "tile",
+}: {
+  members: EndgameSquadMember[];
+  companion?: { iconUrl: string; label?: string } | null;
+  columns?: 2 | 3 | 4;
+  compact?: boolean;
+  layout?: "tile" | "row";
+}) {
+  if (members.length === 0 && !companion) return null;
+
+  if (layout === "row") {
+    return (
+      <div className="grid grid-cols-2 gap-1.5">
+        {members.map((m, idx) => {
+          const rarityFallback =
+            m.rarity && m.rarity >= 5
+              ? "#d6b46a"
+              : m.rarity === 4
+              ? "#9c8ac7"
+              : "var(--border-strong)";
+          const accent = m.accentColor || rarityFallback;
+          const displayName = m.name || "—";
+
+          return (
+            <div
+              key={`${m.id ?? displayName}-${idx}`}
+              title={displayName}
+              className="flex min-w-0 items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)]/90 p-1.5"
+            >
+              <div
+                className="relative h-9 w-9 shrink-0 overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[#131215]"
+                style={{
+                  background: `radial-gradient(circle at 50% 85%, color-mix(in srgb, ${accent} 22%, transparent), #131215 72%)`,
+                }}
+              >
+                <SafeIcon
+                  src={m.iconUrl || null}
+                  alt={displayName}
+                  fallbackText={displayName.trim().charAt(0)}
+                  fit="cover"
+                  className="h-full w-full object-top"
+                />
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-0 bottom-0 h-[2px]"
+                  style={{ backgroundColor: accent, opacity: 0.9 }}
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[11.5px] font-medium leading-tight text-[var(--text-primary)]">
+                  {displayName}
+                </div>
+                {m.badge && (
+                  <div
+                    className="tabular-nums-ui mt-0.5 text-[10px] font-semibold leading-none"
+                    style={{ color: accent }}
+                  >
+                    {m.badge}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+
+        {companion && (
+          <div
+            title={companion.label || "Bangboo"}
+            className="flex min-w-0 items-center gap-2 rounded-lg border border-dashed border-[var(--border-hairline)] bg-[var(--bg-recessed)]/65 p-1.5"
+          >
+            <div className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--bg-icon-well)] p-1">
+              <SafeIcon
+                src={companion.iconUrl}
+                alt={companion.label || "Bangboo"}
+                fit="contain"
+                className="h-full w-full"
+              />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[11px] font-medium leading-tight text-[var(--text-secondary)]">
+                {companion.label || "Bangboo"}
+              </div>
+              <div className="mt-0.5 text-[9.5px] text-[var(--text-muted)]">
+                Companion
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const totalSlots = members.length + (companion ? 1 : 0);
+  const gridCols =
+    columns === 2
+      ? "grid-cols-2"
+      : columns === 3 && totalSlots <= 3
+      ? "grid-cols-3"
+      : "grid-cols-2 sm:grid-cols-4";
+
+  return (
+    <div className={cn("grid gap-2", gridCols)}>
+      {members.map((m, idx) => {
+        const rarityFallback =
+          m.rarity && m.rarity >= 5
+            ? "#d6b46a"
+            : m.rarity === 4
+            ? "#9c8ac7"
+            : "var(--border-strong)";
+        const accent = m.accentColor || rarityFallback;
+        const displayName = m.name || "—";
+
+        return (
+          <div
+            key={`${m.id ?? displayName}-${idx}`}
+            title={displayName}
+            className={cn(
+              "flex min-w-0 flex-col items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)]/85",
+              compact ? "px-1.5 py-1.5" : "px-2 py-2"
+            )}
+          >
+            <div
+              className={cn(
+                "relative overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[#131215]",
+                compact ? "h-11 w-11" : "h-12 w-12"
+              )}
+              style={{
+                background: `radial-gradient(circle at 50% 85%, color-mix(in srgb, ${accent} 22%, transparent), #131215 72%)`,
+              }}
+            >
+              <SafeIcon
+                src={m.iconUrl || null}
+                alt={displayName}
+                fallbackText={displayName.trim().charAt(0)}
+                fit="cover"
+                className="h-full w-full object-top"
+              />
+              {m.badge && (
+                <span className="tabular-nums-ui absolute right-0.5 top-0.5 rounded-[4px] bg-[#131215]/84 px-1 py-[0.5px] text-[9px] font-semibold leading-tight text-[#ece7df] ring-1 ring-white/10">
+                  {m.badge}
+                </span>
+              )}
+              <span
+                aria-hidden="true"
+                className="absolute inset-x-0 bottom-0 h-[2px]"
+                style={{ backgroundColor: accent, opacity: 0.9 }}
+              />
+            </div>
+            <span className="mt-1.5 w-full truncate text-center text-[11px] font-medium leading-[1.2] text-[var(--text-secondary)]">
+              {displayName}
+            </span>
+          </div>
+        );
+      })}
+
+      {companion && (
+        <div
+          title={companion.label || "Bangboo"}
+          className={cn(
+            "flex min-w-0 flex-col items-center rounded-lg border border-dashed border-[var(--border-hairline)] bg-[var(--bg-recessed)]/65",
+            compact ? "px-1.5 py-1.5" : "px-2 py-2"
+          )}
+        >
+          <div
+            className={cn(
+              "relative flex items-center justify-center overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-icon-well)] p-1",
+              compact ? "h-11 w-11" : "h-12 w-12"
+            )}
+          >
+            <SafeIcon
+              src={companion.iconUrl}
+              alt={companion.label || "Bangboo"}
+              fit="contain"
+              className="h-full w-full"
+            />
+          </div>
+          <span className="mt-1.5 w-full text-center text-[10.5px] font-medium leading-[1.2] text-[var(--text-muted)] truncate">
+            {companion.label || "Bangboo"}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

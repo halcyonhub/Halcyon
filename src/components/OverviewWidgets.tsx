@@ -42,6 +42,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { DitherTexture } from "./DitherTexture";
+import { GameEnergyIcon } from "./GameEnergyIcon";
 import { SegmentedControl } from "./SegmentedControl";
 import { ThinkingOrb } from "./ThinkingOrb";
 import {
@@ -432,7 +433,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
       "History feed of your latest daily & routine executions with instant log access.",
     category: "Automation",
     defaultW: 6,
-    defaultH: 2,
+    defaultH: 1,
     minW: 3,
     maxW: 6,
     minH: 1,
@@ -551,7 +552,7 @@ export const DEFAULT_OVERVIEW_WIDGETS: OverviewWidgetInstance[] = [
   { id: "quick_routines", x: 0, y: 1, w: 3, h: 1 },
   { id: "reset_countdowns", x: 3, y: 1, w: 3, h: 1 },
   { id: "captures", x: 0, y: 2, w: 6, h: 1 },
-  { id: "recent_runs", x: 0, y: 3, w: 6, h: 2 },
+  { id: "recent_runs", x: 0, y: 3, w: 6, h: 1 },
 ];
 
 export function widgetIcon(
@@ -813,6 +814,7 @@ export interface StaminaTrackerWidgetProps
   notes: HoyolabNotesResponse | null;
   endfieldNotes?: EndfieldNotesResponse | null;
   arknightsNotes?: ArknightsNotesResponse | null;
+  anyAccountConnected?: boolean;
   enabledGames?: GameId[];
   syncing: boolean;
   onRefresh: () => void;
@@ -827,6 +829,7 @@ export function StaminaTrackerWidget({
   notes,
   endfieldNotes,
   arknightsNotes,
+  anyAccountConnected,
   enabledGames,
   syncing,
   onRefresh,
@@ -850,7 +853,10 @@ export function StaminaTrackerWidget({
   ]);
 
   const anyConnected = Boolean(
-    notes?.connected || endfieldNotes?.connected || arknightsNotes?.connected
+    anyAccountConnected ||
+      notes?.connected ||
+      endfieldNotes?.connected ||
+      arknightsNotes?.connected
   );
 
   // Live 1-minute client-side tick decrementing remaining ETA seconds cleanly
@@ -1016,8 +1022,12 @@ export function StaminaTrackerWidget({
         />
       ) : entries.length === 0 ? (
         <WidgetCalmState
-          title="No stamina sources active"
-          subtitle="Enable a linked game or refresh notes to see recovery timers."
+          title={syncing ? "Syncing live notes…" : "No stamina sources active"}
+          subtitle={
+            syncing
+              ? "Fetching Resin, Power, and Sanity timers from your linked accounts."
+              : "Enable a linked game or refresh notes to see recovery timers."
+          }
         />
       ) : (
         <div
@@ -1041,9 +1051,11 @@ export function StaminaTrackerWidget({
               <>
                 <div className="flex items-center justify-between gap-2 text-[11.5px]">
                   <span className="flex items-center gap-1.5 font-medium text-[var(--text-primary)] min-w-0">
-                    <span
-                      className="h-1.5 w-1.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: meta.accent }}
+                    <GameEnergyIcon
+                      gameId={r.id}
+                      title={r.label}
+                      className="h-3.5 w-3.5 shrink-0"
+                      style={{ color: meta.accent }}
                     />
                     <span className="truncate">{meta.shortName}</span>
                     {showExtras && (
@@ -2752,24 +2764,34 @@ export function DailyCheckinsWidget({
 export function formatEndgameResetCountdown(endTimeSec: number): {
   label: string;
   urgent: boolean;
+  tier: "calm" | "soon" | "imminent" | "critical";
 } {
   if (!endTimeSec || endTimeSec <= 0) {
-    return { label: "—", urgent: false };
+    return { label: "—", urgent: false, tier: "calm" };
   }
   const diffSec = endTimeSec - Math.floor(Date.now() / 1000);
   if (diffSec <= 0) {
-    return { label: "Resetting", urgent: true };
+    return { label: "Resetting", urgent: true, tier: "critical" };
   }
+  const tier: "calm" | "soon" | "imminent" | "critical" =
+    diffSec <= 6 * 3600
+      ? "critical"
+      : diffSec <= 24 * 3600
+      ? "imminent"
+      : diffSec <= 72 * 3600
+      ? "soon"
+      : "calm";
+  const urgent = tier !== "calm";
   const days = Math.floor(diffSec / 86400);
   const hours = Math.floor((diffSec % 86400) / 3600);
   const mins = Math.floor((diffSec % 3600) / 60);
   if (days > 0) {
-    return { label: `${days}d ${hours}h left`, urgent: days < 2 };
+    return { label: `${days}d ${hours}h left`, urgent, tier };
   }
   if (hours > 0) {
-    return { label: `${hours}h ${mins}m left`, urgent: true };
+    return { label: `${hours}h ${mins}m left`, urgent: true, tier };
   }
-  return { label: `${mins}m left`, urgent: true };
+  return { label: `${Math.max(1, mins)}m left`, urgent: true, tier };
 }
 
 function arknightsResetUtcOffset(serverName?: string | null): number {
@@ -3046,7 +3068,15 @@ export function EndgameTrackerWidget({
                     <span
                       className={cn(
                         "tabular-nums-ui shrink-0",
-                        !mode.cleared && reset.urgent
+                        reset.tier === "critical"
+                          ? mode.cleared
+                            ? "text-[var(--tone-warning)]/85 font-medium"
+                            : "text-[var(--tone-error)] font-semibold"
+                          : reset.tier === "imminent"
+                          ? mode.cleared
+                            ? "text-[var(--tone-warning)]/85 font-medium"
+                            : "text-[var(--tone-warning)] font-medium"
+                          : reset.tier === "soon" && !mode.cleared
                           ? "text-[var(--tone-warning)]"
                           : "text-[var(--text-subtle)]"
                       )}

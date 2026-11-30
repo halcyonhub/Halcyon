@@ -28,6 +28,8 @@ import {
   ProgressionPips,
   SafeIcon,
   getArknightsRarityPalette,
+  getInteractiveCardStyle,
+  getSelectedCardStyle,
   useTabDirection,
 } from "./ProfilePrimitives";
 
@@ -73,6 +75,283 @@ function depotRarityAccent(rarity: number): string {
   if (rarity === 4) return "var(--ak-5star)";
   if (rarity === 3) return "var(--ak-4star)";
   return "var(--border-strong)";
+}
+
+function getIsThemeAccent(themeId: string, name: string): string {
+  const id = themeId.toLowerCase();
+  const label = name.toLowerCase();
+  if (id === "rogue_1" || label.includes("is#2") || label.includes("phantom")) {
+    return "#cf7474";
+  }
+  if (id === "rogue_2" || label.includes("is#3") || label.includes("mizuki")) {
+    return "#6fa6c7";
+  }
+  if (
+    id === "rogue_3" ||
+    label.includes("is#4") ||
+    label.includes("sami") ||
+    label.includes("expeditioner")
+  ) {
+    return "#8eb7cf";
+  }
+  if (id === "rogue_4" || label.includes("is#5") || label.includes("sarkaz")) {
+    return "#d69462";
+  }
+  if (id === "rogue_5" || label.includes("is#6") || label.includes("sui")) {
+    return "#7ab896";
+  }
+  return "var(--ak-prts)";
+}
+
+const IS_THEME_BANNERS: Record<string, string> = {
+  rogue_1:
+    "https://arknights.wiki.gg/images/CN_Phantom_%26_Crimson_Solitaire_banner.png?4e0c36",
+  rogue_2:
+    "https://arknights.wiki.gg/images/CN_Mizuki_%26_Caerula_Arbor_banner.png?ba23dd",
+  rogue_3:
+    "https://arknights.wiki.gg/images/CN_Expeditioner%27s_Joklumarkar_banner.png?e087f9",
+  rogue_4:
+    "https://arknights.wiki.gg/images/CN_Sarkaz%27s_Furnaceside_Fables_banner.png?2d3dd6",
+  rogue_5:
+    "https://arknights.wiki.gg/images/CN_Sui%27s_Garden_of_Grotesqueries_banner.png?398035",
+};
+
+function getIsThemeBanner(themeId: string, name: string): string | null {
+  const id = themeId.toLowerCase();
+  if (IS_THEME_BANNERS[id]) return IS_THEME_BANNERS[id];
+  const label = name.toLowerCase();
+  if (label.includes("is#6") || label.includes("sui")) {
+    return IS_THEME_BANNERS.rogue_5;
+  }
+  if (label.includes("is#5") || label.includes("sarkaz")) {
+    return IS_THEME_BANNERS.rogue_4;
+  }
+  if (
+    label.includes("is#4") ||
+    label.includes("sami") ||
+    label.includes("expeditioner") ||
+    label.includes("joklumarkar")
+  ) {
+    return IS_THEME_BANNERS.rogue_3;
+  }
+  if (label.includes("is#3") || label.includes("mizuki")) {
+    return IS_THEME_BANNERS.rogue_2;
+  }
+  if (label.includes("is#2") || label.includes("phantom")) {
+    return IS_THEME_BANNERS.rogue_1;
+  }
+  return null;
+}
+
+function getIsThemeOrder(themeId: string, name: string): number {
+  const id = themeId.toLowerCase();
+  const rogueMatch = id.match(/^rogue_(\d+)$/);
+  if (rogueMatch) return Number(rogueMatch[1]) + 1;
+  const codeMatch = name.match(/IS#(\d+)/i);
+  if (codeMatch) return Number(codeMatch[1]);
+  return 0;
+}
+
+function splitIsThemeName(name: string): { code: string | null; title: string } {
+  const match = name.trim().match(/^(IS#\d+)\s+(.+)$/i);
+  if (match) {
+    return { code: match[1].toUpperCase(), title: match[2].trim() };
+  }
+  return { code: null, title: name.trim() };
+}
+
+type ArknightsIsTheme = ArknightsProfile["integrated_strategies"][number];
+
+function IsBannerCard({
+  theme,
+  featured = false,
+}: {
+  theme: ArknightsIsTheme;
+  featured?: boolean;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const accent = getIsThemeAccent(theme.theme_id, theme.name);
+  const bannerUrl = getIsThemeBanner(theme.theme_id, theme.name);
+  const { code, title } = splitIsThemeName(theme.name);
+  const endings = Math.max(0, theme.endings_unlocked);
+  const litPips = Math.min(4, endings);
+
+  const endingsDisplay = (
+    <span
+      className="tabular-nums-ui inline-flex items-center gap-2"
+      title={`${endings} ending${endings === 1 ? "" : "s"} unlocked`}
+    >
+      <span aria-hidden="true" className="inline-flex items-center gap-1.5">
+        {Array.from({ length: 4 }).map((_, idx) => {
+          const lit = idx < litPips;
+          return (
+            <span
+              key={idx}
+              className="inline-block h-[6px] w-[6px] rotate-45 rounded-[1px]"
+              style={
+                lit
+                  ? {
+                      backgroundColor: accent,
+                      boxShadow: `0 0 8px color-mix(in srgb, ${accent} 78%, transparent)`,
+                    }
+                  : {
+                      border: "1px solid var(--border-strong)",
+                      backgroundColor: "transparent",
+                    }
+              }
+            />
+          );
+        })}
+      </span>
+      <span
+        className={
+          endings > 0
+            ? "font-medium text-[var(--text-primary)]"
+            : "text-[var(--text-muted)]"
+        }
+      >
+        {endings > 0
+          ? `${endings} ${endings === 1 ? "ending" : "endings"}`
+          : "—"}
+      </span>
+    </span>
+  );
+
+  if (featured) {
+    return (
+      <div className="surface-card group relative overflow-hidden rounded-xl">
+        <span
+          aria-hidden="true"
+          className="block h-[2px] w-full"
+          style={{ backgroundColor: accent }}
+        />
+        <div className="grid grid-cols-1 lg:grid-cols-12">
+          {/* Unobstructed native 1560x500 banner art (zero vertical crop, zero text collision) */}
+          <div
+            className="relative lg:col-span-8 aspect-[1560/500] overflow-hidden bg-[#131215] border-b lg:border-b-0 lg:border-r border-[var(--border-hairline)]"
+            style={{
+              background: `radial-gradient(360px 160px at 78% 50%, color-mix(in srgb, ${accent} 20%, transparent), #131215 74%)`,
+            }}
+          >
+            {bannerUrl && !imgFailed && (
+              <img
+                src={bannerUrl}
+                alt={theme.name}
+                loading="lazy"
+                decoding="async"
+                referrerPolicy="no-referrer"
+                onError={() => setImgFailed(true)}
+                className="h-full w-full object-cover object-center transition-transform duration-300 ease-out group-hover:scale-[1.02]"
+              />
+            )}
+          </div>
+
+          {/* Matte Rhodes Island telemetry bay */}
+          <div className="lg:col-span-4 flex flex-col justify-between gap-3 bg-[var(--bg-surface)] p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className="font-mono-tech shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-semibold tracking-wide"
+                style={{
+                  color: accent,
+                  backgroundColor: `color-mix(in srgb, ${accent} 14%, transparent)`,
+                  border: `1px solid color-mix(in srgb, ${accent} 38%, transparent)`,
+                }}
+              >
+                {code ?? "IS"}
+              </span>
+              <span className="font-display tabular-nums-ui text-[20px] font-semibold leading-none text-[var(--text-primary)]">
+                Lv. {theme.reward_level}
+              </span>
+            </div>
+
+            <div
+              title={theme.name}
+              className="font-display text-[18px] font-semibold leading-snug text-[var(--text-primary)]"
+            >
+              {title}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-2.5 text-[11.5px]">
+              <span>
+                <strong className="tabular-nums-ui font-semibold text-[var(--text-primary)]">
+                  {theme.relics_unlocked}
+                </strong>{" "}
+                <span className="text-[var(--text-muted)]">Relics</span>
+              </span>
+              {endingsDisplay}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="surface-card group flex flex-col overflow-hidden rounded-xl">
+      <span
+        aria-hidden="true"
+        className="block h-[2px] w-full shrink-0"
+        style={{ backgroundColor: accent }}
+      />
+
+      {/* Unobstructed native 1560x500 banner art */}
+      <div
+        className="relative aspect-[1560/500] w-full overflow-hidden bg-[#131215]"
+        style={{
+          background: `radial-gradient(280px 120px at 78% 50%, color-mix(in srgb, ${accent} 20%, transparent), #131215 74%)`,
+        }}
+      >
+        {bannerUrl && !imgFailed && (
+          <img
+            src={bannerUrl}
+            alt={theme.name}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            onError={() => setImgFailed(true)}
+            className="h-full w-full object-cover object-center transition-transform duration-300 ease-out group-hover:scale-[1.02]"
+          />
+        )}
+      </div>
+
+      {/* Matte telemetry footer below banner */}
+      <div className="flex flex-1 flex-col justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-3">
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <span
+              className="font-mono-tech shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wide"
+              style={{
+                color: accent,
+                backgroundColor: `color-mix(in srgb, ${accent} 14%, transparent)`,
+                border: `1px solid color-mix(in srgb, ${accent} 34%, transparent)`,
+              }}
+            >
+              {code ?? "IS"}
+            </span>
+            <span
+              title={theme.name}
+              className="truncate font-display text-[14.5px] font-semibold text-[var(--text-primary)]"
+            >
+              {title}
+            </span>
+          </div>
+          <span className="font-display tabular-nums-ui shrink-0 text-[15px] font-semibold text-[var(--text-primary)]">
+            Lv. {theme.reward_level}
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-3 text-[11.5px]">
+          <span>
+            <strong className="tabular-nums-ui font-semibold text-[var(--text-primary)]">
+              {theme.relics_unlocked}
+            </strong>{" "}
+            <span className="text-[var(--text-muted)]">Relics</span>
+          </span>
+          {endingsDisplay}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function ArknightsProfileView({
@@ -341,7 +620,13 @@ export function ArknightsProfileView({
       subtitle={
         selectedOp
           ? `${selectedOp.rarity}★ ${selectedOp.profession}${
-              selectedOp.sub_profession ? ` · ${selectedOp.sub_profession}` : ""
+              selectedOp.sub_profession
+                ? ` · ${selectedOp.sub_profession
+                    .split(/[_\s-]+/)
+                    .filter(Boolean)
+                    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+                    .join(" ")}`
+                : ""
             }`
           : undefined
       }
@@ -374,93 +659,196 @@ export function ArknightsProfileView({
       onClose={() => setSelectedInstId(null)}
     >
       {selectedOp && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
-          <div className="lg:col-span-5 p-4 space-y-3">
-            <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-              Service file
+        <div className="flex flex-col lg:flex-row divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
+          {/* Left: Portrait-proportioned Rhodes Island Art Bay (matches 1:2 operator card) */}
+          <div
+            className="w-full lg:w-[164px] shrink-0 relative flex flex-col justify-between overflow-hidden bg-[#131215] min-h-[240px]"
+            style={{
+              background: `radial-gradient(180px 180px at 50% 24%, color-mix(in srgb, ${selectedPal.bright} 18%, transparent), #131215 76%)`,
+            }}
+          >
+            <div
+              aria-hidden="true"
+              className="chrome-dither pointer-events-none absolute inset-0 opacity-25"
+            />
+            <div className="relative flex-1 min-h-[202px] overflow-hidden">
+              <PortraitFrame
+                src={selectedOp.portrait_url || selectedOp.avatar_url}
+                fallbackSrc={selectedOp.avatar_url}
+                alt={selectedOp.name}
+                variant="bust"
+                focalPosition={selectedOp.portrait_url ? "50% 14%" : "50% 50%"}
+                scrim={false}
+                accentColor={selectedPal.bright}
+                className="absolute inset-0 h-full w-full !bg-transparent"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-10 bg-gradient-to-t from-[#131215] via-[#131215]/55 to-transparent"
+              />
             </div>
-            <div className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)] text-[12px]">
-              <div className="flex justify-between gap-2 py-2">
-                <span className="text-[var(--text-muted)]">Promotion</span>
-                <span className="tabular-nums-ui font-medium text-[var(--text-primary)]">
-                  Elite {selectedOp.evolve_phase} (Lv. {selectedOp.level})
-                </span>
-              </div>
-              <div className="flex justify-between gap-2 py-2">
-                <span className="text-[var(--text-muted)]">Trust</span>
-                <span className="tabular-nums-ui font-medium text-[var(--text-primary)]">
+            <div className="relative z-10 border-t border-white/10 bg-[#131215]/92 px-3 py-2 space-y-1.5">
+              <div className="flex items-center justify-between text-[10.5px]">
+                <span className="text-[#9e9890]">Trust</span>
+                <span className="tabular-nums-ui font-semibold text-[#ece7df]">
                   {selectedOp.trust_pct}%
                 </span>
               </div>
-              <div className="flex justify-between gap-2 py-2">
-                <span className="text-[var(--text-muted)]">Base skill level</span>
-                <span className="tabular-nums-ui font-medium text-[var(--text-primary)]">
-                  Lv. {selectedOp.main_skill_lvl}
-                </span>
+              <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
+                <div
+                  className="h-full rounded-full"
+                  style={{
+                    width: `${Math.min(100, Math.round((selectedOp.trust_pct / 200) * 100))}%`,
+                    backgroundColor: selectedPal.bright,
+                  }}
+                />
               </div>
-              {selectedOp.current_equip && (
-                <div className="flex justify-between gap-3 py-2">
-                  <span className="shrink-0 text-[var(--text-muted)]">Module</span>
-                  <span className="text-right font-medium text-[var(--ak-prts)] truncate">
-                    {selectedOp.module_code ? `${selectedOp.module_code} · ` : ""}
-                    {selectedOp.module_name || "Equipped"}
-                    <span className="tabular-nums-ui ml-1 text-[11px] text-[var(--text-secondary)]">
-                      Stg. {selectedOp.equip_level ?? 1}
-                    </span>
-                  </span>
-                </div>
-              )}
-              {selectedOp.skin_name && (
-                <div className="flex justify-between gap-3 py-2">
-                  <span className="shrink-0 text-[var(--text-muted)]">Outfit</span>
-                  <span className="text-right text-[var(--text-primary)] truncate">
-                    {selectedOp.skin_name}
-                    {selectedOp.skin_group && (
-                      <span className="ml-1 text-[11px] text-[var(--text-muted)]">
-                        · {selectedOp.skin_group}
-                      </span>
-                    )}
-                  </span>
-                </div>
-              )}
             </div>
           </div>
 
-          <div className="lg:col-span-7 p-4 space-y-3">
-            <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-              Skill masteries
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {selectedOp.skills.map((sk) => {
-                const isDefault = sk.index - 1 === selectedOp.default_skill_index;
-                return (
-                  <div
-                    key={sk.skill_id}
-                    className={cn(
-                      "rounded-lg p-3 space-y-1",
-                      isDefault
-                        ? "bg-[var(--ak-prts)]/10 ring-1 ring-[var(--ak-prts)]/35"
-                        : "bg-[var(--bg-recessed)]"
-                    )}
-                  >
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="tabular-nums-ui text-[var(--text-muted)]">
-                        Skill {sk.index}
-                      </span>
-                      {isDefault && (
-                        <span className="text-[10px] font-medium text-[var(--ak-prts)]">
-                          Equipped
-                        </span>
+          {/* Right: Skill Masteries + Module Stage + Outfit Bay */}
+          <div className="flex-1 min-w-0 p-4 flex flex-col justify-between gap-4">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                  Skill masteries
+                </span>
+                <span className="tabular-nums-ui text-[11px] text-[var(--text-muted)]">
+                  Base skill Rank {selectedOp.main_skill_lvl}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {selectedOp.skills.map((sk) => {
+                  const isDefault = sk.index - 1 === selectedOp.default_skill_index;
+                  const mastery = sk.specialize_level;
+                  return (
+                    <div
+                      key={sk.skill_id}
+                      className={cn(
+                        "rounded-xl border p-3 space-y-2.5",
+                        isDefault
+                          ? "border-[var(--ak-prts)]/45 bg-[var(--ak-prts)]/8"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-recessed)]"
                       )}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-mono-tech tabular-nums-ui font-medium text-[var(--text-muted)]">
+                          SKILL {sk.index}
+                        </span>
+                        {isDefault && (
+                          <span className="rounded bg-[var(--ak-prts)]/18 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-[var(--ak-prts)]">
+                            Active
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-end justify-between gap-2">
+                        <div
+                          className="font-display tabular-nums-ui text-[18px] font-semibold leading-none"
+                          style={{
+                            color:
+                              mastery >= 3
+                                ? selectedPal.cssVar
+                                : mastery > 0
+                                ? "var(--ak-prts)"
+                                : "var(--text-primary)",
+                          }}
+                        >
+                          {mastery > 0
+                            ? `M${mastery}`
+                            : `Lv. ${selectedOp.main_skill_lvl}`}
+                        </div>
+                        {/* 3-tier visual mastery pips */}
+                        <div className="flex items-center gap-1" aria-label={`Mastery ${mastery} of 3`}>
+                          {[1, 2, 3].map((pip) => {
+                            const lit = mastery >= pip;
+                            return (
+                              <span
+                                key={pip}
+                                aria-hidden="true"
+                                className="h-2 w-2 rotate-45 rounded-[1.5px]"
+                                style={
+                                  lit
+                                    ? {
+                                        backgroundColor:
+                                          mastery >= 3
+                                            ? selectedPal.cssVar
+                                            : "var(--ak-prts)",
+                                      }
+                                    : {
+                                        backgroundColor: "var(--bg-elevated)",
+                                        border: "1px solid var(--border-strong)",
+                                      }
+                                }
+                              />
+                            );
+                          })}
+                        </div>
+                      </div>
                     </div>
-                    <div className="tabular-nums-ui text-[15px] font-semibold text-[var(--text-primary)]">
-                      {sk.specialize_level > 0
-                        ? `M${sk.specialize_level}`
-                        : `Rank ${selectedOp.main_skill_lvl}`}
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Module + Outfit + Promotion Dossier Row */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 border-t border-[var(--border-subtle)] pt-3.5">
+              {/* Operator Module Card */}
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                  <span className="font-medium text-[var(--text-muted)]">Operator module</span>
+                  {selectedOp.current_equip && (
+                    <span className="font-mono-tech tabular-nums-ui font-semibold text-[var(--ak-prts)]">
+                      {selectedOp.module_code || "MOD"} · STG.{selectedOp.equip_level ?? 1}
+                    </span>
+                  )}
+                </div>
+                {selectedOp.current_equip ? (
+                  <>
+                    <div className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                      {selectedOp.module_name || "Equipped module"}
                     </div>
+                    <div className="flex items-center gap-1.5">
+                      {[1, 2, 3].map((stg) => {
+                        const lit = (selectedOp.equip_level ?? 1) >= stg;
+                        return (
+                          <span
+                            key={stg}
+                            className="h-1 flex-1 rounded-full"
+                            style={{
+                              backgroundColor: lit
+                                ? "var(--ak-prts)"
+                                : "var(--bg-elevated)",
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-[12px] text-[var(--text-muted)]">
+                    No module equipped
                   </div>
-                );
-              })}
+                )}
+              </div>
+
+              {/* Outfit & Promotion Card */}
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                  <span className="font-medium text-[var(--text-muted)]">Attire &amp; rank</span>
+                  <span
+                    className="tabular-nums-ui font-semibold"
+                    style={{ color: selectedPal.cssVar }}
+                  >
+                    Elite {selectedOp.evolve_phase} · Lv. {selectedOp.level}
+                  </span>
+                </div>
+                <div className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                  {selectedOp.skin_name || "Default Rhodes Island attire"}
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)] truncate">
+                  {selectedOp.skin_group || `Potential ${selectedOp.potential_rank + 1}/6`}
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -730,7 +1118,7 @@ export function ArknightsProfileView({
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                   {profile.support_units.map((op) => {
                     const pal = getArknightsRarityPalette(op.rarity);
                     const isSelected = selectedInstId === op.inst_id;
@@ -745,78 +1133,94 @@ export function ArknightsProfileView({
                             cur === op.inst_id ? null : op.inst_id
                           )
                         }
-                        style={
-                          isSelected
-                            ? { boxShadow: `inset 0 0 0 1.5px ${pal.cssVar}` }
-                            : undefined
-                        }
-                        className="surface-card btn-press group relative overflow-hidden rounded-xl text-left transition-[border-color,background-color,box-shadow] duration-150 hover:border-[var(--border-strong)]"
+                        style={getInteractiveCardStyle(pal.cssVar, isSelected)}
+                        className="surface-card group relative flex flex-col overflow-hidden rounded-xl text-left"
                       >
-                        <div className="relative flex min-h-[116px] items-stretch">
-                          <div className="relative z-10 flex flex-1 flex-col justify-between p-3.5 max-w-[66%]">
-                            <div className="flex items-center gap-1.5 text-[10.5px]">
-                              <span
-                                className="tabular-nums-ui font-semibold"
-                                style={{ color: pal.cssVar }}
-                              >
-                                E{op.evolve_phase}
-                              </span>
-                              <span className="tabular-nums-ui text-[var(--text-secondary)]">
-                                Lv. {op.level}
-                              </span>
-                              <span className="text-[var(--text-muted)] truncate">
-                                {op.profession}
-                              </span>
-                            </div>
-                            <div className="mt-2">
-                              <div className="font-display text-[17px] font-semibold leading-tight text-[var(--text-primary)] truncate">
+                        <div className="flex flex-1 items-stretch min-h-[144px]">
+                          {/* Dedicated vertical 1:2 portrait frame tailored to Arknights 180×360 half-body portraits */}
+                          <div
+                            className="relative w-[96px] shrink-0 overflow-hidden border-r border-[var(--border-hairline)] bg-[#131215]"
+                            style={{
+                              background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${pal.bright} 16%, transparent), #131215 76%)`,
+                            }}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="absolute inset-x-0 top-0 z-10 h-[2px]"
+                              style={{ backgroundColor: pal.bright }}
+                            />
+                            <PortraitFrame
+                              src={op.portrait_url || op.avatar_url}
+                              fallbackSrc={op.avatar_url}
+                              alt={op.name}
+                              variant="bust"
+                              focalPosition={op.portrait_url ? "50% 10%" : "50% 50%"}
+                              scrim={false}
+                              accentColor={pal.bright}
+                              hoverScale
+                              className="h-full w-full !bg-transparent"
+                            />
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[#131215]/75 to-transparent"
+                            />
+                            <span className="tabular-nums-ui absolute bottom-1.5 left-1.5 z-10 rounded bg-[#131215]/84 px-1.5 py-0.5 text-[10px] font-semibold text-[#ece7df] ring-1 ring-white/10">
+                              <span style={{ color: pal.bright }}>E{op.evolve_phase}</span>{" "}
+                              Lv.{op.level}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-1 min-w-0 flex-col justify-between p-3.5">
+                            <div>
+                              <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                                <span className="text-[var(--text-muted)] truncate">
+                                  {op.profession}
+                                </span>
+                                <span
+                                  className="tabular-nums-ui shrink-0 text-[10px]"
+                                  style={{ color: pal.cssVar }}
+                                >
+                                  {"★".repeat(Math.min(6, Math.max(1, op.rarity)))}
+                                </span>
+                              </div>
+                              <div className="font-display mt-1 text-[17px] font-semibold leading-tight text-[var(--text-primary)] truncate">
                                 {op.name}
                               </div>
-                              <div className="mt-1.5">
-                                <ProgressionPips
-                                  count={op.potential_rank + 1}
-                                  max={6}
-                                  shape="bar"
-                                  color={pal.cssVar}
-                                  label={`P${op.potential_rank + 1}`}
-                                  compact
-                                />
+                            </div>
+
+                            <div className="mt-3 space-y-2">
+                              <ProgressionPips
+                                count={op.potential_rank + 1}
+                                max={6}
+                                shape="bar"
+                                color={pal.cssVar}
+                                label={`P${op.potential_rank + 1}`}
+                                compact
+                              />
+                              <div className="tabular-nums-ui flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[var(--text-muted)]">
+                                <span className="font-medium text-[var(--text-secondary)]">
+                                  {activeSkill
+                                    ? `S${activeSkill.index} ${
+                                        activeSkill.specialize_level > 0
+                                          ? `M${activeSkill.specialize_level}`
+                                          : `Lv. ${op.main_skill_lvl}`
+                                      }`
+                                    : `Skill Lv. ${op.main_skill_lvl}`}
+                                </span>
+                                {op.equip_level != null && op.equip_level > 0 && (
+                                  <span className="font-medium text-[10.5px] text-[var(--ak-prts)] truncate">
+                                    {op.module_code || "MOD"} Stg. {op.equip_level}
+                                  </span>
+                                )}
                               </div>
                             </div>
                           </div>
-                          <PortraitFrame
-                            src={op.portrait_url || op.avatar_url}
-                            fallbackSrc={op.avatar_url}
-                            alt={op.name}
-                            variant="splash"
-                            focalPosition={op.portrait_url ? "50% 22%" : "50% 50%"}
-                            accentColor={pal.bright}
-                            hoverScale
-                            className="absolute inset-y-0 right-0 w-[54%]"
-                          />
-                          <div
-                            aria-hidden="true"
-                            className="pointer-events-none absolute inset-y-0 left-0 w-[64%] bg-gradient-to-r from-[var(--bg-surface)] via-[var(--bg-surface)]/85 to-transparent"
-                          />
                         </div>
-                        <div className="tabular-nums-ui flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-3.5 py-2 text-[11px] text-[var(--text-muted)]">
-                          <span>
-                            {activeSkill
-                              ? `S${activeSkill.index} ${
-                                  activeSkill.specialize_level > 0
-                                    ? `M${activeSkill.specialize_level}`
-                                    : `Lv. ${op.main_skill_lvl}`
-                                }`
-                              : `Skill Lv. ${op.main_skill_lvl}`}
+                        <div className="tabular-nums-ui flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-3.5 py-1.5 text-[10.5px] text-[var(--text-muted)]">
+                          <span className="truncate">
+                            {op.skin_name || "Default outfit"}
                           </span>
-                          <div className="flex items-center gap-2 min-w-0">
-                            {op.equip_level != null && op.equip_level > 0 && (
-                              <span className="tabular-nums-ui font-medium text-[10.5px] text-[var(--ak-prts)] truncate">
-                                {op.module_code || "MOD"} Stg. {op.equip_level}
-                              </span>
-                            )}
-                            <span className="shrink-0">Trust {op.trust_pct}%</span>
-                          </div>
+                          <span className="shrink-0">Trust {op.trust_pct}%</span>
                         </div>
                       </button>
                     );
@@ -947,31 +1351,48 @@ export function ArknightsProfileView({
                 </div>
               </div>
 
-              {/* Integrated Strategies Ledger (gap-px prevents broken dividers on 2-col wrap) */}
-              {profile.integrated_strategies.length > 0 && (
-                <div className="surface-card rounded-xl overflow-hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-[var(--border-hairline)]">
-                  {profile.integrated_strategies.map((theme) => (
-                    <div
-                      key={theme.theme_id}
-                      className="bg-[var(--bg-surface)] p-3.5 space-y-1.5"
-                    >
-                      <div className="text-[12px] font-medium text-[var(--text-primary)] truncate">
-                        {theme.name}
-                      </div>
-                      <div className="tabular-nums-ui flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[var(--text-muted)]">
-                        <span>
-                          Lv.{" "}
-                          <strong className="font-medium text-[var(--ak-prts)]">
-                            {theme.reward_level}
-                          </strong>
-                        </span>
-                        <span>{theme.relics_unlocked} relics</span>
-                        <span>{theme.endings_unlocked} endings</span>
-                      </div>
+              {/* Integrated Strategies Official Banner Art Showcase */}
+              {profile.integrated_strategies.length > 0 && (() => {
+                const ordered = [...profile.integrated_strategies].sort(
+                  (a, b) =>
+                    getIsThemeOrder(b.theme_id, b.name) -
+                    getIsThemeOrder(a.theme_id, a.name)
+                );
+                const hasFeatured = ordered.length % 2 === 1;
+                const featuredTheme = hasFeatured ? ordered[0] : null;
+                const gridThemes = hasFeatured ? ordered.slice(1) : ordered;
+
+                return (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11.5px] font-medium text-[var(--text-muted)]">
+                        Integrated Strategies
+                      </span>
+                      <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+                        {ordered.length} {ordered.length === 1 ? "theme" : "themes"}
+                      </span>
                     </div>
-                  ))}
-                </div>
-              )}
+
+                    <div className="space-y-3">
+                      {featuredTheme && (
+                        <IsBannerCard
+                          key={featuredTheme.theme_id}
+                          theme={featuredTheme}
+                          featured
+                        />
+                      )}
+
+                      {gridThemes.length > 0 && (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {gridThemes.map((theme) => (
+                            <IsBannerCard key={theme.theme_id} theme={theme} />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Reclamation Algorithm & Contingency Contract */}
               {(profile.sandbox || (profile.crisis_v2 && profile.crisis_v2.seasons.length > 0)) && (
@@ -1261,10 +1682,10 @@ export function ArknightsProfileView({
                                   }
                                   style={
                                     isSelected
-                                      ? { boxShadow: "inset 0 0 0 1.5px var(--ak-prts)" }
+                                      ? getSelectedCardStyle("var(--ak-prts)", { subtle: true })
                                       : undefined
                                   }
-                                  className="btn-press inline-flex items-center gap-1.5 rounded-lg bg-[var(--bg-recessed)] px-2 py-1 text-[11px] hover:bg-[var(--bg-elevated)]"
+                                  className="btn-press inline-flex items-center gap-1.5 rounded-lg border border-transparent bg-[var(--bg-recessed)] px-2 py-1 text-[11px] transition-[border-color,background-color,box-shadow] duration-150 hover:bg-[var(--bg-elevated)]"
                                 >
                                   {chipInner}
                                 </button>
@@ -1437,12 +1858,8 @@ export function ArknightsProfileView({
                             cur === op.inst_id ? null : op.inst_id
                           )
                         }
-                        style={
-                          isSelected
-                            ? { boxShadow: `inset 0 0 0 1.5px ${pal.cssVar}` }
-                            : undefined
-                        }
-                        className="surface-card btn-press flex items-center gap-2.5 rounded-lg p-2 text-left hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
+                        style={getInteractiveCardStyle(pal.cssVar, isSelected)}
+                        className="surface-card flex items-center gap-2.5 rounded-lg p-2 text-left"
                       >
                         <PortraitFrame
                           src={op.avatar_url}

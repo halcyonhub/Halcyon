@@ -4,7 +4,6 @@ import {
   ChevronRight,
   RefreshCw,
   Unlink,
-  Zap,
 } from "lucide-react";
 import type {
   ArknightsNotesResponse,
@@ -19,6 +18,7 @@ import type {
 } from "../lib/tauri";
 import { GAMES, cn, type GameId } from "../lib/utils";
 import { BrowserAccountConnectFlow } from "./AccountConnectPrimitives";
+import { GameEnergyIcon } from "./GameEnergyIcon";
 
 function formatRecoverCountdown(seconds: number): string {
   if (!seconds || seconds <= 0) return "Full";
@@ -51,7 +51,7 @@ export function HoyolabCompactStats({
     return (
       <div className="tabular-nums-ui flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px]">
         <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-          <Zap className="h-3 w-3" style={{ color: GAMES.Arknights.accent }} />
+          <GameEnergyIcon gameId="Arknights" className="h-3.5 w-3.5 shrink-0" style={{ color: GAMES.Arknights.accent }} />
           {a.current_ap}/{a.max_ap}
         </span>
         {a.recruit_finished > 0 ? (
@@ -74,7 +74,7 @@ export function HoyolabCompactStats({
     return (
       <div className="tabular-nums-ui flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px]">
         <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-          <Zap className="h-3 w-3" style={{ color: GAMES.Nikke.accent }} />
+          <GameEnergyIcon gameId="Nikke" className="h-3.5 w-3.5 shrink-0" style={{ color: GAMES.Nikke.accent }} />
           Outpost Lv.{n.outpost_level}
         </span>
         {n.synchro_level > 0 && (
@@ -93,7 +93,7 @@ export function HoyolabCompactStats({
     return (
       <div className="tabular-nums-ui flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px]">
         <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-          <Zap className="h-3 w-3" style={{ color: GAMES.Endfield.accent }} />
+          <GameEnergyIcon gameId="Endfield" className="h-3.5 w-3.5 shrink-0" style={{ color: GAMES.Endfield.accent }} />
           {e.current_sanity}/{e.max_sanity}
         </span>
         <span
@@ -117,7 +117,7 @@ export function HoyolabCompactStats({
     return (
       <div className="tabular-nums-ui flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px]">
         <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-          <Zap className="h-3 w-3" style={{ color: GAMES.GenshinImpact.accent }} />
+          <GameEnergyIcon gameId="GenshinImpact" className="h-3.5 w-3.5 shrink-0" style={{ color: GAMES.GenshinImpact.accent }} />
           {g.current_resin}/{g.max_resin}
         </span>
         <span
@@ -139,7 +139,7 @@ export function HoyolabCompactStats({
     return (
       <div className="tabular-nums-ui flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px]">
         <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-          <Zap className="h-3 w-3" style={{ color: GAMES.StarRail.accent }} />
+          <GameEnergyIcon gameId="StarRail" className="h-3.5 w-3.5 shrink-0" style={{ color: GAMES.StarRail.accent }} />
           {h.current_stamina}/{h.max_stamina}
         </span>
         <span
@@ -161,7 +161,7 @@ export function HoyolabCompactStats({
     return (
       <div className="tabular-nums-ui flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px]">
         <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-          <Zap className="h-3 w-3" style={{ color: GAMES.ZenlessZoneZero.accent }} />
+          <GameEnergyIcon gameId="ZenlessZoneZero" className="h-3.5 w-3.5 shrink-0" style={{ color: GAMES.ZenlessZoneZero.accent }} />
           {z.energy_current}/{z.energy_max}
         </span>
         <span
@@ -697,8 +697,13 @@ export function HoyolabGameBannerStats({
         {/* Primary Lead Stamina Meter — tightly grouped, no dead vertical gap */}
         <div className="flex flex-col justify-center px-4 py-3.5 md:w-[46%] md:border-r border-b md:border-b-0 border-[var(--border-hairline)]">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11.5px] font-medium text-[var(--text-muted)]">
-              {primary.label}
+            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-muted)]">
+              <GameEnergyIcon
+                gameId={gameId}
+                className="h-3.5 w-3.5 shrink-0"
+                style={{ color: accent }}
+              />
+              <span>{primary.label}</span>
             </span>
             <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
               {primary.sub}
@@ -1265,8 +1270,8 @@ export function SkportConnectCard({
           provider="skport"
           serviceName="SKPort"
           accent={endfieldMeta.accent}
-          siteUrl="https://game.skport.com/"
-          siteLabel="game.skport.com"
+          siteUrl="https://www.skport.com/"
+          siteLabel="www.skport.com"
           waitingHint="Sign in with your Gryphline account inside the SKPort window — Halcyon will finish connecting automatically."
           step1Hint="Sign in with your Gryphline account bound to Arknights: Endfield."
           manualMode="cookies"

@@ -1126,7 +1126,9 @@ export function UpdatesView({
             {bot.error ? (
               <span className="inline-flex items-center gap-1 rounded-full border border-[#d6b46a]/25 bg-[#d6b46a]/10 px-2.5 py-0.5 text-[11.5px] text-[#d6b46a]">
                 <AlertCircle className="h-3 w-3" />
-                Offline
+                {bot.error.toLowerCase().includes("rate limit")
+                  ? "Rate limited"
+                  : "Offline"}
               </span>
             ) : isMissing ? (
               <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11.5px] text-[var(--text-muted)]">
