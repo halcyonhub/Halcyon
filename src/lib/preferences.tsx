@@ -105,15 +105,29 @@ export function resolveVisualPrefs(
   prefs: AppPreferences,
   isRunningGame = false
 ): EffectiveVisualPrefs {
-  if (prefs.lowPerformanceMode || (prefs.lowerResourceUsageDuringRun && isRunningGame)) {
+  if (prefs.lowPerformanceMode) {
     return {
       lowPerformanceMode: true,
       shimmerAsciiArt: false,
-      showBrailleArt: !prefs.lowPerformanceMode && prefs.showBrailleArt,
-      showDitherTextures: !prefs.lowPerformanceMode && prefs.showDitherTextures,
-      showMatrixProgressBars: !prefs.lowPerformanceMode && prefs.showMatrixProgressBars,
+      showBrailleArt: false,
+      showDitherTextures: false,
+      showMatrixProgressBars: false,
       enableBackdropBlur: false,
       enableAnimations: false,
+      highDpiCanvas: false,
+    };
+  }
+  if (prefs.lowerResourceUsageDuringRun && isRunningGame) {
+    // When a game/emulator is running, lower OS CPU priority (in App.tsx) and drop heavy
+    // background canvas shimmer/HiDPI without stripping UI animations, transitions, or hover feel.
+    return {
+      lowPerformanceMode: false,
+      shimmerAsciiArt: false,
+      showBrailleArt: prefs.showBrailleArt,
+      showDitherTextures: prefs.showDitherTextures,
+      showMatrixProgressBars: prefs.showMatrixProgressBars,
+      enableBackdropBlur: prefs.enableBackdropBlur,
+      enableAnimations: prefs.enableAnimations,
       highDpiCanvas: false,
     };
   }

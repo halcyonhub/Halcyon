@@ -26,12 +26,14 @@ import {
   getAutostartStatus,
   installDependency,
   installHalcyon,
+  onActivityProgress,
   pickFolder,
   scanEnvironment,
   setAutostart,
   setSchedule,
   setWorkspaceRoot,
   getSchedule,
+  type ActivityProgressEvent,
   type AutostartStatus,
   type EnvironmentScan,
   type InstallStatus,
@@ -201,6 +203,21 @@ export function Onboarding({
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [depsReport, setDepsReport] = useState<SystemSetupReport | null>(null);
   const [installingId, setInstallingId] = useState<string | null>(null);
+  const [pkgDeckStages, setPkgDeckStages] = useState<SetupDeckStage[]>([]);
+  const [pkgPipelineState, setPkgPipelineState] = useState<
+    "idle" | "checking" | "downloading" | "error" | "done"
+  >("idle");
+  const [pkgFailedId, setPkgFailedId] = useState<string | null>(null);
+  const [pkgRunNonce, setPkgRunNonce] = useState(0);
+  const pkgSkipRef = useRef(false);
+  const pkgQueueRef = useRef<
+    Array<{
+      id: string;
+      label: string;
+      accent: string;
+      icon: SetupDeckStage["icon"];
+    }>
+  >([]);
 
   const botDepIdForGame = (id: GameId): string | null => {
     switch (id) {
@@ -312,18 +329,322 @@ export function Onboarding({
   const hasAutomatedGame = selectedIds.some((id) => !GAMES[id].launcherOnly);
   const totalChecks = selectedIds.length + (hasAutomatedGame ? 1 : 0); // games/bots + runner script
 
+  const formatDownloadTelemetry = (ev: ActivityProgressEvent): string => {
+    const fmtMb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    if (ev.downloaded_bytes > 0 && ev.total_bytes && ev.total_bytes > 0) {
+      const speed =
+        ev.speed_bps > 0 ? ` · ${fmtMb(ev.speed_bps)}/s` : "";
+      return `${ev.stage === "extracting" ? "Extracting" : "Downloading"} · ${fmtMb(
+        ev.downloaded_bytes
+      )} / ${fmtMb(ev.total_bytes)}${speed}`;
+    }
+    if (ev.downloaded_bytes > 0) {
+      const speed =
+        ev.speed_bps > 0 ? ` · ${fmtMb(ev.speed_bps)}/s` : "";
+      return `Downloading · ${fmtMb(ev.downloaded_bytes)}${speed}`;
+    }
+    return ev.message || "Working…";
+  };
+
   useEffect(() => {
     if (step !== "verify") return;
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    pkgSkipRef.current = false;
+    setPkgFailedId(null);
     setVerifiedCount(0);
+    setPkgPipelineState("checking");
+    verifyStartRef.current = Date.now();
+
     const timers: number[] = [];
-    for (let idx = 0; idx < totalChecks; idx++) {
-      const t = window.setTimeout(() => {
-        setVerifiedCount(idx + 1);
-      }, 150 + idx * 120);
-      timers.push(t);
-    }
-    return () => timers.forEach((t) => window.clearTimeout(t));
-  }, [step, totalChecks]);
+
+    const runVerificationTick = () => {
+      for (let idx = 0; idx < totalChecks; idx++) {
+        const t = window.setTimeout(() => {
+          if (!cancelled) setVerifiedCount(idx + 1);
+        }, 140 + idx * 110);
+        timers.push(t);
+      }
+    };
+
+    const runPackagePipeline = async () => {
+      let freshScan = scan;
+      let freshDeps = depsReport;
+      try {
+        const [s, d] = await Promise.all([
+          scanEnvironment(),
+          checkSystemDependencies(),
+        ]);
+        if (cancelled) return;
+        freshScan = s;
+        freshDeps = d;
+        setScan(s);
+        setDepsReport(d);
+      } catch {
+        // Fall back to existing state if probe fails
+      }
+
+      if (cancelled) return;
+
+      // Build ordered list of missing required packages for the chosen games
+      const depById = new Map((freshDeps?.items ?? []).map((item) => [item.id, item]));
+      const queue: Array<{
+        id: string;
+        label: string;
+        accent: string;
+        icon: SetupDeckStage["icon"];
+      }> = [];
+
+      if (hasAutomatedGame) {
+        const wsDep = depById.get("automation_workspace");
+        if (wsDep && !wsDep.installed && wsDep.installable) {
+          queue.push({
+            id: "automation_workspace",
+            label: "Workspace scaffold",
+            accent: "#7e97b8",
+            icon: "prepare",
+          });
+        }
+        const sevenZip = depById.get("7zip");
+        if (sevenZip && !sevenZip.installed && sevenZip.installable) {
+          queue.push({
+            id: "7zip",
+            label: "7-Zip",
+            accent: "#d6b46a",
+            icon: "install",
+          });
+        }
+        if (selectedIds.includes("ZenlessZoneZero")) {
+          const gitDep = depById.get("git");
+          if (gitDep && !gitDep.installed && gitDep.installable) {
+            queue.push({
+              id: "git",
+              label: "Git",
+              accent: "#c9889e",
+              icon: "install",
+            });
+          }
+        }
+        if (
+          selectedIds.includes("ZenlessZoneZero") ||
+          selectedIds.includes("Nikke")
+        ) {
+          const pyDep = depById.get("python");
+          if (pyDep && !pyDep.installed && pyDep.installable) {
+            queue.push({
+              id: "python",
+              label: "Python 3",
+              accent: "#7e97b8",
+              icon: "install",
+            });
+          }
+        }
+        for (const id of selectedIds) {
+          const meta = GAMES[id];
+          if (meta.launcherOnly) continue;
+          const depId = botDepIdForGame(id);
+          if (!depId) continue;
+          const probe = freshScan?.games.find((g) => g.id === id);
+          const depItem = depById.get(depId);
+          const alreadyInstalled = Boolean(probe?.bot_detected || depItem?.installed);
+          if (!alreadyInstalled) {
+            queue.push({
+              id: depId,
+              label: meta.botName,
+              accent: meta.accent,
+              icon: "install",
+            });
+          }
+        }
+      }
+
+      pkgQueueRef.current = queue;
+
+      if (queue.length === 0) {
+        // Everything for selected games is already installed -> quick verification deck
+        setPkgDeckStages([]);
+        setPkgPipelineState("done");
+        runVerificationTick();
+        return;
+      }
+
+      // Build 3D SetupDeck stages for all missing required packages + terminal Ready summary card
+      const startNow = Date.now();
+      const initStages: SetupDeckStage[] = [
+        ...queue.map((pkg, idx) => ({
+          id: pkg.id,
+          label: `Installing ${pkg.label}`,
+          accent: pkg.accent,
+          icon: pkg.icon,
+          status: (idx === 0 ? "active" : "pending") as SetupDeckStage["status"],
+          startedAtMs: idx === 0 ? startNow : undefined,
+          progress: null,
+          logLine: idx === 0 ? `Fetching latest ${pkg.label} release…` : undefined,
+          timestamp: idx === 0 ? formatClockTimestamp() : undefined,
+        })),
+        {
+          id: "done",
+          label: "Ready",
+          accent: "#82be90",
+          icon: "done",
+          status: "pending",
+        },
+      ];
+      setPkgDeckStages(initStages);
+      setPkgPipelineState("downloading");
+      setVerifiedCount(totalChecks);
+
+      let currentActiveId = queue[0].id;
+      try {
+        unlisten = await onActivityProgress((ev) => {
+          if (cancelled || ev.key !== currentActiveId) return;
+          const ts = formatClockTimestamp();
+          const line = formatDownloadTelemetry(ev);
+          const pct =
+            typeof ev.percent === "number" && Number.isFinite(ev.percent)
+              ? Math.max(0, Math.min(100, ev.percent))
+              : null;
+          setPkgDeckStages((prev) =>
+            prev.map((s) =>
+              s.id === ev.key && s.status === "active"
+                ? {
+                    ...s,
+                    progress: pct !== null ? pct : s.progress,
+                    logLine: line,
+                    timestamp: ts,
+                  }
+                : s
+            )
+          );
+        });
+      } catch {
+        // Live progress listener unavailable; deck falls back to smooth sweep
+      }
+
+      let installedCount = 0;
+      for (let idx = 0; idx < queue.length; idx++) {
+        if (cancelled || pkgSkipRef.current) break;
+        const pkg = queue[idx];
+        currentActiveId = pkg.id;
+        setInstallingId(pkg.id);
+        const stageStart = Date.now();
+        const tsStart = formatClockTimestamp();
+
+        setPkgDeckStages((prev) =>
+          prev.map((s, sIdx) => {
+            if (sIdx < idx && s.status !== "done") {
+              return { ...s, status: "done", progress: 100 };
+            }
+            if (s.id === pkg.id) {
+              return {
+                ...s,
+                status: "active",
+                startedAtMs: stageStart,
+                progress: null,
+                logLine: `Downloading ${pkg.label}…`,
+                timestamp: tsStart,
+              };
+            }
+            return s;
+          })
+        );
+
+        try {
+          await installDependency(pkg.id);
+          if (cancelled) return;
+          installedCount += 1;
+          const elapsedSec = Math.max(0.2, (Date.now() - stageStart) / 1000);
+          const tsDone = formatClockTimestamp();
+          setPkgDeckStages((prev) =>
+            prev.map((s) =>
+              s.id === pkg.id
+                ? {
+                    ...s,
+                    status: "done",
+                    durationSec: elapsedSec,
+                    progress: 100,
+                    logLine: `${pkg.label} installed`,
+                    timestamp: tsDone,
+                  }
+                : s
+            )
+          );
+
+          // Live-refresh detection grid so the bot badge flips to Ready immediately
+          try {
+            const [s, d] = await Promise.all([
+              scanEnvironment(),
+              checkSystemDependencies(),
+            ]);
+            if (!cancelled) {
+              setScan(s);
+              setDepsReport(d);
+            }
+          } catch {
+            // Non-fatal
+          }
+        } catch (err) {
+          if (cancelled) return;
+          const msg = err instanceof Error ? err.message : String(err);
+          const tsErr = formatClockTimestamp();
+          setPkgFailedId(pkg.id);
+          setPkgPipelineState("error");
+          setInstallingId(null);
+          setPkgDeckStages((prev) =>
+            prev.map((s) =>
+              s.id === pkg.id
+                ? {
+                    ...s,
+                    status: "error",
+                    durationSec: Math.max(0.2, (Date.now() - stageStart) / 1000),
+                    logLine: msg,
+                    timestamp: tsErr,
+                  }
+                : s
+            )
+          );
+          return;
+        }
+      }
+
+      if (cancelled) return;
+      setInstallingId(null);
+
+      if (pkgSkipRef.current) {
+        setPkgPipelineState("done");
+        return;
+      }
+
+      const tsFinal = formatClockTimestamp();
+      setPkgDeckStages((prev) =>
+        prev.map((s) =>
+          s.id === "done"
+            ? {
+                ...s,
+                status: "done",
+                progress: 100,
+                logLine: `Installed ${installedCount} required package${
+                  installedCount === 1 ? "" : "s"
+                } in ${freshScan?.automation_root || installDir}`,
+                timestamp: tsFinal,
+              }
+            : s.status !== "done"
+            ? { ...s, status: "done", progress: 100 }
+            : s
+        )
+      );
+      setPkgPipelineState("done");
+    };
+
+    runPackagePipeline();
+
+    return () => {
+      cancelled = true;
+      timers.forEach((t) => window.clearTimeout(t));
+      if (unlisten) unlisten();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, pkgRunNonce]);
 
   const toggleGame = (id: GameId) => {
     setSelected((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -765,7 +1086,7 @@ export function Onboarding({
                       Choose your games
                     </h2>
                     <p className="mt-1 text-[13px] text-[var(--text-muted)]">
-                      Selected games appear in your sidebar and overview; automated bots will be checked next.
+                      Selected games appear in your sidebar and overview; required bots and tools will download automatically next.
                     </p>
                   </div>
                   <div className="flex items-center gap-3">
@@ -893,10 +1214,16 @@ export function Onboarding({
                 <div className="flex flex-wrap items-end justify-between gap-4">
                   <div>
                     <h2 className="text-[22px] sm:text-[24px] font-medium tracking-[-0.025em] text-[var(--text-primary)]">
-                      Checking your setup
+                      {pkgDeckStages.length > 0 && pkgPipelineState === "downloading"
+                        ? "Installing required packages"
+                        : pkgDeckStages.length > 0 && pkgPipelineState === "error"
+                        ? "Package installation paused"
+                        : "Checking your setup"}
                     </h2>
                     <p className="mt-1 text-[13px] text-[var(--text-muted)]">
-                      Verifying detected games, bots, and runner script in{" "}
+                      {pkgDeckStages.length > 0 && pkgPipelineState === "downloading"
+                        ? "Downloading missing tools and bots for your selected games into "
+                        : "Verifying detected games, bots, and runner script in "}
                       <span className="font-mono-tech text-[var(--text-secondary)]">
                         {automationRoot}
                       </span>
@@ -904,7 +1231,7 @@ export function Onboarding({
                     </p>
                   </div>
                   <div className="flex items-center gap-3">
-                    {!showInstallStep && (
+                    {!showInstallStep && pkgPipelineState !== "downloading" && (
                       <button
                         type="button"
                         disabled={changingFolder}
@@ -916,20 +1243,31 @@ export function Onboarding({
                       </button>
                     )}
                     <span className="font-mono-tech tabular-nums-ui text-[12px] text-[var(--text-secondary)]">
-                      {Math.min(verifiedCount, totalChecks)}/{totalChecks} verified
+                      {pkgDeckStages.length > 0
+                        ? `${
+                            pkgDeckStages.filter(
+                              (s) => s.id !== "done" && s.status === "done"
+                            ).length
+                          }/${Math.max(1, pkgDeckStages.length - 1)} packages`
+                        : `${Math.min(verifiedCount, totalChecks)}/${totalChecks} verified`}
                     </span>
                   </div>
                 </div>
 
-                {/* Deployment-deck style verification progress */}
-                {(() => {
+                {/* Deployment-deck style download / verification progress */}
+                {pkgDeckStages.length > 0 ? (
+                  <div className="mt-4">
+                    <SetupDeckCard stages={pkgDeckStages} className="mx-auto" />
+                  </div>
+                ) : (() => {
                   const pct =
                     totalChecks > 0
                       ? Math.round(
                           (Math.min(verifiedCount, totalChecks) / totalChecks) * 100
                         )
                       : 100;
-                  const allDone = verifiedCount >= totalChecks;
+                  const allDone =
+                    pkgPipelineState !== "checking" && verifiedCount >= totalChecks;
                   const currentId = selectedIds[Math.min(verifiedCount, Math.max(0, selectedIds.length - 1))];
                   const currentMeta = currentId ? GAMES[currentId] : null;
                   const elapsedTotal = Math.max(
@@ -940,9 +1278,12 @@ export function Onboarding({
                     {
                       id: "scan",
                       label: "Scanning",
-                      accent: "#4da3d4",
+                      accent: "#7e97b8",
                       icon: "prepare",
-                      status: verifiedCount > 0 ? "done" : "active",
+                      status:
+                        pkgPipelineState !== "checking" && verifiedCount > 0
+                          ? "done"
+                          : "active",
                       durationSec: 0.3,
                       startedAtMs: verifyStartRef.current,
                       progress: verifiedCount > 0 ? 100 : null,
@@ -952,7 +1293,7 @@ export function Onboarding({
                     {
                       id: "games",
                       label: "Verifying",
-                      accent: currentMeta?.accent || "#deb452",
+                      accent: currentMeta?.accent || "#d6b46a",
                       icon: "verify",
                       status: allDone
                         ? "done"
@@ -970,7 +1311,7 @@ export function Onboarding({
                     {
                       id: "done",
                       label: "Verified",
-                      accent: "#6ec98e",
+                      accent: "#82be90",
                       icon: "done",
                       status: allDone ? "done" : "pending",
                       durationSec: elapsedTotal,
@@ -981,7 +1322,7 @@ export function Onboarding({
                   ];
                   return (
                     <div className="mt-4">
-                      <SetupDeckCard stages={verifyStages} compact />
+                      <SetupDeckCard stages={verifyStages} compact className="mx-auto" />
                     </div>
                   );
                 })()}
@@ -1076,7 +1417,9 @@ export function Onboarding({
                             </div>
                           </div>
 
-                          {depId && installingId === depId && (
+                          {depId &&
+                            installingId === depId &&
+                            pkgPipelineState !== "downloading" && (
                             <InlineActivityBar
                               activityKey={depId}
                               className="space-y-1 pl-4.5"
@@ -1159,22 +1502,55 @@ export function Onboarding({
                     )}
                 </div>
 
-                <div className="mt-5 flex items-center justify-between">
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
                   <button
                     type="button"
+                    disabled={pkgPipelineState === "downloading"}
                     onClick={() => goToStep("games")}
-                    className="btn-press inline-flex h-9 items-center rounded-lg border border-[var(--border-strong)]/65 bg-[var(--bg-canvas)]/84 backdrop-blur-sm px-3.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]/92 hover:text-[var(--text-primary)]"
+                    className="btn-press inline-flex h-9 items-center rounded-lg border border-[var(--border-strong)]/65 bg-[var(--bg-canvas)]/84 backdrop-blur-sm px-3.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]/92 hover:text-[var(--text-primary)] disabled:opacity-40"
                   >
                     Back
                   </button>
-                  <button
-                    type="button"
-                    disabled={verifiedCount < totalChecks}
-                    onClick={() => goToStep("essentials")}
-                    className="btn-press btn-tactile inline-flex h-9 items-center rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
-                  >
-                    Continue
-                  </button>
+                  <div className="flex items-center gap-2.5">
+                    {pkgPipelineState === "downloading" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          pkgSkipRef.current = true;
+                          setPkgPipelineState("done");
+                        }}
+                        className="text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] underline-offset-4 hover:underline"
+                      >
+                        Skip remaining
+                      </button>
+                    )}
+                    {pkgPipelineState === "error" && (
+                      <button
+                        type="button"
+                        onClick={() => setPkgRunNonce((n) => n + 1)}
+                        className="btn-press inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>{pkgFailedId ? "Retry download" : "Retry"}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={
+                        pkgPipelineState === "checking" ||
+                        pkgPipelineState === "downloading" ||
+                        (pkgDeckStages.length === 0 && verifiedCount < totalChecks)
+                      }
+                      onClick={() => goToStep("essentials")}
+                      className="btn-press btn-tactile inline-flex h-9 items-center rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+                    >
+                      {pkgPipelineState === "downloading"
+                        ? "Installing packages..."
+                        : pkgPipelineState === "error"
+                        ? "Continue anyway"
+                        : "Continue"}
+                    </button>
+                  </div>
                 </div>
               </div>
             )}

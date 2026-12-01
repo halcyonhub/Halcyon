@@ -118,11 +118,13 @@ function StageGlyph({
 function MiniRadialSpinner({
   accent,
   percent,
+  determinate,
   done,
   error,
 }: {
   accent: string;
   percent: number | null | undefined;
+  determinate?: boolean;
   done?: boolean;
   error?: boolean;
 }) {
@@ -139,7 +141,7 @@ function MiniRadialSpinner({
   const circ = 2 * Math.PI * r;
   const clamped =
     typeof percent === "number" && Number.isFinite(percent)
-      ? Math.max(12, Math.min(100, percent))
+      ? Math.max(determinate ? 4 : 12, Math.min(100, percent))
       : 32;
   const dashOffset = circ * (1 - clamped / 100);
 
@@ -148,8 +150,8 @@ function MiniRadialSpinner({
       width="16"
       height="16"
       viewBox="0 0 16 16"
-      className="shrink-0 animate-spin"
-      style={{ animationDuration: "1.25s" }}
+      className={cn("shrink-0", !determinate && "animate-spin")}
+      style={!determinate ? { animationDuration: "1.25s" } : undefined}
       aria-hidden="true"
     >
       <circle
@@ -171,6 +173,11 @@ function MiniRadialSpinner({
         strokeDasharray={circ}
         strokeDashoffset={dashOffset}
         transform="rotate(-90 8 8)"
+        style={
+          determinate
+            ? { transition: "stroke-dashoffset 180ms cubic-bezier(0.22, 1, 0.36, 1)" }
+            : undefined
+        }
       />
     </svg>
   );
@@ -434,6 +441,7 @@ export function SetupDeckCard({
                     <MiniRadialSpinner
                       accent={activeAccent}
                       percent={isTerminalDone ? 100 : stagePercent}
+                      determinate={typeof stage.progress === "number"}
                       done={isTerminalDone}
                       error={isError}
                     />

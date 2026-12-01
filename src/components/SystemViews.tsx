@@ -16,16 +16,31 @@ import {
 import { ThinkingOrb } from "./ThinkingOrb";
 import { HalcyonLogo } from "./HalcyonLogo";
 import { DitherTexture } from "./DitherTexture";
+import { DotMatrixBar } from "./DotMatrixBar";
+import {
+  SetupDeckCard,
+  formatClockTimestamp,
+  type SetupDeckStage,
+} from "./SetupDeckCard";
 import { RollingCounter } from "./OverviewWidgets";
 import { SegmentedControl } from "./SegmentedControl";
-import { InlineActivityBar, runTrackedActivity } from "../lib/activityToast";
+import {
+  formatActivityDetail,
+  formatBytes,
+  formatElapsed,
+  formatSpeed,
+  runTrackedActivity,
+  useActivityProgress,
+} from "../lib/activityToast";
 import { useLiveSecondClock } from "../lib/liveStores";
 import {
   installHalcyonUpdate,
   isTauriEnv,
   launchBotUpdater,
+  onActivityProgress,
   readScreenshotBase64,
   setSchedule,
+  type ActivityProgressEvent,
   type BotUpdateInfo,
   type HalcyonUpdateInfo,
   type RunHistoryResponse,
@@ -1024,6 +1039,110 @@ const ReleaseNotesBody = memo(function ReleaseNotesBody({
   );
 });
 
+const UPDATE_STAGES = [
+  { id: "fetch", label: "01 Fetch" },
+  { id: "download", label: "02 Download" },
+  { id: "apply", label: "03 Apply" },
+] as const;
+
+function resolveUpdateStageIndex(stage: string): number {
+  switch (stage) {
+    case "extracting":
+    case "installing":
+    case "done":
+      return 2;
+    case "downloading":
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+function UpdateMatrixProgress({
+  activityKey,
+  accent,
+  fallbackMessage,
+}: {
+  activityKey: string;
+  accent: string;
+  fallbackMessage?: string;
+}) {
+  const snap = useActivityProgress(activityKey);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 250);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const hasPct =
+    snap !== null &&
+    typeof snap.percent === "number" &&
+    Number.isFinite(snap.percent);
+  const pct = hasPct ? Math.max(2, Math.min(100, Math.round(snap!.percent!))) : null;
+  const stageIdx = resolveUpdateStageIndex(snap?.stage ?? "checking");
+  const detail = snap
+    ? formatActivityDetail(snap, nowMs)
+    : fallbackMessage ?? "Connecting to GitHub Releases…";
+  const elapsedLabel = snap ? formatElapsed(nowMs - snap.startedAtMs) : "0s";
+
+  return (
+    <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-recessed)]/70 px-4 py-3 space-y-2">
+      {/* Compact ASCII stage breadcrumb + live percentage/elapsed */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="font-mono-tech flex items-center gap-2">
+          {UPDATE_STAGES.map((st, idx) => {
+            const done = idx < stageIdx;
+            const active = idx === stageIdx;
+            return (
+              <span key={st.id} className="inline-flex items-center gap-1.5">
+                {idx > 0 && (
+                  <span className="text-[var(--text-subtle)]/50">·</span>
+                )}
+                <span
+                  className={cn(
+                    "transition-colors duration-200",
+                    active
+                      ? "font-medium text-[var(--text-primary)]"
+                      : done
+                      ? "text-[var(--text-secondary)]"
+                      : "text-[var(--text-subtle)]/65"
+                  )}
+                  style={active ? { color: accent } : undefined}
+                >
+                  {st.label}
+                </span>
+              </span>
+            );
+          })}
+        </div>
+        <span className="font-mono-tech tabular-nums-ui text-[11.5px] font-medium text-[var(--text-primary)]">
+          {pct !== null ? `${pct}%` : elapsedLabel}
+        </span>
+      </div>
+
+      {/* Halcyon Aurora Tide ASCII/Dot-Matrix progress field */}
+      <DotMatrixBar
+        percent={pct ?? 0}
+        color={accent}
+        size="md"
+        mode="matrix"
+        indeterminate={pct === null}
+        animated
+        ariaLabel={snap?.title ?? "Update progress"}
+      />
+
+      {/* Live monospace transfer telemetry */}
+      <div className="font-mono-tech tabular-nums-ui flex items-center justify-between gap-3 text-[11px] text-[var(--text-muted)]">
+        <span className="truncate">{detail}</span>
+        {pct !== null && (
+          <span className="shrink-0 text-[var(--text-subtle)]">{elapsedLabel}</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 interface UpdatesViewProps {
   updates: BotUpdateInfo[] | null;
   halcyonUpdate?: HalcyonUpdateInfo | null;
@@ -1047,6 +1166,170 @@ export function UpdatesView({
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [updatingBot, setUpdatingBot] = useState<Record<string, boolean>>({});
   const [updatingHalcyon, setUpdatingHalcyon] = useState(false);
+  const [batchUpdating, setBatchUpdating] = useState(false);
+  const [batchDeckStages, setBatchDeckStages] = useState<SetupDeckStage[]>([]);
+
+  const formatUpdateTelemetry = (ev: ActivityProgressEvent): string => {
+    if (ev.downloaded_bytes > 0 && ev.total_bytes && ev.total_bytes > 0) {
+      const spd = formatSpeed(ev.speed_bps);
+      return `${ev.stage === "extracting" ? "Extracting" : "Downloading"} · ${formatBytes(
+        ev.downloaded_bytes
+      )} / ${formatBytes(ev.total_bytes)}${spd ? ` · ${spd}` : ""}`;
+    }
+    if (ev.downloaded_bytes > 0) {
+      const spd = formatSpeed(ev.speed_bps);
+      return `Downloading · ${formatBytes(ev.downloaded_bytes)}${spd ? ` · ${spd}` : ""}`;
+    }
+    return ev.message || "Updating…";
+  };
+
+  const handleUpdateAllBots = async () => {
+    if (batchUpdating || needsUpdate.length === 0) return;
+    const targets = [...needsUpdate];
+    setBatchUpdating(true);
+
+    const startNow = Date.now();
+    setBatchDeckStages([
+      ...targets.map((bot, idx) => {
+        const accent =
+          bot.id in GAMES ? GAMES[bot.id as GameId].accent : "#d6b46a";
+        return {
+          id: bot.id,
+          label: `Updating ${bot.bot_name}`,
+          accent,
+          icon: "install" as const,
+          status: (idx === 0 ? "active" : "pending") as SetupDeckStage["status"],
+          startedAtMs: idx === 0 ? startNow : undefined,
+          progress: null,
+          logLine:
+            idx === 0 ? `Fetching ${bot.latest_version ?? "latest"} release…` : undefined,
+          timestamp: idx === 0 ? formatClockTimestamp() : undefined,
+        };
+      }),
+      {
+        id: "done",
+        label: "All updated",
+        accent: "#82be90",
+        icon: "done" as const,
+        status: "pending" as const,
+      },
+    ]);
+
+    let activeBotId = targets[0].id;
+    let unlisten: (() => void) | null = null;
+    try {
+      unlisten = await onActivityProgress((ev) => {
+        if (ev.key !== activeBotId) return;
+        const ts = formatClockTimestamp();
+        const line = formatUpdateTelemetry(ev);
+        const pct =
+          typeof ev.percent === "number" && Number.isFinite(ev.percent)
+            ? Math.max(0, Math.min(100, ev.percent))
+            : null;
+        setBatchDeckStages((prev) =>
+          prev.map((s) =>
+            s.id === ev.key && s.status === "active"
+              ? {
+                  ...s,
+                  progress: pct !== null ? pct : s.progress,
+                  logLine: line,
+                  timestamp: ts,
+                }
+              : s
+          )
+        );
+      });
+    } catch {
+      // Fallback to smooth sweep
+    }
+
+    let okCount = 0;
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const bot = targets[i];
+        activeBotId = bot.id;
+        setUpdatingBot((prev) => ({ ...prev, [bot.id]: true }));
+        const stageStart = Date.now();
+        const tsStart = formatClockTimestamp();
+        setBatchDeckStages((prev) =>
+          prev.map((s, idx) => {
+            if (idx < i && s.status !== "done") {
+              return { ...s, status: "done", progress: 100 };
+            }
+            if (s.id === bot.id) {
+              return {
+                ...s,
+                status: "active",
+                startedAtMs: stageStart,
+                progress: null,
+                logLine: `Downloading ${bot.bot_name} ${bot.latest_version ?? ""}…`,
+                timestamp: tsStart,
+              };
+            }
+            return s;
+          })
+        );
+
+        try {
+          await launchBotUpdater(bot.id, botUpdateMethod, botUpdateMirror);
+          okCount += 1;
+          const dur = Math.max(0.2, (Date.now() - stageStart) / 1000);
+          setBatchDeckStages((prev) =>
+            prev.map((s) =>
+              s.id === bot.id
+                ? {
+                    ...s,
+                    status: "done",
+                    durationSec: dur,
+                    progress: 100,
+                    logLine: `${bot.bot_name} updated`,
+                    timestamp: formatClockTimestamp(),
+                  }
+                : s
+            )
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setBatchDeckStages((prev) =>
+            prev.map((s) =>
+              s.id === bot.id
+                ? {
+                    ...s,
+                    status: "error",
+                    durationSec: Math.max(0.2, (Date.now() - stageStart) / 1000),
+                    logLine: msg,
+                    timestamp: formatClockTimestamp(),
+                  }
+                : s
+            )
+          );
+          toast.error(`${bot.bot_name} update failed`, { description: msg });
+          return;
+        } finally {
+          setUpdatingBot((prev) => ({ ...prev, [bot.id]: false }));
+        }
+      }
+
+      setBatchDeckStages((prev) =>
+        prev.map((s) =>
+          s.id === "done"
+            ? {
+                ...s,
+                status: "done",
+                progress: 100,
+                logLine: `Updated ${okCount} bot${okCount === 1 ? "" : "s"} to latest releases`,
+                timestamp: formatClockTimestamp(),
+              }
+            : s
+        )
+      );
+      toast.success(`Updated ${okCount} bot${okCount === 1 ? "" : "s"}`);
+      onCheckUpdates();
+    } finally {
+      if (unlisten) unlisten();
+      setBatchUpdating(false);
+    }
+  };
 
   const toggleOriginal = (id: string) => {
     setShowOriginal((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -1167,22 +1450,36 @@ export function UpdatesView({
                 </span>
               </div>
 
-              <div className="font-mono-tech mt-1.5 flex flex-wrap items-center gap-3 text-[12px]">
-                <span className="text-[var(--text-muted)]">
-                  Installed:{" "}
-                  <span className="text-[var(--text-primary)]">
-                    {bot.installed_version ?? "Not installed"}
+              <div className="font-mono-tech mt-1.5 flex flex-wrap items-center gap-2.5 text-[12px]">
+                {bot.update_available && bot.installed_version && bot.latest_version ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="text-[var(--text-muted)]">
+                      {bot.installed_version}
+                    </span>
+                    <span className="text-[var(--text-subtle)]">→</span>
+                    <span className="font-medium text-[#d6b46a]">
+                      {bot.latest_version}
+                    </span>
                   </span>
-                </span>
-                <span className="text-[var(--text-muted)]">
-                  Latest:{" "}
-                  <span className="text-[var(--text-primary)]">
-                    {bot.latest_version ?? "—"}
-                  </span>
-                </span>
+                ) : (
+                  <>
+                    <span className="text-[var(--text-muted)]">
+                      Installed:{" "}
+                      <span className="text-[var(--text-primary)]">
+                        {bot.installed_version ?? "Not installed"}
+                      </span>
+                    </span>
+                    <span className="text-[var(--text-muted)]">
+                      Latest:{" "}
+                      <span className="text-[var(--text-primary)]">
+                        {bot.latest_version ?? "—"}
+                      </span>
+                    </span>
+                  </>
+                )}
                 {bot.published_at && (
                   <span className="text-[var(--text-subtle)]">
-                    {formatClockTime(bot.published_at)}
+                    · {formatClockTime(bot.published_at)}
                   </span>
                 )}
               </div>
@@ -1244,44 +1541,52 @@ export function UpdatesView({
           </div>
         </div>
 
-        {updatingBot[bot.id] && (
-          <InlineActivityBar activityKey={bot.id} className="px-4 pb-3" />
+        {updatingBot[bot.id] && !batchUpdating && (
+          <UpdateMatrixProgress
+            activityKey={bot.id}
+            accent={accent}
+            fallbackMessage={`Fetching ${bot.bot_name} release from GitHub…`}
+          />
         )}
 
-        {expanded && (bot.error || bot.notes_en || bot.notes) && (
-          <div className="border-t border-[var(--border-subtle)] px-4 pb-4 pt-3">
-            {bot.error && (
-              <div className="text-[12px] text-[#d6b46a]">{bot.error}</div>
-            )}
+        {(bot.error || bot.notes_en || bot.notes) && (
+          <div className="collapsible-grid" data-open={expanded}>
+            <div>
+              <div className="border-t border-[var(--border-subtle)] px-4 pb-4 pt-3">
+                {bot.error && (
+                  <div className="text-[12px] text-[#d6b46a]">{bot.error}</div>
+                )}
 
-            {(bot.notes_en || bot.notes) && (
-              <div>
-                {bot.notes_en && bot.notes && (
-                  <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--text-subtle)]">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Languages className="h-3 w-3" />
-                      <span>
-                        {useOriginal
-                          ? "Original release notes"
-                          : "Auto-translated to English"}
-                      </span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => toggleOriginal(bot.id)}
-                      className="btn-press text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline underline-offset-2"
-                    >
-                      {useOriginal ? "Show English" : "Show original"}
-                    </button>
+                {(bot.notes_en || bot.notes) && (
+                  <div>
+                    {bot.notes_en && bot.notes && (
+                      <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--text-subtle)]">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Languages className="h-3 w-3" />
+                          <span>
+                            {useOriginal
+                              ? "Original release notes"
+                              : "Auto-translated to English"}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => toggleOriginal(bot.id)}
+                          className="btn-press text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline underline-offset-2"
+                        >
+                          {useOriginal ? "Show English" : "Show original"}
+                        </button>
+                      </div>
+                    )}
+                    <ReleaseNotesBody
+                      text={(useOriginal ? bot.notes : bot.notes_en ?? bot.notes) ?? ""}
+                      accent={accent}
+                      onOpenUrl={handleOpenRelease}
+                    />
                   </div>
                 )}
-                <ReleaseNotesBody
-                  text={(useOriginal ? bot.notes : bot.notes_en ?? bot.notes) ?? ""}
-                  accent={accent}
-                  onOpenUrl={handleOpenRelease}
-                />
               </div>
-            )}
+            </div>
           </div>
         )}
       </div>
@@ -1301,25 +1606,54 @@ export function UpdatesView({
             </p>
           </div>
 
-          <button
-            type="button"
-            disabled={checking}
-            onClick={onCheckUpdates}
-            className="btn-press btn-tactile inline-flex h-9 items-center gap-2 rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-50"
-          >
-            {checking ? (
-              <>
-                <ThinkingOrb variant="braille" color="currentColor" />
-                <span>Checking...</span>
-              </>
-            ) : (
-              <>
-                <RefreshCw className="h-3.5 w-3.5" />
-                <span>Check for updates</span>
-              </>
+          <div className="flex items-center gap-2 shrink-0">
+            {botUpdateMethod === "silent" && needsUpdate.length >= 2 && (
+              <button
+                type="button"
+                disabled={batchUpdating || checking}
+                onClick={handleUpdateAllBots}
+                className="btn-press inline-flex h-9 items-center gap-2 rounded-lg border border-[#d6b46a]/35 bg-[#d6b46a]/12 px-3.5 text-[12.5px] font-medium text-[#d6b46a] hover:bg-[#d6b46a]/18 disabled:opacity-50"
+              >
+                {batchUpdating ? (
+                  <>
+                    <ThinkingOrb variant="braille" color="#d6b46a" />
+                    <span>Updating all...</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Update all ({needsUpdate.length})</span>
+                  </>
+                )}
+              </button>
             )}
-          </button>
+            <button
+              type="button"
+              disabled={checking || batchUpdating}
+              onClick={onCheckUpdates}
+              className="btn-press btn-tactile inline-flex h-9 items-center gap-2 rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-50"
+            >
+              {checking ? (
+                <>
+                  <ThinkingOrb variant="braille" color="currentColor" />
+                  <span>Checking...</span>
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Check for updates</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
+
+        {/* Batch Update 3D Deployment Deck */}
+        {batchDeckStages.length > 0 && (
+          <div className="mt-5">
+            <SetupDeckCard stages={batchDeckStages} />
+          </div>
+        )}
 
         {/* Halcyon App status card (expandable patch notes just like bot cards) */}
         {(() => {
@@ -1339,8 +1673,18 @@ export function UpdatesView({
             }));
 
           return (
-            <section className="surface-card card-interactive mt-5 rounded-xl overflow-hidden">
-              <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+            <section className="surface-card card-interactive relative mt-5 rounded-xl overflow-hidden">
+              <div
+                aria-hidden="true"
+                className="chrome-dither pointer-events-none absolute right-0 top-0 h-24 w-48 max-w-[55%] opacity-[0.26]"
+                style={{
+                  maskImage:
+                    "radial-gradient(ellipse 86% 84% at 100% 0%, black 0%, rgba(0,0,0,0.45) 45%, transparent 78%)",
+                  WebkitMaskImage:
+                    "radial-gradient(ellipse 86% 84% at 100% 0%, black 0%, rgba(0,0,0,0.45) 45%, transparent 78%)",
+                }}
+              />
+              <div className="relative z-10 flex items-center justify-between gap-4 px-4 py-3.5">
                 <button
                   type="button"
                   onClick={toggleHalcyonExpand}
@@ -1362,22 +1706,36 @@ export function UpdatesView({
                         Desktop hub
                       </span>
                     </div>
-                    <div className="font-mono-tech mt-1 flex flex-wrap items-center gap-3 text-[12px]">
-                      <span className="text-[var(--text-muted)]">
-                        Installed:{" "}
-                        <span className="text-[var(--text-primary)]">
-                          v{halcyonVersion}
+                    <div className="font-mono-tech mt-1 flex flex-wrap items-center gap-2.5 text-[12px]">
+                      {halcyonUpdate?.update_available ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="text-[var(--text-muted)]">
+                            v{halcyonVersion}
+                          </span>
+                          <span className="text-[var(--text-subtle)]">→</span>
+                          <span className="font-medium text-[#d6b46a]">
+                            v{halcyonLatest}
+                          </span>
                         </span>
-                      </span>
-                      <span className="text-[var(--text-muted)]">
-                        Latest:{" "}
-                        <span className="text-[var(--text-primary)]">
-                          v{halcyonLatest}
-                        </span>
-                      </span>
+                      ) : (
+                        <>
+                          <span className="text-[var(--text-muted)]">
+                            Installed:{" "}
+                            <span className="text-[var(--text-primary)]">
+                              v{halcyonVersion}
+                            </span>
+                          </span>
+                          <span className="text-[var(--text-muted)]">
+                            Latest:{" "}
+                            <span className="text-[var(--text-primary)]">
+                              v{halcyonLatest}
+                            </span>
+                          </span>
+                        </>
+                      )}
                       {halcyonUpdate?.published_at && (
                         <span className="text-[var(--text-subtle)]">
-                          {formatClockTime(halcyonUpdate.published_at)}
+                          · {formatClockTime(halcyonUpdate.published_at)}
                         </span>
                       )}
                     </div>
@@ -1430,26 +1788,29 @@ export function UpdatesView({
               </div>
 
               {updatingHalcyon && (
-                <InlineActivityBar
+                <UpdateMatrixProgress
                   activityKey="halcyon:self-update"
-                  className="px-4 pb-3"
+                  accent="#d6b46a"
+                  fallbackMessage="Fetching latest Halcyon release from GitHub…"
                 />
               )}
 
-              {halcyonExpanded && (
-                <div className="border-t border-[var(--border-subtle)] px-4 pb-4 pt-3">
-                  {halcyonUpdate?.error && (
-                    <div className="mb-2 text-[12px] text-[#d6b46a]">
-                      {halcyonUpdate.error}
-                    </div>
-                  )}
-                  <ReleaseNotesBody
-                    text={halcyonNotes}
-                    accent="#d6b46a"
-                    onOpenUrl={handleOpenRelease}
-                  />
+              <div className="collapsible-grid" data-open={halcyonExpanded}>
+                <div>
+                  <div className="border-t border-[var(--border-subtle)] px-4 pb-4 pt-3">
+                    {halcyonUpdate?.error && (
+                      <div className="mb-2 text-[12px] text-[#d6b46a]">
+                        {halcyonUpdate.error}
+                      </div>
+                    )}
+                    <ReleaseNotesBody
+                      text={halcyonNotes}
+                      accent="#d6b46a"
+                      onOpenUrl={handleOpenRelease}
+                    />
+                  </div>
                 </div>
-              )}
+              </div>
             </section>
           );
         })()}
