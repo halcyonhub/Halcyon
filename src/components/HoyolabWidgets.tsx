@@ -745,7 +745,7 @@ export function HoyolabGameBannerStats({
             </span>
           </div>
 
-          {/* Matte dithered liquid stamina gauge (reverts to solid bar when toggled off in Performance) */}
+          {/* Matte dithered liquid stamina gauge (reverts to solid bar when toggled off in Appearance) */}
           <DotMatrixBar
             percent={primary.pct}
             color={accent}

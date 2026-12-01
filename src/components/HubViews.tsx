@@ -4662,7 +4662,6 @@ export function SettingsView({
     | "games_paths"
     | "schedule"
     | "maintenance"
-    | "performance"
     | "about";
   const categoryOrder: readonly SettingsCategoryId[] = [
     "appearance",
@@ -4674,7 +4673,6 @@ export function SettingsView({
     "games_paths",
     "schedule",
     "maintenance",
-    "performance",
     "about",
   ];
   const [activeCategory, setActiveCategory] =
@@ -4895,7 +4893,6 @@ export function SettingsView({
   const showWindowSizeRow = matches(
     "appearance window size preset default small 1180 760 940 620 lock collapse"
   );
-  const showAppearanceSection = showWindowSizeRow;
 
   const showShortcutsSection = matches(
     "keyboard shortcuts hotkeys keybindings edit reset ctrl"
@@ -4905,18 +4902,19 @@ export function SettingsView({
   );
 
   const showLowPerfMaster = matches(
-    "performance low performance mode fast boost potato optimize fps lag cpu gpu increases performance"
+    "appearance performance low performance mode fast boost potato optimize fps lag cpu gpu increases performance"
   );
   const matchedVisualEffects = visualEffectItems.filter((item) =>
     matches(
-      "performance visual effects optimizations lowers performance",
+      "appearance performance visual effects optimizations lowers performance",
       item.title,
       item.desc,
       item.keywords
     )
   );
-  const showPerformanceSection =
+  const showVisualEffectsSection =
     showLowPerfMaster || matchedVisualEffects.length > 0;
+  const showAppearanceSection = showWindowSizeRow || showVisualEffectsSection;
   const effectiveSubmenuOpen = q
     ? matchedVisualEffects.length > 0
     : effectsSubmenuOpen;
@@ -5016,7 +5014,6 @@ export function SettingsView({
     showWebhookSection ||
     showDiscordRpcSection ||
     showRemoteAccessSection ||
-    showPerformanceSection ||
     showGamesSection ||
     showPathsSection ||
     showScheduleSection ||
@@ -5031,7 +5028,8 @@ export function SettingsView({
   > = {
     appearance: {
       title: "Appearance",
-      subtitle: "Fixed window sizing and launcher frame presets.",
+      subtitle:
+        "Window sizing, visual effects, artwork canvases, blur, and animations.",
     },
     behavior: {
       title: "Behavior",
@@ -5067,10 +5065,6 @@ export function SettingsView({
     maintenance: {
       title: "Maintenance",
       subtitle: "Open the automation workspace, clean up stalled processes, or replay setup.",
-    },
-    performance: {
-      title: "Performance",
-      subtitle: "Tune ASCII art, textures, blur, and animations for responsiveness.",
     },
     about: {
       title: "About Halcyon",
@@ -5113,10 +5107,7 @@ export function SettingsView({
     },
     {
       group: "System",
-      items: [
-        { id: "performance", label: "Performance", icon: Zap },
-        { id: "about", label: "About", icon: Info },
-      ],
+      items: [{ id: "about", label: "About", icon: Info }],
     },
   ];
 
@@ -5327,33 +5318,142 @@ export function SettingsView({
 
           {/* Appearance */}
           {visible("appearance", showAppearanceSection) && (
-            <section className="surface-card rounded-xl overflow-hidden divide-y divide-[var(--border-subtle)]">
+            <div className="space-y-4">
               {(!isSearching || showWindowSizeRow) && (
-                <div className="px-5 py-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
-                        <Monitor className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                        <span>Window size</span>
+                <section className="surface-card rounded-xl overflow-hidden divide-y divide-[var(--border-subtle)]">
+                  <div className="px-5 py-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
+                          <Monitor className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                          <span>Window size</span>
+                        </div>
+                        <div className="mt-0.5 text-[12px] leading-relaxed text-[var(--text-muted)]">
+                          Fixed launcher frame without accidental resize or maximize.
+                        </div>
                       </div>
-                      <div className="mt-0.5 text-[12px] leading-relaxed text-[var(--text-muted)]">
-                        Fixed launcher frame without accidental resize or maximize.
+                      <SegmentedControl
+                        size="sm"
+                        variant="primary"
+                        value={prefs.windowSize}
+                        onChange={onChangeWindowSize}
+                        options={WINDOW_SIZE_OPTIONS}
+                      />
+                    </div>
+                    <p className="mt-2 text-[11.5px] text-[var(--text-subtle)]">
+                      Small screen mode is in alpha and may feel tighter on dense views like Routines.
+                    </p>
+                  </div>
+                </section>
+              )}
+
+              {(!isSearching || showVisualEffectsSection) && (
+                <section className="surface-card rounded-xl overflow-hidden">
+                  <div className="px-5 py-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
+                    <div>
+                      <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
+                        <Zap className="h-3.5 w-3.5 text-[#82be90]" />
+                        <span>Visual effects &amp; performance</span>
+                      </h2>
+                      <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                        Tune animations, artwork canvases, dithered bars, and GPU effects.
+                      </p>
+                    </div>
+                  </div>
+
+                  {(!isSearching || showLowPerfMaster) && (
+                    <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/45">
+                      <SettingSwitchRow
+                        title="Low performance mode"
+                        desc="Automatically disables all heavy visual effects, ASCII artwork, blur, animations, and HiDPI rendering for the fastest possible performance."
+                        checked={prefs.lowPerformanceMode}
+                        impact={{
+                          direction: "up",
+                          level: "boost",
+                          label: "Boosts performance",
+                        }}
+                        onToggle={() =>
+                          onChangePrefs({
+                            lowPerformanceMode: !prefs.lowPerformanceMode,
+                          })
+                        }
+                      />
+                    </div>
+                  )}
+
+                  {(isSearching ? matchedVisualEffects : visualEffectItems).length > 0 && (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => setEffectsSubmenuOpen((o) => !o)}
+                        className="row-interactive flex w-full items-center justify-between gap-3 px-5 py-3 text-left"
+                      >
+                        <div className="flex items-center gap-2">
+                          <ChevronDown
+                            className={cn(
+                              "h-3.5 w-3.5 text-[var(--text-subtle)] transition-transform duration-150",
+                              effectiveSubmenuOpen ? "" : "-rotate-90"
+                            )}
+                          />
+                          <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">
+                            Visual effects &amp; optimizations
+                          </span>
+                        </div>
+                        <span
+                          className={cn(
+                            "rounded-full border px-2 py-0.5 text-[11px]",
+                            prefs.lowPerformanceMode
+                              ? "border-[#82be90]/30 bg-[#82be90]/10 text-[#82be90]"
+                              : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+                          )}
+                        >
+                          {prefs.lowPerformanceMode
+                            ? "All off (Low performance mode)"
+                            : `${enabledEffectsCount} of ${visualEffectItems.length} enabled`}
+                        </span>
+                      </button>
+
+                      <div className="collapsible-grid" data-open={effectiveSubmenuOpen}>
+                        <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/25">
+                          <div
+                            className="collapsible-grid"
+                            data-open={prefs.lowPerformanceMode}
+                          >
+                            <div>
+                              <div className="border-b border-[var(--border-subtle)] px-5 py-2.5 text-[11.5px] text-[var(--text-muted)] bg-[var(--bg-elevated)]/45">
+                                These options are automatically switched off while{" "}
+                                <span className="font-medium text-[var(--text-primary)]">
+                                  Low performance mode
+                                </span>{" "}
+                                is enabled. Turn it off above to customize them individually.
+                              </div>
+                            </div>
+                          </div>
+                          <div className="divide-y divide-[var(--border-subtle)]">
+                            {(isSearching ? matchedVisualEffects : visualEffectItems).map(
+                              (item) => (
+                                <SettingSwitchRow
+                                  key={item.key}
+                                  title={item.title}
+                                  desc={item.desc}
+                                  checked={prefs.lowPerformanceMode ? false : item.value}
+                                  impact={item.impact}
+                                  disabled={prefs.lowPerformanceMode}
+                                  overriddenLabel="Auto off"
+                                  onToggle={() =>
+                                    onChangePrefs({ [item.key]: !item.value })
+                                  }
+                                />
+                              )
+                            )}
+                          </div>
+                        </div>
                       </div>
                     </div>
-                    <SegmentedControl
-                      size="sm"
-                      variant="primary"
-                      value={prefs.windowSize}
-                      onChange={onChangeWindowSize}
-                      options={WINDOW_SIZE_OPTIONS}
-                    />
-                  </div>
-                  <p className="mt-2 text-[11.5px] text-[var(--text-subtle)]">
-                    Small screen mode is in alpha and may feel tighter on dense views like Routines.
-                  </p>
-                </div>
+                  )}
+                </section>
               )}
-            </section>
+            </div>
           )}
 
           {/* Behavior */}
@@ -6188,114 +6288,6 @@ export function SettingsView({
                         }}
                       />
                     </label>
-                  </div>
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* Performance */}
-          {visible("performance", showPerformanceSection) && (
-            <section className="surface-card rounded-xl overflow-hidden">
-              <div className="px-5 py-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
-                <div>
-                  <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
-                    <Zap className="h-3.5 w-3.5 text-[#82be90]" />
-                    <span>Performance &amp; visual effects</span>
-                  </h2>
-                  <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                    Tune animations, artwork canvases, and GPU effects for responsiveness.
-                  </p>
-                </div>
-              </div>
-
-              {(!isSearching || showLowPerfMaster) && (
-                <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/45">
-                  <SettingSwitchRow
-                    title="Low performance mode"
-                    desc="Automatically disables all heavy visual effects, ASCII artwork, blur, animations, and HiDPI rendering for the fastest possible performance."
-                    checked={prefs.lowPerformanceMode}
-                    impact={{
-                      direction: "up",
-                      level: "boost",
-                      label: "Boosts performance",
-                    }}
-                    onToggle={() =>
-                      onChangePrefs({
-                        lowPerformanceMode: !prefs.lowPerformanceMode,
-                      })
-                    }
-                  />
-                </div>
-              )}
-
-              {(isSearching ? matchedVisualEffects : visualEffectItems).length > 0 && (
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => setEffectsSubmenuOpen((o) => !o)}
-                    className="row-interactive flex w-full items-center justify-between gap-3 px-5 py-3 text-left"
-                  >
-                    <div className="flex items-center gap-2">
-                      <ChevronDown
-                        className={cn(
-                          "h-3.5 w-3.5 text-[var(--text-subtle)] transition-transform duration-150",
-                          effectiveSubmenuOpen ? "" : "-rotate-90"
-                        )}
-                      />
-                      <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">
-                        Visual effects &amp; optimizations
-                      </span>
-                    </div>
-                    <span
-                      className={cn(
-                        "rounded-full border px-2 py-0.5 text-[11px]",
-                        prefs.lowPerformanceMode
-                          ? "border-[#82be90]/30 bg-[#82be90]/10 text-[#82be90]"
-                          : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-muted)]"
-                      )}
-                    >
-                      {prefs.lowPerformanceMode
-                        ? "All off (Low performance mode)"
-                        : `${enabledEffectsCount} of ${visualEffectItems.length} enabled`}
-                    </span>
-                  </button>
-
-                  <div className="collapsible-grid" data-open={effectiveSubmenuOpen}>
-                    <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/25">
-                      <div
-                        className="collapsible-grid"
-                        data-open={prefs.lowPerformanceMode}
-                      >
-                        <div>
-                          <div className="border-b border-[var(--border-subtle)] px-5 py-2.5 text-[11.5px] text-[var(--text-muted)] bg-[var(--bg-elevated)]/45">
-                            These options are automatically switched off while{" "}
-                            <span className="font-medium text-[var(--text-primary)]">
-                              Low performance mode
-                            </span>{" "}
-                            is enabled. Turn it off above to customize them individually.
-                          </div>
-                        </div>
-                      </div>
-                      <div className="divide-y divide-[var(--border-subtle)]">
-                        {(isSearching ? matchedVisualEffects : visualEffectItems).map(
-                          (item) => (
-                            <SettingSwitchRow
-                              key={item.key}
-                              title={item.title}
-                              desc={item.desc}
-                              checked={prefs.lowPerformanceMode ? false : item.value}
-                              impact={item.impact}
-                              disabled={prefs.lowPerformanceMode}
-                              overriddenLabel="Auto off"
-                              onToggle={() =>
-                                onChangePrefs({ [item.key]: !item.value })
-                              }
-                            />
-                          )
-                        )}
-                      </div>
-                    </div>
                   </div>
                 </div>
               )}
