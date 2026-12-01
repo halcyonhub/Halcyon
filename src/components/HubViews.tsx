@@ -4791,6 +4791,8 @@ export function SettingsView({
   const behaviorItems: Array<{
     key:
       | "minimizeToTrayOnClose"
+      | "minimizeToTrayDuringRun"
+      | "hideBotWindows"
       | "lowerResourceUsageDuringRun"
       | "autoClaimDailyCheckins"
       | "checkUpdatesOnLaunch"
@@ -4807,6 +4809,20 @@ export function SettingsView({
       desc: "Hides Halcyon to the system tray instead of exiting when you click Close.",
       keywords: "minimize close tray exit quit window background",
       value: prefs.minimizeToTrayOnClose,
+    },
+    {
+      key: "minimizeToTrayDuringRun",
+      title: "Minimize Halcyon to tray during automation",
+      desc: "Automatically hides Halcyon to the system tray while a daily run or routine is active, and brings it back when finished.",
+      keywords: "minimize tray automation run routine hide restore background focus",
+      value: prefs.minimizeToTrayDuringRun,
+    },
+    {
+      key: "hideBotWindows",
+      title: "Hide bot windows during automation",
+      desc: "Completely hides community bot GUIs and console windows while dailies or routines run so only the game stays visible.",
+      keywords: "hide bot windows gui console headless silent bettergi march7th onedragon maa maafgo nkas",
+      value: prefs.hideBotWindows,
     },
     {
       key: "lowerResourceUsageDuringRun",

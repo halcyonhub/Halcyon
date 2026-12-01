@@ -145,9 +145,12 @@ pub fn get_runner_status(core: State<'_, CoreServices>) -> Option<ActiveRun> {
 pub async fn run_dailies(core: State<'_, CoreServices>, game: String) -> Result<ActiveRun, String> {
     let events = core.events.clone();
     let active = Arc::clone(&core.runner.active);
-    tauri::async_runtime::spawn_blocking(move || runner::start_run_internal(events, active, game))
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?
+    let hide_bot_windows = core.ui_state.get().prefs.hide_bot_windows;
+    tauri::async_runtime::spawn_blocking(move || {
+        runner::start_run_internal(events, active, game, hide_bot_windows)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -819,8 +822,15 @@ pub async fn run_routine(
     let events = core.events.clone();
     let routines_state = Arc::clone(&core.routines);
     let runner_state = Arc::clone(&core.runner);
+    let ui_state = core.ui_state.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        routines::start_routine_internal(events, &routines_state, &runner_state, routine_id)
+        routines::start_routine_internal(
+            events,
+            &routines_state,
+            &runner_state,
+            ui_state,
+            routine_id,
+        )
     })
     .await
     .map_err(|e| format!("Task failed: {e}"))?

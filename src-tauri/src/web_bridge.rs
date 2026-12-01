@@ -501,10 +501,12 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         "get_runner_status" => val_json(get_runner_status_sync(&ctx.core.runner)),
         "run_dailies" => {
             let game = req_str(&args, &["game"])?;
+            let hide_bot_windows = ctx.core.ui_state.get().prefs.hide_bot_windows;
             to_json(start_run_internal(
                 ctx.core.events.clone(),
                 Arc::clone(&ctx.core.runner.active),
                 game,
+                hide_bot_windows,
             ))
         }
         "stop_dailies" => to_json(stop_dailies_internal(
@@ -916,6 +918,7 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
                 ctx.core.events.clone(),
                 &ctx.core.routines,
                 &ctx.core.runner,
+                ctx.core.ui_state.clone(),
                 routine_id,
             ))
         }

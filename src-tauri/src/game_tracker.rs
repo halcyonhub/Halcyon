@@ -306,7 +306,7 @@ fn wide_eq_str_ignore_ascii_case(wide: &[u16], target: &str) -> bool {
 }
 
 #[cfg(windows)]
-mod win_proc {
+pub(crate) mod win_proc {
     use std::ffi::c_void;
 
     pub const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;

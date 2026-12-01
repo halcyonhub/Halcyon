@@ -2093,6 +2093,9 @@ export default function App() {
     setPrefs((prev) => {
       const next = { ...prev, ...patch };
       localStorage.setItem(STORAGE_PREFS, JSON.stringify(next));
+      if ("hideBotWindows" in patch || "minimizeToTrayDuringRun" in patch) {
+        saveUiState({ prefs: next }).catch(() => {});
+      }
       return next;
     });
   }, []);

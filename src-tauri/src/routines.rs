@@ -19,9 +19,11 @@ use crate::bot_config::{
 };
 use crate::hoyolab::fetch_stamina_for_game_sync;
 use crate::runner::{
-    cleanup_processes_sync, hidden_cmd, now_iso_like, resolve_pwsh, scan_environment_sync,
-    ActiveRun, RunnerLogEvent, RunnerState, RunnerStateEvent, AUTOMATION_ROOT, RUNNER_SCRIPT,
+    cleanup_processes_sync, hidden_cmd, now_iso_like, resolve_pwsh,
+    runner_supports_hide_bot_windows, scan_environment_sync, spawn_bot_window_hider, ActiveRun,
+    RunnerLogEvent, RunnerState, RunnerStateEvent, AUTOMATION_ROOT, RUNNER_SCRIPT,
 };
+use crate::ui_state::UiStateStore;
 
 /* ===========================
    DATA MODEL
@@ -1468,6 +1470,7 @@ fn run_single_game_step(
     game_id: &str,
     overrides: &Map<String, Value>,
     skip_cleanup: bool,
+    hide_bot_windows: bool,
 ) -> Result<(), String> {
     if !Path::new(RUNNER_SCRIPT).exists() {
         return Err(format!("Runner script not found at {RUNNER_SCRIPT}"));
@@ -1499,6 +1502,15 @@ fn run_single_game_step(
         game_id.to_string(),
     ];
 
+    if runner_supports_hide_bot_windows() {
+        args.push("-HideBotWindows".to_string());
+        args.push(if hide_bot_windows {
+            "true".to_string()
+        } else {
+            "false".to_string()
+        });
+    }
+
     if skip_cleanup {
         if runner_supports_skip_cleanup() {
             args.push("-SkipCleanup".to_string());
@@ -1521,6 +1533,11 @@ fn run_single_game_step(
         .map_err(|e| format!("Failed to spawn runner for {game_id}: {e}"))?;
 
     let pid = child.id();
+    let _bot_hider_guard = if hide_bot_windows {
+        Some(spawn_bot_window_hider(pid, game_id))
+    } else {
+        None
+    };
     let started_at = now_iso_like();
     if let Ok(mut g) = child_pid_arc.lock() {
         *g = Some(pid);
@@ -1728,6 +1745,7 @@ pub fn start_routine_internal(
     events: EventSink,
     routine_state: &RoutineState,
     runner_state: &RunnerState,
+    ui_state: UiStateStore,
     routine_id: String,
 ) -> Result<ActiveRoutineRun, String> {
     let routines = load_routines_sync()?;
@@ -1939,6 +1957,7 @@ pub fn start_routine_internal(
                         }),
                     );
 
+                    let hide_bot_windows = ui_state.get().prefs.hide_bot_windows;
                     let res = run_single_game_step(
                         events_ref,
                         &runner_active_arc,
@@ -1948,6 +1967,7 @@ pub fn start_routine_internal(
                         game_id,
                         &overrides,
                         skip_cleanup,
+                        hide_bot_windows,
                     );
 
                     match res {

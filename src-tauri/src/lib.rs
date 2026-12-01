@@ -139,13 +139,42 @@ pub fn run() {
             // Bridge unified CoreServices EventSink -> Tauri frontend events
             let event_rx = core.events.subscribe_desktop();
             let forward_handle = app.handle().clone();
+            let forward_ui_state = core.ui_state.clone();
             std::thread::spawn(move || {
+                let mut automation_active = false;
+                let mut auto_hidden_for_run = false;
+
                 while let Ok(ev) = event_rx.recv() {
                     match &ev {
                         CoreEvent::RunnerLog(payload) => {
                             let _ = forward_handle.emit("runner:log", payload);
                         }
                         CoreEvent::RunnerState(payload) => {
+                            if payload.running {
+                                if !automation_active {
+                                    automation_active = true;
+                                    if forward_ui_state.get().prefs.minimize_to_tray_during_run {
+                                        if let Some(win) = forward_handle.get_webview_window("main") {
+                                            if win.is_visible().unwrap_or(false) {
+                                                let _ = win.hide();
+                                                crate::game_tracker::set_main_window_visible(false);
+                                                auto_hidden_for_run = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                automation_active = false;
+                                if auto_hidden_for_run {
+                                    auto_hidden_for_run = false;
+                                    if let Some(win) = forward_handle.get_webview_window("main") {
+                                        let _ = win.show();
+                                        let _ = win.unminimize();
+                                        let _ = win.set_focus();
+                                        crate::game_tracker::set_main_window_visible(true);
+                                    }
+                                }
+                            }
                             let _ = forward_handle.emit("runner:state", payload);
                         }
                         CoreEvent::RoutineNodeState(payload) => {
@@ -195,6 +224,7 @@ pub fn run() {
                         core_cli.events.clone(),
                         &core_cli.routines,
                         &core_cli.runner,
+                        core_cli.ui_state.clone(),
                         routine_id,
                     );
                 });
@@ -221,11 +251,13 @@ pub fn run() {
                     }
                     "run_all" => {
                         let core = app.state::<CoreServices>().inner().clone();
+                        let hide_bot_windows = core.ui_state.get().prefs.hide_bot_windows;
                         std::thread::spawn(move || {
                             let _ = start_run_internal(
                                 core.events.clone(),
                                 Arc::clone(&core.runner.active),
                                 "All".to_string(),
+                                hide_bot_windows,
                             );
                         });
                     }

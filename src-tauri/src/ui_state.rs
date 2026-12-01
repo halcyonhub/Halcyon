@@ -249,6 +249,10 @@ pub struct AppPreferences {
     #[serde(default = "default_true")]
     pub minimize_to_tray_on_close: bool,
     #[serde(default = "default_true")]
+    pub minimize_to_tray_during_run: bool,
+    #[serde(default = "default_true")]
+    pub hide_bot_windows: bool,
+    #[serde(default = "default_true")]
     pub lower_resource_usage_during_run: bool,
     #[serde(default = "default_bot_update_method")]
     pub bot_update_method: String,
@@ -321,6 +325,8 @@ impl Default for AppPreferences {
             notify_on_finish: true,
             notification_delivery: default_notification_delivery(),
             minimize_to_tray_on_close: true,
+            minimize_to_tray_during_run: true,
+            hide_bot_windows: true,
             lower_resource_usage_during_run: true,
             bot_update_method: default_bot_update_method(),
             bot_update_mirror: default_bot_update_mirror(),

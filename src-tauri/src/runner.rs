@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -167,6 +167,7 @@ impl Drop for TempPathGuard {
 
 #[cfg(windows)]
 mod win_ffi {
+    use std::collections::{HashMap, HashSet, VecDeque};
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
 
@@ -174,6 +175,8 @@ mod win_ffi {
     pub const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
     pub const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
     pub const PROCESS_SET_INFORMATION: u32 = 0x0200;
+
+    const SW_HIDE: i32 = 0;
 
     const TIME_ZONE_ID_STANDARD: u32 = 1;
     const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
@@ -243,6 +246,17 @@ mod win_ffi {
         fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
         fn SetPriorityClass(h_process: *mut c_void, dw_priority_class: u32) -> i32;
         fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumWindows(
+            lp_enum_func: unsafe extern "system" fn(*mut c_void, isize) -> i32,
+            l_param: isize,
+        ) -> i32;
+        fn GetWindowThreadProcessId(h_wnd: *mut c_void, lpdw_process_id: *mut u32) -> u32;
+        fn IsWindowVisible(h_wnd: *mut c_void) -> i32;
+        fn ShowWindowAsync(h_wnd: *mut c_void, n_cmd_show: i32) -> i32;
     }
 
     #[link(name = "version")]
@@ -443,6 +457,213 @@ mod win_ffi {
 
         None
     }
+
+    const EXCLUDED_GAME_AND_HOST_EXES: &[&str] = &[
+        "genshinimpact.exe",
+        "yuanshen.exe",
+        "starrail.exe",
+        "zenlesszonezero.exe",
+        "bh3.exe",
+        "arknights.exe",
+        "arknights_en_gamelauncher.exe",
+        "endfield.exe",
+        "nikke.exe",
+        "nikke_launcher.exe",
+        "tbs_browser.exe",
+        "client-win64-shipping.exe",
+        "wuthering waves.exe",
+        "morimens.exe",
+        "collapse.exe",
+        "launcher.exe",
+        "hyp.exe",
+        "steam.exe",
+        "steamwebhelper.exe",
+        "hd-player.exe",
+        "mumuplayer.exe",
+        "mumunxmain.exe",
+        "mumunxdevice.exe",
+        "mumuvmmheadless.exe",
+        "nemuplayer.exe",
+        "nemuheadless.exe",
+        "dnplayer.exe",
+        "ldvboxheadless.exe",
+        "memu.exe",
+        "halcyon.exe",
+        "explorer.exe",
+        "dwm.exe",
+    ];
+
+    fn is_excluded_exe(exe_lower: &str) -> bool {
+        EXCLUDED_GAME_AND_HOST_EXES.contains(&exe_lower)
+    }
+
+    unsafe extern "system" fn enum_hide_bot_window(hwnd: *mut c_void, l_param: isize) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let target_pids = &*(l_param as *const HashSet<u32>);
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid != 0 && target_pids.contains(&pid) {
+                let _ = ShowWindowAsync(hwnd, SW_HIDE);
+            }
+        }
+        1
+    }
+
+    /// Hide any visible top-level windows belonging to `root_pid`'s bot descendant tree
+    /// or known bot executables for the target game, while strictly excluding game,
+    /// emulator, and Halcyon windows.
+    pub fn hide_bot_windows_once(root_pid: u32, extra_bot_exes: &[&str]) {
+        use crate::game_tracker::win_proc;
+
+        let snap = unsafe { win_proc::CreateToolhelp32Snapshot(win_proc::TH32CS_SNAPPROCESS, 0) };
+        if snap.is_null() || snap == win_proc::INVALID_HANDLE_VALUE {
+            return;
+        }
+
+        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut exe_by_pid: HashMap<u32, String> = HashMap::new();
+        let mut target_pids: HashSet<u32> = HashSet::new();
+
+        let mut entry = win_proc::ProcessEntry32W::zeroed();
+        if unsafe { win_proc::Process32FirstW(snap, &mut entry) } != 0 {
+            loop {
+                let end = entry
+                    .sz_exe_file
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.sz_exe_file.len());
+                let exe_lower = String::from_utf16_lossy(&entry.sz_exe_file[..end]).to_ascii_lowercase();
+                let pid = entry.th32_process_id;
+                let ppid = entry.th32_parent_process_id;
+
+                children.entry(ppid).or_default().push(pid);
+                if extra_bot_exes.contains(&exe_lower.as_str()) && !is_excluded_exe(&exe_lower) {
+                    target_pids.insert(pid);
+                }
+                exe_by_pid.insert(pid, exe_lower);
+
+                entry.dw_size = std::mem::size_of::<win_proc::ProcessEntry32W>() as u32;
+                if unsafe { win_proc::Process32NextW(snap, &mut entry) } == 0 {
+                    break;
+                }
+            }
+        }
+        unsafe {
+            win_proc::CloseHandle(snap);
+        }
+
+        // BFS down from root_pid, pruning any game/emulator subtree
+        let mut queue: VecDeque<u32> = VecDeque::new();
+        let mut seen: HashSet<u32> = HashSet::new();
+        if root_pid > 0 {
+            queue.push_back(root_pid);
+            seen.insert(root_pid);
+        }
+        while let Some(cur) = queue.pop_front() {
+            if let Some(kids) = children.get(&cur) {
+                for &kid in kids {
+                    if !seen.insert(kid) {
+                        continue;
+                    }
+                    let excluded = exe_by_pid
+                        .get(&kid)
+                        .map(|n| is_excluded_exe(n))
+                        .unwrap_or(false);
+                    if excluded {
+                        continue;
+                    }
+                    target_pids.insert(kid);
+                    queue.push_back(kid);
+                }
+            }
+        }
+
+        if target_pids.is_empty() {
+            return;
+        }
+
+        unsafe {
+            let _ = EnumWindows(
+                enum_hide_bot_window,
+                (&target_pids as *const HashSet<u32>) as isize,
+            );
+        }
+    }
+}
+
+pub(crate) struct BotWindowHiderGuard {
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for BotWindowHiderGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(windows)]
+fn bot_exes_for_game(game: &str) -> &'static [&'static str] {
+    match game {
+        "GenshinImpact" => &["bettergi.exe"],
+        "StarRail" => &["m7a.exe", "march7th assistant.exe", "march7th launcher.exe"],
+        "ZenlessZoneZero" => &["onedragon-runtimelauncher.exe", "onedragon-launcher.exe"],
+        "Arknights" => &["maa.exe"],
+        "Endfield" => &["maaend.exe"],
+        "Nikke" => &["nkas.exe"],
+        "FateGrandOrder" => &["maafgo.exe", "mxu.exe"],
+        "WutheringWaves" => &["ok-ww.exe"],
+        _ => &[
+            "bettergi.exe",
+            "m7a.exe",
+            "march7th assistant.exe",
+            "march7th launcher.exe",
+            "onedragon-runtimelauncher.exe",
+            "onedragon-launcher.exe",
+            "maa.exe",
+            "maaend.exe",
+            "nkas.exe",
+            "maafgo.exe",
+            "mxu.exe",
+            "ok-ww.exe",
+        ],
+    }
+}
+
+pub(crate) fn spawn_bot_window_hider(root_pid: u32, game: &str) -> BotWindowHiderGuard {
+    let stop = Arc::new(AtomicBool::new(false));
+    #[cfg(windows)]
+    {
+        let stop_flag = Arc::clone(&stop);
+        let extra_exes = bot_exes_for_game(game);
+        let _ = thread::Builder::new()
+            .name("halcyon-bot-window-hider".to_string())
+            .spawn(move || {
+                let started = Instant::now();
+                while !stop_flag.load(Ordering::Relaxed) {
+                    win_ffi::hide_bot_windows_once(root_pid, extra_exes);
+                    let interval = if started.elapsed() < Duration::from_secs(12) {
+                        Duration::from_millis(60)
+                    } else {
+                        Duration::from_millis(220)
+                    };
+                    thread::sleep(interval);
+                }
+            });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (root_pid, game);
+    }
+    BotWindowHiderGuard { stop }
+}
+
+pub(crate) fn runner_supports_hide_bot_windows() -> bool {
+    fs::read_to_string(RUNNER_SCRIPT)
+        .map(|s| s.to_ascii_lowercase().contains("hidebotwindows"))
+        .unwrap_or(false)
 }
 
 pub fn resolve_pwsh() -> &'static str {
@@ -3116,6 +3337,7 @@ pub fn start_run_internal(
     events: EventSink,
     active_arc: Arc<Mutex<Option<ActiveRun>>>,
     game: String,
+    hide_bot_windows: bool,
 ) -> Result<ActiveRun, String> {
     if game == "Morimens" {
         return Err(
@@ -3167,16 +3389,26 @@ pub fn start_run_internal(
     };
 
     let pwsh = resolve_pwsh();
+    let mut args = vec![
+        "-NoProfile".to_string(),
+        "-ExecutionPolicy".to_string(),
+        "Bypass".to_string(),
+        "-File".to_string(),
+        RUNNER_SCRIPT.to_string(),
+        "-Game".to_string(),
+        game.clone(),
+    ];
+    if runner_supports_hide_bot_windows() {
+        args.push("-HideBotWindows".to_string());
+        args.push(if hide_bot_windows {
+            "true".to_string()
+        } else {
+            "false".to_string()
+        });
+    }
+
     let mut child = hidden_cmd(pwsh)
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            RUNNER_SCRIPT,
-            "-Game",
-            &game,
-        ])
+        .args(&args)
         .current_dir(AUTOMATION_ROOT)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -3184,6 +3416,11 @@ pub fn start_run_internal(
         .map_err(|e| format!("Failed to launch runner: {e}"))?;
 
     let pid = child.id();
+    let hider_guard = if hide_bot_windows {
+        Some(spawn_bot_window_hider(pid, &game))
+    } else {
+        None
+    };
     let run_info = ActiveRun {
         pid,
         game: game.clone(),
@@ -3195,6 +3432,7 @@ pub fn start_run_internal(
         if guard.is_none() {
             // Cancelled mid-spawn via stop_dailies_internal
             drop(guard);
+            drop(hider_guard);
             rollback.disarm();
             let _ = child.kill();
             return Err("Run stopped by user".to_string());
@@ -3243,7 +3481,9 @@ pub fn start_run_internal(
     let events_wait = events;
     let game_wait = game.clone();
     thread::spawn(move || {
+        let _hider_guard = hider_guard;
         let exit_code = child.wait().ok().and_then(|s| s.code());
+        drop(_hider_guard);
         let still_owned = if let Ok(mut guard) = active_arc.lock() {
             if guard.as_ref().is_some_and(|r| r.pid == pid) {
                 *guard = None;

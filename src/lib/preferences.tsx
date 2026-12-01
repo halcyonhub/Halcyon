@@ -13,6 +13,8 @@ export interface AppPreferences {
   notifyOnFinish: boolean;
   notificationDelivery: NotificationDelivery;
   minimizeToTrayOnClose: boolean;
+  minimizeToTrayDuringRun: boolean;
+  hideBotWindows: boolean;
   lowerResourceUsageDuringRun: boolean;
   botUpdateMethod: BotUpdateMethod;
   botUpdateMirror: BotUpdateMirror;
@@ -54,6 +56,8 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   notifyOnFinish: true,
   notificationDelivery: "tray",
   minimizeToTrayOnClose: true,
+  minimizeToTrayDuringRun: true,
+  hideBotWindows: true,
   lowerResourceUsageDuringRun: true,
   botUpdateMethod: "silent",
   botUpdateMirror: "github",
