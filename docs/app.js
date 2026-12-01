@@ -10,7 +10,7 @@
   /* ========================================================================
      0. RELEASE MODE SWITCH (Flip "unreleased" -> "released" on launch day!)
      ======================================================================== */
-  const RELEASE_MODE = "unreleased"; // "unreleased" | "released"
+  const RELEASE_MODE = "released"; // "unreleased" | "released"
 
   const reducedMotionMQ = window.matchMedia("(prefers-reduced-motion: reduce)");
   let prefersReducedMotion = reducedMotionMQ.matches;
