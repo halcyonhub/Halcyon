@@ -22,6 +22,7 @@ import {
   Users,
 } from "./icons";
 import { toast } from "sonner";
+import { DotMatrixBar } from "./DotMatrixBar";
 import {
   disconnectWuwa,
   fetchWuwaProfile,
@@ -834,22 +835,15 @@ function WaveplatesCard({
               </div>
             </div>
 
-            <div
-              role="progressbar"
-              aria-label="Waveplates"
-              aria-valuenow={primary.current}
-              aria-valuemin={0}
-              aria-valuemax={maxPrimary}
-              className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-canvas)]/80"
-            >
-              <div
-                className="h-full rounded-full transition-[width] duration-300 ease-[var(--ease-out)]"
-                style={{
-                  width: `${primaryPct}%`,
-                  backgroundColor: primaryColor,
-                }}
-              />
-            </div>
+            <DotMatrixBar
+              percent={primaryPct}
+              color={primaryColor}
+              size="sm"
+              mode="liquid"
+              ticks={[25, 50, 75]}
+              simpleHeightClass="h-2"
+              ariaLabel={`Waveplates ${primary.current} of ${maxPrimary}`}
+            />
           </div>
         </div>
 
@@ -888,22 +882,14 @@ function WaveplatesCard({
               </span>
             </div>
 
-            <div
-              role="progressbar"
-              aria-label="Crystal Solvent reserve"
-              aria-valuenow={stored.current}
-              aria-valuemin={0}
-              aria-valuemax={maxStored}
-              className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-canvas)]/80"
-            >
-              <div
-                className="h-full rounded-full transition-[width] duration-300 ease-[var(--ease-out)]"
-                style={{
-                  width: `${storedPct}%`,
-                  backgroundColor: WUWA_PURPLE,
-                }}
-              />
-            </div>
+            <DotMatrixBar
+              percent={storedPct}
+              color={WUWA_PURPLE}
+              size="sm"
+              mode="liquid"
+              simpleHeightClass="h-1.5"
+              ariaLabel={`Crystal Solvent reserve ${stored.current} of ${maxStored}`}
+            />
           </div>
         </div>
       </div>
@@ -967,22 +953,12 @@ function TelemetryStrip({ profile }: { profile: WuwaProfile }) {
             <span className="text-[12px] text-[var(--text-muted)]">/ {maxAct}</span>
           </div>
 
-          <div
-            role="progressbar"
-            aria-label="Daily Activity"
-            aria-valuenow={profile.activity_points}
-            aria-valuemin={0}
-            aria-valuemax={maxAct}
-            className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]"
-          >
-            <div
-              className="h-full rounded-full transition-[width] duration-300 ease-[var(--ease-out)]"
-              style={{
-                width: `${actPct}%`,
-                backgroundColor: dailyDone ? "var(--tone-success)" : WUWA_ACCENT,
-              }}
-            />
-          </div>
+          <DotMatrixBar
+            percent={actPct}
+            color={dailyDone ? "var(--tone-success)" : WUWA_ACCENT}
+            size="xs"
+            ariaLabel={`Daily Activity ${profile.activity_points} of ${maxAct}`}
+          />
         </div>
       </section>
 
@@ -1090,22 +1066,12 @@ function TelemetryStrip({ profile }: { profile: WuwaProfile }) {
               </span>
             </div>
 
-            <div
-              role="progressbar"
-              aria-label="Pioneer Podcast weekly XP"
-              aria-valuenow={bp.week_exp}
-              aria-valuemin={0}
-              aria-valuemax={bpWeekLimit}
-              className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]"
-            >
-              <div
-                className="h-full rounded-full transition-[width] duration-300 ease-[var(--ease-out)]"
-                style={{
-                  width: `${bpWeekPct}%`,
-                  backgroundColor: bpWeekDone ? "var(--tone-success)" : WUWA_GOLD,
-                }}
-              />
-            </div>
+            <DotMatrixBar
+              percent={bpWeekPct}
+              color={bpWeekDone ? "var(--tone-success)" : WUWA_GOLD}
+              size="xs"
+              ariaLabel="Pioneer Podcast weekly XP"
+            />
           </div>
         ) : (
           <div className="text-[12px] text-[var(--text-muted)]">
@@ -1249,16 +1215,13 @@ function ExplorationDossier({ profile }: { profile: WuwaProfile }) {
                         {row.count.toLocaleString()}
                       </span>
                     </div>
-                    <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                      <div
-                        className="h-full rounded-full"
-                        style={{
-                          width: `${Math.max(row.count > 0 ? 3 : 0, share)}%`,
-                          backgroundColor: row.color,
-                          opacity: 0.82,
-                        }}
-                      />
-                    </div>
+                    <DotMatrixBar
+                      percent={Math.max(row.count > 0 ? 3 : 0, share)}
+                      color={row.color}
+                      size="xs"
+                      simpleHeightClass="h-1"
+                      ariaLabel={`${row.label} ${row.count}`}
+                    />
                   </div>
                 );
               })}
@@ -1303,16 +1266,13 @@ function ExplorationDossier({ profile }: { profile: WuwaProfile }) {
                         {row.count.toLocaleString()}
                       </span>
                     </div>
-                    <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                      <div
-                        className="h-full rounded-full"
-                        style={{
-                          width: `${Math.max(row.count > 0 ? 3 : 0, share)}%`,
-                          backgroundColor: row.color,
-                          opacity: 0.82,
-                        }}
-                      />
-                    </div>
+                    <DotMatrixBar
+                      percent={Math.max(row.count > 0 ? 3 : 0, share)}
+                      color={row.color}
+                      size="xs"
+                      simpleHeightClass="h-1"
+                      ariaLabel={`${row.label} ${row.count}`}
+                    />
                   </div>
                 );
               })}
@@ -1416,25 +1376,13 @@ function ConveneBannerCard({ banner }: { banner: WuwaConveneBanner }) {
             </span>
           </div>
 
-          <div
-            className="relative h-1.5 w-full rounded-full bg-[var(--bg-canvas)]/80"
-            title={`Soft pity begins at ${WUWA_SOFT_PITY}/${hardPity}`}
-          >
-            <div className="h-full w-full overflow-hidden rounded-full">
-              <div
-                className="h-full rounded-full transition-[width] duration-300 ease-[var(--ease-out)]"
-                style={{
-                  width: `${pct}%`,
-                  backgroundColor: inSoftPity
-                    ? "var(--tone-warning)"
-                    : badge.color,
-                }}
-              />
-            </div>
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute top-[-1px] bottom-[-1px] w-px bg-[var(--text-subtle)]/65"
-              style={{ left: `${softPct}%` }}
+          <div title={`Soft pity begins at ${WUWA_SOFT_PITY}/${hardPity}`}>
+            <DotMatrixBar
+              percent={pct}
+              color={inSoftPity ? "var(--tone-warning)" : badge.color}
+              size="xs"
+              ticks={[softPct]}
+              ariaLabel={`${banner.name || badge.label} pity ${banner.pity_5} of ${hardPity}`}
             />
           </div>
         </div>
@@ -2090,22 +2038,19 @@ export function WuwaProfileView({
                                 {effectiveProfile.bike.next_exp.toLocaleString()}
                               </span>
                             </div>
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-recessed)]">
-                              <div
-                                className="h-full rounded-full transition-[width] duration-300"
-                                style={{
-                                  width: `${Math.min(
-                                    100,
-                                    Math.round(
-                                      (effectiveProfile.bike.exp /
-                                        Math.max(1, effectiveProfile.bike.next_exp)) *
-                                        100
-                                    )
-                                  )}%`,
-                                  backgroundColor: WUWA_ACCENT_HEX,
-                                }}
-                              />
-                            </div>
+                            <DotMatrixBar
+                              percent={Math.min(
+                                100,
+                                Math.round(
+                                  (effectiveProfile.bike.exp /
+                                    Math.max(1, effectiveProfile.bike.next_exp)) *
+                                    100
+                                )
+                              )}
+                              color={WUWA_ACCENT_HEX}
+                              size="xs"
+                              ariaLabel="Upgrade XP"
+                            />
                           </div>
                         )}
                         <div className="flex items-center gap-3 text-[11.5px] text-[var(--text-muted)]">
@@ -2163,22 +2108,19 @@ export function WuwaProfileView({
                               %)
                             </span>
                           </div>
-                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-recessed)]">
-                            <div
-                              className="h-full rounded-full transition-[width] duration-300"
-                              style={{
-                                width: `${Math.min(
-                                  100,
-                                  Math.round(
-                                    (effectiveProfile.music.collected_tracks /
-                                      Math.max(1, effectiveProfile.music.total_tracks)) *
-                                      100
-                                  )
-                                )}%`,
-                                backgroundColor: "var(--wuwa-purple)",
-                              }}
-                            />
-                          </div>
+                          <DotMatrixBar
+                            percent={Math.min(
+                              100,
+                              Math.round(
+                                (effectiveProfile.music.collected_tracks /
+                                  Math.max(1, effectiveProfile.music.total_tracks)) *
+                                  100
+                              )
+                            )}
+                            color="var(--wuwa-purple)"
+                            size="xs"
+                            ariaLabel="Tracks collected"
+                          />
                         </div>
                         <div className="text-[11.5px] text-[var(--text-muted)]">
                           Solaris-3 soundtrack records unlocked across{" "}

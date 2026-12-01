@@ -20,6 +20,7 @@ import type {
   ArknightsProfile,
   ArknightsRecruitSlot,
 } from "../../lib/tauri";
+import { DotMatrixBar } from "../DotMatrixBar";
 import { SegmentedControl } from "../SegmentedControl";
 import {
   DossierHeaderShell,
@@ -848,15 +849,13 @@ export function ArknightsProfileView({
                   {selectedOp.trust_pct}%
                 </span>
               </div>
-              <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
-                <div
-                  className="h-full rounded-full"
-                  style={{
-                    width: `${Math.min(100, Math.round((selectedOp.trust_pct / 200) * 100))}%`,
-                    backgroundColor: selectedPal.bright,
-                  }}
-                />
-              </div>
+              <DotMatrixBar
+                percent={Math.min(100, Math.round((selectedOp.trust_pct / 200) * 100))}
+                color={selectedPal.bright}
+                size="xs"
+                simpleHeightClass="h-1"
+                ariaLabel={`Trust ${selectedOp.trust_pct}%`}
+              />
             </div>
           </div>
 
@@ -1379,24 +1378,13 @@ export function ArknightsProfileView({
                       / {profile.weekly_orundum_max.toLocaleString()}
                     </span>
                   </div>
-                  <div
-                    role="progressbar"
-                    aria-label="Weekly Annihilation Orundum"
-                    aria-valuenow={profile.weekly_orundum_current}
-                    aria-valuemin={0}
-                    aria-valuemax={profile.weekly_orundum_max}
-                    className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]"
-                  >
-                    <div
-                      className="h-full rounded-full transition-[width] duration-300"
-                      style={{
-                        width: `${anniPct}%`,
-                        backgroundColor: anniDone
-                          ? "var(--tone-success)"
-                          : "var(--ak-prts)",
-                      }}
-                    />
-                  </div>
+                  <DotMatrixBar
+                    percent={anniPct}
+                    color={anniDone ? "var(--tone-success)" : "var(--ak-prts)"}
+                    size="xs"
+                    simpleHeightClass="h-1"
+                    ariaLabel="Weekly Annihilation Orundum"
+                  />
                 </div>
 
                 {/* Medals & Progression */}

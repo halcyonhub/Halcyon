@@ -9,6 +9,7 @@ import {
   type CvTier,
 } from "../../lib/buildRating";
 import type { EndgameModeEntry, HoyoCharacter, HoyoProfile } from "../../lib/tauri";
+import { DotMatrixBar } from "../DotMatrixBar";
 import { SegmentedControl } from "../SegmentedControl";
 import { HsrElementIcon } from "./GameElementIcons";
 import {
@@ -1779,25 +1780,16 @@ export function StarRailProfileView({
                       </span>
                     </span>
                   </div>
-                  <div
-                    role="progressbar"
-                    aria-label="Divergent Universe weekly points"
-                    aria-valuenow={rogue.du_weekly_score}
-                    aria-valuemin={0}
-                    aria-valuemax={rogue.du_weekly_score_max}
-                    className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]"
-                  >
-                    <div
-                      className="h-full rounded-full transition-[width] duration-300"
-                      style={{
-                        width: `${duWeeklyPct}%`,
-                        backgroundColor:
-                          duWeeklyPct >= 100
-                            ? "var(--tone-success)"
-                            : "var(--hsr-lightning)",
-                      }}
-                    />
-                  </div>
+                  <DotMatrixBar
+                    percent={duWeeklyPct}
+                    color={
+                      duWeeklyPct >= 100
+                        ? "var(--tone-success)"
+                        : "var(--hsr-lightning)"
+                    }
+                    size="xs"
+                    ariaLabel="Divergent Universe weekly points"
+                  />
                 </div>
               )}
 

@@ -44,6 +44,7 @@ export interface AppPreferences {
   shimmerAsciiArt: boolean;
   showBrailleArt: boolean;
   showDitherTextures: boolean;
+  showMatrixProgressBars: boolean;
   enableBackdropBlur: boolean;
   enableAnimations: boolean;
   highDpiCanvas: boolean;
@@ -83,6 +84,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   shimmerAsciiArt: false,
   showBrailleArt: true,
   showDitherTextures: true,
+  showMatrixProgressBars: true,
   enableBackdropBlur: true,
   enableAnimations: true,
   highDpiCanvas: true,
@@ -93,6 +95,7 @@ export interface EffectiveVisualPrefs {
   shimmerAsciiArt: boolean;
   showBrailleArt: boolean;
   showDitherTextures: boolean;
+  showMatrixProgressBars: boolean;
   enableBackdropBlur: boolean;
   enableAnimations: boolean;
   highDpiCanvas: boolean;
@@ -108,6 +111,7 @@ export function resolveVisualPrefs(
       shimmerAsciiArt: false,
       showBrailleArt: !prefs.lowPerformanceMode && prefs.showBrailleArt,
       showDitherTextures: !prefs.lowPerformanceMode && prefs.showDitherTextures,
+      showMatrixProgressBars: !prefs.lowPerformanceMode && prefs.showMatrixProgressBars,
       enableBackdropBlur: false,
       enableAnimations: false,
       highDpiCanvas: false,
@@ -118,6 +122,7 @@ export function resolveVisualPrefs(
     shimmerAsciiArt: prefs.shimmerAsciiArt,
     showBrailleArt: prefs.showBrailleArt,
     showDitherTextures: prefs.showDitherTextures,
+    showMatrixProgressBars: prefs.showMatrixProgressBars,
     enableBackdropBlur: prefs.enableBackdropBlur,
     enableAnimations: prefs.enableAnimations,
     highDpiCanvas: prefs.highDpiCanvas,

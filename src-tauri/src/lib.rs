@@ -136,10 +136,13 @@ pub fn run() {
 
     // Quiet headless uninstall (`--uninstall --quiet`)
     if let StartupMode::Uninstall { quiet: true } = cli.mode {
-        let _ = installer::uninstall_halcyon_sync(installer::UninstallRequest {
-            remove_workspace_data: false,
-            remove_app_data: false,
-        });
+        let _ = installer::uninstall_halcyon_sync(
+            installer::UninstallRequest {
+                remove_workspace_data: false,
+                remove_app_data: false,
+            },
+            None,
+        );
         return;
     }
 

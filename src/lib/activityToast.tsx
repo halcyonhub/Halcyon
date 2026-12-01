@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
+import { DotMatrixBar } from "../components/DotMatrixBar";
 import { ThinkingOrb } from "../components/ThinkingOrb";
 import { onActivityProgress, type ActivityProgressEvent } from "./tauri";
 
@@ -162,23 +163,17 @@ function ActivityProgressToastCard({ activityKey }: { activityKey: string }) {
         </span>
       </div>
 
-      {/* Tactile progress bar (determinate or sliding indeterminate) */}
-      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-canvas)]">
-        {pct !== null ? (
-          <div
-            className="h-full rounded-full transition-[width] duration-200 ease-out"
-            style={{
-              width: `${Math.max(2, pct)}%`,
-              backgroundColor: accent,
-            }}
-          />
-        ) : (
-          <div
-            className="progress-indeterminate-bar h-full rounded-full"
-            style={{ backgroundColor: accent }}
-          />
-        )}
-      </div>
+      {/* Tactile dot-matrix progress bar (determinate or sweeping indeterminate) */}
+      <DotMatrixBar
+        percent={pct !== null ? Math.max(2, pct) : 0}
+        color={accent}
+        size="sm"
+        animated
+        indeterminate={pct === null}
+        simpleHeightClass="h-1.5"
+        className="mt-2"
+        ariaLabel={snap.title}
+      />
 
       <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
         <span className="shrink-0 font-medium text-[var(--text-secondary)]">
@@ -217,19 +212,15 @@ export function InlineActivityBar({
 
   return (
     <div className={className ?? "mt-1.5 space-y-1"}>
-      <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-canvas)]">
-        {pct !== null ? (
-          <div
-            className="h-full rounded-full transition-[width] duration-200 ease-out"
-            style={{ width: `${Math.max(2, pct)}%`, backgroundColor: accent }}
-          />
-        ) : (
-          <div
-            className="progress-indeterminate-bar h-full rounded-full"
-            style={{ backgroundColor: accent }}
-          />
-        )}
-      </div>
+      <DotMatrixBar
+        percent={pct !== null ? Math.max(2, pct) : 0}
+        color={accent}
+        size="xs"
+        animated
+        indeterminate={pct === null}
+        simpleHeightClass="h-1"
+        ariaLabel={snap.title}
+      />
       <div className="tabular-nums-ui flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)]">
         <span className="truncate">
           {stageLabel(snap.stage)} · {detail}

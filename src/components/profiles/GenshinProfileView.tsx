@@ -21,6 +21,7 @@ import {
   type HoyoMiniAvatar,
   type HoyoProfile,
 } from "../../lib/tauri";
+import { DotMatrixBar } from "../DotMatrixBar";
 import { SegmentedControl } from "../SegmentedControl";
 import { GenshinElementIcon } from "./GameElementIcons";
 import {
@@ -1926,19 +1927,12 @@ export function GenshinProfileView({
                               )}
                             </span>
                           </div>
-                          <div
-                            role="progressbar"
-                            aria-label={row.label}
-                            aria-valuenow={row.gained}
-                            aria-valuemin={0}
-                            aria-valuemax={row.total}
-                            className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]"
-                          >
-                            <div
-                              className="h-full rounded-full bg-[var(--gi-geo)] transition-[width] duration-300"
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
+                          <DotMatrixBar
+                            percent={pct}
+                            color="var(--gi-geo)"
+                            size="xs"
+                            ariaLabel={row.label}
+                          />
                         </div>
                       );
                     })}
@@ -2064,22 +2058,12 @@ export function GenshinProfileView({
                             </span>
                           </div>
 
-                          <div
-                            role="progressbar"
-                            aria-label={`${exp.name} exploration`}
-                            aria-valuenow={Math.round(exp.percent)}
-                            aria-valuemin={0}
-                            aria-valuemax={100}
-                            className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]"
-                          >
-                            <div
-                              className="h-full rounded-full transition-[width] duration-300"
-                              style={{
-                                width: `${Math.min(100, exp.percent)}%`,
-                                backgroundColor: accentBarColor,
-                              }}
-                            />
-                          </div>
+                          <DotMatrixBar
+                            percent={Math.min(100, exp.percent)}
+                            color={accentBarColor}
+                            size="xs"
+                            ariaLabel={`${exp.name} exploration`}
+                          />
                         </div>
 
                         {!isCompact && exp.offerings.length > 0 && (
@@ -2203,17 +2187,17 @@ export function GenshinProfileView({
                                             {subPct.toFixed(subPct % 1 === 0 ? 0 : 1)}%
                                           </span>
                                         </div>
-                                        <div className="h-[3px] w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                                          <div
-                                            className="h-full rounded-full transition-[width] duration-300"
-                                            style={{
-                                              width: `${subPct}%`,
-                                              backgroundColor: subDone
-                                                ? "var(--tone-success)"
-                                                : regionAccent,
-                                            }}
-                                          />
-                                        </div>
+                                        <DotMatrixBar
+                                          percent={subPct}
+                                          color={
+                                            subDone
+                                              ? "var(--tone-success)"
+                                              : regionAccent
+                                          }
+                                          size="xs"
+                                          simpleHeightClass="h-[3px]"
+                                          ariaLabel={`${z.name} exploration`}
+                                        />
                                       </div>
                                     );
                                   })}

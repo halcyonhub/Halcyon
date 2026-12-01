@@ -305,6 +305,8 @@ pub struct AppPreferences {
     #[serde(default = "default_true")]
     pub show_dither_textures: bool,
     #[serde(default = "default_true")]
+    pub show_matrix_progress_bars: bool,
+    #[serde(default = "default_true")]
     pub enable_backdrop_blur: bool,
     #[serde(default = "default_true")]
     pub enable_animations: bool,
@@ -350,6 +352,7 @@ impl Default for AppPreferences {
             shimmer_ascii_art: false,
             show_braille_art: true,
             show_dither_textures: true,
+            show_matrix_progress_bars: true,
             enable_backdrop_blur: true,
             enable_animations: true,
             high_dpi_canvas: true,

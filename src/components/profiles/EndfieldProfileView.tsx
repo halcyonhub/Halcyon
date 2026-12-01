@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { ChevronDown, Compass, Cpu } from "../icons";
 import { cn } from "../../lib/utils";
+import { DotMatrixBar } from "../DotMatrixBar";
 import type {
   EndfieldDomain,
   EndfieldOperator,
@@ -416,15 +417,12 @@ export function EndfieldProfileView({
                               </div>
                             )}
                           </div>
-                          <div className="h-[3px] w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                            <div
-                              className="h-full rounded-full transition-[width] duration-300"
-                              style={{
-                                width: `${skillPct}%`,
-                                backgroundColor: "var(--ef-ochre)",
-                              }}
-                            />
-                          </div>
+                          <DotMatrixBar
+                            percent={skillPct}
+                            color="var(--ef-ochre)"
+                            size="xs"
+                            simpleHeightClass="h-[3px]"
+                          />
                         </div>
                       );
                     })}
@@ -901,24 +899,13 @@ export function EndfieldProfileView({
                     </div>
 
                     {pct !== null && (
-                      <div
-                        role="progressbar"
-                        aria-label={`${dom.name} exploration`}
-                        aria-valuenow={pct}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]"
-                      >
-                        <div
-                          className="h-full rounded-full transition-[width] duration-300"
-                          style={{
-                            width: `${pct}%`,
-                            backgroundColor: isComplete
-                              ? "var(--tone-success)"
-                              : "var(--ef-ochre)",
-                          }}
-                        />
-                      </div>
+                      <DotMatrixBar
+                        percent={pct}
+                        color={isComplete ? "var(--tone-success)" : "var(--ef-ochre)"}
+                        size="xs"
+                        className="mt-3"
+                        ariaLabel={`${dom.name} exploration`}
+                      />
                     )}
                   </div>
 
@@ -952,17 +939,14 @@ export function EndfieldProfileView({
                               </span>
                             </div>
                             {hasTotal && (
-                              <div className="mt-1.5 h-[3px] w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                                <div
-                                  className="h-full rounded-full transition-[width] duration-300"
-                                  style={{
-                                    width: `${fillPct}%`,
-                                    backgroundColor: isMaxed
-                                      ? "var(--tone-success)"
-                                      : "var(--ef-ochre)",
-                                  }}
-                                />
-                              </div>
+                              <DotMatrixBar
+                                percent={fillPct}
+                                color={isMaxed ? "var(--tone-success)" : "var(--ef-ochre)"}
+                                size="xs"
+                                simpleHeightClass="h-[3px]"
+                                className="mt-1.5"
+                                ariaLabel={m.label}
+                              />
                             )}
                           </div>
                         );
@@ -1013,18 +997,17 @@ export function EndfieldProfileView({
                                   </div>
                                 </div>
                                 {hasMoney && (
-                                  <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                                    <div
-                                      className="h-full rounded-full transition-[width] duration-300"
-                                      style={{
-                                        width: `${moneyPct}%`,
-                                        backgroundColor:
-                                          remain >= st.money_max!
-                                            ? "var(--tone-success)"
-                                            : "var(--ef-ochre)",
-                                      }}
-                                    />
-                                  </div>
+                                  <DotMatrixBar
+                                    percent={moneyPct}
+                                    color={
+                                      remain >= st.money_max!
+                                        ? "var(--tone-success)"
+                                        : "var(--ef-ochre)"
+                                    }
+                                    size="xs"
+                                    simpleHeightClass="h-1"
+                                    ariaLabel={`${st.name} funds`}
+                                  />
                                 )}
                               </div>
                             </div>
@@ -1103,17 +1086,17 @@ export function EndfieldProfileView({
                                   </div>
 
                                   {zPct !== null && (
-                                    <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                                      <div
-                                        className="h-full rounded-full transition-[width] duration-300"
-                                        style={{
-                                          width: `${zPct}%`,
-                                          backgroundColor: zComplete
-                                            ? "var(--tone-success)"
-                                            : "var(--ef-ochre)",
-                                        }}
-                                      />
-                                    </div>
+                                    <DotMatrixBar
+                                      percent={zPct}
+                                      color={
+                                        zComplete
+                                          ? "var(--tone-success)"
+                                          : "var(--ef-ochre)"
+                                      }
+                                      size="xs"
+                                      simpleHeightClass="h-1"
+                                      ariaLabel={`${z.name} exploration`}
+                                    />
                                   )}
 
                                   {zoneMetrics.length > 0 && (

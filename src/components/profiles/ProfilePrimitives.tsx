@@ -20,6 +20,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
 import { cn } from "../../lib/utils";
 import { isTauriEnv, type HoyoMonthlyLedger } from "../../lib/tauri";
+import { DotMatrixBar } from "../DotMatrixBar";
 
 /* ===========================
    PALETTES (DUAL DARK + LIGHT)
@@ -1191,22 +1192,13 @@ export function EndgameCycleGrid({
                   )}
                 </div>
                 {hasBar && (
-                  <div
-                    role="progressbar"
-                    aria-label={`${item.name} progress`}
-                    aria-valuenow={item.progress}
-                    aria-valuemin={0}
-                    aria-valuemax={item.maxProgress}
-                    className={cn(
-                      "h-1 w-full overflow-hidden rounded-full",
-                      expanded ? "bg-[var(--bg-recessed)]" : "bg-[var(--bg-elevated)]"
-                    )}
-                  >
-                    <div
-                      className="h-full rounded-full transition-[width] duration-300 ease-[var(--ease-out)]"
-                      style={{ width: `${pct}%`, backgroundColor: barColor, opacity: 0.88 }}
-                    />
-                  </div>
+                  <DotMatrixBar
+                    percent={pct}
+                    color={barColor}
+                    size="xs"
+                    simpleHeightClass="h-1"
+                    ariaLabel={`${item.name} progress`}
+                  />
                 )}
               </div>
             </div>

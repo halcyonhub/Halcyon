@@ -19,6 +19,7 @@ import {
   type NikkeUnit,
   type NikkeUnitDetailPatch,
 } from "../../lib/tauri";
+import { DotMatrixBar } from "../DotMatrixBar";
 import { SegmentedControl } from "../SegmentedControl";
 import {
   DossierHeaderShell,
@@ -568,23 +569,12 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
                                 >
                                   {sk.lv !== null ? sk.lv : "—"}
                                 </div>
-                                <div
-                                  aria-hidden="true"
-                                  className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]"
-                                >
-                                  <div
-                                    className="h-full rounded-full transition-[width] duration-300 ease-[var(--ease-out)]"
-                                    style={{
-                                      width: `${pct}%`,
-                                      backgroundColor: isMaxSkill
-                                        ? "#d6b46a"
-                                        : selectedPal.cssVar,
-                                      boxShadow: isMaxSkill
-                                        ? "0 0 8px rgba(214, 180, 106, 0.55)"
-                                        : undefined,
-                                    }}
-                                  />
-                                </div>
+                                <DotMatrixBar
+                                  percent={pct}
+                                  color={isMaxSkill ? "#d6b46a" : selectedPal.cssVar}
+                                  size="xs"
+                                  simpleHeightClass="h-1"
+                                />
                               </div>
                             );
                           })}

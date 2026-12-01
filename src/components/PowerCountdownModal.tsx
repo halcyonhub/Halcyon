@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Moon, Power, AlertTriangle, X } from "./icons";
+import { DotMatrixBar } from "./DotMatrixBar";
 import { cancelPowerAction, executePowerActionNow, type PowerCountdownEvent } from "../lib/tauri";
 
 interface PowerCountdownModalProps {
@@ -75,17 +76,15 @@ export function PowerCountdownModal({ event, onDismiss }: PowerCountdownModalPro
             </div>
           </div>
 
-          {/* Live progress bar */}
-          <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-canvas)]">
-            <div
-              className={
-                isShutdown
-                  ? "h-full rounded-full bg-[#eba5ad] transition-[width] duration-1000 linear"
-                  : "h-full rounded-full bg-[#7E97B8] transition-[width] duration-1000 linear"
-              }
-              style={{ width: `${pct}%` }}
-            />
-          </div>
+          {/* Live countdown progress bar */}
+          <DotMatrixBar
+            percent={pct}
+            color={isShutdown ? "#eba5ad" : "#7E97B8"}
+            size="sm"
+            animated
+            className="mt-4"
+            ariaLabel={isShutdown ? "Shutdown countdown" : "Sleep countdown"}
+          />
 
           <div className="mt-4 flex items-center gap-2 rounded-lg border border-[#d6b46a]/20 bg-[#d6b46a]/8 px-3 py-2 text-[11.5px] text-[var(--text-secondary)]">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#d6b46a]" />

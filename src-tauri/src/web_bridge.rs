@@ -615,7 +615,10 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
                 .ok_or_else(|| "Missing required argument: request".to_string())?;
             let req: crate::installer::InstallRequest =
                 serde_json::from_value(raw).map_err(|e| format!("Invalid install request: {e}"))?;
-            to_json(crate::installer::install_halcyon_sync(req))
+            to_json(crate::installer::install_halcyon_sync(
+                req,
+                Some(&ctx.core.events),
+            ))
         }
         "migrate_legacy_install" => {
             let target_dir = req_str(&args, &["targetDir", "target_dir"])?;
@@ -627,6 +630,7 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
             to_json(crate::installer::migrate_legacy_install_sync(
                 target_dir,
                 migrate_app,
+                Some(&ctx.core.events),
             ))
         }
         "check_system_dependencies" => val_json(check_system_dependencies_sync()),

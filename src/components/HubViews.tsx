@@ -69,6 +69,12 @@ import { DitherTexture } from "./DitherTexture";
 import { GameEnergyIcon } from "./GameEnergyIcon";
 import { HalcyonLogo } from "./HalcyonLogo";
 import { SegmentedControl } from "./SegmentedControl";
+import {
+  SetupDeckCard,
+  createInstallStages,
+  useActivityDeck,
+  type SetupDeckStage,
+} from "./SetupDeckCard";
 import { getRoutineColor, getRoutineIconComponent } from "../lib/routineIcons";
 import {
   BotHealthWidget,
@@ -4631,6 +4637,13 @@ export function SettingsView({
 }: SettingsViewProps) {
   const [migrateTarget, setMigrateTarget] = useState("C:\\Halcyon");
   const [migratingLegacy, setMigratingLegacy] = useState(false);
+  const [migrateDeckStages, setMigrateDeckStages] = useState<SetupDeckStage[]>([]);
+  const migrateDeck = useActivityDeck(
+    "halcyon:migrate",
+    migratingLegacy,
+    migrateDeckStages,
+    setMigrateDeckStages
+  );
   const [mode, setMode] = useState<"daily" | "logon" | "manual">(
     schedule?.mode ?? "daily"
   );
@@ -4738,6 +4751,7 @@ export function SettingsView({
       | "shimmerAsciiArt"
       | "showBrailleArt"
       | "showDitherTextures"
+      | "showMatrixProgressBars"
       | "enableBackdropBlur"
       | "enableAnimations"
       | "highDpiCanvas";
@@ -4770,6 +4784,14 @@ export function SettingsView({
       keywords: "dither texture halftone titlebar sidebar chrome canvas",
       impact: { direction: "down", level: "low", label: "Low CPU" },
       value: prefs.showDitherTextures,
+    },
+    {
+      key: "showMatrixProgressBars",
+      title: "Dithered liquid & matrix bars",
+      desc: "Animates stamina gauges with dithered liquid waves and setup cards with aurora pixel matrices. Turn off for simple solid bars.",
+      keywords: "dot matrix led grid liquid dither progress bar stamina resin power sanity simple bar performance",
+      impact: { direction: "down", level: "low", label: "Low GPU" },
+      value: prefs.showMatrixProgressBars,
     },
     {
       key: "enableBackdropBlur",
@@ -6028,14 +6050,18 @@ export function SettingsView({
                       type="button"
                       disabled={migratingLegacy || !migrateTarget.trim()}
                       onClick={async () => {
+                        setMigrateDeckStages(createInstallStages(true));
                         setMigratingLegacy(true);
                         try {
                           const res = await migrateLegacyInstall(migrateTarget, true);
+                          migrateDeck.markAllDone(res.message);
                           toast.success(res.message);
                           onRefreshScan();
                           onRefreshInstallStatus?.();
                         } catch (err) {
-                          toast.error(err instanceof Error ? err.message : String(err));
+                          const msg = err instanceof Error ? err.message : String(err);
+                          migrateDeck.markError(msg);
+                          toast.error(msg);
                         } finally {
                           setMigratingLegacy(false);
                         }
@@ -6045,6 +6071,11 @@ export function SettingsView({
                       <span>{migratingLegacy ? "Migrating..." : "Migrate now"}</span>
                     </button>
                   </div>
+                  {migrateDeckStages.length > 0 && (
+                    <div className="pt-2">
+                      <SetupDeckCard stages={migrateDeckStages} />
+                    </div>
+                  )}
                 </div>
               )}
 

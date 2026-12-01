@@ -27,6 +27,7 @@ import {
   X,
 } from "../icons";
 import { toast } from "sonner";
+import { DotMatrixBar } from "../DotMatrixBar";
 import { SegmentedControl } from "../SegmentedControl";
 import {
   captureDesktopScreenBase64,
@@ -1448,15 +1449,13 @@ export function PlaytimePulseWidget({
                     </div>
                   </div>
 
-                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-sidebar)]">
-                    <div
-                      className="h-full rounded-full transition-[width] duration-300"
-                      style={{
-                        width: `${sharePct}%`,
-                        backgroundColor: meta.accent,
-                      }}
-                    />
-                  </div>
+                  <DotMatrixBar
+                    percent={sharePct}
+                    color={meta.accent}
+                    size="xs"
+                    className="mt-1"
+                    ariaLabel={`${meta.shortName} playtime share`}
+                  />
                 </button>
 
                 {isPlaying && onStopGame ? (
@@ -2772,21 +2771,21 @@ export function ArknightsRiicWidget({
               </div>
               {drones && (
                 <>
-                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-canvas)]">
-                    <div
-                      className="h-full rounded-full transition-[width] duration-300"
-                      style={{
-                        width: `${Math.min(
-                          100,
-                          Math.round((drones.current / Math.max(1, drones.max)) * 100)
-                        )}%`,
-                        backgroundColor:
-                          drones.current >= drones.max
-                            ? "var(--tone-warning)"
-                            : GAMES.Arknights.accent,
-                      }}
-                    />
-                  </div>
+                  <DotMatrixBar
+                    percent={Math.min(
+                      100,
+                      Math.round((drones.current / Math.max(1, drones.max)) * 100)
+                    )}
+                    color={
+                      drones.current >= drones.max
+                        ? "var(--tone-warning)"
+                        : GAMES.Arknights.accent
+                    }
+                    size="xs"
+                    mode="liquid"
+                    className="mt-1.5"
+                    ariaLabel={`Base drones ${drones.current} of ${drones.max}`}
+                  />
                   <div className="tabular-nums-ui mt-1 text-[10.5px] text-[var(--text-subtle)]">
                     {drones.fullEta <= 0
                       ? "Drones full"

@@ -5,6 +5,7 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
+use crate::events::{ActivityProgressEvent, EventSink};
 use crate::runner::{hidden_cmd, HALCYON_DISPLAY_VERSION};
 use crate::setup_manager::{
     self, ensure_workspace_scaffold, load_paths_config_sync, normalize_dir_str,
@@ -674,18 +675,63 @@ fn validate_install_dir(raw: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(clean))
 }
 
-pub fn install_halcyon_sync(req: InstallRequest) -> Result<InstallResult, String> {
+fn emit_install_stage(
+    events: Option<&EventSink>,
+    key: &str,
+    title: &str,
+    stage: &str,
+    message: impl Into<String>,
+    percent: Option<u8>,
+) {
+    if let Some(sink) = events {
+        sink.emit_activity_progress(ActivityProgressEvent {
+            key: key.to_string(),
+            title: title.to_string(),
+            stage: stage.to_string(),
+            message: message.into(),
+            percent,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            speed_bps: 0,
+        });
+    }
+}
+
+pub fn install_halcyon_sync(
+    req: InstallRequest,
+    events: Option<&EventSink>,
+) -> Result<InstallResult, String> {
+    const KEY: &str = "halcyon:installer";
+    const TITLE: &str = "Installing Halcyon";
+
     let target_dir = validate_install_dir(&req.install_dir)?;
     let target_dir_str = normalize_dir_str(&target_dir.to_string_lossy());
     let target_exe = target_dir.join("Halcyon.exe");
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("Could not determine current executable path: {e}"))?;
 
+    emit_install_stage(
+        events,
+        KEY,
+        TITLE,
+        "preparing",
+        format!("Preparing workspace in {target_dir_str}…"),
+        Some(15),
+    );
+
     // 1. Optional legacy workspace migration (C:\Automation -> target_dir) before scaffolding
     let mut migrated_workspace = false;
     if req.migrate_legacy_workspace {
         let legacy_ws = Path::new(LEGACY_WORKSPACE_ROOT);
         if legacy_ws.exists() && !paths_equal_ci(legacy_ws, &target_dir) {
+            emit_install_stage(
+                events,
+                KEY,
+                TITLE,
+                "migrating",
+                format!("Moving bots, logs & scripts from {LEGACY_WORKSPACE_ROOT} to {target_dir_str}…"),
+                Some(35),
+            );
             let moved = migrate_workspace_files(legacy_ws, &target_dir)?;
             migrated_workspace = !moved.is_empty();
         }
@@ -695,12 +741,28 @@ pub fn install_halcyon_sync(req: InstallRequest) -> Result<InstallResult, String
     ensure_workspace_scaffold(&target_dir)?;
 
     // 3. Copy Halcyon executable into target_dir\Halcyon.exe
+    emit_install_stage(
+        events,
+        KEY,
+        TITLE,
+        "installing",
+        format!("Copying Halcyon.exe v{HALCYON_DISPLAY_VERSION} into {target_dir_str}…"),
+        Some(62),
+    );
     copy_file_with_retries(&current_exe, &target_exe)?;
 
     // 4. Persist workspace root & rebased bot paths in paths.json
     setup_manager::set_workspace_root_sync(target_dir_str.clone(), false)?;
 
-    // 5. Create Start Menu / Desktop shortcuts
+    // 5. Create Start Menu / Desktop shortcuts & register in Installed Apps
+    emit_install_stage(
+        events,
+        KEY,
+        TITLE,
+        "registering",
+        "Creating shortcuts, registering Installed Apps & syncing tasks…",
+        Some(84),
+    );
     create_shortcuts(&target_exe, req.create_start_menu, req.create_desktop_shortcut)?;
 
     // 6. Register in Windows Installed Apps (Uninstall)
@@ -717,21 +779,27 @@ pub fn install_halcyon_sync(req: InstallRequest) -> Result<InstallResult, String
     };
 
     let needs_handoff = !paths_equal_ci(&current_exe, &target_exe);
+    let msg = format!("Installed Halcyon v{HALCYON_DISPLAY_VERSION} to {target_dir_str}");
+    emit_install_stage(events, KEY, TITLE, "done", msg.clone(), Some(100));
 
     Ok(InstallResult {
         installed_exe: target_exe.to_string_lossy().to_string(),
-        install_dir: target_dir_str.clone(),
+        install_dir: target_dir_str,
         migrated_workspace,
         cleaned_legacy_app,
         needs_handoff,
-        message: format!("Installed Halcyon v{HALCYON_DISPLAY_VERSION} to {target_dir_str}"),
+        message: msg,
     })
 }
 
 pub fn migrate_legacy_install_sync(
     target_dir_raw: String,
     migrate_app: bool,
+    events: Option<&EventSink>,
 ) -> Result<MigrationResult, String> {
+    const KEY: &str = "halcyon:migrate";
+    const TITLE: &str = "Migrating Legacy Build";
+
     let target_dir = validate_install_dir(&target_dir_raw)?;
     let target_dir_str = normalize_dir_str(&target_dir.to_string_lossy());
     let current_ws = setup_manager::automation_root_dir();
@@ -743,7 +811,24 @@ pub fn migrate_legacy_install_sync(
         current_ws
     };
 
+    emit_install_stage(
+        events,
+        KEY,
+        TITLE,
+        "preparing",
+        format!("Checking {} and preparing {target_dir_str}…", source_ws.display()),
+        Some(18),
+    );
+
     let moved_entries = if source_ws.exists() && !paths_equal_ci(&source_ws, &target_dir) {
+        emit_install_stage(
+            events,
+            KEY,
+            TITLE,
+            "migrating",
+            format!("Moving bots, logs & runner scripts into {target_dir_str}…"),
+            Some(45),
+        );
         migrate_workspace_files(&source_ws, &target_dir)?
     } else {
         Vec::new()
@@ -755,6 +840,14 @@ pub fn migrate_legacy_install_sync(
     let target_exe = target_dir.join("Halcyon.exe");
     let mut cleaned_legacy_app = false;
     if migrate_app {
+        emit_install_stage(
+            events,
+            KEY,
+            TITLE,
+            "installing",
+            format!("Updating app location & shortcuts in {target_dir_str}…"),
+            Some(72),
+        );
         if let Ok(cur) = std::env::current_exe() {
             if !cfg!(debug_assertions) {
                 copy_file_with_retries(&cur, &target_exe)?;
@@ -765,6 +858,14 @@ pub fn migrate_legacy_install_sync(
         }
     }
 
+    emit_install_stage(
+        events,
+        KEY,
+        TITLE,
+        "registering",
+        "Updating scheduled tasks and paths.json…",
+        Some(90),
+    );
     let exe_for_tasks = if target_exe.is_file() {
         target_exe
     } else {
@@ -781,6 +882,7 @@ pub fn migrate_legacy_install_sync(
             moved_entries.len()
         )
     };
+    emit_install_stage(events, KEY, TITLE, "done", summary.clone(), Some(100));
 
     Ok(MigrationResult {
         from_dir: from_str,
@@ -830,7 +932,21 @@ pub fn run_headless_self_update(target_exe: &str, wait_pid: Option<u32>) -> Resu
     Ok(())
 }
 
-pub fn uninstall_halcyon_sync(req: UninstallRequest) -> Result<(), String> {
+pub fn uninstall_halcyon_sync(
+    req: UninstallRequest,
+    events: Option<&EventSink>,
+) -> Result<(), String> {
+    const KEY: &str = "halcyon:uninstall";
+    const TITLE: &str = "Uninstalling Halcyon";
+
+    emit_install_stage(
+        events,
+        KEY,
+        TITLE,
+        "stopping",
+        "Stopping background Halcyon instances…",
+        Some(25),
+    );
     stop_other_halcyon_processes();
 
     let (installed_exe, installed_dir, _) = detect_installed_location();
@@ -842,6 +958,14 @@ pub fn uninstall_halcyon_sync(req: UninstallRequest) -> Result<(), String> {
     let legacy_dir = legacy_nsis_app_dir();
 
     // 1. Remove scheduled tasks, shortcuts, and Uninstall registry entries
+    emit_install_stage(
+        events,
+        KEY,
+        TITLE,
+        "registering",
+        "Removing shortcuts, scheduled tasks & Installed Apps entry…",
+        Some(60),
+    );
     #[cfg(windows)]
     {
         let ps = format!(
@@ -870,6 +994,14 @@ Remove-Item -LiteralPath '{UNINSTALL_REG_PATH}' -Recurse -Force -ErrorAction Sil
     }
 
     // 3. Schedule detached self-deletion after this process exits (handles locked exe + WebView2 cache)
+    emit_install_stage(
+        events,
+        KEY,
+        TITLE,
+        "cleanup",
+        "Scheduling final file cleanup…",
+        Some(92),
+    );
     #[cfg(windows)]
     {
         let my_pid = std::process::id();

@@ -2,6 +2,13 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { HalcyonLogo } from "./HalcyonLogo";
 import {
+  SetupDeckCard,
+  createInstallStages,
+  createUninstallStages,
+  useActivityDeck,
+  type SetupDeckStage,
+} from "./SetupDeckCard";
+import {
   AlertTriangle,
   ArrowRight,
   Check,
@@ -70,11 +77,19 @@ export function UninstallHalcyonView({
   const [removeWorkspace, setRemoveWorkspace] = useState(false);
   const [removeAppData, setRemoveAppData] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [deckStages, setDeckStages] = useState<SetupDeckStage[]>([]);
+  const uninstallDeck = useActivityDeck(
+    "halcyon:uninstall",
+    busy,
+    deckStages,
+    setDeckStages
+  );
 
   const installDir =
     status.installed_dir || status.current_workspace_root || "C:\\Halcyon";
 
   const handleUninstall = async () => {
+    setDeckStages(createUninstallStages());
     setBusy(true);
     try {
       await uninstallHalcyon({
@@ -82,7 +97,9 @@ export function UninstallHalcyonView({
         remove_app_data: removeAppData,
       });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      uninstallDeck.markError(msg);
+      toast.error(msg);
       setBusy(false);
     }
   };
@@ -122,6 +139,9 @@ export function UninstallHalcyonView({
             </div>
           </div>
 
+          {busy && deckStages.length > 0 ? (
+            <SetupDeckCard stages={deckStages} />
+          ) : (
           <div className="surface-card overflow-hidden rounded-xl divide-y divide-[var(--border-hairline)]">
             <div className="px-4 py-3 bg-[var(--bg-sidebar)]/40">
               <div className="text-[11px] text-[var(--text-muted)]">
@@ -148,8 +168,9 @@ export function UninstallHalcyonView({
               danger
             />
           </div>
+          )}
 
-          {(removeWorkspace || removeAppData) && (
+          {!busy && (removeWorkspace || removeAppData) && (
             <div className="flex items-start gap-2.5 rounded-lg border border-[#c96a6a]/25 bg-[#c96a6a]/8 px-3.5 py-2.5 text-[12px] text-[#e0a2a2]">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>
@@ -197,6 +218,13 @@ export function UpdateInstallerView({
     Boolean(status.legacy_workspace_dir)
   );
   const [busy, setBusy] = useState(false);
+  const [deckStages, setDeckStages] = useState<SetupDeckStage[]>([]);
+  const updateDeck = useActivityDeck(
+    "halcyon:installer",
+    busy,
+    deckStages,
+    setDeckStages
+  );
 
   const isLegacyMigration =
     Boolean(status.legacy_workspace_dir) &&
@@ -215,23 +243,29 @@ export function UpdateInstallerView({
   };
 
   const handleUpdate = async () => {
+    const doMigrate = isLegacyMigration && migrateLegacy;
+    setDeckStages(createInstallStages(doMigrate));
     setBusy(true);
     try {
       const res = await installHalcyon({
         install_dir: installDir,
         create_start_menu: createStartMenu,
         create_desktop_shortcut: createDesktop,
-        migrate_legacy_workspace: isLegacyMigration && migrateLegacy,
+        migrate_legacy_workspace: doMigrate,
         cleanup_legacy_app: true,
       });
+      updateDeck.markAllDone(res.message);
       toast.success(res.message);
+      await new Promise((r) => window.setTimeout(r, 420));
       if (res.needs_handoff) {
         await handoffToInstalledHalcyon(res.installed_exe);
       } else {
         onRunFullOnboarding();
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      updateDeck.markError(msg);
+      toast.error(msg);
       setBusy(false);
     }
   };
@@ -282,6 +316,9 @@ export function UpdateInstallerView({
             </div>
           </div>
 
+          {busy && deckStages.length > 0 ? (
+            <SetupDeckCard stages={deckStages} />
+          ) : (
           <div className="surface-card overflow-hidden rounded-xl divide-y divide-[var(--border-hairline)]">
             <div className="px-4 py-3.5 space-y-2">
               <label className="block text-[12px] font-medium text-[var(--text-secondary)]">
@@ -331,6 +368,7 @@ export function UpdateInstallerView({
               onToggle={() => setCreateDesktop((v) => !v)}
             />
           </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <button

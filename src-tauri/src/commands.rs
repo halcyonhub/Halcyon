@@ -1226,11 +1226,15 @@ pub async fn get_install_status(
 
 #[tauri::command]
 pub async fn install_halcyon(
+    core: State<'_, CoreServices>,
     request: crate::installer::InstallRequest,
 ) -> Result<crate::installer::InstallResult, String> {
-    tauri::async_runtime::spawn_blocking(move || crate::installer::install_halcyon_sync(request))
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?
+    let events = core.events.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::installer::install_halcyon_sync(request, Some(&events))
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1253,21 +1257,26 @@ pub async fn uninstall_halcyon(
     request: crate::installer::UninstallRequest,
 ) -> Result<(), String> {
     let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
-    tauri::async_runtime::spawn_blocking(move || crate::installer::uninstall_halcyon_sync(request))
-        .await
-        .map_err(|e| format!("Task failed: {e}"))??;
+    let events = core.events.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::installer::uninstall_halcyon_sync(request, Some(&events))
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))??;
     app.exit(0);
     Ok(())
 }
 
 #[tauri::command]
 pub async fn migrate_legacy_install(
+    core: State<'_, CoreServices>,
     target_dir: String,
     migrate_app: Option<bool>,
 ) -> Result<crate::installer::MigrationResult, String> {
     let move_app = migrate_app.unwrap_or(true);
+    let events = core.events.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::installer::migrate_legacy_install_sync(target_dir, move_app)
+        crate::installer::migrate_legacy_install_sync(target_dir, move_app, Some(&events))
     })
     .await
     .map_err(|e| format!("Task failed: {e}"))?

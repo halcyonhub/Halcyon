@@ -42,6 +42,7 @@ import {
   type IconComponent,
 } from "./icons";
 import { DitherTexture } from "./DitherTexture";
+import { DotMatrixBar } from "./DotMatrixBar";
 import { GameEnergyIcon } from "./GameEnergyIcon";
 import { SegmentedControl } from "./SegmentedControl";
 import { ThinkingOrb } from "./ThinkingOrb";
@@ -1236,12 +1237,15 @@ export function StaminaTrackerWidget({
                     </span>
                   </span>
                 </div>
-                <div className="relative mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-sidebar)]">
-                  <div
-                    className="h-full rounded-full transition-[width] duration-300"
-                    style={{ width: `${pct}%`, backgroundColor: meta.accent }}
-                  />
-                </div>
+                <DotMatrixBar
+                  percent={pct}
+                  color={meta.accent}
+                  size="sm"
+                  mode="liquid"
+                  simpleHeightClass="h-1.5"
+                  className="mt-1.5"
+                  ariaLabel={`${meta.shortName} stamina ${r.cur} of ${r.max}`}
+                />
               </>
             );
 
@@ -3316,17 +3320,17 @@ export function EndgameTrackerWidget({
 
                 <div className="flex items-center gap-2 shrink-0">
                   {showBar && (
-                    <div className="h-1.5 w-10 overflow-hidden rounded-full bg-[var(--bg-sidebar)]">
-                      <div
-                        className="h-full rounded-full"
-                        style={{
-                          width: `${pct}%`,
-                          backgroundColor: mode.cleared
-                            ? "var(--tone-success)"
-                            : meta?.accent ?? "var(--tone-warning)",
-                        }}
-                      />
-                    </div>
+                    <DotMatrixBar
+                      percent={pct}
+                      color={
+                        mode.cleared
+                          ? "var(--tone-success)"
+                          : meta?.accent ?? "var(--tone-warning)"
+                      }
+                      size="xs"
+                      className="w-11"
+                      ariaLabel={`${mode.name} ${mode.progress_label}`}
+                    />
                   )}
                   <span
                     className={cn(

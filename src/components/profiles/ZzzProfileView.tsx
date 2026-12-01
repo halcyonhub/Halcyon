@@ -15,6 +15,7 @@ import {
   type HoyoMiniAvatar,
   type HoyoProfile,
 } from "../../lib/tauri";
+import { DotMatrixBar } from "../DotMatrixBar";
 import { SegmentedControl } from "../SegmentedControl";
 import { ZzzAttributeIcon } from "./GameElementIcons";
 import {
@@ -1854,19 +1855,12 @@ export function ZzzProfileView({
                       )}
                     </span>
                   </div>
-                  <div
-                    role="progressbar"
-                    aria-label="Hollow Zero license level"
-                    aria-valuenow={hollow.license_level}
-                    aria-valuemin={0}
-                    aria-valuemax={hollow.license_max_level}
-                    className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]"
-                  >
-                    <div
-                      className="h-full rounded-full bg-[var(--zzz-accent)] transition-[width] duration-300"
-                      style={{ width: `${licensePct}%` }}
-                    />
-                  </div>
+                  <DotMatrixBar
+                    percent={licensePct}
+                    color="var(--zzz-accent)"
+                    size="xs"
+                    ariaLabel="Hollow Zero license level"
+                  />
                 </div>
 
                 <div className="p-4 space-y-2.5">
@@ -1888,19 +1882,12 @@ export function ZzzProfileView({
                       )}
                     </span>
                   </div>
-                  <div
-                    role="progressbar"
-                    aria-label="Operating potential"
-                    aria-valuenow={hollow.talent_current}
-                    aria-valuemin={0}
-                    aria-valuemax={hollow.talent_max}
-                    className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]"
-                  >
-                    <div
-                      className="h-full rounded-full bg-[var(--zzz-physical)] transition-[width] duration-300"
-                      style={{ width: `${talentPct}%` }}
-                    />
-                  </div>
+                  <DotMatrixBar
+                    percent={talentPct}
+                    color="var(--zzz-physical)"
+                    size="xs"
+                    ariaLabel="Operating potential"
+                  />
                 </div>
               </section>
             )}

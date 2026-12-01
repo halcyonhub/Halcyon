@@ -18,6 +18,7 @@ import type {
 } from "../lib/tauri";
 import { GAMES, cn, type GameId } from "../lib/utils";
 import { BrowserAccountConnectFlow } from "./AccountConnectPrimitives";
+import { DotMatrixBar } from "./DotMatrixBar";
 import { GameEnergyIcon } from "./GameEnergyIcon";
 
 const HOYO_DITHER_TR_MASK =
@@ -744,29 +745,16 @@ export function HoyolabGameBannerStats({
             </span>
           </div>
 
-          {/* Tactile 7px progress bar with warm recessed track & subtle quartile ticks */}
-          <div className="relative mt-2.5 h-[7px] w-full overflow-hidden rounded-full bg-[var(--bg-canvas)]/80 ring-1 ring-inset ring-[var(--border-subtle)]">
-            <div
-              className="h-full rounded-full transition-[width] duration-300"
-              style={{
-                width: `${primary.pct}%`,
-                backgroundColor: accent,
-                boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.24)",
-              }}
-            />
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-y-0 left-1/4 w-px bg-[var(--bg-notes-card)]/65"
-            />
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-[var(--bg-notes-card)]/65"
-            />
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-y-0 left-3/4 w-px bg-[var(--bg-notes-card)]/65"
-            />
-          </div>
+          {/* Matte dithered liquid stamina gauge (reverts to solid bar when toggled off in Performance) */}
+          <DotMatrixBar
+            percent={primary.pct}
+            color={accent}
+            size="sm"
+            mode="liquid"
+            ticks={[25, 50, 75]}
+            className="mt-2.5"
+            ariaLabel={`${primary.label} ${primary.current} of ${primary.max}`}
+          />
 
           {/* Compact metadata row: active bot target + quick capacity note */}
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px]">
@@ -841,21 +829,17 @@ export function HoyolabGameBannerStats({
                   </button>
                 )}
                 {tile.pct !== undefined && (
-                  <div className="hidden sm:block h-1.5 w-11 overflow-hidden rounded-full bg-[var(--bg-canvas)]/75">
-                    <div
-                      className="h-full rounded-full transition-[width] duration-300"
-                      style={{
-                        width: `${tile.pct}%`,
-                        backgroundColor:
-                          tile.status === "done"
-                            ? "var(--tone-success)"
-                            : tile.status === "partial"
-                            ? accent
-                            : "transparent",
-                        opacity: tile.status === "done" ? 0.9 : 0.72,
-                      }}
-                    />
-                  </div>
+                  <DotMatrixBar
+                    percent={tile.pct}
+                    color={
+                      tile.status === "done"
+                        ? "var(--tone-success)"
+                        : accent
+                    }
+                    size="xs"
+                    className="hidden sm:block w-12"
+                    ariaLabel={`${tile.label} ${tile.value}`}
+                  />
                 )}
                 <span
                   className={cn(
@@ -962,15 +946,12 @@ export function GameEndgameStrip({
             </div>
 
             <div className="relative z-10 space-y-1">
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-canvas)]/80">
-                <div
-                  className="h-full rounded-full transition-[width] duration-300"
-                  style={{
-                    width: `${pct}%`,
-                    backgroundColor: mode.cleared ? "var(--tone-success)" : accent,
-                  }}
-                />
-              </div>
+              <DotMatrixBar
+                percent={pct}
+                color={mode.cleared ? "var(--tone-success)" : accent}
+                size="xs"
+                ariaLabel={`${mode.name} ${mode.progress_label}`}
+              />
               <div
                 className={cn(
                   "tabular-nums-ui text-[10.5px]",

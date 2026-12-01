@@ -22,6 +22,7 @@ import {
 } from "../lib/tauri";
 import { cachedFetch, invalidateCache } from "../lib/fetchCache";
 import { GAMES, cn, formatRelativeTimestamp, type GameId } from "../lib/utils";
+import { DotMatrixBar } from "./DotMatrixBar";
 import { HalcyonSelect } from "./HalcyonSelect";
 
 type HoyoGameId = "GenshinImpact" | "StarRail" | "ZenlessZoneZero";
@@ -868,24 +869,13 @@ export function GamePitySection({
                       </span>
                     </div>
 
-                    <div
-                      className="relative mt-2 h-1.5 w-full rounded-full bg-[var(--bg-canvas)]/80"
-                      title={`Soft pity at ${soft}/${b.hard_pity}`}
-                    >
-                      <div className="h-full w-full overflow-hidden rounded-full">
-                        <div
-                          className="h-full rounded-full transition-[width] duration-300"
-                          style={{
-                            width: `${pct}%`,
-                            backgroundColor:
-                              b.current_pity >= soft ? "#d6b46a" : accent,
-                          }}
-                        />
-                      </div>
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute top-[-1px] bottom-[-1px] w-px bg-[var(--text-subtle)]/55"
-                        style={{ left: `${softPct}%` }}
+                    <div className="mt-2" title={`Soft pity at ${soft}/${b.hard_pity}`}>
+                      <DotMatrixBar
+                        percent={pct}
+                        color={b.current_pity >= soft ? "#d6b46a" : accent}
+                        size="xs"
+                        ticks={[softPct]}
+                        ariaLabel={`${b.label} pity ${b.current_pity} of ${b.hard_pity}`}
                       />
                     </div>
                   </div>
@@ -1198,23 +1188,13 @@ export function PityTrackerWidget({
               </div>
 
               {hasBannerPulls && (
-                <div
-                  className="relative mt-1.5 h-1.5 w-full rounded-full bg-[var(--bg-sidebar)]"
-                  title={`Soft pity at ${soft}/${hard}`}
-                >
-                  <div className="h-full w-full overflow-hidden rounded-full">
-                    <div
-                      className="h-full rounded-full transition-[width] duration-300"
-                      style={{
-                        width: `${pct}%`,
-                        backgroundColor: r.pity >= soft ? "#d6b46a" : r.meta.accent,
-                      }}
-                    />
-                  </div>
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-[-1px] bottom-[-1px] w-px bg-[var(--text-subtle)]/55"
-                    style={{ left: `${softPct}%` }}
+                <div className="mt-1.5" title={`Soft pity at ${soft}/${hard}`}>
+                  <DotMatrixBar
+                    percent={pct}
+                    color={r.pity >= soft ? "#d6b46a" : r.meta.accent}
+                    size="xs"
+                    ticks={[softPct]}
+                    ariaLabel={`${r.meta.shortName} pity ${r.pity} of ${hard}`}
                   />
                 </div>
               )}

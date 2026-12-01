@@ -33,6 +33,7 @@ import {
   X,
 } from "./icons";
 import { toast } from "sonner";
+import { DotMatrixBar } from "./DotMatrixBar";
 import {
   fetchFgoServantDetail,
   searchFgoServants,
@@ -2266,18 +2267,16 @@ function SummaryTab({
                     cleared={weeklyTotal > 0 && weeklyDone >= weeklyTotal}
                   />
                 </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                  <div
-                    className="h-full rounded-full transition-[width] duration-300 ease-[var(--ease-out)]"
-                    style={{
-                      width: `${weeklyPct}%`,
-                      backgroundColor:
-                        weeklyTotal > 0 && weeklyDone >= weeklyTotal
-                          ? "var(--tone-success)"
-                          : FGO_ACCENT,
-                    }}
-                  />
-                </div>
+                <DotMatrixBar
+                  percent={weeklyPct}
+                  color={
+                    weeklyTotal > 0 && weeklyDone >= weeklyTotal
+                      ? "var(--tone-success)"
+                      : FGO_ACCENT
+                  }
+                  size="xs"
+                  ariaLabel="Weekly Master Missions"
+                />
               </div>
 
               <div className="divide-y divide-[var(--border-hairline)]">
@@ -2760,13 +2759,13 @@ function MissionChecklistGroup({
 
       {expanded && (
         <div>
-          <div className="h-1 w-full bg-[var(--bg-recessed)]">
-            <div
-              className="h-full transition-[width] duration-300 ease-[var(--ease-out)]"
-              style={{
-                width: `${pct}%`,
-                backgroundColor: allDone ? "var(--tone-success)" : FGO_ACCENT,
-              }}
+          <div className="px-4 py-2 bg-[var(--bg-recessed)]/50">
+            <DotMatrixBar
+              percent={pct}
+              color={allDone ? "var(--tone-success)" : FGO_ACCENT}
+              size="xs"
+              simpleHeightClass="h-1"
+              ariaLabel={`${group.title} progress`}
             />
           </div>
 

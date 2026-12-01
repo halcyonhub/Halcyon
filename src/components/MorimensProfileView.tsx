@@ -25,6 +25,7 @@ import {
   type MorimensStatus,
 } from "../lib/tauri";
 import { cn } from "../lib/utils";
+import { DotMatrixBar } from "./DotMatrixBar";
 import {
   EndgameResetPill,
   EndgameSquadStrip,
@@ -1454,19 +1455,14 @@ function AwakenerDetailPanel({
               Enlightenment
             </span>
             <div className="flex items-center gap-2">
-              <div
-                role="progressbar"
-                aria-label="Enlightenment progress"
-                aria-valuenow={unit.enlight_unlocked}
-                aria-valuemin={0}
-                aria-valuemax={unit.enlight_total}
-                className="h-1 w-14 overflow-hidden rounded-full bg-[var(--bg-elevated)]"
-              >
-                <div
-                  className="h-full rounded-full"
-                  style={{ width: `${enlPct}%`, backgroundColor: realm.cssVar }}
-                />
-              </div>
+              <DotMatrixBar
+                percent={enlPct}
+                color={realm.cssVar}
+                size="xs"
+                simpleHeightClass="h-1"
+                className="w-14"
+                ariaLabel="Enlightenment progress"
+              />
               <span className="tabular-nums-ui text-[11px] text-[var(--text-muted)]">
                 {unit.enlight_unlocked}/{unit.enlight_total}
               </span>
@@ -1663,26 +1659,13 @@ function ChallengeCard({
           )}
 
           {scoreRatio !== null && (
-            <div
-              role="progressbar"
-              aria-label={`${challenge.name} latest vs best`}
-              aria-valuenow={scoreRatio}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              className={cn(
-                "h-1 w-full overflow-hidden rounded-full",
-                expanded ? "bg-[var(--bg-recessed)]" : "bg-[var(--bg-elevated)]"
-              )}
-            >
-              <div
-                className="h-full rounded-full transition-[width] duration-300"
-                style={{
-                  width: `${scoreRatio}%`,
-                  backgroundColor: modeAccent.cssVar,
-                  opacity: 0.85,
-                }}
-              />
-            </div>
+            <DotMatrixBar
+              percent={scoreRatio}
+              color={modeAccent.cssVar}
+              size="xs"
+              simpleHeightClass="h-1"
+              ariaLabel={`${challenge.name} latest vs best`}
+            />
           )}
         </div>
       </div>

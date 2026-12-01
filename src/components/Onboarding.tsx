@@ -13,6 +13,13 @@ import { AsciiHorizon } from "./AsciiHorizon";
 import { BrailleArtCanvas } from "./BrailleArtCanvas";
 import { ThinkingOrb } from "./ThinkingOrb";
 import { HalcyonLogo } from "./HalcyonLogo";
+import {
+  SetupDeckCard,
+  createInstallStages,
+  formatClockTimestamp,
+  useActivityDeck,
+  type SetupDeckStage,
+} from "./SetupDeckCard";
 import { useVisualPrefs, type AppPreferences } from "../lib/preferences";
 import {
   checkSystemDependencies,
@@ -127,8 +134,16 @@ export function Onboarding({
     Boolean(installStatus?.legacy_workspace_dir)
   );
   const [installingApp, setInstallingApp] = useState<boolean>(false);
+  const [installDeckStages, setInstallDeckStages] = useState<SetupDeckStage[]>([]);
   const [changingFolder, setChangingFolder] = useState<boolean>(false);
   const handoffExeRef = useRef<string | null>(null);
+  const verifyStartRef = useRef<number>(Date.now());
+  const installDeck = useActivityDeck(
+    "halcyon:installer",
+    installingApp,
+    installDeckStages,
+    setInstallDeckStages
+  );
 
   useEffect(() => {
     return () => {
@@ -463,13 +478,14 @@ export function Onboarding({
   };
 
   const handleInstallAndContinue = async () => {
+    const legacyWs = installStatus?.legacy_workspace_dir;
+    const shouldMigrate =
+      Boolean(legacyWs) &&
+      optMigrateLegacy &&
+      installDir.trim().toLowerCase() !== (legacyWs ?? "").trim().toLowerCase();
+    setInstallDeckStages(createInstallStages(shouldMigrate));
     setInstallingApp(true);
     try {
-      const legacyWs = installStatus?.legacy_workspace_dir;
-      const shouldMigrate =
-        Boolean(legacyWs) &&
-        optMigrateLegacy &&
-        installDir.trim().toLowerCase() !== (legacyWs ?? "").trim().toLowerCase();
       const res = await installHalcyon({
         install_dir: installDir,
         create_start_menu: optStartMenu,
@@ -480,6 +496,7 @@ export function Onboarding({
       if (res.needs_handoff) {
         handoffExeRef.current = res.installed_exe;
       }
+      installDeck.markAllDone(res.message);
       const [freshScan, freshDeps] = await Promise.all([
         scanEnvironment(),
         checkSystemDependencies(),
@@ -487,9 +504,12 @@ export function Onboarding({
       setScan(freshScan);
       setDepsReport(freshDeps);
       toast.success(res.message);
+      await new Promise((r) => window.setTimeout(r, 420));
       goToStep("games");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      installDeck.markError(msg);
+      toast.error(msg);
     } finally {
       setInstallingApp(false);
     }
@@ -629,6 +649,11 @@ export function Onboarding({
                   </p>
                 </div>
 
+                {installingApp && installDeckStages.length > 0 ? (
+                  <div className="mt-5">
+                    <SetupDeckCard stages={installDeckStages} />
+                  </div>
+                ) : (
                 <div className="surface-card mt-5 overflow-hidden rounded-2xl divide-y divide-[var(--border-hairline)]">
                   <div className="px-5 py-4 space-y-2.5">
                     <label className="block text-[12px] font-medium text-[var(--text-secondary)]">
@@ -708,6 +733,7 @@ export function Onboarding({
                     />
                   </div>
                 </div>
+                )}
 
                 <div className="mt-5 flex items-center justify-between">
                   <button
@@ -895,15 +921,70 @@ export function Onboarding({
                   </div>
                 </div>
 
-                {/* Verification progress bar */}
-                <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                  <div
-                    className="h-full rounded-full bg-[#6f9579] transition-[width] duration-300 ease-[var(--ease-out)]"
-                    style={{
-                      width: `${totalChecks > 0 ? Math.round((Math.min(verifiedCount, totalChecks) / totalChecks) * 100) : 100}%`,
-                    }}
-                  />
-                </div>
+                {/* Deployment-deck style verification progress */}
+                {(() => {
+                  const pct =
+                    totalChecks > 0
+                      ? Math.round(
+                          (Math.min(verifiedCount, totalChecks) / totalChecks) * 100
+                        )
+                      : 100;
+                  const allDone = verifiedCount >= totalChecks;
+                  const currentId = selectedIds[Math.min(verifiedCount, Math.max(0, selectedIds.length - 1))];
+                  const currentMeta = currentId ? GAMES[currentId] : null;
+                  const elapsedTotal = Math.max(
+                    0.4,
+                    (Date.now() - verifyStartRef.current) / 1000
+                  );
+                  const verifyStages: SetupDeckStage[] = [
+                    {
+                      id: "scan",
+                      label: "Scanning",
+                      accent: "#4da3d4",
+                      icon: "prepare",
+                      status: verifiedCount > 0 ? "done" : "active",
+                      durationSec: 0.3,
+                      startedAtMs: verifyStartRef.current,
+                      progress: verifiedCount > 0 ? 100 : null,
+                      logLine: `Inspecting ${automationRoot}…`,
+                      timestamp: formatClockTimestamp(),
+                    },
+                    {
+                      id: "games",
+                      label: "Verifying",
+                      accent: currentMeta?.accent || "#deb452",
+                      icon: "verify",
+                      status: allDone
+                        ? "done"
+                        : verifiedCount > 0
+                        ? "active"
+                        : "pending",
+                      startedAtMs: verifyStartRef.current,
+                      durationSec: Math.max(0.3, elapsedTotal - 0.3),
+                      progress: pct,
+                      logLine: currentMeta
+                        ? `Checking ${currentMeta.launcherOnly ? currentMeta.name : currentMeta.botName} (${Math.min(verifiedCount, totalChecks)}/${totalChecks})…`
+                        : "Verifying runner script…",
+                      timestamp: formatClockTimestamp(),
+                    },
+                    {
+                      id: "done",
+                      label: "Verified",
+                      accent: "#6ec98e",
+                      icon: "done",
+                      status: allDone ? "done" : "pending",
+                      durationSec: elapsedTotal,
+                      progress: allDone ? 100 : 0,
+                      logLine: `${Math.min(verifiedCount, totalChecks)}/${totalChecks} checks complete in ${automationRoot}`,
+                      timestamp: formatClockTimestamp(),
+                    },
+                  ];
+                  return (
+                    <div className="mt-4">
+                      <SetupDeckCard stages={verifyStages} compact />
+                    </div>
+                  );
+                })()}
 
                 <div className="surface-card mt-4 overflow-hidden rounded-2xl">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-px bg-[var(--border-hairline)]">
