@@ -52,7 +52,12 @@ function deriveTimestamp(
 ): string | null {
   if (explicit && explicit.trim()) {
     const parsed = parseCaptureTimestamp(explicit);
-    return parsed ? formatCaptureDateTime(parsed) : explicit.trim();
+    if (parsed) return formatCaptureDateTime(parsed);
+    if (filePath) {
+      const fromPath = parseCaptureTimestamp(filePath);
+      if (fromPath) return formatCaptureDateTime(fromPath);
+    }
+    return explicit.trim();
   }
   if (filePath) {
     const parsed = parseCaptureTimestamp(filePath);

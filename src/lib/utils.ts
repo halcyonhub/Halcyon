@@ -297,6 +297,9 @@ export function parseCaptureTimestamp(input?: string | null): Date | null {
     if (!Number.isNaN(dt.getTime())) return dt;
   }
 
+  // Avoid V8 defaulting year-less strings like "Dec 1 · 5:20 am" to year 2001.
+  if (!/\b\d{4}\b/.test(trimmed)) return null;
+
   const parsed = new Date(trimmed);
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
