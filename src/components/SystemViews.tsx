@@ -1323,11 +1323,11 @@ export function UpdatesView({
 
         {/* Halcyon App status card (expandable patch notes just like bot cards) */}
         {(() => {
-          const halcyonVersion = halcyonUpdate?.current_version ?? "0.4.2";
+          const halcyonVersion = halcyonUpdate?.current_version ?? "0.5.0";
           const halcyonLatest = halcyonUpdate?.latest_version ?? halcyonVersion;
           const halcyonNotes =
             halcyonUpdate?.release_notes ||
-            "### Highlights\n- **FGO Discord Rich Presence** — Wired the dedicated Fate/Grand Order Discord RPC application ID so FGO gameplay and MaaFgo runs show properly on Discord.\n- **Game Tab Settings Fix** — Fixed an error when loading/saving game settings in the Game tab.\n- **MuMuPlayer 12 NX Auto-Detect** — Improved emulator and game-path auto-detection for MuMuPlayer 12 NX across the setup manager and game tracker.";
+            "### Highlights\n- **Built-In Self-Installer & Unified Workspace** — Cozy Dark self-installer, dynamic `C:\\Halcyon` unified workspace with folder picker, and one-click legacy `C:\\Automation` migration.\n- **Dithered Liquid Stamina Bars & 3D Setup Deck** — `DotMatrixBar` stamina meters across widgets & profiles, interactive 3D `SetupDeckCard`, and visual-effects performance toggle in Settings -> Appearance.\n- **Stealth Bot Window Hiding & Auto-Minimize** — Hides bot windows and auto-minimizes Halcyon to tray during automation runs.\n- **Updater & Lightbox Fixes** — Private-repo `gh` auth fallback for the in-app self-updater and fixed lightbox screenshot timestamps defaulting to year `2001`.";
           const halcyonExpanded =
             "__halcyon__" in expandedCards
               ? expandedCards["__halcyon__"]

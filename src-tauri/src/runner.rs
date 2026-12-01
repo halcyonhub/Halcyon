@@ -3762,12 +3762,13 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.4.2";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.5.0";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **FGO Discord Rich Presence** — Wired the dedicated Fate/Grand Order Discord RPC application ID so FGO gameplay and MaaFgo runs show properly on Discord.
-- **Game Tab Settings Fix** — Fixed an error when loading/saving game settings in the Game tab.
-- **MuMuPlayer 12 NX Auto-Detect** — Improved emulator and game-path auto-detection for MuMuPlayer 12 NX across the setup manager and game tracker."#;
+- **Built-In Self-Installer & Unified Workspace** — Replaced NSIS with Halcyon's own Cozy Dark self-installer (`Halcyon_0.5.0_x64-setup.exe`), added a dynamic `C:\Halcyon` unified workspace with folder picker, and built-in one-click migration from legacy `C:\Automation` setups.
+- **Dithered Liquid Stamina Bars & 3D Setup Deck** — Added `DotMatrixBar` dithered liquid stamina/progress meters across overview widgets and game profiles, interactive 3D `SetupDeckCard` onboarding/installer cards, and a visual-effects performance toggle in Settings -> Appearance.
+- **Stealth Bot Window Hiding & Auto-Minimize** — Added automatic bot-window hiding during automated runs and auto-minimize Halcyon to system tray while dailies or routines execute.
+- **Updater & Lightbox Fixes** — Added a private-repo `gh` auth fallback to the 1-click in-app self-updater and fixed lightbox screenshot timestamps defaulting to year `2001`."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HalcyonUpdateInfo {

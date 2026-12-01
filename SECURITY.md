@@ -6,8 +6,8 @@ Only the latest minor release line of Halcyon receives security fixes:
 
 | Version | Supported |
 | --- | --- |
-| `0.4.x` (latest) | Yes |
-| `< 0.4.0` | No |
+| `0.5.x` (latest) | Yes |
+| `< 0.5.0` | No |
 
 ## Reporting a Vulnerability
 

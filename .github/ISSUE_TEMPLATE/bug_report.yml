@@ -14,7 +14,7 @@ body:
     attributes:
       label: Halcyon version
       description: Found in Settings → About or the installer filename.
-      placeholder: "v0.4.2"
+      placeholder: "v0.5.0"
     validations:
       required: true
 

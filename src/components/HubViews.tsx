@@ -4992,7 +4992,7 @@ export function SettingsView({
     "paths setup prerequisites winget powershell 7-zip git python install bot executable auto-detect folder"
   );
   const showAboutSection = matches(
-    "about halcyon version v0.4.2 connected bots bettergi march7th onedragon maaend maa nikkeautoscript updates"
+    "about halcyon version v0.5.0 connected bots bettergi march7th onedragon maaend maa nikkeautoscript updates"
   );
 
   const isSearching = q.length > 0;
@@ -5252,7 +5252,7 @@ export function SettingsView({
 
         <div className="border-t border-[var(--border-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-2">
           <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
-            Halcyon v0.4.2
+            Halcyon v0.5.0
           </span>
           <button
             type="button"
@@ -6306,7 +6306,7 @@ export function SettingsView({
                         Halcyon
                       </div>
                       <div className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
-                        v0.4.2
+                        v0.5.0
                       </div>
                     </div>
                   </div>
