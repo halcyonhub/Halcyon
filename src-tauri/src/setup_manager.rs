@@ -6,7 +6,228 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 use crate::events::{ActivityProgressEvent, EventSink};
-use crate::runner::{hidden_cmd, AUTOMATION_ROOT, RUNNER_SCRIPT};
+use crate::runner::hidden_cmd;
+
+pub const DEFAULT_WORKSPACE_ROOT: &str = r"C:\Halcyon";
+pub const LEGACY_WORKSPACE_ROOT: &str = r"C:\Automation";
+
+/// Pick the best default workspace root on this machine when no `paths.json` exists yet:
+/// - Prefer `C:\Halcyon` if it already exists.
+/// - Keep `C:\Automation` if an existing legacy workspace is already on disk.
+/// - Default to `C:\Halcyon` on fresh installs.
+pub fn default_workspace_root_str() -> String {
+    if Path::new(DEFAULT_WORKSPACE_ROOT).exists() {
+        return DEFAULT_WORKSPACE_ROOT.to_string();
+    }
+    if Path::new(LEGACY_WORKSPACE_ROOT).exists() {
+        return LEGACY_WORKSPACE_ROOT.to_string();
+    }
+    DEFAULT_WORKSPACE_ROOT.to_string()
+}
+
+pub fn normalize_dir_str(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"');
+    if trimmed.len() > 3 {
+        trimmed.trim_end_matches(['\\', '/']).to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn default_bot_exe_for_root(root: &Path, game_id: &str) -> String {
+    let bots = root.join("bots");
+    match game_id {
+        "GenshinImpact" => bots
+            .join("BetterGI")
+            .join("BetterGI")
+            .join("BetterGI.exe")
+            .to_string_lossy()
+            .to_string(),
+        "StarRail" => bots.join("run_hsr_dailies.cmd").to_string_lossy().to_string(),
+        "ZenlessZoneZero" => bots
+            .join("run_zzz_onedragon.cmd")
+            .to_string_lossy()
+            .to_string(),
+        "Endfield" => bots
+            .join("MaaEnd")
+            .join("MaaEnd.exe")
+            .to_string_lossy()
+            .to_string(),
+        "Arknights" => bots
+            .join("MAA")
+            .join("MAA.exe")
+            .to_string_lossy()
+            .to_string(),
+        "Nikke" => bots
+            .join("NKAS")
+            .join("nkas.exe")
+            .to_string_lossy()
+            .to_string(),
+        "FateGrandOrder" => bots
+            .join("MaaFgo")
+            .join("MaaFgo.exe")
+            .to_string_lossy()
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
+pub fn automation_root_dir() -> PathBuf {
+    let root = load_paths_config_sync().automation_root;
+    let trimmed = root.trim();
+    if trimmed.is_empty() {
+        PathBuf::from(default_workspace_root_str())
+    } else {
+        PathBuf::from(trimmed)
+    }
+}
+
+pub fn runner_script_path() -> PathBuf {
+    let script = load_paths_config_sync().runner_script;
+    let trimmed = script.trim();
+    if trimmed.is_empty() {
+        automation_root_dir().join("run_gacha_dailies.ps1")
+    } else {
+        PathBuf::from(trimmed)
+    }
+}
+
+pub fn bots_dir() -> PathBuf {
+    automation_root_dir().join("bots")
+}
+
+pub fn logs_dir() -> PathBuf {
+    automation_root_dir().join("logs")
+}
+
+pub fn screenshots_dir() -> PathBuf {
+    automation_root_dir().join("screenshots")
+}
+
+fn default_paths_for_root(root_str: &str) -> PathsConfig {
+    let root = Path::new(root_str);
+    let mut games = HashMap::new();
+    games.insert(
+        "GenshinImpact".to_string(),
+        GamePathOverride {
+            game_exe: r"D:\Collapse\GIGlb\Genshin Impact game\GenshinImpact.exe".to_string(),
+            bot_exe: default_bot_exe_for_root(root, "GenshinImpact"),
+        },
+    );
+    games.insert(
+        "StarRail".to_string(),
+        GamePathOverride {
+            game_exe: r"D:\Collapse\SRGlb\Games\StarRail.exe".to_string(),
+            bot_exe: default_bot_exe_for_root(root, "StarRail"),
+        },
+    );
+    games.insert(
+        "ZenlessZoneZero".to_string(),
+        GamePathOverride {
+            game_exe: r"D:\Collapse\ZZZGlb\ZenlessZoneZero Game\ZenlessZoneZero.exe".to_string(),
+            bot_exe: default_bot_exe_for_root(root, "ZenlessZoneZero"),
+        },
+    );
+    games.insert(
+        "Endfield".to_string(),
+        GamePathOverride {
+            game_exe: r"D:\GRYPHLINK\games\EndField Game\Endfield.exe".to_string(),
+            bot_exe: default_bot_exe_for_root(root, "Endfield"),
+        },
+    );
+    games.insert(
+        "Arknights".to_string(),
+        GamePathOverride {
+            game_exe: r"D:\YostarGames\Arknights_EN\Arknights.exe".to_string(),
+            bot_exe: default_bot_exe_for_root(root, "Arknights"),
+        },
+    );
+    games.insert(
+        "Nikke".to_string(),
+        GamePathOverride {
+            game_exe: r"D:\NIKKE\NIKKE\game\nikke.exe".to_string(),
+            bot_exe: default_bot_exe_for_root(root, "Nikke"),
+        },
+    );
+    games.insert(
+        "Morimens".to_string(),
+        GamePathOverride {
+            game_exe: r"D:\SteamLibrary\steamapps\common\Morimens\Morimens.exe".to_string(),
+            bot_exe: String::new(),
+        },
+    );
+    games.insert(
+        "WutheringWaves".to_string(),
+        GamePathOverride {
+            game_exe: r"C:\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe".to_string(),
+            bot_exe: String::new(),
+        },
+    );
+    games.insert(
+        "FateGrandOrder".to_string(),
+        GamePathOverride {
+            game_exe: String::new(),
+            bot_exe: default_bot_exe_for_root(root, "FateGrandOrder"),
+        },
+    );
+    PathsConfig {
+        automation_root: root_str.to_string(),
+        runner_script: root
+            .join("run_gacha_dailies.ps1")
+            .to_string_lossy()
+            .to_string(),
+        games,
+    }
+}
+
+/// Update `automation_root`, `runner_script`, and rebase any bot paths that pointed under
+/// the previous root (or default `C:\Automation` / `C:\Halcyon`) to `new_root`.
+pub fn rebase_paths_for_root(cfg: &mut PathsConfig, new_root: &str) {
+    let clean_new = normalize_dir_str(new_root);
+    let old_roots: Vec<String> = [
+        normalize_dir_str(&cfg.automation_root),
+        DEFAULT_WORKSPACE_ROOT.to_string(),
+        LEGACY_WORKSPACE_ROOT.to_string(),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect();
+
+    cfg.automation_root = clean_new.clone();
+    cfg.runner_script = Path::new(&clean_new)
+        .join("run_gacha_dailies.ps1")
+        .to_string_lossy()
+        .to_string();
+
+    let new_root_path = Path::new(&clean_new);
+    for (game_id, entry) in cfg.games.iter_mut() {
+        let cur = entry.bot_exe.trim().to_string();
+        if cur.is_empty() {
+            let def = default_bot_exe_for_root(new_root_path, game_id);
+            if !def.is_empty() {
+                entry.bot_exe = def;
+            }
+            continue;
+        }
+        let cur_lower = cur.to_ascii_lowercase();
+        let mut rebased = false;
+        for old in &old_roots {
+            let prefix = format!("{}\\", old.to_ascii_lowercase());
+            if cur_lower.starts_with(&prefix) {
+                let rel = &cur[old.len() + 1..];
+                entry.bot_exe = new_root_path.join(rel).to_string_lossy().to_string();
+                rebased = true;
+                break;
+            }
+        }
+        if !rebased && !Path::new(&cur).exists() {
+            let def = default_bot_exe_for_root(new_root_path, game_id);
+            if !def.is_empty() && Path::new(&def).exists() {
+                entry.bot_exe = def;
+            }
+        }
+    }
+}
 
 static PATHS_CONFIG_CACHE: OnceLock<RwLock<Option<PathsConfig>>> = OnceLock::new();
 static PATHS_CONFIG_GEN: AtomicU64 = AtomicU64::new(1);
@@ -37,89 +258,24 @@ pub struct PathsConfig {
 
 impl Default for PathsConfig {
     fn default() -> Self {
-        let mut games = HashMap::new();
-        games.insert(
-            "GenshinImpact".to_string(),
-            GamePathOverride {
-                game_exe: r"D:\Collapse\GIGlb\Genshin Impact game\GenshinImpact.exe".to_string(),
-                bot_exe: r"C:\Automation\bots\BetterGI\BetterGI\BetterGI.exe".to_string(),
-            },
-        );
-        games.insert(
-            "StarRail".to_string(),
-            GamePathOverride {
-                game_exe: r"D:\Collapse\SRGlb\Games\StarRail.exe".to_string(),
-                bot_exe: r"C:\Automation\bots\run_hsr_dailies.cmd".to_string(),
-            },
-        );
-        games.insert(
-            "ZenlessZoneZero".to_string(),
-            GamePathOverride {
-                game_exe: r"D:\Collapse\ZZZGlb\ZenlessZoneZero Game\ZenlessZoneZero.exe"
-                    .to_string(),
-                bot_exe: r"C:\Automation\bots\run_zzz_onedragon.cmd".to_string(),
-            },
-        );
-        games.insert(
-            "Endfield".to_string(),
-            GamePathOverride {
-                game_exe: r"D:\GRYPHLINK\games\EndField Game\Endfield.exe".to_string(),
-                bot_exe: r"C:\Automation\bots\MaaEnd\MaaEnd.exe".to_string(),
-            },
-        );
-        games.insert(
-            "Arknights".to_string(),
-            GamePathOverride {
-                game_exe: r"D:\YostarGames\Arknights_EN\Arknights.exe".to_string(),
-                bot_exe: r"C:\Automation\bots\MAA\MAA.exe".to_string(),
-            },
-        );
-        games.insert(
-            "Nikke".to_string(),
-            GamePathOverride {
-                game_exe: r"D:\NIKKE\NIKKE\game\nikke.exe".to_string(),
-                bot_exe: r"C:\Automation\bots\NKAS\nkas.exe".to_string(),
-            },
-        );
-        games.insert(
-            "Morimens".to_string(),
-            GamePathOverride {
-                game_exe: r"D:\SteamLibrary\steamapps\common\Morimens\Morimens.exe".to_string(),
-                bot_exe: String::new(),
-            },
-        );
-        games.insert(
-            "WutheringWaves".to_string(),
-            GamePathOverride {
-                game_exe: r"C:\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe".to_string(),
-                bot_exe: String::new(),
-            },
-        );
-        games.insert(
-            "FateGrandOrder".to_string(),
-            GamePathOverride {
-                game_exe: String::new(),
-                bot_exe: r"C:\Automation\bots\MaaFgo\MaaFgo.exe".to_string(),
-            },
-        );
-        Self {
-            automation_root: AUTOMATION_ROOT.to_string(),
-            runner_script: RUNNER_SCRIPT.to_string(),
-            games,
-        }
+        let root = default_workspace_root_str();
+        default_paths_for_root(&root)
     }
 }
 
 fn paths_config_file() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| default_workspace_root_str());
     PathBuf::from(base).join("Halcyon").join("paths.json")
 }
 
 fn normalize_paths_config(mut parsed: PathsConfig) -> PathsConfig {
-    let defaults = PathsConfig::default();
-    if parsed.automation_root.trim().is_empty() {
-        parsed.automation_root = defaults.automation_root;
-    }
+    let root_str = if parsed.automation_root.trim().is_empty() {
+        default_workspace_root_str()
+    } else {
+        normalize_dir_str(&parsed.automation_root)
+    };
+    let defaults = default_paths_for_root(&root_str);
+    parsed.automation_root = defaults.automation_root;
     if parsed.runner_script.trim().is_empty() {
         parsed.runner_script = defaults.runner_script;
     }
@@ -218,8 +374,7 @@ pub(crate) fn detect_fgo_emulator_exe() -> Option<String> {
     }
 
     // Fallback: inspect MaaFgo's mxu-MaaFgo.json ADB path if installed in a custom directory
-    let mxu_path = PathBuf::from(AUTOMATION_ROOT)
-        .join("bots")
+    let mxu_path = bots_dir()
         .join("MaaFgo")
         .join("config")
         .join("mxu-MaaFgo.json");
@@ -266,6 +421,659 @@ pub fn save_and_reload_paths_config_sync(config: PathsConfig) -> Result<PathsCon
     Ok(load_paths_config_sync())
 }
 
+pub fn set_workspace_root_sync(new_root: String, scaffold: bool) -> Result<PathsConfig, String> {
+    let clean = normalize_dir_str(&new_root);
+    if clean.is_empty() {
+        return Err("Workspace folder path cannot be empty.".to_string());
+    }
+    let mut cfg = load_paths_config_sync();
+    rebase_paths_for_root(&mut cfg, &clean);
+    if scaffold {
+        ensure_workspace_scaffold(Path::new(&cfg.automation_root))?;
+    }
+    save_and_reload_paths_config_sync(cfg)
+}
+
+/// Starter `run_gacha_dailies.ps1` template using `$PSScriptRoot` so any custom install folder
+/// (`C:\Halcyon`, `D:\Halcyon`, etc.) works out of the box with hidden bot windows.
+pub const STARTER_RUNNER_SCRIPT: &str = r#"<#
+.SYNOPSIS
+    Halcyon modular gacha daily automation runner.
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $false)]
+    [string]$Game = "All",
+
+    [Parameter(Mandatory = $false)]
+    [switch]$CleanupOnly,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$SkipScreenshot,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$SkipCleanup,
+
+    [Parameter(Mandatory = $false)]
+    [string]$ScreenshotDir = "",
+
+    [Parameter(Mandatory = $false)]
+    [string]$LogDir = "",
+
+    [Parameter(Mandatory = $false)]
+    [string]$HideBotWindows = "auto"
+)
+
+$ErrorActionPreference = "Stop"
+$ScriptRoot = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+if (-not $ScreenshotDir) { $ScreenshotDir = Join-Path $ScriptRoot "screenshots" }
+if (-not $LogDir) { $LogDir = Join-Path $ScriptRoot "logs" }
+$BotsRoot = Join-Path $ScriptRoot "bots"
+
+function Resolve-HideBotWindows {
+    param([string]$Mode)
+    $m = if ($Mode) { $Mode.Trim().ToLowerInvariant() } else { "auto" }
+    if ($m -in @("true", "1", "yes", "on")) { return $true }
+    if ($m -in @("false", "0", "no", "off")) { return $false }
+    try {
+        $uiPath = Join-Path $env:APPDATA "Halcyon\ui_state.json"
+        if (Test-Path -LiteralPath $uiPath) {
+            $parsed = Get-Content -LiteralPath $uiPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($null -ne $parsed -and $null -ne $parsed.prefs -and $null -ne $parsed.prefs.hideBotWindows) {
+                return [bool]$parsed.prefs.hideBotWindows
+            }
+        }
+    } catch {}
+    return $true
+}
+
+$ShouldHideBotWindows = Resolve-HideBotWindows -Mode $HideBotWindows
+
+if ($ShouldHideBotWindows -and -not ([System.Management.Automation.PSTypeName]'HalcyonBotWindowHider').Type) {
+    $hiderSource = @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+public static class HalcyonBotWindowHider
+{
+    private const uint TH32CS_SNAPPROCESS = 0x00000002;
+    private const int SW_HIDE = 0;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PROCESSENTRY32W
+    {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+
+    public static void HideBotWindows(int rootPid, string[] extraBotExes, string[] excludedExes)
+    {
+        IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return;
+        HashSet<string> extraSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (extraBotExes != null) foreach (string s in extraBotExes) if (!string.IsNullOrWhiteSpace(s)) extraSet.Add(s.Trim());
+        HashSet<string> excludedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (excludedExes != null) foreach (string s in excludedExes) if (!string.IsNullOrWhiteSpace(s)) excludedSet.Add(s.Trim());
+        Dictionary<uint, List<uint>> children = new Dictionary<uint, List<uint>>();
+        Dictionary<uint, string> exeByPid = new Dictionary<uint, string>();
+        HashSet<uint> targetPids = new HashSet<uint>();
+        try {
+            PROCESSENTRY32W entry = new PROCESSENTRY32W();
+            entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+            if (Process32FirstW(snap, ref entry)) {
+                do {
+                    uint pid = entry.th32ProcessID;
+                    uint ppid = entry.th32ParentProcessID;
+                    string exe = entry.szExeFile ?? string.Empty;
+                    List<uint> list;
+                    if (!children.TryGetValue(ppid, out list)) { list = new List<uint>(); children[ppid] = list; }
+                    list.Add(pid);
+                    exeByPid[pid] = exe;
+                    if (extraSet.Contains(exe) && !excludedSet.Contains(exe)) targetPids.Add(pid);
+                    entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+                } while (Process32NextW(snap, ref entry));
+            }
+        } finally { CloseHandle(snap); }
+        Queue<uint> queue = new Queue<uint>();
+        HashSet<uint> seen = new HashSet<uint>();
+        if (rootPid > 0) {
+            uint r = (uint)rootPid;
+            string rootExe;
+            if (!exeByPid.TryGetValue(r, out rootExe) || !excludedSet.Contains(rootExe)) {
+                targetPids.Add(r); queue.Enqueue(r); seen.Add(r);
+            }
+        }
+        while (queue.Count > 0) {
+            uint cur = queue.Dequeue();
+            List<uint> kids;
+            if (!children.TryGetValue(cur, out kids)) continue;
+            foreach (uint kid in kids) {
+                if (!seen.Add(kid)) continue;
+                string exe;
+                if (exeByPid.TryGetValue(kid, out exe) && excludedSet.Contains(exe)) continue;
+                targetPids.Add(kid); queue.Enqueue(kid);
+            }
+        }
+        if (targetPids.Count == 0) return;
+        EnumWindows(delegate (IntPtr hWnd, IntPtr lParam) {
+            if (!IsWindowVisible(hWnd)) return true;
+            uint winPid = 0;
+            GetWindowThreadProcessId(hWnd, out winPid);
+            if (winPid != 0 && targetPids.Contains(winPid)) ShowWindowAsync(hWnd, SW_HIDE);
+            return true;
+        }, IntPtr.Zero);
+    }
+}
+"@
+    try { Add-Type -TypeDefinition $hiderSource -ErrorAction Stop | Out-Null } catch {}
+}
+
+$NeverHideProcs = @(
+    "GenshinImpact.exe", "YuanShen.exe", "StarRail.exe", "ZenlessZoneZero.exe", "BH3.exe",
+    "Arknights.exe", "Arknights_EN_Gamelauncher.exe", "Endfield.exe",
+    "nikke.exe", "nikke_launcher.exe", "tbs_browser.exe",
+    "Client-Win64-Shipping.exe", "Wuthering Waves.exe", "Morimens.exe",
+    "Collapse.exe", "Launcher.exe", "HYP.exe", "steam.exe", "steamwebhelper.exe",
+    "HD-Player.exe", "MuMuPlayer.exe", "MuMuNxMain.exe", "MuMuNxDevice.exe",
+    "MuMuVMMHeadless.exe", "NemuPlayer.exe", "NemuHeadless.exe", "dnplayer.exe",
+    "LdVBoxHeadless.exe", "MEmu.exe", "Halcyon.exe", "explorer.exe", "dwm.exe"
+)
+
+$BotExeNamesByGame = @{
+    GenshinImpact   = @("BetterGI.exe")
+    StarRail        = @("m7a.exe", "March7th Assistant.exe", "March7th Launcher.exe")
+    ZenlessZoneZero = @("OneDragon-RuntimeLauncher.exe", "OneDragon-Launcher.exe")
+    Arknights       = @("MAA.exe")
+    Endfield        = @("MaaEnd.exe")
+    Nikke           = @("nkas.exe")
+    FateGrandOrder  = @("MaaFgo.exe", "mxu.exe")
+    WutheringWaves  = @("ok-ww.exe")
+}
+
+# Load custom paths from Halcyon's paths.json when available
+$HalcyonPaths = $null
+try {
+    $pf = Join-Path $env:APPDATA "Halcyon\paths.json"
+    if (Test-Path -LiteralPath $pf) { $HalcyonPaths = Get-Content -LiteralPath $pf -Raw -Encoding UTF8 | ConvertFrom-Json }
+} catch {}
+
+function Get-BotPath([string]$GameKey, [string]$DefaultRel) {
+    if ($HalcyonPaths -and $HalcyonPaths.games -and $HalcyonPaths.games.$GameKey -and $HalcyonPaths.games.$GameKey.bot_exe) {
+        return [string]$HalcyonPaths.games.$GameKey.bot_exe
+    }
+    return Join-Path $BotsRoot $DefaultRel
+}
+
+$Games = [ordered]@{
+    GenshinImpact = @{
+        Enabled        = $true
+        DisplayName    = "Genshin Impact"
+        BotExe         = Get-BotPath "GenshinImpact" "BetterGI\BetterGI\BetterGI.exe"
+        BotArgs        = @("startOneDragon")
+        TimeoutMinutes = 60
+        PostWaitSec    = 5
+        CleanupProcs   = @("GenshinImpact", "BetterGI")
+    }
+    StarRail = @{
+        Enabled        = $true
+        DisplayName    = "Honkai: Star Rail"
+        BotExe         = Get-BotPath "StarRail" "run_hsr_dailies.cmd"
+        BotArgs        = @()
+        TimeoutMinutes = 25
+        PostWaitSec    = 5
+        CleanupProcs   = @("StarRail", "March7th Assistant", "m7a")
+    }
+    ZenlessZoneZero = @{
+        Enabled        = $true
+        DisplayName    = "Zenless Zone Zero"
+        BotExe         = Get-BotPath "ZenlessZoneZero" "run_zzz_onedragon.cmd"
+        BotArgs        = @()
+        TimeoutMinutes = 25
+        PostWaitSec    = 5
+        CleanupProcs   = @("ZenlessZoneZero", "OneDragon-RuntimeLauncher")
+    }
+    Arknights = @{
+        Enabled        = $false
+        DisplayName    = "Arknights"
+        BotExe         = Get-BotPath "Arknights" "MAA\MAA.exe"
+        BotArgs        = @()
+        TimeoutMinutes = 35
+        PostWaitSec    = 5
+        CleanupProcs   = @("Arknights", "MAA", "HD-Player", "MuMuPlayer", "MuMuNxMain", "MuMuNxDevice", "dnplayer")
+    }
+    Endfield = @{
+        Enabled        = $false
+        DisplayName    = "Arknights: Endfield"
+        BotExe         = Get-BotPath "Endfield" "MaaEnd\MaaEnd.exe"
+        BotArgs        = @()
+        TimeoutMinutes = 35
+        PostWaitSec    = 5
+        CleanupProcs   = @("Endfield", "MaaEnd")
+    }
+    Nikke = @{
+        Enabled        = $false
+        DisplayName    = "Goddess of Victory: NIKKE"
+        BotExe         = Get-BotPath "Nikke" "NKAS\nkas.exe"
+        BotArgs        = @()
+        TimeoutMinutes = 35
+        PostWaitSec    = 5
+        CleanupProcs   = @("nikke", "nikke_launcher", "nkas")
+    }
+    FateGrandOrder = @{
+        Enabled        = $false
+        DisplayName    = "Fate/Grand Order"
+        BotExe         = Get-BotPath "FateGrandOrder" "MaaFgo\MaaFgo.exe"
+        BotArgs        = @("--autostart", "--instance", "Halcyon", "--quit-after-run")
+        TimeoutMinutes = 35
+        PostWaitSec    = 5
+        CleanupProcs   = @("MaaFgo", "mxu", "HD-Player", "MuMuPlayer", "MuMuNxMain", "MuMuNxDevice", "dnplayer")
+    }
+}
+
+$GlobalCleanupProcs = @(
+    "GenshinImpact", "StarRail", "ZenlessZoneZero", "Arknights", "Endfield",
+    "MaaEnd", "MaaFgo", "mxu", "nikke", "nikke_launcher", "nkas",
+    "MAA", "BetterGI", "March7th Assistant", "m7a", "OneDragon-RuntimeLauncher",
+    "HD-Player", "MuMuPlayer", "MuMuNxMain", "MuMuNxDevice", "dnplayer"
+)
+$ProtectedProcs = @("Halcyon", "pwsh", "powershell", "WindowsTerminal", "conhost")
+
+function Ensure-Directory([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Path $Path -Force | Out-Null }
+}
+
+function Save-DesktopScreenshot([string]$OutputPath, [string]$LatestPath) {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    if ($bounds.Width -le 0 -or $bounds.Height -le 0) { $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds }
+    $bitmap = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    try {
+        $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+        $bitmap.Save($OutputPath, [System.Drawing.Imaging.ImageFormat]::Png)
+        if ($LatestPath) { Copy-Item -LiteralPath $OutputPath -Destination $LatestPath -Force }
+    } finally {
+        $graphics.Dispose()
+        $bitmap.Dispose()
+    }
+    return $OutputPath
+}
+
+function Stop-TargetProcesses([string[]]$ProcessNames) {
+    $stopped = @()
+    foreach ($name in ($ProcessNames | Select-Object -Unique)) {
+        if ($ProtectedProcs -contains $name) { continue }
+        foreach ($p in (Get-Process -Name $name -ErrorAction SilentlyContinue)) {
+            try {
+                Stop-Process -Id $p.Id -Force -ErrorAction Stop
+                $stopped += "$($p.ProcessName) (PID $($p.Id))"
+            } catch {}
+        }
+    }
+    return $stopped
+}
+
+Ensure-Directory $ScreenshotDir
+Ensure-Directory $LogDir
+$timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
+
+if ($CleanupOnly) {
+    $stopped = Stop-TargetProcesses $GlobalCleanupProcs
+    $result = [ordered]@{ mode = "cleanup"; timestamp = (Get-Date).ToString("o"); stopped = $stopped; count = $stopped.Count; exit_code = 0 }
+    Write-Output ($result | ConvertTo-Json -Depth 4)
+    exit 0
+}
+
+$targets = @()
+if ($Game -ieq "All") {
+    foreach ($k in $Games.Keys) {
+        if ($Games[$k].Enabled -and (Test-Path -LiteralPath $Games[$k].BotExe)) { $targets += $k }
+    }
+} else {
+    $m = $Games.Keys | Where-Object { $_ -ieq $Game } | Select-Object -First 1
+    if (-not $m) { Write-Error "Unknown game '$Game'"; exit 2 }
+    $targets += $m
+}
+
+$results = @()
+$overallExit = 0
+foreach ($key in $targets) {
+    $cfg = $Games[$key]
+    $startedAt = Get-Date
+    $status = "success"; $exitCode = 0; $errorMsg = $null; $screenshotPath = $null; $stoppedProcs = @()
+    $exeToRun = $cfg.BotExe
+    if (-not $exeToRun -or -not (Test-Path -LiteralPath $exeToRun)) {
+        $status = "missing_executable"; $exitCode = 4; $errorMsg = "Executable not found: '$exeToRun'"; $overallExit = 1
+    } else {
+        try {
+            $startParams = @{ FilePath = $exeToRun; WorkingDirectory = (Split-Path -Parent $exeToRun); PassThru = $true }
+            if ($cfg.BotArgs -and $cfg.BotArgs.Count -gt 0) { $startParams.ArgumentList = $cfg.BotArgs }
+            if ($ShouldHideBotWindows) { $startParams.WindowStyle = 'Hidden' }
+            $proc = Start-Process @startParams
+            $timeoutMs = [int]($cfg.TimeoutMinutes * 60 * 1000)
+            if ($ShouldHideBotWindows -and ([System.Management.Automation.PSTypeName]'HalcyonBotWindowHider').Type) {
+                $extraBotExes = if ($BotExeNamesByGame.ContainsKey($key)) { [string[]]$BotExeNamesByGame[$key] } else { [string[]]@() }
+                $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                $exited = $false
+                while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
+                    try { [HalcyonBotWindowHider]::HideBotWindows($proc.Id, $extraBotExes, $NeverHideProcs) } catch {}
+                    $sliceMs = if ($sw.ElapsedMilliseconds -lt 12000) { 60 } else { 220 }
+                    if ($proc.WaitForExit($sliceMs)) { $exited = $true; break }
+                }
+            } else {
+                $exited = $proc.WaitForExit($timeoutMs)
+            }
+            if (-not $exited) {
+                $status = "timeout"; $exitCode = 124; $errorMsg = "Timed out after $($cfg.TimeoutMinutes) minutes."; $overallExit = 1
+                try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {}
+            } else {
+                $exitCode = $proc.ExitCode
+                if ($exitCode -ne 0) { $status = "bot_nonzero_exit"; $errorMsg = "Process exited with code $exitCode."; $overallExit = 1 }
+            }
+            if ($cfg.PostWaitSec -gt 0) { Start-Sleep -Seconds $cfg.PostWaitSec }
+            if (-not $SkipScreenshot) {
+                $shotFile = Join-Path $ScreenshotDir "${key}_${timestamp}.png"
+                $latestFile = Join-Path $ScreenshotDir "latest_${key}.png"
+                $screenshotPath = Save-DesktopScreenshot $shotFile $latestFile
+            }
+        } catch {
+            $status = "error"; $exitCode = 1; $errorMsg = $_.Exception.Message; $overallExit = 1
+        } finally {
+            if (-not $SkipCleanup -and $cfg.CleanupProcs) { $stoppedProcs = Stop-TargetProcesses $cfg.CleanupProcs }
+        }
+    }
+    $results += [ordered]@{
+        game = $key; display_name = $cfg.DisplayName; status = $status; exit_code = $exitCode
+        duration_sec = [math]::Round(((Get-Date) - $startedAt).TotalSeconds, 1)
+        screenshot_path = $screenshotPath; cleaned_procs = $stoppedProcs; error = $errorMsg
+    }
+}
+
+$report = [ordered]@{ mode = "dailies"; timestamp = (Get-Date).ToString("o"); exit_code = $overallExit; results = $results }
+$report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $LogDir "run_${timestamp}.json") -Encoding UTF8
+$report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $LogDir "latest.json") -Encoding UTF8
+Write-Output ($report | ConvertTo-Json -Depth 6)
+exit $overallExit
+"#;
+
+pub fn ensure_workspace_scaffold(root: &Path) -> Result<(), String> {
+    for sub in ["", "bots", "logs", "screenshots"] {
+        let p = if sub.is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(sub)
+        };
+        fs::create_dir_all(&p)
+            .map_err(|e| format!("Failed to create {}: {e}", p.display()))?;
+    }
+    let runner_path = root.join("run_gacha_dailies.ps1");
+    if !runner_path.exists() {
+        fs::write(&runner_path, STARTER_RUNNER_SCRIPT)
+            .map_err(|e| format!("Failed to create {}: {e}", runner_path.display()))?;
+    }
+    Ok(())
+}
+
+/// Open the native Windows Explorer folder picker dialog (`IFileOpenDialog` with `FOS_PICKFOLDERS`).
+/// Runs on an isolated STA thread so it works cleanly from any async/tokio worker thread.
+pub fn pick_folder_sync(
+    title: Option<String>,
+    initial_dir: Option<String>,
+    owner_hwnd: Option<isize>,
+) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        let title_owned = title.unwrap_or_else(|| "Choose Halcyon folder".to_string());
+        let initial_owned = initial_dir.unwrap_or_default();
+        std::thread::spawn(move || win_folder_dialog::pick_folder(&title_owned, &initial_owned, owner_hwnd))
+            .join()
+            .map_err(|_| "Folder picker thread panicked".to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, initial_dir, owner_hwnd);
+        Err("Folder picker is only supported on Windows.".to_string())
+    }
+}
+
+#[cfg(windows)]
+mod win_folder_dialog {
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    const CLSID_FILE_OPEN_DIALOG: Guid = Guid {
+        data1: 0xDC1C5A9C,
+        data2: 0xE88A,
+        data3: 0x4DDE,
+        data4: [0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7],
+    };
+    const IID_IFILE_OPEN_DIALOG: Guid = Guid {
+        data1: 0xD57C7288,
+        data2: 0xD4AD,
+        data3: 0x4768,
+        data4: [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60],
+    };
+    const IID_ISHELL_ITEM: Guid = Guid {
+        data1: 0x43826D1E,
+        data2: 0xE718,
+        data3: 0x42EE,
+        data4: [0xBC, 0x55, 0xA1, 0xE2, 0x61, 0xC3, 0x7B, 0xFE],
+    };
+
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+    const CLSCTX_INPROC_SERVER: u32 = 0x1;
+    const FOS_PICKFOLDERS: u32 = 0x0000_0020;
+    const FOS_FORCEFILESYSTEM: u32 = 0x0000_0040;
+    const SIGDN_FILESYSPATH: u32 = 0x8005_8000;
+    const HRESULT_CANCELLED: i32 = 0x8007_04C7u32 as i32;
+
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: u32) -> i32;
+        fn CoUninitialize();
+        fn CoCreateInstance(
+            rclsid: *const Guid,
+            p_unk_outer: *mut c_void,
+            dw_cls_context: u32,
+            riid: *const Guid,
+            ppv: *mut *mut c_void,
+        ) -> i32;
+        fn CoTaskMemFree(pv: *mut c_void);
+    }
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHCreateItemFromParsingName(
+            psz_path: *const u16,
+            pbc: *mut c_void,
+            riid: *const Guid,
+            ppv: *mut *mut c_void,
+        ) -> i32;
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(Some(0)).collect()
+    }
+
+    unsafe fn vtable_fn(obj: *mut c_void, index: usize) -> *const c_void {
+        unsafe {
+            let vtbl = *(obj as *const *const *const c_void);
+            *vtbl.add(index)
+        }
+    }
+
+    unsafe fn com_release(obj: *mut c_void) {
+        if !obj.is_null() {
+            unsafe {
+                let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+                    std::mem::transmute(vtable_fn(obj, 2));
+                release(obj);
+            }
+        }
+    }
+
+    pub fn pick_folder(
+        title: &str,
+        initial_dir: &str,
+        owner_hwnd: Option<isize>,
+    ) -> Result<Option<String>, String> {
+        unsafe {
+            let hr_init = CoInitializeEx(
+                std::ptr::null_mut(),
+                COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+            );
+            let did_init = hr_init >= 0;
+
+            let mut dialog: *mut c_void = std::ptr::null_mut();
+            let hr_create = CoCreateInstance(
+                &CLSID_FILE_OPEN_DIALOG,
+                std::ptr::null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_IFILE_OPEN_DIALOG,
+                &mut dialog,
+            );
+            if hr_create < 0 || dialog.is_null() {
+                if did_init {
+                    CoUninitialize();
+                }
+                return Err(format!("Could not open Windows folder dialog (0x{:08X})", hr_create as u32));
+            }
+
+            // GetOptions (10) & SetOptions (9)
+            let get_options: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
+                std::mem::transmute(vtable_fn(dialog, 10));
+            let set_options: unsafe extern "system" fn(*mut c_void, u32) -> i32 =
+                std::mem::transmute(vtable_fn(dialog, 9));
+            let mut opts: u32 = 0;
+            let _ = get_options(dialog, &mut opts);
+            let _ = set_options(dialog, opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+
+            // SetTitle (17)
+            if !title.is_empty() {
+                let set_title: unsafe extern "system" fn(*mut c_void, *const u16) -> i32 =
+                    std::mem::transmute(vtable_fn(dialog, 17));
+                let w_title = to_wide(title);
+                let _ = set_title(dialog, w_title.as_ptr());
+            }
+
+            // SetFolder (12) if an existing directory (or existing parent) was passed
+            let trimmed = initial_dir.trim();
+            if !trimmed.is_empty() {
+                let candidate = if Path::new(trimmed).is_dir() {
+                    Some(Path::new(trimmed))
+                } else {
+                    Path::new(trimmed).parent().filter(|p| p.is_dir())
+                };
+                if let Some(dir) = candidate {
+                    let w_dir = to_wide(&dir.to_string_lossy());
+                    let mut folder_item: *mut c_void = std::ptr::null_mut();
+                    let hr_item = SHCreateItemFromParsingName(
+                        w_dir.as_ptr(),
+                        std::ptr::null_mut(),
+                        &IID_ISHELL_ITEM,
+                        &mut folder_item,
+                    );
+                    if hr_item >= 0 && !folder_item.is_null() {
+                        let set_folder: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32 =
+                            std::mem::transmute(vtable_fn(dialog, 12));
+                        let _ = set_folder(dialog, folder_item);
+                        com_release(folder_item);
+                    }
+                }
+            }
+
+            // Show (3)
+            let show: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32 =
+                std::mem::transmute(vtable_fn(dialog, 3));
+            let hwnd = owner_hwnd.unwrap_or(0) as *mut c_void;
+            let hr_show = show(dialog, hwnd);
+            if hr_show == HRESULT_CANCELLED {
+                com_release(dialog);
+                if did_init {
+                    CoUninitialize();
+                }
+                return Ok(None);
+            }
+            if hr_show < 0 {
+                com_release(dialog);
+                if did_init {
+                    CoUninitialize();
+                }
+                return Err(format!("Folder dialog failed (0x{:08X})", hr_show as u32));
+            }
+
+            // GetResult (20) -> IShellItem::GetDisplayName (5)
+            let get_result: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+                std::mem::transmute(vtable_fn(dialog, 20));
+            let mut item: *mut c_void = std::ptr::null_mut();
+            let hr_res = get_result(dialog, &mut item);
+            let mut selected: Option<String> = None;
+            if hr_res >= 0 && !item.is_null() {
+                let get_display_name: unsafe extern "system" fn(*mut c_void, u32, *mut *mut u16) -> i32 =
+                    std::mem::transmute(vtable_fn(item, 5));
+                let mut wide_ptr: *mut u16 = std::ptr::null_mut();
+                if get_display_name(item, SIGDN_FILESYSPATH, &mut wide_ptr) >= 0 && !wide_ptr.is_null() {
+                    let mut len = 0usize;
+                    while *wide_ptr.add(len) != 0 {
+                        len += 1;
+                    }
+                    let slice = std::slice::from_raw_parts(wide_ptr, len);
+                    selected = Some(String::from_utf16_lossy(slice));
+                    CoTaskMemFree(wide_ptr as *mut c_void);
+                }
+                com_release(item);
+            }
+
+            com_release(dialog);
+            if did_init {
+                CoUninitialize();
+            }
+            Ok(selected)
+        }
+    }
+}
+
 pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
     let mut cfg = load_paths_config_sync();
 
@@ -279,6 +1087,8 @@ pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
                 r"Games\Genshin Impact game\GenshinImpact.exe",
             ],
             &[
+                r"Halcyon\bots\BetterGI\BetterGI\BetterGI.exe",
+                r"Halcyon\bots\BetterGI\BetterGI.exe",
                 r"Automation\bots\BetterGI\BetterGI\BetterGI.exe",
                 r"Automation\bots\BetterGI\BetterGI.exe",
             ],
@@ -292,6 +1102,8 @@ pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
                 r"Games\Star Rail\StarRail.exe",
             ],
             &[
+                r"Halcyon\bots\run_hsr_dailies.cmd",
+                r"Halcyon\bots\March7thAssistant\March7thAssistant_full\March7th Assistant.exe",
                 r"Automation\bots\run_hsr_dailies.cmd",
                 r"Automation\bots\March7thAssistant\March7thAssistant_full\March7th Assistant.exe",
             ],
@@ -304,6 +1116,8 @@ pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
                 r"Games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
             ],
             &[
+                r"Halcyon\bots\run_zzz_onedragon.cmd",
+                r"Halcyon\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-Launcher.exe",
                 r"Automation\bots\run_zzz_onedragon.cmd",
                 r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-Launcher.exe",
             ],
@@ -316,6 +1130,8 @@ pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
                 r"Games\EndField Game\Endfield.exe",
             ],
             &[
+                r"Halcyon\bots\MaaEnd\MaaEnd.exe",
+                r"Halcyon\bots\MaaEnd\MFAAvalonia.exe",
                 r"Automation\bots\MaaEnd\MaaEnd.exe",
                 r"Automation\bots\MaaEnd\MFAAvalonia.exe",
             ],
@@ -327,7 +1143,7 @@ pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
                 r"Program Files\YostarGames\Arknights_EN\Arknights.exe",
                 r"Games\Arknights_EN\Arknights.exe",
             ],
-            &[r"Automation\bots\MAA\MAA.exe"],
+            &[r"Halcyon\bots\MAA\MAA.exe", r"Automation\bots\MAA\MAA.exe"],
         ),
         (
             "Nikke",
@@ -336,7 +1152,7 @@ pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
                 r"Program Files\NIKKE\NIKKE\game\nikke.exe",
                 r"Games\NIKKE\NIKKE\game\nikke.exe",
             ],
-            &[r"Automation\bots\NKAS\nkas.exe"],
+            &[r"Halcyon\bots\NKAS\nkas.exe", r"Automation\bots\NKAS\nkas.exe"],
         ),
         (
             "Morimens",
@@ -371,6 +1187,10 @@ pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
             "FateGrandOrder",
             FGO_EMULATOR_CANDIDATES,
             &[
+                r"Halcyon\bots\MaaFgo\MaaFgo.exe",
+                r"Halcyon\bots\MaaFgo\mxu.exe",
+                r"Halcyon\bots\MaaFgo\MFAAvalonia.exe",
+                r"Halcyon\bots\MaaFgo\MaaPiCli.exe",
                 r"Automation\bots\MaaFgo\MaaFgo.exe",
                 r"Automation\bots\MaaFgo\mxu.exe",
                 r"Automation\bots\MaaFgo\MFAAvalonia.exe",
@@ -472,6 +1292,15 @@ fn check_non_stub_cmd_version(program: &str, args: &[&str], skip_windows_apps: b
 }
 
 fn find_7z_path() -> Option<String> {
+    let dynamic_m7a = bots_dir()
+        .join("March7thAssistant")
+        .join("March7thAssistant_full")
+        .join("assets")
+        .join("binary")
+        .join("7za.exe");
+    if dynamic_m7a.exists() {
+        return Some(dynamic_m7a.to_string_lossy().to_string());
+    }
     for p in [
         r"C:\Program Files\7-Zip\7z.exe",
         r"C:\Program Files (x86)\7-Zip\7z.exe",
@@ -547,7 +1376,7 @@ pub fn check_system_dependencies_sync() -> SystemSetupReport {
         },
         DependencyItem {
             id: "automation_workspace".to_string(),
-            name: "Automation Workspace".to_string(),
+            name: "Halcyon Workspace".to_string(),
             category: "workspace".to_string(),
             installed: auto_root.exists() && runner_ok,
             version_or_path: if runner_ok {
@@ -557,7 +1386,10 @@ pub fn check_system_dependencies_sync() -> SystemSetupReport {
             } else {
                 None
             },
-            description: "Creates C:\\Automation folders (bots, logs, screenshots).".to_string(),
+            description: format!(
+                "Creates {} folders (bots, logs, screenshots) and runner script.",
+                paths.automation_root
+            ),
             installable: true,
         },
     ];
@@ -670,47 +1502,47 @@ pub fn install_dependency_sync(id: String, events: Option<EventSink>) -> Result<
             run_winget_install("Python.Python.3.12", "Python 3.12")
         }
         "automation_workspace" => {
-            emit_dep_progress(ev_ref, "automation_workspace", "Workspace", "installing", "Creating C:\\Automation folders…", Some(50));
             let paths = load_paths_config_sync();
             let root = Path::new(&paths.automation_root);
-            for sub in ["", "bots", "logs", "screenshots"] {
-                let p = if sub.is_empty() {
-                    root.to_path_buf()
-                } else {
-                    root.join(sub)
-                };
-                fs::create_dir_all(&p)
-                    .map_err(|e| format!("Failed to create {}: {e}", p.display()))?;
-            }
+            emit_dep_progress(
+                ev_ref,
+                "automation_workspace",
+                "Workspace",
+                "installing",
+                format!("Creating {} folders…", root.display()),
+                Some(50),
+            );
+            ensure_workspace_scaffold(root)?;
             emit_dep_progress(ev_ref, "automation_workspace", "Workspace", "done", "Workspace ready", Some(100));
             Ok(format!("Prepared workspace folders under {}", root.display()))
         }
         "bot_bettergi" => {
-            fs::create_dir_all(r"C:\Automation\bots\BetterGI\BetterGI").ok();
+            let _ = fs::create_dir_all(bots_dir().join("BetterGI").join("BetterGI"));
             crate::runner::update_bot_silent_pub("GenshinImpact".to_string(), None, Some("bot_bettergi"), ev_ref)
         }
         "bot_march7th" => {
-            fs::create_dir_all(r"C:\Automation\bots\March7thAssistant\March7thAssistant_full").ok();
+            let _ = fs::create_dir_all(bots_dir().join("March7thAssistant").join("March7thAssistant_full"));
             crate::runner::update_bot_silent_pub("StarRail".to_string(), None, Some("bot_march7th"), ev_ref)
         }
         "bot_maaend" => {
-            fs::create_dir_all(r"C:\Automation\bots\MaaEnd").ok();
+            let _ = fs::create_dir_all(bots_dir().join("MaaEnd"));
             crate::runner::update_bot_silent_pub("Endfield".to_string(), None, Some("bot_maaend"), ev_ref)
         }
         "bot_maa" => {
-            fs::create_dir_all(r"C:\Automation\bots\MAA").ok();
+            let _ = fs::create_dir_all(bots_dir().join("MAA"));
             crate::runner::update_bot_silent_pub("Arknights".to_string(), None, Some("bot_maa"), ev_ref)
         }
         "bot_nkas" => {
-            fs::create_dir_all(r"C:\Automation\bots\NKAS").ok();
+            let _ = fs::create_dir_all(bots_dir().join("NKAS"));
             crate::runner::update_bot_silent_pub("Nikke".to_string(), None, Some("bot_nkas"), ev_ref)
         }
         "bot_maafgo" => {
-            fs::create_dir_all(r"C:\Automation\bots\MaaFgo").ok();
+            let _ = fs::create_dir_all(bots_dir().join("MaaFgo"));
             crate::runner::update_bot_silent_pub("FateGrandOrder".to_string(), None, Some("bot_maafgo"), ev_ref)
         }
         "bot_onedragon" => {
-            let target = Path::new(r"C:\Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon");
+            let od_env = bots_dir().join("OneDragon-Env");
+            let target = od_env.join("ZenlessZoneZero-OneDragon");
             if !target.exists() {
                 emit_dep_progress(
                     ev_ref,
@@ -720,7 +1552,7 @@ pub fn install_dependency_sync(id: String, events: Option<EventSink>) -> Result<
                     "Cloning ZenlessZoneZero-OneDragon via git…",
                     None,
                 );
-                fs::create_dir_all(r"C:\Automation\bots\OneDragon-Env").ok();
+                let _ = fs::create_dir_all(&od_env);
                 let out = hidden_cmd("git.exe")
                     .args([
                         "clone",
@@ -736,7 +1568,7 @@ pub fn install_dependency_sync(id: String, events: Option<EventSink>) -> Result<
                     return Err(format!("OneDragon clone failed: {err}"));
                 }
                 emit_dep_progress(ev_ref, "bot_onedragon", "OneDragon", "done", "OneDragon cloned", Some(100));
-                return Ok("Cloned ZenlessZoneZero-OneDragon into C:\\Automation\\bots\\OneDragon-Env".to_string());
+                return Ok(format!("Cloned ZenlessZoneZero-OneDragon into {}", od_env.display()));
             }
             crate::runner::update_bot_silent_pub("ZenlessZoneZero".to_string(), None, Some("bot_onedragon"), ev_ref)
         }

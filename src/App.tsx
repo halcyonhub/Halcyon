@@ -79,6 +79,16 @@ import { runTrackedActivity } from "./lib/activityToast";
 const Onboarding = lazy(() =>
   import("./components/Onboarding").then((m) => ({ default: m.Onboarding }))
 );
+const UninstallHalcyonView = lazy(() =>
+  import("./components/InstallerViews").then((m) => ({
+    default: m.UninstallHalcyonView,
+  }))
+);
+const UpdateInstallerView = lazy(() =>
+  import("./components/InstallerViews").then((m) => ({
+    default: m.UpdateInstallerView,
+  }))
+);
 const RoutinesView = lazy(() =>
   import("./components/RoutinesView").then((m) => ({ default: m.RoutinesView }))
 );
@@ -168,6 +178,7 @@ import {
   getGameRuntimeStatus,
   getHoyolabCheckinStatus,
   getHoyolabStatus,
+  getInstallStatus,
   getMorimensStatus,
   getNikkeStatus,
   getPitySummary,
@@ -178,6 +189,7 @@ import {
   getWuwaStatus,
   isTauriEnv,
   getWebhookConfig,
+  handoffToInstalledHalcyon,
   launchBotUpdater,
   launchGame,
   listRoutines,
@@ -236,6 +248,7 @@ import {
   type HoyolabCheckinStatus,
   type HoyolabNotesResponse,
   type HoyolabStatus,
+  type InstallStatus,
   type MorimensNotesResponse,
   type MorimensStatus,
   type NikkeNotesResponse,
@@ -851,8 +864,8 @@ const AppSidebar = memo(function AppSidebar({
               onClick={onOpenFolder}
               tabIndex={sidebarOpen ? 0 : -1}
               aria-hidden={!sidebarOpen}
-              title="Open C:\Automation folder"
-              aria-label="Open C:\Automation folder"
+              title="Open Halcyon folder"
+              aria-label="Open Halcyon folder"
               className={cn(
                 "btn-press ml-1.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)] transition-opacity duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
                 sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
@@ -1410,6 +1423,23 @@ export default function App() {
   const [onboarded, setOnboarded] = useState<boolean>(
     () => !isTauriEnv() || localStorage.getItem(STORAGE_ONBOARDED) === "true"
   );
+  const [installStatus, setInstallStatus] = useState<InstallStatus | null>(null);
+  const [installerForceOnboarding, setInstallerForceOnboarding] = useState(false);
+
+  const refreshInstallStatus = useCallback(() => {
+    getInstallStatus()
+      .then((st) => {
+        setInstallStatus(st);
+        if (st.is_installer_launch || st.is_uninstall_launch) {
+          setBootVeil("hidden");
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refreshInstallStatus();
+  }, [refreshInstallStatus]);
   const [prefs, setPrefs] = useState<AppPreferences>(loadPrefs);
   const [dashboardArrive, setDashboardArrive] = useState(false);
   const [bootVeil, setBootVeil] = useState<"visible" | "fading" | "hidden">(() => {
@@ -3948,7 +3978,7 @@ export default function App() {
   }, [page, updates, checkingUpdates, handleCheckUpdates]);
 
   const handleCompleteOnboarding = useCallback(
-    (selected: GameId[]) => {
+    async (selected: GameId[], handoffExe?: string | null) => {
       localStorage.setItem(STORAGE_ONBOARDED, "true");
       localStorage.setItem(STORAGE_GAMES, JSON.stringify(selected));
       const colsPerRow = selected.length === 1 ? 1 : selected.length === 2 ? 2 : 3;
@@ -3972,6 +4002,21 @@ export default function App() {
       setOverviewWidgets(seededWidgets);
       setOnboarded(true);
       setPage("overview");
+
+      if (handoffExe) {
+        try {
+          await saveUiState({
+            onboarded: true,
+            enabledGames: selected,
+            widgets: seededWidgets,
+          });
+          await handoffToInstalledHalcyon(handoffExe);
+          return;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        }
+      }
+
       if (effectiveVisualPrefs.enableAnimations) {
         triggerDashboardArrive();
       }
@@ -4203,7 +4248,7 @@ export default function App() {
     try {
       await openAutomationFolder();
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "Could not open C:\\Automation");
+      toast.error(typeof err === "string" ? err : "Could not open Halcyon folder");
     }
   }, []);
 
@@ -4412,48 +4457,87 @@ export default function App() {
         }}
       />
 
-      <Titlebar
-        activeRunGame={activeRunGame}
-        minimizeToTrayOnClose={prefs.minimizeToTrayOnClose}
-        showNavControls={onboarded}
-        minimalOverlay={!onboarded}
-        animateArrive={onboarded && dashboardArrive}
-        sidebarOpen={sidebarOpen}
-        canGoBack={canGoBack}
-        canGoForward={canGoForward}
-        unreadNotifications={unreadNotifications}
-        notificationsOpen={notifOpen}
-        onToggleNotifications={handleOpenNotifications}
-        onToggleSidebar={handleToggleSidebar}
-        onGoBack={handleGoBack}
-        onGoForward={handleGoForward}
-        onPeekScreen={onboarded ? handlePeekScreen : undefined}
-        peekingScreen={peekingScreen}
-        onClickBrand={() => {
-          if (onboarded) setPage("overview");
-        }}
-        onClickActivePill={() => {
-          if (!onboarded) return;
-          setLiveRunDrawerOpen(true);
-        }}
-      />
-
-      {!onboarded ? (
+      {installStatus?.is_uninstall_launch ? (
         <Suspense fallback={<ViewLoadingFallback />}>
-          <Onboarding
-            prefs={prefs}
-            autostart={autostart}
-            onApplyPrefs={handleChangePrefs}
-            onAutostartUpdated={setAutostartState}
-            onScheduleUpdated={setSchedule}
-            onComplete={handleCompleteOnboarding}
-            onLogNotification={(title, kind, detail) =>
-              pushNotification(title, kind, detail, false)
-            }
+          <UninstallHalcyonView status={installStatus} />
+        </Suspense>
+      ) : installStatus?.is_installer_launch &&
+        installStatus.existing_install_detected &&
+        !installerForceOnboarding ? (
+        <Suspense fallback={<ViewLoadingFallback />}>
+          <UpdateInstallerView
+            status={installStatus}
+            onRunFullOnboarding={() => {
+              setInstallerForceOnboarding(true);
+              setOnboarded(false);
+            }}
           />
         </Suspense>
+      ) : !onboarded || installStatus?.is_installer_launch ? (
+        <>
+          <Titlebar
+            activeRunGame={activeRunGame}
+            minimizeToTrayOnClose={prefs.minimizeToTrayOnClose}
+            showNavControls={false}
+            minimalOverlay={true}
+            animateArrive={false}
+            sidebarOpen={sidebarOpen}
+            canGoBack={canGoBack}
+            canGoForward={canGoForward}
+            unreadNotifications={unreadNotifications}
+            notificationsOpen={notifOpen}
+            onToggleNotifications={handleOpenNotifications}
+            onToggleSidebar={handleToggleSidebar}
+            onGoBack={handleGoBack}
+            onGoForward={handleGoForward}
+            onPeekScreen={undefined}
+            peekingScreen={peekingScreen}
+            onClickBrand={() => {}}
+            onClickActivePill={() => {}}
+          />
+          <Suspense fallback={<ViewLoadingFallback />}>
+            <Onboarding
+              prefs={prefs}
+              autostart={autostart}
+              installStatus={installStatus}
+              onApplyPrefs={handleChangePrefs}
+              onAutostartUpdated={setAutostartState}
+              onScheduleUpdated={setSchedule}
+              onComplete={handleCompleteOnboarding}
+              onLogNotification={(title, kind, detail) =>
+                pushNotification(title, kind, detail, false)
+              }
+            />
+          </Suspense>
+        </>
       ) : (
-        <div className="relative flex flex-1 min-h-0 bg-[var(--bg-sidebar)]">
+        <>
+          <Titlebar
+            activeRunGame={activeRunGame}
+            minimizeToTrayOnClose={prefs.minimizeToTrayOnClose}
+            showNavControls={onboarded}
+            minimalOverlay={!onboarded}
+            animateArrive={onboarded && dashboardArrive}
+            sidebarOpen={sidebarOpen}
+            canGoBack={canGoBack}
+            canGoForward={canGoForward}
+            unreadNotifications={unreadNotifications}
+            notificationsOpen={notifOpen}
+            onToggleNotifications={handleOpenNotifications}
+            onToggleSidebar={handleToggleSidebar}
+            onGoBack={handleGoBack}
+            onGoForward={handleGoForward}
+            onPeekScreen={onboarded ? handlePeekScreen : undefined}
+            peekingScreen={peekingScreen}
+            onClickBrand={() => {
+              if (onboarded) setPage("overview");
+            }}
+            onClickActivePill={() => {
+              if (!onboarded) return;
+              setLiveRunDrawerOpen(true);
+            }}
+          />
+          <div className="relative flex flex-1 min-h-0 bg-[var(--bg-sidebar)]">
           <AppSidebar
             page={page}
             sidebarOpen={sidebarOpen}
@@ -4774,8 +4858,10 @@ export default function App() {
                 onScheduleUpdated={setSchedule}
                 onRefreshScan={() => {
                   refreshData();
-                  toast.success("Rescanned C:\\Automation");
+                  toast.success(`Rescanned ${scan?.automation_root ?? "C:\\Halcyon"}`);
                 }}
+                installStatus={installStatus}
+                onRefreshInstallStatus={refreshInstallStatus}
                 onOpenFolder={handleOpenFolder}
                 onCleanup={handleCleanup}
                 onReplayOnboarding={handleReplayOnboarding}
@@ -4784,6 +4870,7 @@ export default function App() {
             )}
           </main>
         </div>
+        </>
       )}
 
       {/* Ctrl+K Command Palette */}

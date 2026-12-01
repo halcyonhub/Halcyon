@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Clock, Power, Hand, AlertCircle, Terminal, Download, Gamepad2, ShieldCheck } from "./icons";
+import { Check, Clock, Power, Hand, AlertCircle, Terminal, Download, Gamepad2, ShieldCheck, FolderOpen } from "./icons";
 import inteyvatImg from "../assets/inteyvat.webp";
 import astralExpressImg from "../assets/astral-express.webp";
 import bangbooImg from "../assets/bangboo.webp";
@@ -18,12 +18,16 @@ import {
   checkSystemDependencies,
   getAutostartStatus,
   installDependency,
+  installHalcyon,
+  pickFolder,
   scanEnvironment,
   setAutostart,
   setSchedule,
+  setWorkspaceRoot,
   getSchedule,
   type AutostartStatus,
   type EnvironmentScan,
+  type InstallStatus,
   type ScheduleInfo,
   type SystemSetupReport,
 } from "../lib/tauri";
@@ -36,14 +40,15 @@ import type { NotificationKind } from "./NotificationTray";
 interface OnboardingProps {
   prefs?: AppPreferences;
   autostart?: AutostartStatus | null;
+  installStatus?: InstallStatus | null;
   onApplyPrefs?: (patch: Partial<AppPreferences>) => void;
   onAutostartUpdated?: (next: AutostartStatus) => void;
   onScheduleUpdated?: (next: ScheduleInfo) => void;
-  onComplete: (selectedGames: GameId[]) => void;
+  onComplete: (selectedGames: GameId[], handoffExe?: string | null) => void;
   onLogNotification?: (title: string, kind: NotificationKind, detail?: string) => void;
 }
 
-type Step = "welcome" | "games" | "verify" | "essentials" | "schedule";
+type Step = "welcome" | "location" | "games" | "verify" | "essentials" | "schedule";
 
 function artForGame(id: GameId) {
   if (id === "GenshinImpact") return { src: inteyvatImg, motif: "genshin" as const, anchor: "bottom-right" as const };
@@ -57,7 +62,7 @@ function artForGame(id: GameId) {
   return { src: bangbooImg, motif: "zzz" as const, anchor: "center" as const };
 }
 
-const STEP_ORDER: readonly Step[] = ["welcome", "games", "verify", "essentials", "schedule"];
+const STEP_ORDER: readonly Step[] = ["welcome", "location", "games", "verify", "essentials", "schedule"];
 
 function OnboardingSwitch({
   checked,
@@ -97,6 +102,7 @@ function OnboardingSwitch({
 export function Onboarding({
   prefs,
   autostart,
+  installStatus,
   onApplyPrefs,
   onAutostartUpdated,
   onScheduleUpdated,
@@ -104,11 +110,25 @@ export function Onboarding({
   onLogNotification,
 }: OnboardingProps) {
   const { enableAnimations } = useVisualPrefs();
+  const showInstallStep = Boolean(installStatus?.is_installer_launch);
   const [step, setStep] = useState<Step>("welcome");
   const stepDirRef = useRef<"forward" | "back" | "enter">("enter");
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const exitTimerRef = useRef<number | null>(null);
   const [exiting, setExiting] = useState(false);
+
+  // Self-installer location state
+  const [installDir, setInstallDir] = useState<string>(
+    installStatus?.default_install_dir || "C:\\Halcyon"
+  );
+  const [optStartMenu, setOptStartMenu] = useState<boolean>(true);
+  const [optDesktopShortcut, setOptDesktopShortcut] = useState<boolean>(true);
+  const [optMigrateLegacy, setOptMigrateLegacy] = useState<boolean>(
+    Boolean(installStatus?.legacy_workspace_dir)
+  );
+  const [installingApp, setInstallingApp] = useState<boolean>(false);
+  const [changingFolder, setChangingFolder] = useState<boolean>(false);
+  const handoffExeRef = useRef<string | null>(null);
 
   useEffect(() => {
     return () => {
@@ -415,18 +435,84 @@ export function Onboarding({
       setSavingSchedule(false);
       const finalGames: GameId[] =
         selectedIds.length > 0 ? selectedIds : ["GenshinImpact"];
-      if (enableAnimations) {
+      const handoffExe = handoffExeRef.current;
+      if (enableAnimations && !handoffExe) {
         setExiting(true);
         if (exitTimerRef.current !== null) {
           window.clearTimeout(exitTimerRef.current);
         }
         exitTimerRef.current = window.setTimeout(() => {
           exitTimerRef.current = null;
-          onComplete(finalGames);
+          onComplete(finalGames, handoffExe);
         }, 340);
       } else {
-        onComplete(finalGames);
+        onComplete(finalGames, handoffExe);
       }
+    }
+  };
+
+  const handleBrowseInstallDir = async () => {
+    try {
+      const picked = await pickFolder("Choose Halcyon folder", installDir);
+      if (picked) {
+        setInstallDir(picked);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleInstallAndContinue = async () => {
+    setInstallingApp(true);
+    try {
+      const legacyWs = installStatus?.legacy_workspace_dir;
+      const shouldMigrate =
+        Boolean(legacyWs) &&
+        optMigrateLegacy &&
+        installDir.trim().toLowerCase() !== (legacyWs ?? "").trim().toLowerCase();
+      const res = await installHalcyon({
+        install_dir: installDir,
+        create_start_menu: optStartMenu,
+        create_desktop_shortcut: optDesktopShortcut,
+        migrate_legacy_workspace: shouldMigrate,
+        cleanup_legacy_app: true,
+      });
+      if (res.needs_handoff) {
+        handoffExeRef.current = res.installed_exe;
+      }
+      const [freshScan, freshDeps] = await Promise.all([
+        scanEnvironment(),
+        checkSystemDependencies(),
+      ]);
+      setScan(freshScan);
+      setDepsReport(freshDeps);
+      toast.success(res.message);
+      goToStep("games");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInstallingApp(false);
+    }
+  };
+
+  const handleChangeWorkspaceFolder = async () => {
+    setChangingFolder(true);
+    try {
+      const picked = await pickFolder("Choose Halcyon workspace folder", automationRoot);
+      if (!picked) return;
+      await setWorkspaceRoot(picked, true);
+      const [freshScan, freshDeps] = await Promise.all([
+        scanEnvironment(),
+        checkSystemDependencies(),
+      ]);
+      setScan(freshScan);
+      setDepsReport(freshDeps);
+      setVerifiedCount(0);
+      toast.success(`Workspace set to ${picked}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setChangingFolder(false);
     }
   };
 
@@ -437,7 +523,10 @@ export function Onboarding({
       ? "animate-tab-enter-left"
       : "animate-panel-enter";
 
-  const automationRoot = scan?.automation_root ?? "C:\\Automation";
+  const automationRoot = scan?.automation_root ?? "C:\\Halcyon";
+  const visibleSteps: readonly Step[] = showInstallStep
+    ? ["location", "games", "verify", "essentials", "schedule"]
+    : ["games", "verify", "essentials", "schedule"];
 
   return (
     <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-[var(--bg-canvas)]">
@@ -488,7 +577,7 @@ export function Onboarding({
             >
               <button
                 type="button"
-                onClick={() => goToStep("games")}
+                onClick={() => goToStep(showInstallStep ? "location" : "games")}
                 className="btn-press inline-flex h-10 items-center justify-center rounded-[9.5px] bg-[var(--bg-surface)] px-6 text-[13.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_rgba(255,248,235,0.08)] hover:bg-[var(--bg-hover)]"
               >
                 Get started
@@ -504,7 +593,7 @@ export function Onboarding({
           >
             {/* Step indicator */}
             <div className="mb-5 flex items-center gap-2">
-              {(["games", "verify", "essentials", "schedule"] as const).map((s) => {
+              {visibleSteps.map((s) => {
                 const stepIdx = STEP_ORDER.indexOf(step);
                 const pillIdx = STEP_ORDER.indexOf(s);
                 const isCurrent = s === step;
@@ -528,6 +617,119 @@ export function Onboarding({
                 );
               })}
             </div>
+
+            {step === "location" && (
+              <div key="location" className={cn("w-full max-w-[680px]", stepAnimClass)}>
+                <div>
+                  <h2 className="text-[22px] sm:text-[24px] font-medium tracking-[-0.025em] text-[var(--text-primary)]">
+                    Choose your Halcyon folder
+                  </h2>
+                  <p className="mt-1 text-[13px] text-[var(--text-muted)]">
+                    Halcyon installs into one unified folder along with your bots, runner script, logs, and screenshots.
+                  </p>
+                </div>
+
+                <div className="surface-card mt-5 overflow-hidden rounded-2xl divide-y divide-[var(--border-hairline)]">
+                  <div className="px-5 py-4 space-y-2.5">
+                    <label className="block text-[12px] font-medium text-[var(--text-secondary)]">
+                      Install &amp; workspace folder
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={installDir}
+                        onChange={(e) => setInstallDir(e.target.value)}
+                        placeholder="C:\Halcyon"
+                        className="font-mono-tech h-9.5 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleBrowseInstallDir}
+                        className="btn-press inline-flex h-9.5 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        <span>Browse…</span>
+                      </button>
+                    </div>
+                    <p className="text-[11.5px] leading-relaxed text-[var(--text-subtle)]">
+                      Creates <span className="font-mono-tech">Halcyon.exe</span>, <span className="font-mono-tech">bots\</span>, <span className="font-mono-tech">logs\</span>, and <span className="font-mono-tech">screenshots\</span> here. Preferences and account tokens stay safely in <span className="font-mono-tech">%APPDATA%\Halcyon</span>.
+                    </p>
+                  </div>
+
+                  {installStatus?.legacy_workspace_dir &&
+                    installDir.trim().toLowerCase() !==
+                      installStatus.legacy_workspace_dir.trim().toLowerCase() && (
+                      <div className="flex items-center justify-between gap-4 px-5 py-3.5">
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                            Migrate existing {installStatus.legacy_workspace_dir} folder
+                          </div>
+                          <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                            Moves your existing bots, logs, screenshots, and schedules into {installDir || "your chosen folder"}.
+                          </div>
+                        </div>
+                        <OnboardingSwitch
+                          checked={optMigrateLegacy}
+                          onToggle={() => setOptMigrateLegacy((v) => !v)}
+                          label="Migrate existing Automation folder"
+                        />
+                      </div>
+                    )}
+
+                  <div className="flex items-center justify-between gap-4 px-5 py-3.5">
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                        Add Start Menu shortcut
+                      </div>
+                      <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                        Launch Halcyon from Windows Search and Start Menu.
+                      </div>
+                    </div>
+                    <OnboardingSwitch
+                      checked={optStartMenu}
+                      onToggle={() => setOptStartMenu((v) => !v)}
+                      label="Add Start Menu shortcut"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 px-5 py-3.5">
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                        Create Desktop shortcut
+                      </div>
+                      <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                        Places a Halcyon icon on your Desktop.
+                      </div>
+                    </div>
+                    <OnboardingSwitch
+                      checked={optDesktopShortcut}
+                      onToggle={() => setOptDesktopShortcut((v) => !v)}
+                      label="Create Desktop shortcut"
+                    />
+                  </div>
+                </div>
+
+                <div className="mt-5 flex items-center justify-between">
+                  <button
+                    type="button"
+                    disabled={installingApp}
+                    onClick={() => goToStep("welcome")}
+                    className="btn-press inline-flex h-9 items-center rounded-lg border border-[var(--border-strong)]/65 bg-[var(--bg-canvas)]/84 backdrop-blur-sm px-3.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]/92 hover:text-[var(--text-primary)] disabled:opacity-40"
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    disabled={installingApp || !installDir.trim()}
+                    onClick={handleInstallAndContinue}
+                    className="btn-press btn-tactile inline-flex h-9 items-center gap-2 rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>{installingApp ? "Installing..." : "Install & continue"}</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             {step === "games" && (
               <div key="games" className={cn("w-full max-w-[920px]", stepAnimClass)}>
@@ -643,7 +845,7 @@ export function Onboarding({
                 <div className="mt-5 flex items-center justify-between">
                   <button
                     type="button"
-                    onClick={() => goToStep("welcome")}
+                    onClick={() => goToStep(showInstallStep ? "location" : "welcome")}
                     className="btn-press inline-flex h-9 items-center rounded-lg border border-[var(--border-strong)]/65 bg-[var(--bg-canvas)]/84 backdrop-blur-sm px-3.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]/92 hover:text-[var(--text-primary)]"
                   >
                     Back
@@ -668,12 +870,29 @@ export function Onboarding({
                       Checking your setup
                     </h2>
                     <p className="mt-1 text-[13px] text-[var(--text-muted)]">
-                      Verifying detected games, bots, and runner script in {automationRoot}.
+                      Verifying detected games, bots, and runner script in{" "}
+                      <span className="font-mono-tech text-[var(--text-secondary)]">
+                        {automationRoot}
+                      </span>
+                      .
                     </p>
                   </div>
-                  <span className="font-mono-tech tabular-nums-ui text-[12px] text-[var(--text-secondary)]">
-                    {Math.min(verifiedCount, totalChecks)}/{totalChecks} verified
-                  </span>
+                  <div className="flex items-center gap-3">
+                    {!showInstallStep && (
+                      <button
+                        type="button"
+                        disabled={changingFolder}
+                        onClick={handleChangeWorkspaceFolder}
+                        className="btn-press inline-flex h-7.5 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                      >
+                        <FolderOpen className="h-3 w-3" />
+                        <span>{changingFolder ? "Updating..." : "Change folder…"}</span>
+                      </button>
+                    )}
+                    <span className="font-mono-tech tabular-nums-ui text-[12px] text-[var(--text-secondary)]">
+                      {Math.min(verifiedCount, totalChecks)}/{totalChecks} verified
+                    </span>
+                  </div>
                 </div>
 
                 {/* Verification progress bar */}

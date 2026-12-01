@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Check,
   Download,
+  FolderOpen,
   FolderSearch,
   RefreshCw,
   RotateCcw,
@@ -15,7 +16,9 @@ import {
   checkSystemDependencies,
   getPathsConfig,
   installDependency,
+  pickFolder,
   savePathsConfig,
+  setWorkspaceRoot,
   type PathsConfig,
   type SystemSetupReport,
 } from "../lib/tauri";
@@ -130,6 +133,30 @@ export function PathsAndSetupCard({
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       if (mountedRef.current) setDetecting(false);
+    }
+  };
+
+  const handleBrowseWorkspace = async () => {
+    if (!paths) return;
+    try {
+      const picked = await pickFolder(
+        "Choose Halcyon workspace folder",
+        paths.automation_root
+      );
+      if (!picked) return;
+      const updated = await setWorkspaceRoot(picked, true);
+      if (!mountedRef.current) return;
+      setPaths(updated);
+      setDirty(false);
+      toast.success(`Workspace folder updated to ${updated.automation_root}`);
+      onPathsChanged?.();
+      checkSystemDependencies()
+        .then((d) => {
+          if (mountedRef.current) setDeps(d);
+        })
+        .catch(() => {});
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -281,17 +308,28 @@ export function PathsAndSetupCard({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 px-5 py-3.5 bg-[var(--bg-canvas)]/20">
               <div className="space-y-1">
                 <label className="block text-[11px] font-medium text-[var(--text-muted)]">
-                  Automation root folder
+                  Halcyon workspace folder
                 </label>
-                <input
-                  type="text"
-                  value={paths.automation_root}
-                  onChange={(e) => {
-                    setPaths((p) => (p ? { ...p, automation_root: e.target.value } : p));
-                    setDirty(true);
-                  }}
-                  className="font-mono-tech h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
-                />
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={paths.automation_root}
+                    onChange={(e) => {
+                      setPaths((p) => (p ? { ...p, automation_root: e.target.value } : p));
+                      setDirty(true);
+                    }}
+                    className="font-mono-tech h-8 flex-1 min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleBrowseWorkspace}
+                    className="btn-press inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                    title="Browse for Halcyon workspace folder"
+                  >
+                    <FolderOpen className="h-3 w-3" />
+                    <span>Browse</span>
+                  </button>
+                </div>
               </div>
               <div className="space-y-1">
                 <label className="block text-[11px] font-medium text-[var(--text-muted)]">

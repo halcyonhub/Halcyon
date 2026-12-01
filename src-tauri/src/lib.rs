@@ -12,6 +12,7 @@ pub mod game_tracker;
 pub mod hoyo_profile;
 pub mod hoyolab;
 pub mod http_client;
+pub mod installer;
 pub mod morimens_api;
 pub mod nikke_api;
 pub mod pity_tracker;
@@ -122,6 +123,31 @@ fn set_window_size_preset(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let cli = CliOptions::parse_env();
+
+    // Headless in-place self-update (`--update-target <exe> [--wait-pid <pid>]`)
+    if let StartupMode::SelfUpdate {
+        ref target_exe,
+        wait_pid,
+    } = cli.mode
+    {
+        let _ = installer::run_headless_self_update(target_exe, wait_pid);
+        return;
+    }
+
+    // Quiet headless uninstall (`--uninstall --quiet`)
+    if let StartupMode::Uninstall { quiet: true } = cli.mode {
+        let _ = installer::uninstall_halcyon_sync(installer::UninstallRequest {
+            remove_workspace_data: false,
+            remove_app_data: false,
+        });
+        return;
+    }
+
+    // Wait briefly for the previous installer process to exit during post-install handoff
+    if let Some(wait_pid) = cli.post_install_wait_pid {
+        installer::wait_for_pid_exit(wait_pid, 5_000);
+    }
+
     let core = CoreServices::init();
 
     if cli.mode == StartupMode::HeadlessBridge {
@@ -134,6 +160,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(core.clone())
+        .manage(cli)
         .manage(WindowBehaviorState::default())
         .setup(move |app| {
             // Bridge unified CoreServices EventSink -> Tauri frontend events
@@ -437,6 +464,13 @@ pub fn run() {
             recover_interrupted_overrides,
             cancel_power_action,
             execute_power_action_now,
+            pick_folder,
+            set_workspace_root,
+            get_install_status,
+            install_halcyon,
+            handoff_to_installed_halcyon,
+            uninstall_halcyon,
+            migrate_legacy_install,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

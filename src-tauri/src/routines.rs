@@ -4,7 +4,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -13,16 +13,17 @@ use std::time::{Duration, Instant};
 use crate::events::EventSink;
 
 use crate::bot_config::{
-    format_yaml_scalar, j_set, parse_onedragon_group_apps, resolve_onedragon_config_dir,
-    run_elevated_powershell, yaml_set_keys, yaml_set_nested_map_val, BETTERGI_CONFIG_PATH,
-    MARCH7TH_CONFIG_PATH, OneDragonAppToggle,
+    bettergi_config_path, format_yaml_scalar, j_set, march7th_config_path,
+    parse_onedragon_group_apps, resolve_onedragon_config_dir, run_elevated_powershell,
+    yaml_set_keys, yaml_set_nested_map_val, OneDragonAppToggle,
 };
 use crate::hoyolab::fetch_stamina_for_game_sync;
 use crate::runner::{
     cleanup_processes_sync, hidden_cmd, now_iso_like, resolve_pwsh,
     runner_supports_hide_bot_windows, scan_environment_sync, spawn_bot_window_hider, ActiveRun,
-    RunnerLogEvent, RunnerState, RunnerStateEvent, AUTOMATION_ROOT, RUNNER_SCRIPT,
+    RunnerLogEvent, RunnerState, RunnerStateEvent,
 };
+use crate::setup_manager::{automation_root_dir, runner_script_path};
 use crate::ui_state::UiStateStore;
 
 /* ===========================
@@ -179,7 +180,7 @@ pub struct RoutineState {
 fn halcyon_data_dir() -> PathBuf {
     let base = std::env::var("APPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(AUTOMATION_ROOT));
+        .unwrap_or_else(|_| automation_root_dir());
     base.join("Halcyon")
 }
 
@@ -604,8 +605,8 @@ struct ActiveOverrideBackup {
 
 fn backup_files_for_game(game: &str) -> Result<Vec<PathBuf>, String> {
     match game {
-        "GenshinImpact" => Ok(vec![PathBuf::from(BETTERGI_CONFIG_PATH)]),
-        "StarRail" => Ok(vec![PathBuf::from(MARCH7TH_CONFIG_PATH)]),
+        "GenshinImpact" => Ok(vec![bettergi_config_path()]),
+        "StarRail" => Ok(vec![march7th_config_path()]),
         "ZenlessZoneZero" => {
             let cfg_dir = resolve_onedragon_config_dir();
             Ok(vec![
@@ -753,9 +754,10 @@ fn mutate_bot_config_with_overrides(
 ) -> Result<(), String> {
     match game {
         "GenshinImpact" => {
-            let path = Path::new(BETTERGI_CONFIG_PATH);
+            let path_buf = bettergi_config_path();
+            let path = path_buf.as_path();
             if !path.exists() {
-                return Err(format!("BetterGI config not found at {BETTERGI_CONFIG_PATH}"));
+                return Err(format!("BetterGI config not found at {}", path.display()));
             }
             let raw = fs::read_to_string(path)
                 .map_err(|e| format!("Failed to read BetterGI config: {e}"))?;
@@ -822,10 +824,12 @@ fn mutate_bot_config_with_overrides(
             Ok(())
         }
         "StarRail" => {
-            let path = Path::new(MARCH7TH_CONFIG_PATH);
+            let path_buf = march7th_config_path();
+            let path = path_buf.as_path();
             if !path.exists() {
                 return Err(format!(
-                    "March7thAssistant config not found at {MARCH7TH_CONFIG_PATH}"
+                    "March7thAssistant config not found at {}",
+                    path.display()
                 ));
             }
             let raw = fs::read_to_string(path)
@@ -1240,8 +1244,7 @@ if ($t) {{
         return Ok(query_routine_schedule_sync(&routine.id, "manual"));
     }
 
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("Could not resolve Halcyon executable path: {e}"))?
+    let exe = crate::installer::preferred_halcyon_exe()
         .to_string_lossy()
         .to_string();
     let escaped_exe = exe.replace('\'', "''");
@@ -1300,7 +1303,7 @@ fn current_local_weekday() -> u8 {
 }
 
 fn runner_supports_skip_cleanup() -> bool {
-    fs::read_to_string(RUNNER_SCRIPT)
+    fs::read_to_string(runner_script_path())
         .map(|s| s.to_lowercase().contains("skipcleanup"))
         .unwrap_or(false)
 }
@@ -1472,8 +1475,10 @@ fn run_single_game_step(
     skip_cleanup: bool,
     hide_bot_windows: bool,
 ) -> Result<(), String> {
-    if !Path::new(RUNNER_SCRIPT).exists() {
-        return Err(format!("Runner script not found at {RUNNER_SCRIPT}"));
+    let script_path = runner_script_path();
+    let root_dir = automation_root_dir();
+    if !script_path.exists() {
+        return Err(format!("Runner script not found at {}", script_path.display()));
     }
 
     let _guard = if !overrides.is_empty() {
@@ -1497,7 +1502,7 @@ fn run_single_game_step(
         "-ExecutionPolicy".to_string(),
         "Bypass".to_string(),
         "-File".to_string(),
-        RUNNER_SCRIPT.to_string(),
+        script_path.to_string_lossy().to_string(),
         "-Game".to_string(),
         game_id.to_string(),
     ];
@@ -1518,7 +1523,10 @@ fn run_single_game_step(
             emit_log(
                 events,
                 game_id,
-                "[Routine] Note: Leave-open requested, but C:\\Automation\\run_gacha_dailies.ps1 has no -SkipCleanup switch; running standard step.",
+                format!(
+                    "[Routine] Note: Leave-open requested, but {} has no -SkipCleanup switch; running standard step.",
+                    script_path.display()
+                ),
                 "stdout",
             );
         }
@@ -1526,7 +1534,7 @@ fn run_single_game_step(
 
     let mut child = hidden_cmd(pwsh)
         .args(&args)
-        .current_dir(AUTOMATION_ROOT)
+        .current_dir(&root_dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

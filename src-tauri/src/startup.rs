@@ -23,6 +23,13 @@ pub enum StartupMode {
     HeadlessBridge,
     /// CLI / Task Scheduler routine trigger (`--run-routine <id>`). Bypasses single-instance lock.
     RunRoutine(String),
+    /// Interactive or quiet uninstall (`--uninstall [--quiet]`). Bypasses single-instance lock.
+    Uninstall { quiet: bool },
+    /// Headless in-place self-update (`--update-target <exe_path> [--wait-pid <pid>]`).
+    SelfUpdate {
+        target_exe: String,
+        wait_pid: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +37,12 @@ pub struct CliOptions {
     pub mode: StartupMode,
     pub headless_bridge: bool,
     pub run_routine_id: Option<String>,
+    pub force_install_ui: bool,
+    pub uninstall: bool,
+    pub quiet: bool,
+    pub update_target: Option<String>,
+    pub wait_pid: Option<u32>,
+    pub post_install_wait_pid: Option<u32>,
 }
 
 impl CliOptions {
@@ -47,12 +60,53 @@ impl CliOptions {
         let items: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
         let mut headless_bridge = false;
         let mut run_routine_id: Option<String> = None;
+        let mut force_install_ui = false;
+        let mut uninstall = false;
+        let mut quiet = false;
+        let mut update_target: Option<String> = None;
+        let mut wait_pid: Option<u32> = None;
+        let mut post_install_wait_pid: Option<u32> = None;
 
         let mut i = 0;
         while i < items.len() {
             let a = items[i].as_str();
             if a == "--headless-bridge" {
                 headless_bridge = true;
+            } else if a == "--install" || a == "--setup" {
+                force_install_ui = true;
+            } else if a == "--uninstall" {
+                uninstall = true;
+            } else if a == "--quiet" || a == "/S" || a == "/s" {
+                quiet = true;
+            } else if a == "--update-target" && i + 1 < items.len() {
+                let val = items[i + 1].trim();
+                if !val.is_empty() {
+                    update_target = Some(val.to_string());
+                }
+                i += 1;
+            } else if let Some(val) = a.strip_prefix("--update-target=") {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    update_target = Some(trimmed.to_string());
+                }
+            } else if a == "--wait-pid" && i + 1 < items.len() {
+                if let Ok(pid) = items[i + 1].trim().parse::<u32>() {
+                    wait_pid = Some(pid);
+                }
+                i += 1;
+            } else if let Some(val) = a.strip_prefix("--wait-pid=") {
+                if let Ok(pid) = val.trim().parse::<u32>() {
+                    wait_pid = Some(pid);
+                }
+            } else if a == "--post-install-wait" && i + 1 < items.len() {
+                if let Ok(pid) = items[i + 1].trim().parse::<u32>() {
+                    post_install_wait_pid = Some(pid);
+                }
+                i += 1;
+            } else if let Some(val) = a.strip_prefix("--post-install-wait=") {
+                if let Ok(pid) = val.trim().parse::<u32>() {
+                    post_install_wait_pid = Some(pid);
+                }
             } else if (a == "--run-routine" || a == "--routine") && i + 1 < items.len() {
                 let val = items[i + 1].trim();
                 if !val.is_empty() {
@@ -71,7 +125,14 @@ impl CliOptions {
             i += 1;
         }
 
-        let mode = if headless_bridge {
+        let mode = if let Some(ref target) = update_target {
+            StartupMode::SelfUpdate {
+                target_exe: target.clone(),
+                wait_pid,
+            }
+        } else if uninstall {
+            StartupMode::Uninstall { quiet }
+        } else if headless_bridge {
             StartupMode::HeadlessBridge
         } else if let Some(ref id) = run_routine_id {
             StartupMode::RunRoutine(id.clone())
@@ -83,14 +144,24 @@ impl CliOptions {
             mode,
             headless_bridge,
             run_routine_id,
+            force_install_ui,
+            uninstall,
+            quiet,
+            update_target,
+            wait_pid,
+            post_install_wait_pid,
         }
     }
 
     /// Returns `true` when this launch MUST bypass the single-instance desktop mutex
-    /// so Task Scheduler (`--run-routine`) and headless bridge runs are never blocked by
-    /// an active tray instance.
+    /// so Task Scheduler (`--run-routine`), headless bridge, self-update, and uninstall
+    /// launches are never blocked by an active tray instance.
     pub fn bypasses_single_instance(&self) -> bool {
-        self.headless_bridge || self.run_routine_id.is_some()
+        self.headless_bridge
+            || self.run_routine_id.is_some()
+            || self.uninstall
+            || self.update_target.is_some()
+            || self.force_install_ui
     }
 }
 

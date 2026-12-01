@@ -492,6 +492,54 @@ export interface PathsConfig {
   games: Record<string, GamePathOverride>;
 }
 
+export interface InstallStatus {
+  is_installer_launch: boolean;
+  is_uninstall_launch: boolean;
+  is_dev_build: boolean;
+  current_exe: string;
+  current_version: string;
+  installed_exe: string | null;
+  installed_dir: string | null;
+  installed_version: string | null;
+  existing_install_detected: boolean;
+  default_install_dir: string;
+  legacy_detected: boolean;
+  legacy_app_dir: string | null;
+  legacy_workspace_dir: string | null;
+  current_workspace_root: string;
+}
+
+export interface InstallRequest {
+  install_dir: string;
+  create_start_menu?: boolean;
+  create_desktop_shortcut?: boolean;
+  migrate_legacy_workspace?: boolean;
+  cleanup_legacy_app?: boolean;
+}
+
+export interface InstallResult {
+  installed_exe: string;
+  install_dir: string;
+  migrated_workspace: boolean;
+  cleaned_legacy_app: boolean;
+  needs_handoff: boolean;
+  message: string;
+}
+
+export interface UninstallRequest {
+  remove_workspace_data: boolean;
+  remove_app_data: boolean;
+}
+
+export interface MigrationResult {
+  from_dir: string;
+  to_dir: string;
+  moved_entries: string[];
+  updated_tasks: string[];
+  cleaned_legacy_app: boolean;
+  message: string;
+}
+
 export interface DependencyItem {
   id: string;
   name: string;
@@ -1684,6 +1732,57 @@ export async function savePathsConfig(
 
 export async function autoDetectPaths(): Promise<PathsConfig> {
   return callBackend<PathsConfig>("auto_detect_paths");
+}
+
+export async function pickFolder(
+  title?: string,
+  initialDir?: string
+): Promise<string | null> {
+  return callBackend<string | null>("pick_folder", {
+    title: title ?? null,
+    initialDir: initialDir ?? null,
+  });
+}
+
+export async function setWorkspaceRoot(
+  root: string,
+  scaffold = true
+): Promise<PathsConfig> {
+  return callBackend<PathsConfig>("set_workspace_root", { root, scaffold });
+}
+
+export async function getInstallStatus(): Promise<InstallStatus> {
+  return callBackend<InstallStatus>("get_install_status");
+}
+
+export async function installHalcyon(
+  request: InstallRequest
+): Promise<InstallResult> {
+  return callBackend<InstallResult>("install_halcyon", { request });
+}
+
+export async function handoffToInstalledHalcyon(
+  installedExe: string
+): Promise<void> {
+  return callBackend<void>("handoff_to_installed_halcyon", {
+    installedExe,
+  });
+}
+
+export async function uninstallHalcyon(
+  request: UninstallRequest
+): Promise<void> {
+  return callBackend<void>("uninstall_halcyon", { request });
+}
+
+export async function migrateLegacyInstall(
+  targetDir: string,
+  migrateApp = true
+): Promise<MigrationResult> {
+  return callBackend<MigrationResult>("migrate_legacy_install", {
+    targetDir,
+    migrateApp,
+  });
 }
 
 export async function checkSystemDependencies(): Promise<SystemSetupReport> {

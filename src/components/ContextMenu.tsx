@@ -345,7 +345,7 @@ export function GlobalContextMenu(props: ContextMenuProps) {
       <button type="button" onClick={() => act(props.onOpenFolder)} className={itemCls}>
         <span className="flex items-center gap-2.5">
           <FolderOpen className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-          <span>Open C:\Automation</span>
+          <span>Open Halcyon folder</span>
         </span>
       </button>
     </div>,

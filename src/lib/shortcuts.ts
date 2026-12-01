@@ -61,7 +61,7 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     id: "refreshData",
     category: "General",
     title: "Refresh dashboard & HoYoLAB notes",
-    description: "Rescans C:\\Automation and updates live stamina notes.",
+    description: "Rescans your Halcyon workspace and updates live stamina notes.",
     defaultBinding: { ctrl: true, key: "r" },
   },
   {
@@ -98,7 +98,7 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   {
     id: "openFolder",
     category: "Automation",
-    title: "Open C:\\Automation folder",
+    title: "Open Halcyon folder",
     defaultBinding: { ctrl: true, shift: true, key: "o" },
   },
 ];

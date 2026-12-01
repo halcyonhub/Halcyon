@@ -1178,3 +1178,97 @@ pub async fn delete_fgo_battle_plan(file_name: String) -> Result<(), String> {
         .await
         .map_err(|e| format!("Task failed: {e}"))?
 }
+
+/* ===========================
+   INSTALLER, FOLDER PICKER & LEGACY MIGRATION
+=========================== */
+
+#[tauri::command]
+pub async fn pick_folder(
+    window: tauri::WebviewWindow,
+    title: Option<String>,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    let owner_hwnd = window.hwnd().ok().map(|h| h.0 as isize);
+    #[cfg(not(windows))]
+    let owner_hwnd: Option<isize> = None;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        setup_manager::pick_folder_sync(title, initial_dir, owner_hwnd)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn set_workspace_root(
+    root: String,
+    scaffold: Option<bool>,
+) -> Result<setup_manager::PathsConfig, String> {
+    let do_scaffold = scaffold.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        setup_manager::set_workspace_root_sync(root, do_scaffold)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_install_status(
+    cli: State<'_, crate::startup::CliOptions>,
+) -> Result<crate::installer::InstallStatus, String> {
+    let cli_clone = cli.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::installer::get_install_status_sync(&cli_clone))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn install_halcyon(
+    request: crate::installer::InstallRequest,
+) -> Result<crate::installer::InstallResult, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::installer::install_halcyon_sync(request))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn handoff_to_installed_halcyon(
+    app: tauri::AppHandle,
+    core: State<'_, CoreServices>,
+    installed_exe: String,
+) -> Result<(), String> {
+    let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
+    let _ = core.ui_state.flush();
+    crate::installer::handoff_to_installed_exe(&installed_exe)?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn uninstall_halcyon(
+    app: tauri::AppHandle,
+    core: State<'_, CoreServices>,
+    request: crate::installer::UninstallRequest,
+) -> Result<(), String> {
+    let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
+    tauri::async_runtime::spawn_blocking(move || crate::installer::uninstall_halcyon_sync(request))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))??;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn migrate_legacy_install(
+    target_dir: String,
+    migrate_app: Option<bool>,
+) -> Result<crate::installer::MigrationResult, String> {
+    let move_app = migrate_app.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::installer::migrate_legacy_install_sync(target_dir, move_app)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}

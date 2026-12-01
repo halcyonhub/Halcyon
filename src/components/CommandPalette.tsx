@@ -262,7 +262,7 @@ export function CommandPalette({
                   <span className="inline-flex w-4 shrink-0 items-center justify-center">
                     <FolderOpen className="h-3.5 w-3.5" />
                   </span>
-                  <span>Open C:\Automation folder</span>
+                  <span>Open Halcyon folder</span>
                 </span>
                 <EnterHint />
               </Command.Item>

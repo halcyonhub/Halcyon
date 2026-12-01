@@ -661,7 +661,7 @@ pub(crate) fn spawn_bot_window_hider(root_pid: u32, game: &str) -> BotWindowHide
 }
 
 pub(crate) fn runner_supports_hide_bot_windows() -> bool {
-    fs::read_to_string(RUNNER_SCRIPT)
+    fs::read_to_string(crate::setup_manager::runner_script_path())
         .map(|s| s.to_ascii_lowercase().contains("hidebotwindows"))
         .unwrap_or(false)
 }
@@ -728,78 +728,101 @@ pub(crate) fn current_local_weekday_win() -> u8 {
 
 pub fn scan_environment_sync() -> EnvironmentScan {
     let custom_paths = crate::setup_manager::load_paths_config_sync();
-    let defs = [
+    let root_path = PathBuf::from(&custom_paths.automation_root);
+    let shots_dir = root_path.join("screenshots");
+    let defs: [(&str, &str, &str, &str, String, String); 9] = [
         (
             "GenshinImpact",
             "Genshin Impact",
             "BetterGI",
             r"D:\Collapse\GIGlb\Genshin Impact game\GenshinImpact.exe",
-            r"C:\Automation\bots\BetterGI\BetterGI\BetterGI.exe",
-            r"C:\Automation\screenshots\latest_GenshinImpact.png",
+            crate::setup_manager::default_bot_exe_for_root(&root_path, "GenshinImpact"),
+            shots_dir
+                .join("latest_GenshinImpact.png")
+                .to_string_lossy()
+                .to_string(),
         ),
         (
             "StarRail",
             "Honkai: Star Rail",
             "March7thAssistant",
             r"D:\Collapse\SRGlb\Games\StarRail.exe",
-            r"C:\Automation\bots\run_hsr_dailies.cmd",
-            r"C:\Automation\screenshots\latest_StarRail.png",
+            crate::setup_manager::default_bot_exe_for_root(&root_path, "StarRail"),
+            shots_dir
+                .join("latest_StarRail.png")
+                .to_string_lossy()
+                .to_string(),
         ),
         (
             "ZenlessZoneZero",
             "Zenless Zone Zero",
             "OneDragon",
             r"D:\Collapse\ZZZGlb\ZenlessZoneZero Game\ZenlessZoneZero.exe",
-            r"C:\Automation\bots\run_zzz_onedragon.cmd",
-            r"C:\Automation\screenshots\latest_ZenlessZoneZero.png",
+            crate::setup_manager::default_bot_exe_for_root(&root_path, "ZenlessZoneZero"),
+            shots_dir
+                .join("latest_ZenlessZoneZero.png")
+                .to_string_lossy()
+                .to_string(),
         ),
         (
             "Endfield",
             "Arknights: Endfield",
             "MaaEnd",
             r"D:\GRYPHLINK\games\EndField Game\Endfield.exe",
-            r"C:\Automation\bots\MaaEnd\MaaEnd.exe",
-            r"C:\Automation\screenshots\latest_Endfield.png",
+            crate::setup_manager::default_bot_exe_for_root(&root_path, "Endfield"),
+            shots_dir
+                .join("latest_Endfield.png")
+                .to_string_lossy()
+                .to_string(),
         ),
         (
             "Arknights",
             "Arknights",
             "MAA",
             r"D:\YostarGames\Arknights_EN\Arknights.exe",
-            r"C:\Automation\bots\MAA\MAA.exe",
-            r"C:\Automation\screenshots\latest_Arknights.png",
+            crate::setup_manager::default_bot_exe_for_root(&root_path, "Arknights"),
+            shots_dir
+                .join("latest_Arknights.png")
+                .to_string_lossy()
+                .to_string(),
         ),
         (
             "Nikke",
             "Goddess of Victory: NIKKE",
             "NIKKEAutoScript",
             r"D:\NIKKE\NIKKE\game\nikke.exe",
-            r"C:\Automation\bots\NKAS\nkas.exe",
-            r"C:\Automation\screenshots\latest_Nikke.png",
+            crate::setup_manager::default_bot_exe_for_root(&root_path, "Nikke"),
+            shots_dir
+                .join("latest_Nikke.png")
+                .to_string_lossy()
+                .to_string(),
         ),
         (
             "Morimens",
             "Morimens",
             "Launcher",
             r"D:\SteamLibrary\steamapps\common\Morimens\Morimens.exe",
-            "",
-            "",
+            String::new(),
+            String::new(),
         ),
         (
             "WutheringWaves",
             "Wuthering Waves",
             "Launcher",
             r"C:\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
-            "",
-            "",
+            String::new(),
+            String::new(),
         ),
         (
             "FateGrandOrder",
             "Fate/Grand Order",
             "MaaFgo",
             "",
-            r"C:\Automation\bots\MaaFgo\MaaFgo.exe",
-            r"C:\Automation\screenshots\latest_FateGrandOrder.png",
+            crate::setup_manager::default_bot_exe_for_root(&root_path, "FateGrandOrder"),
+            shots_dir
+                .join("latest_FateGrandOrder.png")
+                .to_string_lossy()
+                .to_string(),
         ),
     ];
 
@@ -884,14 +907,14 @@ pub fn scan_environment_sync() -> EnvironmentScan {
                 match id {
                     "Endfield" => find_maaend_exe()
                         .map(|p| p.to_string_lossy().to_string())
-                        .unwrap_or_else(|| default_bot_exe.to_string()),
+                        .unwrap_or(default_bot_exe),
                     "Nikke" => find_nkas_exe()
                         .map(|p| p.to_string_lossy().to_string())
-                        .unwrap_or_else(|| default_bot_exe.to_string()),
+                        .unwrap_or(default_bot_exe),
                     "FateGrandOrder" => find_maafgo_exe()
                         .map(|p| p.to_string_lossy().to_string())
-                        .unwrap_or_else(|| default_bot_exe.to_string()),
-                    _ => default_bot_exe.to_string(),
+                        .unwrap_or(default_bot_exe),
+                    _ => default_bot_exe,
                 }
             };
             GameProbe {
@@ -900,10 +923,10 @@ pub fn scan_environment_sync() -> EnvironmentScan {
                 bot_name: bot_name.to_string(),
                 game_detected: Path::new(&game_exe).exists(),
                 game_exe,
-                bot_detected: Path::new(&resolved_bot_exe).exists(),
+                bot_detected: !resolved_bot_exe.is_empty() && Path::new(&resolved_bot_exe).exists(),
                 bot_exe: resolved_bot_exe,
-                latest_screenshot: if Path::new(latest_shot).exists() {
-                    Some(latest_shot.to_string())
+                latest_screenshot: if !latest_shot.is_empty() && Path::new(&latest_shot).exists() {
+                    Some(latest_shot)
                 } else {
                     None
                 },
@@ -927,10 +950,11 @@ fn parse_run_file(path: &Path) -> Option<RunRecord> {
 }
 
 pub fn get_run_history_sync() -> RunHistoryResponse {
-    let latest_path = Path::new(LOGS_DIR).join("latest.json");
+    let logs = crate::setup_manager::logs_dir();
+    let latest_path = logs.join("latest.json");
     let latest = parse_run_file(&latest_path);
 
-    let mut run_files: Vec<PathBuf> = fs::read_dir(LOGS_DIR)
+    let mut run_files: Vec<PathBuf> = fs::read_dir(&logs)
         .ok()
         .into_iter()
         .flatten()
@@ -1027,7 +1051,8 @@ pub fn read_run_log_sync(path: String) -> Result<LogFileContent, String> {
         return Err("Log file not found".to_string());
     }
     let normalized = path.to_lowercase();
-    if !normalized.starts_with(&LOGS_DIR.to_lowercase()) {
+    let logs_root = crate::setup_manager::logs_dir().to_string_lossy().to_lowercase();
+    if !normalized.starts_with(&logs_root) {
         return Err("Path outside logs directory".to_string());
     }
     let mut file = fs::File::open(&target).map_err(|e| format!("Failed to read log: {e}"))?;
@@ -1062,10 +1087,11 @@ pub fn read_run_log_sync(path: String) -> Result<LogFileContent, String> {
 }
 
 pub fn read_bot_log_sync(game: String) -> Result<LogFileContent, String> {
+    let bots = crate::setup_manager::bots_dir();
     let target: PathBuf = match game.as_str() {
         "GenshinImpact" => {
-            let dir = Path::new(r"C:\Automation\bots\BetterGI\BetterGI\log");
-            let mut files: Vec<PathBuf> = fs::read_dir(dir)
+            let dir = bots.join("BetterGI").join("BetterGI").join("log");
+            let mut files: Vec<PathBuf> = fs::read_dir(&dir)
                 .map_err(|_| "BetterGI log folder not found".to_string())?
                 .filter_map(|e| {
                     let p = e.ok()?.path();
@@ -1083,8 +1109,11 @@ pub fn read_bot_log_sync(game: String) -> Result<LogFileContent, String> {
                 .ok_or_else(|| "No BetterGI log files found".to_string())?
         }
         "StarRail" => {
-            let dir = Path::new(r"C:\Automation\bots\March7thAssistant\March7thAssistant_full\logs");
-            let mut files: Vec<PathBuf> = fs::read_dir(dir)
+            let dir = bots
+                .join("March7thAssistant")
+                .join("March7thAssistant_full")
+                .join("logs");
+            let mut files: Vec<PathBuf> = fs::read_dir(&dir)
                 .map_err(|_| "March7thAssistant logs folder not found".to_string())?
                 .filter_map(|e| {
                     let p = e.ok()?.path();
@@ -1101,33 +1130,39 @@ pub fn read_bot_log_sync(game: String) -> Result<LogFileContent, String> {
                 .next()
                 .ok_or_else(|| "No March7thAssistant log files found".to_string())?
         }
-        "ZenlessZoneZero" => PathBuf::from(
-            r"C:\Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\.log\log.txt",
-        ),
+        "ZenlessZoneZero" => find_onedragon_dir()
+            .unwrap_or_else(|| {
+                bots.join("OneDragon-Env")
+                    .join("ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment")
+            })
+            .join(".log")
+            .join("log.txt"),
         "Endfield" => {
+            let base = bots.join("MaaEnd");
             let candidates = [
-                PathBuf::from(r"C:\Automation\bots\MaaEnd\debug\maa.log"),
-                PathBuf::from(r"C:\Automation\bots\MaaEnd\logs\maa.log"),
+                base.join("debug").join("maa.log"),
+                base.join("logs").join("maa.log"),
             ];
             candidates
                 .into_iter()
                 .find(|p| p.exists())
-                .unwrap_or_else(|| PathBuf::from(r"C:\Automation\bots\MaaEnd\debug\maa.log"))
+                .unwrap_or_else(|| base.join("debug").join("maa.log"))
         }
         "Arknights" => {
+            let base = bots.join("MAA");
             let candidates = [
-                PathBuf::from(r"C:\Automation\bots\MAA\debug\gui.log"),
-                PathBuf::from(r"C:\Automation\bots\MAA\debug\asst.log"),
+                base.join("debug").join("gui.log"),
+                base.join("debug").join("asst.log"),
             ];
             candidates
                 .into_iter()
                 .find(|p| p.exists())
-                .unwrap_or_else(|| PathBuf::from(r"C:\Automation\bots\MAA\debug\gui.log"))
+                .unwrap_or_else(|| base.join("debug").join("gui.log"))
         }
         "Nikke" => {
             let dir = find_nkas_root()
                 .map(|r| r.join("log"))
-                .unwrap_or_else(|| PathBuf::from(r"C:\Automation\bots\NKAS\log"));
+                .unwrap_or_else(|| bots.join("NKAS").join("log"));
             let mut files: Vec<PathBuf> = fs::read_dir(&dir)
                 .ok()
                 .into_iter()
@@ -1150,15 +1185,16 @@ pub fn read_bot_log_sync(game: String) -> Result<LogFileContent, String> {
                 .unwrap_or_else(|| dir.join("nkas.log"))
         }
         "FateGrandOrder" => {
+            let base = bots.join("MaaFgo");
             let candidates = [
-                PathBuf::from(r"C:\Automation\bots\MaaFgo\debug\maa.log"),
-                PathBuf::from(r"C:\Automation\bots\MaaFgo\logs\maa.log"),
-                PathBuf::from(r"C:\Automation\bots\MaaFgo\debug\gui.log"),
+                base.join("debug").join("maa.log"),
+                base.join("logs").join("maa.log"),
+                base.join("debug").join("gui.log"),
             ];
             candidates
                 .into_iter()
                 .find(|p| p.exists())
-                .unwrap_or_else(|| PathBuf::from(r"C:\Automation\bots\MaaFgo\debug\maa.log"))
+                .unwrap_or_else(|| base.join("debug").join("maa.log"))
         }
         _ => return Err(format!("Unknown game: {game}")),
     };
@@ -1199,17 +1235,27 @@ pub struct BotUpdateInfo {
 }
 
 pub fn open_automation_folder_sync() -> Result<(), String> {
-    if !Path::new(AUTOMATION_ROOT).exists() {
-        return Err(format!("Folder not found: {AUTOMATION_ROOT}"));
+    let root = crate::setup_manager::automation_root_dir();
+    if !root.exists() {
+        return Err(format!("Folder not found: {}", root.display()));
     }
     Command::new("explorer.exe")
-        .arg(AUTOMATION_ROOT)
+        .arg(&root)
         .spawn()
         .map_err(|e| format!("Failed to open folder: {e}"))?;
     Ok(())
 }
 
 fn find_seven_zip() -> Option<String> {
+    let dynamic_m7a = crate::setup_manager::bots_dir()
+        .join("March7thAssistant")
+        .join("March7thAssistant_full")
+        .join("assets")
+        .join("binary")
+        .join("7za.exe");
+    if dynamic_m7a.exists() {
+        return Some(dynamic_m7a.to_string_lossy().to_string());
+    }
     let candidates = [
         r"C:\Program Files\7-Zip\7z.exe",
         r"C:\Program Files (x86)\7-Zip\7z.exe",
@@ -1224,40 +1270,30 @@ fn find_seven_zip() -> Option<String> {
 }
 
 fn find_maaend_exe() -> Option<PathBuf> {
+    let bots = crate::setup_manager::bots_dir();
     let candidates = [
-        r"C:\Automation\bots\run_endfield_dailies.cmd",
-        r"C:\Automation\bots\MaaEnd\MaaEnd.exe",
-        r"C:\Automation\bots\MaaEnd\MFAAvalonia.exe",
-        r"C:\Automation\bots\MaaEnd\MaaPiCli.exe",
+        bots.join("run_endfield_dailies.cmd"),
+        bots.join("MaaEnd").join("MaaEnd.exe"),
+        bots.join("MaaEnd").join("MFAAvalonia.exe"),
+        bots.join("MaaEnd").join("MaaPiCli.exe"),
     ];
-    for c in candidates {
-        let p = PathBuf::from(c);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    None
+    candidates.into_iter().find(|p| p.exists())
 }
 
 fn find_maafgo_exe() -> Option<PathBuf> {
+    let bots = crate::setup_manager::bots_dir();
     let candidates = [
-        r"C:\Automation\bots\run_fgo_dailies.cmd",
-        r"C:\Automation\bots\MaaFgo\MaaFgo.exe",
-        r"C:\Automation\bots\MaaFgo\mxu.exe",
-        r"C:\Automation\bots\MaaFgo\MFAAvalonia.exe",
-        r"C:\Automation\bots\MaaFgo\MaaPiCli.exe",
+        bots.join("run_fgo_dailies.cmd"),
+        bots.join("MaaFgo").join("MaaFgo.exe"),
+        bots.join("MaaFgo").join("mxu.exe"),
+        bots.join("MaaFgo").join("MFAAvalonia.exe"),
+        bots.join("MaaFgo").join("MaaPiCli.exe"),
     ];
-    for c in candidates {
-        let p = PathBuf::from(c);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    None
+    candidates.into_iter().find(|p| p.exists())
 }
 
 fn find_nkas_root() -> Option<PathBuf> {
-    let base = PathBuf::from(r"C:\Automation\bots\NKAS");
+    let base = crate::setup_manager::bots_dir().join("NKAS");
     if !base.exists() {
         return None;
     }
@@ -1285,7 +1321,7 @@ fn find_nkas_root() -> Option<PathBuf> {
 fn find_nkas_exe() -> Option<PathBuf> {
     let root = find_nkas_root()?;
     let candidates = [
-        r"C:\Automation\bots\run_nikke_dailies.cmd".into(),
+        crate::setup_manager::bots_dir().join("run_nikke_dailies.cmd"),
         root.join("nkas.exe"),
         root.join("NKAS.exe"),
         root.join("nkas-win-x64.exe"),
@@ -1298,8 +1334,8 @@ fn find_nkas_exe() -> Option<PathBuf> {
 }
 
 fn find_onedragon_dir() -> Option<PathBuf> {
-    let root = Path::new(r"C:\Automation\bots\OneDragon-Env");
-    if let Ok(entries) = fs::read_dir(root) {
+    let root = crate::setup_manager::bots_dir().join("OneDragon-Env");
+    if let Ok(entries) = fs::read_dir(&root) {
         for entry in entries.flatten() {
             let p = entry.path();
             if p.is_dir() && p.join(".git").exists() {
@@ -1307,9 +1343,7 @@ fn find_onedragon_dir() -> Option<PathBuf> {
             }
         }
     }
-    let fallback = PathBuf::from(
-        r"C:\Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment",
-    );
+    let fallback = root.join("ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment");
     if fallback.exists() {
         Some(fallback)
     } else {
@@ -1928,7 +1962,9 @@ fn update_bot_silent_sync(
             Ok(format!("Updated OneDragon silently via git to {target_tag}"))
         }
         "StarRail" => {
-            let target = Path::new(r"C:\Automation\bots\March7thAssistant\March7thAssistant_full");
+            let target = crate::setup_manager::bots_dir()
+                .join("March7thAssistant")
+                .join("March7thAssistant_full");
             if !target.exists() {
                 return Err("March7thAssistant folder not found.".to_string());
             }
@@ -1936,7 +1972,7 @@ fn update_bot_silent_sync(
                 key,
                 "March7thAssistant",
                 "moesnow/March7thAssistant",
-                target,
+                &target,
                 "March7th Assistant.exe",
                 |name| name.eq_ignore_ascii_case("update.7z"),
                 &["config.yaml", "logs"],
@@ -1945,7 +1981,9 @@ fn update_bot_silent_sync(
             )
         }
         "GenshinImpact" => {
-            let target = Path::new(r"C:\Automation\bots\BetterGI\BetterGI");
+            let target = crate::setup_manager::bots_dir()
+                .join("BetterGI")
+                .join("BetterGI");
             if !target.exists() {
                 return Err("BetterGI folder not found.".to_string());
             }
@@ -1953,7 +1991,7 @@ fn update_bot_silent_sync(
                 key,
                 "BetterGI",
                 "babalae/better-genshin-impact",
-                target,
+                &target,
                 "BetterGI.exe",
                 |name| name.to_lowercase().ends_with(".7z"),
                 &["User", "log"],
@@ -1962,16 +2000,16 @@ fn update_bot_silent_sync(
             )
         }
         "Endfield" => {
-            let target = Path::new(r"C:\Automation\bots\MaaEnd");
+            let target = crate::setup_manager::bots_dir().join("MaaEnd");
             if !target.exists() {
-                fs::create_dir_all(target)
+                fs::create_dir_all(&target)
                     .map_err(|e| format!("Failed to create MaaEnd folder: {e}"))?;
             }
             update_from_7z_release(
                 key,
                 "MaaEnd",
                 "MaaEnd/MaaEnd",
-                target,
+                &target,
                 "MaaEnd.exe",
                 |name| {
                     let lower = name.to_lowercase();
@@ -1983,16 +2021,16 @@ fn update_bot_silent_sync(
             )
         }
         "Arknights" => {
-            let target = Path::new(r"C:\Automation\bots\MAA");
+            let target = crate::setup_manager::bots_dir().join("MAA");
             if !target.exists() {
-                fs::create_dir_all(target)
+                fs::create_dir_all(&target)
                     .map_err(|e| format!("Failed to create MAA folder: {e}"))?;
             }
             update_from_7z_release(
                 key,
                 "MAA",
                 "MaaAssistantArknights/MaaAssistantArknights",
-                target,
+                &target,
                 "MAA.exe",
                 |name| {
                     let lower = name.to_lowercase();
@@ -2004,7 +2042,8 @@ fn update_bot_silent_sync(
             )
         }
         "Nikke" => {
-            let target = find_nkas_root().unwrap_or_else(|| PathBuf::from(r"C:\Automation\bots\NKAS"));
+            let target = find_nkas_root()
+                .unwrap_or_else(|| crate::setup_manager::bots_dir().join("NKAS"));
             if !target.exists() {
                 fs::create_dir_all(&target)
                     .map_err(|e| format!("Failed to create NKAS folder: {e}"))?;
@@ -2025,16 +2064,16 @@ fn update_bot_silent_sync(
             )
         }
         "FateGrandOrder" => {
-            let target = Path::new(r"C:\Automation\bots\MaaFgo");
+            let target = crate::setup_manager::bots_dir().join("MaaFgo");
             if !target.exists() {
-                fs::create_dir_all(target)
+                fs::create_dir_all(&target)
                     .map_err(|e| format!("Failed to create MaaFgo folder: {e}"))?;
             }
             update_from_7z_release(
                 key,
                 "MaaFgo",
                 "xlxyvergil/MaaFgo",
-                target,
+                &target,
                 "MaaFgo.exe",
                 |name| {
                     let lower = name.to_lowercase();
@@ -2050,53 +2089,48 @@ fn update_bot_silent_sync(
 }
 
 fn launch_bot_updater_gui_sync(game: String) -> Result<String, String> {
-    let (exe, workdir, label) = match game.as_str() {
-        "GenshinImpact" => (
-            r"C:\Automation\bots\BetterGI\BetterGI\BetterGI.update.exe",
-            r"C:\Automation\bots\BetterGI\BetterGI",
-            "BetterGI Updater",
-        ),
-        "StarRail" => (
-            r"C:\Automation\bots\March7thAssistant\March7thAssistant_full\March7th Updater.exe",
-            r"C:\Automation\bots\March7thAssistant\March7thAssistant_full",
-            "March7th Updater",
-        ),
-        "ZenlessZoneZero" => (
-            r"C:\Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-Launcher.exe",
-            r"C:\Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment",
-            "OneDragon Launcher",
-        ),
-        "Endfield" => (
-            r"C:\Automation\bots\MaaEnd\MaaEnd.exe",
-            r"C:\Automation\bots\MaaEnd",
-            "MaaEnd",
-        ),
-        "Arknights" => (
-            r"C:\Automation\bots\MAA\MAA.Updater.exe",
-            r"C:\Automation\bots\MAA",
-            "MAA Updater",
-        ),
-        "Nikke" => (
-            r"C:\Automation\bots\NKAS\nkas.exe",
-            r"C:\Automation\bots\NKAS",
-            "NIKKEAutoScript",
-        ),
-        "FateGrandOrder" => (
-            r"C:\Automation\bots\MaaFgo\MaaFgo.exe",
-            r"C:\Automation\bots\MaaFgo",
-            "MaaFgo",
-        ),
+    let bots = crate::setup_manager::bots_dir();
+    let od_dir = find_onedragon_dir().unwrap_or_else(|| {
+        bots.join("OneDragon-Env")
+            .join("ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment")
+    });
+    let nkas_dir = find_nkas_root().unwrap_or_else(|| bots.join("NKAS"));
+    let (exe, workdir, label): (PathBuf, PathBuf, &str) = match game.as_str() {
+        "GenshinImpact" => {
+            let d = bots.join("BetterGI").join("BetterGI");
+            (d.join("BetterGI.update.exe"), d, "BetterGI Updater")
+        }
+        "StarRail" => {
+            let d = bots.join("March7thAssistant").join("March7thAssistant_full");
+            (d.join("March7th Updater.exe"), d, "March7th Updater")
+        }
+        "ZenlessZoneZero" => (od_dir.join("OneDragon-Launcher.exe"), od_dir, "OneDragon Launcher"),
+        "Endfield" => {
+            let d = bots.join("MaaEnd");
+            (d.join("MaaEnd.exe"), d, "MaaEnd")
+        }
+        "Arknights" => {
+            let d = bots.join("MAA");
+            (d.join("MAA.Updater.exe"), d, "MAA Updater")
+        }
+        "Nikke" => (nkas_dir.join("nkas.exe"), nkas_dir, "NIKKEAutoScript"),
+        "FateGrandOrder" => {
+            let d = bots.join("MaaFgo");
+            (d.join("MaaFgo.exe"), d, "MaaFgo")
+        }
         _ => return Err(format!("Unknown game: {game}")),
     };
 
-    if !Path::new(exe).exists() {
-        return Err(format!("{label} not found at {exe}"));
+    if !exe.exists() {
+        return Err(format!("{label} not found at {}", exe.display()));
     }
 
+    let exe_str = exe.to_string_lossy();
+    let workdir_str = workdir.to_string_lossy();
     let ps = format!(
         "Start-Process -FilePath '{}' -WorkingDirectory '{}' -Verb RunAs",
-        exe.replace('\'', "''"),
-        workdir.replace('\'', "''")
+        exe_str.replace('\'', "''"),
+        workdir_str.replace('\'', "''")
     );
     hidden_cmd("powershell.exe")
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
@@ -2164,7 +2198,8 @@ pub fn list_screenshots_sync() -> Vec<ScreenshotEntry> {
         ("Nikke_", "Nikke"),
     ];
 
-    let mut items: Vec<ScreenshotEntry> = fs::read_dir(SCREENSHOTS_DIR)
+    let shots_dir = crate::setup_manager::screenshots_dir();
+    let mut items: Vec<ScreenshotEntry> = fs::read_dir(&shots_dir)
         .ok()
         .into_iter()
         .flatten()
@@ -2228,20 +2263,23 @@ fn probe_exe_version(path: &str) -> Option<String> {
 }
 
 fn detect_installed_version(game_id: &str) -> Option<String> {
+    let bots = crate::setup_manager::bots_dir();
     match game_id {
-        "GenshinImpact" => probe_exe_version(r"C:\Automation\bots\BetterGI\BetterGI\BetterGI.exe"),
+        "GenshinImpact" => {
+            let exe = bots.join("BetterGI").join("BetterGI").join("BetterGI.exe");
+            probe_exe_version(&exe.to_string_lossy())
+        }
         "StarRail" => {
-            let ver_file =
-                Path::new(r"C:\Automation\bots\March7thAssistant\March7thAssistant_full\assets\config\version.txt");
-            if let Ok(raw) = fs::read_to_string(ver_file) {
+            let base = bots.join("March7thAssistant").join("March7thAssistant_full");
+            let ver_file = base.join("assets").join("config").join("version.txt");
+            if let Ok(raw) = fs::read_to_string(&ver_file) {
                 let trimmed = raw.trim();
                 if !trimmed.is_empty() {
                     return Some(trimmed.to_string());
                 }
             }
-            probe_exe_version(
-                r"C:\Automation\bots\March7thAssistant\March7thAssistant_full\March7th Assistant.exe",
-            )
+            let exe = base.join("March7th Assistant.exe");
+            probe_exe_version(&exe.to_string_lossy())
         }
         "ZenlessZoneZero" => {
             if let Some(dir) = find_onedragon_dir() {
@@ -2263,8 +2301,8 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
                     }
                 }
             }
-            let root = Path::new(r"C:\Automation\bots\OneDragon-Env");
-            if let Ok(entries) = fs::read_dir(root) {
+            let root = bots.join("OneDragon-Env");
+            if let Ok(entries) = fs::read_dir(&root) {
                 for entry in entries.flatten() {
                     let name = entry.file_name().to_string_lossy().to_string();
                     if let Some(pos) = name.find("-v") {
@@ -2279,8 +2317,9 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
             None
         }
         "Endfield" => {
-            let iface = Path::new(r"C:\Automation\bots\MaaEnd\interface.json");
-            if let Ok(raw) = fs::read_to_string(iface) {
+            let base = bots.join("MaaEnd");
+            let iface = base.join("interface.json");
+            if let Ok(raw) = fs::read_to_string(&iface) {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
                     if let Some(ver) = v.get("version").and_then(|x| x.as_str()) {
                         let t = ver.trim();
@@ -2290,11 +2329,12 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
                     }
                 }
             }
-            probe_exe_version(r"C:\Automation\bots\MaaEnd\MaaEnd.exe")
+            probe_exe_version(&base.join("MaaEnd.exe").to_string_lossy())
         }
         "Arknights" => {
-            let ver_file = Path::new(r"C:\Automation\bots\MAA\resource\version.json");
-            if let Ok(raw) = fs::read_to_string(ver_file) {
+            let base = bots.join("MAA");
+            let ver_file = base.join("resource").join("version.json");
+            if let Ok(raw) = fs::read_to_string(&ver_file) {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
                     if let Some(ver) = v.get("version").and_then(|x| x.as_str()) {
                         let t = ver.trim();
@@ -2304,7 +2344,7 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
                     }
                 }
             }
-            probe_exe_version(r"C:\Automation\bots\MAA\MAA.exe")
+            probe_exe_version(&base.join("MAA.exe").to_string_lossy())
         }
         "Nikke" => {
             if let Some(root) = find_nkas_root() {
@@ -2334,8 +2374,9 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
             None
         }
         "FateGrandOrder" => {
-            let iface = Path::new(r"C:\Automation\bots\MaaFgo\interface.json");
-            if let Ok(raw) = fs::read_to_string(iface) {
+            let base = bots.join("MaaFgo");
+            let iface = base.join("interface.json");
+            if let Ok(raw) = fs::read_to_string(&iface) {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
                     if let Some(ver) = v.get("version").and_then(|x| x.as_str()) {
                         let t = ver.trim();
@@ -2345,7 +2386,7 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
                     }
                 }
             }
-            probe_exe_version(r"C:\Automation\bots\MaaFgo\MaaFgo.exe")
+            probe_exe_version(&base.join("MaaFgo.exe").to_string_lossy())
         }
         _ => None,
     }
@@ -3068,7 +3109,10 @@ pub fn read_screenshot_base64_sync(path: String) -> Result<String, String> {
         return Err("Screenshot file not found".to_string());
     }
     let normalized = path.to_lowercase();
-    if !normalized.starts_with(&SCREENSHOTS_DIR.to_lowercase()) {
+    let shots_root = crate::setup_manager::screenshots_dir()
+        .to_string_lossy()
+        .to_lowercase();
+    if !normalized.starts_with(&shots_root) {
         return Err("Path outside screenshots directory".to_string());
     }
     let mime = if normalized.ends_with(".jpg") || normalized.ends_with(".jpeg") {
@@ -3364,8 +3408,10 @@ pub fn start_run_internal(
     if !allowed.contains(&game.as_str()) {
         return Err(format!("Unsupported game target: {game}"));
     }
-    if !Path::new(RUNNER_SCRIPT).exists() {
-        return Err(format!("Runner script not found at {RUNNER_SCRIPT}"));
+    let script_path = crate::setup_manager::runner_script_path();
+    let root_dir = crate::setup_manager::automation_root_dir();
+    if !script_path.exists() {
+        return Err(format!("Runner script not found at {}", script_path.display()));
     }
 
     let started_at = now_iso_like();
@@ -3394,7 +3440,7 @@ pub fn start_run_internal(
         "-ExecutionPolicy".to_string(),
         "Bypass".to_string(),
         "-File".to_string(),
-        RUNNER_SCRIPT.to_string(),
+        script_path.to_string_lossy().to_string(),
         "-Game".to_string(),
         game.clone(),
     ];
@@ -3409,7 +3455,7 @@ pub fn start_run_internal(
 
     let mut child = hidden_cmd(pwsh)
         .args(&args)
-        .current_dir(AUTOMATION_ROOT)
+        .current_dir(&root_dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -3543,20 +3589,23 @@ pub fn stop_dailies_internal(
 }
 
 pub fn cleanup_processes_sync() -> Result<String, String> {
-    if !Path::new(RUNNER_SCRIPT).exists() {
-        return Err(format!("Runner script not found at {RUNNER_SCRIPT}"));
+    let script_path = crate::setup_manager::runner_script_path();
+    let root_dir = crate::setup_manager::automation_root_dir();
+    if !script_path.exists() {
+        return Err(format!("Runner script not found at {}", script_path.display()));
     }
     let pwsh = resolve_pwsh();
+    let script_str = script_path.to_string_lossy().to_string();
     let out = hidden_cmd(pwsh)
         .args([
             "-NoProfile",
             "-ExecutionPolicy",
             "Bypass",
             "-File",
-            RUNNER_SCRIPT,
+            &script_str,
             "-CleanupOnly",
         ])
-        .current_dir(AUTOMATION_ROOT)
+        .current_dir(&root_dir)
         .output()
         .map_err(|e| format!("Cleanup failed: {e}"))?;
 
@@ -3678,11 +3727,17 @@ foreach ($name in @('{TASK_NAME}', '{LEGACY_TASK_NAME}')) {{
         _ => r#"$trigger = New-ScheduledTaskTrigger -AtLogOn"#.to_string(),
     };
 
+    let runner_script_str = crate::setup_manager::runner_script_path()
+        .to_string_lossy()
+        .replace('\'', "''");
+    let root_dir_str = crate::setup_manager::automation_root_dir()
+        .to_string_lossy()
+        .replace('\'', "''");
     let script = format!(
         r#"$ErrorActionPreference = 'Stop'
 $user = "$env:USERDOMAIN\$env:USERNAME"
 $pwsh = if (Get-Command pwsh.exe -ErrorAction SilentlyContinue) {{ 'pwsh.exe' }} else {{ 'powershell.exe' }}
-$action = New-ScheduledTaskAction -Execute $pwsh -Argument '-NoProfile -ExecutionPolicy Bypass -File "{RUNNER_SCRIPT}" -Game All' -WorkingDirectory '{AUTOMATION_ROOT}'
+$action = New-ScheduledTaskAction -Execute $pwsh -Argument '-NoProfile -ExecutionPolicy Bypass -File "{runner_script_str}" -Game All' -WorkingDirectory '{root_dir_str}'
 {trigger_block}
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4) -StartWhenAvailable
@@ -4071,7 +4126,12 @@ pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String,
         0,
     );
 
+    let target_exe = crate::installer::preferred_halcyon_exe()
+        .to_string_lossy()
+        .to_string();
+    let my_pid = std::process::id().to_string();
     Command::new(&installer_path)
+        .args(["--update-target", &target_exe, "--wait-pid", &my_pid])
         .spawn()
         .map_err(|e| format!("Failed to launch Halcyon v{latest} installer: {e}"))?;
 

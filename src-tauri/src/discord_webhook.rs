@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::runner::{GameRunResult, SCREENSHOTS_DIR};
+use crate::runner::GameRunResult;
 
 // Dedicated 512x512 full-bleed circular-ready Halcyon ringed-planet avatar (no square frame)
 const HALCYON_AVATAR_PNG: &[u8] = include_bytes!("../icons/discord-avatar.png");
@@ -491,7 +491,7 @@ fn post_webhook_payload(
 }
 
 fn latest_screenshot_for_game(game: &str) -> Option<PathBuf> {
-    let p = Path::new(SCREENSHOTS_DIR).join(format!("latest_{game}.png"));
+    let p = crate::setup_manager::screenshots_dir().join(format!("latest_{game}.png"));
     if p.is_file() {
         Some(p)
     } else {
@@ -742,7 +742,7 @@ pub fn notify_run_finished_async(game: String, exit_code: Option<i32>, message: 
         let mut ok_count = 0usize;
         let mut total_count = 0usize;
 
-        if let Ok(raw) = fs::read_to_string(r"C:\Automation\logs\latest.json") {
+        if let Ok(raw) = fs::read_to_string(crate::setup_manager::logs_dir().join("latest.json")) {
             let trimmed = raw.trim_start_matches('\u{feff}');
             if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
                 if let Some(arr) = v.get("results").and_then(|r| r.as_array()) {

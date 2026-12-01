@@ -74,8 +74,8 @@ use crate::runner::{
 };
 use crate::setup_manager::{
     auto_detect_paths_sync, check_system_dependencies_sync, export_halcyon_backup_sync,
-    import_halcyon_backup_sync, install_dependency_sync, load_paths_config_sync,
-    save_and_reload_paths_config_sync,
+    import_halcyon_backup_sync, install_dependency_sync, load_paths_config_sync, pick_folder_sync,
+    save_and_reload_paths_config_sync, set_workspace_root_sync,
 };
 use crate::skport_nikke_profile::load_arknights_profile_cache;
 use crate::startup::CoreServices;
@@ -591,6 +591,44 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
             to_json(save_and_reload_paths_config_sync(cfg))
         }
         "auto_detect_paths" => to_json(auto_detect_paths_sync()),
+        "pick_folder" => {
+            let title = opt_str(&args, &["title"]);
+            let initial_dir = opt_str(&args, &["initialDir", "initial_dir"]);
+            to_json(pick_folder_sync(title, initial_dir, None))
+        }
+        "set_workspace_root" => {
+            let root = req_str(&args, &["root"])?;
+            let scaffold = args
+                .get("scaffold")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            to_json(set_workspace_root_sync(root, scaffold))
+        }
+        "get_install_status" => {
+            let cli = crate::startup::CliOptions::parse_env();
+            val_json(crate::installer::get_install_status_sync(&cli))
+        }
+        "install_halcyon" => {
+            let raw = args
+                .get("request")
+                .cloned()
+                .ok_or_else(|| "Missing required argument: request".to_string())?;
+            let req: crate::installer::InstallRequest =
+                serde_json::from_value(raw).map_err(|e| format!("Invalid install request: {e}"))?;
+            to_json(crate::installer::install_halcyon_sync(req))
+        }
+        "migrate_legacy_install" => {
+            let target_dir = req_str(&args, &["targetDir", "target_dir"])?;
+            let migrate_app = args
+                .get("migrateApp")
+                .or_else(|| args.get("migrate_app"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            to_json(crate::installer::migrate_legacy_install_sync(
+                target_dir,
+                migrate_app,
+            ))
+        }
         "check_system_dependencies" => val_json(check_system_dependencies_sync()),
         "install_dependency" => {
             let id = req_str(&args, &["id"])?;

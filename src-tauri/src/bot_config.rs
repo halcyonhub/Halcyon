@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 #[cfg(windows)]
@@ -11,13 +11,22 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-pub(crate) const BETTERGI_CONFIG_PATH: &str = r"C:\Automation\bots\BetterGI\BetterGI\User\config.json";
-pub(crate) const MARCH7TH_CONFIG_PATH: &str =
-    r"C:\Automation\bots\March7thAssistant\March7thAssistant_full\config.yaml";
-const ONEDRAGON_ENV_ROOT: &str = r"C:\Automation\bots\OneDragon-Env";
-const ONEDRAGON_FALLBACK_DIR: &str =
-    r"C:\Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment";
 const AUTOSTART_TASK_NAME: &str = "HalcyonAutostart";
+
+pub(crate) fn bettergi_config_path() -> PathBuf {
+    crate::setup_manager::bots_dir()
+        .join("BetterGI")
+        .join("BetterGI")
+        .join("User")
+        .join("config.json")
+}
+
+pub(crate) fn march7th_config_path() -> PathBuf {
+    crate::setup_manager::bots_dir()
+        .join("March7thAssistant")
+        .join("March7thAssistant_full")
+        .join("config.yaml")
+}
 
 fn hidden_cmd(program: &str) -> Command {
     let mut cmd = Command::new(program);
@@ -29,7 +38,8 @@ fn hidden_cmd(program: &str) -> Command {
 }
 
 pub(crate) fn resolve_onedragon_config_dir() -> PathBuf {
-    if let Ok(entries) = fs::read_dir(ONEDRAGON_ENV_ROOT) {
+    let env_root = crate::setup_manager::bots_dir().join("OneDragon-Env");
+    if let Ok(entries) = fs::read_dir(&env_root) {
         for entry in entries.flatten() {
             let p = entry.path();
             if p.is_dir() {
@@ -43,7 +53,8 @@ pub(crate) fn resolve_onedragon_config_dir() -> PathBuf {
             }
         }
     }
-    PathBuf::from(ONEDRAGON_FALLBACK_DIR)
+    env_root
+        .join("ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment")
         .join("config")
         .join("01")
 }
@@ -133,11 +144,13 @@ pub(crate) fn j_set(root: &mut Value, path: &[&str], val: Value) {
 }
 
 fn read_bettergi_sync() -> Result<Value, String> {
-    let path = Path::new(BETTERGI_CONFIG_PATH);
+    let path_buf = bettergi_config_path();
+    let path = path_buf.as_path();
+    let path_str = path_buf.to_string_lossy().to_string();
     if !path.exists() {
         return Ok(json!({
             "exists": false,
-            "path": BETTERGI_CONFIG_PATH,
+            "path": path_str,
             "settings": null
         }));
     }
@@ -180,7 +193,7 @@ fn read_bettergi_sync() -> Result<Value, String> {
 
     Ok(json!({
         "exists": true,
-        "path": BETTERGI_CONFIG_PATH,
+        "path": path_str,
         "settings": settings
     }))
 }
@@ -188,7 +201,8 @@ fn read_bettergi_sync() -> Result<Value, String> {
 fn save_bettergi_sync(settings_val: Value) -> Result<(), String> {
     let s: BetterGiSettings = serde_json::from_value(settings_val)
         .map_err(|e| format!("Invalid BetterGI settings payload: {e}"))?;
-    let path = Path::new(BETTERGI_CONFIG_PATH);
+    let path_buf = bettergi_config_path();
+    let path = path_buf.as_path();
     let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read BetterGI config: {e}"))?;
     let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("Failed to parse BetterGI config.json: {e}"))?;
@@ -457,11 +471,13 @@ pub(crate) fn yaml_set_nested_map_val(content: &str, parent: &str, child_key: &s
 }
 
 fn read_march7th_sync() -> Result<Value, String> {
-    let path = Path::new(MARCH7TH_CONFIG_PATH);
+    let path_buf = march7th_config_path();
+    let path = path_buf.as_path();
+    let path_str = path_buf.to_string_lossy().to_string();
     if !path.exists() {
         return Ok(json!({
             "exists": false,
-            "path": MARCH7TH_CONFIG_PATH,
+            "path": path_str,
             "settings": null
         }));
     }
@@ -509,7 +525,7 @@ fn read_march7th_sync() -> Result<Value, String> {
 
     Ok(json!({
         "exists": true,
-        "path": MARCH7TH_CONFIG_PATH,
+        "path": path_str,
         "settings": s
     }))
 }
@@ -517,7 +533,8 @@ fn read_march7th_sync() -> Result<Value, String> {
 fn save_march7th_sync(settings_val: Value) -> Result<(), String> {
     let s: March7thSettings = serde_json::from_value(settings_val)
         .map_err(|e| format!("Invalid March7thAssistant settings payload: {e}"))?;
-    let path = Path::new(MARCH7TH_CONFIG_PATH);
+    let path_buf = march7th_config_path();
+    let path = path_buf.as_path();
     let raw = fs::read_to_string(path)
         .map_err(|e| format!("Failed to read March7thAssistant config.yaml: {e}"))?;
 
@@ -1299,7 +1316,7 @@ fn resolve_maafgo_root() -> PathBuf {
             }
         }
     }
-    PathBuf::from(r"C:\Automation\bots\MaaFgo")
+    crate::setup_manager::bots_dir().join("MaaFgo")
 }
 
 fn resolve_maafgo_battle_dir() -> PathBuf {
@@ -2282,9 +2299,9 @@ pub struct AutostartStatus {
 }
 
 pub fn get_autostart_sync() -> AutostartStatus {
-    let exe = std::env::current_exe()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
+    let exe = crate::installer::preferred_halcyon_exe()
+        .to_string_lossy()
+        .to_string();
 
     let script = format!(
         r#"
@@ -2394,8 +2411,7 @@ exit $p.ExitCode
 }
 
 pub fn set_autostart_sync(enabled: bool) -> Result<AutostartStatus, String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("Could not resolve Halcyon executable path: {e}"))?
+    let exe = crate::installer::preferred_halcyon_exe()
         .to_string_lossy()
         .to_string();
 

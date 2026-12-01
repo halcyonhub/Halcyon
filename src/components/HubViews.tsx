@@ -198,7 +198,9 @@ import {
   exportHalcyonBackup,
   getBotConfig,
   importHalcyonBackup,
+  migrateLegacyInstall,
   openAutomationFolder,
+  pickFolder,
   readScreenshotBase64,
   setSchedule,
   type ArknightsNotesResponse,
@@ -218,6 +220,7 @@ import {
   type HoyolabCheckinStatus,
   type HoyolabNotesResponse,
   type HoyolabStatus,
+  type InstallStatus,
   type MaaEndSettings,
   type MaaFgoSettings,
   type MaaSettings,
@@ -4556,6 +4559,8 @@ interface SettingsViewProps {
   onRefreshArknights: () => void;
   onScheduleUpdated: (next: ScheduleInfo) => void;
   onRefreshScan: () => void;
+  installStatus?: InstallStatus | null;
+  onRefreshInstallStatus?: () => void;
   onOpenFolder: () => void;
   onCleanup: () => void;
   onReplayOnboarding: () => void;
@@ -4617,11 +4622,15 @@ export function SettingsView({
   onRefreshArknights,
   onScheduleUpdated,
   onRefreshScan,
+  installStatus,
+  onRefreshInstallStatus,
   onOpenFolder,
   onCleanup,
   onReplayOnboarding,
   initialCategory = "appearance",
 }: SettingsViewProps) {
+  const [migrateTarget, setMigrateTarget] = useState("C:\\Halcyon");
+  const [migratingLegacy, setMigratingLegacy] = useState(false);
   const [mode, setMode] = useState<"daily" | "logon" | "manual">(
     schedule?.mode ?? "daily"
   );
@@ -4953,8 +4962,11 @@ export function SettingsView({
   const showOnboardingRow = matches(
     "maintenance setup wizard replay onboarding welcome"
   );
+  const showMigrateRow = matches(
+    "maintenance migrate legacy automation c:\\automation c:\\halcyon folder move upgrade"
+  );
   const showMaintenanceSection =
-    showFolderRow || showCleanupRow || showOnboardingRow;
+    showFolderRow || showCleanupRow || showOnboardingRow || showMigrateRow;
 
   const showPathsSection = matches(
     "paths setup prerequisites winget powershell 7-zip git python install bot executable auto-detect folder"
@@ -5947,10 +5959,10 @@ export function SettingsView({
                 <div className="p-5 flex items-center justify-between gap-4">
                   <div className="min-w-0">
                     <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
-                      Automation folder
+                      Halcyon folder
                     </h2>
                     <p className="font-mono-tech mt-0.5 text-[12px] text-[var(--text-muted)] truncate">
-                      {scan?.automation_root ?? "C:\\Automation"}
+                      {scan?.automation_root ?? "C:\\Halcyon"}
                     </p>
                   </div>
                   <button
@@ -5961,6 +5973,78 @@ export function SettingsView({
                     <FolderOpen className="h-3.5 w-3.5" />
                     <span>Open folder</span>
                   </button>
+                </div>
+              )}
+
+              {installStatus?.legacy_detected && (!isSearching || showMigrateRow) && (
+                <div className="p-5 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                          Migrate legacy build
+                        </h2>
+                        <span className="rounded-full border border-[#d6b46a]/30 bg-[#d6b46a]/10 px-2 py-0.5 text-[10.5px] font-medium text-[#d6b46a]">
+                          Legacy detected
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                        Moves{" "}
+                        <span className="font-mono-tech text-[var(--text-secondary)]">
+                          {installStatus.legacy_workspace_dir ?? "C:\\Automation"}
+                        </span>{" "}
+                        (bots, logs, screenshots, and runner scripts) into one unified folder, updates scheduled tasks, and cleans up the old installer copy.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={migrateTarget}
+                      onChange={(e) => setMigrateTarget(e.target.value)}
+                      placeholder="C:\Halcyon"
+                      className="font-mono-tech h-8.5 min-w-[200px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                    />
+                    <button
+                      type="button"
+                      disabled={migratingLegacy}
+                      onClick={async () => {
+                        try {
+                          const picked = await pickFolder(
+                            "Choose new unified Halcyon folder",
+                            migrateTarget
+                          );
+                          if (picked) setMigrateTarget(picked);
+                        } catch (err) {
+                          toast.error(err instanceof Error ? err.message : String(err));
+                        }
+                      }}
+                      className="btn-press inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      <span>Browse…</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={migratingLegacy || !migrateTarget.trim()}
+                      onClick={async () => {
+                        setMigratingLegacy(true);
+                        try {
+                          const res = await migrateLegacyInstall(migrateTarget, true);
+                          toast.success(res.message);
+                          onRefreshScan();
+                          onRefreshInstallStatus?.();
+                        } catch (err) {
+                          toast.error(err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setMigratingLegacy(false);
+                        }
+                      }}
+                      className="btn-press btn-tactile inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+                    >
+                      <span>{migratingLegacy ? "Migrating..." : "Migrate now"}</span>
+                    </button>
+                  </div>
                 </div>
               )}
 
