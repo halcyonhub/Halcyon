@@ -1,3 +1,4 @@
+import { motion } from "motion/react";
 import {
   AlertCircle,
   ArrowDownCircle,
@@ -8,6 +9,8 @@ import {
   Monitor,
   XCircle,
 } from "./icons";
+import { instantTransition, snappySpring } from "../lib/motion";
+import { useVisualPrefs } from "../lib/preferences";
 import inteyvatImg from "../assets/inteyvat.webp";
 import astralExpressImg from "../assets/astral-express.webp";
 import bangbooImg from "../assets/bangboo.webp";
@@ -21,7 +24,7 @@ import { BrailleArtCanvas, type BrailleMotif } from "./BrailleArtCanvas";
 import { GameEnergyIcon } from "./GameEnergyIcon";
 import { HoyolabCompactStats } from "./HoyolabWidgets";
 import { ThinkingOrb } from "./ThinkingOrb";
-import { SidebarPillDither } from "./DitherTexture";
+import { cn } from "../lib/utils";
 import type {
   ArknightsNotesResponse,
   BotUpdateInfo,
@@ -109,6 +112,7 @@ export function GameHoverCard({
   isRunning,
   todayStatus,
 }: GameHoverCardProps) {
+  const { showDitherTextures, enableAnimations } = useVisualPrefs();
   // Clamp vertically so the card never clips past the bottom of the window
   const maxTop =
     typeof window !== "undefined" ? Math.max(48, window.innerHeight - 230) : 500;
@@ -121,35 +125,45 @@ export function GameHoverCard({
     const meta = (COMING_SOON_GAMES as Record<string, ComingSoonGameMeta>)[hovered.id];
     if (!meta) return null;
     return (
-      <div
+      <motion.div
+        key={`coming-${hovered.id}`}
         role="tooltip"
-        style={{ top: clampedTop, left: cardLeft }}
-        className="surface-card pointer-events-none fixed z-50 w-[296px] overflow-hidden rounded-xl bg-[var(--bg-surface)] shadow-[var(--shadow-popover)] animate-popover-enter"
+        initial={enableAnimations ? { opacity: 0, x: -5, scale: 0.97 } : false}
+        animate={{ opacity: 1, x: 0, scale: 1 }}
+        transition={enableAnimations ? snappySpring : instantTransition}
+        style={{ top: clampedTop, left: cardLeft, transformOrigin: "left top" }}
+        className="surface-card pointer-events-none fixed z-50 w-[296px] overflow-hidden rounded-xl border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-[var(--shadow-popover)]"
       >
-        {/* Subtle dithered accent header strip */}
-        <div className="relative overflow-hidden border-b border-[var(--border-subtle)] px-3.5 py-2.5">
-          <SidebarPillDither
-            gameId={hovered.id}
-            accent={meta.accent}
-            className="pointer-events-none absolute inset-0 h-full w-full opacity-90"
-          />
+        {/* Clean editorial accent header strip */}
+        <div
+          className="relative overflow-hidden border-b border-[var(--border-subtle)] px-3.5 py-2.5"
+          style={{
+            background: `radial-gradient(ellipse 68% 130% at 0% 50%, ${meta.accent}18, transparent 72%)`,
+          }}
+        >
           <div className="relative z-10 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <span
                 className="h-2 w-2 shrink-0 rounded-full"
                 style={{ backgroundColor: meta.accent }}
               />
-              <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
+              <span className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)] truncate">
                 {meta.name}
               </span>
             </div>
-            <span className="shrink-0 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/85 px-2 py-0.5 text-[10px] font-medium text-[var(--text-subtle)]">
-              Coming soon
+            <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-[var(--text-subtle)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-subtle)]" />
+              <span>Coming soon</span>
             </span>
           </div>
         </div>
 
-        <div className="relative overflow-hidden p-3.5 pt-2.5">
+        <div
+          className={cn(
+            "relative overflow-hidden p-3.5 pt-2.5",
+            showDitherTextures && "surface-dot-grid"
+          )}
+        >
           <div
             className="pointer-events-none absolute inset-y-0 right-0 w-[62%] opacity-40"
             style={{
@@ -176,7 +190,7 @@ export function GameHoverCard({
               </div>
               <div className="flex items-center gap-2 min-w-0">
                 <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
-                <span className="font-mono-tech text-[11.5px] text-[var(--text-muted)] truncate">
+                <span className="text-[11.5px] text-[var(--text-muted)] truncate">
                   {meta.framework}
                 </span>
               </div>
@@ -193,7 +207,7 @@ export function GameHoverCard({
             </div>
           </div>
         </div>
-      </div>
+      </motion.div>
     );
   }
 
@@ -203,25 +217,29 @@ export function GameHoverCard({
   const gameMissing = probe ? !probe.game_detected : false;
 
   return (
-    <div
+    <motion.div
+      key={`active-${hovered.id}`}
       role="tooltip"
-      style={{ top: clampedTop, left: cardLeft }}
-      className="surface-card pointer-events-none fixed z-50 w-[300px] overflow-hidden rounded-xl bg-[var(--bg-surface)] shadow-[var(--shadow-popover)] animate-popover-enter"
+      initial={enableAnimations ? { opacity: 0, x: -5, scale: 0.97 } : false}
+      animate={{ opacity: 1, x: 0, scale: 1 }}
+      transition={enableAnimations ? snappySpring : instantTransition}
+      style={{ top: clampedTop, left: cardLeft, transformOrigin: "left top" }}
+      className="surface-card pointer-events-none fixed z-50 w-[300px] overflow-hidden rounded-xl border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-[var(--shadow-popover)]"
     >
-      {/* Title + live/today status with subtle game dither strip */}
-      <div className="relative overflow-hidden border-b border-[var(--border-subtle)] px-3.5 py-2.5">
-        <SidebarPillDither
-          gameId={hovered.id}
-          accent={meta.accent}
-          className="pointer-events-none absolute inset-0 h-full w-full opacity-90"
-        />
+      {/* Clean editorial accent header strip (never clashes with Braille art below) */}
+      <div
+        className="relative overflow-hidden border-b border-[var(--border-subtle)] px-3.5 py-2.5"
+        style={{
+          background: `radial-gradient(ellipse 68% 130% at 0% 50%, ${meta.accent}18, transparent 72%)`,
+        }}
+      >
         <div className="relative z-10 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span
               className="h-2 w-2 shrink-0 rounded-full"
               style={{ backgroundColor: meta.accent }}
             />
-            <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
+            <span className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)] truncate">
               {meta.name}
             </span>
           </div>
@@ -238,8 +256,15 @@ export function GameHoverCard({
               </span>
             </span>
           ) : meta.launcherOnly ? (
-            <span className="shrink-0 text-[11px]" style={{ color: meta.accent }}>
-              Launcher
+            <span
+              className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium"
+              style={{ color: meta.accent }}
+            >
+              <span
+                className="h-1.5 w-1.5 rounded-full"
+                style={{ backgroundColor: meta.accent }}
+              />
+              <span>Launcher</span>
             </span>
           ) : isRunning ? (
             <span
@@ -247,28 +272,34 @@ export function GameHoverCard({
               style={{ color: meta.accent }}
             >
               <ThinkingOrb variant="braille" color={meta.accent} />
-              Running
+              <span>Running</span>
             </span>
           ) : todayStatus === "success" ? (
             <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[var(--tone-success)]">
               <CheckCircle2 className="h-3 w-3" />
-              Done today
+              <span>Done today</span>
             </span>
           ) : todayStatus === "failed" ? (
             <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[var(--tone-warning)]">
               <XCircle className="h-3 w-3" />
-              Needs attention
+              <span>Needs attention</span>
             </span>
           ) : (
-            <span className="shrink-0 text-[11px] text-[var(--text-subtle)]">
-              Idle
+            <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-[var(--text-subtle)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-subtle)]/75" />
+              <span>Idle</span>
             </span>
           )}
         </div>
       </div>
 
       {/* Metadata rows + subtle right-aligned Braille art watermark */}
-      <div className="relative overflow-hidden p-3.5 pt-2.5">
+      <div
+        className={cn(
+          "relative overflow-hidden p-3.5 pt-2.5",
+          showDitherTextures && "surface-dot-grid"
+        )}
+      >
         <div
           className="pointer-events-none absolute inset-y-0 right-0 w-[62%] opacity-40"
           style={{
@@ -490,11 +521,11 @@ export function GameHoverCard({
             )}
           </div>
 
-          <div className="mt-2.5 border-t border-[var(--border-subtle)] pt-2 text-[11.5px] leading-snug text-[var(--text-muted)]">
+          <div className="mt-2.5 border-t border-white/[0.06] pt-2 text-[11.5px] leading-snug text-[var(--text-muted)]">
             {meta.tagline}
           </div>
         </div>
       </div>
-    </div>
+    </motion.div>
   );
 }

@@ -1,5 +1,6 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { AnimatePresence, motion } from "motion/react";
 import {
   Activity,
   AlertTriangle,
@@ -26,9 +27,19 @@ import {
   Wifi,
   X,
 } from "../icons";
-import { toast } from "sonner";
+import { halcyonToast } from "../../lib/halcyonToast";
 import { DotMatrixBar } from "../DotMatrixBar";
+import { GameEnergyIcon } from "../GameEnergyIcon";
+import { PixelLoader } from "../PixelLoader";
+import {
+  LiveSessionClock,
+  RollingCounter,
+  RollingFraction,
+  RollingPlaytime,
+  RollingValue,
+} from "../RollingMetrics";
 import { SegmentedControl } from "../SegmentedControl";
+import { gentleEase, snappySpring } from "../../lib/motion";
 import {
   captureDesktopScreenBase64,
   cleanupProcesses,
@@ -69,23 +80,21 @@ import {
 import {
   GAMES,
   GAME_LIST,
-  SIDEBAR_GAME_ASCII,
   cn,
   formatPlaytime,
   formatRelativeTimestamp,
-  formatSessionClock,
   type GameId,
 } from "../../lib/utils";
 import { cachedFetch, primeCache } from "../../lib/fetchCache";
 import {
   computeLiveRuntimeEntry,
-  useLiveSecondClock,
   useVisibleInterval,
 } from "../../lib/liveStores";
 import {
   WidgetCalmState,
   WidgetFrame,
   formatEtaShort,
+  useContainerSize,
   type WidgetConfigProps,
   type WidgetSizeProps,
 } from "./WidgetPrimitives";
@@ -109,26 +118,6 @@ const LIVE_SCREEN_POLL_OPTIONS: readonly {
   { id: "10s", label: "10s" },
   { id: "30s", label: "30s" },
 ];
-
-const LiveSessionClockText = memo(function LiveSessionClockText({
-  entry,
-  runtimeSyncedAtMs,
-  prefix = "",
-}: {
-  entry: GameRuntimeEntry;
-  runtimeSyncedAtMs: number;
-  prefix?: string;
-}) {
-  const nowMs = useLiveSecondClock(Boolean(entry.running));
-  const live = computeLiveRuntimeEntry(entry, runtimeSyncedAtMs, nowMs);
-  const secs = live?.current_session_secs ?? entry.current_session_secs;
-  return (
-    <>
-      {prefix}
-      {formatSessionClock(secs)}
-    </>
-  );
-});
 
 /* ===========================
    SHARED LOCAL HELPERS
@@ -280,6 +269,7 @@ interface ActionQueueItem {
 
 export function ActionQueueWidget({
   cols = 3,
+  rows = 1,
   config,
   enabledGames,
   hoyolabNotes,
@@ -733,7 +723,14 @@ export function ActionQueueWidget({
     onOpenRedeemCodes,
   ]);
 
-  const twoCol = cols >= 4 && items.length > 1;
+  const compactRow = rows === 1;
+  const gridCols =
+    cols >= 6 && items.length >= 3 && compactRow
+      ? 3
+      : cols >= 4 && items.length > 1
+      ? 2
+      : 1;
+  const multiCol = gridCols > 1;
 
   return (
     <WidgetFrame
@@ -744,23 +741,36 @@ export function ActionQueueWidget({
       ditherClassName="opacity-[0.22]"
       badge={
         items.length > 0 ? (
-          <span className="tabular-nums-ui inline-flex items-center rounded-full bg-[var(--tone-warning)]/14 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-warning)]">
-            {items.length}
+          <span className="tabular-nums-ui inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--tone-warning)]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-warning)]" />
+            <RollingValue value={items.length} />
           </span>
         ) : null
       }
       actions={
         unclaimedCheckinCount >= 2 && onClaimAllCheckins ? (
-          <button
+          <motion.button
             type="button"
             disabled={Boolean(claimingCheckinGame)}
+            whileTap={!claimingCheckinGame ? { scale: 0.97 } : undefined}
             onClick={() => void onClaimAllCheckins()}
-            className="btn-press inline-flex h-6 items-center rounded-md bg-[var(--btn-primary-bg)] px-2.5 text-[11px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
+            className="btn-tactile inline-flex h-6 items-center gap-1.5 rounded-md bg-[var(--btn-primary-bg)] px-2.5 text-[11px] font-medium text-[var(--btn-primary-text)] transition-colors duration-150 hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
           >
-            {claimingCheckinGame === "All"
-              ? "Claiming..."
-              : `Claim all (${unclaimedCheckinCount})`}
-          </button>
+            {claimingCheckinGame === "All" && (
+              <PixelLoader variant="configuring" size={11} />
+            )}
+            <span className="tabular-nums-ui">
+              {claimingCheckinGame === "All" ? (
+                "Claiming..."
+              ) : (
+                <>
+                  Claim all (
+                  <RollingValue value={unclaimedCheckinCount} />
+                  )
+                </>
+              )}
+            </span>
+          </motion.button>
         ) : null
       }
     >
@@ -774,8 +784,10 @@ export function ActionQueueWidget({
       ) : (
         <div
           className={cn(
-            "flex-1 min-h-0 overflow-y-auto pr-0.5",
-            twoCol
+            "flex-1 min-h-0 overflow-y-auto pb-0.5 pr-0.5",
+            gridCols === 3
+              ? "grid grid-cols-3 content-start gap-x-3"
+              : gridCols === 2
               ? "grid grid-cols-2 content-start gap-x-4"
               : "divide-y divide-[var(--border-subtle)]"
           )}
@@ -784,8 +796,9 @@ export function ActionQueueWidget({
             <div
               key={item.id}
               className={cn(
-                "row-interactive group flex items-center justify-between gap-2.5 rounded-md px-1.5 py-2",
-                twoCol ? "border-b border-[var(--border-subtle)]" : ""
+                "row-interactive group flex items-center justify-between gap-2 rounded-md px-1.5",
+                compactRow ? "py-1.5" : "py-2",
+                multiCol ? "border-b border-[var(--border-subtle)]" : ""
               )}
             >
               <button
@@ -862,6 +875,15 @@ export interface LaunchDockWidgetProps
   onStopGame?: (id: GameId) => void;
 }
 
+interface LaunchDockReadout {
+  text: string;
+  compactText?: string;
+  tone: "live" | "bot" | "warn" | "muted";
+  runningEntry?: GameRuntimeEntry;
+  progressPct?: number;
+  capped?: boolean;
+}
+
 export function LaunchDockWidget({
   cols = 6,
   rows = 1,
@@ -888,13 +910,16 @@ export function LaunchDockWidget({
     [enabledGames]
   );
 
+  const { ref: gridRef, width: gridW, height: gridH } =
+    useContainerSize<HTMLDivElement>();
+
   const fallbackSyncRef = useRef<number>(Date.now());
   useEffect(() => {
     fallbackSyncRef.current = Date.now();
   }, [gameRuntime]);
   const effectiveSyncedAtMs = runtimeSyncedAtMs ?? fallbackSyncRef.current;
 
-  const getReadout = (id: GameId): { text: string; tone: "live" | "bot" | "warn" | "muted"; runningEntry?: GameRuntimeEntry } => {
+  const getReadout = (id: GameId): LaunchDockReadout => {
     const rt = gameRuntime?.[id];
     if (rt?.running) {
       return { text: "", tone: "live", runningEntry: rt };
@@ -904,42 +929,60 @@ export function LaunchDockWidget({
     }
     if (id === "GenshinImpact" && hoyolabNotes?.genshin) {
       const g = hoyolabNotes.genshin;
-      const high = g.max_resin > 0 && g.current_resin / g.max_resin >= 0.85;
+      const pct = g.max_resin > 0 ? Math.min(100, Math.round((g.current_resin / g.max_resin) * 100)) : 0;
+      const capped = g.max_resin > 0 && (g.current_resin >= g.max_resin || pct >= 95);
       return {
-        text: `${g.current_resin}/${g.max_resin} resin`,
-        tone: high ? "warn" : "muted",
+        text: `${g.current_resin}/${g.max_resin} Original Resin`,
+        compactText: `${g.current_resin}/${g.max_resin} Resin`,
+        tone: pct >= 85 ? "warn" : "muted",
+        progressPct: pct,
+        capped,
       };
     }
     if (id === "StarRail" && hoyolabNotes?.star_rail) {
       const h = hoyolabNotes.star_rail;
-      const high = h.max_stamina > 0 && h.current_stamina / h.max_stamina >= 0.85;
+      const pct = h.max_stamina > 0 ? Math.min(100, Math.round((h.current_stamina / h.max_stamina) * 100)) : 0;
+      const capped = h.max_stamina > 0 && (h.current_stamina >= h.max_stamina || pct >= 95);
       return {
-        text: `${h.current_stamina}/${h.max_stamina} TP`,
-        tone: high ? "warn" : "muted",
+        text: `${h.current_stamina}/${h.max_stamina} Trailblaze Power`,
+        compactText: `${h.current_stamina}/${h.max_stamina} TP`,
+        tone: pct >= 85 ? "warn" : "muted",
+        progressPct: pct,
+        capped,
       };
     }
     if (id === "ZenlessZoneZero" && hoyolabNotes?.zzz) {
       const z = hoyolabNotes.zzz;
-      const high = z.energy_max > 0 && z.energy_current / z.energy_max >= 0.85;
+      const pct = z.energy_max > 0 ? Math.min(100, Math.round((z.energy_current / z.energy_max) * 100)) : 0;
+      const capped = z.energy_max > 0 && (z.energy_current >= z.energy_max || pct >= 95);
       return {
-        text: `${z.energy_current}/${z.energy_max} battery`,
-        tone: high ? "warn" : "muted",
+        text: `${z.energy_current}/${z.energy_max} Battery Charge`,
+        compactText: `${z.energy_current}/${z.energy_max} Battery`,
+        tone: pct >= 85 ? "warn" : "muted",
+        progressPct: pct,
+        capped,
       };
     }
     if (id === "Endfield" && endfieldNotes?.note) {
       const e = endfieldNotes.note;
-      const high = e.max_sanity > 0 && e.current_sanity / e.max_sanity >= 0.85;
+      const pct = e.max_sanity > 0 ? Math.min(100, Math.round((e.current_sanity / e.max_sanity) * 100)) : 0;
+      const capped = e.max_sanity > 0 && (e.current_sanity >= e.max_sanity || pct >= 95);
       return {
-        text: `${e.current_sanity}/${e.max_sanity} sanity`,
-        tone: high ? "warn" : "muted",
+        text: `${e.current_sanity}/${e.max_sanity} Sanity`,
+        tone: pct >= 85 ? "warn" : "muted",
+        progressPct: pct,
+        capped,
       };
     }
     if (id === "Arknights" && arknightsNotes?.note) {
       const a = arknightsNotes.note;
-      const high = a.max_ap > 0 && a.current_ap / a.max_ap >= 0.85;
+      const pct = a.max_ap > 0 ? Math.min(100, Math.round((a.current_ap / a.max_ap) * 100)) : 0;
+      const capped = a.max_ap > 0 && (a.current_ap >= a.max_ap || pct >= 95);
       return {
-        text: `${a.current_ap}/${a.max_ap} sanity`,
-        tone: high ? "warn" : "muted",
+        text: `${a.current_ap}/${a.max_ap} Sanity`,
+        tone: pct >= 85 ? "warn" : "muted",
+        progressPct: pct,
+        capped,
       };
     }
     if (id === "Nikke" && nikkeNotes?.note) {
@@ -950,34 +993,118 @@ export function LaunchDockWidget({
     }
     if (id === "WutheringWaves" && wuwaProfile?.connected) {
       const live = computeWuwaWaveplatesState(wuwaProfile);
-      const high = live.cur >= 200 || (live.max > 0 && live.cur / live.max >= 0.85);
+      const pct = live.max > 0 ? Math.min(100, Math.round((live.cur / live.max) * 100)) : 0;
+      const capped = live.max > 0 && (live.cur >= live.max || pct >= 95);
       return {
-        text: `${live.cur}/${live.max} WP`,
-        tone: high ? "warn" : "muted",
+        text: `${live.cur}/${live.max} Waveplates`,
+        compactText: `${live.cur}/${live.max} WP`,
+        tone: live.cur >= 200 || pct >= 85 ? "warn" : "muted",
+        progressPct: pct,
+        capped,
       };
     }
     if (id === "FateGrandOrder" && fgoProfile?.connected && fgoProfile.profile) {
       const acc = fgoProfile.profile.account;
       return {
         text: `Master Lv.${acc.master_level} · ${acc.region}`,
+        compactText: `Lv.${acc.master_level} · ${acc.region}`,
         tone: "muted",
       };
     }
     return { text: GAMES[id].botName, tone: "muted" };
   };
 
-  const gridColsClass =
-    cols >= 6
-      ? rows === 1
-        ? games.length >= 8
-          ? "grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9"
-          : "grid-cols-2 sm:grid-cols-4 lg:grid-cols-7"
-        : games.length >= 8
-        ? "grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"
-        : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-4"
-      : cols >= 4
-      ? "grid-cols-2 sm:grid-cols-3"
-      : "grid-cols-2";
+  // Container-aware responsive grid geometry:
+  // - Never slices the 2nd row in half at rows === 1 (~120px body)
+  // - Fills tall containers cleanly without leaving dead black voids
+  const layout = useMemo(() => {
+    const count = Math.max(1, games.length);
+    const effW = gridW > 0 ? gridW : Math.max(280, cols * 168);
+    const effH = gridH > 0 ? gridH : Math.max(114, rows * 188 + (rows - 1) * 14 - 68);
+    const isShort = effH <= 148;
+
+    if (isShort) {
+      const gap = 6;
+      const singleTileW = (effW - (count - 1) * gap) / count;
+      if (singleTileW >= 126) {
+        return {
+          colCount: count,
+          gap,
+          density: "standard" as const,
+          tileWidth: singleTileW,
+          gridTemplateRows: "minmax(0, 1fr)",
+          gridAutoRows: undefined as string | undefined,
+          scrollable: false,
+        };
+      }
+      const twoRowCols = Math.ceil(count / 2);
+      const twoRowTileW = (effW - (twoRowCols - 1) * gap) / twoRowCols;
+      if (twoRowTileW >= 112) {
+        return {
+          colCount: twoRowCols,
+          gap,
+          density: "compact" as const,
+          tileWidth: twoRowTileW,
+          gridTemplateRows: "repeat(2, minmax(0, 1fr))",
+          gridAutoRows: undefined as string | undefined,
+          scrollable: false,
+        };
+      }
+      // Narrow 1-row dock with many games: exact 55px tile height so 2 full rows (116px)
+      // display completely uncut inside 120px and remaining rows scroll cleanly below.
+      const scrollCols = Math.max(2, Math.floor((effW + gap) / 132));
+      const tileW = (effW - (scrollCols - 1) * gap) / scrollCols;
+      return {
+        colCount: scrollCols,
+        gap,
+        density: "compact" as const,
+        tileWidth: tileW,
+        gridTemplateRows: undefined as string | undefined,
+        gridAutoRows: "55px",
+        scrollable: true,
+      };
+    }
+
+    // Taller dock (rows >= 2, ~322px body): pick a balanced column count that fills the space cleanly
+    const gap = 8;
+    const minTileW = 148;
+    const maxCols = Math.max(2, Math.min(count, Math.floor((effW + gap) / minTileW)));
+    let bestCols = maxCols;
+    let bestScore = Number.POSITIVE_INFINITY;
+
+    for (let c = 2; c <= maxCols; c++) {
+      const r = Math.ceil(count / c);
+      const rowH = (effH - (r - 1) * gap) / r;
+      if (rowH < 66) continue;
+      const trailingEmpty = r * c - count;
+      const heightPenalty = Math.abs(rowH - 94) / 30;
+      const score = trailingEmpty * 1.4 + heightPenalty;
+      if (score < bestScore) {
+        bestScore = score;
+        bestCols = c;
+      }
+    }
+
+    const rowCount = Math.ceil(count / bestCols);
+    const tileWidth = (effW - (bestCols - 1) * gap) / bestCols;
+    const fitsWithoutScroll = rowCount * 66 + (rowCount - 1) * gap <= effH;
+
+    return {
+      colCount: bestCols,
+      gap,
+      density: "standard" as const,
+      tileWidth,
+      gridTemplateRows: fitsWithoutScroll
+        ? `repeat(${rowCount}, minmax(68px, 120px))`
+        : undefined,
+      gridAutoRows: fitsWithoutScroll ? undefined : "72px",
+      scrollable: !fitsWithoutScroll,
+    };
+  }, [games.length, gridW, gridH, cols, rows]);
+
+  const isCompact = layout.density === "compact";
+  const showFullLabel = !isCompact && layout.tileWidth >= 190;
+  const inlineRightActions = layout.tileWidth >= 176;
 
   return (
     <WidgetFrame
@@ -985,7 +1112,7 @@ export function LaunchDockWidget({
       icon={<Rocket />}
       badge={
         <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-          {games.length}
+          <RollingValue value={games.length} />
         </span>
       }
     >
@@ -996,10 +1123,16 @@ export function LaunchDockWidget({
         />
       ) : (
         <div
+          ref={gridRef}
+          style={{
+            gridTemplateColumns: `repeat(${layout.colCount}, minmax(0, 1fr))`,
+            gridTemplateRows: layout.gridTemplateRows,
+            gridAutoRows: layout.gridAutoRows,
+            gap: `${layout.gap}px`,
+          }}
           className={cn(
-            "grid flex-1 min-h-0 gap-2 overflow-y-auto pr-0.5",
-            rows === 1 && cols >= 5 ? "items-stretch" : "content-start",
-            gridColsClass
+            "grid flex-1 min-h-0",
+            layout.scrollable ? "overflow-y-auto content-start pr-0.5 pb-0.5" : "overflow-hidden"
           )}
         >
           {games.map((g) => {
@@ -1008,6 +1141,10 @@ export function LaunchDockWidget({
             const isLaunching = launchingGame === g.id;
             const isStopping = stoppingGame === g.id;
             const readout = getReadout(g.id);
+            const displayReadout =
+              showFullLabel || !readout.compactText
+                ? readout.text
+                : readout.compactText;
 
             return (
               <div
@@ -1022,109 +1159,201 @@ export function LaunchDockWidget({
                   }
                 }}
                 className={cn(
-                  "surface-strip group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-lg px-2.5 py-2.5 text-left transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]",
-                  rows === 1 && cols >= 5 ? "h-full min-h-[78px]" : "min-h-[68px]"
+                  "surface-strip group relative flex min-w-0 cursor-pointer flex-col justify-between overflow-hidden rounded-lg text-left transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]",
+                  isCompact ? "px-2.5 py-1.5" : "px-3 py-2.5"
                 )}
               >
-                {/* Subtle signature ASCII texture */}
-                <span
-                  aria-hidden="true"
-                  className="font-mono-tech pointer-events-none absolute right-2 bottom-1 select-none text-[9px] tracking-[0.06em] opacity-[0.11]"
-                  style={{ color: g.accent }}
-                >
-                  {SIDEBAR_GAME_ASCII[g.id]}
-                </span>
-
-                <div className="relative z-10 flex items-center justify-between gap-1.5">
+                {/* Top row: real GameEnergyIcon + crisp game title + subtle right-edge Play/actions */}
+                <div className="relative z-10 flex min-w-0 items-center justify-between gap-1.5">
                   <span className="flex min-w-0 items-center gap-1.5">
-                    <span
-                      className="h-1.5 w-1.5 shrink-0 rounded-full"
-                      style={{
-                        backgroundColor: isPlaying
-                          ? "var(--tone-success)"
-                          : g.accent,
-                      }}
-                    />
-                    <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
+                    {isCompact ? (
+                      <GameEnergyIcon
+                        gameId={g.id}
+                        className="h-3.5 w-3.5 shrink-0 transition-transform duration-150 group-hover:scale-105"
+                        style={{
+                          color: isPlaying ? "var(--tone-success)" : g.accent,
+                        }}
+                      />
+                    ) : (
+                      <span
+                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--bg-glyph-well)] transition-colors duration-150 group-hover:bg-[var(--bg-icon-well)]"
+                        style={{
+                          color: isPlaying ? "var(--tone-success)" : g.accent,
+                        }}
+                      >
+                        <GameEnergyIcon gameId={g.id} className="h-3.5 w-3.5" />
+                      </span>
+                    )}
+                    <span className="truncate text-[12px] font-medium tracking-[-0.01em] text-[var(--text-primary)]">
                       {g.shortName}
                     </span>
+                    {isPlaying && (
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--tone-success)]"
+                        title="Currently running"
+                      />
+                    )}
                   </span>
+
+                  {/* Subtle right-edge Play / Stop / Run controls on hover (never collides with readout when wide) */}
+                  {inlineRightActions ? (
+                    <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+                      {!g.launcherOnly && (
+                        <button
+                          type="button"
+                          disabled={Boolean(activeRunGame)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRunGame(g.id);
+                          }}
+                          title={`Run ${g.botName}`}
+                          className="btn-press inline-flex h-[22px] items-center gap-1 rounded bg-[var(--bg-surface)] px-1.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                        >
+                          <span>Run</span>
+                        </button>
+                      )}
+                      {isPlaying && onStopGame ? (
+                        <button
+                          type="button"
+                          disabled={isStopping}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onStopGame(g.id);
+                          }}
+                          title={`Stop ${g.shortName}`}
+                          aria-label={`Stop ${g.shortName}`}
+                          className="btn-press inline-flex h-[22px] w-[22px] items-center justify-center rounded border border-[var(--danger-border)] bg-[var(--danger-bg)] text-[var(--danger-text)] hover:bg-[var(--danger-hover)] disabled:opacity-40"
+                        >
+                          <Square className="h-2.5 w-2.5 fill-current" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isLaunching}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onLaunchGame(g.id);
+                          }}
+                          title={`Launch ${g.shortName}`}
+                          aria-label={`Launch ${g.shortName}`}
+                          className="btn-press inline-flex h-[22px] w-[22px] items-center justify-center rounded bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+                        >
+                          <Play className="h-2.5 w-2.5 translate-x-[0.5px] fill-current" />
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[var(--text-muted)] opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                    >
+                      <Play className="h-2.5 w-2.5 fill-current" />
+                    </span>
+                  )}
                 </div>
 
-                {/* Live readout (fades gently when hover actions appear on pointer devices) */}
-                <div className="relative z-10 mt-1.5 flex items-center justify-between gap-1">
+                {/* Bottom row: live stamina / session readout (+ hover action bar on narrow tiles) */}
+                <div
+                  className={cn(
+                    "relative z-10 flex min-w-0 items-center justify-between gap-1",
+                    isCompact ? "mt-0.5" : "mt-1.5"
+                  )}
+                >
                   <span
                     className={cn(
-                      "tabular-nums-ui truncate text-[10.5px] transition-opacity duration-150 group-hover:opacity-0 group-focus-within:opacity-0",
+                      "tabular-nums-ui truncate text-[10.5px] transition-opacity duration-150",
+                      !inlineRightActions &&
+                        "group-hover:opacity-0 group-focus-within:opacity-0",
                       readout.tone === "live"
-                        ? "text-[var(--tone-success)]"
+                        ? "font-medium text-[var(--tone-success)]"
                         : readout.tone === "bot"
                         ? "text-[var(--tone-info)]"
                         : readout.tone === "warn"
-                        ? "text-[var(--tone-warning)]"
+                        ? "font-medium text-[var(--tone-warning)]"
                         : "text-[var(--text-muted)]"
                     )}
                   >
                     {readout.runningEntry ? (
-                      <LiveSessionClockText
+                      <LiveSessionClock
                         entry={readout.runningEntry}
                         runtimeSyncedAtMs={effectiveSyncedAtMs}
                         prefix="Playing · "
                       />
                     ) : (
-                      readout.text
+                      displayReadout
                     )}
                   </span>
 
-                  {/* Hover split action buttons */}
-                  <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
-                    {!g.launcherOnly && (
-                      <button
-                        type="button"
-                        disabled={Boolean(activeRunGame)}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRunGame(g.id);
-                        }}
-                        title={`Run ${g.botName}`}
-                        className="btn-press inline-flex h-[22px] flex-1 items-center justify-center gap-1 rounded bg-[var(--bg-surface)] px-1.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-                      >
-                        <Play className="h-2.5 w-2.5 fill-current" />
-                        <span>Run</span>
-                      </button>
-                    )}
+                  {/* Narrow-tile hover action bar */}
+                  {!inlineRightActions && (
+                    <div className="pointer-events-none absolute inset-x-0 -bottom-0.5 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+                      {!g.launcherOnly && (
+                        <button
+                          type="button"
+                          disabled={Boolean(activeRunGame)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRunGame(g.id);
+                          }}
+                          title={`Run ${g.botName}`}
+                          className="btn-press inline-flex h-[20px] flex-1 items-center justify-center gap-1 rounded bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                        >
+                          <Play className="h-2 w-2 fill-current" />
+                          <span>Run</span>
+                        </button>
+                      )}
 
-                    {isPlaying && onStopGame ? (
-                      <button
-                        type="button"
-                        disabled={isStopping}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onStopGame(g.id);
-                        }}
-                        title={`Stop ${g.shortName}`}
-                        className="btn-press inline-flex h-[22px] flex-1 items-center justify-center gap-1 rounded border border-[var(--danger-border)] bg-[var(--danger-bg)] px-1.5 text-[10.5px] font-medium text-[var(--danger-text)] hover:bg-[var(--danger-hover)] disabled:opacity-40"
-                      >
-                        <Square className="h-2.5 w-2.5 fill-current" />
-                        <span>{isStopping ? "..." : "Stop"}</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={isLaunching}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onLaunchGame(g.id);
-                        }}
-                        title={`Launch ${g.shortName}`}
-                        className="btn-press inline-flex h-[22px] flex-1 items-center justify-center gap-1 rounded bg-[var(--btn-primary-bg)] px-1.5 text-[10.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
-                      >
-                        <Play className="h-2.5 w-2.5 fill-current" />
-                        <span>{isLaunching ? "..." : "Play"}</span>
-                      </button>
-                    )}
-                  </div>
+                      {isPlaying && onStopGame ? (
+                        <button
+                          type="button"
+                          disabled={isStopping}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onStopGame(g.id);
+                          }}
+                          title={`Stop ${g.shortName}`}
+                          className="btn-press inline-flex h-[20px] flex-1 items-center justify-center gap-1 rounded border border-[var(--danger-border)] bg-[var(--danger-bg)] px-1.5 text-[10px] font-medium text-[var(--danger-text)] hover:bg-[var(--danger-hover)] disabled:opacity-40"
+                        >
+                          <Square className="h-2 w-2 fill-current" />
+                          <span>{isStopping ? "..." : "Stop"}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isLaunching}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onLaunchGame(g.id);
+                          }}
+                          title={`Launch ${g.shortName}`}
+                          className="btn-press inline-flex h-[20px] flex-1 items-center justify-center gap-1 rounded bg-[var(--btn-primary-bg)] px-1.5 text-[10px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+                        >
+                          <Play className="h-2 w-2 fill-current" />
+                          <span>{isLaunching ? "..." : "Play"}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
+
+                {/* Razor-thin 2px bottom stamina fill progress hairline (amber when capped) */}
+                {readout.progressPct !== undefined && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-white/[0.045]"
+                  >
+                    <div
+                      className="h-full transition-[width] duration-300 ease-out"
+                      style={{
+                        width: `${readout.progressPct}%`,
+                        backgroundColor: readout.capped
+                          ? "var(--tone-warning)"
+                          : g.accent,
+                        opacity: readout.capped ? 0.92 : 0.72,
+                      }}
+                    />
+                  </div>
+                )}
               </div>
             );
           })}
@@ -1185,6 +1414,7 @@ function extractRecentDays(entry: GameRuntimeEntry | undefined): number[] | null
 
 export function PlaytimePulseWidget({
   cols = 3,
+  rows: gridRows = 2,
   config,
   gameRuntime,
   runtimeSyncedAtMs,
@@ -1290,7 +1520,7 @@ export function PlaytimePulseWidget({
       badge={
         totalSec > 0 ? (
           <span className="tabular-nums-ui text-[11px] text-[var(--text-muted)]">
-            {formatPlaytime(totalSec)}
+            <RollingPlaytime seconds={totalSec} />
           </span>
         ) : null
       }
@@ -1303,9 +1533,14 @@ export function PlaytimePulseWidget({
         />
       }
     >
-      {/* Active playing banner across all 7 games */}
+      {/* Active playing banner across all enabled games */}
       {activeRunning.length > 0 && (
-        <div className="surface-strip mb-2.5 shrink-0 divide-y divide-[var(--border-subtle)] rounded-lg px-2.5 py-1.5">
+        <div
+          className={cn(
+            "surface-segmented-strip shrink-0 divide-y divide-[var(--border-subtle)] rounded-lg px-2.5",
+            gridRows === 1 ? "mb-1.5 py-1" : "mb-2 py-1.5"
+          )}
+        >
           {activeRunning.map(({ meta, entry }) => {
             const isStopping = stoppingGame === meta.id;
             return (
@@ -1325,13 +1560,13 @@ export function PlaytimePulseWidget({
                   <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
                     {meta.shortName}
                   </span>
-                  <span className="text-[11px] text-[var(--tone-success)]">
+                  <span className="text-[10.5px] font-medium text-[var(--tone-success)]">
                     Playing
                   </span>
                 </button>
                 <div className="flex shrink-0 items-center gap-2">
                   <span className="tabular-nums-ui font-mono-tech text-[11.5px] font-medium text-[var(--text-primary)]">
-                    <LiveSessionClockText
+                    <LiveSessionClock
                       entry={entry}
                       runtimeSyncedAtMs={effectiveSyncedAtMs}
                     />
@@ -1357,6 +1592,7 @@ export function PlaytimePulseWidget({
 
       {totalSec === 0 && activeRunning.length === 0 ? (
         <WidgetCalmState
+          compact={gridRows === 1}
           title={
             range === "today"
               ? "No playtime logged today"
@@ -1378,7 +1614,7 @@ export function PlaytimePulseWidget({
           }
         />
       ) : (
-        <div className="flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto pr-0.5">
+        <div className="flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto pb-0.5 pr-0.5">
           {rows.map(({ meta, entry, sec, recentDays }) => {
             const isPlaying = Boolean(entry?.running);
             const isLaunching = launchingGame === meta.id;
@@ -1392,7 +1628,10 @@ export function PlaytimePulseWidget({
             return (
               <div
                 key={meta.id}
-                className="row-interactive group flex items-center gap-2.5 rounded-md px-1.5 py-2"
+                className={cn(
+                  "row-interactive group flex items-center gap-2.5 rounded-md px-1.5",
+                  gridRows === 1 ? "py-1.5" : "py-2"
+                )}
               >
                 <button
                   type="button"
@@ -1444,7 +1683,7 @@ export function PlaytimePulseWidget({
                       )}
 
                       <span className="tabular-nums-ui min-w-[46px] text-right text-[11px] font-medium text-[var(--text-secondary)]">
-                        {formatPlaytime(sec)}
+                        <RollingPlaytime seconds={sec} />
                       </span>
                     </div>
                   </div>
@@ -1520,6 +1759,7 @@ interface RadarItem {
 
 export function DailyRadarWidget({
   cols = 3,
+  rows = 2,
   config,
   hoyolabNotes,
   endfieldNotes,
@@ -1887,6 +2127,7 @@ export function DailyRadarWidget({
   );
 
   const twoCol = cols >= 4 && visibleItems.length > 1;
+  const compactRow = rows === 1;
 
   return (
     <WidgetFrame
@@ -1910,18 +2151,21 @@ export function DailyRadarWidget({
             />
           )}
           {onRefreshNotes && anyConnected && (
-            <button
+            <motion.button
               type="button"
               disabled={refreshingNotes}
+              whileTap={!refreshingNotes ? { scale: 0.94 } : undefined}
               onClick={onRefreshNotes}
               title="Refresh notes"
               aria-label="Refresh notes"
-              className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
             >
-              <RefreshCw
-                className={cn("h-3 w-3", refreshingNotes ? "animate-spin" : "")}
-              />
-            </button>
+              {refreshingNotes ? (
+                <PixelLoader variant="verifying" size={12} />
+              ) : (
+                <RefreshCw className="h-3 w-3" />
+              )}
+            </motion.button>
           )}
         </>
       }
@@ -1954,7 +2198,9 @@ export function DailyRadarWidget({
                 onClick={() => setFilter("all")}
                 className="btn-press inline-flex h-7 items-center rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >
-                Show all ({allItems.length})
+                Show all (
+                <RollingValue value={allItems.length} />
+                )
               </button>
             ) : null
           }
@@ -1962,7 +2208,7 @@ export function DailyRadarWidget({
       ) : (
         <div
           className={cn(
-            "flex-1 min-h-0 overflow-y-auto pr-0.5",
+            "flex-1 min-h-0 overflow-y-auto pb-0.5 pr-0.5",
             twoCol
               ? "grid grid-cols-2 content-start gap-x-4"
               : "divide-y divide-[var(--border-subtle)]"
@@ -1976,7 +2222,8 @@ export function DailyRadarWidget({
                 type="button"
                 onClick={() => onSelectGame(item.game)}
                 className={cn(
-                  "row-interactive flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-2 text-left",
+                  "row-interactive flex w-full items-center justify-between gap-2 rounded-md px-1.5 text-left",
+                  compactRow ? "py-1.5" : "py-2",
                   twoCol ? "border-b border-[var(--border-subtle)]" : ""
                 )}
               >
@@ -1985,14 +2232,25 @@ export function DailyRadarWidget({
                     className="h-1.5 w-1.5 shrink-0 rounded-full"
                     style={{ backgroundColor: meta.accent }}
                   />
-                  <span className="min-w-0">
-                    <span className="block truncate text-[12px] font-medium text-[var(--text-primary)]">
-                      {item.label}
+                  {compactRow ? (
+                    <span className="flex min-w-0 items-baseline gap-1.5">
+                      <span className="truncate text-[11.5px] font-medium text-[var(--text-primary)]">
+                        {item.label}
+                      </span>
+                      <span className="shrink-0 text-[10px] text-[var(--text-subtle)]">
+                        {meta.shortName}
+                      </span>
                     </span>
-                    <span className="block truncate text-[10.5px] text-[var(--text-subtle)]">
-                      {meta.shortName}
+                  ) : (
+                    <span className="min-w-0">
+                      <span className="block truncate text-[12px] font-medium text-[var(--text-primary)]">
+                        {item.label}
+                      </span>
+                      <span className="block truncate text-[10.5px] text-[var(--text-subtle)]">
+                        {meta.shortName}
+                      </span>
                     </span>
-                  </span>
+                  )}
                 </span>
 
                 <span
@@ -2170,8 +2428,12 @@ export function CurrencyLedgerWidget({
       monthLabel: string;
       currencyLabel: string;
       amount: number;
+      ticketCount: number;
+      ticketLabel: string;
+      pullsFromPrimary: number;
       pulls: number;
       momPercent: number | null;
+      breakdown: HoyoMonthlyLedger["breakdown"];
     }> = [];
 
     for (const gid of order) {
@@ -2179,18 +2441,33 @@ export function CurrencyLedgerWidget({
       const ledger = ledgers?.byGame[gid];
       if (!ledger) continue;
       const primary = ledger.currencies[0];
-      const amount = primary?.amount ?? 0;
-      const pulls =
-        ledger.pulls_equiv != null
-          ? ledger.pulls_equiv
-          : Math.floor(amount / 160);
+      const amount = Math.max(0, primary?.amount ?? 0);
+      const ticketCurrency = ledger.currencies.find(
+        (c) => c.key === "passes" || c.key === "master_tapes"
+      );
+      const ticketCount = Math.max(0, ticketCurrency?.amount ?? 0);
+      const ticketLabel =
+        gid === "StarRail"
+          ? ticketCount === 1
+            ? "Pass"
+            : "Passes"
+          : ticketCount === 1
+          ? "Tape"
+          : "Tapes";
+      const pullsFromPrimary = Math.floor(amount / 160);
+      const pulls = pullsFromPrimary + ticketCount;
       result.push({
         game: gid,
         monthLabel: ledger.month_label,
-        currencyLabel: primary?.label || ledger.primary_currency_label || "Currency",
+        currencyLabel:
+          primary?.label || ledger.primary_currency_label || "Currency",
         amount,
+        ticketCount,
+        ticketLabel,
+        pullsFromPrimary,
         pulls,
         momPercent: primary?.mom_percent ?? null,
+        breakdown: ledger.breakdown ?? [],
       });
     }
     return result;
@@ -2201,6 +2478,15 @@ export function CurrencyLedgerWidget({
     [incomeRows]
   );
 
+  const topBreakdownRow = useMemo(() => {
+    const withSources = incomeRows.filter((r) => r.breakdown.length > 0);
+    if (withSources.length === 0) return null;
+    return withSources.reduce((best, cur) =>
+      cur.pulls > best.pulls ? cur : best
+    );
+  }, [incomeRows]);
+
+  const compactRow = rows === 1;
   const monthBadge = incomeRows[0]?.monthLabel;
 
   const hasAkStash = Boolean(arknightsNotes?.connected && arknightsNotes.note);
@@ -2235,18 +2521,21 @@ export function CurrencyLedgerWidget({
             options={CURRENCY_MODE_OPTIONS}
           />
           {mode === "income" && (
-            <button
+            <motion.button
               type="button"
               disabled={loading}
+              whileTap={!loading ? { scale: 0.94 } : undefined}
               onClick={() => void fetchLedgers(true)}
               title="Refresh monthly income"
               aria-label="Refresh monthly income"
-              className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
             >
-              <RefreshCw
-                className={cn("h-3 w-3", loading ? "animate-spin" : "")}
-              />
-            </button>
+              {loading ? (
+                <PixelLoader variant="verifying" size={12} />
+              ) : (
+                <RefreshCw className="h-3 w-3" />
+              )}
+            </motion.button>
           )}
         </>
       }
@@ -2293,70 +2582,150 @@ export function CurrencyLedgerWidget({
             }
           />
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col">
-            {(rows >= 2 || cols >= 4) && incomeRows.length > 1 && (
-              <div className="surface-strip mb-2 flex shrink-0 items-center justify-between rounded-lg px-3 py-2">
+          <div className="flex min-h-0 flex-1 flex-col gap-2">
+            {!compactRow && incomeRows.length > 1 && (
+              <div className="surface-segmented-strip flex shrink-0 items-center justify-between rounded-lg px-3 py-1.5">
                 <span className="text-[11px] text-[var(--text-muted)]">
                   Combined this month
                 </span>
-                <span className="tabular-nums-ui text-[13px] font-semibold text-[var(--text-primary)]">
-                  ~{totalIncomePulls} pulls
+                <span className="tabular-nums-ui text-[12.5px] font-semibold text-[var(--text-primary)]">
+                  ~<RollingValue value={totalIncomePulls} /> pulls
                 </span>
               </div>
             )}
 
-            <div className="flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto pr-0.5">
-              {incomeRows.map((row) => {
-                const meta = GAMES[row.game];
-                return (
-                  <button
-                    key={row.game}
-                    type="button"
-                    onClick={() => onSelectGame(row.game)}
-                    className="row-interactive flex w-full items-center justify-between gap-2.5 rounded-md px-1.5 py-2 text-left"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span
-                        className="h-1.5 w-1.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: meta.accent }}
-                      />
-                      <div className="min-w-0">
-                        <div className="truncate text-[12px] font-medium text-[var(--text-primary)]">
-                          {meta.shortName}
-                        </div>
-                        <div className="truncate text-[10.5px] text-[var(--text-subtle)]">
-                          {row.currencyLabel}
-                        </div>
-                      </div>
-                    </div>
+            <div className="flex-1 min-h-0 overflow-y-auto pr-0.5">
+              <div className="divide-y divide-[var(--border-subtle)]">
+                {incomeRows.map((row) => {
+                  const meta = GAMES[row.game];
+                  const detailTitle =
+                    row.ticketCount > 0
+                      ? `${row.amount.toLocaleString()} ${row.currencyLabel} (~${row.pullsFromPrimary} pulls) + ${row.ticketCount} ${row.ticketLabel} = ~${row.pulls} pulls`
+                      : `${row.amount.toLocaleString()} ${row.currencyLabel} (~${row.pulls} pulls)`;
 
-                    <div className="flex shrink-0 items-center gap-2.5 text-right">
-                      <div>
-                        <div className="tabular-nums-ui text-[12px] font-medium text-[var(--text-primary)]">
-                          {row.amount.toLocaleString()}
-                        </div>
-                        <div className="tabular-nums-ui text-[10.5px] text-[var(--text-muted)]">
-                          ~{row.pulls} pulls
-                        </div>
-                      </div>
-                      {row.momPercent != null && (
-                        <span
-                          className={cn(
-                            "tabular-nums-ui inline-flex min-w-[42px] justify-center rounded-full px-1.5 py-0.5 text-[10px] font-medium",
-                            row.momPercent > 0
-                              ? "bg-[var(--tone-success)]/12 text-[var(--tone-success)]"
-                              : row.momPercent < 0
-                              ? "bg-[var(--tone-warning)]/12 text-[var(--tone-warning)]"
-                              : "bg-[var(--bg-sidebar)] text-[var(--text-subtle)]"
-                          )}
-                        >
-                          {row.momPercent > 0 ? `+${row.momPercent}%` : `${row.momPercent}%`}
-                        </span>
+                  return (
+                    <button
+                      key={row.game}
+                      type="button"
+                      title={detailTitle}
+                      onClick={() => onSelectGame(row.game)}
+                      className={cn(
+                        "row-interactive flex w-full items-center justify-between gap-2 rounded-md px-1.5 text-left",
+                        compactRow ? "py-1.5" : "py-2"
                       )}
-                    </div>
-                  </button>
-                );
-              })}
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: meta.accent }}
+                        />
+                        {compactRow ? (
+                          <div className="flex min-w-0 items-baseline gap-1.5">
+                            <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
+                              {meta.shortName}
+                            </span>
+                            <span className="tabular-nums-ui truncate text-[10.5px] text-[var(--text-subtle)]">
+                              {row.ticketCount > 0
+                                ? `+${row.ticketCount} ${row.ticketLabel}`
+                                : row.currencyLabel}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="min-w-0">
+                            <div className="truncate text-[12px] font-medium text-[var(--text-primary)]">
+                              {meta.shortName}
+                            </div>
+                            <div className="tabular-nums-ui truncate text-[10.5px] text-[var(--text-subtle)]">
+                              {row.ticketCount > 0
+                                ? `${row.currencyLabel} + ${row.ticketCount} ${row.ticketLabel}`
+                                : row.currencyLabel}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2 text-right">
+                        {compactRow ? (
+                          <div className="tabular-nums-ui flex items-baseline gap-1.5">
+                            <span className="text-[11.5px] font-medium text-[var(--text-primary)]">
+                              <RollingValue value={row.amount} />
+                            </span>
+                            <span className="text-[10.5px] text-[var(--text-muted)]">
+                              ~<RollingValue value={row.pulls} />p
+                            </span>
+                          </div>
+                        ) : (
+                          <div>
+                            <div className="tabular-nums-ui text-[12px] font-medium text-[var(--text-primary)]">
+                              <RollingValue value={row.amount} />
+                              {row.ticketCount > 0 && (
+                                <span className="ml-1 text-[10.5px] font-normal text-[var(--text-muted)]">
+                                  +{row.ticketCount}
+                                </span>
+                              )}
+                            </div>
+                            <div className="tabular-nums-ui text-[10.5px] text-[var(--text-muted)]">
+                              ~<RollingValue value={row.pulls} /> pulls
+                            </div>
+                          </div>
+                        )}
+                        {row.momPercent != null && (
+                          <span
+                            className={cn(
+                              "tabular-nums-ui min-w-[36px] text-right text-[11px] font-medium",
+                              row.momPercent > 0
+                                ? "text-[var(--tone-success)]"
+                                : row.momPercent < 0
+                                ? "text-[var(--tone-warning)]"
+                                : "text-[var(--text-subtle)]"
+                            )}
+                          >
+                            <RollingValue
+                              value={row.momPercent}
+                              format={{ signDisplay: "exceptZero" }}
+                              suffix="%"
+                            />
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Tall-mode income source breakdown (fills rows >= 2 with useful telemetry instead of dead void) */}
+              {!compactRow && topBreakdownRow && (
+                <div className="mt-2.5 border-t border-[var(--border-hairline)] pt-2">
+                  <div className="mb-1.5 flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-subtle)]">
+                    <span className="truncate">
+                      Top sources · {GAMES[topBreakdownRow.game].shortName}
+                    </span>
+                    <span className="tabular-nums-ui shrink-0">
+                      {topBreakdownRow.currencyLabel}
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {topBreakdownRow.breakdown.slice(0, 3).map((src) => (
+                      <div key={src.label} className="space-y-0.5">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="truncate text-[var(--text-secondary)]">
+                            {src.label}
+                          </span>
+                          <span className="tabular-nums-ui shrink-0 text-[10.5px] text-[var(--text-muted)]">
+                            {src.amount.toLocaleString()} · {src.percent}%
+                          </span>
+                        </div>
+                        <DotMatrixBar
+                          percent={Math.min(100, Math.max(4, src.percent))}
+                          color={GAMES[topBreakdownRow.game].accent}
+                          size="xs"
+                          ariaLabel={`${src.label} ${src.percent}%`}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )
@@ -2378,7 +2747,14 @@ export function CurrencyLedgerWidget({
           }
         />
       ) : (
-        <div className="flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto pr-0.5">
+        <div
+          className={cn(
+            "flex-1 min-h-0 overflow-y-auto pr-0.5",
+            compactRow
+              ? "divide-y divide-[var(--border-subtle)]"
+              : "flex flex-col gap-2"
+          )}
+        >
           {hasAkStash && arknightsNotes?.note && (() => {
             const ak = arknightsNotes.note;
             const orundumPulls = Math.floor(ak.orundum / 600);
@@ -2389,7 +2765,12 @@ export function CurrencyLedgerWidget({
               <button
                 type="button"
                 onClick={() => onSelectGame("Arknights")}
-                className="row-interactive block w-full rounded-md px-1.5 py-2.5 text-left"
+                className={cn(
+                  "row-interactive block w-full text-left",
+                  compactRow
+                    ? "rounded-md px-1.5 py-2"
+                    : "surface-strip rounded-lg px-3 py-2.5"
+                )}
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-2 text-[12px] font-medium text-[var(--text-primary)]">
@@ -2400,20 +2781,49 @@ export function CurrencyLedgerWidget({
                     <span>Arknights</span>
                   </span>
                   <span className="tabular-nums-ui text-[12px] font-semibold text-[var(--text-primary)]">
-                    ~{orundumPulls} pulls
+                    ~<RollingValue value={orundumPulls} /> pulls
                   </span>
                 </div>
-                <div className="tabular-nums-ui mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 pl-3.5 text-[11px] text-[var(--text-muted)]">
-                  <span>
-                    {ak.orundum.toLocaleString()} Orundum · {ak.originite_prime} OP
-                    {cols >= 4 ? ` · ${formatCompactCount(ak.lmd)} LMD` : ""}
-                  </span>
-                  {ak.originite_prime > 0 && (
-                    <span className="text-[10.5px] text-[var(--text-subtle)]">
-                      ~{totalWithOp} w/ OP
+                {compactRow ? (
+                  <div className="tabular-nums-ui mt-0.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 pl-3.5 text-[11px] text-[var(--text-muted)]">
+                    <span>
+                      <RollingValue value={ak.orundum} /> Orundum ·{" "}
+                      <RollingValue value={ak.originite_prime} /> OP
+                      {cols >= 4 ? ` · ${formatCompactCount(ak.lmd)} LMD` : ""}
                     </span>
-                  )}
-                </div>
+                    {ak.originite_prime > 0 && (
+                      <span className="text-[10.5px] text-[var(--text-subtle)]">
+                        ~<RollingValue value={totalWithOp} /> w/ OP
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <div className="tabular-nums-ui mt-2 grid grid-cols-3 gap-2 border-t border-[var(--border-subtle)] pt-2">
+                    <div>
+                      <div className="text-[10px] text-[var(--text-subtle)]">Orundum</div>
+                      <div className="text-[11.5px] font-medium text-[var(--text-primary)]">
+                        <RollingValue value={ak.orundum} />
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-[var(--text-subtle)]">Originite Prime</div>
+                      <div className="text-[11.5px] font-medium text-[var(--text-primary)]">
+                        <RollingValue value={ak.originite_prime} />
+                        {ak.originite_prime > 0 && (
+                          <span className="ml-1 text-[10px] font-normal text-[var(--text-subtle)]">
+                            (~{totalWithOp})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-[var(--text-subtle)]">LMD</div>
+                      <div className="text-[11.5px] font-medium text-[var(--text-primary)]">
+                        {formatCompactCount(ak.lmd)}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </button>
             );
           })()}
@@ -2422,7 +2832,12 @@ export function CurrencyLedgerWidget({
             <button
               type="button"
               onClick={() => onSelectGame("Nikke")}
-              className="row-interactive block w-full rounded-md px-1.5 py-2.5 text-left"
+              className={cn(
+                "row-interactive block w-full text-left",
+                compactRow
+                  ? "rounded-md px-1.5 py-2"
+                  : "surface-strip rounded-lg px-3 py-2.5"
+              )}
             >
               {nikkeProfile?.profile?.currencies ? (
                 (() => {
@@ -2440,17 +2855,45 @@ export function CurrencyLedgerWidget({
                           <span>NIKKE</span>
                         </span>
                         <span className="tabular-nums-ui text-[12px] font-semibold text-[var(--text-primary)]">
-                          ~{pulls} pulls
+                          ~<RollingValue value={pulls} /> pulls
                         </span>
                       </div>
-                      <div className="tabular-nums-ui mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 pl-3.5 text-[11px] text-[var(--text-muted)]">
-                        <span>
-                          {gems.toLocaleString()} Gems · {c.adv_recruit_vouchers} Adv. · {c.recruit_vouchers} Std.
-                        </span>
-                        <span className="text-[10.5px] text-[var(--text-subtle)]">
-                          {c.gold_mileage} Gold Mileage
-                        </span>
-                      </div>
+                      {compactRow ? (
+                        <div className="tabular-nums-ui mt-0.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 pl-3.5 text-[11px] text-[var(--text-muted)]">
+                          <span>
+                            <RollingValue value={gems} /> Gems ·{" "}
+                            <RollingValue value={c.adv_recruit_vouchers} /> Adv. ·{" "}
+                            <RollingValue value={c.recruit_vouchers} /> Std.
+                          </span>
+                          <span className="text-[10.5px] text-[var(--text-subtle)]">
+                            <RollingValue value={c.gold_mileage} /> Gold Mileage
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="tabular-nums-ui mt-2 grid grid-cols-3 gap-2 border-t border-[var(--border-subtle)] pt-2">
+                          <div>
+                            <div className="text-[10px] text-[var(--text-subtle)]">Gems</div>
+                            <div className="text-[11.5px] font-medium text-[var(--text-primary)]">
+                              <RollingValue value={gems} />
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-[var(--text-subtle)]">Vouchers</div>
+                            <div className="text-[11.5px] font-medium text-[var(--text-primary)]">
+                              <RollingValue value={c.adv_recruit_vouchers} />
+                              <span className="text-[10px] font-normal text-[var(--text-subtle)]">
+                                {" "}/ {c.recruit_vouchers} std
+                              </span>
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-[var(--text-subtle)]">Gold Mileage</div>
+                            <div className="text-[11.5px] font-medium text-[var(--text-primary)]">
+                              <RollingValue value={c.gold_mileage} />
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </>
                   );
                 })()
@@ -2523,6 +2966,8 @@ export function ArknightsRiicWidget({
     null
   );
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  const { ref: bodyRef, width: bodyW, height: bodyH } =
+    useContainerSize<HTMLDivElement>();
 
   useEffect(() => {
     if (arknightsProfile?.profile) {
@@ -2708,6 +3153,9 @@ export function ArknightsRiicWidget({
         training.finish_ts > 0 &&
         training.finish_ts <= nowSec));
 
+  const compact = rows === 1 || (bodyH > 0 && bodyH < 155);
+  const widePanel = bodyW > 0 ? bodyW >= 320 : cols >= 3;
+
   return (
     <WidgetFrame
       title="Arknights RIIC & recruit"
@@ -2715,27 +3163,31 @@ export function ArknightsRiicWidget({
       onTitleClick={() => onSelectGame("Arknights")}
       badge={
         tiredCount > 0 ? (
-          <span className="tabular-nums-ui inline-flex items-center gap-1 rounded-full bg-[var(--tone-warning)]/14 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-warning)]">
-            <AlertTriangle className="h-2.5 w-2.5" />
-            <span>{tiredCount} fatigued</span>
+          <span className="tabular-nums-ui inline-flex items-center gap-1 text-[11px] font-medium text-[var(--tone-warning)]">
+            <AlertTriangle className="h-3 w-3" />
+            <span>
+              <RollingValue value={tiredCount} /> fatigued
+            </span>
           </span>
         ) : hasRareTag ? (
-          <span className="inline-flex items-center rounded-full bg-[var(--ak-6star)]/18 px-2 py-0.5 text-[10.5px] font-medium text-[var(--ak-6star)]">
-            {hasTopOp ? "Top Op" : "Senior Op"}
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ak-6star)]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--ak-6star)]" />
+            <span>{hasTopOp ? "Top Op" : "Senior Op"}</span>
           </span>
         ) : null
       }
       actions={
         onRunGame && connected ? (
-          <button
+          <motion.button
             type="button"
             disabled={isRunning}
+            whileTap={!isRunning ? { scale: 0.97 } : undefined}
             onClick={() => onRunGame("Arknights")}
-            className="btn-press inline-flex h-6 items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2 text-[11px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            className="inline-flex h-6 items-center gap-1 rounded-md border border-white/[0.06] bg-[var(--bg-elevated)] px-2 text-[11px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] transition-colors duration-150 hover:border-white/[0.12] hover:bg-[var(--bg-hover)] disabled:opacity-40"
           >
             <Play className="h-2.5 w-2.5 fill-current" />
             <span>Run MAA</span>
-          </button>
+          </motion.button>
         ) : null
       }
     >
@@ -2758,15 +3210,52 @@ export function ArknightsRiicWidget({
           }
         />
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto pr-0.5">
+        <div
+          ref={bodyRef}
+          className={cn(
+            "flex min-h-0 flex-1 flex-col overflow-hidden",
+            compact ? "gap-1.5" : "gap-2.5"
+          )}
+        >
           {/* Drones + Mastery Training strip */}
-          <div className="surface-strip grid grid-cols-1 gap-2 rounded-lg p-2.5 sm:grid-cols-2 sm:divide-x sm:divide-[var(--border-hairline)] sm:gap-0">
+          <div
+            className={cn(
+              "surface-segmented-strip grid shrink-0 rounded-lg",
+              compact ? "p-2" : "p-2.5",
+              widePanel
+                ? "grid-cols-2 divide-x divide-[var(--border-hairline)] gap-0"
+                : "grid-cols-1 divide-y divide-[var(--border-hairline)] gap-1.5"
+            )}
+          >
             {/* RIIC Drones */}
-            <div className="sm:pr-3">
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="text-[var(--text-muted)]">Base Drones</span>
-                <span className="tabular-nums-ui font-medium text-[var(--text-primary)]">
-                  {drones ? `${drones.current}/${drones.max}` : "—"}
+            <div className={cn("min-w-0", widePanel ? "pr-2.5" : "pb-1")}>
+              <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                <span className="truncate text-[var(--text-muted)]">
+                  {compact ? "Drones" : "Base Drones"}
+                </span>
+                <span className="tabular-nums-ui inline-flex shrink-0 items-baseline gap-1 font-medium text-[var(--text-primary)]">
+                  {drones ? (
+                    <>
+                      <RollingFraction
+                        current={drones.current}
+                        max={drones.max}
+                        currentClassName={
+                          drones.current >= drones.max
+                            ? "text-[var(--tone-warning)]"
+                            : "text-[var(--text-primary)]"
+                        }
+                      />
+                      {compact && (
+                        <span className="text-[10px] font-normal text-[var(--text-subtle)]">
+                          {drones.fullEta <= 0
+                            ? "· Full"
+                            : `· ${formatEtaShort(drones.fullEta)}`}
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    "—"
+                  )}
                 </span>
               </div>
               {drones && (
@@ -2783,26 +3272,34 @@ export function ArknightsRiicWidget({
                     }
                     size="xs"
                     mode="liquid"
-                    className="mt-1.5"
+                    className={compact ? "mt-1" : "mt-1.5"}
                     ariaLabel={`Base drones ${drones.current} of ${drones.max}`}
                   />
-                  <div className="tabular-nums-ui mt-1 text-[10.5px] text-[var(--text-subtle)]">
-                    {drones.fullEta <= 0
-                      ? "Drones full"
-                      : `Full in ${formatEtaShort(drones.fullEta)}`}
-                  </div>
+                  {!compact && (
+                    <div className="tabular-nums-ui mt-1 text-[10.5px] text-[var(--text-subtle)]">
+                      {drones.fullEta <= 0 ? (
+                        "Drones full"
+                      ) : (
+                        <>
+                          Full in <RollingCounter value={formatEtaShort(drones.fullEta)} />
+                        </>
+                      )}
+                    </div>
+                  )}
                 </>
               )}
             </div>
 
             {/* Mastery Training */}
-            <div className="sm:pl-3">
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="text-[var(--text-muted)]">Mastery training</span>
+            <div className={cn("min-w-0", widePanel ? "pl-2.5" : "pt-1")}>
+              <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                <span className="truncate text-[var(--text-muted)]">
+                  {compact ? "Mastery" : "Mastery training"}
+                </span>
                 {training && training.state !== "idle" && training.trainee_name ? (
                   <span
                     className={cn(
-                      "tabular-nums-ui font-medium",
+                      "tabular-nums-ui shrink-0 font-medium",
                       trainingReady
                         ? "text-[var(--tone-success)]"
                         : "text-[var(--text-secondary)]"
@@ -2815,20 +3312,25 @@ export function ArknightsRiicWidget({
                       : "Active"}
                   </span>
                 ) : (
-                  <span className="text-[10.5px] text-[var(--text-subtle)]">
+                  <span className="shrink-0 text-[10.5px] text-[var(--text-subtle)]">
                     Idle
                   </span>
                 )}
               </div>
-              <div className="mt-1 truncate text-[11.5px] font-medium text-[var(--text-primary)]">
+              <div
+                className={cn(
+                  "truncate font-medium text-[var(--text-primary)]",
+                  compact ? "mt-0.5 text-[11px]" : "mt-1 text-[11.5px]"
+                )}
+              >
                 {training && training.state !== "idle" && training.trainee_name
                   ? `${training.trainee_name} · S${training.skill_index} M${training.target_mastery}`
                   : profile
                   ? "Training room open"
                   : "Open Profile to sync room"}
               </div>
-              {tiredCount > 0 && (
-                <div className="tabular-nums-ui mt-0.5 text-[10.5px] text-[var(--tone-warning)]">
+              {!compact && tiredCount > 0 && (
+                <div className="tabular-nums-ui mt-0.5 truncate text-[10.5px] text-[var(--tone-warning)]">
                   {tiredCount} operator{tiredCount === 1 ? "" : "s"} need dorm rotation
                 </div>
               )}
@@ -2838,12 +3340,19 @@ export function ArknightsRiicWidget({
           {/* All 4 Recruitment Slots */}
           <div
             className={cn(
-              "grid gap-1.5",
-              cols >= 5 && rows === 1 ? "grid-cols-4" : "grid-cols-2"
+              "grid min-h-0 flex-1",
+              compact
+                ? widePanel
+                  ? "grid-cols-4 gap-1.5"
+                  : "grid-cols-2 grid-rows-2 gap-1"
+                : cols >= 5
+                ? "grid-cols-4 gap-2"
+                : "grid-cols-2 grid-rows-2 gap-2"
             )}
           >
             {slotCards.map((slot) => {
               const isRare = Boolean(slot.rareTag);
+              const ultraCompactSlot = compact && !widePanel;
               return (
                 <button
                   key={slot.key}
@@ -2858,21 +3367,27 @@ export function ArknightsRiicWidget({
                       : undefined
                   }
                   className={cn(
-                    "surface-strip btn-press flex flex-col justify-between rounded-lg px-2.5 py-2 text-left transition-colors hover:border-[var(--border-strong)]"
+                    "surface-strip btn-press flex min-w-0 flex-col justify-between rounded-lg text-left transition-colors hover:border-[var(--border-strong)]",
+                    ultraCompactSlot
+                      ? "justify-center px-2 py-1"
+                      : compact
+                      ? "px-2 py-1.5"
+                      : "px-3 py-2.5"
                   )}
                 >
                   <div className="flex items-center justify-between gap-1.5">
-                    <span className="tabular-nums-ui text-[10.5px] text-[var(--text-subtle)]">
-                      Slot {slot.slotNumber}
+                    <span className="tabular-nums-ui shrink-0 text-[10.5px] text-[var(--text-subtle)]">
+                      {ultraCompactSlot ? `S${slot.slotNumber}` : `Slot ${slot.slotNumber}`}
                     </span>
                     {slot.rareTag ? (
-                      <span className="rounded bg-[var(--ak-6star)]/20 px-1.5 py-0.25 text-[10px] font-medium text-[var(--ak-6star)]">
-                        {slot.rareTag}
+                      <span className="inline-flex min-w-0 items-center gap-1 truncate text-[10.5px] font-semibold text-[var(--ak-6star)]">
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ak-6star)]" />
+                        <span className="truncate">{slot.rareTag}</span>
                       </span>
                     ) : (
                       <span
                         className={cn(
-                          "tabular-nums-ui text-[11px] font-medium",
+                          "tabular-nums-ui truncate text-[11px] font-medium",
                           slot.tone === "success"
                             ? "text-[var(--tone-success)]"
                             : slot.tone === "info"
@@ -2884,9 +3399,19 @@ export function ArknightsRiicWidget({
                       </span>
                     )}
                   </div>
-                  {(slot.tagHint || slot.rareTag) && (
+                  {!ultraCompactSlot && (
                     <div className="mt-1 truncate text-[10.5px] text-[var(--text-muted)]">
-                      {slot.tagHint ?? slot.stateLabel}
+                      {slot.tagHint
+                        ? slot.tagHint
+                        : slot.rareTag
+                        ? slot.stateLabel
+                        : !compact
+                        ? slot.tone === "success"
+                          ? "Ready to hire"
+                          : slot.tone === "info"
+                          ? "Recruiting"
+                          : "Open slot"
+                        : null}
                     </div>
                   )}
                 </button>
@@ -2940,6 +3465,8 @@ export function AutomationOpsWidget({
   const [webhook, setWebhook] = useState<WebhookConfig | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const { ref: opsBodyRef, width: opsW, height: opsH } =
+    useContainerSize<HTMLDivElement>();
   const mountedRef = useRef(true);
   const reqIdRef = useRef(0);
   const copiedTimerRef = useRef<number | null>(null);
@@ -2984,13 +3511,22 @@ export function AutomationOpsWidget({
       primeCache("ops:remote-access", next, 30_000);
       if (!mountedRef.current) return;
       setRemote(next);
-      toast.success(
+      halcyonToast.success(
         next.tailscale_serve_active
-          ? "Remote access enabled over Tailscale"
-          : "Tailscale remote access paused"
+          ? "Remote access enabled"
+          : "Remote access paused",
+        {
+          category: "Remote Access",
+          description: next.tailscale_serve_active
+            ? "Halcyon is now reachable over your Tailscale network."
+            : "Tailscale Serve stopped serving Halcyon.",
+        }
       );
     } catch {
-      toast.error("Could not update Tailscale Serve");
+      halcyonToast.error("Could not update Tailscale Serve", {
+        category: "Remote Access",
+        description: "Verify Tailscale is running and try again.",
+      });
     } finally {
       if (mountedRef.current) setBusyKey(null);
     }
@@ -3003,7 +3539,10 @@ export function AutomationOpsWidget({
       await navigator.clipboard.writeText(url);
       if (!mountedRef.current) return;
       setCopiedUrl(true);
-      toast.success("Copied remote access URL");
+      halcyonToast.success("Copied remote access URL", {
+        category: "Clipboard",
+        description: url,
+      });
       if (copiedTimerRef.current !== null) {
         window.clearTimeout(copiedTimerRef.current);
       }
@@ -3012,7 +3551,10 @@ export function AutomationOpsWidget({
         if (mountedRef.current) setCopiedUrl(false);
       }, 1800);
     } catch {
-      toast.error("Could not copy URL");
+      halcyonToast.error("Could not copy URL", {
+        category: "Clipboard",
+        description: "Clipboard access was blocked by the system.",
+      });
     }
   };
 
@@ -3028,7 +3570,10 @@ export function AutomationOpsWidget({
       if (!mountedRef.current) return;
       setWebhook(saved);
     } catch {
-      toast.error("Could not save Discord webhook preference");
+      halcyonToast.error("Could not save Discord webhook preference", {
+        category: "Discord",
+        description: "Check your Discord webhook configuration in Settings.",
+      });
     } finally {
       if (mountedRef.current) setBusyKey(null);
     }
@@ -3099,7 +3644,10 @@ export function AutomationOpsWidget({
       });
     }
     if (entries.length === 0) {
-      toast.info("No live stamina data loaded to send");
+      halcyonToast.info("No live stamina data loaded", {
+        category: "Discord",
+        description: "Sync at least one game account before sending a digest.",
+      });
       return;
     }
 
@@ -3107,12 +3655,21 @@ export function AutomationOpsWidget({
     try {
       const sent = await sendStaminaDigest(entries);
       if (sent) {
-        toast.success("Sent stamina digest to Discord");
+        halcyonToast.success("Stamina digest sent", {
+          category: "Discord",
+          description: `Posted live status for ${entries.length} game${entries.length === 1 ? "" : "s"} to Discord.`,
+        });
       } else {
-        toast.info("Discord webhook is disabled or muted");
+        halcyonToast.info("Discord webhook is muted or disabled", {
+          category: "Discord",
+          description: "Enable your webhook or turn off Quiet Hours to deliver digests.",
+        });
       }
     } catch {
-      toast.error("Could not send stamina digest");
+      halcyonToast.error("Could not send stamina digest", {
+        category: "Discord",
+        description: "Check your Discord webhook URL and internet connection.",
+      });
     } finally {
       setBusyKey(null);
     }
@@ -3123,9 +3680,15 @@ export function AutomationOpsWidget({
     setBusyKey("cleanup");
     try {
       const msg = await cleanupProcesses();
-      toast.success(msg || "Cleaned up leftover bot processes");
+      halcyonToast.success("Process cleanup finished", {
+        category: "Automation",
+        description: msg || "Terminated any leftover bot or game processes.",
+      });
     } catch {
-      toast.error("Could not clean up processes");
+      halcyonToast.error("Could not clean up processes", {
+        category: "Automation",
+        description: "Try running Halcyon as Administrator if elevated processes remain.",
+      });
     } finally {
       setBusyKey(null);
     }
@@ -3135,7 +3698,10 @@ export function AutomationOpsWidget({
     try {
       await openAutomationFolder();
     } catch {
-      toast.error("Could not open automation folder");
+      halcyonToast.error("Could not open workspace folder", {
+        category: "Workspace",
+        description: "Verify your Halcyon workspace path in Settings.",
+      });
     }
   };
 
@@ -3144,8 +3710,9 @@ export function AutomationOpsWidget({
   );
   const remoteUrl = remote?.https_url || remote?.http_ip_url || null;
   const webhookReady = Boolean(webhook?.url && webhook.url.trim().length > 0);
-  const wide = cols >= 4;
-  const compactRow = rows === 1;
+  const wide = cols >= 4 || (opsW > 0 && opsW >= 540);
+  const compactRow = rows === 1 || (opsH > 0 && opsH < 150);
+  const headerUtilityActions = compactRow && !wide;
 
   return (
     <WidgetFrame
@@ -3156,23 +3723,75 @@ export function AutomationOpsWidget({
       ditherClassName="opacity-[0.28]"
       badge={
         isRunning ? (
-          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-info)]/14 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-info)]">
-            Running
+          <span className="status-pill-subtle bg-[var(--tone-info)]/10 text-[10.5px] text-[var(--tone-info)]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-info)]" />
+            <span>Running</span>
           </span>
         ) : null
       }
       actions={
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          className="btn-press inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-        >
-          <span>Settings</span>
-          <ArrowUpRight className="h-3 w-3" />
-        </button>
+        <div className="flex items-center gap-1">
+          {headerUtilityActions && (
+            <>
+              <button
+                type="button"
+                disabled={busyKey === "digest" || !webhookReady}
+                onClick={() => void handleSendDigest()}
+                title="Send stamina digest to Discord"
+                aria-label="Send stamina digest to Discord"
+                className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+              >
+                {busyKey === "digest" ? (
+                  <PixelLoader variant="configuring" size={11} />
+                ) : (
+                  <Send className="h-3 w-3" />
+                )}
+              </button>
+              <button
+                type="button"
+                disabled={busyKey === "cleanup"}
+                onClick={() => void handleCleanup()}
+                title="Clean leftover bot processes"
+                aria-label="Clean leftover bot processes"
+                className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+              >
+                {busyKey === "cleanup" ? (
+                  <PixelLoader variant="configuring" size={11} />
+                ) : (
+                  <Trash2 className="h-3 w-3" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleOpenFolder()}
+                title="Open workspace folder"
+                aria-label="Open workspace folder"
+                className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <FolderOpen className="h-3 w-3" />
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="btn-press inline-flex items-center gap-1 pl-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          >
+            <span>Settings</span>
+            <ArrowUpRight className="h-3 w-3" />
+          </button>
+        </div>
       }
     >
-      <div className="flex min-h-0 flex-1 flex-col justify-between gap-2 overflow-y-auto overflow-x-hidden pr-0.5">
+      <div
+        ref={opsBodyRef}
+        className={cn(
+          "flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pr-0.5",
+          headerUtilityActions
+            ? "justify-center pb-0.5"
+            : "justify-between gap-2 pb-0.5"
+        )}
+      >
         <div
           className={cn(
             wide
@@ -3182,7 +3801,12 @@ export function AutomationOpsWidget({
         >
           {/* Left column: Schedule + Tailscale */}
           <div className="divide-y divide-[var(--border-subtle)]">
-            <div className={cn("flex items-center justify-between gap-2", compactRow ? "py-1.5" : "py-1.5")}>
+            <div
+              className={cn(
+                "flex items-center justify-between gap-2",
+                compactRow ? "py-[5px]" : "py-1.5"
+              )}
+            >
               <div className="flex min-w-0 items-center gap-2">
                 <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                 {compactRow ? (
@@ -3209,7 +3833,12 @@ export function AutomationOpsWidget({
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-2 py-1.5">
+            <div
+              className={cn(
+                "flex items-center justify-between gap-2",
+                compactRow ? "py-[5px]" : "py-1.5"
+              )}
+            >
               <div className="flex min-w-0 items-center gap-2">
                 <Wifi
                   className={cn(
@@ -3260,14 +3889,14 @@ export function AutomationOpsWidget({
                     type="button"
                     onClick={() => void handleCopyRemoteUrl()}
                     title={`Copy ${remoteUrl}`}
-                    className="btn-press inline-flex h-6 items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    className="btn-press inline-flex h-5 items-center gap-1 rounded bg-[var(--bg-elevated)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
                     {copiedUrl ? (
                       <Check className="h-2.5 w-2.5 text-[var(--tone-success)]" />
                     ) : (
                       <Copy className="h-2.5 w-2.5" />
                     )}
-                    <span>{copiedUrl ? "Copied" : "Copy URL"}</span>
+                    <span>{copiedUrl ? "Copied" : "Copy"}</span>
                   </button>
                 )}
                 <MiniSwitch
@@ -3282,7 +3911,12 @@ export function AutomationOpsWidget({
 
           {/* Right column: Discord Quiet Hours + @silent */}
           <div className="divide-y divide-[var(--border-subtle)]">
-            <div className="flex items-center justify-between gap-2 py-1.5">
+            <div
+              className={cn(
+                "flex items-center justify-between gap-2",
+                compactRow ? "py-[5px]" : "py-1.5"
+              )}
+            >
               <div className="flex min-w-0 items-center gap-2">
                 <Moon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                 {compactRow ? (
@@ -3321,17 +3955,33 @@ export function AutomationOpsWidget({
               />
             </div>
 
-            <div className="flex items-center justify-between gap-2 py-1.5">
+            <div
+              className={cn(
+                "flex items-center justify-between gap-2",
+                compactRow ? "py-[5px]" : "py-1.5"
+              )}
+            >
               <div className="flex min-w-0 items-center gap-2">
                 <BellOff className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                <div className="min-w-0">
-                  <div className="truncate text-[12px] font-medium text-[var(--text-primary)]">
-                    @silent delivery
+                {compactRow ? (
+                  <div className="flex min-w-0 items-baseline gap-1.5">
+                    <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
+                      @silent delivery
+                    </span>
+                    <span className="truncate text-[10.5px] text-[var(--text-subtle)]">
+                      No pings
+                    </span>
                   </div>
-                  <div className="truncate text-[10.5px] text-[var(--text-subtle)]">
-                    Post embeds without push pings
+                ) : (
+                  <div className="min-w-0">
+                    <div className="truncate text-[12px] font-medium text-[var(--text-primary)]">
+                      @silent delivery
+                    </div>
+                    <div className="truncate text-[10.5px] text-[var(--text-subtle)]">
+                      Post embeds without push pings
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
               <MiniSwitch
                 checked={Boolean(webhook?.suppress_notifications)}
@@ -3347,39 +3997,52 @@ export function AutomationOpsWidget({
           </div>
         </div>
 
-        {/* Quick action pills */}
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-2">
-          <button
-            type="button"
-            disabled={busyKey === "digest" || !webhookReady}
-            onClick={() => void handleSendDigest()}
-            className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-          >
-            <Send className="h-3 w-3" />
-            <span>{busyKey === "digest" ? "Sending..." : "Send digest"}</span>
-          </button>
+        {/* Quick action bar (shown inline in body when tall or wide; moved to header icons in 3×1/2×1 so Row 4 never slices) */}
+        {!headerUtilityActions && (
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-2">
+            <motion.button
+              type="button"
+              disabled={busyKey === "digest" || !webhookReady}
+              whileTap={busyKey !== "digest" && webhookReady ? { scale: 0.97 } : undefined}
+              onClick={() => void handleSendDigest()}
+              className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-white/[0.06] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] shadow-[inset_0_1px_0_var(--surface-highlight)] transition-colors duration-150 hover:border-white/[0.12] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              {busyKey === "digest" ? (
+                <PixelLoader variant="configuring" size={12} />
+              ) : (
+                <Send className="h-3 w-3" />
+              )}
+              <span>{busyKey === "digest" ? "Sending..." : "Send digest"}</span>
+            </motion.button>
 
-          <button
-            type="button"
-            disabled={busyKey === "cleanup"}
-            onClick={() => void handleCleanup()}
-            className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-          >
-            <Trash2 className="h-3 w-3" />
-            <span>
-              {busyKey === "cleanup" ? "Cleaning..." : "Clean processes"}
-            </span>
-          </button>
+            <motion.button
+              type="button"
+              disabled={busyKey === "cleanup"}
+              whileTap={busyKey !== "cleanup" ? { scale: 0.97 } : undefined}
+              onClick={() => void handleCleanup()}
+              className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-white/[0.06] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] shadow-[inset_0_1px_0_var(--surface-highlight)] transition-colors duration-150 hover:border-white/[0.12] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              {busyKey === "cleanup" ? (
+                <PixelLoader variant="configuring" size={12} />
+              ) : (
+                <Trash2 className="h-3 w-3" />
+              )}
+              <span>
+                {busyKey === "cleanup" ? "Cleaning..." : "Clean processes"}
+              </span>
+            </motion.button>
 
-          <button
-            type="button"
-            onClick={() => void handleOpenFolder()}
-            className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <FolderOpen className="h-3 w-3" />
-            <span>Open folder</span>
-          </button>
-        </div>
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.97 }}
+              onClick={() => void handleOpenFolder()}
+              className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-white/[0.06] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] shadow-[inset_0_1px_0_var(--surface-highlight)] transition-colors duration-150 hover:border-white/[0.12] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <FolderOpen className="h-3 w-3" />
+              <span>Open folder</span>
+            </motion.button>
+          </div>
+        )}
       </div>
     </WidgetFrame>
   );
@@ -3412,6 +4075,8 @@ function parsePollInterval(config?: Record<string, unknown>): ScreenPollInterval
 }
 
 export function LiveScreenWidget({
+  cols = 3,
+  rows = 2,
   config,
   isRunning,
   activeRunGame,
@@ -3457,7 +4122,12 @@ export function LiveScreenWidget({
     } catch {
       if (!mountedRef.current) return;
       setErrorMsg("Could not capture desktop screen");
-      if (!silent) toast.error("Could not capture desktop screen");
+      if (!silent) {
+        halcyonToast.error("Could not capture desktop screen", {
+          category: "Capture",
+          description: "Screen capture failed — make sure the desktop session is unlocked.",
+        });
+      }
     } finally {
       inFlightRef.current = false;
       if (mountedRef.current) {
@@ -3517,10 +4187,13 @@ export function LiveScreenWidget({
         icon={<Camera />}
         badge={
           isRunning ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-info)]/14 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-info)]">
-              {activeRunGame && activeRunGame in GAMES
-                ? GAMES[activeRunGame as GameId].shortName
-                : "Running"}
+            <span className="status-pill-subtle bg-[var(--tone-info)]/10 text-[10.5px] text-[var(--tone-info)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-info)]" />
+              <span>
+                {activeRunGame && activeRunGame in GAMES
+                  ? GAMES[activeRunGame as GameId].shortName
+                  : "Running"}
+              </span>
             </span>
           ) : null
         }
@@ -3532,33 +4205,42 @@ export function LiveScreenWidget({
               onChange={setPollMode}
               options={LIVE_SCREEN_POLL_OPTIONS}
             />
-            <button
+            <motion.button
               type="button"
               disabled={capturing}
+              whileTap={!capturing ? { scale: 0.97 } : undefined}
               onClick={() => void captureFrame(false)}
               title="Capture desktop now"
-              className="btn-press inline-flex h-6 items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2 text-[11px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+              aria-label="Capture desktop now"
+              className={cn(
+                "inline-flex h-6 items-center justify-center rounded-md border border-white/[0.06] bg-[var(--bg-elevated)] text-[11px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] transition-colors duration-150 hover:border-white/[0.12] hover:bg-[var(--bg-hover)] disabled:opacity-45",
+                cols <= 2 ? "w-6 px-0" : "gap-1.5 px-2"
+              )}
             >
-              <RefreshCw
-                className={cn("h-3 w-3", capturing ? "animate-spin" : "")}
-              />
-              <span>Capture now</span>
-            </button>
+              {capturing ? (
+                <PixelLoader variant="verifying" size={12} />
+              ) : (
+                <RefreshCw className="h-3 w-3" />
+              )}
+              {cols > 2 && <span>Capture now</span>}
+            </motion.button>
             {isRunning && onStopDailies && (
-              <button
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.97 }}
                 onClick={onStopDailies}
-                className="btn-press inline-flex h-6 items-center gap-1 rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] px-2 text-[11px] font-medium text-[var(--danger-text)] hover:bg-[var(--danger-hover)]"
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] px-2 text-[11px] font-medium text-[var(--danger-text)] transition-colors duration-150 hover:bg-[var(--danger-hover)]"
               >
                 <Square className="h-2.5 w-2.5 fill-current" />
                 <span>Stop run</span>
-              </button>
+              </motion.button>
             )}
           </>
         }
       >
         {!frameSrc ? (
           <WidgetCalmState
+            compact={rows === 1}
             title={errorMsg ? "Capture unavailable" : "Desktop preview paused"}
             subtitle={
               errorMsg ??
@@ -3568,15 +4250,20 @@ export function LiveScreenWidget({
             ditherOffset="138px 72px"
             ditherClassName="opacity-[0.38]"
             action={
-              <button
+              <motion.button
                 type="button"
                 disabled={capturing}
+                whileTap={!capturing ? { scale: 0.97 } : undefined}
                 onClick={() => void captureFrame(false)}
-                className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[11.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
+                className="btn-tactile inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[11.5px] font-medium text-[var(--btn-primary-text)] transition-colors duration-150 hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
               >
-                <Camera className="h-3.5 w-3.5" />
+                {capturing ? (
+                  <PixelLoader variant="verifying" size={13} />
+                ) : (
+                  <Camera className="h-3.5 w-3.5" />
+                )}
                 <span>{capturing ? "Capturing..." : "Capture now"}</span>
-              </button>
+              </motion.button>
             }
           />
         ) : (
@@ -3617,60 +4304,78 @@ export function LiveScreenWidget({
       </WidgetFrame>
 
       {/* Fallback lightbox when onOpenLightbox prop is omitted (portaled to document.body) */}
-      {expandedOpen &&
-        frameSrc &&
-        typeof document !== "undefined" &&
+      {typeof document !== "undefined" &&
         createPortal(
-          <div
-            onClick={() => setExpandedOpen(false)}
-            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/78 p-5"
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="animate-modal-enter relative flex max-h-[90vh] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-[var(--shadow-modal)]"
-            >
-              <div className="flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-4 py-2.5">
-                <div className="flex items-center gap-2 text-[12px]">
-                  <span className="font-medium text-[var(--text-primary)]">
-                    {activeLabel}
-                  </span>
-                  {capturedAt && (
-                    <span className="font-mono-tech tabular-nums-ui text-[11px] text-[var(--text-muted)]">
-                      {formatClockOnly(capturedAt)}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={capturing}
-                    onClick={() => void captureFrame(false)}
-                    className="btn-press inline-flex h-7 items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                  >
-                    <RefreshCw
-                      className={cn("h-3 w-3", capturing ? "animate-spin" : "")}
+          <AnimatePresence>
+            {expandedOpen && frameSrc && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.16, ease: gentleEase }}
+                onClick={() => setExpandedOpen(false)}
+                className="fixed inset-0 z-[70] flex items-center justify-center bg-black/78 p-5"
+              >
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.96, y: 6 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{
+                    opacity: 0,
+                    scale: 0.97,
+                    y: 4,
+                    transition: { duration: 0.13, ease: "easeOut" },
+                  }}
+                  transition={snappySpring}
+                  onClick={(e) => e.stopPropagation()}
+                  className="relative flex max-h-[90vh] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[var(--bg-canvas)] shadow-[var(--shadow-modal)]"
+                >
+                  <div className="flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-4 py-2.5">
+                    <div className="flex items-center gap-2 text-[12px]">
+                      <span className="font-medium text-[var(--text-primary)]">
+                        {activeLabel}
+                      </span>
+                      {capturedAt && (
+                        <span className="font-mono-tech tabular-nums-ui text-[11px] text-[var(--text-muted)]">
+                          {formatClockOnly(capturedAt)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <motion.button
+                        type="button"
+                        disabled={capturing}
+                        whileTap={!capturing ? { scale: 0.97 } : undefined}
+                        onClick={() => void captureFrame(false)}
+                        className="inline-flex h-7 items-center gap-1.5 rounded-md border border-white/[0.06] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                      >
+                        {capturing ? (
+                          <PixelLoader variant="verifying" size={12} />
+                        ) : (
+                          <RefreshCw className="h-3 w-3" />
+                        )}
+                        <span>Refresh</span>
+                      </motion.button>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedOpen(false)}
+                        aria-label="Close live screen preview"
+                        className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex min-h-0 flex-1 items-center justify-center p-3">
+                    <img
+                      src={frameSrc}
+                      alt={activeLabel}
+                      className="max-h-[78vh] max-w-[86vw] object-contain"
                     />
-                    <span>Refresh</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setExpandedOpen(false)}
-                    aria-label="Close live screen preview"
-                    className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-              <div className="flex min-h-0 flex-1 items-center justify-center p-3">
-                <img
-                  src={frameSrc}
-                  alt={activeLabel}
-                  className="max-h-[78vh] max-w-[86vw] object-contain"
-                />
-              </div>
-            </div>
-          </div>,
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>,
           document.body
         )}
     </>

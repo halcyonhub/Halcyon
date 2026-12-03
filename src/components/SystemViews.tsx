@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { AnimatePresence, motion } from "motion/react";
 import {
   Search,
   Terminal,
@@ -8,39 +9,44 @@ import {
   RefreshCw,
   ExternalLink,
   Clock,
+  Image as ImageIcon,
   AlertCircle,
   Languages,
   ChevronDown,
   Download,
+  Play,
+  X,
 } from "./icons";
-import { ThinkingOrb } from "./ThinkingOrb";
+import { PixelLoader } from "./PixelLoader";
+import { GameClientsUpdatesSection } from "./GameUpdaterPanel";
 import { HalcyonLogo } from "./HalcyonLogo";
 import { DitherTexture } from "./DitherTexture";
 import { DotMatrixBar } from "./DotMatrixBar";
-import {
-  SetupDeckCard,
-  formatClockTimestamp,
-  type SetupDeckStage,
-} from "./SetupDeckCard";
+import { SetupDeckCard } from "./SetupDeckCard";
 import { RollingCounter } from "./OverviewWidgets";
 import { SegmentedControl } from "./SegmentedControl";
+import { collapseRevealVariants, snappySpring } from "../lib/motion";
 import {
   formatActivityDetail,
   formatBytes,
   formatElapsed,
-  formatSpeed,
-  runTrackedActivity,
   useActivityProgress,
 } from "../lib/activityToast";
+import {
+  cancelBackgroundDownload,
+  dismissCompletedBotDeck,
+  pauseBackgroundDownload,
+  resumeBackgroundDownload,
+  runBatchBotUpdateBackground,
+  runBotUpdateBackground,
+  runHalcyonUpdateBackground,
+  useBackgroundDownloads,
+} from "../lib/backgroundDownloads";
 import { useLiveSecondClock } from "../lib/liveStores";
 import {
-  installHalcyonUpdate,
   isTauriEnv,
-  launchBotUpdater,
-  onActivityProgress,
   readScreenshotBase64,
   setSchedule,
-  type ActivityProgressEvent,
   type BotUpdateInfo,
   type HalcyonUpdateInfo,
   type RunHistoryResponse,
@@ -62,7 +68,7 @@ import {
   type GameId,
 } from "../lib/utils";
 import type { LightboxItem } from "./ImageLightbox";
-import { toast } from "sonner";
+import { halcyonToast } from "../lib/halcyonToast";
 
 /* ===========================
    HISTORY VIEW
@@ -377,14 +383,14 @@ export function HistoryView({
 
       {/* Compact History Summary Strip */}
       {history.runs.length > 0 && (
-        <div className="mt-4 surface-card rounded-xl grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-subtle)] overflow-hidden">
-          <div className="px-4 py-3">
+        <div className="mt-4 surface-segmented-strip surface-dot-grid rounded-xl grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-subtle)] overflow-hidden">
+          <div className="relative z-10 px-4 py-3">
             <div className="text-[11px] text-[var(--text-subtle)]">Daily streak</div>
             <div className="tabular-nums-ui mt-0.5 text-[16px] font-semibold text-[var(--text-primary)]">
               {stats.streak} {stats.streak === 1 ? "day" : "days"}
             </div>
           </div>
-          <div className="px-4 py-3">
+          <div className="relative z-10 px-4 py-3">
             <div className="text-[11px] text-[var(--text-subtle)]">7-day pass rate</div>
             <div
               className={cn(
@@ -399,13 +405,13 @@ export function HistoryView({
               {stats.passRate !== null ? `${stats.passRate}%` : "—"}
             </div>
           </div>
-          <div className="px-4 py-3">
+          <div className="relative z-10 px-4 py-3">
             <div className="text-[11px] text-[var(--text-subtle)]">Avg run duration</div>
             <div className="tabular-nums-ui mt-0.5 text-[16px] font-semibold text-[var(--text-primary)]">
               {stats.avgDuration > 0 ? formatDuration(stats.avgDuration) : "—"}
             </div>
           </div>
-          <div className="px-4 py-3">
+          <div className="relative z-10 px-4 py-3">
             <div className="text-[11px] text-[var(--text-subtle)]">Logged runs</div>
             <div className="tabular-nums-ui mt-0.5 text-[16px] font-semibold text-[var(--text-primary)]">
               {stats.totalRuns}
@@ -440,26 +446,26 @@ export function HistoryView({
       {tab === "runs" ? (
         <div className="surface-card mt-4 rounded-xl divide-y divide-[var(--border-subtle)] overflow-hidden">
           {filteredRuns.length === 0 ? (
-            <div className="relative overflow-hidden px-4 py-12 text-center bg-[var(--bg-sidebar)]">
+            <div className="relative overflow-hidden px-4 py-14 text-center bg-[var(--bg-sidebar)]">
               <DitherTexture
                 variant="sidebar"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-28 w-full opacity-70"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-28 w-full opacity-55"
               />
-              <pre
-                aria-hidden="true"
-                className="font-mono-tech relative z-10 m-0 select-none text-[10px] leading-[1.35] text-[var(--text-subtle)] opacity-75"
-              >
-{`      ·  .   ✦   .  ·
-   ┄┄┄┄╱───────────╲┄┄┄┄
-      │  0 records  │
-      ╲─────────────╱`}
-              </pre>
-              <p className="relative z-10 mt-3 text-[13px] font-medium text-[var(--text-secondary)]">
-                No matching runs found
-              </p>
-              <p className="relative z-10 mt-0.5 text-[11.5px] text-[var(--text-subtle)]">
-                Completed dailies and visual routines will log here automatically.
-              </p>
+              <div className="relative z-10 mx-auto flex flex-col items-center">
+                <div className="flex items-center gap-3 text-[var(--text-subtle)]/55">
+                  <span className="h-px w-8 bg-gradient-to-r from-transparent to-[var(--border-strong)]" />
+                  <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)]">
+                    <Clock className="h-4 w-4" />
+                  </span>
+                  <span className="h-px w-8 bg-gradient-to-l from-transparent to-[var(--border-strong)]" />
+                </div>
+                <p className="mt-3.5 text-[13.5px] font-medium tracking-[-0.01em] text-[var(--text-secondary)]">
+                  No matching runs found
+                </p>
+                <p className="mt-1 max-w-[320px] text-[12px] leading-relaxed text-[var(--text-subtle)]">
+                  Completed dailies and visual routines will log here automatically.
+                </p>
+              </div>
             </div>
           ) : (
             visibleRuns.map((run, idx) => {
@@ -502,17 +508,31 @@ export function HistoryView({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3 shrink-0">
-                    <div className="flex items-center gap-3.5 text-[11.5px] text-[var(--text-muted)]">
+                  <div className="flex items-center gap-3.5 shrink-0">
+                    <span
+                      className={cn(
+                        "tabular-nums-ui hidden sm:inline-flex items-center gap-1.5 text-[11.5px] font-medium",
+                        allOk ? "text-[var(--tone-success)]" : "text-[var(--tone-warning)]"
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 rounded-full",
+                          allOk ? "bg-[var(--tone-success)]" : "bg-[var(--tone-warning)]"
+                        )}
+                      />
+                      <span>{allOk ? "Passed" : "Partial"}</span>
+                    </span>
+                    <div className="flex items-center gap-3 text-[11.5px] text-[var(--text-muted)]">
                       <span className="tabular-nums-ui">{formatDuration(totalSec)}</span>
-                      <span className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
+                      <span className="tabular-nums-ui text-[11.5px] text-[var(--text-subtle)]">
                         {formatClockTime(run.timestamp)}
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => onViewRunLog(run)}
-                      className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md border border-white/[0.06] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
                       <Terminal className="h-3 w-3" />
                       <span>View logs</span>
@@ -537,26 +557,26 @@ export function HistoryView({
       ) : (
         <div className="mt-5 pb-6 space-y-5">
           {filteredShots.length === 0 ? (
-            <div className="relative overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-4 py-12 text-center">
+            <div className="relative overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-4 py-14 text-center">
               <DitherTexture
                 variant="sidebar"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-28 w-full opacity-70"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-28 w-full opacity-55"
               />
-              <pre
-                aria-hidden="true"
-                className="font-mono-tech relative z-10 m-0 select-none text-[10px] leading-[1.35] text-[var(--text-subtle)] opacity-75"
-              >
-{`     ┌─────── ✦ ───────┐
-     │   ·  ∘   ∘  ·   │
-     │   no captures   │
-     └─────────────────┘`}
-              </pre>
-              <p className="relative z-10 mt-3 text-[13px] font-medium text-[var(--text-secondary)]">
-                No matching completion captures
-              </p>
-              <p className="relative z-10 mt-0.5 text-[11.5px] text-[var(--text-subtle)]">
-                End-of-run screenshots appear here after bots finish.
-              </p>
+              <div className="relative z-10 mx-auto flex flex-col items-center">
+                <div className="flex items-center gap-3 text-[var(--text-subtle)]/55">
+                  <span className="h-px w-8 bg-gradient-to-r from-transparent to-[var(--border-strong)]" />
+                  <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)]">
+                    <ImageIcon className="h-4 w-4" />
+                  </span>
+                  <span className="h-px w-8 bg-gradient-to-l from-transparent to-[var(--border-strong)]" />
+                </div>
+                <p className="mt-3.5 text-[13.5px] font-medium tracking-[-0.01em] text-[var(--text-secondary)]">
+                  No matching completion captures
+                </p>
+                <p className="mt-1 max-w-[320px] text-[12px] leading-relaxed text-[var(--text-subtle)]">
+                  End-of-run screenshots appear here after bots finish.
+                </p>
+              </div>
             </div>
           ) : (
             groupedShots.map((group) => (
@@ -737,13 +757,35 @@ export function ScheduleView({
     try {
       const updated = await setSchedule(mode, time);
       onScheduleUpdated(updated);
-      toast.success("Schedule updated in Windows Task Scheduler");
+      if (mode === "manual") {
+        halcyonToast.success("Schedule updated", {
+          category: "Schedule",
+          description:
+            "Switched to manual runs — Windows Task Scheduler trigger cleared.",
+        });
+      } else if (mode === "logon") {
+        halcyonToast.success("Sign-in schedule armed", {
+          category: "Schedule",
+          description:
+            "Windows Task Scheduler will start Halcyon dailies automatically at Windows sign-in.",
+        });
+      } else {
+        halcyonToast.success("Daily schedule armed", {
+          category: "Schedule",
+          description: `Windows Task Scheduler will run dailies every day at ${time}.`,
+        });
+      }
     } catch (err) {
-      toast.error(
-        typeof err === "string"
-          ? err
-          : "Could not update Windows Task Scheduler"
-      );
+      const reason =
+        typeof err === "string" && err.trim()
+          ? err.trim()
+          : err instanceof Error && err.message.trim()
+            ? err.message.trim()
+            : "Could not update Windows Task Scheduler. Try running Halcyon as administrator.";
+      halcyonToast.error("Schedule update failed", {
+        category: "Schedule",
+        description: reason,
+      });
     } finally {
       setSaving(false);
     }
@@ -760,7 +802,7 @@ export function ScheduleView({
         </p>
 
         {/* Server reset countdowns */}
-        <section className="relative mt-6 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-5">
+        <section className="surface-dot-grid relative mt-6 overflow-hidden rounded-xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-5 shadow-[inset_0_1px_0_var(--surface-highlight)]">
           <DitherTexture
             variant="sidebar"
             className="pointer-events-none absolute inset-x-0 bottom-0 h-28 w-full opacity-75"
@@ -771,11 +813,11 @@ export function ScheduleView({
                 <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
                   Daily server resets
                 </h2>
-                <span className="font-mono-tech rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-subtle)]">
+                <span className="status-pill-subtle font-mono-tech tabular-nums-ui bg-[var(--bg-surface)] text-[var(--text-subtle)]">
                   04:00 server
                 </span>
               </div>
-              <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+              <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)] tabular-nums-ui">
                 {REGION_OFFSET_HOURS[region].label} resets at {regionResetInfo.localTime} your local time · Fixed-clock games shown per server
               </p>
             </div>
@@ -838,8 +880,17 @@ export function ScheduleView({
               </p>
             </div>
             {schedule?.state && (
-              <span className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
-                {schedule.state}
+              <span className="status-pill-subtle bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 rounded-full",
+                    schedule.state.toLowerCase().includes("ready") ||
+                      schedule.state.toLowerCase().includes("running")
+                      ? "bg-[#82be90]"
+                      : "bg-[var(--text-subtle)]"
+                  )}
+                />
+                <span>{schedule.state}</span>
               </span>
             )}
           </div>
@@ -858,29 +909,43 @@ export function ScheduleView({
             ]}
           />
 
-          {mode === "daily" && (
-            <div className="mt-3 flex items-center justify-between rounded-lg bg-[var(--bg-sidebar)] px-3.5 py-2">
-              <span className="text-[12.5px] text-[var(--text-secondary)]">
-                Daily start time
-              </span>
-              <input
-                type="time"
-                value={time}
-                onChange={(e) => setTime(e.target.value)}
-                className="tabular-nums-ui rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12.5px] text-[var(--text-primary)] outline-none"
-              />
-            </div>
-          )}
+          <AnimatePresence initial={false}>
+            {mode === "daily" && (
+              <motion.div
+                key="daily-time-picker"
+                variants={collapseRevealVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                className="overflow-hidden"
+              >
+                <div className="flex items-center justify-between rounded-lg border border-white/[0.05] bg-[var(--bg-sidebar)] px-3.5 py-2.5">
+                  <span className="text-[12.5px] text-[var(--text-secondary)]">
+                    Daily start time
+                  </span>
+                  <input
+                    type="time"
+                    value={time}
+                    onChange={(e) => setTime(e.target.value)}
+                    className="tabular-nums-ui rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                  />
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           <div className="mt-4 flex justify-end">
-            <button
+            <motion.button
               type="button"
               disabled={saving}
+              whileTap={saving ? undefined : { scale: 0.97 }}
+              transition={snappySpring}
               onClick={handleSave}
-              className="btn-press btn-tactile inline-flex h-8 items-center rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+              className="btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
             >
-              {saving ? "Saving..." : "Save schedule"}
-            </button>
+              {saving && <PixelLoader variant="configuring" size={12} color="currentColor" />}
+              <span>{saving ? "Saving…" : "Save schedule"}</span>
+            </motion.button>
           </div>
         </section>
       </div>
@@ -1045,6 +1110,20 @@ const UPDATE_STAGES = [
   { id: "apply", label: "03 Apply" },
 ] as const;
 
+function PauseBarsIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 12 12"
+      fill="currentColor"
+      aria-hidden="true"
+      className={className}
+    >
+      <rect x="2" y="1.75" width="2.75" height="8.5" rx="0.8" />
+      <rect x="7.25" y="1.75" width="2.75" height="8.5" rx="0.8" />
+    </svg>
+  );
+}
+
 function resolveUpdateStageIndex(stage: string): number {
   switch (stage) {
     case "extracting":
@@ -1052,6 +1131,7 @@ function resolveUpdateStageIndex(stage: string): number {
     case "done":
       return 2;
     case "downloading":
+    case "paused":
       return 1;
     default:
       return 0;
@@ -1062,18 +1142,26 @@ function UpdateMatrixProgress({
   activityKey,
   accent,
   fallbackMessage,
+  paused = false,
+  onTogglePause,
+  onCancel,
 }: {
   activityKey: string;
   accent: string;
   fallbackMessage?: string;
+  paused?: boolean;
+  onTogglePause?: () => void;
+  onCancel?: () => void;
 }) {
   const snap = useActivityProgress(activityKey);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
+    if (paused) return;
+    setNowMs(Date.now());
     const id = window.setInterval(() => setNowMs(Date.now()), 250);
     return () => window.clearInterval(id);
-  }, []);
+  }, [paused]);
 
   const hasPct =
     snap !== null &&
@@ -1081,14 +1169,20 @@ function UpdateMatrixProgress({
     Number.isFinite(snap.percent);
   const pct = hasPct ? Math.max(2, Math.min(100, Math.round(snap!.percent!))) : null;
   const stageIdx = resolveUpdateStageIndex(snap?.stage ?? "checking");
-  const detail = snap
+  const detail = paused
+    ? snap && snap.downloaded_bytes > 0 && snap.total_bytes && snap.total_bytes > 0
+      ? `Paused · ${formatBytes(snap.downloaded_bytes)} / ${formatBytes(snap.total_bytes)}`
+      : snap && snap.downloaded_bytes > 0
+      ? `Paused · ${formatBytes(snap.downloaded_bytes)}`
+      : "Paused"
+    : snap
     ? formatActivityDetail(snap, nowMs)
     : fallbackMessage ?? "Connecting to GitHub Releases…";
   const elapsedLabel = snap ? formatElapsed(nowMs - snap.startedAtMs) : "0s";
 
   return (
     <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-recessed)]/70 px-4 py-3 space-y-2">
-      {/* Compact ASCII stage breadcrumb + live percentage/elapsed */}
+      {/* Compact ASCII stage breadcrumb + live percentage/elapsed + inline controls */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="font-mono-tech flex items-center gap-2">
           {UPDATE_STAGES.map((st, idx) => {
@@ -1116,9 +1210,41 @@ function UpdateMatrixProgress({
             );
           })}
         </div>
-        <span className="font-mono-tech tabular-nums-ui text-[11.5px] font-medium text-[var(--text-primary)]">
-          {pct !== null ? `${pct}%` : elapsedLabel}
-        </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span className="font-mono-tech tabular-nums-ui text-[11.5px] font-medium text-[var(--text-primary)]">
+            {pct !== null ? `${pct}%` : elapsedLabel}
+          </span>
+          {(onTogglePause || onCancel) && (
+            <div className="ml-0.5 flex shrink-0 items-center gap-0.5 border-l border-white/[0.08] pl-1.5">
+              {onTogglePause && (
+                <button
+                  type="button"
+                  onClick={onTogglePause}
+                  aria-label={paused ? "Resume" : "Pause"}
+                  title={paused ? "Resume" : "Pause"}
+                  className="btn-press inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] transition-colors hover:bg-white/[0.08] hover:text-[var(--text-primary)]"
+                >
+                  {paused ? (
+                    <Play className="h-2.5 w-2.5 translate-x-[0.5px] fill-current" />
+                  ) : (
+                    <PauseBarsIcon className="h-2.5 w-2.5" />
+                  )}
+                </button>
+              )}
+              {onCancel && (
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  aria-label="Cancel & clean up"
+                  title="Cancel & clean up"
+                  className="btn-press inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] transition-colors hover:bg-[var(--danger-bg)] hover:text-[var(--danger-text)]"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Halcyon Aurora Tide ASCII/Dot-Matrix progress field */}
@@ -1128,7 +1254,7 @@ function UpdateMatrixProgress({
         size="md"
         mode="matrix"
         indeterminate={pct === null}
-        animated
+        animated={!paused}
         ariaLabel={snap?.title ?? "Update progress"}
       />
 
@@ -1164,171 +1290,83 @@ export function UpdatesView({
 }: UpdatesViewProps) {
   const [showOriginal, setShowOriginal] = useState<Record<string, boolean>>({});
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
-  const [updatingBot, setUpdatingBot] = useState<Record<string, boolean>>({});
-  const [updatingHalcyon, setUpdatingHalcyon] = useState(false);
-  const [batchUpdating, setBatchUpdating] = useState(false);
-  const [batchDeckStages, setBatchDeckStages] = useState<SetupDeckStage[]>([]);
+  const manualCheckPendingRef = useRef(false);
+  const prevCheckingRef = useRef(checking);
+  const {
+    items: backgroundItems,
+    botDeckStages: batchDeckStages,
+    updatingAllBots: batchUpdating,
+    updatingBotKeys,
+    updatingHalcyon,
+  } = useBackgroundDownloads();
 
-  const formatUpdateTelemetry = (ev: ActivityProgressEvent): string => {
-    if (ev.downloaded_bytes > 0 && ev.total_bytes && ev.total_bytes > 0) {
-      const spd = formatSpeed(ev.speed_bps);
-      return `${ev.stage === "extracting" ? "Extracting" : "Downloading"} · ${formatBytes(
-        ev.downloaded_bytes
-      )} / ${formatBytes(ev.total_bytes)}${spd ? ` · ${spd}` : ""}`;
+  const activeBatchStage = batchDeckStages.find((s) => s.status === "active");
+  const activeBatchItem = activeBatchStage
+    ? backgroundItems.find((item) => item.key === activeBatchStage.id)
+    : undefined;
+  const batchPaused = Boolean(activeBatchItem?.paused);
+
+  const needsUpdate = (updates ?? []).filter((b) => b.update_available);
+  const upToDate = (updates ?? []).filter((b) => !b.update_available);
+
+  useEffect(() => {
+    const wasChecking = prevCheckingRef.current;
+    prevCheckingRef.current = checking;
+
+    if (!wasChecking || checking || !manualCheckPendingRef.current) return;
+    manualCheckPendingRef.current = false;
+
+    if (!updates) return;
+
+    const appHasUpdate = Boolean(halcyonUpdate?.update_available);
+    const botUpdateCount = updates.filter((b) => b.update_available).length;
+    const errorCount = updates.filter((b) => Boolean(b.error)).length;
+
+    if (appHasUpdate || botUpdateCount > 0) {
+      const parts: string[] = [];
+      if (appHasUpdate && halcyonUpdate?.latest_version) {
+        parts.push(`Halcyon v${halcyonUpdate.latest_version}`);
+      }
+      if (botUpdateCount > 0) {
+        parts.push(
+          `${botUpdateCount} automation ${botUpdateCount === 1 ? "bot" : "bots"}`
+        );
+      }
+      halcyonToast.info("Updates available", {
+        category: "Updates",
+        description: `${parts.join(" and ")} ${parts.length > 1 || botUpdateCount > 1 ? "are" : "is"} ready to install.`,
+      });
+    } else if (errorCount > 0 && errorCount === updates.length) {
+      halcyonToast.warning("Update check incomplete", {
+        category: "Updates",
+        description:
+          "GitHub Releases could not be reached for your bots. Check your connection or rate limit.",
+      });
+    } else {
+      const versionTag = halcyonUpdate?.current_version
+        ? `Halcyon v${halcyonUpdate.current_version}`
+        : "Halcyon";
+      halcyonToast.success("Everything is up to date", {
+        category: "Updates",
+        description: `Checked ${versionTag} and ${updates.length} automation ${updates.length === 1 ? "bot" : "bots"} against GitHub Releases.`,
+      });
     }
-    if (ev.downloaded_bytes > 0) {
-      const spd = formatSpeed(ev.speed_bps);
-      return `Downloading · ${formatBytes(ev.downloaded_bytes)}${spd ? ` · ${spd}` : ""}`;
-    }
-    return ev.message || "Updating…";
+  }, [checking, updates, halcyonUpdate]);
+
+  const handleManualCheckUpdates = () => {
+    if (checking || batchUpdating) return;
+    manualCheckPendingRef.current = true;
+    onCheckUpdates();
   };
 
-  const handleUpdateAllBots = async () => {
+  const handleUpdateAllBots = () => {
     if (batchUpdating || needsUpdate.length === 0) return;
-    const targets = [...needsUpdate];
-    setBatchUpdating(true);
-
-    const startNow = Date.now();
-    setBatchDeckStages([
-      ...targets.map((bot, idx) => {
-        const accent =
-          bot.id in GAMES ? GAMES[bot.id as GameId].accent : "#d6b46a";
-        return {
-          id: bot.id,
-          label: `Updating ${bot.bot_name}`,
-          accent,
-          icon: "install" as const,
-          status: (idx === 0 ? "active" : "pending") as SetupDeckStage["status"],
-          startedAtMs: idx === 0 ? startNow : undefined,
-          progress: null,
-          logLine:
-            idx === 0 ? `Fetching ${bot.latest_version ?? "latest"} release…` : undefined,
-          timestamp: idx === 0 ? formatClockTimestamp() : undefined,
-        };
-      }),
-      {
-        id: "done",
-        label: "All updated",
-        accent: "#82be90",
-        icon: "done" as const,
-        status: "pending" as const,
-      },
-    ]);
-
-    let activeBotId = targets[0].id;
-    let unlisten: (() => void) | null = null;
-    try {
-      unlisten = await onActivityProgress((ev) => {
-        if (ev.key !== activeBotId) return;
-        const ts = formatClockTimestamp();
-        const line = formatUpdateTelemetry(ev);
-        const pct =
-          typeof ev.percent === "number" && Number.isFinite(ev.percent)
-            ? Math.max(0, Math.min(100, ev.percent))
-            : null;
-        setBatchDeckStages((prev) =>
-          prev.map((s) =>
-            s.id === ev.key && s.status === "active"
-              ? {
-                  ...s,
-                  progress: pct !== null ? pct : s.progress,
-                  logLine: line,
-                  timestamp: ts,
-                }
-              : s
-          )
-        );
-      });
-    } catch {
-      // Fallback to smooth sweep
-    }
-
-    let okCount = 0;
-    try {
-      for (let i = 0; i < targets.length; i++) {
-        const bot = targets[i];
-        activeBotId = bot.id;
-        setUpdatingBot((prev) => ({ ...prev, [bot.id]: true }));
-        const stageStart = Date.now();
-        const tsStart = formatClockTimestamp();
-        setBatchDeckStages((prev) =>
-          prev.map((s, idx) => {
-            if (idx < i && s.status !== "done") {
-              return { ...s, status: "done", progress: 100 };
-            }
-            if (s.id === bot.id) {
-              return {
-                ...s,
-                status: "active",
-                startedAtMs: stageStart,
-                progress: null,
-                logLine: `Downloading ${bot.bot_name} ${bot.latest_version ?? ""}…`,
-                timestamp: tsStart,
-              };
-            }
-            return s;
-          })
-        );
-
-        try {
-          await launchBotUpdater(bot.id, botUpdateMethod, botUpdateMirror);
-          okCount += 1;
-          const dur = Math.max(0.2, (Date.now() - stageStart) / 1000);
-          setBatchDeckStages((prev) =>
-            prev.map((s) =>
-              s.id === bot.id
-                ? {
-                    ...s,
-                    status: "done",
-                    durationSec: dur,
-                    progress: 100,
-                    logLine: `${bot.bot_name} updated`,
-                    timestamp: formatClockTimestamp(),
-                  }
-                : s
-            )
-          );
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          setBatchDeckStages((prev) =>
-            prev.map((s) =>
-              s.id === bot.id
-                ? {
-                    ...s,
-                    status: "error",
-                    durationSec: Math.max(0.2, (Date.now() - stageStart) / 1000),
-                    logLine: msg,
-                    timestamp: formatClockTimestamp(),
-                  }
-                : s
-            )
-          );
-          toast.error(`${bot.bot_name} update failed`, { description: msg });
-          return;
-        } finally {
-          setUpdatingBot((prev) => ({ ...prev, [bot.id]: false }));
-        }
-      }
-
-      setBatchDeckStages((prev) =>
-        prev.map((s) =>
-          s.id === "done"
-            ? {
-                ...s,
-                status: "done",
-                progress: 100,
-                logLine: `Updated ${okCount} bot${okCount === 1 ? "" : "s"} to latest releases`,
-                timestamp: formatClockTimestamp(),
-              }
-            : s
-        )
-      );
-      toast.success(`Updated ${okCount} bot${okCount === 1 ? "" : "s"}`);
-      onCheckUpdates();
-    } finally {
-      if (unlisten) unlisten();
-      setBatchUpdating(false);
-    }
+    void runBatchBotUpdateBackground({
+      targets: needsUpdate,
+      method: botUpdateMethod,
+      mirror: botUpdateMirror,
+      onComplete: onCheckUpdates,
+    });
   };
 
   const toggleOriginal = (id: string) => {
@@ -1354,70 +1392,39 @@ export function UpdatesView({
         window.open(url, "_blank", "noopener,noreferrer");
       }
     } catch {
-      window.open(url, "_blank", "noopener,noreferrer");
+      try {
+        window.open(url, "_blank", "noopener,noreferrer");
+      } catch {
+        halcyonToast.error("Could not open release page", {
+          category: "Updates",
+          description: "Unable to launch your browser for this release link.",
+        });
+      }
     }
   }, []);
 
-  const handleInstallHalcyonUpdate = async () => {
+  const handleInstallHalcyonUpdate = () => {
     if (updatingHalcyon) return;
-    setUpdatingHalcyon(true);
-    try {
-      await runTrackedActivity({
-        key: "halcyon:self-update",
-        title: "Updating Halcyon",
-        initialMessage: "Fetching latest release from GitHub…",
-        accent: "#d6b46a",
-        run: () => installHalcyonUpdate(),
-      });
-    } catch {
-      // Error toast already shown by runTrackedActivity
-    } finally {
-      setUpdatingHalcyon(false);
-    }
+    void runHalcyonUpdateBackground();
   };
 
-  const handleRunUpdater = async (bot: BotUpdateInfo) => {
-    if (updatingBot[bot.id]) return;
-    setUpdatingBot((prev) => ({ ...prev, [bot.id]: true }));
-    const accent = bot.id in GAMES ? GAMES[bot.id as GameId].accent : undefined;
-    const isMissing = !bot.installed_version && !bot.error;
-    try {
-      if (botUpdateMethod === "launcher") {
-        const toastId = toast.loading(`Launching ${bot.bot_name} updater...`);
-        try {
-          const msg = await launchBotUpdater(bot.id, botUpdateMethod, botUpdateMirror);
-          toast.success(msg, { id: toastId });
-        } catch (err) {
-          toast.error(
-            typeof err === "string" ? err : `Could not update ${bot.bot_name}`,
-            { id: toastId }
-          );
-        }
-      } else {
-        await runTrackedActivity({
-          key: bot.id,
-          title: `${isMissing ? "Installing" : "Updating"} ${bot.bot_name}`,
-          initialMessage: "Fetching latest release from GitHub…",
-          accent,
-          run: () => launchBotUpdater(bot.id, botUpdateMethod, botUpdateMirror),
-        });
-        onCheckUpdates();
-      }
-    } catch {
-      // Error toast already shown by runTrackedActivity
-    } finally {
-      setUpdatingBot((prev) => ({ ...prev, [bot.id]: false }));
-    }
+  const handleRunUpdater = (bot: BotUpdateInfo) => {
+    if (updatingBotKeys.has(bot.id)) return;
+    void runBotUpdateBackground({
+      bot,
+      method: botUpdateMethod,
+      mirror: botUpdateMirror,
+      onComplete: onCheckUpdates,
+    });
   };
-
-  const needsUpdate = (updates ?? []).filter((b) => b.update_available);
-  const upToDate = (updates ?? []).filter((b) => !b.update_available);
 
   const renderBotCard = (bot: BotUpdateInfo) => {
     const accent = bot.id in GAMES ? GAMES[bot.id as GameId].accent : "#8b8b99";
     const expanded = isExpanded(bot);
     const useOriginal = showOriginal[bot.id] ?? !autoTranslate;
     const isMissing = !bot.installed_version && !bot.error;
+    const botItem = backgroundItems.find((item) => item.key === bot.id);
+    const botPaused = Boolean(botItem?.paused);
 
     return (
       <div
@@ -1450,7 +1457,7 @@ export function UpdatesView({
                 </span>
               </div>
 
-              <div className="font-mono-tech mt-1.5 flex flex-wrap items-center gap-2.5 text-[12px]">
+              <div className="font-mono-tech tabular-nums-ui mt-1.5 flex flex-wrap items-center gap-2.5 text-[12px]">
                 {bot.update_available && bot.installed_version && bot.latest_version ? (
                   <span className="inline-flex items-center gap-1.5">
                     <span className="text-[var(--text-muted)]">
@@ -1488,38 +1495,53 @@ export function UpdatesView({
 
           <div className="flex items-center gap-2 shrink-0">
             {bot.error ? (
-              <span className="inline-flex items-center gap-1 rounded-full border border-[#d6b46a]/25 bg-[#d6b46a]/10 px-2.5 py-0.5 text-[11.5px] text-[#d6b46a]">
+              <span className="status-pill-subtle border-[#d6b46a]/25 bg-[#d6b46a]/10 text-[#d6b46a]">
                 <AlertCircle className="h-3 w-3" />
                 {bot.error.toLowerCase().includes("rate limit")
                   ? "Rate limited"
                   : "Offline"}
               </span>
             ) : isMissing ? (
-              <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11.5px] text-[var(--text-muted)]">
-                Not installed
+              <span className="status-pill-subtle bg-[var(--bg-elevated)] text-[var(--text-muted)]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-subtle)]" />
+                <span>Not installed</span>
               </span>
             ) : bot.update_available ? (
-              <span className="rounded-full border border-[#d6b46a]/30 bg-[#d6b46a]/10 px-2.5 py-0.5 text-[11.5px] text-[#d6b46a]">
-                Update available
+              <span className="status-pill-subtle border-[#d6b46a]/30 bg-[#d6b46a]/10 text-[#d6b46a]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#d6b46a]" />
+                <span>Update available</span>
               </span>
             ) : bot.latest_version ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#82be90]/25 bg-[#82be90]/10 px-2.5 py-0.5 text-[11.5px] text-[#82be90]">
-                <CheckCircle2 className="h-3 w-3" />
-                Up to date
+              <span className="status-pill-subtle border-[#82be90]/25 bg-[#82be90]/10 text-[#82be90]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#82be90]" />
+                <span>Up to date</span>
               </span>
             ) : null}
 
             {(bot.update_available || isMissing) && (
-              <button
+              <motion.button
                 type="button"
-                disabled={Boolean(updatingBot[bot.id])}
+                disabled={updatingBotKeys.has(bot.id)}
+                whileTap={updatingBotKeys.has(bot.id) ? undefined : { scale: 0.97 }}
+                transition={snappySpring}
                 onClick={() => handleRunUpdater(bot)}
-                className="btn-press btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-60"
+                className="btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-60"
               >
-                {updatingBot[bot.id] ? (
+                {updatingBotKeys.has(bot.id) ? (
                   <>
-                    <ThinkingOrb variant="braille" color="currentColor" />
-                    <span>{isMissing ? "Installing..." : "Updating..."}</span>
+                    <PixelLoader
+                      variant="downloading"
+                      size={13}
+                      color="currentColor"
+                      paused={botPaused}
+                    />
+                    <span>
+                      {botPaused
+                        ? "Paused"
+                        : isMissing
+                        ? "Installing…"
+                        : "Updating…"}
+                    </span>
                   </>
                 ) : (
                   <>
@@ -1527,7 +1549,7 @@ export function UpdatesView({
                     <span>{isMissing ? "Install" : "Update"}</span>
                   </>
                 )}
-              </button>
+              </motion.button>
             )}
 
             <button
@@ -1541,13 +1563,35 @@ export function UpdatesView({
           </div>
         </div>
 
-        {updatingBot[bot.id] && !batchUpdating && (
-          <UpdateMatrixProgress
-            activityKey={bot.id}
-            accent={accent}
-            fallbackMessage={`Fetching ${bot.bot_name} release from GitHub…`}
-          />
-        )}
+        <AnimatePresence initial={false}>
+          {updatingBotKeys.has(bot.id) && !batchUpdating && (
+            <motion.div
+              key="bot-update-progress"
+              variants={collapseRevealVariants}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              className="overflow-hidden !mt-0"
+            >
+              <UpdateMatrixProgress
+                activityKey={bot.id}
+                accent={accent}
+                fallbackMessage={`Fetching ${bot.bot_name} release from GitHub…`}
+                paused={botPaused}
+                onTogglePause={() => {
+                  const target = botItem ?? { source: "bot" as const, key: bot.id };
+                  void (botPaused
+                    ? resumeBackgroundDownload(target)
+                    : pauseBackgroundDownload(target));
+                }}
+                onCancel={() => {
+                  const target = botItem ?? { source: "bot" as const, key: bot.id };
+                  void cancelBackgroundDownload(target);
+                }}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {(bot.error || bot.notes_en || bot.notes) && (
           <div className="collapsible-grid" data-open={expanded}>
@@ -1602,41 +1646,50 @@ export function UpdatesView({
               Updates
             </h1>
             <p className="mt-1 text-[13px] text-[var(--text-muted)]">
-              Check Halcyon and your automation bots against the latest releases.
+              Check Halcyon, game clients, and your automation bots against the latest releases.
             </p>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             {botUpdateMethod === "silent" && needsUpdate.length >= 2 && (
-              <button
+              <motion.button
                 type="button"
                 disabled={batchUpdating || checking}
+                whileTap={batchUpdating || checking ? undefined : { scale: 0.97 }}
+                transition={snappySpring}
                 onClick={handleUpdateAllBots}
-                className="btn-press inline-flex h-9 items-center gap-2 rounded-lg border border-[#d6b46a]/35 bg-[#d6b46a]/12 px-3.5 text-[12.5px] font-medium text-[#d6b46a] hover:bg-[#d6b46a]/18 disabled:opacity-50"
+                className="inline-flex h-9 items-center gap-2 rounded-lg border border-[#d6b46a]/35 bg-[#d6b46a]/12 px-3.5 text-[12.5px] font-medium text-[#d6b46a] transition-colors hover:bg-[#d6b46a]/18 disabled:opacity-50"
               >
                 {batchUpdating ? (
                   <>
-                    <ThinkingOrb variant="braille" color="#d6b46a" />
-                    <span>Updating all...</span>
+                    <PixelLoader
+                      variant="downloading"
+                      size={13}
+                      color="#d6b46a"
+                      paused={batchPaused}
+                    />
+                    <span>{batchPaused ? "Paused" : "Updating all…"}</span>
                   </>
                 ) : (
                   <>
                     <Download className="h-3.5 w-3.5" />
-                    <span>Update all ({needsUpdate.length})</span>
+                    <span className="tabular-nums-ui">Update all ({needsUpdate.length})</span>
                   </>
                 )}
-              </button>
+              </motion.button>
             )}
-            <button
+            <motion.button
               type="button"
               disabled={checking || batchUpdating}
-              onClick={onCheckUpdates}
-              className="btn-press btn-tactile inline-flex h-9 items-center gap-2 rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-50"
+              whileTap={checking || batchUpdating ? undefined : { scale: 0.97 }}
+              transition={snappySpring}
+              onClick={handleManualCheckUpdates}
+              className="btn-tactile inline-flex h-9 items-center gap-2 rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-50"
             >
               {checking ? (
                 <>
-                  <ThinkingOrb variant="braille" color="currentColor" />
-                  <span>Checking...</span>
+                  <PixelLoader variant="verifying" size={13} color="currentColor" />
+                  <span>Checking…</span>
                 </>
               ) : (
                 <>
@@ -1644,14 +1697,53 @@ export function UpdatesView({
                   <span>Check for updates</span>
                 </>
               )}
-            </button>
+            </motion.button>
           </div>
         </div>
 
         {/* Batch Update 3D Deployment Deck */}
         {batchDeckStages.length > 0 && (
-          <div className="mt-5">
-            <SetupDeckCard stages={batchDeckStages} />
+          <div className="mt-5 space-y-1.5">
+            <SetupDeckCard
+              stages={batchDeckStages}
+              className="max-w-none"
+              paused={batchPaused}
+              onTogglePause={
+                batchUpdating && activeBatchStage
+                  ? () => {
+                      const target = activeBatchItem ?? {
+                        source: "bot" as const,
+                        key: activeBatchStage.id,
+                      };
+                      void (batchPaused
+                        ? resumeBackgroundDownload(target)
+                        : pauseBackgroundDownload(target));
+                    }
+                  : undefined
+              }
+              onCancel={
+                batchUpdating && activeBatchStage
+                  ? () => {
+                      const target = activeBatchItem ?? {
+                        source: "bot" as const,
+                        key: activeBatchStage.id,
+                      };
+                      void cancelBackgroundDownload(target);
+                    }
+                  : undefined
+              }
+            />
+            {!batchUpdating && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={dismissCompletedBotDeck}
+                  className="btn-press text-[11px] text-[var(--text-subtle)] transition-colors hover:text-[var(--text-secondary)]"
+                >
+                  Dismiss update deck
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -1666,6 +1758,10 @@ export function UpdatesView({
             "__halcyon__" in expandedCards
               ? expandedCards["__halcyon__"]
               : Boolean(halcyonUpdate?.update_available);
+          const halcyonItem = backgroundItems.find(
+            (item) => item.key === "halcyon:self-update"
+          );
+          const halcyonPaused = Boolean(halcyonItem?.paused);
           const toggleHalcyonExpand = () =>
             setExpandedCards((prev) => ({
               ...prev,
@@ -1673,7 +1769,7 @@ export function UpdatesView({
             }));
 
           return (
-            <section className="surface-card card-interactive relative mt-5 rounded-xl overflow-hidden">
+            <section className="surface-card surface-dot-grid card-interactive relative mt-5 rounded-xl overflow-hidden">
               <div
                 aria-hidden="true"
                 className="chrome-dither pointer-events-none absolute right-0 top-0 h-24 w-48 max-w-[55%] opacity-[0.26]"
@@ -1706,7 +1802,7 @@ export function UpdatesView({
                         Desktop hub
                       </span>
                     </div>
-                    <div className="font-mono-tech mt-1 flex flex-wrap items-center gap-2.5 text-[12px]">
+                    <div className="font-mono-tech tabular-nums-ui mt-1 flex flex-wrap items-center gap-2.5 text-[12px]">
                       {halcyonUpdate?.update_available ? (
                         <span className="inline-flex items-center gap-1.5">
                           <span className="text-[var(--text-muted)]">
@@ -1744,27 +1840,34 @@ export function UpdatesView({
 
                 <div className="flex items-center gap-2 shrink-0">
                   {halcyonUpdate?.update_available ? (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#d6b46a]/30 bg-[#d6b46a]/12 px-2.5 py-0.5 text-[11.5px] text-[#d6b46a]">
-                      <Download className="h-3 w-3" />
-                      v{halcyonUpdate.latest_version} ready
+                    <span className="status-pill-subtle tabular-nums-ui border-[#d6b46a]/30 bg-[#d6b46a]/12 text-[#d6b46a]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#d6b46a]" />
+                      <span>v{halcyonUpdate.latest_version} ready</span>
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#82be90]/25 bg-[#82be90]/10 px-2.5 py-0.5 text-[11.5px] text-[#82be90]">
-                      <CheckCircle2 className="h-3 w-3" />
-                      Up to date
+                    <span className="status-pill-subtle border-[#82be90]/25 bg-[#82be90]/10 text-[#82be90]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#82be90]" />
+                      <span>Up to date</span>
                     </span>
                   )}
                   {halcyonUpdate?.update_available && (
-                    <button
+                    <motion.button
                       type="button"
                       disabled={updatingHalcyon}
+                      whileTap={updatingHalcyon ? undefined : { scale: 0.97 }}
+                      transition={snappySpring}
                       onClick={handleInstallHalcyonUpdate}
-                      className="btn-press btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-60"
+                      className="btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-60"
                     >
                       {updatingHalcyon ? (
                         <>
-                          <ThinkingOrb variant="braille" color="currentColor" />
-                          <span>Updating...</span>
+                          <PixelLoader
+                            variant="downloading"
+                            size={13}
+                            color="currentColor"
+                            paused={halcyonPaused}
+                          />
+                          <span>{halcyonPaused ? "Paused" : "Updating…"}</span>
                         </>
                       ) : (
                         <>
@@ -1772,7 +1875,7 @@ export function UpdatesView({
                           <span>Update</span>
                         </>
                       )}
-                    </button>
+                    </motion.button>
                   )}
                   <button
                     type="button"
@@ -1787,13 +1890,41 @@ export function UpdatesView({
                 </div>
               </div>
 
-              {updatingHalcyon && (
-                <UpdateMatrixProgress
-                  activityKey="halcyon:self-update"
-                  accent="#d6b46a"
-                  fallbackMessage="Fetching latest Halcyon release from GitHub…"
-                />
-              )}
+              <AnimatePresence initial={false}>
+                {updatingHalcyon && (
+                  <motion.div
+                    key="halcyon-update-progress"
+                    variants={collapseRevealVariants}
+                    initial="initial"
+                    animate="animate"
+                    exit="exit"
+                    className="overflow-hidden !mt-0"
+                  >
+                    <UpdateMatrixProgress
+                      activityKey="halcyon:self-update"
+                      accent="#d6b46a"
+                      fallbackMessage="Fetching latest Halcyon release from GitHub…"
+                      paused={halcyonPaused}
+                      onTogglePause={() => {
+                        const target = halcyonItem ?? {
+                          source: "halcyon" as const,
+                          key: "halcyon:self-update",
+                        };
+                        void (halcyonPaused
+                          ? resumeBackgroundDownload(target)
+                          : pauseBackgroundDownload(target));
+                      }}
+                      onCancel={() => {
+                        const target = halcyonItem ?? {
+                          source: "halcyon" as const,
+                          key: "halcyon:self-update",
+                        };
+                        void cancelBackgroundDownload(target);
+                      }}
+                    />
+                  </motion.div>
+                )}
+              </AnimatePresence>
 
               <div className="collapsible-grid" data-open={halcyonExpanded}>
                 <div>
@@ -1815,14 +1946,21 @@ export function UpdatesView({
           );
         })()}
 
+        {/* Game Clients */}
+        <GameClientsUpdatesSection />
+
         {/* Bot Releases */}
         <div className="mt-6 space-y-5 pb-6">
           {checking && !updates ? (
             <div className="space-y-3">
+              <div className="surface-card surface-dot-grid flex items-center gap-2.5 rounded-xl px-4 py-3 text-[12px] text-[var(--text-muted)]">
+                <PixelLoader variant="verifying" size={14} color="#d6b46a" />
+                <span>Checking GitHub Releases for automation bots…</span>
+              </div>
               {[0, 1, 2].map((n) => (
                 <div
                   key={n}
-                  className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-3"
+                  className="surface-card rounded-xl p-4 space-y-3"
                 >
                   <div className="flex items-start justify-between">
                     <div className="space-y-2">
@@ -1842,7 +1980,7 @@ export function UpdatesView({
               ))}
             </div>
           ) : !updates ? (
-            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-5 py-10 text-center text-[13px] text-[var(--text-muted)]">
+            <div className="surface-card surface-dot-grid rounded-xl px-5 py-10 text-center text-[13px] text-[var(--text-muted)]">
               Click Check for updates to compare your installed bots with GitHub Releases.
             </div>
           ) : (

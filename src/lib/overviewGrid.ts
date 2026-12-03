@@ -299,6 +299,71 @@ export function moveGridWidget(
 }
 
 /**
+ * Reflow an ordered list of widgets into the 6-column grid top-to-bottom,
+ * left-to-right with zero overlaps while preserving each widget's size and config.
+ */
+export function reflowGridWidgets(
+  items: GridWidgetItem[],
+  limits?: GridLimitsInput
+): GridWidgetItem[] {
+  const clean = dedupeGridWidgets(items);
+  const placed: GridWidgetItem[] = [];
+  for (const item of clean) {
+    const clamped = clampWidget(item, limits);
+    const slot = findNextFreeSlot(placed, clamped.w, clamped.h);
+    placed.push({
+      ...clamped,
+      x: slot.x,
+      y: slot.y,
+    });
+  }
+  return placed.sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x));
+}
+
+/**
+ * Reorder widgets when dragging `activeId` onto `overId` (e.g. via @dnd-kit/sortable).
+ * - Identical dimensions: crisp 1-for-1 coordinate swap keeping surrounding cards anchored.
+ * - Different dimensions: moves `activeId` to `overId`'s visual order index and cleanly
+ *   reflows the grid via `reflowGridWidgets` with zero overlaps.
+ */
+export function reorderGridWidgets(
+  items: GridWidgetItem[],
+  activeId: OverviewWidgetId,
+  overId: OverviewWidgetId,
+  limits?: GridLimitsInput
+): GridWidgetItem[] {
+  const clean = dedupeGridWidgets(items).sort((a, b) =>
+    a.y !== b.y ? a.y - b.y : a.x - b.x
+  );
+  if (activeId === overId) return clean;
+
+  const oldIndex = clean.findIndex((it) => it.id === activeId);
+  const newIndex = clean.findIndex((it) => it.id === overId);
+  if (oldIndex === -1 || newIndex === -1) return clean;
+
+  const active = clean[oldIndex];
+  const over = clean[newIndex];
+
+  if (active.w === over.w && active.h === over.h) {
+    const swapped = clean.map((it) => {
+      if (it.id === activeId) {
+        return { ...cloneWidget(it), x: over.x, y: over.y };
+      }
+      if (it.id === overId) {
+        return { ...cloneWidget(it), x: active.x, y: active.y };
+      }
+      return it;
+    });
+    return resolveGridCollisions(swapped, activeId);
+  }
+
+  const reordered = [...clean];
+  const [moved] = reordered.splice(oldIndex, 1);
+  reordered.splice(newIndex, 0, moved);
+  return reflowGridWidgets(reordered, limits);
+}
+
+/**
  * Resize a widget in place and push any newly-overlapped widgets cleanly downward.
  */
 export function resizeGridWidget(

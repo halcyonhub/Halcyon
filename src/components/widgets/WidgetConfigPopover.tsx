@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { AnimatePresence, motion } from "motion/react";
 import { Check, RotateCcw, SlidersHorizontal } from "../icons";
+import { snappySpring } from "../../lib/motion";
 import { GAMES, cn, type GameId } from "../../lib/utils";
 
 export interface WidgetConfigPopoverProps {
@@ -80,24 +82,25 @@ function ChoiceGroup<T extends string | number>({
       </div>
 
       {layout === "pills" ? (
-        <div className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--bg-canvas)]/75 p-0.5">
+        <div className="grid grid-cols-3 gap-1 rounded-lg border border-white/[0.05] bg-[var(--bg-canvas)]/75 p-0.5">
           {options.map((opt) => {
             const active = opt.value === value;
             return (
-              <button
+              <motion.button
                 key={String(opt.value)}
                 type="button"
                 aria-pressed={active}
+                whileTap={{ scale: 0.97 }}
                 onClick={() => onSelect(opt.value)}
                 className={cn(
-                  "btn-press rounded-md px-2 py-1.5 text-center text-[11.5px] font-medium transition-colors",
+                  "rounded-md px-2 py-1.5 text-center text-[11.5px] font-medium transition-colors duration-150",
                   active
                     ? "bg-[var(--seg-active-bg)] text-[var(--text-primary)] shadow-[var(--seg-active-shadow)]"
                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 )}
               >
                 {opt.label}
-              </button>
+              </motion.button>
             );
           })}
         </div>
@@ -106,23 +109,34 @@ function ChoiceGroup<T extends string | number>({
           {options.map((opt) => {
             const active = opt.value === value;
             return (
-              <button
+              <motion.button
                 key={String(opt.value)}
                 type="button"
                 aria-pressed={active}
+                whileTap={{ scale: 0.985 }}
                 onClick={() => onSelect(opt.value)}
                 className={cn(
-                  "btn-press flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-[12px] transition-colors",
+                  "flex w-full items-center justify-between gap-2.5 rounded-lg border px-2.5 py-1.5 text-left text-[12px] transition-colors duration-150",
                   active
-                    ? "border-[var(--border-strong)] bg-[var(--seg-active-bg)] text-[var(--text-primary)] shadow-[var(--seg-active-shadow)]"
-                    : "border-transparent bg-[var(--bg-canvas)]/55 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    ? "border-white/[0.09] bg-[var(--seg-active-bg)] text-[var(--text-primary)] shadow-[var(--seg-active-shadow)]"
+                    : "border-transparent bg-[var(--bg-canvas)]/45 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/80 hover:text-[var(--text-primary)]"
                 )}
               >
-                <span className="min-w-0 truncate font-medium">{opt.label}</span>
+                <span className="flex min-w-0 items-center gap-2">
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-150",
+                      active
+                        ? "bg-[var(--text-primary)]"
+                        : "bg-[var(--border-strong)]"
+                    )}
+                  />
+                  <span className="min-w-0 truncate font-medium">{opt.label}</span>
+                </span>
                 {active && (
                   <Check className="h-3.5 w-3.5 shrink-0 text-[var(--text-primary)]" />
                 )}
-              </button>
+              </motion.button>
             );
           })}
         </div>
@@ -484,20 +498,21 @@ export function WidgetConfigPopover({
 
   return (
     <>
-      <button
+      <motion.button
         ref={triggerRef}
         type="button"
         aria-label="Widget options"
         aria-haspopup="dialog"
         aria-expanded={open}
         title="Widget options"
+        whileTap={{ scale: 0.94 }}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => {
           e.stopPropagation();
           setOpen((prev) => !prev);
         }}
         className={cn(
-          "btn-press inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors",
+          "inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors duration-150",
           open
             ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
             : "text-[var(--text-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
@@ -505,46 +520,67 @@ export function WidgetConfigPopover({
         )}
       >
         <SlidersHorizontal className="h-3.5 w-3.5" />
-      </button>
+      </motion.button>
 
-      {open &&
-        pos &&
+      {typeof document !== "undefined" &&
         createPortal(
-          <div
-            ref={popoverRef}
-            role="dialog"
-            aria-label="Widget options"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              position: "fixed",
-              left: `${pos.left}px`,
-              width: `${popoverWidth}px`,
-              ...(pos.openUp
-                ? { bottom: `${pos.bottom}px` }
-                : { top: `${pos.top}px` }),
-              transformOrigin: pos.openUp ? "bottom right" : "top right",
-            }}
-            className="animate-modal-enter z-[85] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)]"
-          >
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 py-2">
-              <span className="text-[12px] font-medium text-[var(--text-primary)]">
-                Widget options
-              </span>
-              {hasCustomValues && (
-                <button
-                  type="button"
-                  onClick={() => patchConfig(defaults)}
-                  className="btn-press inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                >
-                  <RotateCcw className="h-2.5 w-2.5" />
-                  <span>Reset</span>
-                </button>
-              )}
-            </div>
+          <AnimatePresence>
+            {open && pos && (
+              <motion.div
+                ref={popoverRef}
+                role="dialog"
+                aria-label="Widget options"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                initial={{
+                  opacity: 0,
+                  scale: 0.96,
+                  y: pos.openUp ? 4 : -4,
+                }}
+                animate={{
+                  opacity: 1,
+                  scale: 1,
+                  y: 0,
+                }}
+                exit={{
+                  opacity: 0,
+                  scale: 0.96,
+                  y: pos.openUp ? 3 : -3,
+                  transition: { duration: 0.12, ease: "easeOut" },
+                }}
+                transition={snappySpring}
+                style={{
+                  position: "fixed",
+                  left: `${pos.left}px`,
+                  width: `${popoverWidth}px`,
+                  ...(pos.openUp
+                    ? { bottom: `${pos.bottom}px` }
+                    : { top: `${pos.top}px` }),
+                  transformOrigin: pos.openUp ? "bottom right" : "top right",
+                }}
+                className="z-[85] overflow-hidden rounded-xl border border-white/[0.09] bg-[var(--bg-elevated)] shadow-[inset_0_1px_0_rgba(255,248,235,0.06),var(--shadow-popover)]"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3.5 py-2.5">
+                  <span className="text-[12px] font-medium tracking-[-0.01em] text-[var(--text-primary)]">
+                    Widget options
+                  </span>
+                  {hasCustomValues && (
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.96 }}
+                      onClick={() => patchConfig(defaults)}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" />
+                      <span>Reset</span>
+                    </motion.button>
+                  )}
+                </div>
 
-            <div className="space-y-3 p-3">{renderFields()}</div>
-          </div>,
+                <div className="space-y-3 p-3.5">{renderFields()}</div>
+              </motion.div>
+            )}
+          </AnimatePresence>,
           document.body
         )}
     </>

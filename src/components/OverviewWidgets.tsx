@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   Activity,
   ArrowUpRight,
@@ -43,10 +44,19 @@ import {
 } from "./icons";
 import { DitherTexture } from "./DitherTexture";
 import { DotMatrixBar } from "./DotMatrixBar";
+import { PixelLoader } from "./PixelLoader";
+import { gentleEase, snappySpring } from "../lib/motion";
 import { GameEnergyIcon } from "./GameEnergyIcon";
+import {
+  RollingCounter,
+  RollingFraction,
+  RollingValue,
+} from "./RollingMetrics";
 import { SegmentedControl } from "./SegmentedControl";
 import { ThinkingOrb } from "./ThinkingOrb";
 import { useLiveSecondClock, useVisibleInterval } from "../lib/liveStores";
+
+export { RollingCounter } from "./RollingMetrics";
 import {
   WidgetCalmState,
   WidgetFrame,
@@ -382,7 +392,7 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
       "Monthly HoYoLAB income with pull equivalents alongside your Arknights and NIKKE currency stash.",
     category: "Live Account",
     defaultW: 3,
-    defaultH: 2,
+    defaultH: 1,
     minW: 2,
     maxW: 6,
     minH: 1,
@@ -721,142 +731,157 @@ export function AddWidgetModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  if (!open) return null;
-
   const activeSet = new Set(activeWidgets.map((w) => w.id));
   const filtered = WIDGET_CATALOG.filter(
     (w) => cat === "All" || w.category === cat
   );
 
   return (
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-[65] flex items-center justify-center bg-black/55 p-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="animate-modal-enter surface-card relative flex max-h-[82vh] w-full max-w-[740px] flex-col overflow-hidden rounded-2xl bg-[var(--bg-sidebar)] shadow-[var(--shadow-modal)]"
-      >
-        <DitherTexture
-          variant="sidebar"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-32 w-full opacity-70"
-        />
-        {/* Header */}
-        <div className="relative z-10 flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-3.5">
-          <div>
-            <h2 className="text-[14.5px] font-medium text-[var(--text-primary)]">
-              Add widgets to Overview
-            </h2>
-            <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-              Click any widget to add or remove it from your dashboard grid.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close widget gallery"
-            className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="add-widget-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16, ease: gentleEase }}
+          onClick={onClose}
+          className="fixed inset-0 z-[65] flex items-center justify-center bg-black/58 p-4"
+        >
+          <motion.div
+            key="add-widget-dialog"
+            initial={{ opacity: 0, scale: 0.96, y: 6 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.97, y: 4 }}
+            transition={snappySpring}
+            onClick={(e) => e.stopPropagation()}
+            className="surface-card relative flex max-h-[82vh] w-full max-w-[740px] flex-col overflow-hidden rounded-2xl border border-white/[0.07] bg-[var(--bg-sidebar)] shadow-[var(--shadow-modal)]"
           >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+            <DitherTexture
+              variant="sidebar"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-32 w-full opacity-70"
+            />
+            {/* Header */}
+            <div className="surface-dot-grid relative z-10 flex items-center justify-between border-b border-white/[0.07] px-5 py-3.5">
+              <div className="relative z-10">
+                <h2 className="text-[14.5px] font-medium text-[var(--text-primary)]">
+                  Add widgets to Overview
+                </h2>
+                <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                  Click any widget to add or remove it from your dashboard grid.
+                </p>
+              </div>
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.94 }}
+                onClick={onClose}
+                aria-label="Close widget gallery"
+                className="relative z-10 inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </motion.button>
+            </div>
 
-        {/* Category Filter */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/55 px-5 py-2.5">
-          <SegmentedControl
-            value={cat}
-            onChange={setCat}
-            variant="primary"
-            options={WIDGET_CATEGORY_OPTIONS}
-          />
-          <button
-            type="button"
-            onClick={onResetDefaults}
-            className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-          >
-            <RotateCcw className="h-3 w-3" />
-            <span>Reset default layout</span>
-          </button>
-        </div>
+            {/* Category Filter */}
+            <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] bg-[var(--bg-canvas)]/55 px-5 py-2.5">
+              <SegmentedControl
+                value={cat}
+                onChange={setCat}
+                variant="primary"
+                options={WIDGET_CATEGORY_OPTIONS}
+              />
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.97 }}
+                onClick={onResetDefaults}
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[var(--bg-surface)] px-2.5 text-[11.5px] text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Reset default layout</span>
+              </motion.button>
+            </div>
 
-        {/* Visual 2-Column Widget Picker Grid */}
-        <div className="flex-1 overflow-y-auto p-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {filtered.map((item) => {
-              const Icon = widgetIcon(item.id, item.accent);
-              const isAdded = activeSet.has(item.id);
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => (isAdded ? onRemove(item.id) : onAdd(item.id))}
-                  className={cn(
-                    "btn-press card-interactive group flex flex-col justify-between rounded-xl border p-3.5 text-left transition-colors",
-                    isAdded
-                      ? "border-[var(--border-strong)] bg-[var(--bg-elevated)]/80"
-                      : "border-[var(--border-hairline)] bg-[var(--bg-canvas)]/65 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]/60"
-                  )}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)]"
-                        style={{ color: item.accent }}
-                      >
-                        <Icon className="h-4 w-4" />
-                      </span>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
-                            {item.title}
-                          </span>
-                          {item.isNew && (
-                            <span className="shrink-0 rounded-full bg-[var(--tone-info)]/14 px-1.5 py-0.25 text-[9.5px] font-medium text-[var(--tone-info)]">
-                              New
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 flex items-center gap-2 text-[10.5px] text-[var(--text-subtle)]">
-                          <span>{item.category}</span>
-                          <span className="font-mono-tech rounded bg-[var(--bg-surface)] px-1 py-0.25 text-[10px]">
-                            {item.defaultW}×{item.defaultH}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <span
+            {/* Visual 2-Column Widget Picker Grid */}
+            <div className="relative z-10 flex-1 overflow-y-auto p-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {filtered.map((item) => {
+                  const Icon = widgetIcon(item.id, item.accent);
+                  const isAdded = activeSet.has(item.id);
+                  return (
+                    <motion.button
+                      key={item.id}
+                      type="button"
+                      whileTap={{ scale: 0.985 }}
+                      onClick={() => (isAdded ? onRemove(item.id) : onAdd(item.id))}
                       className={cn(
-                        "inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium border",
+                        "card-interactive group flex flex-col justify-between rounded-xl border p-3.5 text-left transition-colors",
                         isAdded
-                          ? "border-[var(--tone-success)]/35 bg-[var(--tone-success)]/12 text-[var(--tone-success)]"
-                          : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] group-hover:border-[var(--border-strong)] group-hover:text-[var(--text-primary)]"
+                          ? "border-[var(--border-strong)] bg-[var(--bg-elevated)]/80"
+                          : "border-white/[0.07] bg-[var(--bg-canvas)]/65 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]/60"
                       )}
                     >
-                      {isAdded ? (
-                        <>
-                          <Check className="h-3 w-3" />
-                          <span>Added</span>
-                        </>
-                      ) : (
-                        <>
-                          <Plus className="h-3 w-3" />
-                          <span>Add</span>
-                        </>
-                      )}
-                    </span>
-                  </div>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.07] bg-[var(--bg-surface)]"
+                            style={{ color: item.accent }}
+                          >
+                            <Icon className="h-4 w-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+                                {item.title}
+                              </span>
+                              {item.isNew && (
+                                <span className="shrink-0 rounded-full bg-[var(--tone-info)]/14 px-1.5 py-0.25 text-[9.5px] font-medium text-[var(--tone-info)]">
+                                  New
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-2 text-[10.5px] text-[var(--text-subtle)]">
+                              <span>{item.category}</span>
+                              <span className="font-mono-tech tabular-nums-ui rounded bg-[var(--bg-surface)] px-1 py-0.25 text-[10px]">
+                                {item.defaultW}×{item.defaultH}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
 
-                  <p className="mt-2.5 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-                    {item.description}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-    </div>
+                        <span
+                          className={cn(
+                            "status-pill-subtle h-6 shrink-0 text-[11px]",
+                            isAdded
+                              ? "border-[var(--tone-success)]/35 bg-[var(--tone-success)]/12 text-[var(--tone-success)]"
+                              : "border-white/[0.07] bg-[var(--bg-surface)] text-[var(--text-secondary)] group-hover:border-[var(--border-strong)] group-hover:text-[var(--text-primary)]"
+                          )}
+                        >
+                          {isAdded ? (
+                            <>
+                              <Check className="h-3 w-3" />
+                              <span>Added</span>
+                            </>
+                          ) : (
+                            <>
+                              <Plus className="h-3 w-3" />
+                              <span>Add</span>
+                            </>
+                          )}
+                        </span>
+                      </div>
+
+                      <p className="mt-2.5 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+                        {item.description}
+                      </p>
+                    </motion.button>
+                  );
+                })}
+              </div>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
 
@@ -1116,6 +1141,7 @@ export function StaminaTrackerWidget({
 
   const twoCol = cols >= 4 && entries.length > 1;
   const compact = rows === 1;
+  const narrow = cols <= 2;
 
   return (
     <WidgetFrame
@@ -1126,16 +1152,21 @@ export function StaminaTrackerWidget({
       ditherClassName="opacity-[0.22]"
       actions={
         anyConnected ? (
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.94 }}
             onClick={onRefresh}
             disabled={syncing}
             title="Refresh stamina & notes"
             aria-label="Refresh stamina & notes"
-            className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)] disabled:opacity-40"
           >
-            <RefreshCw className={cn("h-3 w-3", syncing ? "animate-spin" : "")} />
-          </button>
+            {syncing ? (
+              <PixelLoader variant="verifying" size={12} />
+            ) : (
+              <RefreshCw className="h-3 w-3" />
+            )}
+          </motion.button>
         ) : null
       }
     >
@@ -1166,11 +1197,11 @@ export function StaminaTrackerWidget({
       ) : (
         <div
           className={cn(
-            "flex-1 min-h-0 overflow-y-auto pr-0.5",
+            "flex-1 min-h-0 overflow-y-auto pb-0.5 pr-0.5",
             twoCol
-              ? cn("grid grid-cols-2 content-start gap-x-4", compact ? "gap-y-1.5" : "gap-y-2.5")
+              ? cn("grid grid-cols-2 content-start gap-x-4", compact ? "gap-y-1" : "gap-y-2.5")
               : compact
-              ? "space-y-1.5"
+              ? "space-y-1"
               : "space-y-2"
           )}
         >
@@ -1192,18 +1223,15 @@ export function StaminaTrackerWidget({
                       style={{ color: meta.accent }}
                     />
                     <span className="truncate">{meta.shortName}</span>
-                    {showExtras && r.pill && (
+                    {showExtras && !narrow && r.pill && (
                       <span
-                        className="tabular-nums-ui shrink-0 rounded-full px-1.5 py-[1px] text-[9.5px] font-medium"
-                        style={{
-                          backgroundColor: `${meta.accent}1f`,
-                          color: meta.accent,
-                        }}
+                        className="tabular-nums-ui shrink-0 text-[10.5px] font-medium"
+                        style={{ color: meta.accent }}
                       >
                         {r.pill}
                       </span>
                     )}
-                    {showExtras && (
+                    {showExtras && !narrow && (
                       <span
                         className={cn(
                           "tabular-nums-ui text-[10.5px] font-normal truncate",
@@ -1217,14 +1245,17 @@ export function StaminaTrackerWidget({
                     )}
                   </span>
                   <span className="tabular-nums-ui inline-flex shrink-0 items-baseline gap-1.5 text-[11px] text-[var(--text-secondary)]">
-                    <span
-                      className={cn(
+                    <RollingFraction
+                      current={r.cur}
+                      max={r.max}
+                      currentClassName={cn(
                         "font-medium",
-                        isNearCap ? "text-[var(--tone-warning)]" : "text-[var(--text-primary)]"
+                        isNearCap
+                          ? "text-[var(--tone-warning)]"
+                          : "text-[var(--text-primary)]"
                       )}
-                    >
-                      {r.cur}/{r.max}
-                    </span>
+                      maxClassName="text-[var(--text-subtle)]"
+                    />
                     <span
                       className={cn(
                         "text-[10px]",
@@ -1233,7 +1264,13 @@ export function StaminaTrackerWidget({
                           : "text-[var(--text-subtle)]"
                       )}
                     >
-                      {compact && !isFull ? formatEtaShort(r.recoverySec) : eta}
+                      {isFull ? (
+                        eta
+                      ) : (
+                        <RollingCounter
+                          value={compact ? formatEtaShort(r.recoverySec) : eta}
+                        />
+                      )}
                     </span>
                   </span>
                 </div>
@@ -1243,7 +1280,7 @@ export function StaminaTrackerWidget({
                   size="sm"
                   mode="liquid"
                   simpleHeightClass="h-1.5"
-                  className="mt-1.5"
+                  className={compact ? "mt-1" : "mt-1.5"}
                   ariaLabel={`${meta.shortName} stamina ${r.cur} of ${r.max}`}
                 />
               </>
@@ -1254,7 +1291,10 @@ export function StaminaTrackerWidget({
                 key={r.id}
                 type="button"
                 onClick={() => onSelectGame(r.id)}
-                className="row-interactive block w-full rounded-md px-1.5 py-1 text-left"
+                className={cn(
+                  "row-interactive block w-full rounded-md px-1.5 text-left",
+                  compact ? "py-0.5" : "py-1"
+                )}
               >
                 {inner}
               </button>
@@ -1287,6 +1327,7 @@ export interface QuickRoutinesWidgetProps
 
 export function QuickRoutinesWidget({
   cols = 3,
+  rows = 1,
   routines,
   isRunning,
   activeRoutineId,
@@ -1295,6 +1336,7 @@ export function QuickRoutinesWidget({
   onOpenRoutines,
 }: QuickRoutinesWidgetProps) {
   const twoCol = cols >= 4 && routines.length > 1;
+  const compactRow = rows === 1;
 
   return (
     <WidgetFrame
@@ -1332,7 +1374,7 @@ export function QuickRoutinesWidget({
       ) : (
         <div
           className={cn(
-            "flex-1 min-h-0 overflow-y-auto -mx-1.5 px-1.5 pr-1",
+            "flex-1 min-h-0 overflow-y-auto -mx-1.5 px-1.5 pb-0.5 pr-1",
             twoCol
               ? "grid grid-cols-2 content-start gap-x-3"
               : "divide-y divide-[var(--border-subtle)]"
@@ -1368,7 +1410,8 @@ export function QuickRoutinesWidget({
               <div
                 key={r.id}
                 className={cn(
-                  "row-interactive flex items-center justify-between gap-2 rounded-lg px-2 py-2",
+                  "row-interactive flex items-center justify-between gap-2 rounded-lg px-2",
+                  compactRow ? "py-1.5" : "py-2",
                   twoCol ? "border-b border-[var(--border-subtle)]" : ""
                 )}
               >
@@ -1426,8 +1469,9 @@ export function QuickRoutinesWidget({
                       <span>Stop</span>
                     </button>
                   ) : (
-                    <span className="inline-flex h-6 shrink-0 items-center rounded-full bg-[var(--tone-info)]/14 px-2 text-[10.5px] font-medium text-[var(--tone-info)]">
-                      Running
+                    <span className="inline-flex h-6 shrink-0 items-center gap-1.5 px-1 text-[11px] font-medium text-[var(--tone-info)]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-info)]" />
+                      <span>Running</span>
                     </span>
                   )
                 ) : (
@@ -1526,70 +1570,6 @@ function computeResetRemaining(
     weekly: `${wDays}d ${wHours}h`,
     weeklyLocal: `${weeklyUtcDate.toLocaleDateString(undefined, { weekday: "short" })} ${formatLocalClockShort(weeklyUtcDate)}`,
   };
-}
-
-const ROLLING_DIGITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
-
-export function RollingCounter({
-  value,
-  className,
-}: {
-  value: string;
-  className?: string;
-}) {
-  // Split into digit runs and static separators so each digit rolls smoothly in place
-  const tokens = value.match(/\d+|[^\d]+/g) ?? [value];
-
-  return (
-    <span
-      className={cn("tabular-nums-ui inline-flex items-center", className)}
-      aria-label={value}
-    >
-      {tokens.map((token, tIdx) => {
-        if (!/^\d+$/.test(token)) {
-          return (
-            <span
-              key={`sep-${tIdx}`}
-              aria-hidden="true"
-              className="inline-flex h-[24px] items-center leading-[24px] whitespace-pre"
-            >
-              {token}
-            </span>
-          );
-        }
-        const chars = token.split("");
-        return (
-          <span key={`num-${tIdx}`} className="inline-flex items-center">
-            {chars.map((ch, idx) => {
-              const digit = Number(ch);
-              // Key from right within each numeric run so 1h -> 14h rolls ones smoothly
-              const posFromRight = chars.length - 1 - idx;
-              return (
-                <span
-                  key={`${tIdx}-d${posFromRight}`}
-                  aria-hidden="true"
-                  className="rolling-digit-window"
-                >
-                  <span
-                    className="rolling-digit-track"
-                    style={{
-                      transform: `translateY(-${digit * 24}px)`,
-                    }}
-                  >
-                    {ROLLING_DIGITS.map((d) => (
-                      <span key={d} className="rolling-digit-cell">
-                        {d}
-                      </span>
-                    ))}
-                  </span>
-                </span>
-              );
-            })}
-          </span>
-        );
-      })}
-    </span>
-  );
 }
 
 export interface ResetCountdownsWidgetProps
@@ -1707,55 +1687,87 @@ export function ResetCountdownsWidget({
           options={SERVER_REGION_OPTIONS}
         />
       }
-      bodyClassName="justify-between gap-2 overflow-y-auto"
+      bodyClassName="gap-2 overflow-y-auto"
     >
-      {/* Flattened split separated by a quiet hairline — stacks cleanly at 2 cols */}
+      {/* Flattened split separated by a quiet hairline — compacts cleanly at 2x1 */}
       <div
         className={cn(
-          "rounded-lg bg-[var(--bg-sidebar)]/70",
+          "shrink-0 rounded-lg bg-[var(--bg-sidebar)]/70",
           narrow
-            ? "grid grid-cols-1 divide-y divide-[var(--border-hairline)] py-1.5"
+            ? "grid grid-cols-1 divide-y divide-[var(--border-hairline)] py-1"
             : "grid grid-cols-2 divide-x divide-[var(--border-hairline)] py-2.5"
         )}
       >
         <div className={cn(narrow ? "px-3 py-1.5" : "px-3.5")}>
-          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-            <span>Daily reset</span>
-            <span className="font-mono-tech text-[10px] text-[var(--text-subtle)]">
-              04:00
-            </span>
-          </div>
-          <div
-            className={cn(
-              "mt-0.5 font-semibold tracking-[-0.02em] text-[var(--text-primary)]",
-              narrow ? "text-[17px]" : "text-[20px]"
-            )}
-          >
-            <RollingCounter value={daily} />
-          </div>
-          <div className="tabular-nums-ui mt-0.5 text-[10.5px] text-[var(--text-subtle)]">
-            {dailyLocal}
-          </div>
+          {narrow && !showSecondary ? (
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] text-[var(--text-muted)]">Daily reset</div>
+                <div className="tabular-nums-ui text-[10px] text-[var(--text-subtle)]">
+                  {dailyLocal}
+                </div>
+              </div>
+              <div className="text-[16px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                <RollingCounter value={daily} />
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                <span>Daily reset</span>
+                <span className="font-mono-tech text-[10px] text-[var(--text-subtle)]">
+                  04:00
+                </span>
+              </div>
+              <div
+                className={cn(
+                  "mt-0.5 font-semibold tracking-[-0.02em] text-[var(--text-primary)]",
+                  narrow ? "text-[17px]" : "text-[20px]"
+                )}
+              >
+                <RollingCounter value={daily} />
+              </div>
+              <div className="tabular-nums-ui mt-0.5 text-[10.5px] text-[var(--text-subtle)]">
+                {dailyLocal}
+              </div>
+            </>
+          )}
         </div>
 
         <div className={cn(narrow ? "px-3 py-1.5" : "px-3.5")}>
-          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-            <span>Weekly reset</span>
-            <span className="font-mono-tech text-[10px] text-[var(--text-subtle)]">
-              Mon
-            </span>
-          </div>
-          <div
-            className={cn(
-              "mt-0.5 font-semibold tracking-[-0.02em] text-[var(--text-primary)]",
-              narrow ? "text-[17px]" : "text-[20px]"
-            )}
-          >
-            <RollingCounter value={weekly} />
-          </div>
-          <div className="tabular-nums-ui mt-0.5 text-[10.5px] text-[var(--text-subtle)]">
-            {weeklyLocal}
-          </div>
+          {narrow && !showSecondary ? (
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] text-[var(--text-muted)]">Weekly reset</div>
+                <div className="tabular-nums-ui text-[10px] text-[var(--text-subtle)]">
+                  {weeklyLocal}
+                </div>
+              </div>
+              <div className="text-[16px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                <RollingCounter value={weekly} />
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                <span>Weekly reset</span>
+                <span className="font-mono-tech text-[10px] text-[var(--text-subtle)]">
+                  Mon
+                </span>
+              </div>
+              <div
+                className={cn(
+                  "mt-0.5 font-semibold tracking-[-0.02em] text-[var(--text-primary)]",
+                  narrow ? "text-[17px]" : "text-[20px]"
+                )}
+              >
+                <RollingCounter value={weekly} />
+              </div>
+              <div className="tabular-nums-ui mt-0.5 text-[10.5px] text-[var(--text-subtle)]">
+                {weeklyLocal}
+              </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -1805,7 +1817,7 @@ export function ResetCountdownsWidget({
               </span>
               <span className="tabular-nums-ui shrink-0 text-[11px] text-[var(--text-secondary)]">
                 <span className="font-medium text-[var(--text-primary)]">
-                  {formatEtaShort(sec.reset.dailySec)}
+                  <RollingCounter value={formatEtaShort(sec.reset.dailySec)} />
                 </span>
                 <span className="ml-1.5 text-[10px] text-[var(--text-subtle)]">
                   {sec.reset.dailyLocal}
@@ -1816,7 +1828,7 @@ export function ResetCountdownsWidget({
         </div>
       )}
 
-      <div className="truncate text-[10.5px] text-[var(--text-subtle)]">
+      <div className="mt-auto shrink-0 truncate text-[10.5px] text-[var(--text-subtle)]">
         {info.label} — Genshin, Star Rail, ZZZ, Endfield, WuWa
         {activeRegion === "Asia" ? " (NIKKE matches)" : ""}
       </div>
@@ -1937,7 +1949,17 @@ export function TodayProgressWidget({
         gameRuntime?.Morimens?.running)
   );
 
-  const compactGrid = rows === 1 || cols >= 4;
+  const narrow = cols <= 2;
+  const doneCount = items.filter((i) => i.done).length;
+  const gridCols =
+    narrow
+      ? 1
+      : cols >= 5 && items.length >= 5 && rows === 1
+      ? 3
+      : rows === 1 || cols >= 4
+      ? 2
+      : 1;
+  const compactGrid = gridCols > 1;
 
   return (
     <WidgetFrame
@@ -1972,37 +1994,66 @@ export function TodayProgressWidget({
           subtitle="Turn on games in Settings to track daily completion progress."
         />
       ) : (
-        <div className="flex min-h-0 flex-1 items-center gap-3.5">
-          <div className="relative flex h-14 w-14 shrink-0 items-center justify-center">
-            <svg className="h-14 w-14 -rotate-90" viewBox="0 0 48 48">
-              <circle
-                cx="24"
-                cy="24"
-                r="20"
-                fill="none"
-                stroke="var(--bg-sidebar)"
-                strokeWidth="4"
-              />
-              <circle
-                cx="24"
-                cy="24"
-                r="20"
-                fill="none"
-                stroke="var(--tone-success)"
-                strokeWidth="4"
-                strokeLinecap="round"
-                strokeDasharray={`${(pct / 100) * 125.6} 125.6`}
-              />
-            </svg>
-            <span className="tabular-nums-ui absolute text-[12px] font-semibold text-[var(--text-primary)]">
-              {pct}%
-            </span>
-          </div>
-
-          <div className="min-w-0 flex-1 min-h-0 max-h-full overflow-y-auto pr-0.5">
+        <div
+          className={cn(
+            "flex min-h-0 flex-1 items-center",
+            narrow ? "gap-2.5" : "gap-3.5"
+          )}
+        >
+          <div className="flex shrink-0 flex-col items-center justify-center">
             <div
               className={cn(
-                compactGrid ? "grid grid-cols-2 gap-1.5" : "divide-y divide-[var(--border-subtle)]"
+                "relative flex items-center justify-center",
+                narrow ? "h-12 w-12" : "h-14 w-14"
+              )}
+            >
+              <svg
+                className={cn("-rotate-90", narrow ? "h-12 w-12" : "h-14 w-14")}
+                viewBox="0 0 48 48"
+              >
+                <circle
+                  cx="24"
+                  cy="24"
+                  r="20"
+                  fill="none"
+                  stroke="var(--bg-sidebar)"
+                  strokeWidth="4"
+                />
+                <circle
+                  cx="24"
+                  cy="24"
+                  r="20"
+                  fill="none"
+                  stroke="var(--tone-success)"
+                  strokeWidth="4"
+                  strokeLinecap="round"
+                  strokeDasharray={`${(pct / 100) * 125.6} 125.6`}
+                />
+              </svg>
+              <span
+                className={cn(
+                  "tabular-nums-ui absolute font-semibold text-[var(--text-primary)]",
+                  narrow ? "text-[11px]" : "text-[12px]"
+                )}
+              >
+                <RollingValue value={pct} suffix="%" />
+              </span>
+            </div>
+            {rows >= 2 && (
+              <span className="tabular-nums-ui mt-1 text-[10.5px] text-[var(--text-subtle)]">
+                {doneCount}/{items.length} done
+              </span>
+            )}
+          </div>
+
+          <div className="min-w-0 flex-1 min-h-0 max-h-full overflow-y-auto pb-0.5 pr-0.5">
+            <div
+              className={cn(
+                gridCols === 3
+                  ? "grid grid-cols-3 gap-1.5"
+                  : gridCols === 2
+                  ? "grid grid-cols-2 gap-1.5"
+                  : "divide-y divide-[var(--border-subtle)]"
               )}
             >
               {items.map(({ meta, done, check }) => {
@@ -2137,6 +2188,7 @@ export interface BotHealthWidgetProps
 
 export function BotHealthWidget({
   cols = 3,
+  rows = 1,
   scan,
   updates,
   enabledGames,
@@ -2160,7 +2212,10 @@ export function BotHealthWidget({
     );
   }, [updates, bots]);
 
-  const twoCol = cols >= 3 && bots.length > 2;
+  const gridCols =
+    cols >= 5 && bots.length >= 5 ? 3 : cols >= 3 && bots.length > 2 ? 2 : 1;
+  const multiCol = gridCols > 1;
+  const compactRow = rows === 1;
 
   return (
     <WidgetFrame
@@ -2175,9 +2230,10 @@ export function BotHealthWidget({
             type="button"
             onClick={onOpenUpdates}
             title={`Halcyon ${halcyonUpdateAvailable} available`}
-            className="btn-press font-mono-tech inline-flex items-center rounded-full bg-[var(--tone-info)]/14 px-2 py-0.5 text-[10px] font-medium text-[var(--tone-info)] hover:bg-[var(--tone-info)]/22"
+            className="btn-press font-mono-tech inline-flex items-center gap-1.5 text-[10.5px] font-medium text-[var(--tone-info)] hover:brightness-110"
           >
-            Halcyon {halcyonUpdateAvailable}
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-info)]" />
+            <span>Halcyon {halcyonUpdateAvailable}</span>
           </button>
         ) : scan && !scan.runner_script_found ? (
           <button
@@ -2185,9 +2241,10 @@ export function BotHealthWidget({
             onClick={onOpenSettings}
             disabled={!onOpenSettings}
             title="Automation runner script missing — open Paths in Settings"
-            className="btn-press inline-flex items-center rounded-full bg-[var(--tone-warning)]/14 px-2 py-0.5 text-[10px] font-medium text-[var(--tone-warning)] disabled:cursor-default"
+            className="btn-press inline-flex items-center gap-1.5 text-[10.5px] font-medium text-[var(--tone-warning)] disabled:cursor-default"
           >
-            Runner missing
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-warning)]" />
+            <span>Runner missing</span>
           </button>
         ) : null
       }
@@ -2214,8 +2271,10 @@ export function BotHealthWidget({
       ) : (
         <div
           className={cn(
-            "flex-1 min-h-0 overflow-y-auto pr-0.5",
-            twoCol
+            "flex-1 min-h-0 overflow-y-auto pb-0.5 pr-0.5",
+            gridCols === 3
+              ? "grid grid-cols-3 content-start gap-x-3"
+              : gridCols === 2
               ? "grid grid-cols-2 content-start gap-x-3"
               : "divide-y divide-[var(--border-subtle)]"
           )}
@@ -2252,9 +2311,10 @@ export function BotHealthWidget({
                     : `${g.botName} ready`
                 }
                 className={cn(
-                  "flex w-full items-center justify-between gap-2 py-1.5 px-1 text-left text-[11.5px] rounded-md disabled:cursor-default",
+                  "flex w-full items-center justify-between gap-2 px-1 text-left text-[11.5px] rounded-md disabled:cursor-default",
+                  compactRow ? "py-1.5" : "py-2",
                   interactive ? "row-interactive cursor-pointer" : "",
-                  twoCol ? "border-b border-[var(--border-subtle)]" : ""
+                  multiCol ? "border-b border-[var(--border-subtle)]" : ""
                 )}
               >
                 <span className="flex min-w-0 items-center gap-1.5 text-[var(--text-primary)]">
@@ -2361,6 +2421,7 @@ const GAME_TAG_CYCLE: Array<GameId | undefined> = [
 ];
 
 export function QuickNotesWidget({
+  rows = 1,
   items: controlledItems,
   onChangeItems,
 }: QuickNotesWidgetProps = {}) {
@@ -2480,12 +2541,13 @@ export function QuickNotesWidget({
     >
       {items.length === 0 ? (
         <WidgetCalmState
+          compact={rows === 1}
           title="Checklist clear"
           subtitle="Add a farming goal, weekly boss, or pull reminder below."
-          className="py-2"
+          className="py-1.5"
         />
       ) : (
-        <div className="flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto pr-0.5">
+        <div className="flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto pb-0.5 pr-0.5">
           {items.map((item) => {
             const gameMeta = item.game && item.game in GAMES ? GAMES[item.game] : null;
             return (
@@ -2766,8 +2828,9 @@ export function DailyCheckinsWidget({
       ditherClassName={allClaimed ? "opacity-[0.34]" : "opacity-[0.22]"}
       badge={
         autoClaimEnabled ? (
-          <span className="inline-flex items-center rounded-full bg-[var(--bg-sidebar)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
-            Auto-claim on
+          <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[var(--text-subtle)]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-success)]/70" />
+            <span>Auto-claim</span>
           </span>
         ) : null
       }
@@ -2779,15 +2842,19 @@ export function DailyCheckinsWidget({
             onClick={() => void onClaimAll()}
             className="btn-press inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-[var(--btn-primary-bg)] px-2.5 text-[11px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
           >
-            <span>
-              {claimingGame === "All"
-                ? "Claiming..."
-                : `Claim all (${pendingCount})`}
+            <span className="tabular-nums-ui">
+              {claimingGame === "All" ? (
+                "Claiming..."
+              ) : (
+                <>
+                  Claim all (<RollingValue value={pendingCount} />)
+                </>
+              )}
             </span>
           </button>
         ) : allClaimed ? (
-          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-success)]/12 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-success)] shrink-0">
-            <Check className="h-2.5 w-2.5" />
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--tone-success)] shrink-0">
+            <Check className="h-3 w-3" />
             <span>All claimed</span>
           </span>
         ) : (
@@ -2817,56 +2884,209 @@ export function DailyCheckinsWidget({
           }
         />
       ) : allClaimed ? (
-        /* Serene all-claimed streak summary */
-        <div className="flex min-h-0 flex-1 flex-col justify-between gap-2 overflow-y-auto">
-          <div className="surface-strip flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2.5">
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-              {connectedRows.map((row, idx) => (
-                <button
-                  key={row.id}
-                  type="button"
-                  disabled={!onSelectGame}
-                  onClick={() => onSelectGame?.(row.id)}
-                  title={`${row.label} — Day ${row.totalDays}`}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 text-[11.5px] disabled:cursor-default",
-                    onSelectGame ? "hover:text-[var(--text-primary)]" : ""
-                  )}
-                >
-                  {idx > 0 && (
-                    <span
-                      aria-hidden="true"
-                      className="text-[var(--text-subtle)] -ml-1"
+        /* Serene all-claimed streak summary — grounded cleanly beneath header with zero dead void */
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
+          {rows >= 2 ? (
+            <>
+              <div className="surface-strip flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                  {connectedRows.map((row, idx) => (
+                    <button
+                      key={row.id}
+                      type="button"
+                      disabled={!onSelectGame}
+                      onClick={() => onSelectGame?.(row.id)}
+                      title={`${row.label} — Day ${row.totalDays}`}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 text-[11.5px] disabled:cursor-default",
+                        onSelectGame ? "hover:text-[var(--text-primary)]" : ""
+                      )}
                     >
-                      ·
+                      {idx > 0 && (
+                        <span
+                          aria-hidden="true"
+                          className="text-[var(--text-subtle)] -ml-1"
+                        >
+                          ·
+                        </span>
+                      )}
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: row.accent }}
+                      />
+                      <span className="tabular-nums-ui font-medium text-[var(--text-primary)]">
+                        {idx === 0 ? `Day ${row.totalDays}` : `${row.totalDays}`}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <span className="tabular-nums-ui text-[10.5px] text-[var(--text-subtle)]">
+                  Next reset in <RollingCounter value={formatEtaShort(nextResetSec)} />
+                </span>
+              </div>
+
+              <div className="min-h-0 flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto pb-0.5 pr-0.5">
+                {connectedRows.map((row) => (
+                  <button
+                    key={row.id}
+                    type="button"
+                    disabled={!onSelectGame}
+                    onClick={() => onSelectGame?.(row.id)}
+                    className="row-interactive flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-2 text-left text-[11.5px] disabled:cursor-default"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: row.accent }}
+                      />
+                      <span className="truncate font-medium text-[var(--text-secondary)]">
+                        {row.label}
+                      </span>
                     </span>
+                    <span className="tabular-nums-ui inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--tone-success)]">
+                      <Check className="h-3 w-3" />
+                      <span>Day {row.totalDays}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <>
+              <div
+                className={cn(
+                  "grid min-h-0 flex-1 grid-cols-2 gap-1.5",
+                  connectedRows.length > 2 ? "grid-rows-2" : "content-start"
+                )}
+              >
+                {connectedRows.map((row) => (
+                  <button
+                    key={row.id}
+                    type="button"
+                    disabled={!onSelectGame}
+                    onClick={() => onSelectGame?.(row.id)}
+                    title={`${row.label} — Day ${row.totalDays} signed in`}
+                    className={cn(
+                      "flex items-center justify-between gap-1.5 rounded-lg bg-[var(--bg-sidebar)]/70 px-2.5 py-1.5 text-left text-[11.5px] transition-colors disabled:cursor-default",
+                      onSelectGame ? "hover:bg-[var(--bg-elevated)]" : ""
+                    )}
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: row.accent }}
+                      />
+                      <span className="truncate font-medium text-[var(--text-secondary)]">
+                        {row.shortName}
+                      </span>
+                    </span>
+                    <span className="tabular-nums-ui inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-[var(--tone-success)]">
+                      {row.totalDays > 0 && <span>D{row.totalDays}</span>}
+                      <Check className="h-3 w-3" />
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <div className="tabular-nums-ui flex shrink-0 items-center justify-between gap-2 text-[10.5px] text-[var(--text-subtle)]">
+                <span className="truncate">All signed in today</span>
+                <span className="shrink-0">
+                  Reset in <RollingCounter value={formatEtaShort(nextResetSec)} />
+                </span>
+              </div>
+            </>
+          )}
+        </div>
+      ) : rows === 1 ? (
+        /* Crisp 2×2 tile grid anchored directly beneath header + subtle reset footer (zero dead gap) */
+        <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden">
+          <div
+            className={cn(
+              "grid min-h-0 flex-1 grid-cols-2 gap-1.5",
+              connectedRows.length > 2 ? "grid-rows-2" : "content-start"
+            )}
+          >
+            {connectedRows.map((row) => {
+              const busy = claimingGame === row.id || claimingGame === "All";
+              return (
+                <div
+                  key={row.id}
+                  className="flex items-center justify-between gap-1.5 rounded-lg bg-[var(--bg-sidebar)]/70 px-2.5 py-1.5 text-[11.5px]"
+                >
+                  <button
+                    type="button"
+                    disabled={!onSelectGame}
+                    onClick={() => onSelectGame?.(row.id)}
+                    className="flex min-w-0 items-center gap-1.5 text-left disabled:cursor-default"
+                  >
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: row.accent }}
+                    />
+                    <span className="truncate font-medium text-[var(--text-secondary)]">
+                      {row.shortName}
+                    </span>
+                    {cols >= 3 && row.totalDays > 0 && (
+                      <span className="tabular-nums-ui shrink-0 text-[10px] text-[var(--text-subtle)]">
+                        D{row.totalDays}
+                      </span>
+                    )}
+                  </button>
+
+                  {row.signed ? (
+                    <span
+                      title="Signed in"
+                      className="inline-flex shrink-0 items-center text-[var(--tone-success)]"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={anyClaiming || !row.onClaim}
+                      onClick={() => row.onClaim && void row.onClaim()}
+                      className="btn-press inline-flex h-5 shrink-0 items-center rounded bg-[var(--bg-elevated)] px-1.5 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                    >
+                      {busy ? "..." : "Claim"}
+                    </button>
                   )}
-                  <span
-                    className="h-1.5 w-1.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: row.accent }}
-                  />
-                  <span className="tabular-nums-ui font-medium text-[var(--text-primary)]">
-                    {idx === 0 ? `Day ${row.totalDays}` : `${row.totalDays}`}
-                  </span>
-                </button>
-              ))}
-            </div>
-            <span className="tabular-nums-ui text-[10.5px] text-[var(--text-subtle)]">
-              Next reset in {formatEtaShort(nextResetSec)}
+                </div>
+              );
+            })}
+          </div>
+          <div className="tabular-nums-ui flex shrink-0 items-center justify-between gap-2 text-[10.5px] text-[var(--text-subtle)]">
+            <span className="truncate">
+              {connectedRows.length - pendingCount}/{connectedRows.length} claimed today
+            </span>
+            <span className="shrink-0">
+              Reset in <RollingCounter value={formatEtaShort(nextResetSec)} />
             </span>
           </div>
-
-          {rows >= 2 ? (
-            <div className="divide-y divide-[var(--border-subtle)]">
-              {connectedRows.map((row) => (
-                <button
+        </div>
+      ) : (
+        /* Spacious layout at rows >= 2 with grounded summary header */
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
+          <div className="surface-strip tabular-nums-ui flex shrink-0 items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-[11px] text-[var(--text-muted)]">
+            <span>
+              {connectedRows.length - pendingCount}/{connectedRows.length} claimed today
+            </span>
+            <span className="text-[10.5px] text-[var(--text-subtle)]">
+              Reset in <RollingCounter value={formatEtaShort(nextResetSec)} />
+            </span>
+          </div>
+          <div className="flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto pb-0.5 pr-0.5">
+            {connectedRows.map((row) => {
+              const busy = claimingGame === row.id || claimingGame === "All";
+              return (
+                <div
                   key={row.id}
-                  type="button"
-                  disabled={!onSelectGame}
-                  onClick={() => onSelectGame?.(row.id)}
-                  className="row-interactive flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-left text-[11.5px] disabled:cursor-default"
+                  className="flex items-center justify-between gap-2 py-2.5 text-[12px]"
                 >
-                  <span className="flex min-w-0 items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!onSelectGame}
+                    onClick={() => onSelectGame?.(row.id)}
+                    className="flex items-center gap-2 min-w-0 text-left disabled:cursor-default"
+                  >
                     <span
                       className="h-1.5 w-1.5 shrink-0 rounded-full"
                       style={{ backgroundColor: row.accent }}
@@ -2874,118 +3094,32 @@ export function DailyCheckinsWidget({
                     <span className="truncate font-medium text-[var(--text-secondary)]">
                       {row.label}
                     </span>
-                  </span>
-                  <span className="tabular-nums-ui shrink-0 text-[11px] text-[var(--tone-success)]">
-                    Day {row.totalDays}
-                  </span>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="truncate text-[11px] text-[var(--text-subtle)]">
-              {connectedRows.map((r) => r.shortName).join(" · ")} signed in today
-            </div>
-          )}
-        </div>
-      ) : rows === 1 ? (
-        /* Crisp 2×2 compact pill grid at rows === 1 — zero scroll clipping */
-        <div className="grid flex-1 min-h-0 grid-cols-2 content-center gap-1.5">
-          {connectedRows.map((row) => {
-            const busy = claimingGame === row.id || claimingGame === "All";
-            return (
-              <div
-                key={row.id}
-                className="flex items-center justify-between gap-1.5 rounded-lg bg-[var(--bg-sidebar)]/70 px-2.5 py-1.5 text-[11.5px]"
-              >
-                <button
-                  type="button"
-                  disabled={!onSelectGame}
-                  onClick={() => onSelectGame?.(row.id)}
-                  className="flex min-w-0 items-center gap-1.5 text-left disabled:cursor-default"
-                >
-                  <span
-                    className="h-1.5 w-1.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: row.accent }}
-                  />
-                  <span className="truncate font-medium text-[var(--text-secondary)]">
-                    {row.shortName}
-                  </span>
-                  {cols >= 3 && row.totalDays > 0 && (
-                    <span className="tabular-nums-ui shrink-0 text-[10px] text-[var(--text-subtle)]">
-                      D{row.totalDays}
-                    </span>
-                  )}
-                </button>
-
-                {row.signed ? (
-                  <span
-                    title="Signed in"
-                    className="inline-flex shrink-0 items-center text-[var(--tone-success)]"
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={anyClaiming || !row.onClaim}
-                    onClick={() => row.onClaim && void row.onClaim()}
-                    className="btn-press inline-flex h-5 shrink-0 items-center rounded bg-[var(--bg-elevated)] px-1.5 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                  >
-                    {busy ? "..." : "Claim"}
+                    {row.totalDays > 0 && (
+                      <span className="tabular-nums-ui text-[10.5px] text-[var(--text-subtle)] shrink-0">
+                        Day {row.totalDays}
+                      </span>
+                    )}
                   </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        /* Spacious scrollable list at rows >= 2 (no justify-center clipping) */
-        <div className="flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto pr-0.5">
-          {connectedRows.map((row) => {
-            const busy = claimingGame === row.id || claimingGame === "All";
-            return (
-              <div
-                key={row.id}
-                className="flex items-center justify-between gap-2 py-2 text-[12px]"
-              >
-                <button
-                  type="button"
-                  disabled={!onSelectGame}
-                  onClick={() => onSelectGame?.(row.id)}
-                  className="flex items-center gap-2 min-w-0 text-left disabled:cursor-default"
-                >
-                  <span
-                    className="h-1.5 w-1.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: row.accent }}
-                  />
-                  <span className="truncate font-medium text-[var(--text-secondary)]">
-                    {row.label}
-                  </span>
-                  {row.totalDays > 0 && (
-                    <span className="tabular-nums-ui text-[10.5px] text-[var(--text-subtle)] shrink-0">
-                      Day {row.totalDays}
-                    </span>
-                  )}
-                </button>
 
-                {row.signed ? (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-[var(--tone-success)] shrink-0">
-                    <CheckCircle2 className="h-3 w-3" />
-                    <span>Signed in</span>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={anyClaiming || !row.onClaim}
-                    onClick={() => row.onClaim && void row.onClaim()}
-                    className="btn-press inline-flex h-6 shrink-0 items-center rounded-md bg-[var(--bg-elevated)] px-2 text-[11px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                  >
-                    {busy ? "Claiming..." : "Claim"}
-                  </button>
-                )}
-              </div>
-            );
-          })}
+                  {row.signed ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-[var(--tone-success)] shrink-0">
+                      <CheckCircle2 className="h-3 w-3" />
+                      <span>Signed in</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={anyClaiming || !row.onClaim}
+                      onClick={() => row.onClaim && void row.onClaim()}
+                      className="btn-press inline-flex h-6 shrink-0 items-center rounded-md bg-[var(--bg-elevated)] px-2 text-[11px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                    >
+                      {busy ? "Claiming..." : "Claim"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </WidgetFrame>
@@ -3088,6 +3222,7 @@ export interface EndgameTrackerWidgetProps
 
 export function EndgameTrackerWidget({
   cols = 3,
+  rows = 2,
   config,
   endgame,
   arknightsNotes,
@@ -3197,6 +3332,8 @@ export function EndgameTrackerWidget({
 
   const showBar = cols >= 3;
   const twoCol = cols >= 5 && visibleModes.length > 1;
+  const compactRow = rows === 1;
+  const narrow = cols <= 2;
 
   return (
     <WidgetFrame
@@ -3204,8 +3341,13 @@ export function EndgameTrackerWidget({
       icon={<Trophy />}
       badge={
         combinedModes.length > 0 ? (
-          <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-            {clearedCount}/{combinedModes.length} cleared
+          <span className="tabular-nums-ui inline-flex items-baseline gap-1 text-[11px] text-[var(--text-subtle)]">
+            <RollingFraction
+              current={clearedCount}
+              max={combinedModes.length}
+              currentClassName="text-[var(--text-secondary)] font-medium"
+            />
+            <span>cleared</span>
           </span>
         ) : null
       }
@@ -3266,7 +3408,7 @@ export function EndgameTrackerWidget({
       ) : (
         <div
           className={cn(
-            "flex-1 min-h-0 overflow-y-auto pr-0.5",
+            "flex-1 min-h-0 overflow-y-auto pb-0.5 pr-0.5",
             twoCol
               ? "grid grid-cols-2 content-start gap-x-4"
               : "divide-y divide-[var(--border-subtle)]"
@@ -3313,7 +3455,11 @@ export function EndgameTrackerWidget({
                           : "text-[var(--text-subtle)]"
                       )}
                     >
-                      {reset.label}
+                      {reset.label === "—" ? (
+                        reset.label
+                      ) : (
+                        <RollingCounter value={reset.label} />
+                      )}
                     </span>
                   </div>
                 </div>
@@ -3334,7 +3480,8 @@ export function EndgameTrackerWidget({
                   )}
                   <span
                     className={cn(
-                      "tabular-nums-ui text-[11px] font-medium min-w-[60px] text-right",
+                      "tabular-nums-ui text-[11px] font-medium text-right",
+                      narrow ? "min-w-[46px]" : "min-w-[60px]",
                       mode.cleared
                         ? "text-[var(--tone-success)]"
                         : "text-[var(--text-secondary)]"
@@ -3352,7 +3499,8 @@ export function EndgameTrackerWidget({
                 type="button"
                 onClick={() => onSelectGame(mode.game)}
                 className={cn(
-                  "row-interactive flex w-full items-center justify-between gap-2.5 rounded-md px-1.5 py-2 text-left text-[11.5px]",
+                  "row-interactive flex w-full items-center justify-between gap-2.5 rounded-md px-1.5 text-left text-[11.5px]",
+                  compactRow ? "py-1.5" : "py-2",
                   twoCol ? "border-b border-[var(--border-subtle)]" : ""
                 )}
               >
@@ -3362,7 +3510,8 @@ export function EndgameTrackerWidget({
               <div
                 key={mode.id}
                 className={cn(
-                  "flex items-center justify-between gap-2.5 py-2 text-[11.5px]",
+                  "flex items-center justify-between gap-2.5 text-[11.5px]",
+                  compactRow ? "py-1.5" : "py-2",
                   twoCol ? "border-b border-[var(--border-subtle)]" : ""
                 )}
               >

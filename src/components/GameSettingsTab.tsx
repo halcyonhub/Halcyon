@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { RotateCcw, Save, AlertCircle, FileCode2, ChevronDown } from "./icons";
-import { toast } from "sonner";
+import { halcyonToast } from "../lib/halcyonToast";
 import {
   DomainPickerField,
   HalcyonSelect,
@@ -8,6 +9,8 @@ import {
   type SelectOption,
 } from "./HalcyonSelect";
 import { FgoBattlePlanEditor } from "./FgoBattlePlanEditor";
+import { PixelLoader } from "./PixelLoader";
+import { gentleEase } from "../lib/motion";
 import {
   ARKNIGHTS_IS_THEMES,
   ARKNIGHTS_SERVERS,
@@ -219,13 +222,14 @@ function SectionCard({
   void _accent;
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <section className="surface-card rounded-xl">
+    <section className="surface-card overflow-hidden rounded-xl border-white/[0.06]">
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        className="row-interactive flex w-full items-center justify-between gap-2 rounded-xl px-4 py-2.5 text-left"
+        className="row-interactive flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left"
       >
-        <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
+        <h3 className="text-[13px] font-medium tracking-[-0.01em] text-[var(--text-primary)]">
           {title}
         </h3>
         <ChevronDown
@@ -235,11 +239,35 @@ function SectionCard({
           )}
         />
       </button>
-      <div className="collapsible-grid" data-open={open}>
-        <div className="border-t border-[var(--border-hairline)] divide-y divide-[var(--border-subtle)]">
-          {children}
-        </div>
-      </div>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div
+            key="body"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{
+              opacity: 1,
+              height: "auto",
+              transition: {
+                height: { duration: 0.22, ease: gentleEase },
+                opacity: { duration: 0.18, delay: 0.03, ease: gentleEase },
+              },
+            }}
+            exit={{
+              opacity: 0,
+              height: 0,
+              transition: {
+                opacity: { duration: 0.12, ease: "easeOut" },
+                height: { duration: 0.18, ease: gentleEase },
+              },
+            }}
+            className="overflow-hidden"
+          >
+            <div className="border-t border-[var(--border-hairline)] divide-y divide-[var(--border-subtle)]">
+              {children}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </section>
   );
 }
@@ -257,11 +285,12 @@ function CollapsibleSectionCard({
 }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <section className="surface-card rounded-xl">
+    <section className="surface-card overflow-hidden rounded-xl border-white/[0.06]">
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        className="row-interactive flex w-full items-center justify-between gap-3 rounded-xl px-4 py-2.5 text-left"
+        className="row-interactive flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left"
       >
         <div className="flex items-center gap-2 min-w-0">
           <ChevronDown
@@ -270,7 +299,7 @@ function CollapsibleSectionCard({
               open ? "" : "-rotate-90"
             )}
           />
-          <span className="text-[13px] font-medium text-[var(--text-secondary)]">
+          <span className="text-[13px] font-medium tracking-[-0.01em] text-[var(--text-secondary)]">
             {title}
           </span>
           {subtitle && (
@@ -283,11 +312,35 @@ function CollapsibleSectionCard({
           {open ? "Hide" : "Show"}
         </span>
       </button>
-      <div className="collapsible-grid" data-open={open}>
-        <div className="border-t border-[var(--border-hairline)] divide-y divide-[var(--border-subtle)]">
-          {children}
-        </div>
-      </div>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div
+            key="body"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{
+              opacity: 1,
+              height: "auto",
+              transition: {
+                height: { duration: 0.22, ease: gentleEase },
+                opacity: { duration: 0.18, delay: 0.03, ease: gentleEase },
+              },
+            }}
+            exit={{
+              opacity: 0,
+              height: 0,
+              transition: {
+                opacity: { duration: 0.12, ease: "easeOut" },
+                height: { duration: 0.18, ease: gentleEase },
+              },
+            }}
+            className="overflow-hidden"
+          >
+            <div className="border-t border-[var(--border-hairline)] divide-y divide-[var(--border-subtle)]">
+              {children}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </section>
   );
 }
@@ -346,13 +399,18 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
     try {
       await saveBotConfig(gameId, draft);
       setOriginal(draft);
-      toast.success(`Saved ${meta.botName} configuration`);
+      halcyonToast.success(`${meta.botName} config saved`, {
+        category: "Config",
+        description: `Updated automation settings for ${meta.name}.`,
+      });
     } catch (err) {
-      toast.error(
-        typeof err === "string"
-          ? err
-          : `Could not save ${meta.botName} configuration`
-      );
+      halcyonToast.error(`Could not save ${meta.botName} config`, {
+        category: "Config",
+        description:
+          typeof err === "string" && err.trim()
+            ? err
+            : `Failed to write ${meta.botName} configuration to disk.`,
+      });
     } finally {
       setSaving(false);
     }
@@ -394,39 +452,45 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
       {/* Config path + Save/Reset bar */}
       <div
         className={cn(
-          "flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 transition-colors duration-150",
+          "surface-dot-grid flex flex-wrap items-center justify-between gap-3 overflow-hidden rounded-xl border px-4 py-3 shadow-[inset_0_1px_0_var(--surface-highlight)] transition-colors duration-150",
           dirty
-            ? "border-[var(--border-strong)] bg-[var(--bg-elevated)]"
-            : "border-[var(--border-hairline)] bg-[var(--bg-surface)]"
+            ? "border-white/[0.11] bg-[var(--bg-elevated)]"
+            : "border-white/[0.06] bg-[var(--bg-surface)]"
         )}
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="relative z-10 flex items-center gap-2 min-w-0">
           <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
           <span className="font-mono-tech text-[11.5px] text-[var(--text-muted)] truncate">
             {configPath}
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="relative z-10 flex items-center gap-2 shrink-0">
           {dirty && (
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.97 }}
               onClick={() => setDraft(original)}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[var(--bg-surface)] px-3 text-[12px] text-[var(--text-secondary)] transition-colors duration-150 hover:border-white/[0.14] hover:text-[var(--text-primary)]"
             >
               <RotateCcw className="h-3 w-3" />
               <span>Reset</span>
-            </button>
+            </motion.button>
           )}
-          <button
+          <motion.button
             type="button"
             disabled={!dirty || saving}
+            whileTap={dirty && !saving ? { scale: 0.97 } : undefined}
             onClick={handleSave}
-            className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+            className="btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors duration-150 hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
           >
-            <Save className="h-3 w-3" />
+            {saving ? (
+              <PixelLoader variant="configuring" size={12} />
+            ) : (
+              <Save className="h-3 w-3" />
+            )}
             <span>{saving ? "Saving..." : dirty ? "Save changes" : "Saved"}</span>
-          </button>
+          </motion.button>
         </div>
       </div>
 

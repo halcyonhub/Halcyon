@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { AnimatePresence, motion } from "motion/react";
 import { Check, Layers, Plus, Search, X } from "../icons";
 import { DitherTexture } from "../DitherTexture";
 import { SegmentedControl } from "../SegmentedControl";
+import { gentleEase, snappySpring } from "../../lib/motion";
 import { GAMES, SIDEBAR_GAME_ASCII, cn, type GameId } from "../../lib/utils";
 
 export interface WidgetPickerCatalogItem {
@@ -800,7 +802,7 @@ export function WidgetPickerModal({
     }
   };
 
-  if (!open) return null;
+  if (typeof document === "undefined") return null;
 
   const renderWidgetCard = (item: WidgetPickerCatalogItem) => {
     const isAdded = activeWidgetIds.has(item.id);
@@ -815,29 +817,29 @@ export function WidgetPickerModal({
         disabled={isAdded}
         onClick={() => handleSelectWidget(item.id)}
         className={cn(
-          "group flex flex-col justify-between gap-2.5 rounded-xl border p-3 text-left transition-colors",
+          "group flex flex-col justify-between gap-2.5 overflow-hidden rounded-xl border p-3 text-left transition-colors duration-150",
           isAdded
             ? "cursor-default border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45 opacity-75"
-            : "btn-press card-interactive cursor-pointer border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
+            : "btn-press card-interactive surface-dot-grid cursor-pointer border-white/[0.06] bg-[var(--bg-surface)]/85 shadow-[inset_0_1px_0_var(--surface-highlight)] hover:border-white/[0.11] hover:bg-[var(--bg-elevated)]"
         )}
       >
         {/* Top row: icon + title + New dot + Add/Added pill */}
-        <div className="flex items-start justify-between gap-2.5">
+        <div className="relative z-10 flex items-start justify-between gap-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <span
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-icon-well)]"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.06] bg-[var(--bg-icon-well)]"
               style={{ color: item.accent }}
             >
               {renderIcon(item.id, item.accent)}
             </span>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                <span className="truncate text-[13px] font-medium tracking-[-0.01em] text-[var(--text-primary)]">
                   {item.title}
                 </span>
                 {item.isNew && (
                   <span
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--tone-info)]/12 px-1.5 py-[1px] text-[9.5px] font-medium text-[var(--tone-info)]"
+                    className="status-pill-subtle shrink-0 bg-[var(--tone-info)]/10 text-[9.5px] text-[var(--tone-info)]"
                     title="New widget"
                   >
                     <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-info)]" />
@@ -845,7 +847,7 @@ export function WidgetPickerModal({
                   </span>
                 )}
                 {isEnabledGame && activeTab === "Game Cards" && (
-                  <span className="shrink-0 rounded-full bg-[var(--bg-elevated)] px-1.5 py-[1px] text-[9.5px] text-[var(--text-muted)]">
+                  <span className="shrink-0 rounded-full border border-white/[0.06] bg-[var(--bg-elevated)] px-1.5 py-[1px] text-[9.5px] text-[var(--text-muted)]">
                     Enabled
                   </span>
                 )}
@@ -858,10 +860,10 @@ export function WidgetPickerModal({
 
           <span
             className={cn(
-              "inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors",
+              "inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors duration-150",
               isAdded
                 ? "border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 text-[var(--text-subtle)]"
-                : "border-[var(--border-hairline)] bg-[var(--bg-canvas)]/80 text-[var(--text-secondary)] group-hover:border-[var(--border-strong)] group-hover:text-[var(--text-primary)]"
+                : "border-white/[0.07] bg-[var(--bg-canvas)]/80 text-[var(--text-secondary)] group-hover:border-white/[0.14] group-hover:text-[var(--text-primary)]"
             )}
           >
             {isAdded ? (
@@ -879,10 +881,12 @@ export function WidgetPickerModal({
         </div>
 
         {/* Schematic micro-preview */}
-        <WidgetSchematicPreview id={item.id} accent={item.accent} />
+        <div className="relative z-10">
+          <WidgetSchematicPreview id={item.id} accent={item.accent} />
+        </div>
 
         {/* Footer row: 6-col footprint mini-diagram + readiness pill */}
-        <div className="flex items-center justify-between gap-2 pt-0.5">
+        <div className="relative z-10 flex items-center justify-between gap-2 pt-0.5">
           <FootprintMiniGrid
             w={item.defaultW}
             h={item.defaultH}
@@ -891,7 +895,7 @@ export function WidgetPickerModal({
           {readiness ? (
             <span
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-full px-2 py-[2px] text-[10.5px] font-medium",
+                "status-pill-subtle text-[10.5px]",
                 readiness.ready
                   ? "bg-[var(--tone-success)]/10 text-[var(--tone-success)]"
                   : "bg-[var(--tone-warning)]/10 text-[var(--tone-warning)]"
@@ -918,17 +922,33 @@ export function WidgetPickerModal({
   };
 
   return createPortal(
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-[65] flex items-center justify-center bg-black/55 p-4"
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Add widgets to Overview"
-        onClick={(e) => e.stopPropagation()}
-        className="animate-modal-enter surface-card relative flex max-h-[min(680px,calc(100vh-32px))] w-full max-w-[880px] flex-col overflow-hidden rounded-2xl bg-[var(--bg-sidebar)] shadow-[var(--shadow-modal)]"
-      >
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16, ease: gentleEase }}
+          onClick={onClose}
+          className="fixed inset-0 z-[65] flex items-center justify-center bg-black/58 p-4"
+        >
+          <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Add widgets to Overview"
+            initial={{ opacity: 0, scale: 0.96, y: 6 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{
+              opacity: 0,
+              scale: 0.97,
+              y: 4,
+              transition: { duration: 0.13, ease: "easeOut" },
+            }}
+            transition={snappySpring}
+            style={{ transformOrigin: "center" }}
+            onClick={(e) => e.stopPropagation()}
+            className="surface-card relative flex max-h-[min(680px,calc(100vh-32px))] w-full max-w-[880px] flex-col overflow-hidden rounded-2xl border-white/[0.08] bg-[var(--bg-sidebar)] shadow-[var(--shadow-modal)]"
+          >
         <DitherTexture
           variant="sidebar"
           className="pointer-events-none absolute inset-x-0 bottom-0 h-28 w-full opacity-60"
@@ -1220,8 +1240,10 @@ export function WidgetPickerModal({
             );
           })()}
         </div>
-      </div>
-    </div>,
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>,
     document.body
   );
 }

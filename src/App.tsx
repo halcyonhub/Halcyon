@@ -1,4 +1,5 @@
-import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
   LayoutGrid,
   Workflow,
@@ -19,6 +20,7 @@ import {
 import { Toaster, toast } from "sonner";
 import { Titlebar } from "./components/Titlebar";
 import { HalcyonLogo } from "./components/HalcyonLogo";
+import { GameEnergyIcon } from "./components/GameEnergyIcon";
 import {
   WIDGET_CATALOG,
   gameIdToWidgetId,
@@ -28,9 +30,7 @@ import {
 } from "./components/OverviewWidgets";
 import {
   DEFAULT_OVERVIEW_WIDGETS,
-  GameDetailView,
   OverviewView,
-  SettingsView,
   type OverviewWidgetInstance,
 } from "./components/HubViews";
 import {
@@ -38,15 +38,15 @@ import {
   normalizeGridLayout,
 } from "./lib/overviewGrid";
 import { GlobalContextMenu } from "./components/ContextMenu";
-import {
-  NotificationTray,
-  type AppNotification,
-  type NotificationKind,
+import type {
+  AppNotification,
+  NotificationKind,
 } from "./components/NotificationTray";
 import {
   DEFAULT_APP_PREFERENCES,
   VisualPrefsContext,
   resolveVisualPrefs,
+  useVisualPrefs,
   type AppPreferences,
   type WindowSizePreset,
 } from "./lib/preferences";
@@ -70,76 +70,498 @@ import {
 } from "./lib/shortcuts";
 import type { CommandPage } from "./components/CommandPalette";
 import type { LightboxItem } from "./components/ImageLightbox";
-import { ThinkingOrb } from "./components/ThinkingOrb";
+import { PixelLoader } from "./components/PixelLoader";
+import { captionEase, gentleEase } from "./lib/motion";
 import { DitherTexture, SidebarPillDither } from "./components/DitherTexture";
-import { GameHoverCard, type HoveredSidebarGame } from "./components/GameHoverCard";
+import type { HoveredSidebarGame } from "./components/GameHoverCard";
 import { TooltipLayer } from "./components/TooltipLayer";
 import { runTrackedActivity } from "./lib/activityToast";
+import { halcyonToast, installSonnerBridge } from "./lib/halcyonToast";
+import { useBackgroundDownloads } from "./lib/backgroundDownloads";
+import type { OnboardingCompletePayload } from "./components/Onboarding";
 
+const SIDEBAR_PILL_SPRING = {
+  type: "spring",
+  stiffness: 460,
+  damping: 35,
+  mass: 0.68,
+} as const;
+
+const NOOP = () => {};
+
+const preloadGameDetailView = () => import("./components/GameDetailView");
+const loadNotificationTray = () => import("./components/NotificationTray");
+const loadOnboarding = () => import("./components/Onboarding");
+const loadInstallerViews = () => import("./components/InstallerViews");
+const loadRoutinesView = () => import("./components/RoutinesView");
+const preloadSettingsView = () => import("./components/SettingsView");
+const loadSystemViews = () => import("./components/SystemViews");
+const loadComingSoonView = () => import("./components/ComingSoonView");
+const loadCommandPalette = () => import("./components/CommandPalette");
+const loadLogViewerModal = () => import("./components/LogViewerModal");
+const loadImageLightbox = () => import("./components/ImageLightbox");
+const loadPowerCountdownModal = () => import("./components/PowerCountdownModal");
+const loadShortcutsModal = () => import("./components/ShortcutsModal");
+const loadLiveRunDrawer = () => import("./components/LiveRunDrawer");
+const loadGameHoverCard = () => import("./components/GameHoverCard");
+
+const prefetchedChunks = new WeakSet<() => Promise<unknown>>();
+function prefetchChunk(loader: () => Promise<unknown>) {
+  if (prefetchedChunks.has(loader)) return;
+  prefetchedChunks.add(loader);
+  loader().catch(() => {
+    prefetchedChunks.delete(loader);
+  });
+}
+
+const GameDetailView = lazy(() =>
+  preloadGameDetailView().then((m) => ({ default: m.GameDetailView }))
+);
+const NotificationTray = lazy(() =>
+  loadNotificationTray().then((m) => ({ default: m.NotificationTray }))
+);
 const Onboarding = lazy(() =>
-  import("./components/Onboarding").then((m) => ({ default: m.Onboarding }))
+  loadOnboarding().then((m) => ({ default: m.Onboarding }))
 );
 const UninstallHalcyonView = lazy(() =>
-  import("./components/InstallerViews").then((m) => ({
+  loadInstallerViews().then((m) => ({
     default: m.UninstallHalcyonView,
   }))
 );
 const UpdateInstallerView = lazy(() =>
-  import("./components/InstallerViews").then((m) => ({
+  loadInstallerViews().then((m) => ({
     default: m.UpdateInstallerView,
   }))
 );
 const RoutinesView = lazy(() =>
-  import("./components/RoutinesView").then((m) => ({ default: m.RoutinesView }))
+  loadRoutinesView().then((m) => ({ default: m.RoutinesView }))
+);
+const SettingsView = lazy(() =>
+  preloadSettingsView().then((m) => ({ default: m.SettingsView }))
 );
 const HistoryView = lazy(() =>
-  import("./components/SystemViews").then((m) => ({ default: m.HistoryView }))
+  loadSystemViews().then((m) => ({ default: m.HistoryView }))
 );
 const UpdatesView = lazy(() =>
-  import("./components/SystemViews").then((m) => ({ default: m.UpdatesView }))
+  loadSystemViews().then((m) => ({ default: m.UpdatesView }))
 );
 const ComingSoonView = lazy(() =>
-  import("./components/ComingSoonView").then((m) => ({
+  loadComingSoonView().then((m) => ({
     default: m.ComingSoonView,
   }))
 );
 const CommandPalette = lazy(() =>
-  import("./components/CommandPalette").then((m) => ({
+  loadCommandPalette().then((m) => ({
     default: m.CommandPalette,
   }))
 );
 const LogViewerModal = lazy(() =>
-  import("./components/LogViewerModal").then((m) => ({
+  loadLogViewerModal().then((m) => ({
     default: m.LogViewerModal,
   }))
 );
 const ImageLightbox = lazy(() =>
-  import("./components/ImageLightbox").then((m) => ({
+  loadImageLightbox().then((m) => ({
     default: m.ImageLightbox,
   }))
 );
 const PowerCountdownModal = lazy(() =>
-  import("./components/PowerCountdownModal").then((m) => ({
+  loadPowerCountdownModal().then((m) => ({
     default: m.PowerCountdownModal,
   }))
 );
 const ShortcutsModal = lazy(() =>
-  import("./components/ShortcutsModal").then((m) => ({
+  loadShortcutsModal().then((m) => ({
     default: m.ShortcutsModal,
   }))
 );
 const LiveRunDrawer = lazy(() =>
-  import("./components/LiveRunDrawer").then((m) => ({
+  loadLiveRunDrawer().then((m) => ({
     default: m.LiveRunDrawer,
   }))
 );
+const GameHoverCard = lazy(() =>
+  loadGameHoverCard().then((m) => ({
+    default: m.GameHoverCard,
+  }))
+);
 
-function ViewLoadingFallback() {
+/**
+ * Isolated Titlebar leaf that subscribes to live background download progress
+ * so high-frequency download ticks never re-render the root <App /> tree.
+ */
+const AppTitlebar = memo(function AppTitlebar(
+  props: Omit<ComponentProps<typeof Titlebar>, "activeDownloadCount">
+) {
+  const { activeCount } = useBackgroundDownloads();
+  return <Titlebar {...props} activeDownloadCount={activeCount} />;
+});
+
+type ViewLoadingVariant =
+  | "settings"
+  | "routines"
+  | "history"
+  | "updates"
+  | "game"
+  | "default";
+
+function ViewLoadingFallback({
+  variant = "default",
+}: {
+  variant?: ViewLoadingVariant;
+}) {
+  if (variant === "settings") {
+    return (
+      <div
+        aria-hidden="true"
+        className="flex flex-1 min-h-0 overflow-hidden bg-[var(--bg-canvas)]"
+      >
+        {/* Left Settings Category Rail */}
+        <aside className="hidden sm:flex w-[228px] shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/55">
+          <div className="px-3.5 pt-4 pb-3 space-y-2.5 border-b border-white/[0.06]">
+            <div className="skeleton-box h-4 w-16 rounded" />
+            <div className="skeleton-box h-8 w-full rounded-lg" />
+          </div>
+          <div className="flex-1 px-2.5 py-3 space-y-5">
+            {[3, 3, 2].map((count, groupIdx) => (
+              <div key={groupIdx} className="space-y-1.5">
+                <div className="mx-2.5 skeleton-box h-2.5 w-16 rounded" />
+                {Array.from({ length: count }).map((_, itemIdx) => (
+                  <div
+                    key={itemIdx}
+                    className="flex items-center gap-2.5 px-2.5 py-1.5"
+                  >
+                    <div className="skeleton-box h-3.5 w-3.5 rounded" />
+                    <div className="skeleton-box h-3 w-24 rounded" />
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </aside>
+
+        {/* Right Settings Pane */}
+        <div className="flex-1 min-w-0 overflow-y-auto px-7 py-6">
+          <div className="max-w-[760px] space-y-5 pb-10">
+            {/* Page title + subtitle */}
+            <div className="border-b border-white/[0.06] pb-4 space-y-2">
+              <div className="skeleton-box h-6 w-36 rounded-md" />
+              <div className="skeleton-box h-3.5 w-72 max-w-full rounded" />
+            </div>
+
+            {/* Segmented category / quick control strip */}
+            <div className="surface-card rounded-2xl border border-white/[0.07] px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1.5 min-w-0 flex-1">
+                <div className="skeleton-box h-3.5 w-28 rounded" />
+                <div className="skeleton-box h-3 w-64 max-w-full rounded" />
+              </div>
+              <div className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] p-1 ring-1 ring-white/[0.05]">
+                <div className="skeleton-box h-6 w-24 rounded-md" />
+                <div className="skeleton-box h-6 w-24 rounded-md" />
+              </div>
+            </div>
+
+            {/* 2 stacked hairline setting groups */}
+            {[3, 4].map((rows, groupIdx) => (
+              <div
+                key={groupIdx}
+                className="surface-card overflow-hidden rounded-2xl border border-white/[0.07] divide-y divide-white/[0.06]"
+              >
+                <div className="px-5 py-4 space-y-1.5">
+                  <div className="skeleton-box h-4 w-40 rounded" />
+                  <div className="skeleton-box h-3 w-64 max-w-full rounded" />
+                </div>
+                {Array.from({ length: rows }).map((_, rowIdx) => (
+                  <div
+                    key={rowIdx}
+                    className="flex items-center justify-between gap-4 px-5 py-4"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="skeleton-box h-3.5 w-44 rounded" />
+                      <div className="skeleton-box h-2.5 w-72 max-w-full rounded" />
+                    </div>
+                    <div className="skeleton-box h-5 w-9 shrink-0 rounded-full" />
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (variant === "routines") {
+    return (
+      <div
+        aria-hidden="true"
+        className="flex flex-1 min-h-0 flex-col overflow-hidden bg-[var(--bg-canvas)]"
+      >
+        {/* Top Routines Header Bar */}
+        <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-2.5">
+          <div className="flex items-center gap-2.5">
+            <div className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] p-1 ring-1 ring-white/[0.05]">
+              <div className="skeleton-box h-6 w-16 rounded-md" />
+              <div className="skeleton-box h-6 w-18 rounded-md" />
+            </div>
+            <div className="skeleton-box h-8 w-52 rounded-xl" />
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="skeleton-box h-8 w-20 rounded-lg" />
+            <div className="skeleton-box h-8 w-24 rounded-lg" />
+          </div>
+        </div>
+
+        {/* Left Routine Sidebar List + Right Visual Canvas Frame */}
+        <div className="flex flex-1 min-h-0 overflow-hidden">
+          <aside className="hidden md:flex w-[228px] shrink-0 flex-col border-r border-white/[0.06] bg-[var(--bg-sidebar)]/55 p-3 space-y-2.5">
+            <div className="flex items-center justify-between px-1">
+              <div className="skeleton-box h-3 w-20 rounded" />
+              <div className="skeleton-box h-6 w-6 rounded-md" />
+            </div>
+            <div className="space-y-1.5">
+              {[0, 1, 2, 3].map((i) => (
+                <div
+                  key={i}
+                  className="surface-card rounded-xl border border-white/[0.06] px-3 py-2.5 space-y-1.5"
+                >
+                  <div className="flex items-center gap-2">
+                    <div className="skeleton-box h-5 w-5 rounded-md shrink-0" />
+                    <div className="skeleton-box h-3.5 w-28 rounded" />
+                  </div>
+                  <div className="skeleton-box h-2.5 w-20 rounded" />
+                </div>
+              ))}
+            </div>
+          </aside>
+
+          {/* Visual Canvas Frame */}
+          <div className="flex-1 min-w-0 p-4">
+            <div className="surface-card surface-dot-grid relative flex h-full w-full items-center justify-center rounded-2xl border border-white/[0.07] p-6">
+              <div className="flex flex-wrap items-center justify-center gap-5">
+                {[0, 1, 2].map((nodeIdx) => (
+                  <div key={nodeIdx} className="flex items-center gap-5">
+                    <div className="surface-card w-[188px] rounded-2xl border border-white/[0.08] p-3.5 space-y-2.5">
+                      <div className="flex items-center gap-2">
+                        <div className="skeleton-box h-6 w-6 rounded-lg shrink-0" />
+                        <div className="skeleton-box h-3.5 w-24 rounded" />
+                      </div>
+                      <div className="skeleton-box h-2.5 w-32 rounded" />
+                    </div>
+                    {nodeIdx < 2 && (
+                      <div className="hidden sm:block h-[2px] w-8 rounded-full bg-white/[0.08]" />
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (variant === "history") {
+    return (
+      <div
+        aria-hidden="true"
+        className="flex-1 overflow-y-auto bg-[var(--bg-canvas)] px-7 py-6"
+      >
+        {/* Header */}
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-2">
+            <div className="skeleton-box h-6 w-28 rounded-md" />
+            <div className="skeleton-box h-3.5 w-80 max-w-full rounded" />
+          </div>
+          <div className="flex items-center gap-2.5">
+            <div className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] p-1 ring-1 ring-white/[0.05]">
+              <div className="skeleton-box h-6 w-20 rounded-md" />
+              <div className="skeleton-box h-6 w-24 rounded-md" />
+            </div>
+            <div className="skeleton-box h-8 w-20 rounded-lg" />
+          </div>
+        </div>
+
+        {/* Summary KPI Strip */}
+        <div className="mt-4 surface-card overflow-hidden rounded-2xl border border-white/[0.07] grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.06]">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="px-4 py-3.5 space-y-2">
+              <div className="skeleton-box h-2.5 w-20 rounded" />
+              <div className="skeleton-box h-5 w-16 rounded" />
+            </div>
+          ))}
+        </div>
+
+        {/* Filter bar */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="skeleton-box h-8 w-72 max-w-full rounded-lg" />
+          <div className="flex items-center gap-1.5">
+            <div className="skeleton-box h-7 w-14 rounded-lg" />
+            <div className="skeleton-box h-7 w-18 rounded-lg" />
+            <div className="skeleton-box h-7 w-16 rounded-lg" />
+          </div>
+        </div>
+
+        {/* Hairline run log rows */}
+        <div className="mt-4 surface-card overflow-hidden rounded-2xl border border-white/[0.07] divide-y divide-white/[0.06]">
+          {[0, 1, 2, 3, 4].map((row) => (
+            <div
+              key={row}
+              className="flex items-center justify-between gap-4 px-5 py-3.5"
+            >
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <div className="skeleton-box h-4 w-4 rounded-full shrink-0" />
+                <div className="space-y-1.5 min-w-0 flex-1">
+                  <div className="skeleton-box h-3.5 w-44 rounded" />
+                  <div className="skeleton-box h-2.5 w-60 max-w-full rounded" />
+                </div>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <div className="skeleton-box h-3 w-16 rounded" />
+                <div className="skeleton-box h-7 w-16 rounded-lg" />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (variant === "updates") {
+    return (
+      <div
+        aria-hidden="true"
+        className="flex-1 overflow-y-auto bg-[var(--bg-canvas)] px-7 py-6"
+      >
+        <div className="max-w-[740px] space-y-5">
+          {/* Header */}
+          <div className="flex items-start justify-between gap-4">
+            <div className="space-y-2">
+              <div className="skeleton-box h-6 w-28 rounded-md" />
+              <div className="skeleton-box h-3.5 w-80 max-w-full rounded" />
+            </div>
+            <div className="skeleton-box h-8 w-32 rounded-lg shrink-0" />
+          </div>
+
+          {/* Halcyon App Release Banner */}
+          <div className="surface-card rounded-2xl border border-white/[0.07] px-5 py-4 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="skeleton-box h-9 w-9 rounded-xl shrink-0" />
+              <div className="space-y-1.5 min-w-0 flex-1">
+                <div className="skeleton-box h-4 w-36 rounded" />
+                <div className="skeleton-box h-3 w-56 max-w-full rounded" />
+              </div>
+            </div>
+            <div className="skeleton-box h-7 w-24 rounded-lg shrink-0" />
+          </div>
+
+          {/* Bot / Game Version Matrix Rows */}
+          <div className="surface-card overflow-hidden rounded-2xl border border-white/[0.07] divide-y divide-white/[0.06]">
+            {[0, 1, 2, 3, 4].map((row) => (
+              <div
+                key={row}
+                className="flex items-center justify-between gap-4 px-5 py-3.5"
+              >
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div className="skeleton-box h-4 w-4 rounded shrink-0" />
+                  <div className="space-y-1.5 min-w-0 flex-1">
+                    <div className="skeleton-box h-3.5 w-40 rounded" />
+                    <div className="skeleton-box h-2.5 w-52 max-w-full rounded" />
+                  </div>
+                </div>
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <div className="skeleton-box h-5 w-16 rounded-md" />
+                  <div className="skeleton-box h-7 w-20 rounded-lg" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (variant === "game") {
+    return (
+      <div
+        aria-hidden="true"
+        className="flex-1 overflow-y-auto bg-[var(--bg-canvas)] px-7 py-6"
+      >
+        {/* Game Hero Banner (h-[196px] rounded-2xl) */}
+        <div className="surface-card-lifted flex h-[196px] flex-col justify-between overflow-hidden rounded-2xl border border-white/[0.07] px-7 py-6">
+          <div className="space-y-2.5">
+            <div className="skeleton-box h-3 w-28 rounded" />
+            <div className="skeleton-box h-7 w-56 rounded-md" />
+          </div>
+          <div className="flex items-center gap-2.5">
+            <div className="skeleton-box h-9 w-28 rounded-lg" />
+            <div className="skeleton-box h-9 w-24 rounded-lg" />
+            <div className="skeleton-box h-9 w-20 rounded-lg" />
+          </div>
+          <div className="flex items-center gap-6">
+            {[0, 1, 2].map((m) => (
+              <div key={m} className="space-y-1">
+                <div className="skeleton-box h-2.5 w-14 rounded" />
+                <div className="skeleton-box h-3.5 w-16 rounded" />
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Tab Strip */}
+        <div className="mt-5 flex items-center justify-between gap-3 border-b border-white/[0.06] pb-3">
+          <div className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] p-1 ring-1 ring-white/[0.05]">
+            <div className="skeleton-box h-6 w-20 rounded-md" />
+            <div className="skeleton-box h-6 w-16 rounded-md" />
+            <div className="skeleton-box h-6 w-16 rounded-md" />
+            <div className="skeleton-box h-6 w-16 rounded-md" />
+          </div>
+          <div className="skeleton-box h-7 w-20 rounded-lg" />
+        </div>
+
+        {/* 2-Column Telemetry Card */}
+        <div className="mt-4 surface-card overflow-hidden rounded-2xl border border-white/[0.07] grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-white/[0.06]">
+          <div className="lg:col-span-5 px-5 py-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="skeleton-box h-3.5 w-28 rounded" />
+              <div className="skeleton-box h-3 w-16 rounded" />
+            </div>
+            <div className="skeleton-box h-7 w-32 rounded-md" />
+            <div className="skeleton-box h-2 w-full rounded-full" />
+          </div>
+          <div className="lg:col-span-7 divide-y divide-white/[0.06]">
+            {[0, 1, 2].map((row) => (
+              <div
+                key={row}
+                className="flex items-center justify-between gap-4 px-5 py-3.5"
+              >
+                <div className="skeleton-box h-3.5 w-32 rounded" />
+                <div className="skeleton-box h-3.5 w-24 rounded" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="flex flex-1 min-h-0 items-center justify-center bg-[var(--bg-canvas)]">
-      <div className="flex items-center gap-2.5 text-[12.5px] text-[var(--text-subtle)]">
-        <ThinkingOrb variant="braille" color="#9e9890" size="sm" />
-        <span>Loading view...</span>
+    <div
+      aria-hidden="true"
+      className="flex flex-1 min-h-0 items-center justify-center bg-[var(--bg-canvas)] px-7 py-6"
+    >
+      <div className="surface-card w-full max-w-[460px] overflow-hidden rounded-2xl border border-white/[0.07] divide-y divide-white/[0.06]">
+        <div className="flex items-center justify-between gap-3 px-5 py-4">
+          <div className="space-y-1.5 min-w-0 flex-1">
+            <div className="skeleton-box h-4 w-36 rounded" />
+            <div className="skeleton-box h-3 w-56 max-w-full rounded" />
+          </div>
+          <PixelLoader variant="thinking" color="#9e9890" size={14} />
+        </div>
+        <div className="px-5 py-4 space-y-2.5">
+          <div className="skeleton-box h-3 w-full rounded" />
+          <div className="skeleton-box h-3 w-4/5 rounded" />
+        </div>
       </div>
     </div>
   );
@@ -642,6 +1064,8 @@ const AppSidebar = memo(function AppSidebar({
   onCleanup,
   onToggleGroup,
 }: AppSidebarProps) {
+  const { enableAnimations, showSidebarHoverCards, showSidebarMotifArt } =
+    useVisualPrefs();
   const [hoveredGame, setHoveredGame] = useState<HoveredSidebarGame | null>(null);
   const hoverOpenTimerRef = useRef<number | null>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
@@ -674,7 +1098,7 @@ const AppSidebar = memo(function AppSidebar({
   useEffect(() => {
     clearHoverTimers();
     setHoveredGame(null);
-  }, [sidebarOpen, clearHoverTimers]);
+  }, [page, sidebarOpen, showSidebarHoverCards, clearHoverTimers]);
 
   useEffect(() => clearHoverTimers, [clearHoverTimers]);
 
@@ -683,6 +1107,15 @@ const AppSidebar = memo(function AppSidebar({
     el: HTMLElement
   ) => {
     clearHoverTimers();
+    if (target.kind === "active") {
+      prefetchChunk(preloadGameDetailView);
+    } else if (target.kind === "comingSoon") {
+      prefetchChunk(loadComingSoonView);
+    }
+    if (!showSidebarHoverCards) {
+      return;
+    }
+    prefetchChunk(loadGameHoverCard);
     const rect = el.getBoundingClientRect();
     const next = { ...target, top: rect.top } as HoveredSidebarGame;
     // Instant switch when gliding between games; gentle 240ms delay on initial hover
@@ -813,21 +1246,21 @@ const AppSidebar = memo(function AppSidebar({
           className="relative z-10 flex h-full w-[232px] flex-col justify-between px-3 py-2.5 overflow-hidden"
         >
           {/* Single gliding active selection highlight pill covering Hub, Games, Updates & Settings */}
-          <span
+          <motion.span
             aria-hidden="true"
-            style={{
-              transform: `translate3d(0, ${sidebarPill.top}px, 0)`,
-              height: `${sidebarPill.height}px`,
+            initial={false}
+            animate={{
+              y: sidebarPill.top,
+              height: sidebarPill.height,
               width: sidebarOpen
                 ? page === "settings"
-                  ? "170px"
-                  : "208px"
-                : "32px",
+                  ? 170
+                  : 208
+                : 32,
               opacity: sidebarPill.visible ? 1 : 0,
-              transition:
-                "transform 220ms var(--ease-drawer), height 220ms var(--ease-drawer), width 220ms var(--ease-drawer), opacity 160ms var(--ease-out)",
             }}
-            className="pointer-events-none absolute left-3 top-0 z-0 rounded-lg bg-[var(--bg-hover)]"
+            transition={enableAnimations ? SIDEBAR_PILL_SPRING : { duration: 0 }}
+            className="pointer-events-none absolute left-3 top-0 z-0 rounded-lg bg-[var(--bg-hover)] shadow-[inset_0_1px_0_var(--surface-highlight)]"
           />
 
           {/* Top: Search + Open Automation folder (folder curtains under <main> when collapsed) */}
@@ -835,6 +1268,8 @@ const AppSidebar = memo(function AppSidebar({
             <button
               type="button"
               onClick={onOpenCommandPalette}
+              onMouseEnter={() => prefetchChunk(loadCommandPalette)}
+              onFocus={() => prefetchChunk(loadCommandPalette)}
               title={!sidebarOpen ? "Quick actions (Ctrl+K)" : undefined}
               aria-label="Quick actions"
               className={cn(
@@ -878,10 +1313,7 @@ const AppSidebar = memo(function AppSidebar({
           {/* Scrollable middle navigation: Hub, Games, Coming soon */}
           <div
             ref={sidebarScrollRef}
-            className={cn(
-              "relative z-10 flex flex-1 flex-col min-h-0 overflow-y-auto",
-              sidebarOpen ? "pr-0.5" : "no-scrollbar"
-            )}
+            className="relative z-10 flex flex-1 flex-col min-h-0 overflow-y-auto no-scrollbar"
           >
             <nav ref={sidebarNavRef} className="relative space-y-2.5">
               {/* Hub */}
@@ -944,6 +1376,8 @@ const AppSidebar = memo(function AppSidebar({
                       }}
                       type="button"
                       onClick={() => onSelectPage("routines")}
+                      onMouseEnter={() => prefetchChunk(loadRoutinesView)}
+                      onFocus={() => prefetchChunk(loadRoutinesView)}
                       title={!sidebarOpen ? "Routines" : undefined}
                       aria-label="Routines"
                       className={cn(
@@ -968,7 +1402,7 @@ const AppSidebar = memo(function AppSidebar({
                       >
                         <span className="truncate">Routines</span>
                         {activeRoutineId && (
-                          <ThinkingOrb variant="braille" color="#7E97B8" />
+                          <PixelLoader variant="configuring" color="#7E97B8" size={13} />
                         )}
                       </span>
                     </button>
@@ -979,6 +1413,8 @@ const AppSidebar = memo(function AppSidebar({
                       }}
                       type="button"
                       onClick={() => onSelectPage("history")}
+                      onMouseEnter={() => prefetchChunk(loadSystemViews)}
+                      onFocus={() => prefetchChunk(loadSystemViews)}
                       title={!sidebarOpen ? "History" : undefined}
                       aria-label="History"
                       className={cn(
@@ -1046,28 +1482,11 @@ const AppSidebar = memo(function AppSidebar({
                       const isGameOpenThis = Boolean(gameRuntimeMap[game.id]?.running);
                       const isRunningThis = isBotRunningThis || isGameOpenThis;
                       const todayStatus = todayStatusByGame[game.id];
-                      const mono =
-                        game.id === "GenshinImpact"
-                          ? "GI"
-                          : game.id === "StarRail"
-                          ? "SR"
-                          : game.id === "Endfield"
-                          ? "EF"
-                          : game.id === "Arknights"
-                          ? "AK"
-                          : game.id === "Nikke"
-                          ? "NK"
-                          : game.id === "Morimens"
-                          ? "MR"
-                          : game.id === "WutheringWaves"
-                          ? "WW"
-                          : game.id === "FateGrandOrder"
-                          ? "FG"
-                          : "ZZ";
 
                       return (
                         <button
                           key={game.id}
+                          data-context-game={game.id}
                           ref={(el) => {
                             sidebarItemRefs.current[game.id] = el;
                           }}
@@ -1083,46 +1502,59 @@ const AppSidebar = memo(function AppSidebar({
                               e.currentTarget
                             )
                           }
+                          onFocus={() => prefetchChunk(preloadGameDetailView)}
                           onMouseLeave={handleSidebarGameLeave}
                           aria-label={game.name}
                           className={cn(
-                            "btn-press relative flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
+                            "btn-press relative flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-150 ease-[var(--ease-out)]",
                             sidebarOpen ? "w-[208px] pr-2.5" : "w-8",
                             active
                               ? "text-[var(--text-primary)] font-medium"
-                              : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                              : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/80 hover:text-[var(--text-primary)]"
                           )}
                         >
-                          {active && (
+                          {active && showSidebarMotifArt && (
                             <SidebarPillDither
                               gameId={game.id}
                               accent={game.accent}
+                              hasTrailingBadge={Boolean(game.statusBadge && !isRunningThis)}
                               className="pointer-events-none absolute inset-0 h-full w-full"
                             />
                           )}
 
-                          {/* Anchored 32x32 morphing slot: center dot <-> monogram + corner status dot */}
+                          {/* Anchored 32x32 morphing slot: center dot (expanded) <-> crisp game emblem (collapsed) */}
                           <span className="relative z-10 inline-flex h-8 w-8 shrink-0 items-center justify-center">
                             <span
                               aria-hidden={sidebarOpen}
                               className={cn(
-                                "font-mono-tech text-[10.5px] font-semibold leading-none tracking-[-0.02em] transition-[opacity,transform] duration-[200ms] ease-[var(--ease-out)]",
+                                "inline-flex items-center justify-center transition-[opacity,transform,color] duration-[200ms] ease-[var(--ease-out)]",
                                 sidebarOpen
                                   ? "opacity-0 scale-75"
                                   : "opacity-100 scale-100"
                               )}
                               style={{
-                                color: active || isRunningThis ? game.accent : undefined,
+                                color:
+                                  active || isRunningThis
+                                    ? game.accent
+                                    : undefined,
                               }}
                             >
-                              {mono}
+                              <GameEnergyIcon
+                                gameId={game.id}
+                                className={cn(
+                                  "h-[16px] w-[16px] transition-opacity duration-150",
+                                  active || isRunningThis
+                                    ? "opacity-100"
+                                    : "opacity-80 group-hover:opacity-100"
+                                )}
+                              />
                             </span>
                             <span
                               className="pointer-events-none absolute h-2 w-2 rounded-full transition-[transform,background-color,opacity] duration-[220ms] ease-[var(--ease-drawer)]"
                               style={{
                                 transform: sidebarOpen
                                   ? "translate3d(0, 0, 0) scale(1)"
-                                  : "translate3d(10px, -10px, 0) scale(0.75)",
+                                  : "translate3d(9px, -9px, 0) scale(0.7)",
                                 backgroundColor: sidebarOpen
                                   ? active || isRunningThis
                                     ? game.accent
@@ -1136,9 +1568,9 @@ const AppSidebar = memo(function AppSidebar({
                                   : game.accent,
                                 opacity: sidebarOpen
                                   ? 1
-                                  : active || isRunningThis || todayStatus
+                                  : isRunningThis || todayStatus
                                   ? 1
-                                  : 0.5,
+                                  : 0,
                               }}
                             />
                           </span>
@@ -1158,13 +1590,13 @@ const AppSidebar = memo(function AppSidebar({
                                       ? `${game.statusBadge.label} · ${game.statusBadge.detail}`
                                       : game.statusBadge.label
                                   }
-                                  className="rounded px-1.5 py-[1px] text-[9.5px] font-medium leading-tight bg-[var(--tone-warning)]/14 text-[var(--tone-warning)]"
+                                  className="text-[10.5px] font-normal italic tracking-[0.01em] text-[var(--text-subtle)]"
                                 >
                                   {game.statusBadge.label}
                                 </span>
                               )}
                               {isRunningThis ? (
-                                <ThinkingOrb variant="braille" color={game.accent} />
+                                <PixelLoader variant="configuring" color={game.accent} size={13} />
                               ) : todayStatus === "success" ? (
                                 <Check
                                   className="h-3.5 w-3.5 text-[var(--tone-success)]"
@@ -1237,7 +1669,7 @@ const AppSidebar = memo(function AppSidebar({
                                   : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
                               )}
                             >
-                              {active && (
+                              {active && showSidebarMotifArt && (
                                 <SidebarPillDither
                                   gameId={game.id}
                                   accent={game.accent}
@@ -1285,6 +1717,8 @@ const AppSidebar = memo(function AppSidebar({
                 }}
                 type="button"
                 onClick={() => onSelectPage("updates")}
+                onMouseEnter={() => prefetchChunk(loadSystemViews)}
+                onFocus={() => prefetchChunk(loadSystemViews)}
                 title={
                   !sidebarOpen
                     ? updatesCount > 0
@@ -1332,6 +1766,8 @@ const AppSidebar = memo(function AppSidebar({
                   }}
                   type="button"
                   onClick={onOpenSettingsAppearance}
+                  onMouseEnter={() => prefetchChunk(preloadSettingsView)}
+                  onFocus={() => prefetchChunk(preloadSettingsView)}
                   title={!sidebarOpen ? "Settings" : undefined}
                   aria-label="Settings"
                   className={cn(
@@ -1377,43 +1813,45 @@ const AppSidebar = memo(function AppSidebar({
       </aside>
 
       {/* Sidebar Game Hover Card */}
-      {hoveredGame && (
-        <GameHoverCard
-          hovered={hoveredGame}
-          sidebarOpen={sidebarOpen}
-          probe={
-            hoveredGame.kind === "active"
-              ? scan?.games.find((g) => g.id === hoveredGame.id)
-              : undefined
-          }
-          latestRun={
-            hoveredGame.kind === "active"
-              ? latestRunByGame[hoveredGame.id]
-              : undefined
-          }
-          updateInfo={
-            hoveredGame.kind === "active"
-              ? updates?.find((u) => u.id === hoveredGame.id)
-              : undefined
-          }
-          hoyolabNotes={hoyolabNotes}
-          endfieldNotes={endfieldNotes}
-          nikkeNotes={nikkeNotes}
-          morimensProfile={morimensProfile}
-          wuwaProfile={wuwaProfile}
-          fgoProfile={fgoProfile}
-          arknightsNotes={arknightsNotes}
-          runtime={hoveredRuntime}
-          isRunning={
-            hoveredGame.kind === "active" &&
-            (activeRunGame === hoveredGame.id || activeRunGame === "All")
-          }
-          todayStatus={
-            hoveredGame.kind === "active"
-              ? todayStatusByGame[hoveredGame.id]
-              : undefined
-          }
-        />
+      {showSidebarHoverCards && hoveredGame && (
+        <Suspense fallback={null}>
+          <GameHoverCard
+            hovered={hoveredGame}
+            sidebarOpen={sidebarOpen}
+            probe={
+              hoveredGame.kind === "active"
+                ? scan?.games.find((g) => g.id === hoveredGame.id)
+                : undefined
+            }
+            latestRun={
+              hoveredGame.kind === "active"
+                ? latestRunByGame[hoveredGame.id]
+                : undefined
+            }
+            updateInfo={
+              hoveredGame.kind === "active"
+                ? updates?.find((u) => u.id === hoveredGame.id)
+                : undefined
+            }
+            hoyolabNotes={hoyolabNotes}
+            endfieldNotes={endfieldNotes}
+            nikkeNotes={nikkeNotes}
+            morimensProfile={morimensProfile}
+            wuwaProfile={wuwaProfile}
+            fgoProfile={fgoProfile}
+            arknightsNotes={arknightsNotes}
+            runtime={hoveredRuntime}
+            isRunning={
+              hoveredGame.kind === "active" &&
+              (activeRunGame === hoveredGame.id || activeRunGame === "All")
+            }
+            todayStatus={
+              hoveredGame.kind === "active"
+                ? todayStatusByGame[hoveredGame.id]
+                : undefined
+            }
+          />
+        </Suspense>
       )}
     </>
   );
@@ -1425,6 +1863,7 @@ export default function App() {
   );
   const [installStatus, setInstallStatus] = useState<InstallStatus | null>(null);
   const [installerForceOnboarding, setInstallerForceOnboarding] = useState(false);
+  const [showUninstallView, setShowUninstallView] = useState(false);
 
   const refreshInstallStatus = useCallback(() => {
     getInstallStatus()
@@ -1435,6 +1874,10 @@ export default function App() {
         }
       })
       .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    installSonnerBridge();
   }, []);
 
   useEffect(() => {
@@ -1455,6 +1898,7 @@ export default function App() {
   const bootMountedAtRef = useRef<number>(Date.now());
   const dashboardArriveTimerRef = useRef<number | null>(null);
   const bootVeilHideTimerRef = useRef<number | null>(null);
+  const deferRefreshAfterOnboardingRef = useRef<boolean>(false);
   const triggerDashboardArrive = useCallback(() => {
     setDashboardArrive(true);
     if (dashboardArriveTimerRef.current !== null) {
@@ -1518,6 +1962,82 @@ export default function App() {
     prefs.lowerResourceUsageDuringRun &&
     (activeRunGame !== null || anyGameRunning);
 
+  // Idle-warm secondary view & modal chunks after initial dashboard paint settles
+  // so clicking secondary tabs feels instantaneous while startup JS stays lean.
+  useEffect(() => {
+    if (!onboarded || prefs.lowPerformanceMode || isLowResourceActive) return;
+
+    type IdleWindow = Window & {
+      requestIdleCallback?: (
+        cb: () => void,
+        opts?: { timeout?: number }
+      ) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const win = window as IdleWindow;
+    let cancelled = false;
+    let idleId1: number | null = null;
+    let idleId2: number | null = null;
+    let wave2Timer: number | null = null;
+
+    const scheduleIdle = (cb: () => void, fallbackMs: number) => {
+      if (typeof win.requestIdleCallback === "function") {
+        return {
+          kind: "idle" as const,
+          id: win.requestIdleCallback(cb, { timeout: 3500 }),
+        };
+      }
+      return {
+        kind: "timeout" as const,
+        id: window.setTimeout(cb, fallbackMs),
+      };
+    };
+
+    let idleHandle1: { kind: "idle" | "timeout"; id: number } | null = null;
+    let idleHandle2: { kind: "idle" | "timeout"; id: number } | null = null;
+
+    const startTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      idleHandle1 = scheduleIdle(() => {
+        if (cancelled) return;
+        prefetchChunk(preloadGameDetailView);
+        prefetchChunk(loadSystemViews);
+        prefetchChunk(loadCommandPalette);
+        prefetchChunk(loadGameHoverCard);
+        prefetchChunk(loadLiveRunDrawer);
+
+        wave2Timer = window.setTimeout(() => {
+          if (cancelled) return;
+          idleHandle2 = scheduleIdle(() => {
+            if (cancelled) return;
+            prefetchChunk(loadRoutinesView);
+            prefetchChunk(preloadSettingsView);
+            prefetchChunk(loadNotificationTray);
+            prefetchChunk(loadShortcutsModal);
+            prefetchChunk(loadLogViewerModal);
+            prefetchChunk(loadImageLightbox);
+          }, 500);
+          idleId2 = idleHandle2.id;
+        }, 1200);
+      }, 400);
+      idleId1 = idleHandle1.id;
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(startTimer);
+      if (wave2Timer !== null) window.clearTimeout(wave2Timer);
+      if (idleHandle1 && idleId1 !== null) {
+        if (idleHandle1.kind === "idle") win.cancelIdleCallback?.(idleId1);
+        else window.clearTimeout(idleId1);
+      }
+      if (idleHandle2 && idleId2 !== null) {
+        if (idleHandle2.kind === "idle") win.cancelIdleCallback?.(idleId2);
+        else window.clearTimeout(idleId2);
+      }
+    };
+  }, [onboarded, prefs.lowPerformanceMode, isLowResourceActive]);
+
   const effectiveVisualPrefs = useMemo(
     () =>
       resolveVisualPrefs(
@@ -1532,6 +2052,10 @@ export default function App() {
           enableBackdropBlur: prefs.enableBackdropBlur,
           enableAnimations: prefs.enableAnimations,
           highDpiCanvas: prefs.highDpiCanvas,
+          maskUidsByDefault: prefs.maskUidsByDefault,
+          enableRollingNumbers: prefs.enableRollingNumbers,
+          showSidebarHoverCards: prefs.showSidebarHoverCards,
+          showSidebarMotifArt: prefs.showSidebarMotifArt,
         },
         isLowResourceActive
       ),
@@ -1545,6 +2069,10 @@ export default function App() {
       prefs.enableBackdropBlur,
       prefs.enableAnimations,
       prefs.highDpiCanvas,
+      prefs.maskUidsByDefault,
+      prefs.enableRollingNumbers,
+      prefs.showSidebarHoverCards,
+      prefs.showSidebarMotifArt,
       isLowResourceActive,
     ]
   );
@@ -1563,6 +2091,12 @@ export default function App() {
 
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [notifEverOpened, setNotifEverOpened] = useState(false);
+  useEffect(() => {
+    if (notifOpen && !notifEverOpened) {
+      setNotifEverOpened(true);
+    }
+  }, [notifOpen, notifEverOpened]);
   const [shortcuts, setShortcuts] = useState<ShortcutMap>(loadShortcuts);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
@@ -1584,10 +2118,11 @@ export default function App() {
       setNotifications((prev) => [entry, ...prev].slice(0, 50));
 
       if (notifDeliveryRef.current === "toast" || forceToast) {
-        if (kind === "success") toast.success(title);
-        else if (kind === "error") toast.error(title);
-        else if (kind === "warning") toast.warning(title);
-        else toast.message(title);
+        const opts = detail ? { description: detail } : undefined;
+        if (kind === "success") halcyonToast.success(title, opts);
+        else if (kind === "error") halcyonToast.error(title, opts);
+        else if (kind === "warning") halcyonToast.warning(title, opts);
+        else halcyonToast.info(title, opts);
       }
     },
     []
@@ -2138,7 +2673,13 @@ export default function App() {
       try {
         await setWindowSizePreset(preset, true);
       } catch (err) {
-        toast.error(typeof err === "string" ? err : "Could not resize window");
+        halcyonToast.error("Could not resize window", {
+          category: "Settings",
+          description:
+            typeof err === "string"
+              ? err
+              : "Failed to apply the selected window size preset.",
+        });
       }
     },
     [handleChangePrefs]
@@ -2159,7 +2700,10 @@ export default function App() {
     const defs = getDefaultShortcuts();
     setShortcuts(defs);
     saveShortcuts(defs);
-    toast.message("Reset keyboard shortcuts to defaults");
+    halcyonToast.info("Keyboard shortcuts reset", {
+      category: "Settings",
+      description: "Restored all global and navigation bindings to defaults.",
+    });
   }, []);
 
   const toggleGroup = useCallback((key: string) => {
@@ -2183,7 +2727,10 @@ export default function App() {
       const clean = normalizeGridLayout(preset.widgets, getWidgetLimits);
       setOverviewWidgets(clean);
       localStorage.setItem(STORAGE_WIDGETS, JSON.stringify(clean));
-      toast.success(`Applied "${preset.name}" layout`);
+      halcyonToast.success(`Applied "${preset.name}" layout`, {
+        category: "Dashboard",
+        description: "Overview widget grid updated and saved.",
+      });
     },
     []
   );
@@ -2243,13 +2790,25 @@ export default function App() {
       if (ci) setHoyolabCheckin(ci);
       if (eg) setEndgameSummary(eg);
       if (res.error && !silent) {
-        toast.error(res.error);
+        halcyonToast.error("HoYoLAB sync failed", {
+          category: "Profiles",
+          description: res.error,
+        });
       } else if (!silent && res.connected) {
-        toast.success("Synced HoYoLAB Real-Time Notes");
+        halcyonToast.success("Synced HoYoLAB Real-Time Notes", {
+          category: "Profiles",
+          description: "Refreshed stamina, commissions, and endgame timers.",
+        });
       }
     } catch (err) {
       if (!silent) {
-        toast.error(typeof err === "string" ? err : "Could not sync HoYoLAB notes");
+        halcyonToast.error("Could not sync HoYoLAB notes", {
+          category: "Profiles",
+          description:
+            typeof err === "string"
+              ? err
+              : "Check your HoYoLAB connection and try again.",
+        });
       }
     } finally {
       setHoyolabSyncing(false);
@@ -2262,13 +2821,25 @@ export default function App() {
       const res = await fetchEndfieldNotes();
       setEndfieldNotes(res);
       if (res.error && !silent) {
-        toast.error(res.error);
+        halcyonToast.error("Endfield sync failed", {
+          category: "Profiles",
+          description: res.error,
+        });
       } else if (!silent && res.connected) {
-        toast.success("Synced SKPort Endfield Notes");
+        halcyonToast.success("Synced SKPort Endfield Notes", {
+          category: "Profiles",
+          description: "Updated sanity, daily attendance, and base status.",
+        });
       }
     } catch (err) {
       if (!silent) {
-        toast.error(typeof err === "string" ? err : "Could not sync Endfield notes");
+        halcyonToast.error("Could not sync Endfield notes", {
+          category: "Profiles",
+          description:
+            typeof err === "string"
+              ? err
+              : "Check your SKPort token and try again.",
+        });
       }
     } finally {
       setEndfieldSyncing(false);
@@ -2281,13 +2852,25 @@ export default function App() {
       const res = await fetchNikkeNotes();
       setNikkeNotes(res);
       if (res.error && !silent) {
-        toast.error(res.error);
+        halcyonToast.error("BlaBlaLink sync failed", {
+          category: "Profiles",
+          description: res.error,
+        });
       } else if (!silent && res.connected) {
-        toast.success("Synced BlaBlaLink NIKKE profile");
+        halcyonToast.success("Synced BlaBlaLink NIKKE profile", {
+          category: "Profiles",
+          description: "Updated outpost defense and commander stats.",
+        });
       }
     } catch (err) {
       if (!silent) {
-        toast.error(typeof err === "string" ? err : "Could not sync BlaBlaLink notes");
+        halcyonToast.error("Could not sync BlaBlaLink notes", {
+          category: "Profiles",
+          description:
+            typeof err === "string"
+              ? err
+              : "Check your BlaBlaLink session and try again.",
+        });
       }
     } finally {
       setNikkeSyncing(false);
@@ -2297,22 +2880,36 @@ export default function App() {
   const refreshMorimensProfile = useCallback(async (silent = true) => {
     setMorimensSyncing(true);
     try {
-      const res = await fetchMorimensProfile();
+      const [res, latestStatus] = await Promise.all([
+        fetchMorimensProfile(),
+        getMorimensStatus().catch(() => null),
+      ]);
       setMorimensProfile(res);
+      if (latestStatus) {
+        setMorimensStatus(latestStatus);
+      }
       if (res.error && !silent) {
-        toast.error(res.error);
+        halcyonToast.error("Morimens sync failed", {
+          category: "Profiles",
+          description: res.error,
+        });
       } else if (!silent && res.connected) {
-        toast.success("Synced Morimens profile via Eremora");
+        halcyonToast.success("Synced Morimens profile", {
+          category: "Profiles",
+          description: "Fetched latest Keeper stats via Eremora.",
+        });
       }
     } catch (err) {
       if (!silent) {
-        toast.error(
-          err instanceof Error
-            ? err.message
-            : typeof err === "string"
-            ? err
-            : "Could not sync Morimens profile"
-        );
+        halcyonToast.error("Could not sync Morimens profile", {
+          category: "Profiles",
+          description:
+            err instanceof Error
+              ? err.message
+              : typeof err === "string"
+              ? err
+              : "Check your Morimens UID and try again.",
+        });
       }
     } finally {
       setMorimensSyncing(false);
@@ -2338,20 +2935,28 @@ export default function App() {
         }));
       }
       if (res.error && !silent) {
-        toast.error(res.error);
+        halcyonToast.error("Wuthering Waves sync failed", {
+          category: "Profiles",
+          description: res.error,
+        });
       } else if (!silent && res.connected) {
-        toast.success("Synced Wuthering Waves profile via Kuro Pass");
+        halcyonToast.success("Synced Wuthering Waves profile", {
+          category: "Profiles",
+          description: "Refreshed Waveplate and Rover data via Kuro Pass.",
+        });
       }
     } catch (err) {
       if (!wuwaMountedRef.current || reqId !== wuwaSyncReqIdRef.current) return;
       if (!silent) {
-        toast.error(
-          err instanceof Error
-            ? err.message
-            : typeof err === "string"
-            ? err
-            : "Could not sync Wuthering Waves profile"
-        );
+        halcyonToast.error("Could not sync Wuthering Waves profile", {
+          category: "Profiles",
+          description:
+            err instanceof Error
+              ? err.message
+              : typeof err === "string"
+              ? err
+              : "Check your Kuro Pass session and try again.",
+        });
       }
     } finally {
       if (wuwaMountedRef.current && reqId === wuwaSyncReqIdRef.current) {
@@ -2409,20 +3014,28 @@ export default function App() {
         });
       }
       if (res.error && !silent) {
-        toast.error(res.error);
+        halcyonToast.error("Fate/Grand Order sync failed", {
+          category: "Profiles",
+          description: res.error,
+        });
       } else if (!silent && res.connected) {
-        toast.success("Synced Fate/Grand Order profile");
+        halcyonToast.success("Synced Fate/Grand Order profile", {
+          category: "Profiles",
+          description: "Refreshed AP tracker, support roster, and events.",
+        });
       }
     } catch (err) {
       if (!fgoMountedRef.current || reqId !== fgoSyncReqIdRef.current) return;
       if (!silent) {
-        toast.error(
-          err instanceof Error
-            ? err.message
-            : typeof err === "string"
-            ? err
-            : "Could not sync Fate/Grand Order profile"
-        );
+        halcyonToast.error("Could not sync Fate/Grand Order profile", {
+          category: "Profiles",
+          description:
+            err instanceof Error
+              ? err.message
+              : typeof err === "string"
+              ? err
+              : "Try syncing your Master profile again shortly.",
+        });
       }
     } finally {
       if (fgoMountedRef.current && reqId === fgoSyncReqIdRef.current) {
@@ -2447,20 +3060,23 @@ export default function App() {
         );
         if (!fgoMountedRef.current) return;
         setFgoStatus(st);
-        toast.success(
-          `Linked Fate/Grand Order Master${
-            st.account?.master_name ? ` (${st.account.master_name})` : ""
-          }`
-        );
+        halcyonToast.success("Linked Fate/Grand Order Master", {
+          category: "Profiles",
+          description: st.account?.master_name
+            ? `Connected as ${st.account.master_name} (${input.region.toUpperCase()}).`
+            : `Connected Master profile on ${input.region.toUpperCase()}.`,
+        });
         void refreshFgoProfile(true, true);
       } catch (err) {
-        toast.error(
-          err instanceof Error
-            ? err.message
-            : typeof err === "string"
-            ? err
-            : "Could not link Fate/Grand Order account"
-        );
+        halcyonToast.error("Could not link Fate/Grand Order account", {
+          category: "Profiles",
+          description:
+            err instanceof Error
+              ? err.message
+              : typeof err === "string"
+              ? err
+              : "Check your region and friend code, then try again.",
+        });
         throw err;
       }
     },
@@ -2475,15 +3091,20 @@ export default function App() {
       setFgoStatus({ connected: false, account: null });
       setFgoProfile(null);
       setFgoSyncing(false);
-      toast.message("Disconnected Fate/Grand Order account");
+      halcyonToast.info("Disconnected Fate/Grand Order", {
+        category: "Profiles",
+        description: "Removed your saved Master link from Halcyon.",
+      });
     } catch (err) {
-      toast.error(
-        err instanceof Error
-          ? err.message
-          : typeof err === "string"
-          ? err
-          : "Could not disconnect Fate/Grand Order"
-      );
+      halcyonToast.error("Could not disconnect Fate/Grand Order", {
+        category: "Profiles",
+        description:
+          err instanceof Error
+            ? err.message
+            : typeof err === "string"
+            ? err
+            : "Please try disconnecting again.",
+      });
     }
   }, []);
 
@@ -2493,13 +3114,25 @@ export default function App() {
       const res = await fetchArknightsNotes();
       setArknightsNotes(res);
       if (res.error && !silent) {
-        toast.error(res.error);
+        halcyonToast.error("Arknights sync failed", {
+          category: "Profiles",
+          description: res.error,
+        });
       } else if (!silent && res.connected) {
-        toast.success("Synced Arknights Sanity & Base profile");
+        halcyonToast.success("Synced Arknights profile", {
+          category: "Profiles",
+          description: "Updated Sanity, Base production, and weekly Orundum.",
+        });
       }
     } catch (err) {
       if (!silent) {
-        toast.error(typeof err === "string" ? err : "Could not sync Arknights notes");
+        halcyonToast.error("Could not sync Arknights notes", {
+          category: "Profiles",
+          description:
+            typeof err === "string"
+              ? err
+              : "Check your Yostar session and try again.",
+        });
       }
     } finally {
       setArknightsSyncing(false);
@@ -2865,17 +3498,23 @@ export default function App() {
     try {
       const updated = await setAutostart(enabled);
       setAutostartState(updated);
-      toast.success(
-        updated.enabled
-          ? "Enabled Windows autostart at sign-in"
-          : "Disabled Windows autostart"
+      halcyonToast.success(
+        updated.enabled ? "Windows autostart enabled" : "Windows autostart disabled",
+        {
+          category: "Settings",
+          description: updated.enabled
+            ? "Halcyon will launch automatically at Windows sign-in."
+            : "Removed Halcyon from Windows startup apps.",
+        }
       );
     } catch (err) {
-      toast.error(
-        typeof err === "string"
-          ? err
-          : "Could not update Windows startup setting"
-      );
+      halcyonToast.error("Could not update Windows startup", {
+        category: "Settings",
+        description:
+          typeof err === "string"
+            ? err
+            : "Failed to toggle the Windows sign-in autostart entry.",
+      });
     }
   };
 
@@ -2883,10 +3522,19 @@ export default function App() {
     try {
       const st = await saveHoyolabCookie(cookie);
       setHoyolabStatus(st);
-      toast.success(`Connected HoYoLAB (${st.accounts.length} game account${st.accounts.length === 1 ? "" : "s"})`);
+      halcyonToast.success("Connected HoYoLAB", {
+        category: "Profiles",
+        description: `Linked ${st.accounts.length} game account${st.accounts.length === 1 ? "" : "s"} and started initial sync.`,
+      });
       refreshHoyolabNotes(true);
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "Could not connect HoYoLAB");
+      halcyonToast.error("Could not connect HoYoLAB", {
+        category: "Profiles",
+        description:
+          typeof err === "string"
+            ? err
+            : "Verify your HoYoLAB cookie and try again.",
+      });
       throw err;
     }
   };
@@ -2895,12 +3543,19 @@ export default function App() {
     try {
       const st = await setHoyolabAccount(game, uid);
       setHoyolabStatus(st);
-      toast.success(`Switched ${GAMES[game].shortName} account to UID ${uid}`);
+      halcyonToast.success(`Switched ${GAMES[game].shortName} account`, {
+        category: "Profiles",
+        description: `Active UID set to ${uid}. Refreshing Real-Time Notes.`,
+      });
       refreshHoyolabNotes(true);
     } catch (err) {
-      toast.error(
-        typeof err === "string" ? err : "Could not switch HoYoLAB account"
-      );
+      halcyonToast.error("Could not switch HoYoLAB account", {
+        category: "Profiles",
+        description:
+          typeof err === "string"
+            ? err
+            : "Failed to update the selected HoYoLAB UID.",
+      });
     }
   };
 
@@ -2921,7 +3576,10 @@ export default function App() {
     setLaunchingGame(target);
     try {
       const msg = await launchGame(target);
-      toast.success(msg);
+      halcyonToast.success(`Launched ${GAMES[target].shortName}`, {
+        category: "Automation",
+        description: msg,
+      });
       // Poll runtime status promptly so the button flips to Running / Close quickly
       window.setTimeout(() => {
         getGameRuntimeStatus()
@@ -2938,13 +3596,15 @@ export default function App() {
       }, 8000);
     } catch (err) {
       setLaunchingGame((cur) => (cur === target ? null : cur));
-      toast.error(
-        err instanceof Error
-          ? err.message
-          : typeof err === "string"
-          ? err
-          : `Could not launch ${GAMES[target].name}`
-      );
+      halcyonToast.error(`Could not launch ${GAMES[target].name}`, {
+        category: "Automation",
+        description:
+          err instanceof Error
+            ? err.message
+            : typeof err === "string"
+            ? err
+            : "Verify the configured game executable path.",
+      });
     }
   }, [applyRuntimeSnapshot]);
 
@@ -2952,19 +3612,24 @@ export default function App() {
     setStoppingGame(target);
     try {
       const msg = await stopGame(target);
-      toast.message(msg);
+      halcyonToast.info(`Closed ${GAMES[target].shortName}`, {
+        category: "Automation",
+        description: msg,
+      });
       const snap = await getGameRuntimeStatus().catch(() => null);
       if (snap) {
         applyRuntimeSnapshot(snap.games);
       }
     } catch (err) {
-      toast.error(
-        err instanceof Error
-          ? err.message
-          : typeof err === "string"
-          ? err
-          : `Could not close ${GAMES[target].name}`
-      );
+      halcyonToast.error(`Could not close ${GAMES[target].name}`, {
+        category: "Automation",
+        description:
+          err instanceof Error
+            ? err.message
+            : typeof err === "string"
+            ? err
+            : "The game process may require administrator privileges to close.",
+      });
     } finally {
       setStoppingGame((cur) => (cur === target ? null : cur));
     }
@@ -2976,9 +3641,18 @@ export default function App() {
       setHoyolabStatus({ connected: false, accounts: [], selected_uids: {} });
       setHoyolabNotes(null);
       setHoyolabCheckin(null);
-      toast.message("Disconnected HoYoLAB");
+      halcyonToast.info("Disconnected HoYoLAB", {
+        category: "Profiles",
+        description: "Cleared saved HoYoLAB credentials and cached notes.",
+      });
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "Could not disconnect HoYoLAB");
+      halcyonToast.error("Could not disconnect HoYoLAB", {
+        category: "Profiles",
+        description:
+          typeof err === "string"
+            ? err
+            : "Failed to remove stored HoYoLAB credentials.",
+      });
     }
   };
 
@@ -2986,12 +3660,19 @@ export default function App() {
     try {
       const st = await saveEndfieldToken(token);
       setEndfieldStatus(st);
-      toast.success(
-        `Connected SKPort (${st.accounts.length} Endfield role${st.accounts.length === 1 ? "" : "s"})`
-      );
+      halcyonToast.success("Connected SKPort", {
+        category: "Profiles",
+        description: `Linked ${st.accounts.length} Endfield role${st.accounts.length === 1 ? "" : "s"} and started syncing.`,
+      });
       refreshEndfieldNotes(true);
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "Could not connect SKPort");
+      halcyonToast.error("Could not connect SKPort", {
+        category: "Profiles",
+        description:
+          typeof err === "string"
+            ? err
+            : "Verify your SKPort token and try again.",
+      });
       throw err;
     }
   };
@@ -3000,10 +3681,19 @@ export default function App() {
     try {
       const st = await setEndfieldAccount(roleId);
       setEndfieldStatus(st);
-      toast.success(`Switched Endfield role to UID ${roleId}`);
+      halcyonToast.success("Switched Endfield role", {
+        category: "Profiles",
+        description: `Active role UID set to ${roleId}.`,
+      });
       refreshEndfieldNotes(true);
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "Could not switch Endfield role");
+      halcyonToast.error("Could not switch Endfield role", {
+        category: "Profiles",
+        description:
+          typeof err === "string"
+            ? err
+            : "Failed to update the selected Endfield role.",
+      });
     }
   };
 
@@ -3012,9 +3702,18 @@ export default function App() {
       await disconnectEndfield();
       setEndfieldStatus({ connected: false, accounts: [], selected_role_id: null });
       setEndfieldNotes(null);
-      toast.message("Disconnected SKPort");
+      halcyonToast.info("Disconnected SKPort", {
+        category: "Profiles",
+        description: "Cleared saved SKPort token and Endfield notes.",
+      });
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "Could not disconnect SKPort");
+      halcyonToast.error("Could not disconnect SKPort", {
+        category: "Profiles",
+        description:
+          typeof err === "string"
+            ? err
+            : "Failed to remove stored SKPort credentials.",
+      });
     }
   };
 
@@ -3025,17 +3724,25 @@ export default function App() {
     try {
       const res = await claimHoyolabCheckin(game);
       if (res.already_claimed) {
-        toast.message(`${GAMES[game].shortName}: ${res.message}`);
+        halcyonToast.info(`${GAMES[game].shortName} check-in already claimed`, {
+          category: "Profiles",
+          description: res.message,
+        });
       } else {
-        toast.success(`${GAMES[game].shortName}: ${res.message}`);
+        halcyonToast.success(`Claimed ${GAMES[game].shortName} check-in`, {
+          category: "Profiles",
+          description: res.message,
+        });
       }
       await refreshHoyolabCheckin();
     } catch (err) {
-      toast.error(
-        typeof err === "string"
-          ? err
-          : `${GAMES[game].shortName} check-in failed`
-      );
+      halcyonToast.error(`${GAMES[game].shortName} check-in failed`, {
+        category: "Profiles",
+        description:
+          typeof err === "string"
+            ? err
+            : "Could not reach HoYoLAB daily check-in.",
+      });
     } finally {
       setClaimingCheckinGame(null);
     }
@@ -3046,13 +3753,25 @@ export default function App() {
     try {
       const res = await claimEndfieldAttendance();
       if (res.already_claimed) {
-        toast.message(res.message);
+        halcyonToast.info("Endfield attendance already claimed", {
+          category: "Profiles",
+          description: res.message,
+        });
       } else {
-        toast.success(res.message);
+        halcyonToast.success("Claimed Endfield attendance", {
+          category: "Profiles",
+          description: res.message,
+        });
       }
       refreshEndfieldNotes(true);
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "SKPort daily check-in failed");
+      halcyonToast.error("SKPort daily check-in failed", {
+        category: "Profiles",
+        description:
+          typeof err === "string"
+            ? err
+            : "Could not submit SKPort daily attendance.",
+      });
     } finally {
       setClaimingCheckinGame(null);
     }
@@ -3107,12 +3826,21 @@ export default function App() {
       }
 
       if (claimed.length > 0) {
-        toast.success(`Claimed daily web check-ins: ${claimed.join(", ")}`);
+        halcyonToast.success("Claimed daily web check-ins", {
+          category: "Profiles",
+          description: `Collected daily rewards for ${claimed.join(", ")}.`,
+        });
       } else if (errors.length === 0) {
-        toast.message("All connected daily check-ins are already claimed today");
+        halcyonToast.info("Daily check-ins up to date", {
+          category: "Profiles",
+          description: "All connected daily check-ins are already claimed today.",
+        });
       }
       if (errors.length > 0) {
-        toast.warning(errors[0]);
+        halcyonToast.warning("Some daily check-ins failed", {
+          category: "Profiles",
+          description: errors.join(" · "),
+        });
       }
 
       await Promise.all([
@@ -3410,15 +4138,18 @@ export default function App() {
           const rest = prev.filter((p) => p.game !== game);
           return [...rest, updated];
         });
-        toast.success(
-          `Synced ${GAMES[game].shortName} pulls (${updated.total_pulls} tracked)`
-        );
+        halcyonToast.success(`Synced ${GAMES[game].shortName} pulls`, {
+          category: "Profiles",
+          description: `${updated.total_pulls} total pulls tracked from game webcache.`,
+        });
       } catch (err) {
-        toast.error(
-          typeof err === "string"
-            ? err
-            : `Could not sync ${GAMES[game].shortName} pity`
-        );
+        halcyonToast.error(`Could not sync ${GAMES[game].shortName} pity`, {
+          category: "Profiles",
+          description:
+            typeof err === "string"
+              ? err
+              : "Open the in-game wish history page first, then retry.",
+        });
       } finally {
         setSyncingPityGame(null);
       }
@@ -3539,9 +4270,13 @@ export default function App() {
         isLiveScreen: true,
       });
     } catch (err) {
-      toast.error(
-        typeof err === "string" ? err : "Could not capture PC screen"
-      );
+      halcyonToast.error("Could not capture PC screen", {
+        category: "Screen Peek",
+        description:
+          typeof err === "string"
+            ? err
+            : "Desktop capture failed on this display session.",
+      });
     } finally {
       setPeekingScreen(false);
     }
@@ -3551,12 +4286,21 @@ export default function App() {
     try {
       const st = await saveNikkeCookie(cookie);
       setNikkeStatus(st);
-      toast.success(
-        `Connected BlaBlaLink${st.account?.nickname ? ` (${st.account.nickname})` : ""}`
-      );
+      halcyonToast.success("Connected BlaBlaLink", {
+        category: "Profiles",
+        description: st.account?.nickname
+          ? `Linked commander ${st.account.nickname} and started syncing.`
+          : "Linked NIKKE profile and started syncing.",
+      });
       refreshNikkeNotes(true);
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "Could not connect BlaBlaLink");
+      halcyonToast.error("Could not connect BlaBlaLink", {
+        category: "Profiles",
+        description:
+          typeof err === "string"
+            ? err
+            : "Verify your BlaBlaLink cookie and try again.",
+      });
       throw err;
     }
   };
@@ -3566,9 +4310,18 @@ export default function App() {
       await disconnectNikke();
       setNikkeStatus({ connected: false, account: null });
       setNikkeNotes(null);
-      toast.message("Disconnected BlaBlaLink");
+      halcyonToast.info("Disconnected BlaBlaLink", {
+        category: "Profiles",
+        description: "Cleared saved BlaBlaLink session and cached notes.",
+      });
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "Could not disconnect BlaBlaLink");
+      halcyonToast.error("Could not disconnect BlaBlaLink", {
+        category: "Profiles",
+        description:
+          typeof err === "string"
+            ? err
+            : "Failed to remove stored BlaBlaLink credentials.",
+      });
     }
   };
 
@@ -3576,18 +4329,23 @@ export default function App() {
     try {
       const st = await saveMorimensUid(uid);
       setMorimensStatus(st);
-      toast.success(
-        `Linked Morimens profile${st.account?.name ? ` (${st.account.name})` : ""}`
-      );
+      halcyonToast.success("Linked Morimens profile", {
+        category: "Profiles",
+        description: st.account?.name
+          ? `Connected Keeper ${st.account.name} via Eremora.`
+          : "Connected Keeper UID via Eremora.",
+      });
       refreshMorimensProfile(true);
     } catch (err) {
-      toast.error(
-        err instanceof Error
-          ? err.message
-          : typeof err === "string"
-          ? err
-          : "Could not link Morimens UID"
-      );
+      halcyonToast.error("Could not link Morimens UID", {
+        category: "Profiles",
+        description:
+          err instanceof Error
+            ? err.message
+            : typeof err === "string"
+            ? err
+            : "Check your Morimens UID and try again.",
+      });
       throw err;
     }
   };
@@ -3597,24 +4355,35 @@ export default function App() {
       await disconnectMorimens();
       setMorimensStatus({ connected: false, account: null });
       setMorimensProfile(null);
-      toast.message("Disconnected Morimens profile");
+      halcyonToast.info("Disconnected Morimens profile", {
+        category: "Profiles",
+        description: "Removed your saved Morimens UID from Halcyon.",
+      });
     } catch (err) {
-      toast.error(
-        err instanceof Error
-          ? err.message
-          : typeof err === "string"
-          ? err
-          : "Could not disconnect Morimens"
-      );
+      halcyonToast.error("Could not disconnect Morimens", {
+        category: "Profiles",
+        description:
+          err instanceof Error
+            ? err.message
+            : typeof err === "string"
+            ? err
+            : "Failed to clear Morimens profile link.",
+      });
     }
   };
 
   const handleSendArknightsCode = async (email: string, server: string) => {
     try {
       await sendArknightsEmailCode(email, server);
-      toast.success(`Verification code sent to ${email}`);
+      halcyonToast.success("Verification code sent", {
+        category: "Profiles",
+        description: `Sent Yostar sign-in code to ${email}.`,
+      });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      halcyonToast.error("Could not send verification code", {
+        category: "Profiles",
+        description: err instanceof Error ? err.message : String(err),
+      });
       throw err;
     }
   };
@@ -3627,12 +4396,18 @@ export default function App() {
     try {
       const st = await verifyArknightsEmailCode(email, code, server);
       setArknightsStatus(st);
-      toast.success(
-        `Connected Arknights${st.account?.nickname ? ` (${st.account.nickname})` : ""}`
-      );
+      halcyonToast.success("Connected Arknights", {
+        category: "Profiles",
+        description: st.account?.nickname
+          ? `Linked Doctor ${st.account.nickname} and started syncing.`
+          : "Linked Arknights account and started syncing.",
+      });
       refreshArknightsNotes(true);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      halcyonToast.error("Arknights verification failed", {
+        category: "Profiles",
+        description: err instanceof Error ? err.message : String(err),
+      });
       throw err;
     }
   };
@@ -3645,12 +4420,18 @@ export default function App() {
     try {
       const st = await saveArknightsToken(channelUid, token, server);
       setArknightsStatus(st);
-      toast.success(
-        `Connected Arknights${st.account?.nickname ? ` (${st.account.nickname})` : ""}`
-      );
+      halcyonToast.success("Connected Arknights", {
+        category: "Profiles",
+        description: st.account?.nickname
+          ? `Linked Doctor ${st.account.nickname} via token.`
+          : "Linked Arknights token and started syncing.",
+      });
       refreshArknightsNotes(true);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      halcyonToast.error("Could not save Arknights token", {
+        category: "Profiles",
+        description: err instanceof Error ? err.message : String(err),
+      });
       throw err;
     }
   };
@@ -3660,9 +4441,15 @@ export default function App() {
       await disconnectArknights();
       setArknightsStatus({ connected: false, account: null });
       setArknightsNotes(null);
-      toast.message("Disconnected Arknights");
+      halcyonToast.info("Disconnected Arknights", {
+        category: "Profiles",
+        description: "Cleared saved Yostar credentials and Sanity cache.",
+      });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      halcyonToast.error("Could not disconnect Arknights", {
+        category: "Profiles",
+        description: err instanceof Error ? err.message : String(err),
+      });
     }
   };
 
@@ -3775,9 +4562,18 @@ export default function App() {
       .catch(() => {});
   }, [pushNotification]);
 
-  // Skip startup refreshData while Onboarding is mounted (Onboarding performs its own initial scan)
+  // Skip startup refreshData while Onboarding is mounted (Onboarding performs its own initial scan).
+  // After finishing Onboarding, defer the full background refresh until the dashboardArrive entrance settles (~1080ms)
+  // so 15+ IPC calls & cascading React re-renders never stall the entrance animation.
   useEffect(() => {
     if (!onboarded) return;
+    if (deferRefreshAfterOnboardingRef.current) {
+      deferRefreshAfterOnboardingRef.current = false;
+      const timer = window.setTimeout(() => {
+        refreshData();
+      }, 1080);
+      return () => window.clearTimeout(timer);
+    }
     refreshData();
   }, [onboarded, refreshData]);
 
@@ -3903,7 +4699,13 @@ export default function App() {
       setUpdates(res);
       if (appUpd) setHalcyonUpdate(appUpd);
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "Could not check for updates");
+      halcyonToast.error("Update check failed", {
+        category: "Updates",
+        description:
+          typeof err === "string"
+            ? err
+            : "Unable to reach GitHub Releases right now. Try again shortly.",
+      });
     } finally {
       setCheckingUpdates(false);
     }
@@ -3921,12 +4723,20 @@ export default function App() {
         const toastId = toast.loading(`Launching ${meta.botName} updater...`);
         try {
           const msg = await launchBotUpdater(game, method, mirror);
-          toast.success(msg, { id: toastId });
+          halcyonToast.success(`${meta.botName} updater launched`, {
+            id: toastId,
+            category: "Updates",
+            description: msg,
+          });
         } catch (err) {
-          toast.error(
-            typeof err === "string" ? err : `Could not update ${meta.botName}`,
-            { id: toastId }
-          );
+          halcyonToast.error(`Could not update ${meta.botName}`, {
+            id: toastId,
+            category: "Updates",
+            description:
+              typeof err === "string"
+                ? err
+                : "Failed to start the external bot updater.",
+          });
         }
       } else {
         try {
@@ -3956,6 +4766,7 @@ export default function App() {
   useEffect(() => {
     if (
       onboarded &&
+      !dashboardArrive &&
       prefs.checkUpdatesOnLaunch &&
       updates === null &&
       !checkingUpdates &&
@@ -3964,7 +4775,7 @@ export default function App() {
       launchUpdateAttemptedRef.current = true;
       handleCheckUpdates();
     }
-  }, [onboarded, prefs.checkUpdatesOnLaunch, updates, checkingUpdates, handleCheckUpdates]);
+  }, [onboarded, dashboardArrive, prefs.checkUpdatesOnLaunch, updates, checkingUpdates, handleCheckUpdates]);
 
   const updatesPageAttemptedRef = useRef(false);
   useEffect(() => {
@@ -3980,7 +4791,11 @@ export default function App() {
   }, [page, updates, checkingUpdates, handleCheckUpdates]);
 
   const handleCompleteOnboarding = useCallback(
-    async (selected: GameId[], handoffExe?: string | null) => {
+    async (
+      selected: GameId[],
+      handoffExe?: string | null,
+      hydrated?: OnboardingCompletePayload
+    ) => {
       localStorage.setItem(STORAGE_ONBOARDED, "true");
       localStorage.setItem(STORAGE_GAMES, JSON.stringify(selected));
       const colsPerRow = selected.length === 1 ? 1 : selected.length === 2 ? 2 : 3;
@@ -4000,6 +4815,21 @@ export default function App() {
         { id: "recent_runs", x: 0, y: gameRows + 2, w: 6, h: 2 },
       ];
       localStorage.setItem(STORAGE_WIDGETS, JSON.stringify(seededWidgets));
+
+      // Hydrate Dashboard synchronously from Onboarding's already-fresh state so cards render
+      // immediately without skeleton-to-card pop-in or mid-animation IPC storms.
+      if (hydrated?.scan) {
+        setScan(hydrated.scan);
+      }
+      if (hydrated?.schedule) {
+        setSchedule(hydrated.schedule);
+      }
+      if (hydrated?.autostart) {
+        setAutostartState(hydrated.autostart);
+      }
+      setInitialLoading(false);
+      deferRefreshAfterOnboardingRef.current = true;
+
       setEnabledGames(selected);
       setOverviewWidgets(seededWidgets);
       setOnboarded(true);
@@ -4015,7 +4845,10 @@ export default function App() {
           await handoffToInstalledHalcyon(handoffExe);
           return;
         } catch (err) {
-          toast.error(err instanceof Error ? err.message : String(err));
+          halcyonToast.error("Could not launch installed Halcyon", {
+            category: "Workspace",
+            description: err instanceof Error ? err.message : String(err),
+          });
         }
       }
 
@@ -4060,7 +4893,10 @@ export default function App() {
         const exists = prev.includes(id);
         const next = exists ? prev.filter((g) => g !== id) : [...prev, id];
         if (next.length === 0) {
-          toast.message("Keep at least one game enabled");
+          halcyonToast.info("Keep at least one game enabled", {
+            category: "Settings",
+            description: "Enable another title before hiding your last active game.",
+          });
           return prev;
         }
         localStorage.setItem(STORAGE_GAMES, JSON.stringify(next));
@@ -4199,7 +5035,10 @@ export default function App() {
       } else if (matchesShortcut(e, shortcuts.refreshData)) {
         e.preventDefault();
         refreshData();
-        toast.message("Refreshed dashboard data");
+        halcyonToast.info("Refreshed dashboard data", {
+          category: "Dashboard",
+          description: "Rescanned environment, run history, and synced profiles.",
+        });
       } else if (matchesShortcut(e, shortcuts.goOverview)) {
         e.preventDefault();
         setPage("overview");
@@ -4240,9 +5079,20 @@ export default function App() {
     const id = toast.loading("Cleaning up leftover game processes...");
     try {
       await cleanupProcesses();
-      toast.success("Cleanup complete", { id });
+      halcyonToast.success("Cleanup complete", {
+        id,
+        category: "Automation",
+        description: "Cleared leftover game and automation helper processes.",
+      });
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "Cleanup failed", { id });
+      halcyonToast.error("Cleanup failed", {
+        id,
+        category: "Automation",
+        description:
+          typeof err === "string"
+            ? err
+            : "Could not terminate all leftover processes.",
+      });
     }
   }, []);
 
@@ -4250,7 +5100,13 @@ export default function App() {
     try {
       await openAutomationFolder();
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "Could not open Halcyon folder");
+      halcyonToast.error("Could not open Halcyon folder", {
+        category: "Workspace",
+        description:
+          typeof err === "string"
+            ? err
+            : "Verify that your Halcyon workspace folder exists on disk.",
+      });
     }
   }, []);
 
@@ -4425,6 +5281,34 @@ export default function App() {
     [notifications]
   );
 
+  const handleClickBrand = useCallback(() => {
+    if (onboarded) setPage("overview");
+  }, [onboarded, setPage]);
+
+  const handleClickActivePill = useCallback(() => {
+    if (!onboarded) return;
+    setLiveRunDrawerOpen(true);
+  }, [onboarded]);
+
+  const handleOpenShortcuts = useCallback(() => setShortcutsOpen(true), []);
+  const handleCloseShortcuts = useCallback(() => setShortcutsOpen(false), []);
+  const handleCloseNotifications = useCallback(() => setNotifOpen(false), []);
+  const handleClearAllNotifications = useCallback(() => setNotifications([]), []);
+  const handleDismissNotification = useCallback((id: string) => {
+    setNotifications((prev) => prev.filter((n) => n.id !== id));
+  }, []);
+  const handleCloseLiveRunDrawer = useCallback(() => setLiveRunDrawerOpen(false), []);
+  const handleToggleLowPerf = useCallback(() => {
+    handleChangePrefs({ lowPerformanceMode: !prefs.lowPerformanceMode });
+  }, [handleChangePrefs, prefs.lowPerformanceMode]);
+  const handleRefreshDashboard = useCallback(() => {
+    refreshData();
+    halcyonToast.info("Refreshed dashboard data", {
+      category: "Dashboard",
+      description: "Rescanned environment, run history, and synced profiles.",
+    });
+  }, [refreshData]);
+
   const activeRoutineDoc = useMemo(
     () =>
       activeRoutineId
@@ -4435,6 +5319,7 @@ export default function App() {
 
   return (
     <VisualPrefsContext.Provider value={effectiveVisualPrefs}>
+    <MotionConfig reducedMotion={effectiveVisualPrefs.enableAnimations ? "user" : "always"}>
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <Toaster
         theme="dark"
@@ -4447,7 +5332,7 @@ export default function App() {
           info: <Info className="h-4 w-4 text-[var(--tone-info)]" />,
           loading: (
             <span className="inline-flex h-4 w-4 items-center justify-center">
-              <ThinkingOrb variant="braille" color="#d6b46a" size="md" />
+              <PixelLoader variant="thinking" color="#d6b46a" size={14} />
             </span>
           ),
         }}
@@ -4459,9 +5344,16 @@ export default function App() {
         }}
       />
 
-      {installStatus?.is_uninstall_launch ? (
+      {installStatus?.is_uninstall_launch || showUninstallView ? (
         <Suspense fallback={<ViewLoadingFallback />}>
-          <UninstallHalcyonView status={installStatus} />
+          <UninstallHalcyonView
+            status={installStatus}
+            onCancel={
+              showUninstallView && !installStatus?.is_uninstall_launch
+                ? () => setShowUninstallView(false)
+                : undefined
+            }
+          />
         </Suspense>
       ) : installStatus?.is_installer_launch &&
         installStatus.existing_install_detected &&
@@ -4477,7 +5369,7 @@ export default function App() {
         </Suspense>
       ) : !onboarded || installStatus?.is_installer_launch ? (
         <>
-          <Titlebar
+          <AppTitlebar
             activeRunGame={activeRunGame}
             minimizeToTrayOnClose={prefs.minimizeToTrayOnClose}
             showNavControls={false}
@@ -4494,8 +5386,8 @@ export default function App() {
             onGoForward={handleGoForward}
             onPeekScreen={undefined}
             peekingScreen={peekingScreen}
-            onClickBrand={() => {}}
-            onClickActivePill={() => {}}
+            onClickBrand={NOOP}
+            onClickActivePill={NOOP}
           />
           <Suspense fallback={<ViewLoadingFallback />}>
             <Onboarding
@@ -4514,7 +5406,7 @@ export default function App() {
         </>
       ) : (
         <>
-          <Titlebar
+          <AppTitlebar
             activeRunGame={activeRunGame}
             minimizeToTrayOnClose={prefs.minimizeToTrayOnClose}
             showNavControls={onboarded}
@@ -4531,13 +5423,8 @@ export default function App() {
             onGoForward={handleGoForward}
             onPeekScreen={onboarded ? handlePeekScreen : undefined}
             peekingScreen={peekingScreen}
-            onClickBrand={() => {
-              if (onboarded) setPage("overview");
-            }}
-            onClickActivePill={() => {
-              if (!onboarded) return;
-              setLiveRunDrawerOpen(true);
-            }}
+            onClickBrand={handleClickBrand}
+            onClickActivePill={handleClickActivePill}
           />
           <div className="relative flex flex-1 min-h-0 bg-[var(--bg-sidebar)]">
           <AppSidebar
@@ -4572,6 +5459,43 @@ export default function App() {
 
           {/* Main Content — elevated curtain sheet that slides smoothly over the stationary sidebar */}
           <main className="sidebar-curtain-page relative z-10 flex flex-1 min-w-0 flex-col border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+            {(() => {
+              const pageTransitionKey =
+                page in GAMES
+                  ? "game"
+                  : isComingSoonPage(page)
+                  ? "coming-soon"
+                  : page;
+
+              return (
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={pageTransitionKey}
+                initial={
+                  effectiveVisualPrefs.enableAnimations
+                    ? { opacity: 0, y: 4 }
+                    : false
+                }
+                animate={{
+                  opacity: 1,
+                  y: 0,
+                  transition: effectiveVisualPrefs.enableAnimations
+                    ? { duration: 0.12, ease: gentleEase }
+                    : { duration: 0 },
+                }}
+                exit={
+                  effectiveVisualPrefs.enableAnimations
+                    ? {
+                        opacity: 0,
+                        transition: {
+                          duration: 0.08,
+                          ease: captionEase,
+                        },
+                      }
+                    : { opacity: 1, transition: { duration: 0 } }
+                }
+                className="flex flex-1 min-h-0 flex-col"
+              >
             {page === "overview" && (
               <OverviewView
                 enabledGames={enabledGames}
@@ -4649,7 +5573,7 @@ export default function App() {
             )}
 
             {page === "routines" && (
-              <Suspense fallback={<ViewLoadingFallback />}>
+              <Suspense fallback={<ViewLoadingFallback variant="routines" />}>
                 <RoutinesView
                   routines={routines}
                   onRoutinesChanged={setRoutines}
@@ -4674,110 +5598,115 @@ export default function App() {
               page === "Morimens" ||
               page === "WutheringWaves" ||
               page === "FateGrandOrder") && (
-              <GameDetailView
-                gameId={page}
-                accountConnected={
-                  page === "Endfield"
-                    ? endfieldStatus
-                      ? endfieldStatus.connected
+              <Suspense fallback={<ViewLoadingFallback variant="game" />}>
+                <GameDetailView
+                  gameId={page}
+                  accountConnected={
+                    page === "Endfield"
+                      ? endfieldStatus
+                        ? endfieldStatus.connected
+                        : null
+                      : page === "Nikke"
+                      ? nikkeStatus
+                        ? nikkeStatus.connected
+                        : null
+                      : page === "Morimens"
+                      ? morimensStatus
+                        ? morimensStatus.connected
+                        : null
+                      : page === "WutheringWaves"
+                      ? wuwaStatus
+                        ? wuwaStatus.connected
+                        : null
+                      : page === "FateGrandOrder"
+                      ? fgoStatus
+                        ? fgoStatus.connected
+                        : null
+                      : page === "Arknights"
+                      ? arknightsStatus
+                        ? arknightsStatus.connected
+                        : null
+                      : hoyolabStatus
+                      ? hoyolabStatus.connected
                       : null
-                    : page === "Nikke"
-                    ? nikkeStatus
-                      ? nikkeStatus.connected
-                      : null
-                    : page === "Morimens"
-                    ? morimensStatus
-                      ? morimensStatus.connected
-                      : null
-                    : page === "WutheringWaves"
-                    ? wuwaStatus
-                      ? wuwaStatus.connected
-                      : null
-                    : page === "FateGrandOrder"
-                    ? fgoStatus
-                      ? fgoStatus.connected
-                      : null
-                    : page === "Arknights"
-                    ? arknightsStatus
-                      ? arknightsStatus.connected
-                      : null
-                    : hoyolabStatus
-                    ? hoyolabStatus.connected
-                    : null
-                }
-                scan={scan}
-                history={history}
-                hoyolabNotes={hoyolabNotes}
-                hoyolabCheckin={hoyolabCheckin}
-                onClaimHoyolabCheckin={handleClaimHoyolabCheckin}
-                hoyolabSyncing={hoyolabSyncing}
-                onRefreshHoyolab={handleRefreshHoyolabManual}
-                endgameSummary={endgameSummary}
-                endgameSyncing={endgameSyncing}
-                onRefreshEndgame={refreshEndgameSummary}
-                pitySummary={pitySummary}
-                syncingPityGame={syncingPityGame}
-                onSyncPity={handleSyncPity}
-                endfieldNotes={endfieldNotes}
-                endfieldSyncing={endfieldSyncing}
-                onRefreshEndfield={handleRefreshEndfieldManual}
-                onClaimEndfieldAttendance={handleClaimEndfieldAttendance}
-                nikkeNotes={nikkeNotes}
-                nikkeSyncing={nikkeSyncing}
-                onRefreshNikke={handleRefreshNikkeManual}
-                morimensProfile={morimensProfile}
-                morimensSyncing={morimensSyncing}
-                onConnectMorimens={handleConnectMorimens}
-                onDisconnectMorimens={handleDisconnectMorimens}
-                onRefreshMorimens={handleRefreshMorimensManual}
-                wuwaStatus={wuwaStatus}
-                wuwaProfile={wuwaProfile}
-                wuwaSyncing={wuwaSyncing}
-                onSyncWuwa={handleSyncWuwaManual}
-                onWuwaStatusChange={handleWuwaStatusChange}
-                onDisconnectWuwa={handleDisconnectWuwa}
-                fgoStatus={fgoStatus}
-                fgoProfile={fgoProfile}
-                fgoSyncing={fgoSyncing}
-                onConnectFgo={handleConnectFgo}
-                onDisconnectFgo={handleDisconnectFgo}
-                onRefreshFgo={handleRefreshFgoManual}
-                arknightsNotes={arknightsNotes}
-                arknightsSyncing={arknightsSyncing}
-                onRefreshArknights={handleRefreshArknightsManual}
-                activeRunGame={activeRunGame}
-                onRun={handleRun}
-                onLaunchGame={handleLaunchGame}
-                onStopGame={handleStopGame}
-                gameRuntime={gameRuntimeMap[page] ?? null}
-                runtimeSyncedAtMs={runtimeSyncedAtMs}
-                isLaunchingGame={launchingGame === page}
-                isStoppingGame={stoppingGame === page}
-                onStop={handleStop}
-                onOpenScreenshot={handleOpenScreenshot}
-                onViewRunLog={handleViewRunLog}
-                onViewBotLog={handleViewBotLog}
-                onConnectHoyolab={handleConnectHoyolab}
-                onConnectEndfield={handleConnectEndfield}
-                onConnectNikke={handleConnectNikke}
-                onOpenSettings={handleOpenSettingsAccounts}
-              />
+                  }
+                  scan={scan}
+                  history={history}
+                  hoyolabNotes={hoyolabNotes}
+                  hoyolabCheckin={hoyolabCheckin}
+                  onClaimHoyolabCheckin={handleClaimHoyolabCheckin}
+                  hoyolabSyncing={hoyolabSyncing}
+                  onRefreshHoyolab={handleRefreshHoyolabManual}
+                  endgameSummary={endgameSummary}
+                  endgameSyncing={endgameSyncing}
+                  onRefreshEndgame={refreshEndgameSummary}
+                  pitySummary={pitySummary}
+                  syncingPityGame={syncingPityGame}
+                  onSyncPity={handleSyncPity}
+                  endfieldNotes={endfieldNotes}
+                  endfieldSyncing={endfieldSyncing}
+                  onRefreshEndfield={handleRefreshEndfieldManual}
+                  onClaimEndfieldAttendance={handleClaimEndfieldAttendance}
+                  nikkeNotes={nikkeNotes}
+                  nikkeSyncing={nikkeSyncing}
+                  onRefreshNikke={handleRefreshNikkeManual}
+                  morimensProfile={morimensProfile}
+                  morimensSyncing={morimensSyncing}
+                  onConnectMorimens={handleConnectMorimens}
+                  onDisconnectMorimens={handleDisconnectMorimens}
+                  onRefreshMorimens={handleRefreshMorimensManual}
+                  wuwaStatus={wuwaStatus}
+                  wuwaProfile={wuwaProfile}
+                  wuwaSyncing={wuwaSyncing}
+                  onSyncWuwa={handleSyncWuwaManual}
+                  onWuwaStatusChange={handleWuwaStatusChange}
+                  onDisconnectWuwa={handleDisconnectWuwa}
+                  fgoStatus={fgoStatus}
+                  fgoProfile={fgoProfile}
+                  fgoSyncing={fgoSyncing}
+                  onConnectFgo={handleConnectFgo}
+                  onDisconnectFgo={handleDisconnectFgo}
+                  onRefreshFgo={handleRefreshFgoManual}
+                  arknightsNotes={arknightsNotes}
+                  arknightsSyncing={arknightsSyncing}
+                  onRefreshArknights={handleRefreshArknightsManual}
+                  activeRunGame={activeRunGame}
+                  onRun={handleRun}
+                  onLaunchGame={handleLaunchGame}
+                  onStopGame={handleStopGame}
+                  gameRuntime={gameRuntimeMap[page] ?? null}
+                  runtimeSyncedAtMs={runtimeSyncedAtMs}
+                  isLaunchingGame={launchingGame === page}
+                  isStoppingGame={stoppingGame === page}
+                  onStop={handleStop}
+                  onOpenScreenshot={handleOpenScreenshot}
+                  onViewRunLog={handleViewRunLog}
+                  onViewBotLog={handleViewBotLog}
+                  onConnectHoyolab={handleConnectHoyolab}
+                  onConnectEndfield={handleConnectEndfield}
+                  onConnectNikke={handleConnectNikke}
+                  onOpenSettings={handleOpenSettingsAccounts}
+                />
+              </Suspense>
             )}
 
             {isComingSoonPage(page) && (
-              <Suspense fallback={<ViewLoadingFallback />}>
+              <Suspense fallback={<ViewLoadingFallback variant="game" />}>
                 <ComingSoonView gameId={page} />
               </Suspense>
             )}
 
             {page === "history" && (
-              <Suspense fallback={<ViewLoadingFallback />}>
+              <Suspense fallback={<ViewLoadingFallback variant="history" />}>
                 <HistoryView
                   history={history}
                   screenshots={screenshots}
                   onRefresh={() => {
                     refreshData();
-                    toast.success("Refreshed run history");
+                    halcyonToast.success("Refreshed run history", {
+                      category: "History",
+                      description: "Reloaded recent runs and captured screenshots.",
+                    });
                   }}
                   onOpenScreenshot={handleOpenScreenshot}
                   onViewRunLog={handleViewRunLog}
@@ -4786,7 +5715,7 @@ export default function App() {
             )}
 
             {page === "updates" && (
-              <Suspense fallback={<ViewLoadingFallback />}>
+              <Suspense fallback={<ViewLoadingFallback variant="updates" />}>
                 <UpdatesView
                   updates={updates}
                   halcyonUpdate={halcyonUpdate}
@@ -4804,11 +5733,13 @@ export default function App() {
             )}
 
             {page === "settings" && (
-              <SettingsView
+              <Suspense fallback={<ViewLoadingFallback variant="settings" />}>
+                <SettingsView
                 prefs={prefs}
                 onChangePrefs={handleChangePrefs}
                 onChangeWindowSize={handleChangeWindowSize}
-                onOpenShortcutsModal={() => setShortcutsOpen(true)}
+                shortcuts={shortcuts}
+                onChangeShortcut={handleChangeShortcut}
                 onResetShortcuts={handleResetShortcuts}
                 onOpenUpdates={handleOpenUpdates}
                 enabledGames={enabledGames}
@@ -4860,16 +5791,25 @@ export default function App() {
                 onScheduleUpdated={setSchedule}
                 onRefreshScan={() => {
                   refreshData();
-                  toast.success(`Rescanned ${scan?.automation_root ?? "C:\\Halcyon"}`);
+                  halcyonToast.success("Workspace rescanned", {
+                    category: "Workspace",
+                    description: `Scanned ${scan?.automation_root ?? "C:\\Halcyon"} for installed bots and configs.`,
+                  });
                 }}
                 installStatus={installStatus}
                 onRefreshInstallStatus={refreshInstallStatus}
                 onOpenFolder={handleOpenFolder}
                 onCleanup={handleCleanup}
                 onReplayOnboarding={handleReplayOnboarding}
+                onUninstallHalcyon={() => setShowUninstallView(true)}
                 initialCategory={settingsInitialCategory}
               />
+              </Suspense>
             )}
+              </motion.div>
+            </AnimatePresence>
+              );
+            })()}
           </main>
         </div>
         </>
@@ -4919,24 +5859,38 @@ export default function App() {
           isRunning={activeRunGame !== null}
           sidebarOpen={sidebarOpen}
           lowPerfMode={prefs.lowPerformanceMode}
+          currentGameId={page in GAMES ? (page as GameId) : null}
+          runningGames={Object.fromEntries(
+            Object.entries(gameRuntimeMap).map(([id, entry]) => [
+              id,
+              Boolean(entry?.running),
+            ])
+          )}
           onGoBack={handleGoBack}
           onGoForward={handleGoForward}
-          onRefresh={() => {
-            refreshData();
-            toast.message("Refreshed dashboard data");
-          }}
+          onRefresh={handleRefreshDashboard}
           onOpenCommandPalette={handleOpenCommandPalette}
           onOpenRoutines={handleOpenRoutines}
           onRunDefault={handleRunDefaultRoutine}
           onStop={handleStop}
           onToggleSidebar={handleToggleSidebar}
-          onToggleLowPerf={() =>
-            handleChangePrefs({ lowPerformanceMode: !prefs.lowPerformanceMode })
-          }
+          onToggleLowPerf={handleToggleLowPerf}
           onOpenNotifications={handleOpenNotifications}
-          onOpenShortcuts={() => setShortcutsOpen(true)}
+          onOpenShortcuts={handleOpenShortcuts}
           onCleanup={handleCleanup}
           onOpenFolder={handleOpenFolder}
+          onSelectGame={setPage}
+          onLaunchGame={handleLaunchGame}
+          onStopGame={handleStopGame}
+          onRunGame={handleRun}
+          onCheckGameUpdates={handleOpenUpdates}
+          onPreviewImage={(src, meta) =>
+            setLightbox({
+              src,
+              label: meta?.alt || "Image",
+              filePath: meta?.path ?? null,
+            })
+          }
         />
       )}
 
@@ -4950,21 +5904,25 @@ export default function App() {
             peekingScreen={peekingScreen}
             onPeekScreen={handlePeekScreen}
             onStop={handleStop}
-            onClose={() => setLiveRunDrawerOpen(false)}
+            onClose={handleCloseLiveRunDrawer}
           />
         </Suspense>
       )}
 
-      {/* Slide-over Notification Tray */}
-      <NotificationTray
-        open={notifOpen}
-        notifications={notifications}
-        onClose={() => setNotifOpen(false)}
-        onClearAll={() => setNotifications([])}
-        onDismissOne={(id) =>
-          setNotifications((prev) => prev.filter((n) => n.id !== id))
-        }
-      />
+      {/* Slide-over Notification Tray (lazy-mounted on first open) */}
+      {(notifEverOpened || notifOpen) && (
+        <Suspense fallback={null}>
+          <NotificationTray
+            open={notifOpen}
+            notifications={notifications}
+            onClose={handleCloseNotifications}
+            onClearAll={handleClearAllNotifications}
+            onDismissOne={handleDismissNotification}
+            onNavigateToGame={setPage}
+            onNavigateToUpdates={handleOpenUpdates}
+          />
+        </Suspense>
+      )}
 
       {/* Editable Keyboard Shortcuts Modal */}
       {shortcutsOpen && (
@@ -4974,7 +5932,7 @@ export default function App() {
             shortcuts={shortcuts}
             onChangeShortcut={handleChangeShortcut}
             onResetDefaults={handleResetShortcuts}
-            onClose={() => setShortcutsOpen(false)}
+            onClose={handleCloseShortcuts}
           />
         </Suspense>
       )}
@@ -5004,11 +5962,13 @@ export default function App() {
                     try {
                       return await captureDesktopScreenBase64();
                     } catch (err) {
-                      toast.error(
-                        typeof err === "string"
-                          ? err
-                          : "Could not refresh PC screen"
-                      );
+                      halcyonToast.error("Could not refresh PC screen", {
+                        category: "Screen Peek",
+                        description:
+                          typeof err === "string"
+                            ? err
+                            : "Live screen capture failed on this display session.",
+                      });
                       return null;
                     }
                   }
@@ -5040,6 +6000,7 @@ export default function App() {
         </div>
       )}
     </div>
+    </MotionConfig>
     </VisualPrefsContext.Provider>
   );
 }

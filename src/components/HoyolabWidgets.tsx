@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { motion } from "motion/react";
 import {
   CheckCircle2,
   ChevronRight,
@@ -16,15 +17,35 @@ import type {
   NikkeNotesResponse,
   NikkeStatus,
 } from "../lib/tauri";
+import { useVisualPrefs } from "../lib/preferences";
 import { GAMES, cn, type GameId } from "../lib/utils";
-import { BrowserAccountConnectFlow } from "./AccountConnectPrimitives";
+import {
+  AccountCardActionFooter,
+  BrowserAccountConnectFlow,
+  ConnectedStatusIndicator,
+  MaskedUid,
+  formatMaskedUid,
+} from "./AccountConnectPrimitives";
 import { DotMatrixBar } from "./DotMatrixBar";
 import { GameEnergyIcon } from "./GameEnergyIcon";
+import { HalcyonSelect, type SelectOption } from "./HalcyonSelect";
+import { PixelLoader } from "./PixelLoader";
+import {
+  CORNER_DITHER_TR_MASK,
+  ProfileDitherOverlay,
+  hashProfileDitherOffset,
+} from "./profiles/ProfilePrimitives";
 
 const HOYO_DITHER_TR_MASK =
   "radial-gradient(ellipse 85% 82% at 100% 0%, black 0%, rgba(0, 0, 0, 0.48) 44%, transparent 78%)";
 const HOYO_DITHER_BR_MASK =
   "radial-gradient(ellipse 84% 84% at 100% 100%, black 0%, rgba(0, 0, 0, 0.46) 44%, transparent 78%)";
+
+function formatShortServerName(serverName?: string | null): string {
+  const trimmed = (serverName ?? "").trim();
+  if (!trimmed) return "";
+  return trimmed.replace(/\s+Server$/i, "").trim() || trimmed;
+}
 
 function hashHoyolabDitherOffset(seed: string): string {
   let h = 2166136261;
@@ -203,6 +224,12 @@ export function HoyolabCompactStats({
 
 type SecondaryNoteStatus = "done" | "partial" | "idle";
 
+interface PrimarySubMetric {
+  label: string;
+  value: string;
+  tone?: "success" | "warning" | "accent";
+}
+
 interface PrimaryStaminaMeta {
   label: string;
   current: number;
@@ -210,6 +237,22 @@ interface PrimaryStaminaMeta {
   sub: string;
   pct: number;
   capacityNote: string;
+  subMetrics?: PrimarySubMetric[];
+}
+
+function formatFullAtClock(recoverSec: number): string {
+  if (!Number.isFinite(recoverSec) || recoverSec <= 0) return "Capped now";
+  const target = new Date(Date.now() + recoverSec * 1000);
+  const now = new Date();
+  const sameDay =
+    target.getFullYear() === now.getFullYear() &&
+    target.getMonth() === now.getMonth() &&
+    target.getDate() === now.getDate();
+  const timeStr = target.toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  return sameDay ? `Today ${timeStr}` : `Tomorrow ${timeStr}`;
 }
 
 interface SecondaryNoteTile {
@@ -251,6 +294,7 @@ export function HoyolabGameBannerStats({
   onOpenConfig?: () => void;
   hideHeader?: boolean;
 }) {
+  const { showDitherTextures, enableAnimations } = useVisualPrefs();
   const [claimingCheckin, setClaimingCheckin] = useState(false);
 
   if (gameId === "Endfield") {
@@ -274,10 +318,10 @@ export function HoyolabGameBannerStats({
     const capacityNote = a.projected_while_playing
       ? "Projected while Arknights is open"
       : runs18 > 0
-      ? `${runs18}× 18-sanity ${runs18 === 1 ? "run" : "runs"} ready`
+      ? `${runs18}× 18-Sanity ${runs18 === 1 ? "run" : "runs"} ready`
       : runs6 > 0
-      ? `${runs6}× 1-7 runs ready`
-      : "Recharging sanity";
+      ? `${runs6}× 1-7 ${runs6 === 1 ? "run" : "runs"} ready`
+      : "Recharging Sanity";
 
     primary = {
       label: "Sanity",
@@ -286,6 +330,17 @@ export function HoyolabGameBannerStats({
       sub: formatRecoverCountdown(a.ap_recovery_sec),
       pct: a.max_ap > 0 ? Math.min(100, Math.round((a.current_ap / a.max_ap) * 100)) : 0,
       capacityNote,
+      subMetrics: [
+        {
+          label: a.ap_recovery_sec > 0 ? "Full at" : "Sanity cap",
+          value: formatFullAtClock(a.ap_recovery_sec),
+          tone: a.ap_recovery_sec <= 0 ? "warning" : undefined,
+        },
+        {
+          label: "Doctor rank",
+          value: `Lv. ${a.level} · ${a.operator_count} Ops`,
+        },
+      ],
     };
 
     const recruitBusy = a.recruit_active + a.recruit_finished;
@@ -356,6 +411,17 @@ export function HoyolabGameBannerStats({
       sub: n.server_name,
       pct,
       capacityNote: cpLabel,
+      subMetrics: [
+        {
+          label: "Top 5 Squad CP",
+          value: n.top_combat > 0 ? n.top_combat.toLocaleString() : "—",
+          tone: n.top_combat > 0 ? "accent" : undefined,
+        },
+        {
+          label: "Next milestone",
+          value: `Lv. ${nextTier} (${Math.max(0, nextTier - n.outpost_level)} left)`,
+        },
+      ],
     };
 
     secondary.push(
@@ -377,7 +443,11 @@ export function HoyolabGameBannerStats({
       {
         label: "Nikke Roster",
         value: n.nikke_count > 0 ? `${n.nikke_count} Nikkes` : "Synced",
-        sub: n.union_name ? `Union: ${n.union_name}` : `UID ${n.game_uid || "Linked"}`,
+        sub: n.union_name
+          ? `Union: ${n.union_name}`
+          : n.game_uid
+          ? `UID ${formatMaskedUid(n.game_uid)}`
+          : "Linked",
         status: n.nikke_count > 0 ? "done" : "idle",
       }
     );
@@ -387,10 +457,10 @@ export function HoyolabGameBannerStats({
     const runs20 = Math.floor(e.current_sanity / 20);
     const capacityNote =
       runs40 > 0
-        ? `${runs40}× 40-sanity ${runs40 === 1 ? "run" : "runs"} ready`
+        ? `${runs40}× 40-Sanity ${runs40 === 1 ? "run" : "runs"} ready`
         : runs20 > 0
-        ? `${runs20}× 20-sanity ${runs20 === 1 ? "run" : "runs"} ready`
-        : "Recharging sanity";
+        ? `${runs20}× 20-Sanity ${runs20 === 1 ? "run" : "runs"} ready`
+        : "Recharging Sanity";
 
     primary = {
       label: "Sanity",
@@ -399,6 +469,17 @@ export function HoyolabGameBannerStats({
       sub: formatRecoverCountdown(e.sanity_recovery_sec),
       pct: e.max_sanity > 0 ? Math.min(100, Math.round((e.current_sanity / e.max_sanity) * 100)) : 0,
       capacityNote,
+      subMetrics: [
+        {
+          label: e.sanity_recovery_sec > 0 ? "Full at" : "Sanity cap",
+          value: formatFullAtClock(e.sanity_recovery_sec),
+          tone: e.sanity_recovery_sec <= 0 ? "warning" : undefined,
+        },
+        {
+          label: "Authority",
+          value: `Lv. ${e.level}${e.world_level > 0 ? ` · WL ${e.world_level}` : ""}`,
+        },
+      ],
     };
 
     const dailyDone = e.max_daily_activation > 0 && e.daily_activation >= e.max_daily_activation;
@@ -453,10 +534,10 @@ export function HoyolabGameBannerStats({
     const runs20 = Math.floor(g.current_resin / 20);
     const capacityNote =
       runs40 > 0
-        ? `${runs40}× 40-resin ${runs40 === 1 ? "run" : "runs"} ready`
+        ? `${runs40}× 40-Resin ${runs40 === 1 ? "run" : "runs"} ready`
         : runs20 > 0
-        ? `${runs20}× 20-resin ${runs20 === 1 ? "run" : "runs"} ready`
-        : "Recharging resin";
+        ? `${runs20}× 20-Resin ${runs20 === 1 ? "run" : "runs"} ready`
+        : "Recharging Resin";
 
     primary = {
       label: "Original Resin",
@@ -465,6 +546,18 @@ export function HoyolabGameBannerStats({
       sub: formatRecoverCountdown(g.resin_recovery_time),
       pct: g.max_resin > 0 ? Math.min(100, Math.round((g.current_resin / g.max_resin) * 100)) : 0,
       capacityNote,
+      subMetrics: [
+        {
+          label: g.resin_recovery_time > 0 ? "Full at" : "Resin cap",
+          value: formatFullAtClock(g.resin_recovery_time),
+          tone: g.resin_recovery_time <= 0 ? "warning" : undefined,
+        },
+        {
+          label: "Transformer",
+          value: g.transformer_ready ? "Ready to use" : "On cooldown",
+          tone: g.transformer_ready ? "success" : undefined,
+        },
+      ],
     };
 
     const commDone = g.total_task_num > 0 && g.finished_task_num >= g.total_task_num;
@@ -486,7 +579,7 @@ export function HoyolabGameBannerStats({
       {
         label: "Expeditions",
         value: `${g.current_expedition_num} / ${g.max_expedition_num}`,
-        sub: g.transformer_ready ? "Transformer ready" : "Active dispatches",
+        sub: expFull ? "All slots dispatched" : "Active dispatches",
         pct: g.max_expedition_num > 0 ? Math.min(100, Math.round((g.current_expedition_num / g.max_expedition_num) * 100)) : 0,
         status: expFull ? "done" : g.current_expedition_num > 0 ? "partial" : "idle",
       },
@@ -532,16 +625,19 @@ export function HoyolabGameBannerStats({
     const h = notes.star_rail;
     const runs60 = Math.floor(h.current_stamina / 60);
     const runs40 = Math.floor(h.current_stamina / 40);
+    const hasRuns = runs60 > 0 || runs40 > 0;
     const baseCap =
       runs60 > 0
-        ? `${runs60}× 60-power ${runs60 === 1 ? "run" : "runs"}`
+        ? `${runs60}× 60-Trailblaze Power ${runs60 === 1 ? "run" : "runs"}`
         : runs40 > 0
-        ? `${runs40}× 40-power ${runs40 === 1 ? "run" : "runs"}`
-        : "Recharging power";
+        ? `${runs40}× 40-Trailblaze Power ${runs40 === 1 ? "run" : "runs"}`
+        : "Recharging Trailblaze Power";
     const capacityNote =
       h.current_reserve_stamina > 0
-        ? `${baseCap} (+${h.current_reserve_stamina} reserved)`
-        : `${baseCap} ready`;
+        ? `${baseCap} (+${h.current_reserve_stamina.toLocaleString()} Reserved)`
+        : hasRuns
+        ? `${baseCap} ready`
+        : baseCap;
 
     primary = {
       label: "Trailblaze Power",
@@ -550,6 +646,18 @@ export function HoyolabGameBannerStats({
       sub: formatRecoverCountdown(h.stamina_recover_time),
       pct: h.max_stamina > 0 ? Math.min(100, Math.round((h.current_stamina / h.max_stamina) * 100)) : 0,
       capacityNote,
+      subMetrics: [
+        {
+          label: h.stamina_recover_time > 0 ? "Full at" : "Power cap",
+          value: formatFullAtClock(h.stamina_recover_time),
+          tone: h.stamina_recover_time <= 0 ? "warning" : undefined,
+        },
+        {
+          label: "Reserved Power",
+          value: `${h.current_reserve_stamina.toLocaleString()} / 2,400`,
+          tone: h.current_reserve_stamina > 0 ? "accent" : undefined,
+        },
+      ],
     };
 
     const trainDone = h.max_train_score > 0 && h.current_train_score >= h.max_train_score;
@@ -617,10 +725,10 @@ export function HoyolabGameBannerStats({
     const runs20 = Math.floor(z.energy_current / 20);
     const capacityNote =
       runs60 > 0
-        ? `${runs60}× 60-battery ${runs60 === 1 ? "run" : "runs"} ready`
+        ? `${runs60}× 60-Battery Charge ${runs60 === 1 ? "run" : "runs"} ready`
         : runs20 > 0
-        ? `${runs20}× 20-battery ${runs20 === 1 ? "run" : "runs"} ready`
-        : "Recharging battery";
+        ? `${runs20}× 20-Battery Charge ${runs20 === 1 ? "run" : "runs"} ready`
+        : "Recharging Battery Charge";
 
     primary = {
       label: "Battery Charge",
@@ -629,6 +737,18 @@ export function HoyolabGameBannerStats({
       sub: formatRecoverCountdown(z.energy_restore_sec),
       pct: z.energy_max > 0 ? Math.min(100, Math.round((z.energy_current / z.energy_max) * 100)) : 0,
       capacityNote,
+      subMetrics: [
+        {
+          label: z.energy_restore_sec > 0 ? "Full at" : "Battery cap",
+          value: formatFullAtClock(z.energy_restore_sec),
+          tone: z.energy_restore_sec <= 0 ? "warning" : undefined,
+        },
+        {
+          label: "Video Store",
+          value: storeOpen ? "Open for business" : "Closed",
+          tone: storeOpen ? "success" : undefined,
+        },
+      ],
     };
 
     const engDone = z.vitality_max > 0 && z.vitality_current >= z.vitality_max;
@@ -697,165 +817,232 @@ export function HoyolabGameBannerStats({
           <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">
             HoYoLAB Real-Time Notes
           </span>
-          <button
+          <motion.button
             type="button"
+            whileTap={enableAnimations ? { scale: 0.97 } : undefined}
             disabled={loading}
             onClick={onRefresh}
-            className="btn-press inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)] disabled:opacity-40"
           >
-            <RefreshCw className={cn("h-2.5 w-2.5", loading ? "animate-spin" : "")} />
+            {loading ? (
+              <PixelLoader variant="verifying" size={12} />
+            ) : (
+              <RefreshCw className="h-2.5 w-2.5" />
+            )}
             <span>{loading ? "Syncing..." : "Refresh"}</span>
-          </button>
+          </motion.button>
         </div>
       )}
 
-      {/* Lifted asymmetric container: tight lead stamina meter on left, compact anchored rows on right */}
-      <div className="surface-card-lifted relative rounded-xl overflow-hidden flex flex-col md:flex-row">
+      {/* Flagship editorial telemetry card: atmospheric accent tint + 2-column hairline split */}
+      <div className="surface-card-lifted relative overflow-hidden rounded-2xl border border-white/[0.07]">
         <div
           aria-hidden="true"
-          className="chrome-dither pointer-events-none absolute right-0 top-0 h-24 w-48 max-w-[55%] opacity-[0.26]"
+          className="pointer-events-none absolute inset-0"
           style={{
-            maskImage: HOYO_DITHER_TR_MASK,
-            WebkitMaskImage: HOYO_DITHER_TR_MASK,
-            backgroundPosition: hashHoyolabDitherOffset(`notes:${gameId}`),
+            background: `radial-gradient(440px 210px at 14% 26%, color-mix(in srgb, ${accent} 10%, transparent), transparent 74%)`,
           }}
         />
-        {/* Primary Lead Stamina Meter — tightly grouped, no dead vertical gap */}
-        <div className="relative z-10 flex flex-col justify-center px-4 py-3.5 md:w-[46%] md:border-r border-b md:border-b-0 border-[var(--border-hairline)]">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-muted)]">
-              <GameEnergyIcon
-                gameId={gameId}
-                className="h-3.5 w-3.5 shrink-0"
-                style={{ color: accent }}
+
+        <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-white/[0.06]">
+          {/* Left Stamina / Energy Hero */}
+          <div className="relative overflow-hidden lg:col-span-5 flex flex-col justify-between px-5 py-4">
+            {showDitherTextures && (
+              <ProfileDitherOverlay
+                className="right-0 top-[34px] h-[42px] w-40 max-w-[44%] opacity-[0.24]"
+                style={{
+                  maskImage: CORNER_DITHER_TR_MASK,
+                  WebkitMaskImage: CORNER_DITHER_TR_MASK,
+                  backgroundPosition: hashProfileDitherOffset(`notes:${gameId}`),
+                }}
               />
-              <span>{primary.label}</span>
-            </span>
-            <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-              {primary.sub}
-            </span>
-          </div>
+            )}
 
-          <div className="tabular-nums-ui mt-1 flex items-baseline gap-1.5">
-            <span className="text-[24px] font-semibold leading-none tracking-[-0.03em] text-[var(--text-primary)]">
-              {primary.current}
-            </span>
-            <span className="text-[13px] font-medium text-[var(--text-subtle)]">
-              / {primary.max}
-            </span>
-          </div>
-
-          {/* Matte dithered liquid stamina gauge (reverts to solid bar when toggled off in Appearance) */}
-          <DotMatrixBar
-            percent={primary.pct}
-            color={accent}
-            size="sm"
-            mode="liquid"
-            ticks={[25, 50, 75]}
-            className="mt-2.5"
-            ariaLabel={`${primary.label} ${primary.current} of ${primary.max}`}
-          />
-
-          {/* Compact metadata row: active bot target + quick capacity note */}
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px]">
-            {activeTarget ? (
-              onOpenConfig ? (
-                <button
-                  type="button"
-                  onClick={onOpenConfig}
-                  title={`Active target: ${activeTarget} (open Config)`}
-                  className="btn-press group inline-flex items-center gap-1 min-w-0 max-w-full text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
-                >
-                  <span className="text-[var(--text-subtle)] shrink-0">Target:</span>
-                  <span className="truncate font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]">
-                    {activeTarget}
-                  </span>
-                  <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-subtle)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--text-primary)]" />
-                </button>
-              ) : (
-                <span className="inline-flex items-center gap-1 min-w-0 max-w-full text-[var(--text-muted)]">
-                  <span className="text-[var(--text-subtle)] shrink-0">Target:</span>
-                  <span className="truncate font-medium text-[var(--text-secondary)]">
-                    {activeTarget}
-                  </span>
+            <div className="relative z-10">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2 text-[12px] font-medium text-[var(--text-secondary)]">
+                  <GameEnergyIcon
+                    gameId={gameId}
+                    className="h-4 w-4 shrink-0"
+                    style={{ color: accent }}
+                  />
+                  <span>{primary.label}</span>
                 </span>
-              )
-            ) : null}
-
-            <span className="tabular-nums-ui text-[var(--text-subtle)] shrink-0">
-              {primary.capacityNote}
-            </span>
-          </div>
-        </div>
-
-        {/* Secondary Notes Stack — compact rows with quiet status dots & mini progress pills */}
-        <div className="relative z-10 flex-1 divide-y divide-[var(--border-subtle)] flex flex-col justify-center">
-          {secondary.map((tile) => (
-            <div
-              key={tile.label}
-              className="flex items-center justify-between gap-3 px-4 py-2"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
                 <span
-                  aria-hidden="true"
                   className={cn(
-                    "h-1.5 w-1.5 shrink-0 rounded-full",
-                    tile.status === "done"
-                      ? "bg-[var(--tone-success)]"
-                      : tile.status === "partial"
-                      ? "bg-[var(--tone-warning)]/85"
-                      : "bg-[var(--text-subtle)]/40"
+                    "tabular-nums-ui text-[11.5px] font-medium shrink-0",
+                    primary.sub === "Full"
+                      ? "text-[var(--tone-warning)]"
+                      : "text-[var(--text-subtle)]"
                   )}
-                />
-                <div className="min-w-0">
-                  <div className="text-[12px] font-medium leading-tight text-[var(--text-secondary)]">
-                    {tile.label}
-                  </div>
-                  <div className="mt-0.5 text-[10.5px] leading-tight text-[var(--text-subtle)] truncate">
-                    {tile.sub}
-                  </div>
-                </div>
+                >
+                  {primary.sub}
+                </span>
               </div>
 
-              <div className="flex items-center gap-2.5 shrink-0">
-                {tile.actionLabel && tile.onAction && (
+              <div className="font-display tabular-nums-ui mt-2 flex items-baseline gap-1.5">
+                <span className="text-[26px] font-semibold leading-none tracking-[-0.025em] text-[var(--text-primary)]">
+                  {primary.current}
+                </span>
+                <span className="text-[13.5px] font-medium leading-none text-[var(--text-subtle)]">
+                  / {primary.max}
+                </span>
+              </div>
+
+              {/* Matte dithered liquid stamina gauge (reverts to solid bar when toggled off in Appearance) */}
+              <DotMatrixBar
+                percent={primary.pct}
+                color={accent}
+                size="sm"
+                mode="liquid"
+                ticks={[25, 50, 75]}
+                className="mt-3"
+                ariaLabel={`${primary.label} ${primary.current} of ${primary.max}`}
+              />
+
+              {/* Crisp 2-column hairline telemetry strip filling the left stage cleanly */}
+              {primary.subMetrics && primary.subMetrics.length > 0 && (
+                <div className="mt-3.5 grid grid-cols-2 divide-x divide-white/[0.06] border-y border-white/[0.05] py-2.5">
+                  {primary.subMetrics.map((m, idx) => (
+                    <div
+                      key={m.label}
+                      className={cn(
+                        "min-w-0",
+                        idx === 0 ? "pr-3" : "pl-3.5"
+                      )}
+                    >
+                      <div className="text-[10.5px] font-medium leading-none text-[var(--text-subtle)] truncate">
+                        {m.label}
+                      </div>
+                      <div
+                        className={cn(
+                          "tabular-nums-ui mt-1.5 text-[12.5px] font-medium leading-tight truncate",
+                          m.tone === "success"
+                            ? "text-[var(--tone-success)]"
+                            : m.tone === "warning"
+                            ? "text-[var(--tone-warning)]"
+                            : m.tone !== "accent" && "text-[var(--text-primary)]"
+                        )}
+                        style={m.tone === "accent" ? { color: accent } : undefined}
+                      >
+                        {m.value}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Clean bottom whisper: active bot target + ready runs / overflow reserve */}
+            <div className="relative z-10 mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px]">
+              {activeTarget ? (
+                onOpenConfig ? (
                   <button
                     type="button"
-                    disabled={claimingCheckin}
-                    onClick={tile.onAction}
-                    className="btn-press rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                    onClick={onOpenConfig}
+                    title={`Active target: ${activeTarget} (open Config)`}
+                    className="btn-press group inline-flex items-center gap-1 min-w-0 max-w-full text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
                   >
-                    {tile.actionLabel}
+                    <span className="text-[var(--text-subtle)] shrink-0">Target:</span>
+                    <span className="truncate font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]">
+                      {activeTarget}
+                    </span>
+                    <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-subtle)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--text-primary)]" />
                   </button>
-                )}
-                {tile.pct !== undefined && (
-                  <DotMatrixBar
-                    percent={tile.pct}
-                    color={
-                      tile.status === "done"
-                        ? "var(--tone-success)"
-                        : accent
-                    }
-                    size="xs"
-                    className="hidden sm:block w-12"
-                    ariaLabel={`${tile.label} ${tile.value}`}
-                  />
-                )}
-                <span
-                  className={cn(
-                    "tabular-nums-ui text-[12.5px] font-medium min-w-[54px] text-right",
-                    tile.status === "done"
-                      ? "text-[var(--tone-success)]"
-                      : tile.status === "partial"
-                      ? "text-[var(--text-primary)]"
-                      : "text-[var(--text-muted)]"
-                  )}
-                >
-                  {tile.value}
-                </span>
-              </div>
+                ) : (
+                  <span className="inline-flex items-center gap-1 min-w-0 max-w-full text-[var(--text-muted)]">
+                    <span className="text-[var(--text-subtle)] shrink-0">Target:</span>
+                    <span className="truncate font-medium text-[var(--text-secondary)]">
+                      {activeTarget}
+                    </span>
+                  </span>
+                )
+              ) : null}
+
+              <span className="tabular-nums-ui text-[var(--text-subtle)] shrink-0">
+                {primary.capacityNote}
+              </span>
             </div>
-          ))}
+          </div>
+
+          {/* Right Live Checklist — hairline-divided rows with slim progress tracks */}
+          <div className="lg:col-span-7 flex flex-col justify-center divide-y divide-white/[0.05]">
+            {secondary.map((tile) => {
+              const hasInlineAction = Boolean(tile.actionLabel && tile.onAction);
+              return (
+                <div
+                  key={tile.label}
+                  className="flex items-center justify-between gap-3 px-5 py-2.5"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "h-1.5 w-1.5 shrink-0 rounded-full",
+                        tile.status === "done"
+                          ? "bg-[var(--tone-success)]"
+                          : tile.status === "partial"
+                          ? "bg-[var(--tone-warning)]/85"
+                          : "bg-white/[0.22]"
+                      )}
+                    />
+                    <div className="min-w-0">
+                      <div className="text-[12.5px] font-medium leading-tight text-[var(--text-primary)]">
+                        {tile.label}
+                      </div>
+                      <div className="mt-0.5 text-[11px] leading-tight text-[var(--text-subtle)] truncate">
+                        {tile.sub}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3 shrink-0">
+                    {tile.pct !== undefined && (
+                      <div
+                        aria-hidden="true"
+                        className="hidden sm:block h-[3px] w-16 overflow-hidden rounded-full bg-white/[0.07]"
+                      >
+                        <div
+                          className="h-full rounded-full transition-[width] duration-300 ease-[var(--ease-out)]"
+                          style={{
+                            width: `${Math.max(0, Math.min(100, tile.pct))}%`,
+                            backgroundColor:
+                              tile.status === "done"
+                                ? "var(--tone-success)"
+                                : accent,
+                          }}
+                        />
+                      </div>
+                    )}
+
+                    {hasInlineAction ? (
+                      <button
+                        type="button"
+                        disabled={claimingCheckin}
+                        onClick={tile.onAction}
+                        className="btn-press inline-flex h-6 min-w-[60px] items-center justify-center rounded-md border border-white/[0.08] bg-[var(--bg-elevated)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                      >
+                        {tile.actionLabel}
+                      </button>
+                    ) : (
+                      <span
+                        className={cn(
+                          "tabular-nums-ui text-[12.5px] font-medium min-w-[78px] text-right",
+                          tile.status === "done"
+                            ? "text-[var(--tone-success)]"
+                            : tile.status === "partial"
+                            ? "text-[var(--text-primary)]"
+                            : "text-[var(--text-muted)]"
+                        )}
+                      >
+                        {tile.value}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
     </section>
@@ -888,21 +1075,24 @@ export function GameEndgameStrip({
   gameId: GameId;
   modes: EndgameModeEntry[];
 }) {
+  const { showDitherTextures } = useVisualPrefs();
   const filtered = modes.filter((m) => m.game === gameId);
   if (filtered.length === 0) return null;
   const accent = GAMES[gameId].accent;
 
   return (
     <div className="surface-strip relative mt-3 rounded-[10px] overflow-hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-hairline)]">
-      <div
-        aria-hidden="true"
-        className="chrome-dither pointer-events-none absolute right-0 top-0 h-20 w-44 max-w-[58%] opacity-[0.26]"
-        style={{
-          maskImage: HOYO_DITHER_TR_MASK,
-          WebkitMaskImage: HOYO_DITHER_TR_MASK,
-          backgroundPosition: hashHoyolabDitherOffset(`endgame-strip:${gameId}`),
-        }}
-      />
+      {showDitherTextures && (
+        <div
+          aria-hidden="true"
+          className="chrome-dither pointer-events-none absolute right-0 top-0 h-20 w-44 max-w-[58%] opacity-[0.26]"
+          style={{
+            maskImage: HOYO_DITHER_TR_MASK,
+            WebkitMaskImage: HOYO_DITHER_TR_MASK,
+            backgroundPosition: hashHoyolabDitherOffset(`endgame-strip:${gameId}`),
+          }}
+        />
+      )}
       {filtered.map((mode) => {
         const pct =
           mode.max_progress > 0
@@ -915,7 +1105,7 @@ export function GameEndgameStrip({
             key={mode.id}
             className="relative overflow-hidden px-3.5 py-2.5 flex flex-col justify-between gap-2"
           >
-            {isSparse && (
+            {showDitherTextures && isSparse && (
               <div
                 aria-hidden="true"
                 className="chrome-dither pointer-events-none absolute right-0 bottom-0 h-16 w-32 max-w-[75%] opacity-[0.28]"
@@ -989,148 +1179,199 @@ export function HoyolabConnectCard({
   onDisconnect: () => Promise<void>;
   onRefreshNotes: () => void;
 }) {
+  const { showDitherTextures, enableAnimations } = useVisualPrefs();
+  const [switchingGame, setSwitchingGame] = useState<GameId | null>(null);
+
+  const handleSwitchAccount = async (
+    gameId: GameId,
+    nextUid: string,
+    currentUid: string
+  ) => {
+    if (!nextUid || nextUid === currentUid || switchingGame === gameId) return;
+    setSwitchingGame(gameId);
+    try {
+      await onSelectAccount(gameId, nextUid);
+    } finally {
+      setSwitchingGame((prev) => (prev === gameId ? null : prev));
+    }
+  };
+
+  const gameRows = status?.connected
+    ? (["GenshinImpact", "StarRail", "ZenlessZoneZero"] as const)
+        .map((gameId) => {
+          const accounts = status.accounts.filter((a) => a.game === gameId);
+          if (accounts.length === 0) return null;
+          const selectedUid = status.selected_uids?.[gameId] ?? accounts[0].uid;
+          const activeAccount =
+            accounts.find((a) => a.uid === selectedUid) ?? accounts[0];
+          return { gameId, accounts, activeAccount };
+        })
+        .filter((row): row is NonNullable<typeof row> => row !== null)
+    : [];
+
   return (
-    <section className="surface-card relative rounded-xl overflow-hidden">
+    <section className="surface-card relative rounded-xl border border-white/[0.07] overflow-hidden">
+      {showDitherTextures && (
+        <div
+          aria-hidden="true"
+          className={cn(
+            "chrome-dither pointer-events-none absolute right-0 top-0 h-28 w-56 max-w-[65%]",
+            status?.connected ? "opacity-25" : "opacity-[0.32]"
+          )}
+          style={{
+            maskImage: HOYO_DITHER_TR_MASK,
+            WebkitMaskImage: HOYO_DITHER_TR_MASK,
+            backgroundPosition: "36px 20px",
+          }}
+        />
+      )}
       <div
-        aria-hidden="true"
         className={cn(
-          "chrome-dither pointer-events-none absolute right-0 top-0 h-28 w-56 max-w-[65%]",
-          status?.connected ? "opacity-25" : "opacity-[0.32]"
+          "relative z-10 flex items-center justify-between gap-4 border-b border-white/[0.07] px-5 py-3.5",
+          showDitherTextures && "surface-dot-grid"
         )}
-        style={{
-          maskImage: HOYO_DITHER_TR_MASK,
-          WebkitMaskImage: HOYO_DITHER_TR_MASK,
-          backgroundPosition: "36px 20px",
-        }}
-      />
-      <div className="relative z-10 flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5">
-        <div>
+      >
+        <div className="relative z-10">
           <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
             HoYoLAB Real-Time Notes
           </h2>
           <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-            Show live Resin, Trailblaze Power, Battery Charge, and daily commission progress.
+            Show live Original Resin, Trailblaze Power, Battery Charge, and daily commission progress.
           </p>
         </div>
         {status?.connected && (
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-[var(--tone-success)]">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            Connected
-          </span>
+          <ConnectedStatusIndicator className="relative z-10" />
         )}
       </div>
 
       {status?.connected ? (
-        <div className="relative z-10 p-5 space-y-4">
-          <div className="text-[11.5px] text-[var(--text-subtle)]">
-            Click an account below to choose which server profile Halcyon tracks for each game.
-          </div>
-          <div className="space-y-3">
-            {(["GenshinImpact", "StarRail", "ZenlessZoneZero"] as const).map(
-              (gameId) => {
-                const gameAccounts = status.accounts.filter(
-                  (a) => a.game === gameId
-                );
-                if (gameAccounts.length === 0) return null;
+        <div className="relative z-10 p-5">
+          {gameRows.length > 0 ? (
+            <div className="space-y-2">
+              {gameRows.map(({ gameId, accounts, activeAccount }) => {
                 const gameMeta = GAMES[gameId];
-                const selectedUid =
-                  status.selected_uids?.[gameId] ?? gameAccounts[0]?.uid;
+                const serverLabel = formatShortServerName(
+                  activeAccount.region_name || activeAccount.region
+                );
+                const quietMeta = [
+                  activeAccount.level > 0 ? `Lv. ${activeAccount.level}` : "",
+                  serverLabel,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+
+                const accountOptions: SelectOption[] =
+                  accounts.length > 1
+                    ? accounts.map((acc) => {
+                        const accServer = formatShortServerName(
+                          acc.region_name || acc.region
+                        );
+                        const accLevel = acc.level > 0 ? `Lv. ${acc.level}` : "";
+                        const accName = acc.nickname || gameMeta.shortName;
+                        return {
+                          value: acc.uid,
+                          label: [accServer, accLevel, accName]
+                            .filter(Boolean)
+                            .join(" · "),
+                          sublabel: `UID ${formatMaskedUid(acc.uid)}`,
+                        };
+                      })
+                    : [];
 
                 return (
-                  <div key={gameId} className="space-y-1.5">
-                    <div className="flex items-center gap-2 text-[11.5px] font-medium text-[var(--text-subtle)]">
+                  <div
+                    key={gameId}
+                    className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 min-h-[52px] rounded-lg bg-[var(--bg-canvas)]/45 px-3.5 py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
                       <span
-                        className="h-1.5 w-1.5 rounded-full"
+                        aria-hidden="true"
+                        className="h-2 w-2 shrink-0 rounded-full"
                         style={{ backgroundColor: gameMeta.accent }}
                       />
-                      <span>{gameMeta.name}</span>
+                      <span className="text-[12.5px] font-medium leading-none text-[var(--text-primary)] shrink-0">
+                        {gameMeta.name}
+                      </span>
+                      <span
+                        aria-hidden="true"
+                        className="text-[11px] leading-none text-[var(--text-subtle)] select-none"
+                      >
+                        ·
+                      </span>
+                      <span className="text-[12.5px] leading-none text-[var(--text-secondary)] truncate">
+                        {activeAccount.nickname || gameMeta.shortName}
+                      </span>
+                      <MaskedUid
+                        uid={activeAccount.uid}
+                        prefix="UID"
+                        copyLabel={`${gameMeta.shortName} UID`}
+                      />
                     </div>
-                    <div className="space-y-1.5">
-                      {gameAccounts.map((acc) => {
-                        const isSelected = acc.uid === selectedUid;
-                        return (
-                          <button
-                            key={`${acc.game}-${acc.uid}`}
-                            type="button"
-                            onClick={() => {
-                              if (!isSelected) {
-                                onSelectAccount(gameId, acc.uid);
-                              }
-                            }}
-                            style={
-                              isSelected
-                                ? { borderColor: `${gameMeta.accent}66` }
-                                : undefined
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {accounts.length > 1 ? (
+                        <>
+                          {switchingGame === gameId && (
+                            <PixelLoader variant="configuring" size={12} />
+                          )}
+                          <HalcyonSelect
+                            value={activeAccount.uid}
+                            options={accountOptions}
+                            searchable={false}
+                            onChange={(nextUid) =>
+                              void handleSwitchAccount(
+                                gameId,
+                                nextUid,
+                                activeAccount.uid
+                              )
                             }
-                            className={cn(
-                              "btn-press flex w-full items-center justify-between rounded-lg border px-3.5 py-2.5 text-left text-[12.5px] transition-colors duration-150",
-                              isSelected
-                                ? "bg-[var(--bg-hover)]/80"
-                                : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] opacity-75 hover:opacity-100 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
-                            )}
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <span
-                                className="h-2 w-2 shrink-0 rounded-full"
-                                style={{
-                                  backgroundColor: isSelected
-                                    ? gameMeta.accent
-                                    : "var(--border-strong)",
-                                }}
-                              />
-                              <span className="font-medium text-[var(--text-primary)] truncate">
-                                {acc.nickname || gameMeta.shortName}
-                              </span>
-                              <span className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
-                                UID {acc.uid}
-                              </span>
-                            </div>
-                            <div className="tabular-nums-ui flex items-center gap-2.5 text-[11.5px] text-[var(--text-muted)] shrink-0">
-                              <span>Lv. {acc.level}</span>
-                              <span>{acc.region_name || acc.region}</span>
-                              {isSelected && (
-                                <span
-                                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
-                                  style={{
-                                    color: gameMeta.accent,
-                                    backgroundColor: `${gameMeta.accent}18`,
-                                  }}
-                                >
-                                  <CheckCircle2 className="h-2.5 w-2.5" />
-                                  Active
-                                </span>
-                              )}
-                            </div>
-                          </button>
-                        );
-                      })}
+                            className="w-[216px] sm:w-[232px]"
+                          />
+                        </>
+                      ) : (
+                        quietMeta && (
+                          <span className="tabular-nums-ui text-[11.5px] leading-none text-[var(--text-muted)]">
+                            {quietMeta}
+                          </span>
+                        )
+                      )}
                     </div>
                   </div>
                 );
-              }
-            )}
-          </div>
+              })}
+            </div>
+          ) : (
+            <p className="m-0 text-[12px] text-[var(--text-muted)]">
+              No linked game profiles found on this HoYoLAB account yet.
+            </p>
+          )}
 
-          <div className="flex items-center justify-between gap-2">
-            <button
+          <AccountCardActionFooter className="pt-3.5">
+            <motion.button
               type="button"
-              disabled={syncing}
+              whileTap={enableAnimations ? { scale: 0.97 } : undefined}
+              disabled={syncing || switchingGame !== null}
               onClick={onRefreshNotes}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
-              <RefreshCw className={cn("h-3 w-3", syncing ? "animate-spin" : "")} />
+              {syncing ? (
+                <PixelLoader variant="verifying" size={13} />
+              ) : (
+                <RefreshCw className="h-3 w-3" />
+              )}
               <span>{syncing ? "Syncing..." : "Sync notes now"}</span>
-            </button>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
+              whileTap={enableAnimations ? { scale: 0.97 } : undefined}
               onClick={onDisconnect}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 text-[12px] text-[var(--danger-text)] hover:bg-[var(--danger-hover)]"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 text-[12px] text-[var(--danger-text)] transition-colors hover:bg-[var(--danger-hover)]"
             >
               <Unlink className="h-3 w-3" />
               <span>Disconnect</span>
-            </button>
-          </div>
+            </motion.button>
+          </AccountCardActionFooter>
         </div>
       ) : (
         <div className="relative z-10">
@@ -1177,8 +1418,43 @@ export function SkportConnectCard({
   onRefreshNotes: () => void;
   onClaimAttendance: () => Promise<void>;
 }) {
+  const { showDitherTextures, enableAnimations } = useVisualPrefs();
   const [claiming, setClaiming] = useState(false);
+  const [switchingRole, setSwitchingRole] = useState(false);
   const endfieldMeta = GAMES.Endfield;
+
+  const selectedRoleId =
+    status?.selected_role_id ?? status?.accounts[0]?.role_id ?? "";
+  const activeAccount =
+    status?.accounts.find((a) => a.role_id === selectedRoleId) ??
+    status?.accounts[0] ??
+    null;
+
+  const accountOptions: SelectOption[] =
+    status?.connected && status.accounts.length > 1
+      ? status.accounts.map((acc) => {
+          const serverLabel = formatShortServerName(acc.server_name);
+          const levelPart = acc.level > 0 ? `Lv. ${acc.level}` : "";
+          const namePart = acc.nickname || "Endministrator";
+          return {
+            value: acc.role_id,
+            label: [serverLabel, levelPart, namePart].filter(Boolean).join(" · "),
+            sublabel: `UID ${formatMaskedUid(acc.role_id)}`,
+          };
+        })
+      : [];
+
+  const handleSwitchRole = async (nextRoleId: string) => {
+    if (!activeAccount || !nextRoleId || nextRoleId === activeAccount.role_id || switchingRole) {
+      return;
+    }
+    setSwitchingRole(true);
+    try {
+      await onSelectAccount(nextRoleId);
+    } finally {
+      setSwitchingRole(false);
+    }
+  };
 
   const handleClaim = async () => {
     setClaiming(true);
@@ -1189,22 +1465,38 @@ export function SkportConnectCard({
     }
   };
 
+  const quietMeta = activeAccount
+    ? [
+        activeAccount.level > 0 ? `Lv. ${activeAccount.level}` : "",
+        formatShortServerName(activeAccount.server_name),
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
+
   return (
-    <section className="surface-card relative rounded-xl overflow-hidden">
+    <section className="surface-card relative rounded-xl border border-white/[0.07] overflow-hidden">
+      {showDitherTextures && (
+        <div
+          aria-hidden="true"
+          className={cn(
+            "chrome-dither pointer-events-none absolute right-0 top-0 h-28 w-56 max-w-[65%]",
+            status?.connected ? "opacity-25" : "opacity-[0.32]"
+          )}
+          style={{
+            maskImage: HOYO_DITHER_TR_MASK,
+            WebkitMaskImage: HOYO_DITHER_TR_MASK,
+            backgroundPosition: "148px 84px",
+          }}
+        />
+      )}
       <div
-        aria-hidden="true"
         className={cn(
-          "chrome-dither pointer-events-none absolute right-0 top-0 h-28 w-56 max-w-[65%]",
-          status?.connected ? "opacity-25" : "opacity-[0.32]"
+          "relative z-10 flex items-center justify-between gap-4 border-b border-white/[0.07] px-5 py-3.5",
+          showDitherTextures && "surface-dot-grid"
         )}
-        style={{
-          maskImage: HOYO_DITHER_TR_MASK,
-          WebkitMaskImage: HOYO_DITHER_TR_MASK,
-          backgroundPosition: "148px 84px",
-        }}
-      />
-      <div className="relative z-10 flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5">
-        <div>
+      >
+        <div className="relative z-10">
           <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
             SKPort Real-Time Notes (Endfield)
           </h2>
@@ -1213,110 +1505,101 @@ export function SkportConnectCard({
           </p>
         </div>
         {status?.connected && (
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-[var(--tone-success)]">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            Connected
-          </span>
+          <ConnectedStatusIndicator className="relative z-10" />
         )}
       </div>
 
       {status?.connected ? (
-        <div className="relative z-10 p-5 space-y-4">
-          <div className="text-[11.5px] text-[var(--text-subtle)]">
-            Choose which bound Endfield character profile Halcyon tracks via SKPort.
-          </div>
+        <div className="relative z-10 p-5">
+          {activeAccount ? (
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 min-h-[52px] rounded-lg bg-[var(--bg-canvas)]/45 px-3.5 py-2.5">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: endfieldMeta.accent }}
+                />
+                <span className="text-[13px] font-medium leading-none text-[var(--text-primary)] truncate">
+                  {activeAccount.nickname || "Endministrator"}
+                </span>
+                <MaskedUid
+                  uid={activeAccount.role_id}
+                  prefix="UID"
+                  copyLabel="Endfield UID"
+                />
+              </div>
 
-          <div className="space-y-1.5">
-            {status.accounts.map((acc) => {
-              const isSelected =
-                acc.role_id === (status.selected_role_id ?? status.accounts[0]?.role_id);
-              return (
-                <button
-                  key={`${acc.role_id}-${acc.server_id}`}
-                  type="button"
-                  onClick={() => {
-                    if (!isSelected) onSelectAccount(acc.role_id);
-                  }}
-                  style={
-                    isSelected
-                      ? { borderColor: `${endfieldMeta.accent}66` }
-                      : undefined
-                  }
-                  className={cn(
-                    "btn-press flex w-full items-center justify-between rounded-lg border px-3.5 py-2.5 text-left text-[12.5px] transition-colors duration-150",
-                    isSelected
-                      ? "bg-[var(--bg-hover)]/80"
-                      : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] opacity-75 hover:opacity-100 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
-                  )}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{
-                        backgroundColor: isSelected
-                          ? endfieldMeta.accent
-                          : "var(--border-strong)",
-                      }}
-                    />
-                    <span className="font-medium text-[var(--text-primary)] truncate">
-                      {acc.nickname || "Endministrator"}
-                    </span>
-                    <span className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
-                      UID {acc.role_id}
-                    </span>
-                  </div>
-                  <div className="tabular-nums-ui flex items-center gap-2.5 text-[11.5px] text-[var(--text-muted)] shrink-0">
-                    <span>Lv. {acc.level}</span>
-                    <span>{acc.server_name}</span>
-                    {isSelected && (
-                      <span
-                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
-                        style={{
-                          color: endfieldMeta.accent,
-                          backgroundColor: `${endfieldMeta.accent}18`,
-                        }}
-                      >
-                        <CheckCircle2 className="h-2.5 w-2.5" />
-                        Active
-                      </span>
+              <div className="flex items-center gap-2 shrink-0">
+                {status.accounts.length > 1 ? (
+                  <>
+                    {switchingRole && (
+                      <PixelLoader variant="configuring" size={12} />
                     )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+                    <HalcyonSelect
+                      value={activeAccount.role_id}
+                      options={accountOptions}
+                      searchable={false}
+                      onChange={(nextRoleId) => void handleSwitchRole(nextRoleId)}
+                      className="w-[216px] sm:w-[232px]"
+                    />
+                  </>
+                ) : (
+                  quietMeta && (
+                    <span className="tabular-nums-ui text-[11.5px] leading-none text-[var(--text-muted)]">
+                      {quietMeta}
+                    </span>
+                  )
+                )}
+              </div>
+            </div>
+          ) : (
+            <p className="m-0 text-[12px] text-[var(--text-muted)]">
+              No bound Endfield character profiles found on this SKPort account yet.
+            </p>
+          )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <button
+          <AccountCardActionFooter className="pt-3.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <motion.button
                 type="button"
-                disabled={syncing}
+                whileTap={enableAnimations ? { scale: 0.97 } : undefined}
+                disabled={syncing || switchingRole}
                 onClick={onRefreshNotes}
-                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
               >
-                <RefreshCw className={cn("h-3 w-3", syncing ? "animate-spin" : "")} />
+                {syncing ? (
+                  <PixelLoader variant="verifying" size={13} />
+                ) : (
+                  <RefreshCw className="h-3 w-3" />
+                )}
                 <span>{syncing ? "Syncing..." : "Sync notes now"}</span>
-              </button>
-              <button
+              </motion.button>
+              <motion.button
                 type="button"
-                disabled={claiming}
+                whileTap={enableAnimations ? { scale: 0.97 } : undefined}
+                disabled={claiming || switchingRole}
                 onClick={handleClaim}
-                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
               >
-                <CheckCircle2 className="h-3 w-3" style={{ color: endfieldMeta.accent }} />
+                {claiming ? (
+                  <PixelLoader variant="configuring" size={13} color={endfieldMeta.accent} />
+                ) : (
+                  <CheckCircle2 className="h-3 w-3" style={{ color: endfieldMeta.accent }} />
+                )}
                 <span>{claiming ? "Claiming..." : "Claim daily check-in"}</span>
-              </button>
+              </motion.button>
             </div>
 
-            <button
+            <motion.button
               type="button"
+              whileTap={enableAnimations ? { scale: 0.97 } : undefined}
               onClick={onDisconnect}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 text-[12px] text-[var(--danger-text)] hover:bg-[var(--danger-hover)]"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 text-[12px] text-[var(--danger-text)] transition-colors hover:bg-[var(--danger-hover)]"
             >
               <Unlink className="h-3 w-3" />
               <span>Disconnect</span>
-            </button>
-          </div>
+            </motion.button>
+          </AccountCardActionFooter>
         </div>
       ) : (
         <div className="relative z-10">
@@ -1359,24 +1642,43 @@ export function BlablalinkConnectCard({
   onDisconnect: () => Promise<void>;
   onRefreshNotes: () => void;
 }) {
+  const { showDitherTextures, enableAnimations } = useVisualPrefs();
   const nikkeMeta = GAMES.Nikke;
 
+  const quietMeta = status?.account
+    ? [
+        status.account.commander_level > 0
+          ? `Lv. ${status.account.commander_level}`
+          : "",
+        formatShortServerName(status.account.server_name),
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
+
   return (
-    <section className="surface-card relative rounded-xl overflow-hidden">
+    <section className="surface-card relative rounded-xl border border-white/[0.07] overflow-hidden">
+      {showDitherTextures && (
+        <div
+          aria-hidden="true"
+          className={cn(
+            "chrome-dither pointer-events-none absolute right-0 top-0 h-28 w-56 max-w-[65%]",
+            status?.connected ? "opacity-25" : "opacity-[0.32]"
+          )}
+          style={{
+            maskImage: HOYO_DITHER_TR_MASK,
+            WebkitMaskImage: HOYO_DITHER_TR_MASK,
+            backgroundPosition: "88px 168px",
+          }}
+        />
+      )}
       <div
-        aria-hidden="true"
         className={cn(
-          "chrome-dither pointer-events-none absolute right-0 top-0 h-28 w-56 max-w-[65%]",
-          status?.connected ? "opacity-25" : "opacity-[0.32]"
+          "relative z-10 flex items-center justify-between gap-4 border-b border-white/[0.07] px-5 py-3.5",
+          showDitherTextures && "surface-dot-grid"
         )}
-        style={{
-          maskImage: HOYO_DITHER_TR_MASK,
-          WebkitMaskImage: HOYO_DITHER_TR_MASK,
-          backgroundPosition: "88px 168px",
-        }}
-      />
-      <div className="relative z-10 flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5">
-        <div>
+      >
+        <div className="relative z-10">
           <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
             BlaBlaLink / ShiftyPad (NIKKE)
           </h2>
@@ -1385,71 +1687,63 @@ export function BlablalinkConnectCard({
           </p>
         </div>
         {status?.connected && (
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-[var(--tone-success)]">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            Connected
-          </span>
+          <ConnectedStatusIndicator className="relative z-10" />
         )}
       </div>
 
       {status?.connected && status.account ? (
-        <div className="relative z-10 p-5 space-y-4">
-          <div
-            style={{ borderColor: `${nikkeMeta.accent}66` }}
-            className="flex w-full items-center justify-between rounded-lg border bg-[var(--bg-hover)]/80 px-3.5 py-2.5 text-[12.5px]"
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
+        <div className="relative z-10 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 min-h-[52px] rounded-lg bg-[var(--bg-canvas)]/45 px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
               <span
+                aria-hidden="true"
                 className="h-2 w-2 shrink-0 rounded-full"
                 style={{ backgroundColor: nikkeMeta.accent }}
               />
-              <span className="font-medium text-[var(--text-primary)] truncate">
+              <span className="text-[13px] font-medium leading-none text-[var(--text-primary)] truncate">
                 {status.account.nickname || "Commander"}
               </span>
               {status.account.game_uid && (
-                <span className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
-                  UID {status.account.game_uid}
-                </span>
+                <MaskedUid
+                  uid={status.account.game_uid}
+                  prefix="UID"
+                  copyLabel="NIKKE UID"
+                />
               )}
             </div>
-            <div className="tabular-nums-ui flex items-center gap-2.5 text-[11.5px] text-[var(--text-muted)] shrink-0">
-              {status.account.commander_level > 0 && (
-                <span>Lv. {status.account.commander_level}</span>
-              )}
-              <span>{status.account.server_name}</span>
-              <span
-                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
-                style={{
-                  color: nikkeMeta.accent,
-                  backgroundColor: `${nikkeMeta.accent}18`,
-                }}
-              >
-                <CheckCircle2 className="h-2.5 w-2.5" />
-                Active
+            {quietMeta && (
+              <span className="tabular-nums-ui text-[11.5px] leading-none text-[var(--text-muted)] shrink-0">
+                {quietMeta}
               </span>
-            </div>
+            )}
           </div>
 
-          <div className="flex items-center justify-between gap-2">
-            <button
+          <AccountCardActionFooter className="pt-3.5">
+            <motion.button
               type="button"
+              whileTap={enableAnimations ? { scale: 0.97 } : undefined}
               disabled={syncing}
               onClick={onRefreshNotes}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
-              <RefreshCw className={cn("h-3 w-3", syncing ? "animate-spin" : "")} />
+              {syncing ? (
+                <PixelLoader variant="verifying" size={13} />
+              ) : (
+                <RefreshCw className="h-3 w-3" />
+              )}
               <span>{syncing ? "Syncing..." : "Sync profile now"}</span>
-            </button>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
+              whileTap={enableAnimations ? { scale: 0.97 } : undefined}
               onClick={onDisconnect}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 text-[12px] text-[var(--danger-text)] hover:bg-[var(--danger-hover)]"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 text-[12px] text-[var(--danger-text)] transition-colors hover:bg-[var(--danger-hover)]"
             >
               <Unlink className="h-3 w-3" />
               <span>Disconnect</span>
-            </button>
-          </div>
+            </motion.button>
+          </AccountCardActionFooter>
         </div>
       ) : (
         <div className="relative z-10">

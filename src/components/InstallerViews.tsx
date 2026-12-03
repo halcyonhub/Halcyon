@@ -1,6 +1,8 @@
 import { useState } from "react";
-import { toast } from "sonner";
+import { AnimatePresence, motion } from "motion/react";
+import { halcyonToast } from "../lib/halcyonToast";
 import { HalcyonLogo } from "./HalcyonLogo";
+import { PixelLoader } from "./PixelLoader";
 import {
   SetupDeckCard,
   createInstallStages,
@@ -16,6 +18,7 @@ import {
   FolderOpen,
   Trash2,
 } from "./icons";
+import { collapseRevealVariants } from "../lib/motion";
 import {
   handoffToInstalledHalcyon,
   installHalcyon,
@@ -71,8 +74,10 @@ function CheckboxRow({
 
 export function UninstallHalcyonView({
   status,
+  onCancel,
 }: {
-  status: InstallStatus;
+  status?: InstallStatus | null;
+  onCancel?: () => void;
 }) {
   const [removeWorkspace, setRemoveWorkspace] = useState(false);
   const [removeAppData, setRemoveAppData] = useState(false);
@@ -86,7 +91,12 @@ export function UninstallHalcyonView({
   );
 
   const installDir =
-    status.installed_dir || status.current_workspace_root || "C:\\Halcyon";
+    status?.installed_dir || status?.current_workspace_root || "C:\\Halcyon";
+
+  const handleClose = () => {
+    if (onCancel) onCancel();
+    else quitApp().catch(() => window.close());
+  };
 
   const handleUninstall = async () => {
     setDeckStages(createUninstallStages());
@@ -99,7 +109,10 @@ export function UninstallHalcyonView({
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       uninstallDeck.markError(msg);
-      toast.error(msg);
+      halcyonToast.error("Uninstall failed", {
+        category: "Setup",
+        description: msg,
+      });
       setBusy(false);
     }
   };
@@ -116,10 +129,11 @@ export function UninstallHalcyonView({
         </div>
         <button
           type="button"
-          onClick={() => quitApp().catch(() => window.close())}
-          className="rounded-md px-2 py-1 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          disabled={busy}
+          onClick={handleClose}
+          className="rounded-md px-2 py-1 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
         >
-          Close
+          {onCancel ? "Back" : "Close"}
         </button>
       </div>
 
@@ -140,14 +154,14 @@ export function UninstallHalcyonView({
           </div>
 
           {busy && deckStages.length > 0 ? (
-            <SetupDeckCard stages={deckStages} />
+            <SetupDeckCard stages={deckStages} className="max-w-none" />
           ) : (
-          <div className="surface-card overflow-hidden rounded-xl divide-y divide-[var(--border-hairline)]">
-            <div className="px-4 py-3 bg-[var(--bg-sidebar)]/40">
-              <div className="text-[11px] text-[var(--text-muted)]">
+          <div className="surface-card overflow-hidden rounded-xl border border-white/[0.07] divide-y divide-[var(--border-hairline)]">
+            <div className="surface-dot-grid relative px-4 py-3 bg-[var(--bg-sidebar)]/40">
+              <div className="relative z-10 text-[11px] text-[var(--text-muted)]">
                 Installed location
               </div>
-              <div className="font-mono-tech mt-0.5 text-[12px] text-[var(--text-primary)] truncate">
+              <div className="relative z-10 font-mono-tech mt-0.5 text-[12px] text-[var(--text-primary)] truncate">
                 {installDir}
               </div>
             </div>
@@ -170,33 +184,50 @@ export function UninstallHalcyonView({
           </div>
           )}
 
-          {!busy && (removeWorkspace || removeAppData) && (
-            <div className="flex items-start gap-2.5 rounded-lg border border-[#c96a6a]/25 bg-[#c96a6a]/8 px-3.5 py-2.5 text-[12px] text-[#e0a2a2]">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>
-                Selected data will be permanently deleted and cannot be recovered.
-              </span>
-            </div>
-          )}
+          <AnimatePresence initial={false}>
+            {!busy && (removeWorkspace || removeAppData) && (
+              <motion.div
+                key="uninstall-danger-banner"
+                variants={collapseRevealVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                className="overflow-hidden"
+              >
+                <div className="flex items-start gap-2.5 rounded-lg border border-[#c96a6a]/25 bg-[#c96a6a]/8 px-3.5 py-2.5 text-[12px] text-[#e0a2a2]">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Selected data will be permanently deleted and cannot be recovered.
+                  </span>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           <div className="flex items-center justify-end gap-2.5 pt-1">
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.97 }}
               disabled={busy}
-              onClick={() => quitApp().catch(() => window.close())}
-              className="btn-press inline-flex h-9 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              onClick={handleClose}
+              className="inline-flex h-9 items-center rounded-lg border border-white/[0.07] bg-[var(--bg-surface)] px-4 text-[13px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
               Cancel
-            </button>
-            <button
+            </motion.button>
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.97 }}
               disabled={busy}
               onClick={handleUninstall}
-              className="btn-press inline-flex h-9 items-center gap-2 rounded-lg border border-[#c96a6a]/40 bg-[#c96a6a]/20 px-4 text-[13px] font-medium text-[#f0b4b4] hover:bg-[#c96a6a]/30 disabled:opacity-40"
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-[#c96a6a]/40 bg-[#c96a6a]/20 px-4 text-[13px] font-medium text-[#f0b4b4] transition-colors hover:bg-[#c96a6a]/30 disabled:opacity-40"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              {busy ? (
+                <PixelLoader variant="configuring" size={13} color="#f0b4b4" />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5" />
+              )}
               <span>{busy ? "Uninstalling..." : "Uninstall Halcyon"}</span>
-            </button>
+            </motion.button>
           </div>
         </div>
       </div>
@@ -238,7 +269,10 @@ export function UpdateInstallerView({
         setInstallDir(picked);
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      halcyonToast.error("Could not open folder picker", {
+        category: "Setup",
+        description: err instanceof Error ? err.message : String(err),
+      });
     }
   };
 
@@ -255,7 +289,10 @@ export function UpdateInstallerView({
         cleanup_legacy_app: true,
       });
       updateDeck.markAllDone(res.message);
-      toast.success(res.message);
+      halcyonToast.success("Halcyon setup complete", {
+        category: "Setup",
+        description: res.message || `Updated Halcyon in ${installDir}.`,
+      });
       await new Promise((r) => window.setTimeout(r, 420));
       if (res.needs_handoff) {
         await handoffToInstalledHalcyon(res.installed_exe);
@@ -265,7 +302,10 @@ export function UpdateInstallerView({
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       updateDeck.markError(msg);
-      toast.error(msg);
+      halcyonToast.error("Setup failed", {
+        category: "Setup",
+        description: msg,
+      });
       setBusy(false);
     }
   };
@@ -306,8 +346,9 @@ export function UpdateInstallerView({
                 <h1 className="text-[20px] font-medium tracking-[-0.02em] text-[var(--text-primary)]">
                   Update Halcyon
                 </h1>
-                <span className="font-mono-tech rounded-full border border-[#82be90]/25 bg-[#82be90]/10 px-2 py-0.5 text-[11px] text-[#82be90]">
-                  {versionLabel}
+                <span className="status-pill-subtle font-mono-tech tabular-nums-ui border-[#82be90]/25 bg-[#82be90]/10 text-[11px] text-[#82be90]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#82be90]" />
+                  <span>{versionLabel}</span>
                 </span>
               </div>
               <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
@@ -317,30 +358,31 @@ export function UpdateInstallerView({
           </div>
 
           {busy && deckStages.length > 0 ? (
-            <SetupDeckCard stages={deckStages} />
+            <SetupDeckCard stages={deckStages} className="max-w-none" />
           ) : (
-          <div className="surface-card overflow-hidden rounded-xl divide-y divide-[var(--border-hairline)]">
-            <div className="px-4 py-3.5 space-y-2">
-              <label className="block text-[12px] font-medium text-[var(--text-secondary)]">
+          <div className="surface-card overflow-hidden rounded-xl border border-white/[0.07] divide-y divide-[var(--border-hairline)]">
+            <div className="surface-dot-grid relative px-4 py-3.5 space-y-2">
+              <label className="relative z-10 block text-[12px] font-medium text-[var(--text-secondary)]">
                 Halcyon folder
               </label>
-              <div className="flex items-center gap-2">
+              <div className="relative z-10 flex items-center gap-2">
                 <input
                   type="text"
                   value={installDir}
                   onChange={(e) => setInstallDir(e.target.value)}
-                  className="font-mono-tech h-9 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                  className="font-mono-tech h-9 flex-1 rounded-lg border border-white/[0.07] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
                 />
-                <button
+                <motion.button
                   type="button"
+                  whileTap={{ scale: 0.97 }}
                   onClick={handleBrowse}
-                  className="btn-press inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[var(--bg-elevated)] px-3 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                 >
                   <FolderOpen className="h-3.5 w-3.5" />
                   <span>Browse…</span>
-                </button>
+                </motion.button>
               </div>
-              <p className="text-[11.5px] text-[var(--text-subtle)]">
+              <p className="relative z-10 text-[11.5px] text-[var(--text-subtle)]">
                 Holds <span className="font-mono-tech">Halcyon.exe</span>, runner scripts, bots, logs, and screenshots. Settings and logins stay untouched in <span className="font-mono-tech">%APPDATA%\Halcyon</span>.
               </p>
             </div>
@@ -379,16 +421,21 @@ export function UpdateInstallerView({
             >
               Run full setup wizard instead
             </button>
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.97 }}
               disabled={busy || !installDir.trim()}
               onClick={handleUpdate}
-              className="btn-press btn-tactile inline-flex h-9.5 items-center gap-2 rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+              className="btn-tactile inline-flex h-9.5 items-center gap-2 rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[13px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
             >
-              <Download className="h-3.5 w-3.5" />
+              {busy ? (
+                <PixelLoader variant="downloading" size={13} />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
               <span>{busy ? "Updating..." : "Update & launch Halcyon"}</span>
               {!busy && <ArrowRight className="h-3.5 w-3.5" />}
-            </button>
+            </motion.button>
           </div>
         </div>
       </div>

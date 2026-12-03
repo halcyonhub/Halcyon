@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   AlertCircle,
   Check,
@@ -11,9 +12,12 @@ import {
   Languages,
   Sliders,
 } from "./icons";
-import { toast } from "sonner";
+import { halcyonToast } from "../lib/halcyonToast";
 import { HalcyonSelect, type SelectOption } from "./HalcyonSelect";
+import { PixelLoader } from "./PixelLoader";
 import { SegmentedControl } from "./SegmentedControl";
+import { GameFilesIntegrityCard } from "./GameUpdaterPanel";
+import { gentleEase, snappySpring } from "../lib/motion";
 import {
   getFullGameSettings,
   saveFullGameSettings,
@@ -465,7 +469,13 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
       setDraft(res);
     } catch (err) {
       if (!mountedRef.current || reqId !== loadReqIdRef.current) return;
-      toast.error(typeof err === "string" ? err : "Could not read game registry settings");
+      halcyonToast.error(`Could not load ${meta.shortName} settings`, {
+        category: "Config",
+        description:
+          typeof err === "string" && err.trim()
+            ? err
+            : "Unable to read the game's display and graphics configuration.",
+      });
     } finally {
       if (mountedRef.current && reqId === loadReqIdRef.current) {
         setLoading(false);
@@ -532,13 +542,21 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
     try {
       await saveFullGameSettings(draft);
       setInitial(draft);
-      toast.success(
-        gameId === "Morimens"
-          ? `Applied ${meta.shortName} settings to z1_use.cfg & Registry`
-          : `Applied ${meta.shortName} game settings to Windows Registry`
-      );
+      halcyonToast.success(`${meta.shortName} settings applied`, {
+        category: "Config",
+        description:
+          gameId === "Morimens"
+            ? "Saved display and graphics changes to z1_use.cfg and Windows Registry."
+            : "Saved display, audio, and graphics changes to Windows Registry.",
+      });
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "Failed to save game settings");
+      halcyonToast.error(`Could not apply ${meta.shortName} settings`, {
+        category: "Config",
+        description:
+          typeof err === "string" && err.trim()
+            ? err
+            : "Close the game client if running, then try applying again.",
+      });
     } finally {
       setSaving(false);
     }
@@ -555,7 +573,10 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
     a.download = `halcyon-${gameId.toLowerCase()}-settings.json`;
     a.click();
     URL.revokeObjectURL(url);
-    toast.success(`Exported ${meta.shortName} settings backup`);
+    halcyonToast.success(`${meta.shortName} backup exported`, {
+      category: "Config",
+      description: `Downloaded halcyon-${gameId.toLowerCase()}-settings.json for safekeeping.`,
+    });
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -566,19 +587,33 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
       const text = await file.text();
       const parsed = JSON.parse(text) as Partial<FullGameSettings>;
       if (parsed.game && parsed.game !== gameId) {
-        toast.warning(`Backup is for ${parsed.game}, not ${gameId}`);
+        halcyonToast.warning("Backup game mismatch", {
+          category: "Config",
+          description: `This backup belongs to ${parsed.game}, not ${meta.shortName}.`,
+        });
         return;
       }
       setDraft({ ...draft, ...parsed, game: gameId, available: draft.available });
-      toast.success("Loaded backup — click Apply Settings to write to Registry");
+      halcyonToast.success(`${meta.shortName} backup loaded`, {
+        category: "Config",
+        description: "Review your changes and click Apply Settings to write them.",
+      });
     } catch {
-      toast.error("Invalid settings JSON file");
+      halcyonToast.error("Invalid settings backup", {
+        category: "Config",
+        description: "Choose a valid JSON file exported from Halcyon's Game tab.",
+      });
     }
   };
 
   if (loading) {
     return (
       <div className="mt-5 space-y-4 pb-8">
+        <GameFilesIntegrityCard gameId={gameId} />
+        <div className="surface-card surface-dot-grid flex items-center gap-2.5 rounded-xl px-4 py-3 text-[12px] text-[var(--text-muted)]">
+          <PixelLoader variant="verifying" size={14} color={meta.accent} />
+          <span>Reading {meta.shortName} display &amp; graphics configuration…</span>
+        </div>
         <div className="skeleton-box h-52 rounded-xl" />
         <div className="skeleton-box h-36 rounded-xl" />
       </div>
@@ -588,39 +623,49 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
   if (!draft || !draft.available) {
     if (gameId === "FateGrandOrder") {
       return (
-        <div className="mt-5 surface-card rounded-xl p-5 flex items-start gap-3">
-          <Monitor className="h-4 w-4 shrink-0 mt-0.5" style={{ color: meta.accent }} />
-          <div>
-            <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
-              Fate/Grand Order runs on Android &amp; emulators
+        <div className="mt-5 space-y-4 pb-10">
+          <GameFilesIntegrityCard gameId={gameId} />
+          <div className="surface-card surface-dot-grid rounded-xl p-5 flex items-start gap-3">
+            <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.06] bg-[var(--bg-glyph-well)]">
+              <Monitor className="h-3.5 w-3.5" style={{ color: meta.accent }} />
+            </span>
+            <div>
+              <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                Fate/Grand Order runs on Android &amp; emulators
+              </div>
+              <p className="mt-1 text-[12.5px] text-[var(--text-muted)] leading-relaxed">
+                {draft?.note ||
+                  "Fate/Grand Order does not have native Windows Registry graphics, audio, or language keys. Configure an optional Android emulator or shortcut executable (such as MuMuPlayer or BlueStacks) in Settings → Games & Paths to launch it directly from Halcyon."}
+              </p>
             </div>
-            <p className="mt-1 text-[12.5px] text-[var(--text-muted)] leading-relaxed">
-              {draft?.note ||
-                "Fate/Grand Order does not have native Windows Registry graphics, audio, or language keys. Configure an optional Android emulator or shortcut executable (such as MuMuPlayer or BlueStacks) in Settings → Games & Paths to launch it directly from Halcyon."}
-            </p>
           </div>
         </div>
       );
     }
     return (
-      <div className="mt-5 surface-card rounded-xl p-5 flex items-start gap-3">
-        <AlertCircle className="h-4 w-4 text-[#d6b46a] shrink-0 mt-0.5" />
-        <div>
-          <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
-            Game settings not found in Windows Registry
+      <div className="mt-5 space-y-4 pb-10">
+        <GameFilesIntegrityCard gameId={gameId} />
+        <div className="surface-card surface-dot-grid rounded-xl p-5 flex items-start gap-3">
+          <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.06] bg-[var(--bg-glyph-well)]">
+            <AlertCircle className="h-3.5 w-3.5 text-[#d6b46a]" />
+          </span>
+          <div>
+            <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
+              Game settings not found in Windows Registry
+            </div>
+            <p className="mt-1 text-[12.5px] text-[var(--text-muted)] leading-relaxed">
+              {draft?.note ||
+                `Launch ${meta.name} once so it initializes its Registry settings, then refresh.`}
+            </p>
+            <button
+              type="button"
+              onClick={() => void load(gameId)}
+              className="btn-press mt-3 inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.06] bg-[var(--bg-elevated)] px-3 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Retry scan</span>
+            </button>
           </div>
-          <p className="mt-1 text-[12.5px] text-[var(--text-muted)] leading-relaxed">
-            {draft?.note ||
-              `Launch ${meta.name} once so it initializes its Registry settings, then refresh.`}
-          </p>
-          <button
-            type="button"
-            onClick={() => void load(gameId)}
-            className="btn-press mt-3 inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-3 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-          >
-            <RotateCcw className="h-3 w-3" />
-            <span>Retry scan</span>
-          </button>
         </div>
       </div>
     );
@@ -657,24 +702,43 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
 
   return (
     <div className="mt-5 space-y-4 pb-10">
+      {/* Game Client & File Integrity */}
+      <GameFilesIntegrityCard gameId={gameId} />
+
       {/* Top sticky action bar */}
-      <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/95 px-4 py-2.5 backdrop-blur-md">
+      <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[var(--bg-surface)]/95 px-4 py-2.5 shadow-[inset_0_1px_0_rgba(255,248,235,0.05),0_12px_28px_-16px_rgba(0,0,0,0.68)] backdrop-blur-md">
         <div className="flex items-center gap-2 min-w-0">
-          <Sliders className="h-3.5 w-3.5 shrink-0" style={{ color: meta.accent }} />
+          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/[0.06] bg-[var(--bg-glyph-well)]">
+            <Sliders className="h-3 w-3" style={{ color: meta.accent }} />
+          </span>
           <span className="font-mono-tech text-[11px] text-[var(--text-muted)] truncate">
             {draft.registry_path}
           </span>
-          {dirty && (
-            <span
-              className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
-              style={{ backgroundColor: `${meta.accent}1f`, color: meta.accent }}
-            >
-              Unsaved changes
-            </span>
-          )}
+          <AnimatePresence>
+            {dirty && (
+              <motion.span
+                initial={{ opacity: 0, scale: 0.94 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.94 }}
+                transition={snappySpring}
+                className="status-pill-subtle shrink-0"
+                style={{
+                  backgroundColor: `${meta.accent}14`,
+                  borderColor: `${meta.accent}30`,
+                  color: meta.accent,
+                }}
+              >
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: meta.accent }}
+                />
+                <span>Unsaved changes</span>
+              </motion.span>
+            )}
+          </AnimatePresence>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <input
             ref={importInputRef}
             type="file"
@@ -700,19 +764,28 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
             <Upload className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Import</span>
           </button>
-          {dirty && (
-            <button
-              type="button"
-              onClick={() => initial && setDraft(initial)}
-              className="btn-press inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span>Revert</span>
-            </button>
-          )}
-          <button
+          <AnimatePresence>
+            {dirty && (
+              <motion.button
+                type="button"
+                initial={{ opacity: 0, scale: 0.94 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.94 }}
+                whileTap={{ scale: 0.97 }}
+                transition={snappySpring}
+                onClick={() => initial && setDraft(initial)}
+                className="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[12px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Revert</span>
+              </motion.button>
+            )}
+          </AnimatePresence>
+          <motion.button
             type="button"
             disabled={!dirty || saving}
+            whileTap={!dirty || saving ? undefined : { scale: 0.97 }}
+            transition={snappySpring}
             onClick={handleApply}
             style={
               dirty
@@ -720,25 +793,36 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
                 : undefined
             }
             className={cn(
-              "btn-press btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-[12px] font-medium transition-opacity disabled:opacity-40",
+              "btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-[12px] font-medium transition-[background-color,color,opacity,filter] duration-150 disabled:opacity-40",
               dirty
                 ? "hover:brightness-105"
                 : "bg-[var(--bg-elevated)] text-[var(--text-muted)]"
             )}
           >
-            <Check className="h-3.5 w-3.5" />
-            <span>{saving ? "Applying..." : "Apply settings"}</span>
-          </button>
+            {saving ? (
+              <PixelLoader variant="configuring" size={13} color={dirty ? "#131215" : "currentColor"} />
+            ) : (
+              <Check className="h-3.5 w-3.5" />
+            )}
+            <span>{saving ? "Applying…" : "Apply settings"}</span>
+          </motion.button>
         </div>
       </div>
 
       {/* 1. GRAPHICS & DISPLAY SETTINGS */}
       <section className="surface-card rounded-xl overflow-hidden">
-        <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-5 py-3">
-          <Monitor className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-          <h3 className="text-[13.5px] font-medium text-[var(--text-primary)]">
-            Graphics settings
-          </h3>
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-5 py-3">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-white/[0.06] bg-[var(--bg-glyph-well)] text-[var(--text-muted)]">
+              <Monitor className="h-3.5 w-3.5" />
+            </span>
+            <h3 className="text-[13.5px] font-medium text-[var(--text-primary)]">
+              Graphics settings
+            </h3>
+          </div>
+          <span className="status-pill-subtle tabular-nums-ui bg-[var(--bg-sidebar)] text-[var(--text-muted)]">
+            {draft.width} × {draft.height}
+          </span>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
@@ -770,48 +854,65 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
                 />
               </div>
 
-              {!draft.use_custom_resolution ? (
-                <HalcyonSelect
-                  className="sm:w-full"
-                  value={resKey}
-                  options={resOptions}
-                  onChange={(val) => {
-                    const [wStr, hStr] = val.split("x");
-                    const w = Number(wStr);
-                    const h = Number(hStr);
-                    if (w >= 640 && h >= 480) patch({ width: w, height: h });
-                  }}
-                />
-              ) : (
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-2.5 h-8">
-                    <span className="text-[11px] font-medium text-[var(--text-subtle)]">W</span>
-                    <input
-                      type="number"
-                      min={640}
-                      max={7680}
-                      value={draft.width}
-                      onChange={(e) =>
-                        patch({ width: Math.max(640, Number(e.target.value) || 1920) })
-                      }
-                      className="tabular-nums-ui w-full bg-transparent text-[12px] text-[var(--text-primary)] outline-none"
+              <AnimatePresence mode="wait" initial={false}>
+                {!draft.use_custom_resolution ? (
+                  <motion.div
+                    key="preset-res"
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.16, ease: gentleEase }}
+                  >
+                    <HalcyonSelect
+                      className="sm:w-full"
+                      value={resKey}
+                      options={resOptions}
+                      onChange={(val) => {
+                        const [wStr, hStr] = val.split("x");
+                        const w = Number(wStr);
+                        const h = Number(hStr);
+                        if (w >= 640 && h >= 480) patch({ width: w, height: h });
+                      }}
                     />
-                  </div>
-                  <div className="flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-2.5 h-8">
-                    <span className="text-[11px] font-medium text-[var(--text-subtle)]">H</span>
-                    <input
-                      type="number"
-                      min={480}
-                      max={4320}
-                      value={draft.height}
-                      onChange={(e) =>
-                        patch({ height: Math.max(480, Number(e.target.value) || 1080) })
-                      }
-                      className="tabular-nums-ui w-full bg-transparent text-[12px] text-[var(--text-primary)] outline-none"
-                    />
-                  </div>
-                </div>
-              )}
+                  </motion.div>
+                ) : (
+                  <motion.div
+                    key="custom-res"
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.16, ease: gentleEase }}
+                    className="grid grid-cols-2 gap-2"
+                  >
+                    <div className="flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-2.5 h-8 focus-within:border-[var(--border-strong)]">
+                      <span className="text-[11px] font-medium text-[var(--text-subtle)]">W</span>
+                      <input
+                        type="number"
+                        min={640}
+                        max={7680}
+                        value={draft.width}
+                        onChange={(e) =>
+                          patch({ width: Math.max(640, Number(e.target.value) || 1920) })
+                        }
+                        className="tabular-nums-ui w-full bg-transparent text-[12px] text-[var(--text-primary)] outline-none"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-2.5 h-8 focus-within:border-[var(--border-strong)]">
+                      <span className="text-[11px] font-medium text-[var(--text-subtle)]">H</span>
+                      <input
+                        type="number"
+                        min={480}
+                        max={4320}
+                        value={draft.height}
+                        onChange={(e) =>
+                          patch({ height: Math.max(480, Number(e.target.value) || 1080) })
+                        }
+                        className="tabular-nums-ui w-full bg-transparent text-[12px] text-[var(--text-primary)] outline-none"
+                      />
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
 
             {gameId !== "Morimens" && (
@@ -1312,8 +1413,10 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
         gameId !== "WutheringWaves" &&
         gameId !== "FateGrandOrder" && (
         <section className="surface-card rounded-xl overflow-hidden">
-          <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-5 py-3">
-            <Volume2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+          <div className="flex items-center gap-2.5 border-b border-[var(--border-hairline)] px-5 py-3">
+            <span className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-white/[0.06] bg-[var(--bg-glyph-well)] text-[var(--text-muted)]">
+              <Volume2 className="h-3.5 w-3.5" />
+            </span>
             <h3 className="text-[13.5px] font-medium text-[var(--text-primary)]">
               Audio settings
             </h3>
@@ -1400,8 +1503,10 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
         gameId !== "WutheringWaves" &&
         gameId !== "FateGrandOrder" && (
         <section className="surface-card rounded-xl overflow-hidden">
-          <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-5 py-3">
-            <Languages className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+          <div className="flex items-center gap-2.5 border-b border-[var(--border-hairline)] px-5 py-3">
+            <span className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-white/[0.06] bg-[var(--bg-glyph-well)] text-[var(--text-muted)]">
+              <Languages className="h-3.5 w-3.5" />
+            </span>
             <h3 className="text-[13.5px] font-medium text-[var(--text-primary)]">
               Language settings
             </h3>
@@ -1438,11 +1543,27 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
       {/* 4. CUSTOM START-UP ARGUMENTS */}
       <section className="surface-card rounded-xl overflow-hidden">
         <div className="flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-5 py-3">
-          <div className="flex items-center gap-2">
-            <Terminal className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-white/[0.06] bg-[var(--bg-glyph-well)] text-[var(--text-muted)]">
+              <Terminal className="h-3.5 w-3.5" />
+            </span>
             <h3 className="text-[13.5px] font-medium text-[var(--text-primary)]">
               Custom start-up arguments
             </h3>
+            <AnimatePresence>
+              {draft.use_custom_args && (
+                <motion.span
+                  initial={{ opacity: 0, scale: 0.94 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.94 }}
+                  transition={snappySpring}
+                  className="status-pill-subtle bg-[var(--tone-success)]/12 text-[var(--tone-success)] border-[var(--tone-success)]/25"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-success)]" />
+                  <span>Active</span>
+                </motion.span>
+              )}
+            </AnimatePresence>
           </div>
           <CozySwitch
             checked={draft.use_custom_args}

@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   BellOff,
-  BellRing,
   Check,
-  CheckCircle2,
   ChevronDown,
   Copy,
   Gamepad2,
@@ -16,9 +15,12 @@ import {
   Send,
   ShieldCheck,
   Unlink,
+  X,
 } from "./icons";
-import { toast } from "sonner";
+import { halcyonToast } from "../lib/halcyonToast";
 import discordAvatarImg from "../assets/discord-avatar.png";
+import { collapseRevealVariants, pillSpring } from "../lib/motion";
+import { useVisualPrefs } from "../lib/preferences";
 import {
   DISCORD_RPC_APPS,
   DISCORD_RPC_GAME_ASSETS,
@@ -35,6 +37,13 @@ import {
 } from "../lib/tauri";
 import { cachedFetch, primeCache } from "../lib/fetchCache";
 import { GAME_LIST, GAMES, cn, type GameId } from "../lib/utils";
+import {
+  AccountCardActionFooter,
+  ConnectedStatusIndicator,
+  MaskedUid,
+} from "./AccountConnectPrimitives";
+import { HalcyonSelect, type SelectOption } from "./HalcyonSelect";
+import { PixelLoader } from "./PixelLoader";
 import { SegmentedControl } from "./SegmentedControl";
 import { SecretField } from "./SecretField";
 
@@ -43,6 +52,21 @@ const ARKNIGHTS_SERVER_OPTIONS = [
   { id: "jp", label: "Japan" },
   { id: "kr", label: "Korea" },
 ] as const;
+
+type ArknightsServerOption = (typeof ARKNIGHTS_SERVER_OPTIONS)[number]["id"];
+
+const ARKNIGHTS_SERVER_SELECT_OPTIONS: SelectOption[] = [
+  { value: "en", label: "Global (EN)", sublabel: "Yostar EN server" },
+  { value: "jp", label: "Japan", sublabel: "Yostar JP server" },
+  { value: "kr", label: "Korea", sublabel: "Yostar KR server" },
+];
+
+function normalizeAkServer(server?: string | null): ArknightsServerOption {
+  const lower = (server ?? "").trim().toLowerCase();
+  if (lower === "jp" || lower.includes("japan")) return "jp";
+  if (lower === "kr" || lower.includes("korea")) return "kr";
+  return "en";
+}
 
 const FGO_REGION_OPTIONS = [
   { id: "NA", label: "NA" },
@@ -53,6 +77,28 @@ const FGO_REGION_OPTIONS = [
 ] as const;
 
 type FgoRegionOption = (typeof FGO_REGION_OPTIONS)[number]["id"];
+
+const FGO_REGION_SELECT_OPTIONS: SelectOption[] = [
+  { value: "NA", label: "NA", sublabel: "North America" },
+  { value: "JP", label: "JP", sublabel: "Japan" },
+  { value: "CN", label: "CN", sublabel: "China" },
+  { value: "TW", label: "TW", sublabel: "Taiwan" },
+  { value: "KR", label: "KR", sublabel: "Korea" },
+];
+
+function normalizeFgoRegion(region?: string | null): FgoRegionOption {
+  const upper = (region ?? "NA").trim().toUpperCase();
+  if (
+    upper === "NA" ||
+    upper === "JP" ||
+    upper === "CN" ||
+    upper === "TW" ||
+    upper === "KR"
+  ) {
+    return upper;
+  }
+  return "NA";
+}
 
 /* ===========================
    FATE/GRAND ORDER (RAYSHIFT & ATLAS ACADEMY) CONNECT CARD
@@ -76,19 +122,27 @@ export function FgoConnectCard({
   onDisconnect: () => Promise<void>;
   onRefresh: () => void;
 }) {
+  const { showDitherTextures, enableAnimations } = useVisualPrefs();
   const [region, setRegion] = useState<FgoRegionOption>("NA");
   const [friendCode, setFriendCode] = useState("");
   const [masterName, setMasterName] = useState("");
   const [masterLevel, setMasterLevel] = useState("");
   const [saving, setSaving] = useState(false);
+  const [switchingRegion, setSwitchingRegion] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
 
   const fgoMeta = GAMES.FateGrandOrder;
   const account = status?.account ?? null;
+  const currentRegion = normalizeFgoRegion(account?.region);
 
   const handleConnect = async () => {
     const trimmedCode = friendCode.trim();
     if (!trimmedCode) {
-      toast.error("Enter a 9-digit Friend Code or Rayshift.io profile URL");
+      halcyonToast.error("Friend Code required", {
+        category: "Integrations",
+        description:
+          "Enter your 9-digit FGO Friend Code or paste a Rayshift.io profile URL.",
+      });
       return;
     }
     const parsedLv = masterLevel.trim() ? Number(masterLevel.trim()) : undefined;
@@ -96,7 +150,10 @@ export function FgoConnectCard({
       parsedLv !== undefined &&
       (!Number.isFinite(parsedLv) || parsedLv < 1 || parsedLv > 200)
     ) {
-      toast.error("Master level must be between 1 and 200");
+      halcyonToast.error("Invalid Master level", {
+        category: "Integrations",
+        description: "Enter a whole number between 1 and 200, or leave it blank.",
+      });
       return;
     }
     setSaving(true);
@@ -110,15 +167,112 @@ export function FgoConnectCard({
       setFriendCode("");
       setMasterName("");
       setMasterLevel("");
+      setEditOpen(false);
     } finally {
       setSaving(false);
     }
   };
 
+  const handleSwitchRegion = async (nextVal: string) => {
+    const nextRegion = normalizeFgoRegion(nextVal);
+    if (!account || nextRegion === currentRegion || switchingRegion) return;
+    setSwitchingRegion(true);
+    try {
+      await onConnect({
+        region: nextRegion,
+        friendCode: account.friend_code,
+        masterName: account.master_name || undefined,
+        masterLevel: account.master_level > 0 ? account.master_level : undefined,
+      });
+    } finally {
+      setSwitchingRegion(false);
+    }
+  };
+
+  const fgoEditPanel = (
+    <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/65 p-3.5 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[12px] font-medium text-[var(--text-secondary)]">
+          Switch Friend Code or Master details
+        </span>
+        <button
+          type="button"
+          onClick={() => setEditOpen(false)}
+          className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
+        >
+          <X className="h-3 w-3" />
+          <span>Cancel</span>
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[11.5px] text-[var(--text-muted)]">Server region</span>
+        <SegmentedControl
+          value={region}
+          onChange={(v) => setRegion(v as FgoRegionOption)}
+          options={FGO_REGION_OPTIONS}
+        />
+      </div>
+
+      <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+        <input
+          type="text"
+          value={friendCode}
+          onChange={(e) => setFriendCode(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && friendCode.trim() && !saving) {
+              void handleConnect();
+            }
+          }}
+          placeholder="9-digit Friend Code (e.g. 123,456,789) or Rayshift.io URL"
+          className="tabular-nums-ui h-8 flex-1 min-w-[180px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+        />
+        <motion.button
+          type="button"
+          whileTap={enableAnimations ? { scale: 0.97 } : undefined}
+          disabled={saving || !friendCode.trim()}
+          onClick={handleConnect}
+          className="btn-tactile inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+        >
+          {saving ? (
+            <PixelLoader variant="configuring" size={12} />
+          ) : (
+            <Link2 className="h-3 w-3" />
+          )}
+          <span>{saving ? "Saving..." : "Save account"}</span>
+        </motion.button>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <input
+          type="text"
+          value={masterName}
+          onChange={(e) => setMasterName(e.target.value)}
+          placeholder="Master name (optional override)"
+          className="h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+        />
+        <input
+          type="number"
+          min={1}
+          max={200}
+          value={masterLevel}
+          onChange={(e) => setMasterLevel(e.target.value)}
+          placeholder="Master Lv. (optional, sets Max AP)"
+          className="tabular-nums-ui h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+        />
+      </div>
+    </div>
+  );
+
   return (
-    <section className="surface-card rounded-xl overflow-hidden">
-      <div className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5">
-        <div>
+    <section className="surface-card rounded-xl border border-white/[0.07] overflow-hidden">
+      <div
+        className={cn(
+          "relative flex items-center justify-between gap-4 border-b border-white/[0.07] px-5 py-3.5",
+          showDitherTextures && "surface-dot-grid"
+        )}
+      >
+        <div className="relative z-10">
           <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
             Fate/Grand Order (Rayshift &amp; Atlas Academy)
           </h2>
@@ -127,78 +281,139 @@ export function FgoConnectCard({
           </p>
         </div>
         {status?.connected && (
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-[#82be90]">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            Connected
-          </span>
+          <ConnectedStatusIndicator className="relative z-10" />
         )}
       </div>
 
       {status?.connected ? (
-        <div className="p-5 space-y-4">
-          <div
-            style={{ borderColor: `${fgoMeta.accent}66` }}
-            className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border bg-[var(--bg-hover)]/80 px-3.5 py-2.5 text-[12.5px]"
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
+        <div className="p-5">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 rounded-lg bg-[var(--bg-canvas)]/45 px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
               <span
+                aria-hidden="true"
                 className="h-2 w-2 shrink-0 rounded-full"
                 style={{ backgroundColor: fgoMeta.accent }}
               />
-              <span className="font-medium text-[var(--text-primary)] truncate">
+              <span className="text-[13px] font-medium leading-none text-[var(--text-primary)] truncate">
                 {account?.master_name || "Master"}
               </span>
               {(account?.formatted_friend_code || account?.friend_code) && (
-                <span className="font-mono-tech tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-                  {account?.formatted_friend_code || account?.friend_code}
-                </span>
+                <MaskedUid
+                  uid={account.formatted_friend_code || account.friend_code}
+                  copyLabel="Friend Code"
+                />
               )}
             </div>
-            <div className="flex items-center gap-2.5 text-[11.5px] text-[var(--text-muted)] shrink-0">
-              {account && account.master_level > 0 && (
-                <>
-                  <span className="tabular-nums-ui">Lv. {account.master_level}</span>
-                  <span className="text-[var(--text-subtle)]">·</span>
-                </>
-              )}
-              <span className="font-mono-tech">{account?.region || "NA"}</span>
-              <span
-                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
-                style={{
-                  color: fgoMeta.accent,
-                  backgroundColor: `${fgoMeta.accent}18`,
-                }}
-              >
-                <CheckCircle2 className="h-2.5 w-2.5" />
-                {account?.rayshift_synced ? "Rayshift synced" : "Active"}
-              </span>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="tabular-nums-ui inline-flex items-center gap-2 text-[11.5px] leading-none text-[var(--text-muted)]">
+                {account && account.master_level > 0 && (
+                  <span>Lv. {account.master_level}</span>
+                )}
+                {account?.rayshift_synced && (
+                  <>
+                    {account.master_level > 0 && (
+                      <span className="text-[var(--text-subtle)]">·</span>
+                    )}
+                    <span className="text-[var(--text-subtle)]">Rayshift synced</span>
+                  </>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {switchingRegion && (
+                  <PixelLoader variant="configuring" size={12} />
+                )}
+                <HalcyonSelect
+                  value={currentRegion}
+                  options={FGO_REGION_SELECT_OPTIONS}
+                  searchable={false}
+                  onChange={(nextVal) => void handleSwitchRegion(nextVal)}
+                  className="w-[104px] sm:w-[112px]"
+                />
+              </div>
             </div>
           </div>
 
-          <p className="m-0 text-[11.5px] text-[var(--text-muted)]">
-            Support Lists, active events, weekly Master Missions, and the Servant Index sync automatically from Rayshift.io and Atlas Academy.
-          </p>
-
-          <div className="flex items-center justify-between gap-2">
+          <div className="mt-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5">
+            <p className="m-0 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+              Support Lists, active events, weekly Master Missions, and the Servant Index sync automatically from Rayshift.io and Atlas Academy.
+            </p>
             <button
               type="button"
-              disabled={syncing}
-              onClick={onRefresh}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              onClick={() => {
+                setEditOpen((open) => {
+                  const next = !open;
+                  if (next) {
+                    setRegion(currentRegion);
+                    setFriendCode(account?.friend_code ?? "");
+                    setMasterName(account?.master_name ?? "");
+                    setMasterLevel(
+                      account && account.master_level > 0
+                        ? String(account.master_level)
+                        : ""
+                    );
+                  }
+                  return next;
+                });
+              }}
+              className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-[var(--text-subtle)] transition-colors hover:text-[var(--text-primary)]"
             >
-              <RefreshCw className={cn("h-3 w-3", syncing ? "animate-spin" : "")} />
-              <span>{syncing ? "Syncing..." : "Sync profile now"}</span>
+              <ChevronDown
+                className={cn(
+                  "h-3 w-3 transition-transform duration-150",
+                  editOpen ? "" : "-rotate-90"
+                )}
+              />
+              <span>Switch Friend Code</span>
             </button>
+          </div>
 
-            <button
+          {enableAnimations ? (
+            <AnimatePresence initial={false}>
+              {editOpen && (
+                <motion.div
+                  key="fgo-edit-account-panel"
+                  variants={collapseRevealVariants}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                  className="overflow-hidden"
+                >
+                  {fgoEditPanel}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          ) : (
+            editOpen && <div className="mt-2.5">{fgoEditPanel}</div>
+          )}
+
+          <AccountCardActionFooter>
+            <motion.button
               type="button"
+              whileTap={enableAnimations ? { scale: 0.97 } : undefined}
+              disabled={syncing || switchingRegion}
+              onClick={onRefresh}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              {syncing ? (
+                <PixelLoader variant="verifying" size={13} />
+              ) : (
+                <RefreshCw className="h-3 w-3" />
+              )}
+              <span>{syncing ? "Syncing..." : "Sync profile now"}</span>
+            </motion.button>
+
+            <motion.button
+              type="button"
+              whileTap={enableAnimations ? { scale: 0.97 } : undefined}
               onClick={onDisconnect}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 text-[12px] text-[var(--danger-text)] hover:bg-[var(--danger-hover)]"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 text-[12px] text-[var(--danger-text)] transition-colors hover:bg-[var(--danger-hover)]"
             >
               <Unlink className="h-3 w-3" />
               <span>Disconnect</span>
-            </button>
-          </div>
+            </motion.button>
+          </AccountCardActionFooter>
         </div>
       ) : (
         <div className="p-5 space-y-3">
@@ -222,7 +437,7 @@ export function FgoConnectCard({
                 }
               }}
               placeholder="9-digit Friend Code (e.g. 123,456,789) or Rayshift.io URL"
-              className="font-mono-tech h-9 flex-1 min-w-[200px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+              className="tabular-nums-ui h-9 flex-1 min-w-[200px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
             />
             <button
               type="button"
@@ -291,7 +506,10 @@ export function ArknightsConnectCard({
   onDisconnect: () => Promise<void>;
   onRefreshNotes: () => void;
 }) {
-  const [server, setServer] = useState<"en" | "jp" | "kr">("en");
+  const { showDitherTextures, enableAnimations } = useVisualPrefs();
+  const [server, setServer] = useState<ArknightsServerOption>("en");
+  const [pendingServer, setPendingServer] =
+    useState<ArknightsServerOption | null>(null);
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [codeSent, setCodeSent] = useState(false);
@@ -304,16 +522,27 @@ export function ArknightsConnectCard({
   const [savingToken, setSavingToken] = useState(false);
 
   const akMeta = GAMES.Arknights;
+  const activeServer = normalizeAkServer(
+    status?.account?.server || status?.account?.server_name
+  );
+  const effectiveAuthServer = pendingServer ?? server;
+  const pendingServerLabel =
+    ARKNIGHTS_SERVER_OPTIONS.find((s) => s.id === pendingServer)?.label ??
+    "Global (EN)";
 
   const handleSendCode = async () => {
     const trimmed = email.trim();
     if (!trimmed.includes("@")) {
-      toast.error("Enter a valid Yostar account email");
+      halcyonToast.error("Valid email required", {
+        category: "Integrations",
+        description:
+          "Enter the email address linked to your Yostar Passport account.",
+      });
       return;
     }
     setSendingCode(true);
     try {
-      await onSendCode(trimmed, server);
+      await onSendCode(trimmed, effectiveAuthServer);
       setCodeSent(true);
     } finally {
       setSendingCode(false);
@@ -322,14 +551,19 @@ export function ArknightsConnectCard({
 
   const handleVerify = async () => {
     if (!email.trim() || !code.trim()) {
-      toast.error("Enter both your email and 6-digit code");
+      halcyonToast.error("Missing verification code", {
+        category: "Integrations",
+        description:
+          "Enter both your Yostar account email and the 6-digit login code.",
+      });
       return;
     }
     setVerifying(true);
     try {
-      await onVerifyCode(email.trim(), code.trim(), server);
+      await onVerifyCode(email.trim(), code.trim(), effectiveAuthServer);
       setCode("");
       setCodeSent(false);
+      setPendingServer(null);
     } finally {
       setVerifying(false);
     }
@@ -337,24 +571,168 @@ export function ArknightsConnectCard({
 
   const handleSaveToken = async () => {
     if (!channelUid.trim() || !tokenInput.trim()) {
-      toast.error("Enter both Yostar UID and Token");
+      halcyonToast.error("Missing Yostar credentials", {
+        category: "Integrations",
+        description: "Provide both your Yostar UID and session token to connect.",
+      });
       return;
     }
     setSavingToken(true);
     try {
-      await onSaveToken(channelUid.trim(), tokenInput.trim(), server);
+      await onSaveToken(channelUid.trim(), tokenInput.trim(), effectiveAuthServer);
       setChannelUid("");
       setTokenInput("");
       setTokenOpen(false);
+      setPendingServer(null);
     } finally {
       setSavingToken(false);
     }
   };
 
+  const handleServerDropdownChange = (nextVal: string) => {
+    const next = normalizeAkServer(nextVal);
+    if (next === activeServer) {
+      setPendingServer(null);
+      setCodeSent(false);
+      setCode("");
+      setTokenOpen(false);
+      return;
+    }
+    setPendingServer(next);
+    setServer(next);
+    if (!email && status?.account?.email) {
+      setEmail(status.account.email);
+    }
+    setCodeSent(false);
+    setCode("");
+    setTokenOpen(false);
+  };
+
+  const tokenPanelContent = (
+    <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-0.5">
+      <input
+        type="text"
+        value={channelUid}
+        onChange={(e) => setChannelUid(e.target.value)}
+        placeholder="Yostar UID"
+        className="tabular-nums-ui h-8 w-[140px] rounded-lg border border-white/[0.07] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+      />
+      <SecretField
+        size="sm"
+        kind="token"
+        value={tokenInput}
+        onChange={setTokenInput}
+        placeholder="Yostar Token"
+        ariaLabel="Yostar Token"
+        className="flex-1 min-w-[160px]"
+      />
+      <motion.button
+        type="button"
+        whileTap={enableAnimations ? { scale: 0.97 } : undefined}
+        disabled={savingToken || !channelUid.trim() || !tokenInput.trim()}
+        onClick={handleSaveToken}
+        className="btn-tactile inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+      >
+        {savingToken && <PixelLoader variant="configuring" size={12} />}
+        <span>{savingToken ? "Saving..." : "Connect"}</span>
+      </motion.button>
+    </div>
+  );
+
+  const serverSwitchPanel = (
+    <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/65 p-3.5 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-[12px] font-medium text-[var(--text-primary)]">
+          Sign in to {pendingServerLabel}
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setPendingServer(null);
+            setCodeSent(false);
+            setCode("");
+            setTokenOpen(false);
+          }}
+          className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
+        >
+          <X className="h-3 w-3" />
+          <span>Cancel</span>
+        </button>
+      </div>
+      <p className="m-0 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+        Yostar Passport keeps each regional server separate. Verify an email code or paste a session token for {pendingServerLabel} to switch.
+      </p>
+
+      <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+        <input
+          type="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="Yostar account email (e.g. doctor@gmail.com)"
+          className="h-8 flex-1 min-w-[180px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+        />
+        <button
+          type="button"
+          disabled={sendingCode || !email.trim().includes("@")}
+          onClick={handleSendCode}
+          className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+        >
+          <Mail className="h-3 w-3" />
+          <span>
+            {sendingCode ? "Sending..." : codeSent ? "Resend code" : "Send code"}
+          </span>
+        </button>
+      </div>
+
+      {codeSent && (
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+          <input
+            type="text"
+            inputMode="numeric"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            placeholder="Enter 6-digit verification code from email"
+            className="tabular-nums-ui h-8 flex-1 min-w-[180px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+          />
+          <button
+            type="button"
+            disabled={verifying || !code.trim()}
+            onClick={handleVerify}
+            className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+          >
+            <Link2 className="h-3 w-3" />
+            <span>{verifying ? "Verifying..." : "Verify & switch"}</span>
+          </button>
+        </div>
+      )}
+
+      <button
+        type="button"
+        onClick={() => setTokenOpen((o) => !o)}
+        className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+      >
+        <ChevronDown
+          className={cn(
+            "h-3 w-3 transition-transform duration-150",
+            tokenOpen ? "" : "-rotate-90"
+          )}
+        />
+        <span>Or switch with existing Yostar UID &amp; Token</span>
+      </button>
+
+      {tokenOpen && tokenPanelContent}
+    </div>
+  );
+
   return (
-    <section className="surface-card rounded-xl overflow-hidden">
-      <div className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5">
-        <div>
+    <section className="surface-card rounded-xl border border-white/[0.07] overflow-hidden">
+      <div
+        className={cn(
+          "relative flex items-center justify-between gap-4 border-b border-white/[0.07] px-5 py-3.5",
+          showDitherTextures && "surface-dot-grid"
+        )}
+      >
+        <div className="relative z-10">
           <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
             Yostar Passport (Arknights)
           </h2>
@@ -363,78 +741,103 @@ export function ArknightsConnectCard({
           </p>
         </div>
         {status?.connected && (
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-[#82be90]">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            Connected
-          </span>
+          <ConnectedStatusIndicator className="relative z-10" />
         )}
       </div>
 
       {status?.connected ? (
-        <div className="p-5 space-y-4">
-          <div
-            style={{ borderColor: `${akMeta.accent}66` }}
-            className="flex w-full items-center justify-between rounded-lg border bg-[var(--bg-hover)]/80 px-3.5 py-2.5 text-[12.5px]"
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
+        <div className="p-5">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 rounded-lg bg-[var(--bg-canvas)]/45 px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
               <span
+                aria-hidden="true"
                 className="h-2 w-2 shrink-0 rounded-full"
                 style={{ backgroundColor: akMeta.accent }}
               />
-              <span className="font-medium text-[var(--text-primary)] truncate">
+              <span className="text-[13px] font-medium leading-none text-[var(--text-primary)] truncate">
                 {status.account?.nickname || "Doctor"}
               </span>
               {status.account?.uid && (
-                <span className="font-mono-tech text-[11px] text-[var(--text-subtle)]">
-                  UID {status.account.uid}
-                </span>
+                <MaskedUid
+                  uid={status.account.uid}
+                  prefix="UID"
+                  copyLabel="Arknights UID"
+                />
               )}
             </div>
-            <div className="flex items-center gap-2.5 text-[11.5px] text-[var(--text-muted)] shrink-0">
+
+            <div className="flex items-center gap-3 shrink-0">
               {status.account && status.account.level > 0 && (
-                <>
-                  <span>Lv. {status.account.level}</span>
-                  <span className="text-[var(--text-subtle)]">·</span>
-                </>
+                <span className="tabular-nums-ui text-[11.5px] leading-none text-[var(--text-muted)]">
+                  Lv. {status.account.level}
+                </span>
               )}
-              <span>{status.account?.server_name || "Global (EN)"}</span>
-              <span
-                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
-                style={{
-                  color: akMeta.accent,
-                  backgroundColor: `${akMeta.accent}18`,
-                }}
-              >
-                <CheckCircle2 className="h-2.5 w-2.5" />
-                Active
-              </span>
+              <HalcyonSelect
+                value={pendingServer ?? activeServer}
+                options={ARKNIGHTS_SERVER_SELECT_OPTIONS}
+                searchable={false}
+                onChange={handleServerDropdownChange}
+                className="w-[144px] sm:w-[152px]"
+              />
             </div>
           </div>
 
-          <p className="m-0 text-[11.5px] text-[var(--text-muted)]">
-            Live sync automatically pauses while <span className="font-mono-tech">Arknights.exe</span> is open (projecting Sanity locally instead) so your active game session is never interrupted.
+          {enableAnimations ? (
+            <AnimatePresence initial={false}>
+              {pendingServer && pendingServer !== activeServer && (
+                <motion.div
+                  key="arknights-server-switch-panel"
+                  variants={collapseRevealVariants}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                  className="overflow-hidden"
+                >
+                  {serverSwitchPanel}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          ) : (
+            pendingServer &&
+            pendingServer !== activeServer && (
+              <div className="mt-2.5">{serverSwitchPanel}</div>
+            )
+          )}
+
+          <p className="m-0 mt-3 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+            Live sync automatically pauses while{" "}
+            <span className="font-mono-tech text-[11px] text-[var(--text-secondary)]">
+              Arknights.exe
+            </span>{" "}
+            is open (projecting Sanity locally instead) so your active game session is never interrupted.
           </p>
 
-          <div className="flex items-center justify-between gap-2">
-            <button
+          <AccountCardActionFooter>
+            <motion.button
               type="button"
+              whileTap={enableAnimations ? { scale: 0.97 } : undefined}
               disabled={syncing}
               onClick={onRefreshNotes}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
-              <RefreshCw className={cn("h-3 w-3", syncing ? "animate-spin" : "")} />
+              {syncing ? (
+                <PixelLoader variant="verifying" size={13} />
+              ) : (
+                <RefreshCw className="h-3 w-3" />
+              )}
               <span>{syncing ? "Syncing..." : "Sync profile now"}</span>
-            </button>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
+              whileTap={enableAnimations ? { scale: 0.97 } : undefined}
               onClick={onDisconnect}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 text-[12px] text-[var(--danger-text)] hover:bg-[var(--danger-hover)]"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 text-[12px] text-[var(--danger-text)] transition-colors hover:bg-[var(--danger-hover)]"
             >
               <Unlink className="h-3 w-3" />
               <span>Disconnect</span>
-            </button>
-          </div>
+            </motion.button>
+          </AccountCardActionFooter>
         </div>
       ) : (
         <div className="p-5 space-y-3">
@@ -442,7 +845,7 @@ export function ArknightsConnectCard({
             <span className="text-[12px] text-[var(--text-muted)]">Server</span>
             <SegmentedControl
               value={server}
-              onChange={(v) => setServer(v as "en" | "jp" | "kr")}
+              onChange={(v) => setServer(v as ArknightsServerOption)}
               options={ARKNIGHTS_SERVER_OPTIONS}
             />
           </div>
@@ -474,7 +877,7 @@ export function ArknightsConnectCard({
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
                 placeholder="Enter 6-digit verification code from email"
-                className="font-mono-tech h-9 flex-1 min-w-[180px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+                className="tabular-nums-ui h-9 flex-1 min-w-[180px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
               />
               <button
                 type="button"
@@ -502,36 +905,24 @@ export function ArknightsConnectCard({
             <span>Or connect with existing Yostar UID &amp; Token</span>
           </button>
 
-          <div className="collapsible-grid" data-open={tokenOpen}>
-            <div>
-              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-1.5">
-                <input
-                  type="text"
-                  value={channelUid}
-                  onChange={(e) => setChannelUid(e.target.value)}
-                  placeholder="Yostar UID"
-                  className="font-mono-tech h-8 w-[140px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
-                />
-                <SecretField
-                  size="sm"
-                  kind="token"
-                  value={tokenInput}
-                  onChange={setTokenInput}
-                  placeholder="Yostar Token"
-                  ariaLabel="Yostar Token"
-                  className="flex-1 min-w-[160px]"
-                />
-                <button
-                  type="button"
-                  disabled={savingToken || !channelUid.trim() || !tokenInput.trim()}
-                  onClick={handleSaveToken}
-                  className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+          {enableAnimations ? (
+            <AnimatePresence initial={false}>
+              {tokenOpen && (
+                <motion.div
+                  key="arknights-token-panel"
+                  variants={collapseRevealVariants}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                  className="overflow-hidden"
                 >
-                  <span>{savingToken ? "Saving..." : "Connect"}</span>
-                </button>
-              </div>
-            </div>
-          </div>
+                  {tokenPanelContent}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          ) : (
+            tokenOpen && <div className="mt-2">{tokenPanelContent}</div>
+          )}
         </div>
       )}
     </section>
@@ -595,6 +986,11 @@ const PREVIEW_TABS: readonly { id: WebhookPreviewKind; label: string }[] = [
   { id: "endgame", label: "Reset" },
 ];
 
+const EMBED_DENSITY_OPTIONS = [
+  { id: "rich", label: "Rich" },
+  { id: "compact", label: "Compact" },
+] as const;
+
 function formatCooldownFooter(hours: number): string {
   if (hours === 0) return "Reminds once per cap";
   if (hours === 24) return "Reminds once a day";
@@ -608,6 +1004,7 @@ function DiscordEmbedPreview({
   kind: WebhookPreviewKind;
   cfg: WebhookConfig;
 }) {
+  const { enableAnimations } = useVisualPrefs();
   const accent =
     kind === "failure"
       ? "#EBA5AD"
@@ -654,13 +1051,13 @@ function DiscordEmbedPreview({
   const showMention = kind === "failure" && cfg.mention_on_failure.trim().length > 0;
 
   return (
-    <div className="rounded-xl border border-[var(--border-hairline)] bg-[#191a1e] px-4 py-3.5">
-      <div className="flex items-start gap-3">
+    <div className="rounded-xl border border-[var(--border-hairline)] bg-[#191a1e] px-3 py-3">
+      <div className="flex items-start gap-2.5">
         {/* Circular Halcyon Discord PFP */}
         <img
           src={discordAvatarImg}
           alt="Halcyon webhook avatar"
-          className="h-9 w-9 shrink-0 rounded-full object-cover ring-1 ring-white/10"
+          className="h-8 w-8 shrink-0 rounded-full object-cover ring-1 ring-white/10"
         />
 
         <div className="min-w-0 flex-1">
@@ -698,7 +1095,10 @@ function DiscordEmbedPreview({
           {/* Discord Embed Container */}
           <div
             key={`${kind}-${cfg.compact_mode ? "c" : "r"}-${cfg.batch_stamina_alerts ? "b" : "s"}`}
-            className="animate-tab-enter-fade mt-2 max-w-[468px] overflow-hidden rounded-[6px] bg-[#232429] border border-white/[0.04]"
+            className={cn(
+              "mt-2 max-w-[468px] overflow-hidden rounded-[6px] bg-[#232429] border border-white/[0.04]",
+              enableAnimations && "animate-tab-enter-fade"
+            )}
             style={{ borderLeft: `3.5px solid ${accent}` }}
           >
             <div className="px-3.5 py-2.5 space-y-2 text-[12px] text-[#dbdee1]">
@@ -1093,6 +1493,8 @@ function DiscordEmbedPreview({
 }
 
 export function DiscordWebhookCard() {
+  const { showDitherTextures, enableAnimations } = useVisualPrefs();
+  const previewTabScope = useId();
   const [cfg, setCfg] = useState<WebhookConfig>({
     enabled: false,
     url: "",
@@ -1110,10 +1512,14 @@ export function DiscordWebhookCard() {
     quiet_end: "08:00",
     muted_games: [],
   });
+  const [savedUrl, setSavedUrl] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [syncingAvatar, setSyncingAvatar] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [testingKind, setTestingKind] = useState<WebhookPreviewKind | null>(null);
   const [previewKind, setPreviewKind] = useState<WebhookPreviewKind>("daily_run");
+  const [emptyPreviewOpen, setEmptyPreviewOpen] = useState(false);
   const [dirty, setDirty] = useState(false);
 
   useEffect(() => {
@@ -1121,7 +1527,7 @@ export function DiscordWebhookCard() {
     cachedFetch("ops:webhook-config", 30_000, getWebhookConfig)
       .then((res) => {
         if (!active) return;
-        setCfg({
+        const hydrated: WebhookConfig = {
           ...res,
           stamina_cooldown_hours: res.stamina_cooldown_hours ?? 0,
           batch_stamina_alerts: res.batch_stamina_alerts ?? true,
@@ -1131,7 +1537,9 @@ export function DiscordWebhookCard() {
           quiet_start: res.quiet_start || "23:00",
           quiet_end: res.quiet_end || "08:00",
           muted_games: Array.isArray(res.muted_games) ? res.muted_games : [],
-        });
+        };
+        setCfg(hydrated);
+        setSavedUrl(hydrated.url.trim());
         setLoaded(true);
       })
       .catch(() => {
@@ -1155,21 +1563,101 @@ export function DiscordWebhookCard() {
     update({ muted_games: next });
   };
 
+  const hasSavedUrl = savedUrl.length > 0;
+  const hasDraftUrl = cfg.url.trim().length > 0;
+  const hasAnyUrl = hasSavedUrl || hasDraftUrl;
+
   const handleSave = async () => {
     setSaving(true);
     try {
-      const saved = await saveWebhookConfig(cfg);
+      const trimmedUrl = cfg.url.trim();
+      const payload: WebhookConfig = {
+        ...cfg,
+        url: trimmedUrl,
+        enabled: !hasSavedUrl && trimmedUrl ? true : trimmedUrl ? cfg.enabled : false,
+      };
+      const saved = await saveWebhookConfig(payload);
       primeCache("ops:webhook-config", saved, 30_000);
       setCfg(saved);
+      setSavedUrl(saved.url.trim());
       setDirty(false);
       window.dispatchEvent(
         new CustomEvent("halcyon:webhook-config-updated", { detail: saved })
       );
-      toast.success("Saved Discord webhook settings");
+      halcyonToast.success("Webhook settings saved", {
+        category: "Integrations",
+        description:
+          "Updated Discord webhook delivery rules and synced Halcyon's avatar.",
+      });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      halcyonToast.error("Could not save webhook settings", {
+        category: "Integrations",
+        description: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSyncAvatar = async () => {
+    if (!cfg.url.trim() || syncingAvatar) return;
+    setSyncingAvatar(true);
+    try {
+      const saved = await saveWebhookConfig({ ...cfg, url: cfg.url.trim() });
+      primeCache("ops:webhook-config", saved, 30_000);
+      setCfg(saved);
+      setSavedUrl(saved.url.trim());
+      setDirty(false);
+      window.dispatchEvent(
+        new CustomEvent("halcyon:webhook-config-updated", { detail: saved })
+      );
+      halcyonToast.success("Discord avatar synced", {
+        category: "Integrations",
+        description: "Updated the webhook profile name and circular Halcyon icon.",
+      });
+    } catch (err) {
+      halcyonToast.error("Could not sync avatar", {
+        category: "Integrations",
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSyncingAvatar(false);
+    }
+  };
+
+  const handleClear = async () => {
+    if (!hasAnyUrl || clearing) return;
+    if (!hasSavedUrl) {
+      setCfg((prev) => ({ ...prev, url: "", enabled: false }));
+      setDirty(false);
+      return;
+    }
+    setClearing(true);
+    try {
+      const clearedPayload: WebhookConfig = {
+        ...cfg,
+        url: "",
+        enabled: false,
+      };
+      const saved = await saveWebhookConfig(clearedPayload);
+      primeCache("ops:webhook-config", saved, 30_000);
+      setCfg(saved);
+      setSavedUrl("");
+      setDirty(false);
+      window.dispatchEvent(
+        new CustomEvent("halcyon:webhook-config-updated", { detail: saved })
+      );
+      halcyonToast.success("Webhook disconnected", {
+        category: "Integrations",
+        description: "Removed the saved Discord webhook URL.",
+      });
+    } catch (err) {
+      halcyonToast.error("Could not clear webhook", {
+        category: "Integrations",
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setClearing(false);
     }
   };
 
@@ -1177,9 +1665,15 @@ export function DiscordWebhookCard() {
     setTestingKind(kind);
     try {
       const msg = await testDiscordWebhook(cfg.url.trim() || undefined, kind, cfg);
-      toast.success(msg);
+      halcyonToast.success("Test webhook delivered", {
+        category: "Integrations",
+        description: msg || "Sent a live preview embed to your Discord channel.",
+      });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      halcyonToast.error("Webhook test failed", {
+        category: "Integrations",
+        description: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setTestingKind(null);
     }
@@ -1188,301 +1682,572 @@ export function DiscordWebhookCard() {
   const activePreviewLabel =
     PREVIEW_TABS.find((t) => t.id === previewKind)?.label ?? "Daily run";
 
+  const statusMeta = !loaded
+    ? { dot: "bg-[var(--text-subtle)]/40", label: "Loading", tone: "text-[var(--text-subtle)]" }
+    : hasSavedUrl && cfg.enabled
+      ? { dot: "bg-[#82be90]", label: "Connected", tone: "text-[#82be90]" }
+      : hasSavedUrl
+        ? { dot: "bg-[#d6b46a]", label: "Paused", tone: "text-[#d6b46a]" }
+        : hasDraftUrl
+          ? { dot: "bg-[#d6b46a]", label: "Unsaved", tone: "text-[#d6b46a]" }
+          : {
+              dot: "bg-[var(--text-subtle)]/45",
+              label: "Not configured",
+              tone: "text-[var(--text-subtle)]",
+            };
+
+  const previewTabsBar = (
+    <div
+      role="tablist"
+      aria-label="Discord embed preview type"
+      className="flex w-full items-center rounded-lg bg-[var(--bg-sidebar)]/90 p-0.5 select-none"
+    >
+      {PREVIEW_TABS.map((tab) => {
+        const active = tab.id === previewKind;
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => setPreviewKind(tab.id)}
+            className={cn(
+              "btn-press relative flex-1 whitespace-nowrap rounded-md px-1.5 py-1 text-center text-[11px] font-medium transition-colors duration-150",
+              active
+                ? "text-[var(--text-primary)]"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            )}
+          >
+            {active && (
+              <motion.span
+                layoutId={`webhook-preview-tab-${previewTabScope}`}
+                aria-hidden="true"
+                transition={enableAnimations ? pillSpring : { duration: 0 }}
+                className="pointer-events-none absolute inset-0 z-0 rounded-md bg-[var(--bg-hover)] shadow-[inset_0_1px_0_var(--surface-highlight)]"
+              />
+            )}
+            <span className="relative z-10">{tab.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+
   return (
-    <section className="surface-card rounded-xl overflow-hidden">
-      <div className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5">
-        <div>
-          <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
-            <BellRing className="h-3.5 w-3.5 text-[#a696d6]" />
-            <span>Discord webhook notifications</span>
-          </h2>
+    <section className="surface-card rounded-xl border border-white/[0.07] overflow-hidden">
+      {/* Header */}
+      <div
+        className={cn(
+          "relative flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5",
+          showDitherTextures && "surface-dot-grid"
+        )}
+      >
+        <div className="relative z-10 min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              aria-hidden="true"
+              className={cn("h-2 w-2 shrink-0 rounded-full", statusMeta.dot)}
+            />
+            <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+              Discord Webhook
+            </h2>
+            <span
+              className={cn(
+                "text-[11.5px] font-medium leading-none",
+                statusMeta.tone
+              )}
+            >
+              · {statusMeta.label}
+            </span>
+          </div>
           <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-            Send styled run summaries, routine results, failure alerts, and stamina digests straight to a Discord channel.
+            Send run summaries, routine pipelines, failure alerts, and stamina digests to a Discord channel.
           </p>
         </div>
-        {loaded && (
-          <InlineSwitch
-            checked={cfg.enabled}
-            onToggle={() => update({ enabled: !cfg.enabled })}
-          />
+
+        {loaded && hasAnyUrl && (
+          <div className="relative z-10 flex items-center gap-2.5 shrink-0">
+            <span className="hidden sm:inline text-[11.5px] text-[var(--text-muted)]">
+              {cfg.enabled ? "Active" : "Paused"}
+            </span>
+            <InlineSwitch
+              checked={cfg.enabled}
+              onToggle={() => update({ enabled: !cfg.enabled })}
+            />
+          </div>
         )}
       </div>
 
-      <div className="p-5 space-y-4">
-        <div className="space-y-1.5">
-          <label className="block text-[11.5px] font-medium text-[var(--text-secondary)]">
-            Webhook URL
-          </label>
+      {/* Connection Strip */}
+      <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/25 px-5 py-3.5">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
           <SecretField
             kind="webhook"
+            size="sm"
             value={cfg.url}
             onChange={(url) => update({ url })}
             placeholder={loaded ? "https://discord.com/api/webhooks/..." : ""}
             ariaLabel="Discord Webhook URL"
-            className="w-full"
+            className="min-w-[200px] flex-1"
           />
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {dirty || !hasSavedUrl ? (
+              <motion.button
+                type="button"
+                whileTap={enableAnimations ? { scale: 0.97 } : undefined}
+                disabled={saving || (!hasDraftUrl && !dirty)}
+                onClick={handleSave}
+                className="btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+              >
+                {saving && <PixelLoader variant="configuring" size={12} />}
+                <span>
+                  {saving ? "Saving..." : hasSavedUrl ? "Save" : "Connect"}
+                </span>
+              </motion.button>
+            ) : (
+              <button
+                type="button"
+                disabled={syncingAvatar || clearing}
+                onClick={handleSyncAvatar}
+                title="Re-upload Halcyon's circular avatar and name to this webhook"
+                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              >
+                {syncingAvatar ? (
+                  <PixelLoader variant="configuring" size={12} />
+                ) : (
+                  <RefreshCw className="h-3 w-3" />
+                )}
+                <span>{syncingAvatar ? "Syncing..." : "Sync avatar"}</span>
+              </button>
+            )}
+
+            {hasAnyUrl && (
+              <button
+                type="button"
+                disabled={clearing || saving}
+                onClick={handleClear}
+                title={hasSavedUrl ? "Clear and disconnect webhook" : "Clear input"}
+                className="btn-press inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              >
+                <X className="h-3 w-3" />
+                <span>Clear</span>
+              </button>
+            )}
+          </div>
         </div>
+      </div>
 
-        {/* Live Discord Embed Preview + Per-Type Test Trigger */}
-        <div className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-                Live Discord preview
-              </span>
-              <SegmentedControl
-                size="sm"
-                variant="subtle"
-                value={previewKind}
-                onChange={setPreviewKind}
-                options={PREVIEW_TABS}
-              />
-            </div>
-
+      {/* Body: Compact onboarding when no URL, or balanced 2-column Controls + Live Preview */}
+      {!hasAnyUrl ? (
+        <div className="px-5 py-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="m-0 text-[12px] leading-relaxed text-[var(--text-muted)]">
+              Create a webhook in Discord (Channel Settings → Integrations → Webhooks) and paste its URL above to unlock delivery rules and test sends.
+            </p>
             <button
               type="button"
-              disabled={testingKind !== null || !cfg.url.trim()}
-              onClick={() => handleTest(previewKind)}
-              className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              onClick={() => setEmptyPreviewOpen((open) => !open)}
+              className="btn-press inline-flex shrink-0 items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
             >
-              <Send className="h-3 w-3" />
-              <span>
-                {testingKind === previewKind
-                  ? "Sending..."
-                  : `Test ${activePreviewLabel.toLowerCase()}`}
-              </span>
+              <ChevronDown
+                className={cn(
+                  "h-3 w-3 transition-transform duration-150",
+                  emptyPreviewOpen ? "" : "-rotate-90"
+                )}
+              />
+              <span>{emptyPreviewOpen ? "Hide embed preview" : "Preview Discord embeds"}</span>
             </button>
           </div>
 
-          <DiscordEmbedPreview kind={previewKind} cfg={cfg} />
-        </div>
-
-        {/* Event triggers */}
-        <div className="divide-y divide-[var(--border-hairline)] rounded-lg bg-[var(--bg-canvas)]/35 px-3.5">
-          <div className="flex items-center justify-between gap-3 py-2.5">
+          <div className="collapsible-grid" data-open={emptyPreviewOpen}>
             <div>
-              <div className="text-[12.5px] text-[var(--text-primary)]">Daily run completions</div>
-              <div className="text-[11.5px] text-[var(--text-muted)]">Notify when single-game or All Dailies runs finish.</div>
+              <div className="pt-1 space-y-2.5">
+                <div className="max-w-[360px]">{previewTabsBar}</div>
+                <div className="max-w-[480px]">
+                  <DiscordEmbedPreview kind={previewKind} cfg={cfg} />
+                </div>
+              </div>
             </div>
-            <InlineSwitch
-              checked={cfg.notify_on_run_complete}
-              onToggle={() => update({ notify_on_run_complete: !cfg.notify_on_run_complete })}
-            />
-          </div>
-          <div className="flex items-center justify-between gap-3 py-2.5">
-            <div>
-              <div className="text-[12.5px] text-[var(--text-primary)]">Visual Routine summaries</div>
-              <div className="text-[11.5px] text-[var(--text-muted)]">Post per-node completion results when a routine ends.</div>
-            </div>
-            <InlineSwitch
-              checked={cfg.notify_on_routine_complete}
-              onToggle={() => update({ notify_on_routine_complete: !cfg.notify_on_routine_complete })}
-            />
-          </div>
-          <div className="flex items-center justify-between gap-3 py-2.5">
-            <div>
-              <div className="text-[12.5px] text-[var(--text-primary)]">Failure &amp; warning alerts</div>
-              <div className="text-[11.5px] text-[var(--text-muted)]">Alert immediately if a bot exits non-zero or a step fails.</div>
-            </div>
-            <InlineSwitch
-              checked={cfg.notify_on_failure}
-              onToggle={() => update({ notify_on_failure: !cfg.notify_on_failure })}
-            />
-          </div>
-          <div className="flex items-center justify-between gap-3 py-2.5">
-            <div>
-              <div className="text-[12.5px] text-[var(--text-primary)]">Attach completion screenshot</div>
-              <div className="text-[11.5px] text-[var(--text-muted)]">Embed the latest completion capture PNG in the Discord message.</div>
-            </div>
-            <InlineSwitch
-              checked={cfg.include_screenshot}
-              onToggle={() => update({ include_screenshot: !cfg.include_screenshot })}
-            />
           </div>
         </div>
-
-        {/* Cadence, Quiet Mode & Style */}
-        <div className="space-y-1.5">
-          <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-            Cadence, quiet mode &amp; style
-          </div>
-          <div className="divide-y divide-[var(--border-hairline)] rounded-lg bg-[var(--bg-canvas)]/35 px-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
-              <div className="min-w-0 flex-1">
-                <div className="text-[12.5px] text-[var(--text-primary)]">
-                  Stamina reminder frequency
-                </div>
-                <div className="text-[11.5px] text-[var(--text-muted)]">
-                  How often a maxed or near-cap game is allowed to notify you again.
-                </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
+          {/* Left column: Grouped Controls */}
+          <div className="p-5 space-y-5 min-w-0">
+            {hasSavedUrl && !cfg.enabled && (
+              <div className="rounded-lg border border-[#d6b46a]/22 bg-[#d6b46a]/8 px-3 py-2 text-[11.5px] text-[var(--text-secondary)]">
+                Webhook delivery is paused. Turn the switch on in the header to resume sending embeds.
               </div>
-              <SegmentedControl
-                size="sm"
-                variant="primary"
-                value={String(cfg.stamina_cooldown_hours)}
-                onChange={(v) => update({ stamina_cooldown_hours: Number(v) })}
-                options={STAMINA_COOLDOWN_OPTIONS}
-              />
-            </div>
+            )}
 
-            <div className="flex items-center justify-between gap-3 py-2.5">
-              <div>
-                <div className="text-[12.5px] text-[var(--text-primary)]">
-                  Bundle stamina alerts into one digest
-                </div>
-                <div className="text-[11.5px] text-[var(--text-muted)]">
-                  Combines multiple capped games into a single clean message instead of separate pings.
-                </div>
+            {/* Events group */}
+            <div
+              className={cn(
+                "space-y-1 transition-opacity duration-150",
+                hasSavedUrl && !cfg.enabled && "opacity-65"
+              )}
+            >
+              <div className="pb-1 text-[11.5px] font-medium text-[var(--text-subtle)]">
+                Events
               </div>
-              <InlineSwitch
-                checked={cfg.batch_stamina_alerts}
-                onToggle={() => update({ batch_stamina_alerts: !cfg.batch_stamina_alerts })}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-3 py-2.5">
-              <div>
-                <div className="text-[12.5px] text-[var(--text-primary)]">
-                  Silent delivery (@silent)
-                </div>
-                <div className="text-[11.5px] text-[var(--text-muted)]">
-                  Posts to Discord without triggering phone or desktop notification sounds.
-                </div>
-              </div>
-              <InlineSwitch
-                checked={cfg.suppress_notifications}
-                onToggle={() => update({ suppress_notifications: !cfg.suppress_notifications })}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-3 py-2.5">
-              <div>
-                <div className="text-[12.5px] text-[var(--text-primary)]">
-                  Compact embed style
-                </div>
-                <div className="text-[11.5px] text-[var(--text-muted)]">
-                  Uses slimmer single-block embeds instead of multi-column field grids.
-                </div>
-              </div>
-              <InlineSwitch
-                checked={cfg.compact_mode}
-                onToggle={() => update({ compact_mode: !cfg.compact_mode })}
-              />
-            </div>
-
-            <div className="py-2.5">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-1.5 text-[12.5px] text-[var(--text-primary)]">
-                    <Moon className="h-3 w-3 text-[var(--text-muted)]" />
-                    <span>Quiet hours</span>
+              <div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
+                <div className="flex items-center justify-between gap-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                      Daily run summary
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-muted)]">
+                      Post results when single-game or All Dailies runs finish.
+                    </div>
                   </div>
-                  <div className="text-[11.5px] text-[var(--text-muted)]">
-                    Pauses Discord webhook alerts during your sleep or focus window (local PC time).
-                  </div>
+                  <InlineSwitch
+                    checked={cfg.notify_on_run_complete}
+                    onToggle={() =>
+                      update({ notify_on_run_complete: !cfg.notify_on_run_complete })
+                    }
+                  />
                 </div>
-                <InlineSwitch
-                  checked={cfg.quiet_hours_enabled}
-                  onToggle={() => update({ quiet_hours_enabled: !cfg.quiet_hours_enabled })}
-                />
-              </div>
-              <div className="collapsible-grid" data-open={cfg.quiet_hours_enabled}>
-                <div>
-                  <div className="mt-2.5 flex flex-wrap items-center gap-3 rounded-lg bg-[var(--bg-sidebar)]/80 px-3 py-2 text-[11.5px] text-[var(--text-secondary)]">
-                    <label className="flex items-center gap-2">
-                      <span className="text-[var(--text-muted)]">From</span>
-                      <input
-                        type="time"
-                        value={cfg.quiet_start}
-                        onChange={(e) => update({ quiet_start: e.target.value })}
-                        className="tabular-nums-ui rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
-                      />
-                    </label>
-                    <label className="flex items-center gap-2">
-                      <span className="text-[var(--text-muted)]">Until</span>
-                      <input
-                        type="time"
-                        value={cfg.quiet_end}
-                        onChange={(e) => update({ quiet_end: e.target.value })}
-                        className="tabular-nums-ui rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
-                      />
-                    </label>
+
+                <div className="flex items-center justify-between gap-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                      Visual Routine summaries
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-muted)]">
+                      Post per-step completion results when a routine ends.
+                    </div>
                   </div>
+                  <InlineSwitch
+                    checked={cfg.notify_on_routine_complete}
+                    onToggle={() =>
+                      update({
+                        notify_on_routine_complete: !cfg.notify_on_routine_complete,
+                      })
+                    }
+                  />
+                </div>
+
+                <div className="py-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                        Failure alerts
+                      </div>
+                      <div className="text-[11.5px] text-[var(--text-muted)]">
+                        Alert immediately if a bot exits early or a step fails.
+                      </div>
+                    </div>
+                    <InlineSwitch
+                      checked={cfg.notify_on_failure}
+                      onToggle={() =>
+                        update({ notify_on_failure: !cfg.notify_on_failure })
+                      }
+                    />
+                  </div>
+                  {cfg.notify_on_failure && (
+                    <input
+                      type="text"
+                      value={cfg.mention_on_failure}
+                      onChange={(e) =>
+                        update({ mention_on_failure: e.target.value })
+                      }
+                      placeholder="Optional failure mention, e.g. <@123456789012345678>"
+                      aria-label="Optional failure mention"
+                      className="font-mono-tech h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none transition-colors duration-150 focus:border-[var(--border-strong)]"
+                    />
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                      Attach screenshots
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-muted)]">
+                      Include the latest completion capture PNG in run embeds.
+                    </div>
+                  </div>
+                  <InlineSwitch
+                    checked={cfg.include_screenshot}
+                    onToggle={() =>
+                      update({ include_screenshot: !cfg.include_screenshot })
+                    }
+                  />
                 </div>
               </div>
             </div>
 
-            <div className="py-2.5 space-y-2">
-              <div>
-                <div className="text-[12.5px] text-[var(--text-primary)]">
-                  Mute stamina &amp; reset pings per game
-                </div>
-                <div className="text-[11.5px] text-[var(--text-muted)]">
-                  Click any game to silence its Discord stamina and endgame reset notifications.
-                </div>
+            {/* Delivery & quiet hours group */}
+            <div
+              className={cn(
+                "space-y-1 transition-opacity duration-150",
+                hasSavedUrl && !cfg.enabled && "opacity-65"
+              )}
+            >
+              <div className="pb-1 text-[11.5px] font-medium text-[var(--text-subtle)]">
+                Delivery &amp; quiet hours
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {WEBHOOK_ALERT_GAMES.map((gid) => {
-                  const meta = GAMES[gid];
-                  const muted = cfg.muted_games.includes(gid);
-                  return (
-                    <button
-                      key={gid}
-                      type="button"
-                      onClick={() => toggleMutedGame(gid)}
-                      className={cn(
-                        "btn-press inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors duration-150",
-                        muted
-                          ? "border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/60 text-[var(--text-subtle)] line-through"
-                          : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              <div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
+                <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                      Embed density
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-muted)]">
+                      Rich shows multi-column grids; Compact uses tighter single blocks.
+                    </div>
+                  </div>
+                  <SegmentedControl
+                    size="sm"
+                    variant="primary"
+                    value={cfg.compact_mode ? "compact" : "rich"}
+                    onChange={(v) => update({ compact_mode: v === "compact" })}
+                    options={EMBED_DENSITY_OPTIONS}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                      Silent delivery (@silent)
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-muted)]">
+                      Post without triggering phone or desktop notification sounds.
+                    </div>
+                  </div>
+                  <InlineSwitch
+                    checked={cfg.suppress_notifications}
+                    onToggle={() =>
+                      update({
+                        suppress_notifications: !cfg.suppress_notifications,
+                      })
+                    }
+                  />
+                </div>
+
+                <div className="py-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-primary)]">
+                        <Moon className="h-3 w-3 text-[var(--text-muted)]" />
+                        <span>Quiet hours</span>
+                      </div>
+                      <div className="text-[11.5px] text-[var(--text-muted)]">
+                        Pause alerts during your sleep or focus window (local time).
+                      </div>
+                    </div>
+                    <InlineSwitch
+                      checked={cfg.quiet_hours_enabled}
+                      onToggle={() =>
+                        update({ quiet_hours_enabled: !cfg.quiet_hours_enabled })
+                      }
+                    />
+                  </div>
+
+                  {enableAnimations ? (
+                    <AnimatePresence initial={false}>
+                      {cfg.quiet_hours_enabled && (
+                        <motion.div
+                          key="quiet-hours-panel"
+                          variants={collapseRevealVariants}
+                          initial="initial"
+                          animate="animate"
+                          exit="exit"
+                          className="overflow-hidden"
+                        >
+                          <div className="mt-2.5 flex flex-wrap items-center gap-2.5 text-[11.5px] text-[var(--text-secondary)]">
+                            <label className="flex items-center gap-1.5">
+                              <span className="text-[var(--text-muted)]">From</span>
+                              <input
+                                type="time"
+                                value={cfg.quiet_start}
+                                onChange={(e) =>
+                                  update({ quiet_start: e.target.value })
+                                }
+                                className="tabular-nums-ui h-7 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                              />
+                            </label>
+                            <span className="text-[var(--text-subtle)]">–</span>
+                            <label className="flex items-center gap-1.5">
+                              <span className="text-[var(--text-muted)]">To</span>
+                              <input
+                                type="time"
+                                value={cfg.quiet_end}
+                                onChange={(e) =>
+                                  update({ quiet_end: e.target.value })
+                                }
+                                className="tabular-nums-ui h-7 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                              />
+                            </label>
+                          </div>
+                        </motion.div>
                       )}
-                    >
-                      <span
-                        className={cn(
-                          "h-1.5 w-1.5 rounded-full transition-opacity",
-                          muted ? "opacity-30" : "opacity-100"
-                        )}
-                        style={{ backgroundColor: meta.accent }}
-                      />
-                      <span>{meta.shortName}</span>
-                    </button>
-                  );
-                })}
+                    </AnimatePresence>
+                  ) : (
+                    cfg.quiet_hours_enabled && (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2.5 text-[11.5px] text-[var(--text-secondary)]">
+                        <label className="flex items-center gap-1.5">
+                          <span className="text-[var(--text-muted)]">From</span>
+                          <input
+                            type="time"
+                            value={cfg.quiet_start}
+                            onChange={(e) =>
+                              update({ quiet_start: e.target.value })
+                            }
+                            className="tabular-nums-ui h-7 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                          />
+                        </label>
+                        <span className="text-[var(--text-subtle)]">–</span>
+                        <label className="flex items-center gap-1.5">
+                          <span className="text-[var(--text-muted)]">To</span>
+                          <input
+                            type="time"
+                            value={cfg.quiet_end}
+                            onChange={(e) =>
+                              update({ quiet_end: e.target.value })
+                            }
+                            className="tabular-nums-ui h-7 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                          />
+                        </label>
+                      </div>
+                    )
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2.5 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                      Stamina reminder cadence
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-muted)]">
+                      Minimum gap between near-cap pings per game.
+                    </div>
+                  </div>
+                  <SegmentedControl
+                    size="sm"
+                    variant="primary"
+                    value={String(cfg.stamina_cooldown_hours)}
+                    onChange={(v) => update({ stamina_cooldown_hours: Number(v) })}
+                    options={STAMINA_COOLDOWN_OPTIONS}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                      Bundle stamina alerts into one digest
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-muted)]">
+                      Combines multiple capped games into a single clean message.
+                    </div>
+                  </div>
+                  <InlineSwitch
+                    checked={cfg.batch_stamina_alerts}
+                    onToggle={() =>
+                      update({ batch_stamina_alerts: !cfg.batch_stamina_alerts })
+                    }
+                  />
+                </div>
+
+                <div className="py-2.5 space-y-2">
+                  <div>
+                    <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                      Mute alerts per game
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-muted)]">
+                      Click any game to silence its Discord stamina and reset pings.
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {WEBHOOK_ALERT_GAMES.map((gid) => {
+                      const meta = GAMES[gid];
+                      const muted = cfg.muted_games.includes(gid);
+                      return (
+                        <button
+                          key={gid}
+                          type="button"
+                          onClick={() => toggleMutedGame(gid)}
+                          className={cn(
+                            "btn-press inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] transition-colors duration-150",
+                            muted
+                              ? "bg-[var(--bg-sidebar)]/55 text-[var(--text-subtle)] line-through"
+                              : "bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              "h-1.5 w-1.5 rounded-full transition-opacity",
+                              muted ? "opacity-30" : "opacity-100"
+                            )}
+                            style={{ backgroundColor: meta.accent }}
+                          />
+                          <span>{meta.shortName}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
+            </div>
+
+            {dirty && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-3.5">
+                <span className="text-[11.5px] text-[var(--text-subtle)]">
+                  Unsaved draft — live preview &amp; test sends reflect your changes.
+                </span>
+                <motion.button
+                  type="button"
+                  whileTap={enableAnimations ? { scale: 0.97 } : undefined}
+                  disabled={saving}
+                  onClick={handleSave}
+                  className="btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+                >
+                  {saving && <PixelLoader variant="configuring" size={12} />}
+                  <span>{saving ? "Saving..." : "Save changes"}</span>
+                </motion.button>
+              </div>
+            )}
+          </div>
+
+          {/* Right column: Sticky 1:1 Live Preview */}
+          <div className="bg-[var(--bg-canvas)]/28 p-4 min-w-0">
+            <div className="lg:sticky lg:top-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                  Live preview
+                </span>
+                <button
+                  type="button"
+                  disabled={testingKind !== null || !cfg.url.trim()}
+                  onClick={() => handleTest(previewKind)}
+                  title={`Send a test ${activePreviewLabel.toLowerCase()} embed to Discord`}
+                  className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  {testingKind === previewKind ? (
+                    <PixelLoader variant="configuring" size={11} />
+                  ) : (
+                    <Send className="h-3 w-3" />
+                  )}
+                  <span>
+                    {testingKind === previewKind
+                      ? "Sending..."
+                      : `Send test`}
+                  </span>
+                </button>
+              </div>
+
+              {previewTabsBar}
+
+              <DiscordEmbedPreview kind={previewKind} cfg={cfg} />
+
+              <p className="m-0 text-[11px] leading-relaxed text-[var(--text-subtle)]">
+                Updates live as you tune Rich/Compact, @silent, and Quiet hours. Circular avatar syncs on save or test.
+              </p>
             </div>
           </div>
         </div>
-
-        <div className="space-y-1.5">
-          <label className="block text-[11.5px] font-medium text-[var(--text-secondary)]">
-            Optional failure mention
-          </label>
-          <input
-            type="text"
-            value={cfg.mention_on_failure}
-            onChange={(e) => update({ mention_on_failure: e.target.value })}
-            placeholder="Optional ping on failures, e.g. <@123456789012345678>"
-            className="font-mono-tech h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none transition-colors duration-150 focus:border-[var(--border-strong)]"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <span className="text-[11.5px] text-[var(--text-subtle)]">
-            {dirty
-              ? "Unsaved changes — preview & test buttons use your draft settings."
-              : "Circular Halcyon avatar syncs automatically on save or test."}
-          </span>
-
-          <button
-            type="button"
-            disabled={saving || !dirty}
-            onClick={handleSave}
-            className="btn-press btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
-          >
-            <span>{saving ? "Saving..." : "Save webhook"}</span>
-          </button>
-        </div>
-      </div>
+      )}
     </section>
   );
 }
@@ -1662,12 +2427,12 @@ export function DiscordRpcPreview({
         </div>
 
         {isHidden && (
-          <span className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10.5px] text-[var(--text-subtle)]">
+          <span className="text-[11px] text-[var(--text-subtle)]">
             {!enabled
-              ? "Hidden (RPC off)"
+              ? "Hidden · RPC off"
               : mode === "idle"
-                ? "Hidden (Idle RPC off)"
-                : "Hidden (Game & Idle off)"}
+                ? "Hidden · Idle RPC off"
+                : "Hidden · Game & Idle off"}
           </span>
         )}
       </div>
@@ -1786,6 +2551,7 @@ export function DiscordRpcPreview({
 =========================== */
 
 export function RemoteAccessCard() {
+  const { showDitherTextures, enableAnimations } = useVisualPrefs();
   const [status, setStatus] = useState<RemoteAccessStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [toggling, setToggling] = useState(false);
@@ -1838,13 +2604,22 @@ export function RemoteAccessCard() {
       primeCache("ops:remote-access", next, 30_000);
       if (!mountedRef.current) return;
       setStatus(next);
-      toast.success(
+      halcyonToast.success(
         next.tailscale_serve_active
-          ? "Enabled private Tailscale remote access"
-          : "Disabled Tailscale remote access"
+          ? "Tailscale remote access enabled"
+          : "Tailscale remote access disabled",
+        {
+          category: "Integrations",
+          description: next.tailscale_serve_active
+            ? "Halcyon is now reachable privately over your tailnet HTTPS URL."
+            : "Stopped serving Halcyon over Tailscale HTTPS.",
+        }
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      halcyonToast.error("Could not update Tailscale Serve", {
+        category: "Integrations",
+        description: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       if (mountedRef.current) setToggling(false);
     }
@@ -1853,7 +2628,10 @@ export function RemoteAccessCard() {
   const handleCopy = (url: string) => {
     navigator.clipboard?.writeText(url).catch(() => {});
     setCopiedUrl(url);
-    toast.success("Copied URL");
+    halcyonToast.success("Remote URL copied", {
+      category: "Integrations",
+      description: `Copied ${url} to your clipboard.`,
+    });
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
     }
@@ -1863,10 +2641,63 @@ export function RemoteAccessCard() {
     }, 1800);
   };
 
+  const tailscaleUrlPanel =
+    Boolean(status?.https_url) && status?.https_url ? (
+      <div className="border-t border-white/[0.07] px-5 py-3.5 space-y-2 bg-[var(--bg-canvas)]/25">
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-[var(--bg-elevated)]/80 px-3 py-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-subtle)]">
+              <ShieldCheck className="h-3 w-3 text-[#82be90]" />
+              <span>Private Tailscale HTTPS URL</span>
+            </div>
+            <div className="font-mono-tech mt-0.5 text-[12.5px] text-[var(--text-primary)] truncate">
+              {status.https_url}
+            </div>
+          </div>
+          <motion.button
+            type="button"
+            whileTap={enableAnimations ? { scale: 0.96 } : undefined}
+            onClick={() => handleCopy(status.https_url!)}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
+          >
+            {copiedUrl === status.https_url ? (
+              <Check className="h-3 w-3 text-[#82be90]" />
+            ) : (
+              <Copy className="h-3 w-3" />
+            )}
+            <span>{copiedUrl === status.https_url ? "Copied" : "Copy"}</span>
+          </motion.button>
+        </div>
+
+        {status.http_ip_url && (
+          <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)] px-1">
+            <span>
+              Direct IP fallback:{" "}
+              <span className="font-mono-tech text-[var(--text-secondary)]">
+                {status.http_ip_url}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => handleCopy(status.http_ip_url!)}
+              className="btn-press text-[11px] text-[var(--text-subtle)] hover:text-[var(--text-primary)]"
+            >
+              {copiedUrl === status.http_ip_url ? "Copied" : "Copy IP"}
+            </button>
+          </div>
+        )}
+      </div>
+    ) : null;
+
   return (
-    <section className="surface-card rounded-xl overflow-hidden">
-      <div className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5">
-        <div>
+    <section className="surface-card rounded-xl border border-white/[0.07] overflow-hidden">
+      <div
+        className={cn(
+          "relative flex items-center justify-between gap-4 border-b border-white/[0.07] px-5 py-3.5",
+          showDitherTextures && "surface-dot-grid"
+        )}
+      >
+        <div className="relative z-10">
           <h2 className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
             <Globe className="h-3.5 w-3.5 text-[#7E97B8]" />
             <span>Remote access (Tailscale)</span>
@@ -1875,15 +2706,20 @@ export function RemoteAccessCard() {
             Control Halcyon privately from your phone or tablet over Tailscale — never exposed to the public internet.
           </p>
         </div>
-        <button
+        <motion.button
           type="button"
+          whileTap={enableAnimations ? { scale: 0.97 } : undefined}
           disabled={loading}
           onClick={() => void refresh(true)}
-          className="btn-press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+          className="relative z-10 inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-[var(--text-muted)] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)] disabled:opacity-40"
         >
-          <RefreshCw className={cn("h-3 w-3", loading ? "animate-spin" : "")} />
+          {loading ? (
+            <PixelLoader variant="verifying" size={12} />
+          ) : (
+            <RefreshCw className="h-3 w-3" />
+          )}
           <span>Refresh</span>
-        </button>
+        </motion.button>
       </div>
 
       <div>
@@ -1907,55 +2743,24 @@ export function RemoteAccessCard() {
           />
         </div>
 
-        <div className="collapsible-grid" data-open={Boolean(status?.https_url)}>
-          <div>
-            {status?.https_url && (
-              <div className="border-t border-[var(--border-hairline)] px-5 py-3.5 space-y-2 bg-[var(--bg-canvas)]/25">
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-elevated)]/80 px-3 py-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-subtle)]">
-                      <ShieldCheck className="h-3 w-3 text-[#82be90]" />
-                      <span>Private Tailscale HTTPS URL</span>
-                    </div>
-                    <div className="font-mono-tech mt-0.5 text-[12.5px] text-[var(--text-primary)] truncate">
-                      {status.https_url}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy(status.https_url!)}
-                    className="btn-press inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  >
-                    {copiedUrl === status.https_url ? (
-                      <Check className="h-3 w-3 text-[#82be90]" />
-                    ) : (
-                      <Copy className="h-3 w-3" />
-                    )}
-                    <span>{copiedUrl === status.https_url ? "Copied" : "Copy"}</span>
-                  </button>
-                </div>
-
-                {status.http_ip_url && (
-                  <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)] px-1">
-                    <span>
-                      Direct IP fallback:{" "}
-                      <span className="font-mono-tech text-[var(--text-secondary)]">
-                        {status.http_ip_url}
-                      </span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(status.http_ip_url!)}
-                      className="btn-press text-[11px] text-[var(--text-subtle)] hover:text-[var(--text-primary)]"
-                    >
-                      {copiedUrl === status.http_ip_url ? "Copied" : "Copy IP"}
-                    </button>
-                  </div>
-                )}
-              </div>
+        {enableAnimations ? (
+          <AnimatePresence initial={false}>
+            {tailscaleUrlPanel && (
+              <motion.div
+                key="tailscale-url-panel"
+                variants={collapseRevealVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                className="overflow-hidden !mt-0"
+              >
+                {tailscaleUrlPanel}
+              </motion.div>
             )}
-          </div>
-        </div>
+          </AnimatePresence>
+        ) : (
+          tailscaleUrlPanel
+        )}
       </div>
     </section>
   );

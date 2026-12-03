@@ -1,5 +1,38 @@
-import type { CSSProperties, ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { motion } from "motion/react";
+import { gentleEase, instantTransition } from "../../lib/motion";
+import { useVisualPrefs } from "../../lib/preferences";
 import { cn } from "../../lib/utils";
+
+/**
+ * Lightweight ResizeObserver hook for container-aware widget density & grid layout.
+ * Quantizes to integer pixels so it never triggers redundant React renders.
+ */
+export function useContainerSize<T extends HTMLElement>() {
+  const ref = useRef<T | null>(null);
+  const [size, setSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const width = Math.round(el.clientWidth);
+      const height = Math.round(el.clientHeight);
+      setSize((prev) =>
+        prev.width === width && prev.height === height ? prev : { width, height }
+      );
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  return { ref, width: size.width, height: size.height };
+}
 
 export type WidgetDitherCorner = "tr" | "br" | "bl" | "tl" | "none";
 
@@ -75,6 +108,7 @@ export function WidgetFrame({
   ditherClassName,
   children,
 }: WidgetFrameProps) {
+  const { showDitherTextures } = useVisualPrefs();
   const cornerSpec =
     ditherCorner !== "none" ? CORNER_DITHER_CONFIG[ditherCorner] : null;
   const ditherStyle: CSSProperties | undefined = cornerSpec
@@ -88,11 +122,12 @@ export function WidgetFrame({
   return (
     <div
       className={cn(
-        "surface-card relative rounded-xl p-4 h-full flex flex-col overflow-hidden",
+        "surface-card relative min-w-0 rounded-xl border-[var(--border-hairline)] p-4 h-full flex flex-col overflow-hidden transition-[border-color,background-color] duration-150",
+        !cornerSpec && showDitherTextures && "surface-dot-grid",
         className
       )}
     >
-      {cornerSpec && (
+      {cornerSpec && showDitherTextures && (
         <div
           aria-hidden="true"
           className={cn(
@@ -104,12 +139,23 @@ export function WidgetFrame({
         />
       )}
 
+      {!showDitherTextures && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-14 opacity-50"
+          style={{
+            background:
+              "linear-gradient(to bottom, var(--surface-highlight), transparent 100%)",
+          }}
+        />
+      )}
+
       <div className="relative z-10 mb-2.5 flex shrink-0 items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           {icon && (
             <span
               aria-hidden="true"
-              className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[var(--text-muted)] [&_svg]:h-3.5 [&_svg]:w-3.5"
+              className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[var(--text-subtle)] [&_svg]:h-3.5 [&_svg]:w-3.5"
             >
               {icon}
             </span>
@@ -118,12 +164,12 @@ export function WidgetFrame({
             <button
               type="button"
               onClick={onTitleClick}
-              className="btn-press truncate text-left text-[13px] font-medium text-[var(--text-primary)] decoration-[var(--border-strong)] underline-offset-2 hover:underline"
+              className="btn-press truncate text-left text-[13px] font-medium tracking-[-0.015em] text-[var(--text-primary)] decoration-[var(--border-strong)] underline-offset-2 hover:underline"
             >
               {title}
             </button>
           ) : (
-            <h3 className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+            <h3 className="truncate text-[13px] font-medium tracking-[-0.015em] text-[var(--text-primary)]">
               {title}
             </h3>
           )}
@@ -148,6 +194,7 @@ export interface WidgetCalmStateProps {
   subtitle?: string;
   motif?: string;
   action?: ReactNode;
+  compact?: boolean;
   className?: string;
   dither?: boolean;
   ditherOffset?: string;
@@ -159,19 +206,37 @@ export function WidgetCalmState({
   subtitle,
   motif = "· ∘ ┄┄┄┄┄ ∘ ·",
   action,
+  compact = false,
   className,
   dither = true,
   ditherOffset,
   ditherClassName,
 }: WidgetCalmStateProps) {
+  const { showDitherTextures, enableAnimations } = useVisualPrefs();
+  const { ref, height } = useContainerSize<HTMLDivElement>();
+
+  const hasAction = Boolean(action);
+  const measuredTight = height > 0 && height < (hasAction ? 132 : 108);
+  const measuredUltraTight = height > 0 && height < (hasAction ? 102 : 76);
+  const isTight = compact || measuredTight;
+  const isUltraTight = measuredUltraTight;
+
+  const showMotif = Boolean(motif) && !isTight;
+  const showSubtitle = Boolean(subtitle) && !(isUltraTight && hasAction);
+
   return (
-    <div
+    <motion.div
+      ref={ref}
+      initial={enableAnimations ? { opacity: 0, y: 4 } : false}
+      animate={{ opacity: 1, y: 0 }}
+      transition={enableAnimations ? { duration: 0.18, ease: gentleEase } : instantTransition}
       className={cn(
-        "relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden rounded-lg px-3 py-2 text-center",
+        "relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden rounded-lg px-3 text-center",
+        isTight ? "py-1.5" : "py-2",
         className
       )}
     >
-      {dither && (
+      {dither && showDitherTextures && (
         <div
           aria-hidden="true"
           className={cn(
@@ -185,22 +250,42 @@ export function WidgetCalmState({
           }}
         />
       )}
+      {showMotif && (
+        <div
+          aria-hidden="true"
+          className="font-mono-tech relative z-10 select-none text-[10.5px] tracking-[0.16em] text-[var(--text-subtle)]"
+        >
+          {motif}
+        </div>
+      )}
       <div
-        aria-hidden="true"
-        className="font-mono-tech relative z-10 select-none text-[10.5px] tracking-[0.16em] text-[var(--text-subtle)]"
+        className={cn(
+          "relative z-10 text-[12.5px] font-medium tracking-[-0.01em] text-[var(--text-secondary)]",
+          showMotif ? "mt-1.5" : "mt-0"
+        )}
       >
-        {motif}
-      </div>
-      <div className="relative z-10 mt-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
         {title}
       </div>
-      {subtitle && (
-        <p className="relative z-10 mt-0.5 max-w-[300px] text-[11.5px] leading-snug text-[var(--text-muted)]">
+      {showSubtitle && subtitle && (
+        <p
+          className={cn(
+            "relative z-10 mt-0.5 max-w-[300px] leading-snug text-[var(--text-muted)]",
+            isTight
+              ? hasAction
+                ? "line-clamp-1 text-[11px]"
+                : "line-clamp-2 text-[11px]"
+              : "text-[11.5px]"
+          )}
+        >
           {subtitle}
         </p>
       )}
-      {action && <div className="relative z-10 mt-2">{action}</div>}
-    </div>
+      {action && (
+        <div className={cn("relative z-10", isTight ? "mt-1.5" : "mt-2.5")}>
+          {action}
+        </div>
+      )}
+    </motion.div>
   );
 }
 

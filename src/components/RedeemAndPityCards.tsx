@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import NumberFlow from "@number-flow/react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowUpRight,
   Check,
@@ -11,7 +14,9 @@ import {
   Sparkles,
   X,
 } from "./icons";
-import { toast } from "sonner";
+import { halcyonToast } from "../lib/halcyonToast";
+import { collapseRevealVariants, tickerFlowTimings } from "../lib/motion";
+import { useVisualPrefs } from "../lib/preferences";
 import {
   fetchActiveRedeemCodes,
   getUiState,
@@ -24,6 +29,12 @@ import { cachedFetch, invalidateCache } from "../lib/fetchCache";
 import { GAMES, cn, formatRelativeTimestamp, type GameId } from "../lib/utils";
 import { DotMatrixBar } from "./DotMatrixBar";
 import { HalcyonSelect } from "./HalcyonSelect";
+import { PixelLoader } from "./PixelLoader";
+import {
+  CORNER_DITHER_BR_MASK,
+  ProfileDitherOverlay,
+  hashProfileDitherOffset,
+} from "./profiles/ProfilePrimitives";
 
 type HoyoGameId = "GenshinImpact" | "StarRail" | "ZenlessZoneZero";
 type PityBannerKey = "character" | "weapon" | "standard";
@@ -97,17 +108,6 @@ const CARD_DITHER_BR_MASK =
   "radial-gradient(ellipse 84% 82% at 100% 100%, black 0%, rgba(0, 0, 0, 0.48) 44%, transparent 78%)";
 const CALM_AURA_DITHER_MASK =
   "radial-gradient(ellipse 88% 84% at 50% 50%, rgba(0, 0, 0, 0.36) 0%, rgba(0, 0, 0, 0.92) 56%, transparent 100%)";
-
-function hashCardDitherOffset(seed: string): string {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i++) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  const x = (h >>> 0) % 240;
-  const y = (((h >>> 8) ^ (h >>> 16)) >>> 0) % 240;
-  return `${x}px ${y}px`;
-}
 
 /* ===========================
    1-CLICK REDEEM CODES WIDGET
@@ -263,7 +263,11 @@ export function RedeemCodesWidget({
   const handleCopyCode = async (key: string, code: string) => {
     const ok = await copyTextToClipboard(code);
     if (!ok) {
-      toast.error("Could not copy code to clipboard");
+      halcyonToast.error("Could not copy code", {
+        category: "Redeem",
+        description:
+          "Clipboard access was blocked — try copying the code manually.",
+      });
       return;
     }
     if (!mountedRef.current) return;
@@ -277,7 +281,10 @@ export function RedeemCodesWidget({
       }
       copyTimerRef.current = null;
     }, 1500);
-    toast.message(`Copied ${code}`);
+    halcyonToast.info("Redeem code copied", {
+      category: "Redeem",
+      description: `Copied ${code} to your clipboard.`,
+    });
   };
 
   const handleRedeemOne = async (game: HoyoGameId, code: string) => {
@@ -290,13 +297,22 @@ export function RedeemCodesWidget({
       const isAsync = game === "StarRail" || game === "ZenlessZoneZero";
       if (res.already_claimed) {
         if (mountedRef.current) markRedeemed(key, "already");
-        toast.message(`${GAMES[game].shortName} (${clean}): Already redeemed`);
+        halcyonToast.info(`${GAMES[game].shortName} code already claimed`, {
+          category: "Redeem",
+          description: `${clean} was already redeemed on this HoYoLAB account.`,
+        });
       } else if (isAsync) {
         if (mountedRef.current) markRedeemed(key, "submitted");
-        toast.success(`${GAMES[game].shortName} (${clean}): ${res.message}`);
+        halcyonToast.success(`${GAMES[game].shortName} code submitted`, {
+          category: "Redeem",
+          description: `${clean}: ${res.message || "Rewards will arrive in your in-game mailbox shortly."}`,
+        });
       } else {
         if (mountedRef.current) markRedeemed(key, "redeemed");
-        toast.success(`${GAMES[game].shortName} (${clean}): ${res.message}`);
+        halcyonToast.success(`${GAMES[game].shortName} code redeemed`, {
+          category: "Redeem",
+          description: `${clean}: ${res.message || "Rewards sent to your in-game mailbox."}`,
+        });
       }
     } catch (err) {
       const detail =
@@ -305,7 +321,10 @@ export function RedeemCodesWidget({
           : typeof err === "string"
           ? err
           : "Redemption failed";
-      toast.error(detail);
+      halcyonToast.error(`${GAMES[game].shortName} redemption failed`, {
+        category: "Redeem",
+        description: `${clean}: ${detail}`,
+      });
     } finally {
       if (mountedRef.current) setBusyKey(null);
     }
@@ -374,15 +393,22 @@ export function RedeemCodesWidget({
       }
     }
     if (okCount > 0) {
-      toast.success(
-        `Submitted ${okCount} code${okCount === 1 ? "" : "s"}${
-          alreadyCount > 0 ? ` (${alreadyCount} already claimed)` : ""
-        }`
-      );
+      halcyonToast.success("Batch redemption finished", {
+        category: "Redeem",
+        description: `Submitted ${okCount} code${okCount === 1 ? "" : "s"}${
+          alreadyCount > 0 ? ` · ${alreadyCount} already claimed` : ""
+        }${errCount > 0 ? ` · ${errCount} failed` : ""}.`,
+      });
     } else if (alreadyCount > 0 && errCount === 0) {
-      toast.message("All active codes were already redeemed");
+      halcyonToast.info("No new codes to claim", {
+        category: "Redeem",
+        description: "All active redeem codes were already claimed on your account.",
+      });
     } else if (errCount > 0) {
-      toast.warning(`Finished with ${errCount} error(s) — check HoYoLAB cookie`);
+      halcyonToast.warning("Redemption finished with errors", {
+        category: "Redeem",
+        description: `${errCount} code${errCount === 1 ? "" : "s"} failed — refresh your HoYoLAB session cookie and retry.`,
+      });
     }
   };
 
@@ -390,7 +416,7 @@ export function RedeemCodesWidget({
   const isCalmState = !connected || codes.length === 0 || visibleCodes.length === 0;
 
   return (
-    <div className="surface-card relative rounded-xl p-4 h-full flex flex-col overflow-hidden">
+    <div className="surface-card surface-dot-grid relative rounded-xl border border-white/[0.07] p-4 h-full flex flex-col overflow-hidden">
       {!isCalmState && (
         <div
           aria-hidden="true"
@@ -459,28 +485,37 @@ export function RedeemCodesWidget({
             </button>
           )}
           {connected && (unredeemed.length > 0 || busyKey === "__all__") && (
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.97 }}
               disabled={Boolean(busyKey)}
               onClick={() => void handleRedeemAll()}
-              className="btn-press tabular-nums-ui inline-flex h-6 items-center rounded-md bg-[var(--btn-primary-bg)] px-2 text-[10.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
+              className="tabular-nums-ui inline-flex h-6 items-center gap-1 rounded-md bg-[var(--btn-primary-bg)] px-2 text-[10.5px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
             >
-              {busyKey === "__all__"
-                ? batchProgress
-                  ? `Redeeming ${batchProgress.current}/${batchProgress.total}…`
-                  : "Redeeming…"
-                : "Redeem all"}
-            </button>
+              {busyKey === "__all__" && <PixelLoader variant="configuring" size={11} />}
+              <span>
+                {busyKey === "__all__"
+                  ? batchProgress
+                    ? `Redeeming ${batchProgress.current}/${batchProgress.total}…`
+                    : "Redeeming…"
+                  : "Redeem all"}
+              </span>
+            </motion.button>
           )}
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.94 }}
             disabled={loading}
             onClick={() => void loadCodes(true)}
             title="Refresh active codes"
-            className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)] disabled:opacity-40"
           >
-            <RefreshCw className={cn("h-3 w-3", loading ? "animate-spin" : "")} />
-          </button>
+            {loading ? (
+              <PixelLoader variant="verifying" size={12} />
+            ) : (
+              <RefreshCw className="h-3 w-3" />
+            )}
+          </motion.button>
         </div>
       </div>
 
@@ -653,52 +688,60 @@ export function RedeemCodesWidget({
             )}
           </div>
 
-          {showCustomForm && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!customCode.trim()) return;
-                const code = customCode.trim();
-                setCustomCode("");
-                void handleRedeemOne(customGame, code);
-              }}
-              className="relative z-10 mt-2 flex items-center gap-1.5 shrink-0"
-            >
-              <HalcyonSelect
-                value={customGame}
-                searchable={false}
-                onChange={(v) => setCustomGame(v as HoyoGameId)}
-                options={HOYO_GAMES.map((g) => ({
-                  value: g,
-                  label: GAMES[g].shortName,
-                }))}
-                className={
-                  isNarrow
-                    ? "w-[78px] shrink-0"
-                    : "w-[100px] sm:w-[100px] shrink-0"
-                }
-              />
-              <input
-                type="text"
-                value={customCode}
-                onChange={(e) => setCustomCode(e.target.value.toUpperCase())}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape" && isCompact) {
-                    setCustomFormOpen(false);
-                  }
+          <AnimatePresence initial={false}>
+            {showCustomForm && (
+              <motion.form
+                key="custom-redeem-form"
+                variants={collapseRevealVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!customCode.trim()) return;
+                  const code = customCode.trim();
+                  setCustomCode("");
+                  void handleRedeemOne(customGame, code);
                 }}
-                placeholder="Paste code..."
-                className="font-mono-tech h-8 flex-1 min-w-0 rounded-lg bg-[var(--bg-sidebar)] px-2.5 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none border border-[var(--border-hairline)] focus:border-[var(--border-strong)]"
-              />
-              <button
-                type="submit"
-                disabled={!customCode.trim() || Boolean(busyKey)}
-                className="btn-press inline-flex h-8 shrink-0 items-center rounded-lg bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                className="relative z-10 flex items-center gap-1.5 shrink-0 overflow-hidden"
               >
-                Redeem
-              </button>
-            </form>
-          )}
+                <HalcyonSelect
+                  value={customGame}
+                  searchable={false}
+                  onChange={(v) => setCustomGame(v as HoyoGameId)}
+                  options={HOYO_GAMES.map((g) => ({
+                    value: g,
+                    label: GAMES[g].shortName,
+                  }))}
+                  className={
+                    isNarrow
+                      ? "w-[78px] shrink-0"
+                      : "w-[100px] sm:w-[100px] shrink-0"
+                  }
+                />
+                <input
+                  type="text"
+                  value={customCode}
+                  onChange={(e) => setCustomCode(e.target.value.toUpperCase())}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" && isCompact) {
+                      setCustomFormOpen(false);
+                    }
+                  }}
+                  placeholder="Paste code..."
+                  className="font-mono-tech h-8 flex-1 min-w-0 rounded-lg bg-[var(--bg-sidebar)] px-2.5 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none border border-white/[0.07] focus:border-[var(--border-strong)]"
+                />
+                <motion.button
+                  type="submit"
+                  whileTap={{ scale: 0.97 }}
+                  disabled={!customCode.trim() || Boolean(busyKey)}
+                  className="inline-flex h-8 shrink-0 items-center rounded-lg border border-white/[0.07] bg-[var(--bg-elevated)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                >
+                  Redeem
+                </motion.button>
+              </motion.form>
+            )}
+          </AnimatePresence>
         </>
       )}
     </div>
@@ -714,7 +757,7 @@ function softPityThreshold(hardPity: number): number {
 }
 
 function pityTone(pity: number, hardPity: number): string {
-  if (pity >= softPityThreshold(hardPity)) return "text-[#d6b46a]";
+  if (pity >= softPityThreshold(hardPity)) return "text-[var(--tone-warning)]";
   return "text-[var(--text-primary)]";
 }
 
@@ -724,9 +767,81 @@ function pullBadgeTone(pity: number, hardPity: number): string {
   return "text-[var(--text-secondary)] bg-[var(--bg-elevated)]";
 }
 
+function pullTextTone(pity: number, hardPity: number): string {
+  if (pity <= 35) return "text-[var(--tone-success)]";
+  if (pity >= (hardPity <= 80 ? 66 : 75)) return "text-[var(--tone-error)]";
+  return "text-[var(--text-secondary)]";
+}
+
 function parseBannerKey(raw: unknown): PityBannerKey {
   if (raw === "weapon" || raw === "standard" || raw === "character") return raw;
   return "character";
+}
+
+function VirtualizedPullHistoryList({
+  items,
+  hardPity,
+}: {
+  items: GamePitySummary["banners"][number]["recent_five_stars"];
+  hardPity: number;
+}) {
+  const parentRef = useRef<HTMLDivElement | null>(null);
+  const rowVirtualizer = useVirtualizer({
+    count: items.length,
+    getScrollElement: () => parentRef.current,
+    estimateSize: () => 26,
+    overscan: 8,
+  });
+
+  return (
+    <div
+      ref={parentRef}
+      className="mt-1.5 max-h-44 overflow-y-auto rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/55"
+    >
+      <div
+        className="relative w-full"
+        style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
+      >
+        {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+          const f = items[virtualRow.index];
+          if (!f) return null;
+          return (
+            <div
+              key={`${f.name}-${f.time}-${virtualRow.index}`}
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                width: "100%",
+                height: `${virtualRow.size}px`,
+                transform: `translateY(${virtualRow.start}px)`,
+              }}
+              className="tabular-nums-ui flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/70 px-2 text-[10.5px]"
+            >
+              <span className="truncate text-[var(--text-primary)]" title={f.name}>
+                {f.name}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {f.time && (
+                  <span className="text-[9.5px] text-[var(--text-subtle)]">
+                    {f.time.split(" ")[0]}
+                  </span>
+                )}
+                <span
+                  className={cn(
+                    "rounded px-1.5 py-0.5 text-[10px] font-medium leading-none",
+                    pullBadgeTone(f.pity, hardPity)
+                  )}
+                >
+                  {f.pity}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 export function GamePitySection({
@@ -740,6 +855,9 @@ export function GamePitySection({
   syncing: boolean;
   onSync: (game: HoyoGameId) => Promise<void>;
 }) {
+  const { enableAnimations } = useVisualPrefs();
+  const [expandedBanners, setExpandedBanners] = useState<Record<string, boolean>>({});
+
   if (
     gameId !== "GenshinImpact" &&
     gameId !== "StarRail" &&
@@ -752,160 +870,322 @@ export function GamePitySection({
   const hasPulls = (summary?.total_pulls ?? 0) > 0;
   const rarityLabel = gameId === "ZenlessZoneZero" ? "S-Rank" : "5★";
   const midLabel = gameId === "ZenlessZoneZero" ? "A-Rank" : "4★";
+  const historyLabel =
+    gameId === "GenshinImpact"
+      ? "Wish"
+      : gameId === "StarRail"
+      ? "Warp"
+      : "Signal Search";
 
-  return (
-    <section className="surface-card relative mt-4 overflow-hidden rounded-xl p-4">
-      <div
-        aria-hidden="true"
-        className={cn(
-          "chrome-dither pointer-events-none absolute right-0 top-0",
-          hasPulls
-            ? "h-24 w-48 max-w-[55%] opacity-[0.26]"
-            : "h-full w-64 max-w-[75%] opacity-[0.34]"
-        )}
-        style={{
-          maskImage: CARD_DITHER_TR_MASK,
-          WebkitMaskImage: CARD_DITHER_TR_MASK,
-          backgroundPosition: hashCardDitherOffset(`game-pity:${gameId}`),
-        }}
-      />
-      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 mb-3">
-        <div className="flex items-center gap-2 min-w-0">
-          <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: accent }} />
-          <h2 className="text-[13px] font-medium text-[var(--text-primary)]">
-            Banner pity &amp; pull history
-          </h2>
-          {summary?.synced_at && (
-            <span className="text-[11px] text-[var(--text-subtle)]">
-              · Synced {formatRelativeTimestamp(summary.synced_at)}
-            </span>
-          )}
+  if (!hasPulls) {
+    return (
+      <section className="surface-card relative mt-4 overflow-hidden rounded-2xl border border-white/[0.07] px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background: `radial-gradient(300px 120px at 8% 50%, color-mix(in srgb, ${accent} 9%, transparent), transparent 74%)`,
+          }}
+        />
+        <div className="relative z-10 flex items-center gap-3 min-w-0">
+          <Sparkles className="h-4 w-4 shrink-0" style={{ color: accent }} />
+          <div className="min-w-0">
+            <div className="flex items-baseline gap-2 min-w-0">
+              <h2 className="text-[13px] font-medium leading-snug text-[var(--text-primary)] truncate">
+                Banner pity &amp; pull history
+              </h2>
+              {summary?.synced_at && (
+                <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)] shrink-0">
+                  · Synced {formatRelativeTimestamp(summary.synced_at)}
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--text-subtle)] truncate">
+              Open {historyLabel} history in-game once on PC, then sync to track live {rarityLabel} pity and 50/50 status.
+            </p>
+          </div>
         </div>
 
-        <button
+        <motion.button
           type="button"
+          whileTap={enableAnimations ? { scale: 0.97 } : undefined}
           disabled={syncing}
           onClick={() => void onSync(gameId)}
-          className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+          className="relative z-10 inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[var(--bg-elevated)] px-3 text-[12px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-45"
         >
-          <RefreshCw className={cn("h-3 w-3", syncing ? "animate-spin" : "")} />
+          {syncing ? (
+            <PixelLoader variant="verifying" size={12} />
+          ) : (
+            <RefreshCw className="h-3 w-3" />
+          )}
           <span>{syncing ? "Syncing..." : "Sync from game cache"}</span>
-        </button>
+        </motion.button>
+      </section>
+    );
+  }
+
+  const visibleBanners = summary!.banners.filter(
+    (b) => b.total_pulls > 0 || b.key === "character"
+  );
+
+  return (
+    <section className="surface-card relative mt-4 overflow-hidden rounded-2xl border border-white/[0.07]">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background: `radial-gradient(460px 150px at 10% 0%, color-mix(in srgb, ${accent} 8%, transparent), transparent 72%)`,
+        }}
+      />
+
+      {/* Unified header bar */}
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-5 py-3">
+        <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: accent }} />
+            <h2 className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+              Banner pity &amp; pull history
+            </h2>
+          </div>
+          <div className="tabular-nums-ui flex items-center gap-1.5 text-[11px] text-[var(--text-subtle)]">
+            <span>
+              <NumberFlow
+                value={summary!.total_pulls}
+                animated={enableAnimations}
+                {...tickerFlowTimings}
+              />{" "}
+              total pulls
+            </span>
+            {summary?.synced_at && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>Synced {formatRelativeTimestamp(summary.synced_at)}</span>
+              </>
+            )}
+          </div>
+        </div>
+
+        <motion.button
+          type="button"
+          whileTap={enableAnimations ? { scale: 0.97 } : undefined}
+          disabled={syncing}
+          onClick={() => void onSync(gameId)}
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-45"
+        >
+          {syncing ? (
+            <PixelLoader variant="verifying" size={12} />
+          ) : (
+            <RefreshCw className="h-3 w-3" />
+          )}
+          <span>{syncing ? "Syncing..." : "Sync"}</span>
+        </motion.button>
       </div>
 
-      {!hasPulls ? (
-        <p className="relative z-10 text-[12px] text-[var(--text-muted)] leading-relaxed">
-          No pulls cached yet. Open your in-game{" "}
-          {gameId === "GenshinImpact"
-            ? "Wish"
-            : gameId === "StarRail"
-            ? "Warp"
-            : "Signal Search"}{" "}
-          history once on PC, then click <span className="text-[var(--text-primary)] font-medium">Sync from game cache</span> to track live {rarityLabel} pity and 50/50 status.
-        </p>
-      ) : (
-        <div className="relative z-10 grid grid-cols-1 md:grid-cols-3 gap-3">
-          {summary!.banners
-            .filter((b) => b.total_pulls > 0 || b.key === "character")
-            .map((b) => {
-              const hard = Math.max(1, b.hard_pity);
-              const soft = softPityThreshold(hard);
-              const pct = Math.min(100, Math.round((b.current_pity / hard) * 100));
-              const softPct = Math.min(98, Math.max(2, (soft / hard) * 100));
-              const isSparseBanner = b.recent_five_stars.length === 0;
-              return (
-                <div
-                  key={b.key}
-                  className="relative overflow-hidden rounded-lg bg-[var(--bg-sidebar)]/80 p-3 flex flex-col justify-between gap-2.5"
-                >
-                  {isSparseBanner && (
-                    <div
-                      aria-hidden="true"
-                      className="chrome-dither pointer-events-none absolute right-0 bottom-0 h-20 w-36 max-w-[75%] opacity-25"
-                      style={{
-                        maskImage: CARD_DITHER_BR_MASK,
-                        WebkitMaskImage: CARD_DITHER_BR_MASK,
-                        backgroundPosition: hashCardDitherOffset(
-                          `pity-banner:${gameId}:${b.key}`
-                        ),
-                      }}
-                    />
-                  )}
-                  <div className="relative z-10">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12px] font-medium text-[var(--text-primary)] truncate">
-                        {b.label}
-                      </span>
-                      {b.key === "character" && (
-                        <span
-                          className={cn(
-                            "rounded-full px-2 py-0.5 text-[10px] font-medium shrink-0",
-                            b.guaranteed
-                              ? "bg-[#82be90]/14 text-[#82be90]"
-                              : "bg-[var(--bg-elevated)] text-[var(--text-muted)]"
-                          )}
-                        >
-                          {b.guaranteed ? "Guaranteed" : "50/50"}
-                        </span>
-                      )}
-                    </div>
+      {/* 3-column hairline-divided banner matrix */}
+      <div
+        className={cn(
+          "relative z-10 grid divide-y md:divide-y-0 md:divide-x divide-white/[0.06]",
+          visibleBanners.length === 1
+            ? "grid-cols-1"
+            : visibleBanners.length === 2
+            ? "grid-cols-1 md:grid-cols-2"
+            : "grid-cols-1 md:grid-cols-3"
+        )}
+      >
+        {visibleBanners.map((b) => {
+          const hard = Math.max(1, b.hard_pity);
+          const soft = softPityThreshold(hard);
+          const pct = Math.min(100, Math.round((b.current_pity / hard) * 100));
+          const softPct = Math.min(98, Math.max(2, (soft / hard) * 100));
+          const inSoftPity = b.current_pity >= soft;
+          const isSparseBanner = b.recent_five_stars.length === 0;
+          const showGuarantee =
+            b.key === "character" || (b.key === "weapon" && b.guaranteed);
+          const isExpanded = Boolean(expandedBanners[b.key]);
 
-                    <div className="tabular-nums-ui mt-1.5 flex items-baseline justify-between">
-                      <div>
+          return (
+            <div
+              key={b.key}
+              className="relative overflow-hidden px-5 py-4 flex flex-col justify-between gap-3"
+            >
+              {isSparseBanner && (
+                <ProfileDitherOverlay
+                  className="right-0 bottom-0 h-16 w-32 max-w-[55%] opacity-[0.20]"
+                  style={{
+                    maskImage: CORNER_DITHER_BR_MASK,
+                    WebkitMaskImage: CORNER_DITHER_BR_MASK,
+                    backgroundPosition: hashProfileDitherOffset(
+                      `pity-banner:${gameId}:${b.key}`
+                    ),
+                  }}
+                />
+              )}
+
+              <div className="relative z-10">
+                <div className="flex items-baseline justify-between gap-2 min-w-0">
+                  <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                    {b.label}
+                  </span>
+                  <span className="tabular-nums-ui shrink-0 text-[11px] font-medium">
+                    {inSoftPity && (
+                      <span className="text-[var(--tone-warning)]">
+                        Soft pity
+                        {showGuarantee ? " · " : ""}
+                      </span>
+                    )}
+                    {showGuarantee ? (
+                      <span
+                        className={
+                          b.guaranteed
+                            ? "text-[var(--tone-success)]"
+                            : "text-[var(--text-subtle)]"
+                        }
+                      >
+                        {b.guaranteed ? "Guaranteed" : "50/50"}
+                      </span>
+                    ) : !inSoftPity ? (
+                      <span className="font-normal text-[var(--text-subtle)]">
+                        Soft {soft}
+                      </span>
+                    ) : null}
+                  </span>
+                </div>
+
+                <div className="tabular-nums-ui mt-2 flex items-baseline justify-between gap-2">
+                  <div className="flex items-baseline">
+                    <span
+                      className={cn(
+                        "font-display text-[24px] font-semibold leading-none tracking-[-0.025em]",
+                        pityTone(b.current_pity, b.hard_pity)
+                      )}
+                    >
+                      <NumberFlow
+                        value={b.current_pity}
+                        animated={enableAnimations}
+                        {...tickerFlowTimings}
+                      />
+                    </span>
+                    <span className="ml-1.5 text-[12px] font-medium text-[var(--text-subtle)]">
+                      / {b.hard_pity} {rarityLabel}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-[var(--text-subtle)] shrink-0">
+                    {midLabel}{" "}
+                    <NumberFlow
+                      value={b.four_star_pity}
+                      animated={enableAnimations}
+                      {...tickerFlowTimings}
+                    />
+                    /10
+                  </span>
+                </div>
+
+                <div
+                  className="mt-2.5"
+                  title={`Soft pity starts at ${soft}/${b.hard_pity}`}
+                >
+                  <DotMatrixBar
+                    percent={pct}
+                    color={inSoftPity ? "var(--tone-warning)" : accent}
+                    size="xs"
+                    ticks={[softPct]}
+                    ariaLabel={`${b.label} pity ${b.current_pity} of ${b.hard_pity}`}
+                  />
+                </div>
+              </div>
+
+              {b.recent_five_stars.length > 0 ? (
+                <div className="relative z-10 border-t border-white/[0.05] pt-2.5">
+                  <div className="space-y-1">
+                    {b.recent_five_stars.slice(0, 3).map((f, idx) => (
+                      <div
+                        key={`${f.name}-${idx}`}
+                        title={`${f.name} at ${f.pity} pity${f.time ? ` (${f.time})` : ""}`}
+                        className="tabular-nums-ui flex items-center justify-between gap-2 text-[11px] leading-snug"
+                      >
+                        <span className="truncate text-[var(--text-secondary)]">
+                          {f.name}
+                        </span>
                         <span
                           className={cn(
-                            "text-[20px] font-semibold leading-none",
-                            pityTone(b.current_pity, b.hard_pity)
+                            "shrink-0 font-medium",
+                            pullTextTone(f.pity, b.hard_pity)
                           )}
                         >
-                          {b.current_pity}
-                        </span>
-                        <span className="ml-1 text-[11.5px] text-[var(--text-subtle)]">
-                          / {b.hard_pity} {rarityLabel}
+                          {f.pity}
                         </span>
                       </div>
-                      <span className="text-[10.5px] text-[var(--text-subtle)]">
-                        {midLabel} {b.four_star_pity}/10
-                      </span>
-                    </div>
-
-                    <div className="mt-2" title={`Soft pity at ${soft}/${b.hard_pity}`}>
-                      <DotMatrixBar
-                        percent={pct}
-                        color={b.current_pity >= soft ? "#d6b46a" : accent}
-                        size="xs"
-                        ticks={[softPct]}
-                        ariaLabel={`${b.label} pity ${b.current_pity} of ${b.hard_pity}`}
-                      />
-                    </div>
+                    ))}
                   </div>
 
-                  {b.recent_five_stars.length > 0 ? (
-                    <div className="relative z-10 flex flex-wrap gap-1 pt-1 border-t border-[var(--border-subtle)]">
-                      {b.recent_five_stars.slice(0, 4).map((f, idx) => (
-                        <span
-                          key={`${f.name}-${idx}`}
-                          title={`${f.name} at ${f.pity} pity (${f.time})`}
-                          className={cn(
-                            "tabular-nums-ui inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium",
-                            pullBadgeTone(f.pity, b.hard_pity)
-                          )}
-                        >
-                          <span className="truncate max-w-[82px]">{f.name}</span>
-                          <span>{f.pity}</span>
-                        </span>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="relative z-10 tabular-nums-ui text-[10.5px] text-[var(--text-subtle)]">
-                      {b.total_pulls} total pulls tracked
-                    </div>
+                  {isExpanded && b.recent_five_stars.length > 3 && (
+                    <VirtualizedPullHistoryList
+                      items={b.recent_five_stars}
+                      hardPity={b.hard_pity}
+                    />
                   )}
+
+                  <div className="tabular-nums-ui mt-2 flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-subtle)]">
+                    <span>
+                      <NumberFlow
+                        value={b.total_pulls}
+                        animated={enableAnimations}
+                        {...tickerFlowTimings}
+                      />{" "}
+                      pulls ·{" "}
+                      <NumberFlow
+                        value={b.recent_five_stars.length}
+                        animated={enableAnimations}
+                        {...tickerFlowTimings}
+                      />{" "}
+                      {rarityLabel}
+                    </span>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {b.avg_pity != null && b.avg_pity > 0 && (
+                        <span>
+                          Avg{" "}
+                          <NumberFlow
+                            value={b.avg_pity}
+                            format={{ maximumFractionDigits: 1 }}
+                            animated={enableAnimations}
+                            {...tickerFlowTimings}
+                          />
+                        </span>
+                      )}
+                      {b.recent_five_stars.length > 3 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedBanners((prev) => ({
+                              ...prev,
+                              [b.key]: !prev[b.key],
+                            }))
+                          }
+                          className="btn-press text-[10.5px] font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+                        >
+                          {isExpanded
+                            ? "Hide"
+                            : `+${b.recent_five_stars.length - 3} more`}
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              );
-            })}
-        </div>
-      )}
+              ) : (
+                <div className="relative z-10 border-t border-white/[0.05] pt-2.5 tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+                  <NumberFlow
+                    value={b.total_pulls}
+                    animated={enableAnimations}
+                    {...tickerFlowTimings}
+                  />{" "}
+                  pulls tracked · No {rarityLabel} yet
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </section>
   );
 }
@@ -931,6 +1211,7 @@ export function PityTrackerWidget({
   config,
   onSelectGame,
 }: PityTrackerWidgetProps) {
+  const { enableAnimations } = useVisualPrefs();
   const [bannerKey, setBannerKey] = useState<PityBannerKey>(() =>
     parseBannerKey(config?.defaultBanner)
   );
@@ -1000,7 +1281,7 @@ export function PityTrackerWidget({
     rowsData.every((r) => r.bannerTotal === 0);
 
   return (
-    <div className="surface-card relative rounded-xl p-4 h-full flex flex-col overflow-hidden">
+    <div className="surface-card surface-dot-grid relative rounded-xl border border-white/[0.07] p-4 h-full flex flex-col overflow-hidden">
       <div
         aria-hidden="true"
         className={cn(
@@ -1052,21 +1333,24 @@ export function PityTrackerWidget({
             })}
           </div>
 
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.96 }}
             disabled={anySyncing}
             onClick={() => void handleSyncAll()}
             title="Sync all enabled games from local webcache"
             className={cn(
-              "btn-press inline-flex h-6 items-center justify-center gap-1 rounded-md text-[10.5px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40",
+              "inline-flex h-6 items-center justify-center gap-1 rounded-md text-[10.5px] font-medium text-[var(--text-muted)] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)] disabled:opacity-40",
               isNarrow ? "w-6" : "px-1.5"
             )}
           >
-            <RefreshCw
-              className={cn("h-3 w-3 shrink-0", syncingAll ? "animate-spin" : "")}
-            />
+            {syncingAll ? (
+              <PixelLoader variant="verifying" size={12} />
+            ) : (
+              <RefreshCw className="h-3 w-3 shrink-0" />
+            )}
             {!isNarrow && <span>Sync all</span>}
-          </button>
+          </motion.button>
         </div>
       </div>
 
@@ -1159,7 +1443,12 @@ export function PityTrackerWidget({
                         pityTone(r.pity, hard)
                       )}
                     >
-                      {r.pity}/{hard}
+                      <NumberFlow
+                        value={r.pity}
+                        animated={enableAnimations}
+                        {...tickerFlowTimings}
+                      />
+                      /{hard}
                     </span>
                   ) : isSynced ? (
                     <span className="text-[10.5px] text-[var(--text-subtle)]">
@@ -1170,20 +1459,23 @@ export function PityTrackerWidget({
                       Not synced
                     </span>
                   )}
-                  <button
+                  <motion.button
                     type="button"
+                    whileTap={{ scale: 0.93 }}
                     disabled={anySyncing}
                     onClick={(e) => {
                       e.stopPropagation();
                       void onSync(r.gid);
                     }}
                     title={`Sync ${r.meta.shortName} pulls from game webcache`}
-                    className="btn-press inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                    className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)] disabled:opacity-40"
                   >
-                    <RefreshCw
-                      className={cn("h-2.5 w-2.5", busy ? "animate-spin" : "")}
-                    />
-                  </button>
+                    {busy ? (
+                      <PixelLoader variant="verifying" size={11} />
+                    ) : (
+                      <RefreshCw className="h-2.5 w-2.5" />
+                    )}
+                  </motion.button>
                 </div>
               </div>
 
@@ -1203,7 +1495,15 @@ export function PityTrackerWidget({
                 <div className="tabular-nums-ui mt-1.5 flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-subtle)]">
                   <span className="truncate">{r.lastFive ? `Last: ${r.lastFive.name} · ${r.lastFive.pity}` : ""}</span>
                   {r.avgPity != null && r.avgPity > 0 && (
-                    <span className="shrink-0">Avg {r.avgPity.toFixed(1)}</span>
+                    <span className="shrink-0">
+                      Avg{" "}
+                      <NumberFlow
+                        value={r.avgPity}
+                        format={{ maximumFractionDigits: 1 }}
+                        animated={enableAnimations}
+                        {...tickerFlowTimings}
+                      />
+                    </span>
                   )}
                 </div>
               )}
