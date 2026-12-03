@@ -170,14 +170,29 @@ export function GameProfileTab({
 
   const gameModes = endgameModes.filter((m) => m.game === gameId);
 
+  const skeletonProps: {
+    endgameCols: number;
+    rosterCols: number;
+    selectorCols: number;
+    avatarShape: "circle" | "rounded";
+  } =
+    gameId === "ZenlessZoneZero"
+      ? { endgameCols: 2, rosterCols: 4, selectorCols: 4, avatarShape: "circle" }
+      : gameId === "StarRail"
+      ? { endgameCols: 4, rosterCols: 4, selectorCols: 4, avatarShape: "circle" }
+      : gameId === "Arknights"
+      ? { endgameCols: 3, rosterCols: 3, selectorCols: 4, avatarShape: "rounded" }
+      : gameId === "Endfield"
+      ? { endgameCols: 3, rosterCols: 4, selectorCols: 4, avatarShape: "rounded" }
+      : gameId === "Nikke"
+      ? { endgameCols: 3, rosterCols: 5, selectorCols: 5, avatarShape: "rounded" }
+      : { endgameCols: 3, rosterCols: 4, selectorCols: 4, avatarShape: "circle" };
+
   // Skeleton only on initial cold load (stale-while-revalidate preserves loaded view during refresh)
   if (!entry && loading) {
     return (
-      <div className="mt-4 pb-6">
-        <ProfileSkeleton
-          endgameCols={gameId === "ZenlessZoneZero" ? 2 : gameId === "StarRail" ? 4 : 3}
-          rosterCols={gameId === "Nikke" ? 5 : gameId === "Arknights" ? 3 : 4}
-        />
+      <div className="mt-2 pb-6">
+        <ProfileSkeleton {...skeletonProps} />
       </div>
     );
   }
@@ -234,11 +249,8 @@ export function GameProfileTab({
       );
     }
     const suspenseFallback = (
-      <div className="mt-4 pb-6">
-        <ProfileSkeleton
-          endgameCols={gameId === "ZenlessZoneZero" ? 2 : gameId === "StarRail" ? 4 : 3}
-          rosterCols={4}
-        />
+      <div className="mt-2">
+        <ProfileSkeleton {...skeletonProps} />
       </div>
     );
     if (gameId === "GenshinImpact") {
@@ -313,8 +325,13 @@ export function GameProfileTab({
       <div className="pb-6">
         <Suspense
           fallback={
-            <div className="mt-4 pb-6">
-              <ProfileSkeleton endgameCols={3} rosterCols={3} />
+            <div className="mt-2">
+              <ProfileSkeleton
+                endgameCols={3}
+                rosterCols={3}
+                selectorCols={4}
+                avatarShape="rounded"
+              />
             </div>
           }
         >
@@ -357,8 +374,13 @@ export function GameProfileTab({
       <div className="pb-6">
         <Suspense
           fallback={
-            <div className="mt-4 pb-6">
-              <ProfileSkeleton endgameCols={3} rosterCols={4} />
+            <div className="mt-2">
+              <ProfileSkeleton
+                endgameCols={3}
+                rosterCols={4}
+                selectorCols={4}
+                avatarShape="rounded"
+              />
             </div>
           }
         >
@@ -401,8 +423,13 @@ export function GameProfileTab({
       <div className="pb-6">
         <Suspense
           fallback={
-            <div className="mt-4 pb-6">
-              <ProfileSkeleton endgameCols={3} rosterCols={5} />
+            <div className="mt-2">
+              <ProfileSkeleton
+                endgameCols={3}
+                rosterCols={5}
+                selectorCols={5}
+                avatarShape="rounded"
+              />
             </div>
           }
         >

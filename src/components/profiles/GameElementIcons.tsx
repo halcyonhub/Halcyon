@@ -541,6 +541,73 @@ export function ZzzAttributeIcon({
     );
   }
 
+  if (key.includes("genesis") || key.includes("flare")) {
+    // Radiant solar flare / tri-flame crown glyph for Sunbringer's Genesis Flare
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+        className={className}
+        style={style}
+      >
+        <path
+          fillRule="evenodd"
+          clipRule="evenodd"
+          d="M12 1.8 C14.6 5.4 16.4 7.8 16.4 10.6 C17.8 9.2 18.8 7.8 19.2 6.6 C20.8 9.2 21.4 12.2 20.4 15.2 C19.2 18.8 15.8 21.6 12 22.0 C8.2 21.6 4.8 18.8 3.6 15.2 C2.6 12.2 3.2 9.2 4.8 6.6 C5.2 7.8 6.2 9.2 7.6 10.6 C7.6 7.8 9.4 5.4 12 1.8 Z M12 10.4 L14.4 14.4 L12 18.2 L9.6 14.4 Z"
+          fill="currentColor"
+        />
+      </svg>
+    );
+  }
+
+  if (key.includes("lumi") || key.includes("lumen")) {
+    // Angelic 4-point prismatic starburst with twin halo arcs for Remielle's Lumiflux
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+        className={className}
+        style={style}
+      >
+        <path
+          d="M12 1.6 L14.4 9.6 L22.4 12 L14.4 14.4 L12 22.4 L9.6 14.4 L1.6 12 L9.6 9.6 Z"
+          fill="currentColor"
+        />
+        <circle
+          cx="12"
+          cy="12"
+          r="8.4"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeDasharray="4 3.5"
+          opacity="0.72"
+        />
+      </svg>
+    );
+  }
+
+  if (key.includes("honed")) {
+    // Forged twin-edged blade slash diamond for Ye Shunguang's Honed Edge
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+        className={className}
+        style={style}
+      >
+        <path
+          fillRule="evenodd"
+          clipRule="evenodd"
+          d="M19.8 2.4 L14.8 11.4 L18.2 13.0 L13.8 14.6 L4.2 21.6 L9.2 12.6 L5.8 11.0 L10.2 9.4 Z M12 10.2 L13.6 12 L12 13.8 L10.4 12 Z"
+          fill="currentColor"
+        />
+      </svg>
+    );
+  }
+
   if (key.includes("frost")) {
     // Sharp angular 8-point faceted diamond-snowflake for Frost
     return (
@@ -575,6 +642,32 @@ export function ZzzAttributeIcon({
           fillRule="evenodd"
           clipRule="evenodd"
           d="M12 1.8 L16.8 6.6 L15.0 8.4 L17.6 8.4 L22.2 12 L17.6 15.6 L15.0 15.6 L16.8 17.4 L12 22.2 L7.2 17.4 L9.0 15.6 L6.4 15.6 L1.8 12 L6.4 8.4 L9.0 8.4 L7.2 6.6 Z M12 8.8 L15.2 12 L12 15.2 L8.8 12 Z"
+          fill="currentColor"
+        />
+      </svg>
+    );
+  }
+
+  if (key.includes("wind")) {
+    // Bold street-graphic angular twin-vortex cyclone / gale emblem for ZZZ Wind
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+        className={className}
+        style={style}
+      >
+        <path
+          d="M3.2 8.2 H15.0 C17.6 8.2 19.2 6.7 19.2 4.8 C19.2 3.3 18.0 2.2 16.4 2.2 C15.1 2.2 14.1 2.9 13.7 4.0 L15.7 4.6 C15.9 4.2 16.2 4.0 16.5 4.0 C17.0 4.0 17.3 4.3 17.3 4.8 C17.3 5.6 16.5 6.2 15.0 6.2 H4.4 L3.2 8.2 Z"
+          fill="currentColor"
+        />
+        <path
+          d="M2.2 12.8 H18.2 C20.4 12.8 21.8 11.4 21.8 9.6 C21.8 8.0 20.6 6.8 19.0 6.8 C17.9 6.8 17.0 7.4 16.5 8.2 L18.3 9.0 C18.5 8.7 18.8 8.6 19.1 8.6 C19.6 8.6 19.9 9.0 19.9 9.6 C19.9 10.3 19.2 10.8 18.1 10.8 H3.4 L2.2 12.8 Z"
+          fill="currentColor"
+        />
+        <path
+          d="M5.4 15.4 H15.8 C18.3 15.4 19.9 16.9 19.9 18.8 C19.9 20.5 18.5 21.8 16.6 21.8 C15.2 21.8 14.0 21.0 13.6 19.8 L15.6 19.1 C15.8 19.6 16.1 19.9 16.6 19.9 C17.3 19.9 17.8 19.4 17.8 18.7 C17.8 17.9 17.0 17.4 15.7 17.4 H6.6 L5.4 15.4 Z"
           fill="currentColor"
         />
       </svg>
