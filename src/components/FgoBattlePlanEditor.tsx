@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { motion } from "motion/react";
 import { toast } from "sonner";
 import {
   Check,
@@ -13,6 +14,7 @@ import {
   X,
 } from "./icons";
 import { HalcyonSelect } from "./HalcyonSelect";
+import { PixelLoader } from "./PixelLoader";
 import {
   FGO_CARD_STRATEGIES,
   FGO_DPS_SLOTS,
@@ -1010,10 +1012,10 @@ export function FgoBattlePlanEditor({
   }, [draft.card_strategy, draft.fill_priority]);
 
   return (
-    <section className="surface-card rounded-xl overflow-hidden">
+    <section className="surface-card rounded-xl border border-white/[0.07] overflow-hidden">
       {/* Header + Starter Presets */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-4 sm:px-5 py-3">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="surface-dot-grid relative flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] px-4 sm:px-5 py-3">
+        <div className="relative z-10 flex items-center gap-2 min-w-0">
           <Swords
             aria-hidden="true"
             className="h-3.5 w-3.5 shrink-0 text-[var(--fgo-accent)]"
@@ -1022,14 +1024,14 @@ export function FgoBattlePlanEditor({
             Battle Skill Maker
           </h3>
           {isCurrentlyActive && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-success)]/14 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-success)]">
-              <Check className="h-2.5 w-2.5" />
+            <span className="status-pill-subtle border-[var(--tone-success)]/25 bg-[var(--tone-success)]/12 text-[10.5px] text-[var(--tone-success)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-success)]" />
               <span>Active</span>
             </span>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 text-[11px]">
+        <div className="relative z-10 flex flex-wrap items-center gap-1 text-[11px]">
           <span className="mr-1 text-[var(--text-subtle)]">Presets:</span>
           {(
             [
@@ -2364,18 +2366,23 @@ export function FgoBattlePlanEditor({
       </div>
 
       {/* Footer Save / Delete Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] px-4 sm:px-5 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] px-4 sm:px-5 py-3">
         <div>
           {existingSaved && (
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.97 }}
               disabled={deleting}
               onClick={() => void handleDelete()}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger-text)] disabled:opacity-40"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] text-[var(--text-muted)] transition-colors hover:bg-[var(--danger-bg)] hover:text-[var(--danger-text)] disabled:opacity-40"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              {deleting ? (
+                <PixelLoader variant="configuring" size={12} />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5" />
+              )}
               <span>{deleting ? "Deleting…" : "Delete plan"}</span>
-            </button>
+            </motion.button>
           )}
         </div>
 
@@ -2383,24 +2390,30 @@ export function FgoBattlePlanEditor({
           {dirty && (
             <span className="text-[11px] text-[#d6b46a]">Unsaved changes</span>
           )}
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.97 }}
             disabled={saving}
             onClick={() => void handleSave(false)}
-            className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-45"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-45"
           >
             <Save className="h-3.5 w-3.5" />
             <span>Save</span>
-          </button>
-          <button
+          </motion.button>
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.97 }}
             disabled={saving}
             onClick={() => void handleSave(true)}
-            className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
+            className="btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
           >
-            <Check className="h-3.5 w-3.5" />
+            {saving ? (
+              <PixelLoader variant="configuring" size={12} />
+            ) : (
+              <Check className="h-3.5 w-3.5" />
+            )}
             <span>{saving ? "Saving…" : "Save & Use Plan"}</span>
-          </button>
+          </motion.button>
         </div>
       </div>
     </section>

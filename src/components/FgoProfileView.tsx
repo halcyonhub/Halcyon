@@ -1,44 +1,58 @@
 import {
+  memo,
   useCallback,
+  useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type FormEvent,
+  type ReactNode,
 } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
+  ArrowLeft,
+  ArrowUpRight,
   CalendarCheck,
   CalendarClock,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ClipboardPaste,
-  Copy,
   ExternalLink,
   Flame,
-  Globe,
   Image,
   Info,
-  Layers,
   Link2,
-  Loader2,
   Maximize2,
   RefreshCw,
-  Search,
   ShieldAlert,
   Timer,
   Trophy,
   Unlink,
-  Users,
   X,
 } from "./icons";
 import { toast } from "sonner";
+import { MaskedUid } from "./AccountConnectPrimitives";
 import { DotMatrixBar } from "./DotMatrixBar";
+import { PixelLoader } from "./PixelLoader";
+import {
+  collapseRevealVariants,
+  deckSpring,
+  gentleEase,
+  instantTransition,
+  pillSpring,
+  snappySpring,
+} from "../lib/motion";
+import { useVisualPrefs } from "../lib/preferences";
 import {
   fetchFgoServantDetail,
   searchFgoServants,
   type FgoEventItem,
   type FgoMasterMissionGroup,
+  type FgoMultiplierRow,
   type FgoNotesResponse,
   type FgoProfile,
   type FgoServantDossier,
@@ -48,25 +62,33 @@ import {
   type FgoSupportServant,
 } from "../lib/tauri";
 import { useLiveSecondClock } from "../lib/liveStores";
-import { cn, formatRelativeTimestamp } from "../lib/utils";
+import { cn } from "../lib/utils";
 import { GameEnergyIcon } from "./GameEnergyIcon";
+import type { SelectOption } from "./HalcyonSelect";
 import { ImageLightbox, type LightboxItem } from "./ImageLightbox";
 import { RollingCounter } from "./OverviewWidgets";
 import { SegmentedControl, type SegmentedOption } from "./SegmentedControl";
 import {
-  DossierHeaderShell,
+  AsciiHalftoneAccent,
+  DossierMetricValue,
   EndgameResetPill,
+  InspectorPagerControls,
   PortraitFrame,
+  ProfileDitherOverlay,
   ProfileEmptyState,
   ProfileSkeleton,
   ProfileTabPanel,
+  ProfileTabs,
+  RosterToolbar,
   SafeIcon,
   formatEndgameCountdown,
   getInteractiveCardStyle,
+  hashProfileDitherOffset,
   openProfileExternal,
   useTabDirection,
-  type DossierStatCell,
   type EndgameCountdownTier,
+  type ProfileTabOption,
+  type RosterFilterGroup,
 } from "./profiles/ProfilePrimitives";
 
 /* ===========================
@@ -106,8 +128,7 @@ const FGO_TAB_ORDER: readonly FgoSubTab[] = [
   "index",
 ];
 
-const FGO_CLASS_FILTERS = [
-  "All",
+const FGO_INDEX_CLASSES = [
   "Saber",
   "Archer",
   "Lancer",
@@ -115,17 +136,53 @@ const FGO_CLASS_FILTERS = [
   "Caster",
   "Assassin",
   "Berserker",
-  "Ruler",
-  "Avenger",
-  "Alter Ego",
-  "Moon Cancer",
-  "Foreigner",
-  "Pretender",
-  "Beast",
-  "Shielder",
+  "Extra",
 ] as const;
 
-const FGO_RARITY_FILTERS = [null, 5, 4, 3, 2, 1] as const;
+const FGO_STANDARD_CLASS_SET = new Set([
+  "saber",
+  "archer",
+  "lancer",
+  "rider",
+  "caster",
+  "assassin",
+  "berserker",
+]);
+
+const FGO_INDEX_RARITIES = [
+  { id: "5", label: "5★", rarities: [5] as const },
+  { id: "4", label: "4★", rarities: [4] as const },
+  { id: "3", label: "3★", rarities: [3] as const },
+  { id: "1-2", label: "1–2★", rarities: [2, 1, 0] as const },
+] as const;
+
+type ServantIndexSortKey = "rarity" | "collection" | "atk" | "hp" | "name";
+
+const SERVANT_INDEX_SORT_OPTIONS: SelectOption[] = [
+  { value: "collection", label: "Collection No." },
+  { value: "rarity", label: "Rarity" },
+  { value: "atk", label: "Max ATK" },
+  { value: "hp", label: "Max HP" },
+  { value: "name", label: "Name (A–Z)" },
+];
+
+type ServantIndexViewMode = "cards" | "compact";
+
+const SERVANT_INDEX_VIEW_OPTIONS: { id: ServantIndexViewMode; label: string }[] = [
+  { id: "cards", label: "Cards" },
+  { id: "compact", label: "Compact" },
+];
+
+function getFgoNaturalLevelCap(rarity: number): number {
+  if (rarity >= 5) return 90;
+  if (rarity === 4) return 80;
+  if (rarity === 3) return 70;
+  if (rarity === 2) return 65;
+  if (rarity === 1) return 60;
+  return 65;
+}
+
+const SERVANT_INDEX_PAGE_SIZE = 48;
 
 type ServantSkillItem = FgoSupportServant["skills"][number];
 type AppendSkillItem = FgoSupportServant["append_skills"][number];
@@ -184,6 +241,8 @@ function formatClassName(raw: string): string {
   const cleaned = (raw ?? "").trim();
   if (!cleaned) return "Unknown";
   const lower = cleaned.toLowerCase().replace(/[\s_-]+/g, "");
+  if (lower.startsWith("unbeast")) return "Unbeast";
+  if (lower.startsWith("beast")) return "Beast";
   switch (lower) {
     case "all":
       return "All";
@@ -215,9 +274,6 @@ function formatClassName(raw: string): string {
       return "Foreigner";
     case "pretender":
       return "Pretender";
-    case "beast":
-    case "beasteresh":
-      return "Beast";
     case "extra":
     case "extra1":
       return "Extra I";
@@ -226,10 +282,16 @@ function formatClassName(raw: string): string {
     case "mix":
     case "any":
       return "All Classes";
-    default:
+    default: {
+      if (lower.startsWith("grand") && lower.length > 5) {
+        const sub = formatClassName(lower.slice(5));
+        return `Grand ${sub}`;
+      }
       return cleaned
+        .replace(/[_-]+/g, " ")
         .replace(/([a-z])([A-Z])/g, "$1 $2")
-        .replace(/^./, (c) => c.toUpperCase());
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+    }
   }
 }
 
@@ -276,8 +338,9 @@ function getClassColor(className: string): string {
     k === "mooncancer" ||
     k === "foreigner" ||
     k === "pretender" ||
-    k === "beast" ||
     k === "shielder" ||
+    k.startsWith("beast") ||
+    k.startsWith("unbeast") ||
     k.startsWith("extra")
   ) {
     return FGO_EXTRA;
@@ -329,12 +392,6 @@ function formatUnixShortDate(unixSec: number): string | null {
   });
 }
 
-function formatUnixRelative(unixSec: number): string | null {
-  if (!unixSec || unixSec <= 0) return null;
-  const ms = unixSec > 1_000_000_000_000 ? unixSec : unixSec * 1000;
-  return formatRelativeTimestamp(new Date(ms).toISOString());
-}
-
 function formatEventCountdown(
   endUnix: number,
   nowMs: number
@@ -384,6 +441,89 @@ function formatStartsIn(
   return `Starts in ${Math.max(1, mins)}m`;
 }
 
+/** Isolated 1-second leaf clock for Daily / Weekly server reset timers. */
+const LiveFgoResetValue = memo(function LiveFgoResetValue({
+  initialSecs,
+  periodSecs,
+  fetchedAnchorMs,
+  mode,
+}: {
+  initialSecs: number;
+  periodSecs: number;
+  fetchedAnchorMs: number;
+  mode: "daily" | "weekly";
+}) {
+  const nowMs = useLiveSecondClock(true);
+  const elapsedSinceFetch = Math.max(
+    0,
+    Math.floor((nowMs - fetchedAnchorMs) / 1000)
+  );
+  const left =
+    initialSecs > 0
+      ? (((initialSecs - elapsedSinceFetch) % periodSecs) + periodSecs) %
+        periodSecs
+      : 0;
+  const resetText =
+    mode === "daily" ? formatResetHms(left) : formatWeeklyReset(left);
+  const localText =
+    left > 0
+      ? formatResetLocalTime(nowMs + left * 1000, mode === "weekly")
+      : null;
+
+  return (
+    <>
+      <div className="font-display mt-1 text-[21px] font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
+        <RollingCounter value={resetText} />
+      </div>
+      {localText && (
+        <div className="tabular-nums-ui mt-0.5 text-[10.5px] text-[var(--text-subtle)]">
+          {localText}
+        </div>
+      )}
+    </>
+  );
+});
+
+/** Isolated 1-second leaf clock for live event ending & upcoming start countdowns. */
+const LiveFgoEventCountdown = memo(function LiveFgoEventCountdown({
+  endedAt = 0,
+  startedAt = 0,
+  startsInSecs = 0,
+  fetchedAnchorMs = 0,
+  variant = "ending",
+}: {
+  endedAt?: number;
+  startedAt?: number;
+  startsInSecs?: number;
+  fetchedAnchorMs?: number;
+  variant?: "ending" | "upcoming";
+}) {
+  const nowMs = useLiveSecondClock(true);
+  if (variant === "upcoming") {
+    const elapsedSinceFetch =
+      fetchedAnchorMs > 0
+        ? Math.max(0, Math.floor((nowMs - fetchedAnchorMs) / 1000))
+        : 0;
+    return (
+      <span
+        className="tabular-nums-ui text-[11px] font-medium"
+        style={{ color: FGO_EXTRA }}
+      >
+        <RollingCounter
+          value={formatStartsIn(
+            startedAt,
+            startsInSecs,
+            elapsedSinceFetch,
+            nowMs
+          )}
+        />
+      </span>
+    );
+  }
+  const cd = formatEventCountdown(endedAt, nowMs);
+  return <EndgameResetPill label={cd.label} tier={cd.tier} />;
+});
+
 function getFeaturedServant(decks: FgoSupportDeck[]): FgoSupportServant | null {
   if (!decks.length) return null;
   const allServants = decks.flatMap((d) => d.servants);
@@ -401,8 +541,94 @@ function getFeaturedServant(decks: FgoSupportDeck[]): FgoSupportServant | null {
 
 function formatSkillLevels(levels: number[]): string {
   if (!levels || levels.length === 0) return "—";
+  return levels.slice(0, 3).join(" / ");
+}
+
+function formatSkillLevelsCompact(levels: number[]): string {
+  if (!levels || levels.length === 0) return "—";
   return levels.slice(0, 3).join("/");
 }
+
+function getSupportServantKey(deckKey: string, sv: FgoSupportServant): string {
+  return `${deckKey}:${sv.slot_index}:${sv.servant_id}`;
+}
+
+function formatSlotShortLabel(slotClass: string, fallbackClass?: string): string {
+  const raw = (slotClass || fallbackClass || "").trim();
+  if (!raw) return "Extra";
+  const lower = raw.toLowerCase().replace(/[\s_-]+/g, "");
+  if (lower === "extra" || lower === "extra1") return "Extra";
+  if (lower === "extra2") return "Extra II";
+  return formatClassName(raw);
+}
+
+interface DeckInvestmentSummary {
+  count: number;
+  avgLv: number;
+  grailed: number;
+  np5: number;
+  maxedSkills: number;
+  engravedCcs: number;
+  mlbCes: number;
+}
+
+function computeDeckInvestment(
+  servants: FgoSupportServant[]
+): DeckInvestmentSummary | null {
+  if (!servants.length) return null;
+  const totalLv = servants.reduce((sum, sv) => sum + (sv.level || 0), 0);
+  const avgLv = totalLv / servants.length;
+  const grailed = servants.filter(
+    (sv) => sv.level > getFgoNaturalLevelCap(sv.rarity)
+  ).length;
+  const np5 = servants.filter((sv) => sv.np_level >= 5).length;
+  const maxedSkills = servants.filter(
+    (sv) =>
+      sv.skill_levels.length >= 3 &&
+      sv.skill_levels.slice(0, 3).every((lv) => lv >= 10)
+  ).length;
+  const engravedCcs = servants.reduce(
+    (sum, sv) => sum + (sv.command_codes?.length ?? 0),
+    0
+  );
+  const mlbCes = servants.filter((sv) => Boolean(sv.ce?.mlb)).length;
+  return {
+    count: servants.length,
+    avgLv,
+    grailed,
+    np5,
+    maxedSkills,
+    engravedCcs,
+    mlbCes,
+  };
+}
+
+// Module-level caches so returning from Saint Graph Build Studio to the 475+ Servant Index is instant
+const fgoServantIndexCache = new Map<string, FgoServantIndexEntry[]>();
+const fgoServantDossierCache = new Map<string, FgoServantDossier>();
+
+interface ServantIndexFilterState {
+  query: string;
+  selectedRarities: string[];
+  selectedClasses: string[];
+  sortBy: ServantIndexSortKey;
+  viewMode: ServantIndexViewMode;
+  indexPage: number;
+}
+
+type FgoStudioState =
+  | {
+      mode: "support";
+      deckKey: string;
+      index: number;
+      returnTab: FgoSubTab;
+    }
+  | {
+      mode: "compendium";
+      list: FgoServantIndexEntry[];
+      index: number;
+      returnTab: "index";
+    };
 
 function getAscensionGallery(
   urls: string[],
@@ -442,6 +668,384 @@ function mapCommandCodesToCards(
   return map;
 }
 
+const FGO_TEXT_FIXES: readonly [RegExp, string][] = [
+  [/Odile Call/gi, "Ordeal Call"],
+  [/Audile Call/gi, "Ordeal Call"],
+  [/\bfree quests\b/gi, "Free Quests"],
+  [/\bfree quest\b/gi, "Free Quest"],
+  [/\bmaster missions\b/gi, "Master Missions"],
+  [/\bmaster mission\b/gi, "Master Mission"],
+  [/\bcraft essence\b/gi, "Craft Essence"],
+  [/\bsaint quartz\b/gi, "Saint Quartz"],
+  [/\b(?:disabled|invalid)\s+for\s+1\s+horse\b/gi, "disabled if only 1 Servant"],
+  [/\bfor\s+1\s+horse\b/gi, "if only 1 Servant"],
+  [/\b1\s+horse\b/gi, "1 Servant"],
+  [/\banti-(?:military|army|team)\s+treasure\b/gi, "Anti-Army Noble Phantasm"],
+  [/\banti-personnel\s+treasure\b/gi, "Anti-Unit Noble Phantasm"],
+  [/\banti-fortress\s+treasure\b/gi, "Anti-Fortress Noble Phantasm"],
+  [/\banti-world\s+treasure\b/gi, "Anti-World Noble Phantasm"],
+  [/\btreasure\s+(?:phantom|tool)\b/gi, "Noble Phantasm"],
+  [/\btreasure\s+power\b/gi, "NP Strength"],
+  [/\btreasure\s+gauge\b/gi, "NP Gauge"],
+  [/\bnoble\s+phantasm\b/gi, "Noble Phantasm"],
+  [/\bspecial\s+attack\s+attack\b/gi, "Special ATK"],
+  [/\bspecial\s+attack\b/gi, "Special ATK"],
+  [/\[(?:Disadvantages?|Demerit)\]/gi, "(Demerit)"],
+  [
+    /\[(?:(?:At\s+the\s+|During\s+the\s+)?Time\s+of\s+the\s+|(?:At\s+the\s+|During\s+the\s+)?)?(?:first\s+and\s+second\s+comings?|1st\s+and\s+2nd\s+Ascensions?)\]/gi,
+    "[Ascension 1–2]",
+  ],
+  [
+    /\[(?:(?:At\s+the\s+|During\s+the\s+)?Time\s+of\s+the\s+|(?:At\s+the\s+|During\s+the\s+)?)?(?:Third|3rd)\s+(?:Ascension|coming)\]/gi,
+    "[Ascension 3]",
+  ],
+  [
+    /\[(?:(?:At\s+the\s+|During\s+the\s+)?Time\s+of\s+the\s+)?First\s+(?:Ascension|coming)\]/gi,
+    "[Ascension 1]",
+  ],
+  [
+    /\[(?:(?:At\s+the\s+|During\s+the\s+)?Time\s+of\s+the\s+)?Second\s+(?:Ascension|coming)\]/gi,
+    "[Ascension 2]",
+  ],
+];
+
+function sanitizeFgoText(raw?: string | null): string {
+  let out = (raw ?? "")
+    .replace(/\u00a0/g, " ")
+    .replace(/〔/g, "[")
+    .replace(/〕/g, "]")
+    .replace(/【/g, "[")
+    .replace(/】/g, "]")
+    .trim();
+  if (!out) return "";
+  for (const [re, rep] of FGO_TEXT_FIXES) {
+    out = out.replace(re, rep);
+  }
+  return out.replace(/[ \t]{2,}/g, " ").trim();
+}
+
+const FGO_SMALL_WORDS = new Set([
+  "a",
+  "an",
+  "and",
+  "as",
+  "at",
+  "by",
+  "de",
+  "del",
+  "der",
+  "du",
+  "for",
+  "from",
+  "in",
+  "la",
+  "le",
+  "no",
+  "nor",
+  "of",
+  "on",
+  "or",
+  "per",
+  "the",
+  "to",
+  "van",
+  "von",
+  "vs",
+  "vs.",
+  "with",
+]);
+
+const FGO_ROMAN_OR_RANK_RE =
+  /^(?:I|II|III|IV|V|VI|VII|VIII|IX|X|EX|NP|HP|ATK|DEF|CE|CC|[A-E][+\-~A-E]*)$/;
+
+function titleCaseFgoSegment(seg: string, forceCap: boolean): string {
+  if (!seg) return seg;
+  const bare = seg.replace(/^[^A-Za-z0-9+~-]+|[^A-Za-z0-9+~-]+$/g, "");
+  if (FGO_ROMAN_OR_RANK_RE.test(bare)) return seg;
+  // Preserve intentional internal capitals (e.g. McCoy, BB, PhantasmalOS)
+  if (/[A-Z]/.test(seg.slice(1))) return seg;
+
+  const alphaIdx = seg.search(/[A-Za-z]/);
+  if (alphaIdx === -1) return seg;
+  const prefix = seg.slice(0, alphaIdx);
+  const rest = seg.slice(alphaIdx);
+  const coreLower = rest.toLowerCase().replace(/[^a-z0-9.]+$/g, "");
+  if (!forceCap && FGO_SMALL_WORDS.has(coreLower)) return seg;
+  if (/^[a-z]/.test(rest)) {
+    return `${prefix}${rest.charAt(0).toUpperCase()}${rest.slice(1)}`;
+  }
+  return seg;
+}
+
+function sanitizeFgoName(raw?: string | null): string {
+  const cleaned = sanitizeFgoText(raw);
+  if (!cleaned) return "";
+  // Don't touch untranslated CJK strings
+  if (/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(cleaned)) return cleaned;
+
+  const words = cleaned.split(/\s+/);
+  let forceNext = true;
+  const out = words.map((word, idx) => {
+    const forceCap = forceNext || idx === 0 || idx === words.length - 1;
+    let formatted: string;
+    if (word.includes("-") && !FGO_ROMAN_OR_RANK_RE.test(word)) {
+      formatted = word
+        .split("-")
+        .map((part, pIdx) => titleCaseFgoSegment(part, forceCap || pIdx > 0))
+        .join("-");
+    } else if (word.includes("/") && !FGO_ROMAN_OR_RANK_RE.test(word)) {
+      formatted = word
+        .split("/")
+        .map((part) => titleCaseFgoSegment(part, true))
+        .join("/");
+    } else {
+      formatted = titleCaseFgoSegment(word, forceCap);
+    }
+    forceNext = /[:—–-]$/.test(word);
+    return formatted;
+  });
+
+  return out.join(" ");
+}
+
+const APPEND_EXTRA_VALS = [30, 32, 34, 36, 38, 40, 42, 44, 46, 50];
+const APPEND_NP_VALS = [10, 11, 12, 13, 14, 15, 16, 17, 18, 20];
+const APPEND_ATK_VALS = [20, 21, 22, 23, 24, 25, 26, 27, 28, 30];
+
+function sanitizeAppendDetail(
+  raw?: string | null,
+  appendName?: string,
+  level?: number
+): string {
+  let text = raw ?? "";
+  if (text.includes("{{")) {
+    const lowerName = (appendName ?? "").toLowerCase();
+    const lvIdx =
+      level && level >= 1 && level <= 10 ? Math.round(level) - 1 : -1;
+
+    text = text.replace(/\{\{([^}]+)\}\}(%?)/g, (_m, token: string, pct: string) => {
+      const parts = token.split(":").map((s) => s.trim());
+      const mod = parts[2] ?? "";
+      const suffix = pct || "%";
+      if (mod === "y" || lowerName.includes("magical") || lowerName.includes("load")) {
+        return lvIdx >= 0
+          ? `${APPEND_NP_VALS[lvIdx]}${suffix}`
+          : `10–20${suffix}`;
+      }
+      if (lowerName.includes("extra attack")) {
+        return lvIdx >= 0
+          ? `${APPEND_EXTRA_VALS[lvIdx]}${suffix}`
+          : `30–50${suffix}`;
+      }
+      if (mod === "m") {
+        return lvIdx >= 0
+          ? `${APPEND_ATK_VALS[lvIdx]}${suffix}`
+          : `20–30${suffix}`;
+      }
+      return "";
+    });
+    // Strip any malformed leftover braces
+    text = text.replace(/\{\{[^}]*\}?\}?/g, "");
+  }
+  return sanitizeFgoText(text);
+}
+
+interface ParsedEffectLine {
+  kind: "section" | "bullet";
+  text: string;
+  notes: string[];
+  stages?: number[];
+}
+
+const ASCENSION_SECTION_RE =
+  /^(?:(?:ascension|stage)\s+(?:[1-4](?:\s*[-–~,/&]\s*[1-4])*|final)|(?:1st|2nd|3rd|4th|first|second|third|final)(?:\s*(?:&|and|[-–/])\s*(?:1st|2nd|3rd|4th|first|second|third|final))*\s+(?:ascension|stage))$/i;
+
+function isAscensionSectionBracket(inner: string): boolean {
+  return ASCENSION_SECTION_RE.test(inner.trim());
+}
+
+function parseAscensionStages(label: string): number[] {
+  const lower = label.toLowerCase();
+  const stages = new Set<number>();
+  const rangeMatch = lower.match(/([1-4])\s*[-–~]\s*([1-4])/);
+  if (rangeMatch) {
+    const a = Number(rangeMatch[1]);
+    const b = Number(rangeMatch[2]);
+    for (let s = Math.min(a, b); s <= Math.max(a, b); s++) stages.add(s);
+  }
+  if (/\b(?:1st|first|1)\b/.test(lower)) stages.add(1);
+  if (/\b(?:2nd|second|2)\b/.test(lower)) stages.add(2);
+  if (/\b(?:3rd|third|3)\b/.test(lower)) stages.add(3);
+  if (/\b(?:4th|final|4)\b/.test(lower)) stages.add(4);
+  return Array.from(stages).sort((a, b) => a - b);
+}
+
+function splitAtTopLevelDelimiters(input: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let angleDepth = 0;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === "(") parenDepth++;
+    else if (ch === ")" && parenDepth > 0) parenDepth--;
+    else if (ch === "[") bracketDepth++;
+    else if (ch === "]" && bracketDepth > 0) bracketDepth--;
+    else if (ch === "<") angleDepth++;
+    else if (ch === ">" && angleDepth > 0) angleDepth--;
+
+    if (parenDepth === 0 && bracketDepth === 0 && angleDepth === 0) {
+      const rest = input.slice(i);
+      const sepMatch = rest.match(/^(?:\s+(?:&|\+|＋)\s+|;\s+)/);
+      if (sepMatch) {
+        if (current.trim()) parts.push(current.trim());
+        current = "";
+        i += sepMatch[0].length - 1;
+        continue;
+      }
+      if (
+        ch === "." &&
+        i + 2 < input.length &&
+        input[i + 1] === " " &&
+        /[A-Z[]/.test(input[i + 2])
+      ) {
+        const tailWord = current.slice(-5);
+        if (!/(?:^|\s)(?:Lv|No|Dr|Mr|Ms|St|vs|etc)$/i.test(tailWord)) {
+          if (current.trim()) parts.push(current.trim());
+          current = "";
+          i += 1;
+          continue;
+        }
+      }
+    }
+    current += ch;
+  }
+
+  if (current.trim()) parts.push(current.trim());
+  return parts;
+}
+
+function splitAscensionSectionBrackets(segment: string): string[] {
+  const out: string[] = [];
+  let cursor = 0;
+  let lastSplit = 0;
+
+  while (cursor < segment.length) {
+    const open = segment.indexOf("[", cursor);
+    if (open === -1) break;
+    const close = segment.indexOf("]", open + 1);
+    if (close === -1) break;
+    const inner = segment.slice(open + 1, close);
+    if (isAscensionSectionBracket(inner)) {
+      const before = segment.slice(lastSplit, open).trim();
+      if (before) out.push(before);
+      out.push(segment.slice(open, close + 1).trim());
+      lastSplit = close + 1;
+    }
+    cursor = close + 1;
+  }
+
+  const tail = segment.slice(lastSplit).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function parseFgoEffectLines(raw: string): ParsedEffectLine[] {
+  const normalized = sanitizeFgoText((raw ?? "").replace(/\r\n?/g, "\n"));
+  if (!normalized) return [];
+
+  const rawSegments = normalized
+    .split("\n")
+    .flatMap((line) => splitAscensionSectionBrackets(line.replace(/[ \t]+/g, " ").trim()))
+    .flatMap((seg) => {
+      const m = seg.match(/^\[([^\]]+)\]$/);
+      if (m && isAscensionSectionBracket(m[1])) return [seg];
+      return splitAtTopLevelDelimiters(seg);
+    });
+
+  const parsed: ParsedEffectLine[] = [];
+
+  for (const seg of rawSegments) {
+    let working = seg.trim();
+    if (!working) continue;
+
+    // Dedicated Ascension/Stage section header
+    const exactSection = working.match(/^\[([^\]]+)\]$/);
+    if (exactSection && isAscensionSectionBracket(exactSection[1])) {
+      const label = exactSection[1].trim();
+      parsed.push({
+        kind: "section",
+        text: label,
+        notes: [],
+        stages: parseAscensionStages(label),
+      });
+      continue;
+    }
+
+    const notes: string[] = [];
+    working = working
+      .replace(/<([^<>]+)>/g, (_m, inner: string) => {
+        const cleaned = inner.trim();
+        if (cleaned) notes.push(cleaned);
+        return "";
+      })
+      .replace(/\s{2,}/g, " ")
+      .replace(/\s+([.,;:])/g, "$1")
+      .trim();
+
+    if (working && /^[a-z]/.test(working)) {
+      working = working.charAt(0).toUpperCase() + working.slice(1);
+    }
+    working = working.replace(/\.$/, "").trim();
+
+    if (working || notes.length > 0) {
+      parsed.push({
+        kind: "bullet",
+        text: working,
+        notes,
+      });
+    }
+  }
+
+  return parsed;
+}
+
+function summarizeFgoEffect(raw: string): string {
+  const lines = parseFgoEffectLines(raw);
+  if (lines.length === 0) return "";
+  const parts: string[] = [];
+  let pendingSection = "";
+  for (const line of lines) {
+    if (line.kind === "section") {
+      pendingSection = `[${line.text}] `;
+      continue;
+    }
+    const suffix = line.notes.length > 0 ? ` (${line.notes.join(", ")})` : "";
+    parts.push(`${pendingSection}${line.text}${suffix}`);
+    pendingSection = "";
+  }
+  return parts.join(" · ");
+}
+
+function summarizeCardDeck(cards: string[]): string {
+  let b = 0;
+  let a = 0;
+  let q = 0;
+  for (const c of cards) {
+    const k = (c ?? "").trim().toLowerCase();
+    if (k.includes("buster") || k === "b") b++;
+    else if (k.includes("arts") || k === "a") a++;
+    else if (k.includes("quick") || k === "q") q++;
+  }
+  const parts: string[] = [];
+  if (q > 0) parts.push(`${q}Q`);
+  if (a > 0) parts.push(`${a}A`);
+  if (b > 0) parts.push(`${b}B`);
+  return parts.join(" · ");
+}
+
 function readMissionChecklist(storageKey: string): number[] {
   if (typeof window === "undefined") return [];
   try {
@@ -462,17 +1066,6 @@ function writeMissionChecklist(storageKey: string, ids: number[]): void {
   } catch {
     // ignore storage quota errors
   }
-}
-
-function getDitherOffset(seed: string): string {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i++) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  const x = (h >>> 0) % 240;
-  const y = (((h >>> 8) ^ (h >>> 16)) >>> 0) % 240;
-  return `${x}px ${y}px`;
 }
 
 /* ===========================
@@ -496,6 +1089,7 @@ function ChaldeaLinkCard({
   onCancel?: () => void;
   onConnect: FgoProfileViewProps["onConnect"];
 }) {
+  const { showDitherTextures, enableAnimations } = useVisualPrefs();
   const [region, setRegion] = useState<FgoRegion>(() =>
     normalizeRegion(initialRegion)
   );
@@ -570,19 +1164,24 @@ function ChaldeaLinkCard({
   };
 
   return (
-    <section className="surface-card-lifted relative overflow-hidden rounded-xl">
+    <section
+      className={cn(
+        "surface-card-lifted relative overflow-hidden rounded-xl border-white/[0.06]",
+        showDitherTextures && "surface-dot-grid"
+      )}
+    >
       {/* Subtle Chaldea sapphire wash */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0"
         style={{
-          background:
-            "radial-gradient(520px 240px at 8% 0%, rgba(134, 160, 212, 0.14), transparent 72%)",
+          background: showDitherTextures
+            ? "radial-gradient(520px 240px at 8% 0%, rgba(134, 160, 212, 0.14), transparent 72%)"
+            : "radial-gradient(520px 240px at 8% 0%, rgba(134, 160, 212, 0.11), transparent 70%), linear-gradient(180deg, rgba(255, 248, 235, 0.024) 0%, transparent 48%)",
         }}
       />
-      <div
-        aria-hidden="true"
-        className="chrome-dither pointer-events-none absolute right-0 top-0 h-32 w-56 max-w-[65%] opacity-[0.34]"
+      <ProfileDitherOverlay
+        className="right-0 top-0 h-32 w-56 max-w-[65%] opacity-[0.34]"
         style={{
           maskImage: CORNER_DITHER_TR_MASK,
           WebkitMaskImage: CORNER_DITHER_TR_MASK,
@@ -747,13 +1346,15 @@ function ChaldeaLinkCard({
             </span>
           </div>
 
-          <button
+          <motion.button
             type="submit"
+            whileTap={enableAnimations ? { scale: 0.97 } : undefined}
+            transition={snappySpring}
             disabled={submitting || !friendCode.trim()}
-            className="btn-press btn-tactile inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[12.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
+            className="btn-tactile inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[12.5px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
           >
             {submitting ? (
-              <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
+              <PixelLoader variant="verifying" size={13} />
             ) : (
               <Link2 aria-hidden="true" className="h-3.5 w-3.5" />
             )}
@@ -764,7 +1365,7 @@ function ChaldeaLinkCard({
                 ? "Save Chaldea Link"
                 : "Link Chaldea Profile"}
             </span>
-          </button>
+          </motion.button>
         </div>
       </form>
     </section>
@@ -775,24 +1376,321 @@ function ChaldeaLinkCard({
    2. SHARED SERVANT INSPECTOR PRIMITIVES
 =========================== */
 
+type InspectorSubTab = "kit" | "passives" | "equipment";
+
+function matchesActiveAscension(
+  stages: number[] | undefined,
+  activeStageIdx: number | undefined
+): boolean {
+  if (!stages || stages.length === 0 || activeStageIdx === undefined) return false;
+  const rawStage = activeStageIdx + 1; // 1..4
+  if (stages.includes(4)) {
+    return stages.includes(rawStage);
+  }
+  // In FGO, Final Ascension (4) shares Stage 3's battle sprite & Ascension-split kit
+  const effectiveStage = Math.min(rawStage, 3);
+  return stages.includes(effectiveStage);
+}
+
+function ParsedEffectList({
+  detail,
+  dotColor,
+  compact = false,
+  activeStageIdx,
+}: {
+  detail: string;
+  dotColor?: string;
+  compact?: boolean;
+  activeStageIdx?: number;
+}) {
+  const lines = useMemo(() => parseFgoEffectLines(detail), [detail]);
+  if (lines.length === 0) return null;
+
+  const hasSectionHeaders = lines.some((l) => l.kind === "section");
+  const accent = dotColor ?? FGO_ACCENT;
+
+  let currentSectionActive: boolean | null = null;
+
+  return (
+    <ul className={cn("m-0 list-none p-0", compact ? "space-y-1" : "space-y-1.5")}>
+      {lines.map((line, idx) => {
+        if (line.kind === "section") {
+          const isActive =
+            activeStageIdx !== undefined
+              ? matchesActiveAscension(line.stages, activeStageIdx)
+              : true;
+          currentSectionActive = isActive;
+
+          return (
+            <li
+              key={`sec-${idx}-${line.text}`}
+              className={cn(
+                "flex items-center gap-1.5 leading-none",
+                idx > 0 ? (compact ? "pt-1.5" : "pt-2") : "",
+                compact ? "text-[10px]" : "text-[10.5px]"
+              )}
+            >
+              <span
+                className={cn(
+                  "font-semibold uppercase tracking-[0.06em]",
+                  isActive ? "" : "text-[var(--text-subtle)]"
+                )}
+                style={isActive ? { color: accent } : undefined}
+              >
+                {line.text}
+              </span>
+              {hasSectionHeaders && activeStageIdx !== undefined && isActive && (
+                <span
+                  aria-hidden="true"
+                  className="h-1 w-1 rounded-full"
+                  style={{ backgroundColor: accent }}
+                />
+              )}
+            </li>
+          );
+        }
+
+        const dimmed =
+          hasSectionHeaders &&
+          activeStageIdx !== undefined &&
+          currentSectionActive === false;
+
+        return (
+          <li
+            key={`bul-${idx}-${line.text.slice(0, 24)}`}
+            className={cn(
+              "flex items-start gap-2 leading-snug transition-opacity duration-150",
+              compact
+                ? "text-[11px] text-[var(--text-muted)]"
+                : "text-[12px] text-[var(--text-secondary)]",
+              dimmed && "opacity-55"
+            )}
+          >
+            <span
+              aria-hidden="true"
+              className="mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full opacity-75"
+              style={{ backgroundColor: dotColor ?? "var(--text-subtle)" }}
+            />
+            <span className="min-w-0 flex-1">
+              <span>{line.text}</span>
+              {line.notes.length > 0 && (
+                <span className="ml-1 text-[11px] text-[var(--text-subtle)]">
+                  ({line.notes.join(" · ")})
+                </span>
+              )}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function MultiplierDisclosure({
+  multipliers,
+  accentColor,
+  activeLevel,
+  showActiveLevel = false,
+  resetKey,
+}: {
+  multipliers?: FgoMultiplierRow[];
+  accentColor: string;
+  activeLevel?: number;
+  showActiveLevel?: boolean;
+  resetKey?: string | number;
+}) {
+  const { enableAnimations } = useVisualPrefs();
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    setOpen(false);
+  }, [resetKey]);
+
+  const groups = useMemo(() => {
+    if (!multipliers || multipliers.length === 0) return [];
+    const byScaling = new Map<string, FgoMultiplierRow[]>();
+    for (const row of multipliers) {
+      if (!row.values || row.values.length === 0) continue;
+      const key = row.scaling || "lv";
+      const list = byScaling.get(key) ?? [];
+      list.push(row);
+      byScaling.set(key, list);
+    }
+    const order = ["np", "oc", "lv"];
+    return Array.from(byScaling.entries()).sort((a, b) => {
+      const ia = order.indexOf(a[0]);
+      const ib = order.indexOf(b[0]);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+  }, [multipliers]);
+
+  if (groups.length === 0) return null;
+
+  return (
+    <div className="pt-1">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="btn-press inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+      >
+        <span>Multipliers</span>
+        <ChevronDown
+          aria-hidden="true"
+          className={cn(
+            "h-3 w-3 text-[var(--text-subtle)]",
+            enableAnimations ? "transition-transform duration-150" : "transition-none",
+            open && "rotate-180 text-[var(--text-secondary)]"
+          )}
+        />
+      </button>
+
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div
+            initial={enableAnimations ? { height: 0, opacity: 0 } : false}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={enableAnimations ? { height: 0, opacity: 0 } : undefined}
+            transition={
+              enableAnimations
+                ? { duration: 0.15, ease: [0.22, 1, 0.36, 1] }
+                : instantTransition
+            }
+            className="overflow-hidden"
+          >
+            <div className="mt-1.5 space-y-2">
+              {groups.map(([scaling, rows]) => {
+                const maxCols = Math.max(...rows.map((r) => r.values.length));
+                const colHeaders = Array.from({ length: maxCols }, (_, i) => {
+                  if (scaling === "np") return `NP${i + 1}`;
+                  if (scaling === "oc") return `${(i + 1) * 100}%`;
+                  return `${i + 1}`;
+                });
+                const activeColIdx =
+                  showActiveLevel &&
+                  activeLevel &&
+                  activeLevel > 0 &&
+                  (scaling === "lv" || scaling === "np")
+                    ? Math.min(activeLevel, maxCols) - 1
+                    : -1;
+                const rowHeaderLabel =
+                  scaling === "oc" ? "Overcharge" : scaling === "np" ? "NP Lv." : "Lv.";
+
+                return (
+                  <div
+                    key={scaling}
+                    className="overflow-x-auto rounded-lg bg-[var(--bg-recessed)]/75 ring-1 ring-[var(--border-hairline)]"
+                  >
+                    <table className="w-full border-collapse text-left tabular-nums-ui text-[10.5px]">
+                      <thead>
+                        <tr className="border-b border-[var(--border-hairline)] text-[var(--text-subtle)]">
+                          <th className="whitespace-nowrap px-2.5 py-1 font-medium">
+                            {rowHeaderLabel}
+                          </th>
+                          {colHeaders.map((h, colIdx) => {
+                            const isActiveCol = colIdx === activeColIdx;
+                            return (
+                              <th
+                                key={h}
+                                className={cn(
+                                  "whitespace-nowrap px-1.5 py-1 text-center font-medium",
+                                  isActiveCol && "font-semibold"
+                                )}
+                                style={
+                                  isActiveCol
+                                    ? {
+                                        color: accentColor,
+                                        backgroundColor: `color-mix(in srgb, ${accentColor} 14%, transparent)`,
+                                      }
+                                    : undefined
+                                }
+                              >
+                                {h}
+                              </th>
+                            );
+                          })}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-hairline)]/60">
+                        {rows.map((row, rIdx) => (
+                          <tr key={`${row.label}-${rIdx}`}>
+                            <td className="whitespace-nowrap px-2.5 py-1 font-medium text-[var(--text-secondary)]">
+                              {sanitizeFgoName(row.label)}
+                            </td>
+                            {colHeaders.map((_, colIdx) => {
+                              const isActiveCol = colIdx === activeColIdx;
+                              const val = row.values[colIdx] ?? "—";
+                              return (
+                                <td
+                                  key={colIdx}
+                                  className={cn(
+                                    "whitespace-nowrap px-1.5 py-1 text-center",
+                                    isActiveCol
+                                      ? "font-semibold"
+                                      : "text-[var(--text-muted)]"
+                                  )}
+                                  style={
+                                    isActiveCol
+                                      ? {
+                                          color: accentColor,
+                                          backgroundColor: `color-mix(in srgb, ${accentColor} 12%, transparent)`,
+                                        }
+                                      : undefined
+                                  }
+                                >
+                                  {val}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
 function CommandDeckStrip({
   cards,
   commandCodes,
+  onInspectCodes,
 }: {
   cards: string[];
   commandCodes?: CommandCodeItem[];
+  onInspectCodes?: () => void;
 }) {
   const codeMap = useMemo(
     () => mapCommandCodesToCards(cards, commandCodes ?? []),
     [cards, commandCodes]
   );
+  const deckRatio = useMemo(() => summarizeCardDeck(cards), [cards]);
 
   if (!cards || cards.length === 0) return null;
 
+  const engravedCount = commandCodes?.length ?? 0;
+
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-1.5">
-        {cards.map((card, idx) => {
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-medium text-[var(--text-muted)]">
+          Command deck
+        </span>
+        {deckRatio && (
+          <span className="tabular-nums-ui text-[10.5px] text-[var(--text-subtle)]">
+            {deckRatio}
+          </span>
+        )}
+      </div>
+
+      <div className="grid grid-cols-5 gap-1.5">
+        {cards.slice(0, 5).map((card, idx) => {
           const pal = getCardPalette(card);
           const cc = codeMap.get(idx);
           return (
@@ -800,23 +1698,29 @@ function CommandDeckStrip({
               key={`${card}-${idx}`}
               title={
                 cc
-                  ? `${pal.label} · Engraved: ${cc.name}${cc.detail ? ` — ${cc.detail}` : ""}`
+                  ? `${pal.label} · Engraved: ${cc.name}${cc.detail ? ` — ${summarizeFgoEffect(cc.detail)}` : ""}`
                   : pal.label
               }
-              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-semibold"
+              className="relative flex flex-col items-center justify-center gap-0.5 overflow-hidden rounded-md px-1 py-1.5"
               style={{
-                color: pal.color,
-                backgroundColor: `color-mix(in srgb, ${pal.color} 14%, transparent)`,
-                boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${pal.color} 28%, transparent)`,
+                backgroundColor: `color-mix(in srgb, ${pal.color} 11%, transparent)`,
               }}
             >
-              <span>{pal.label}</span>
+              <span
+                className="text-[11.5px] font-semibold leading-none"
+                style={{ color: pal.color }}
+              >
+                {pal.short}
+              </span>
+              <span className="text-[9px] leading-none text-[var(--text-muted)]">
+                {pal.label}
+              </span>
               {cc && (
                 <SafeIcon
                   src={cc.icon_url}
                   alt={cc.name}
                   fallbackText="CC"
-                  className="h-4 w-4 rounded-sm shrink-0"
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded-sm ring-1 ring-white/12"
                 />
               )}
             </div>
@@ -824,271 +1728,207 @@ function CommandDeckStrip({
         })}
       </div>
 
-      {commandCodes && commandCodes.length > 0 && (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--text-muted)]">
-          {commandCodes.map((cc, idx) => (
-            <span
-              key={`${cc.collection_no}-${cc.card_index}-${idx}`}
-              title={cc.detail || cc.name}
-              className="inline-flex items-center gap-1.5 max-w-full"
+      {engravedCount > 0 && (
+        <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-subtle)]">
+          <span className="tabular-nums-ui">
+            {engravedCount} Command Code{engravedCount === 1 ? "" : "s"} engraved
+          </span>
+          {onInspectCodes && (
+            <button
+              type="button"
+              onClick={onInspectCodes}
+              className="btn-press text-[10.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
-              <SafeIcon
-                src={cc.icon_url}
-                alt={cc.name}
-                fallbackText="CC"
-                className="h-4 w-4 rounded-sm shrink-0"
-              />
-              <span className="font-medium text-[var(--text-secondary)] truncate">
-                {cc.name}
-              </span>
-              {cc.detail && (
-                <span className="text-[var(--text-subtle)] truncate max-w-[260px]">
-                  · {cc.detail}
-                </span>
-              )}
-            </span>
-          ))}
+              View codes
+            </button>
+          )}
         </div>
       )}
     </div>
   );
 }
 
-function NoblePhantasmBand({ np }: { np: NoblePhantasmItem }) {
-  const cardPal = getCardPalette(np.card);
+function ServantStageColumn({
+  servantKey,
+  direction = 1,
+  name,
+  rarity,
+  stages,
+  stageIdx,
+  onSelectStage,
+  fallbackFaceUrl,
+  cards,
+  commandCodes,
+  onOpenArt,
+  onInspectCodes,
+  footer,
+}: {
+  servantKey: string | number;
+  direction?: number;
+  name: string;
+  rarity: number;
+  stages: { label: string; shortLabel: string; url: string }[];
+  stageIdx: number;
+  onSelectStage: (idx: number) => void;
+  fallbackFaceUrl?: string | null;
+  cards: string[];
+  commandCodes?: CommandCodeItem[];
+  onOpenArt: () => void;
+  onInspectCodes?: () => void;
+  footer: ReactNode;
+}) {
+  const { enableAnimations } = useVisualPrefs();
+  const activeStage = stages[stageIdx] ?? stages[0];
+  const rarityPal = getRarityColor(rarity);
+  const artKey = `${servantKey}-${stageIdx}-${activeStage?.url ?? "fallback"}`;
 
   return (
     <div
-      className="px-4 py-3 space-y-1.5"
+      className="relative flex flex-col gap-2.5 bg-[var(--bg-notes-card)] p-3 lg:col-span-4 border-b lg:border-b-0 lg:border-r border-white/[0.06] transition-[background] duration-300"
       style={{
-        background: `linear-gradient(120deg, color-mix(in srgb, ${cardPal.color} 9%, transparent) 0%, transparent 65%)`,
+        backgroundImage: `radial-gradient(circle at 50% 22%, color-mix(in srgb, ${rarityPal.bright} 18%, transparent), var(--bg-notes-card) 76%)`,
       }}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
+      {/* Crisp Ascension Saint Graph Portrait Plate (Overlapped Simultaneous Directional Slide) */}
+      <div className="relative z-10">
+        <button
+          type="button"
+          onClick={onOpenArt}
+          aria-label="Inspect full Ascension art"
+          className="group/art relative mx-auto block aspect-[512/710] w-full max-w-[252px] overflow-hidden rounded-xl bg-[#131215] text-left ring-1 ring-white/[0.09] shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-strong)]"
+        >
+          <AnimatePresence initial={false} custom={direction}>
+            <motion.div
+              key={artKey}
+              custom={direction}
+              initial={
+                enableAnimations
+                  ? { opacity: 0, x: direction * 26, scale: 1.03 }
+                  : false
+              }
+              animate={{ opacity: 1, x: 0, scale: 1 }}
+              exit={
+                enableAnimations
+                  ? { opacity: 0, x: direction * -20, scale: 0.98 }
+                  : undefined
+              }
+              transition={enableAnimations ? deckSpring : instantTransition}
+              className="absolute inset-0 z-10"
+            >
+              <PortraitFrame
+                src={activeStage?.url ?? fallbackFaceUrl}
+                fallbackSrc={fallbackFaceUrl}
+                alt={name}
+                variant="bust"
+                focalPosition="50% 18%"
+                scrim={false}
+                accentColor={rarityPal.bright}
+                hoverScale
+                className="!absolute inset-0 h-full w-full !bg-transparent"
+              />
+            </motion.div>
+          </AnimatePresence>
+
           <span
-            className="rounded-md px-1.5 py-0.5 text-[10.5px] font-semibold leading-none"
-            style={{
-              color: cardPal.color,
-              backgroundColor: `color-mix(in srgb, ${cardPal.color} 18%, transparent)`,
-            }}
+            title="Inspect full Ascension art"
+            className={cn(
+              "absolute right-2.5 top-2.5 z-20 inline-flex h-6 w-6 items-center justify-center rounded-md bg-[#131215]/84 text-[#dcd6cd] opacity-0 ring-1 ring-white/15 group-hover/art:opacity-100 group-focus-visible/art:opacity-100",
+              enableAnimations ? "transition-opacity duration-150" : "transition-none"
+            )}
           >
-            {cardPal.label} NP
+            <Maximize2 aria-hidden="true" className="h-3 w-3" />
           </span>
-          <span className="font-display text-[14.5px] font-semibold text-[var(--text-primary)] truncate">
-            {np.name}
-          </span>
-          {np.rank && (
-            <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
-              Rank {np.rank}
-            </span>
-          )}
-          {np.np_type && (
-            <span className="text-[11px] text-[var(--text-muted)]">
-              {np.np_type}
-            </span>
-          )}
-        </div>
-        {np.level > 0 && (
-          <span
-            className="tabular-nums-ui shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold"
-            style={{
-              color: np.level >= 5 ? FGO_GOLD : cardPal.color,
-              backgroundColor:
-                np.level >= 5
-                  ? "color-mix(in srgb, var(--fgo-gold, #d6b46a) 15%, transparent)"
-                  : `color-mix(in srgb, ${cardPal.color} 14%, transparent)`,
-            }}
+        </button>
+
+        {/* Hairline Ascension 1 / 2 / 3 / Final Switcher */}
+        {stages.length > 1 && (
+          <div
+            role="group"
+            aria-label="Ascension stage"
+            className="mx-auto mt-2 flex w-full max-w-[252px] items-center border-b border-white/[0.08]"
           >
-            NP{np.level}
-          </span>
+            {stages.map((st, idx) => {
+              const active = idx === stageIdx;
+              return (
+                <button
+                  key={st.label}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onSelectStage(idx)}
+                  className={cn(
+                    "relative flex-1 pb-1.5 pt-0.5 text-center text-[11.5px] font-medium transition-colors duration-150",
+                    active
+                      ? "text-[var(--text-primary)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  )}
+                >
+                  <span>{st.shortLabel}</span>
+                  {active && (
+                    <motion.span
+                      layoutId={`fgo-asc-underline-${servantKey}`}
+                      aria-hidden="true"
+                      transition={enableAnimations ? pillSpring : instantTransition}
+                      style={{ backgroundColor: rarityPal.cssVar }}
+                      className="pointer-events-none absolute bottom-[-1px] inset-x-2 h-[2px] rounded-full"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
         )}
       </div>
-      {np.detail && (
-        <p className="m-0 text-[12px] leading-relaxed text-[var(--text-secondary)]">
-          {np.detail}
-        </p>
+
+      {/* 5-Card Command Deck with Engraved Command Codes */}
+      {cards.length > 0 && (
+        <div className="relative z-10 border-t border-white/[0.06] pt-2.5">
+          <CommandDeckStrip
+            cards={cards}
+            commandCodes={commandCodes}
+            onInspectCodes={onInspectCodes}
+          />
+        </div>
       )}
-    </div>
-  );
-}
 
-function ActiveSkillsGrid({
-  skills,
-  showLevel,
-}: {
-  skills: ServantSkillItem[];
-  showLevel: boolean;
-}) {
-  if (!skills || skills.length === 0) return null;
-
-  return (
-    <div className="divide-y divide-[var(--border-hairline)]">
-      <div className="flex items-center justify-between px-4 py-2 bg-[var(--bg-recessed)]/55">
-        <span className="text-[12px] font-medium text-[var(--text-secondary)]">
-          Active skills
-        </span>
-        <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-          {skills.length} skill{skills.length === 1 ? "" : "s"}
-        </span>
-      </div>
-      <div className="grid grid-cols-1 xl:grid-cols-3 divide-y xl:divide-y-0 xl:divide-x divide-[var(--border-hairline)]">
-        {skills.map((sk) => {
-          const isMaxed = showLevel && sk.level >= 10;
-          return (
-            <div key={`sk-${sk.num}-${sk.name}`} className="p-3.5 space-y-2">
-              <div className="flex items-start gap-2.5">
-                <SafeIcon
-                  src={sk.icon_url}
-                  alt={sk.name}
-                  fallbackText={`S${sk.num}`}
-                  className="h-8 w-8 shrink-0 rounded-lg bg-[var(--bg-icon-well)] p-0.5"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[12.5px] font-medium text-[var(--text-primary)] leading-snug">
-                      {sk.name}
-                    </span>
-                    {sk.upgraded && (
-                      <span
-                        className="rounded px-1 py-0.5 text-[9.5px] font-semibold leading-none"
-                        style={{
-                          color: FGO_GOLD,
-                          backgroundColor:
-                            "color-mix(in srgb, var(--fgo-gold, #d6b46a) 16%, transparent)",
-                        }}
-                      >
-                        Rank Up
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
-                    {showLevel && sk.level > 0 && (
-                      <span
-                        className="tabular-nums-ui font-semibold"
-                        style={{
-                          color: isMaxed ? FGO_GOLD : "var(--text-secondary)",
-                        }}
-                      >
-                        Lv. {sk.level}
-                      </span>
-                    )}
-                    {sk.cooldown > 0 && (
-                      <span className="tabular-nums-ui text-[var(--text-muted)]">
-                        CD {sk.cooldown}t
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-              {sk.detail && (
-                <p className="m-0 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-                  {sk.detail}
-                </p>
-              )}
-            </div>
-          );
-        })}
+      {/* Contextual Summary / Equipped Craft Essence */}
+      <div className="relative z-10 border-t border-white/[0.06] pt-2.5">
+        {footer}
       </div>
     </div>
   );
 }
 
-function AppendSkillsStrip({
-  appends,
-  fallbackLevels,
-  showLevel,
-}: {
-  appends: AppendSkillItem[];
-  fallbackLevels?: number[];
-  showLevel: boolean;
-}) {
-  const hasRich = appends && appends.length > 0;
-  const hasFallback =
-    !hasRich && fallbackLevels && fallbackLevels.some((lv) => lv > 0);
-
-  if (!hasRich && !hasFallback) return null;
-
-  return (
-    <div className="px-4 py-3 space-y-2">
-      <div className="text-[12px] font-medium text-[var(--text-secondary)]">
-        Append skills
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        {hasRich
-          ? appends.map((ap) => {
-              const unlocked = !showLevel || ap.level > 0;
-              return (
-                <div
-                  key={`ap-${ap.num}-${ap.name}`}
-                  title={ap.detail || ap.name}
-                  className={cn(
-                    "inline-flex items-center gap-2 rounded-lg bg-[var(--bg-recessed)] px-2.5 py-1.5 text-[11.5px]",
-                    unlocked ? "text-[var(--text-primary)]" : "opacity-55 text-[var(--text-muted)]"
-                  )}
-                >
-                  <SafeIcon
-                    src={ap.icon_url}
-                    alt={ap.name}
-                    fallbackText={`A${ap.num}`}
-                    className="h-5 w-5 shrink-0 rounded"
-                  />
-                  <span className="truncate max-w-[180px] font-medium">
-                    {ap.name}
-                  </span>
-                  {showLevel && (
-                    <span
-                      className="tabular-nums-ui shrink-0 text-[11px] font-semibold"
-                      style={{
-                        color:
-                          ap.level >= 10
-                            ? FGO_GOLD
-                            : ap.level > 0
-                            ? FGO_ACCENT
-                            : "var(--text-subtle)",
-                      }}
-                    >
-                      {ap.level > 0 ? `Lv. ${ap.level}` : "Locked"}
-                    </span>
-                  )}
-                </div>
-              );
-            })
-          : fallbackLevels?.map((lv, idx) =>
-              lv > 0 ? (
-                <span
-                  key={`ap-fb-${idx}`}
-                  className="tabular-nums-ui inline-flex items-center gap-1.5 rounded-lg bg-[var(--bg-recessed)] px-2.5 py-1 text-[11.5px] text-[var(--text-secondary)]"
-                >
-                  <span>Append {idx + 1}</span>
-                  <span
-                    className="font-semibold"
-                    style={{ color: lv >= 10 ? FGO_GOLD : FGO_ACCENT }}
-                  >
-                    Lv. {lv}
-                  </span>
-                </span>
-              ) : null
-            )}
-      </div>
-    </div>
-  );
-}
-
-function EquippedCeBand({
+function EquippedCeCompactCard({
   ce,
   onOpenLightbox,
+  onInspectFull,
 }: {
   ce: SupportCeItem;
   onOpenLightbox: (state: LightboxState) => void;
+  onInspectFull: () => void;
 }) {
+  const { enableAnimations } = useVisualPrefs();
   const activeEffect = ce.mlb && ce.mlb_effect ? ce.mlb_effect : ce.effect;
+  const summary = useMemo(() => summarizeFgoEffect(activeEffect), [activeEffect]);
   const ceFullArt = ce.portrait_url || ce.face_url;
   const rarityPal = getRarityColor(ce.rarity);
 
   return (
-    <div className="px-4 py-3.5 bg-[var(--bg-recessed)]/45">
-      <div className="flex flex-col sm:flex-row items-start gap-3.5">
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-medium text-[var(--text-muted)]">
+          Craft Essence
+        </span>
+        <button
+          type="button"
+          onClick={onInspectFull}
+          className="btn-press text-[10.5px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-primary)]"
+        >
+          Details
+        </button>
+      </div>
+
+      <div className="flex items-start gap-2.5">
         <button
           type="button"
           onClick={() => {
@@ -1098,15 +1938,19 @@ function EquippedCeBand({
               label: `${ce.name} (Lv. ${ce.level}${ce.mlb ? " · MLB" : ""})`,
             });
           }}
-          title="Click to inspect Craft Essence artwork"
-          className="btn-press group relative h-16 w-16 shrink-0 overflow-hidden rounded-lg bg-[#131215] ring-1 ring-[var(--border-hairline)]"
+          title="Inspect Craft Essence artwork"
+          className="btn-press group relative h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-[#131215] ring-1 ring-[var(--border-hairline)]"
         >
           <SafeIcon
             src={ce.face_url || ce.portrait_url}
             alt={ce.name}
             fallbackText="CE"
             fit="cover"
-            className="h-full w-full transition-transform duration-200 group-hover:scale-105"
+            className={cn(
+              "h-full w-full",
+              enableAnimations &&
+                "transition-transform duration-200 group-hover:scale-105"
+            )}
           />
           <span
             aria-hidden="true"
@@ -1115,687 +1959,1593 @@ function EquippedCeBand({
           />
         </button>
 
-        <div className="min-w-0 flex-1 space-y-1.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <span className="text-[11px] text-[var(--text-muted)]">
-                Craft Essence
-              </span>
-              <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
-                {ce.name}
-              </span>
-              <span
-                className="tabular-nums-ui text-[11px] font-semibold"
-                style={{ color: rarityPal.cssVar }}
-              >
-                {ce.rarity}★
-              </span>
-              {ce.mlb && (
-                <span
-                  className="rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none"
-                  style={{
-                    color: FGO_GOLD,
-                    backgroundColor:
-                      "color-mix(in srgb, var(--fgo-gold, #d6b46a) 18%, transparent)",
-                  }}
-                >
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div
+            title={sanitizeFgoName(ce.name)}
+            className="truncate text-[12px] font-semibold leading-snug text-[var(--text-primary)]"
+          >
+            {sanitizeFgoName(ce.name)}
+          </div>
+          <div className="tabular-nums-ui flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10.5px] text-[var(--text-muted)]">
+            <span className="font-medium text-[var(--text-secondary)]">
+              Lv. {ce.level}
+            </span>
+            <span aria-hidden="true" className="text-[var(--text-subtle)]">
+              ·
+            </span>
+            <span style={{ color: rarityPal.cssVar }}>{ce.rarity}★</span>
+            {ce.mlb && (
+              <>
+                <span aria-hidden="true" className="text-[var(--text-subtle)]">
+                  ·
+                </span>
+                <span className="font-semibold" style={{ color: FGO_GOLD }}>
                   MLB
                 </span>
-              )}
+              </>
+            )}
+          </div>
+          {(ce.atk > 0 || ce.hp > 0) && (
+            <div className="tabular-nums-ui flex flex-wrap items-center gap-x-2 text-[10px] text-[var(--text-subtle)]">
+              {ce.atk > 0 && <span>ATK +{ce.atk.toLocaleString()}</span>}
+              {ce.hp > 0 && <span>HP +{ce.hp.toLocaleString()}</span>}
             </div>
-
-            {ce.atlas_url && (
-              <button
-                type="button"
-                onClick={() => openProfileExternal(ce.atlas_url)}
-                className="btn-press inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              >
-                <span>Atlas DB</span>
-                <ExternalLink aria-hidden="true" className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-
-          <div className="tabular-nums-ui flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--text-muted)]">
-            <span>
-              Lv.{" "}
-              <strong className="font-medium text-[var(--text-primary)]">
-                {ce.level}
-              </strong>
-            </span>
-            {ce.atk > 0 && (
-              <span>
-                ATK{" "}
-                <strong className="font-medium text-[var(--text-secondary)]">
-                  +{ce.atk.toLocaleString()}
-                </strong>
-              </span>
-            )}
-            {ce.hp > 0 && (
-              <span>
-                HP{" "}
-                <strong className="font-medium text-[var(--text-secondary)]">
-                  +{ce.hp.toLocaleString()}
-                </strong>
-              </span>
-            )}
-          </div>
-
-          {activeEffect && (
-            <p className="m-0 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-              {activeEffect}
-            </p>
           )}
         </div>
       </div>
+
+      {summary && (
+        <p className="m-0 line-clamp-2 text-[11px] leading-snug text-[var(--text-muted)]">
+          {summary}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function NoblePhantasmCard({
+  np,
+  activeStageIdx,
+  showLevel = true,
+  resetKey,
+}: {
+  np: NoblePhantasmItem;
+  activeStageIdx?: number;
+  showLevel?: boolean;
+  resetKey?: string | number;
+}) {
+  const cardPal = getCardPalette(np.card);
+  const displayName = sanitizeFgoName(np.name);
+  const displayType = np.np_type ? sanitizeFgoName(np.np_type) : "";
+
+  return (
+    <div
+      className="px-4 py-3.5 space-y-2"
+      style={{
+        background: `linear-gradient(120deg, color-mix(in srgb, ${cardPal.color} 7%, transparent) 0%, transparent 62%)`,
+      }}
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <span
+            className="text-[11px] font-semibold"
+            style={{ color: cardPal.color }}
+          >
+            {cardPal.label} NP
+          </span>
+          <span className="font-display text-[14.5px] font-semibold text-[var(--text-primary)]">
+            {displayName}
+          </span>
+          {(np.rank || displayType) && (
+            <span className="inline-flex items-baseline gap-1.5 text-[11px] text-[var(--text-muted)]">
+              {np.rank && (
+                <span className="font-medium text-[var(--text-secondary)]">
+                  Rank {np.rank}
+                </span>
+              )}
+              {np.rank && displayType && (
+                <span aria-hidden="true" className="text-[var(--text-subtle)]">
+                  ·
+                </span>
+              )}
+              {displayType && <span>{displayType}</span>}
+            </span>
+          )}
+        </div>
+
+        {showLevel && np.level > 0 && (
+          <span
+            className="font-display tabular-nums-ui shrink-0 text-[12.5px] font-semibold"
+            style={{
+              color: np.level >= 5 ? FGO_GOLD : cardPal.color,
+            }}
+          >
+            NP{np.level}
+          </span>
+        )}
+      </div>
+
+      {np.detail && (
+        <ParsedEffectList
+          detail={np.detail}
+          dotColor={cardPal.color}
+          activeStageIdx={activeStageIdx}
+        />
+      )}
+
+      {np.multipliers && np.multipliers.length > 0 && (
+        <MultiplierDisclosure
+          multipliers={np.multipliers}
+          accentColor={cardPal.color}
+          activeLevel={np.level}
+          showActiveLevel={showLevel}
+          resetKey={resetKey}
+        />
+      )}
+    </div>
+  );
+}
+
+function ActiveSkillsAccordion({
+  skills,
+  showLevel,
+  resetKey,
+  accentColor,
+  activeStageIdx,
+}: {
+  skills: ServantSkillItem[];
+  showLevel: boolean;
+  resetKey: string | number;
+  accentColor: string;
+  activeStageIdx?: number;
+}) {
+  const { enableAnimations } = useVisualPrefs();
+  const firstSkillNum = skills[0]?.num ?? 1;
+
+  const [expandedNums, setExpandedNums] = useState<number[]>(() =>
+    skills.length > 0 ? [firstSkillNum] : []
+  );
+
+  useEffect(() => {
+    setExpandedNums(skills.length > 0 ? [firstSkillNum] : []);
+  }, [resetKey, firstSkillNum, skills.length]);
+
+  if (!skills || skills.length === 0) return null;
+
+  const allExpanded =
+    skills.length > 0 && skills.every((sk) => expandedNums.includes(sk.num));
+
+  const toggleSkill = (num: number) => {
+    setExpandedNums((prev) =>
+      prev.includes(num) ? prev.filter((n) => n !== num) : [...prev, num]
+    );
+  };
+
+  const toggleAll = () => {
+    if (allExpanded) {
+      setExpandedNums([]);
+    } else {
+      setExpandedNums(skills.map((sk) => sk.num));
+    }
+  };
+
+  const levelSummary =
+    showLevel && skills.some((s) => s.level > 0)
+      ? skills.map((s) => (s.level > 0 ? s.level : "–")).join("/")
+      : null;
+
+  return (
+    <div className="divide-y divide-[var(--border-hairline)]">
+      <div className="flex items-center justify-between gap-2 bg-[var(--bg-recessed)]/45 px-4 py-2">
+        <div className="flex items-center gap-2">
+          <span className="text-[12px] font-medium text-[var(--text-secondary)]">
+            Active skills
+          </span>
+          {levelSummary ? (
+            <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+              {levelSummary}
+            </span>
+          ) : (
+            <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+              {skills.length} skill{skills.length === 1 ? "" : "s"}
+            </span>
+          )}
+        </div>
+        {skills.length > 1 && (
+          <button
+            type="button"
+            onClick={toggleAll}
+            className="btn-press text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          >
+            {allExpanded ? "Collapse all" : "Expand all"}
+          </button>
+        )}
+      </div>
+
+      {skills.map((sk) => {
+        const isOpen = expandedNums.includes(sk.num);
+        const isMaxed = showLevel && sk.level >= 10;
+        const displayName = sanitizeFgoName(sk.name);
+        const preview = summarizeFgoEffect(sk.detail);
+        const hasLevelOrCd = (showLevel && sk.level > 0) || sk.cooldown > 0;
+
+        return (
+          <div
+            key={`sk-${sk.num}-${sk.name}`}
+            className={cn(
+              "flex items-start gap-2.5 px-4 py-2.5",
+              !isOpen && "hover:bg-[var(--bg-hover)]/45",
+              enableAnimations ? "transition-colors duration-150" : "transition-none"
+            )}
+          >
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-hidden="true"
+              onClick={() => toggleSkill(sk.num)}
+              className="mt-0.5 shrink-0 rounded-lg focus:outline-none"
+            >
+              <SafeIcon
+                src={sk.icon_url}
+                alt={displayName}
+                fallbackText={`S${sk.num}`}
+                className="h-8 w-8 rounded-lg bg-[var(--bg-icon-well)] p-0.5"
+              />
+            </button>
+
+            <div className="min-w-0 flex-1">
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                onClick={() => toggleSkill(sk.num)}
+                className="group/sk flex w-full items-baseline justify-between gap-2 text-left focus-visible:outline-none"
+              >
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                  <span className="text-[12.5px] font-medium leading-snug text-[var(--text-primary)] group-hover/sk:text-[var(--text-primary)]">
+                    {displayName}
+                  </span>
+                  {sk.upgraded && (
+                    <span
+                      title="Rank Up strengthened skill"
+                      className="text-[10.5px] font-medium leading-none"
+                      style={{ color: FGO_GOLD }}
+                    >
+                      ↑ Rank Up
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  {hasLevelOrCd && (
+                    <span className="tabular-nums-ui inline-flex items-center gap-1.5 text-[11px]">
+                      {showLevel && sk.level > 0 && (
+                        <span
+                          className="font-semibold"
+                          style={{
+                            color: isMaxed ? FGO_GOLD : "var(--text-secondary)",
+                          }}
+                        >
+                          Lv. {sk.level}
+                        </span>
+                      )}
+                      {showLevel && sk.level > 0 && sk.cooldown > 0 && (
+                        <span aria-hidden="true" className="text-[var(--text-subtle)]">
+                          ·
+                        </span>
+                      )}
+                      {sk.cooldown > 0 && (
+                        <span className="text-[var(--text-muted)]">
+                          CD {sk.cooldown}t
+                        </span>
+                      )}
+                    </span>
+                  )}
+                  <ChevronDown
+                    aria-hidden="true"
+                    className={cn(
+                      "h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)] group-hover/sk:text-[var(--text-secondary)]",
+                      enableAnimations
+                        ? "transition-transform duration-150"
+                        : "transition-none",
+                      isOpen && "rotate-180 text-[var(--text-secondary)]"
+                    )}
+                  />
+                </div>
+              </button>
+
+              {!isOpen && preview && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => toggleSkill(sk.num)}
+                  className="mt-0.5 block w-full truncate text-left text-[11.5px] text-[var(--text-muted)] focus:outline-none"
+                >
+                  {preview}
+                </button>
+              )}
+
+              <AnimatePresence initial={false}>
+                {isOpen &&
+                  (sk.detail || (sk.multipliers && sk.multipliers.length > 0)) && (
+                    <motion.div
+                      key={`sk-body-${sk.num}`}
+                      initial={enableAnimations ? { height: 0, opacity: 0 } : false}
+                      animate={{ height: "auto", opacity: 1 }}
+                      exit={enableAnimations ? { height: 0, opacity: 0 } : undefined}
+                      transition={
+                        enableAnimations
+                          ? { duration: 0.16, ease: [0.22, 1, 0.36, 1] }
+                          : instantTransition
+                      }
+                      className="overflow-hidden"
+                    >
+                      <div className="mt-1.5 space-y-1.5">
+                        {sk.detail && (
+                          <ParsedEffectList
+                            detail={sk.detail}
+                            dotColor={accentColor}
+                            activeStageIdx={activeStageIdx}
+                          />
+                        )}
+                        {sk.multipliers && sk.multipliers.length > 0 && (
+                          <MultiplierDisclosure
+                            multipliers={sk.multipliers}
+                            accentColor={accentColor}
+                            activeLevel={sk.level}
+                            showActiveLevel={showLevel}
+                            resetKey={`${resetKey}-s${sk.num}`}
+                          />
+                        )}
+                      </div>
+                    </motion.div>
+                  )}
+              </AnimatePresence>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function PassivesAndAppendsPanel({
+  passives,
+  appends,
+  fallbackAppendLevels,
+  showAppendLevel,
+  accentColor,
+}: {
+  passives?: ServantSkillItem[];
+  appends: AppendSkillItem[];
+  fallbackAppendLevels?: number[];
+  showAppendLevel: boolean;
+  accentColor: string;
+}) {
+  const hasPassives = Boolean(passives && passives.length > 0);
+  const hasRichAppends = Boolean(appends && appends.length > 0);
+  const hasFallbackAppends =
+    !hasRichAppends &&
+    Boolean(fallbackAppendLevels && fallbackAppendLevels.some((lv) => lv > 0));
+
+  if (!hasPassives && !hasRichAppends && !hasFallbackAppends) {
+    return (
+      <div className="px-4 py-6 text-[12px] text-[var(--text-muted)]">
+        No Class Passives or Append Skills recorded for this Servant.
+      </div>
+    );
+  }
+
+  return (
+    <div className="divide-y divide-[var(--border-hairline)]">
+      {hasPassives && passives && (
+        <div className="px-4 py-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-medium text-[var(--text-secondary)]">
+              Class passives
+            </span>
+            <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+              {passives.length} passive{passives.length === 1 ? "" : "s"}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {passives.map((ps) => (
+              <div
+                key={`ps-${ps.num}-${ps.name}`}
+                className="flex items-start gap-2.5 rounded-lg bg-[var(--bg-recessed)]/65 p-2.5"
+              >
+                <SafeIcon
+                  src={ps.icon_url}
+                  alt={ps.name}
+                  fallbackText="P"
+                  className="mt-0.5 h-7 w-7 shrink-0 rounded-md bg-[var(--bg-icon-well)] p-0.5"
+                />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="text-[12px] font-medium leading-snug text-[var(--text-primary)]">
+                    {sanitizeFgoName(ps.name)}
+                  </div>
+                  {ps.detail && (
+                    <ParsedEffectList
+                      detail={ps.detail}
+                      dotColor={accentColor}
+                      compact
+                    />
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {(hasRichAppends || hasFallbackAppends) && (
+        <div className="px-4 py-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-medium text-[var(--text-secondary)]">
+              Append skills
+            </span>
+            {hasRichAppends && (
+              <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+                {showAppendLevel
+                  ? `${appends.filter((a) => a.level > 0).length}/${appends.length} unlocked`
+                  : `${appends.length} appends`}
+              </span>
+            )}
+          </div>
+
+          {hasRichAppends ? (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {appends.map((ap) => {
+                const unlocked = !showAppendLevel || ap.level > 0;
+                return (
+                  <div
+                    key={`ap-${ap.num}-${ap.name}`}
+                    className={cn(
+                      "flex items-start gap-2.5 rounded-lg bg-[var(--bg-recessed)]/65 p-2.5",
+                      !unlocked && "opacity-55"
+                    )}
+                  >
+                    <SafeIcon
+                      src={ap.icon_url}
+                      alt={ap.name}
+                      fallbackText={`A${ap.num}`}
+                      className="mt-0.5 h-7 w-7 shrink-0 rounded-md bg-[var(--bg-icon-well)] p-0.5"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-[12px] font-medium leading-snug text-[var(--text-primary)]">
+                          {sanitizeFgoName(ap.name)}
+                        </span>
+                        {showAppendLevel && (
+                          <span
+                            className="tabular-nums-ui shrink-0 text-[11px] font-semibold"
+                            style={{
+                              color:
+                                ap.level >= 10
+                                  ? FGO_GOLD
+                                  : ap.level > 0
+                                  ? FGO_ACCENT
+                                  : "var(--text-subtle)",
+                            }}
+                          >
+                            {ap.level > 0 ? `Lv. ${ap.level}` : "Locked"}
+                          </span>
+                        )}
+                      </div>
+                      {ap.detail && (
+                        <ParsedEffectList
+                          detail={sanitizeAppendDetail(
+                            ap.detail,
+                            ap.name,
+                            showAppendLevel ? ap.level : undefined
+                          )}
+                          dotColor={ap.level >= 10 ? FGO_GOLD : accentColor}
+                          compact
+                        />
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {fallbackAppendLevels?.map((lv, idx) =>
+                lv > 0 ? (
+                  <div
+                    key={`ap-fb-${idx}`}
+                    className="tabular-nums-ui flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-recessed)]/65 px-3 py-2 text-[11.5px] text-[var(--text-secondary)]"
+                  >
+                    <span>Append {idx + 1}</span>
+                    <span
+                      className="font-semibold"
+                      style={{ color: lv >= 10 ? FGO_GOLD : FGO_ACCENT }}
+                    >
+                      Lv. {lv}
+                    </span>
+                  </div>
+                ) : null
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function EquipmentDetailsPanel({
+  ce,
+  cards,
+  commandCodes,
+  onOpenLightbox,
+}: {
+  ce: SupportCeItem | null;
+  cards: string[];
+  commandCodes: CommandCodeItem[];
+  onOpenLightbox: (state: LightboxState) => void;
+}) {
+  const { enableAnimations } = useVisualPrefs();
+  const codeMap = useMemo(
+    () => mapCommandCodesToCards(cards, commandCodes),
+    [cards, commandCodes]
+  );
+
+  const cardByCode = useMemo(() => {
+    const out = new Map<CommandCodeItem, string>();
+    codeMap.forEach((cc, cardIdx) => {
+      if (cards[cardIdx]) out.set(cc, cards[cardIdx]);
+    });
+    return out;
+  }, [codeMap, cards]);
+
+  const activeCeEffect = ce ? (ce.mlb && ce.mlb_effect ? ce.mlb_effect : ce.effect) : "";
+  const ceFullArt = ce ? ce.portrait_url || ce.face_url : "";
+  const ceRarityPal = ce ? getRarityColor(ce.rarity) : null;
+
+  return (
+    <div className="divide-y divide-[var(--border-hairline)]">
+      {ce && ceRarityPal && (
+        <div className="px-4 py-3.5 space-y-3">
+          <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start">
+            <button
+              type="button"
+              onClick={() => {
+                if (!ceFullArt) return;
+                onOpenLightbox({
+                  src: ceFullArt,
+                  label: `${ce.name} (Lv. ${ce.level}${ce.mlb ? " · MLB" : ""})`,
+                });
+              }}
+              title="Inspect Craft Essence artwork"
+              className="btn-press group relative h-20 w-20 shrink-0 overflow-hidden rounded-lg bg-[#131215] ring-1 ring-[var(--border-hairline)]"
+            >
+              <SafeIcon
+                src={ce.face_url || ce.portrait_url}
+                alt={ce.name}
+                fallbackText="CE"
+                fit="cover"
+                className={cn(
+                  "h-full w-full",
+                  enableAnimations &&
+                    "transition-transform duration-200 group-hover:scale-105"
+                )}
+              />
+              <span
+                aria-hidden="true"
+                className="absolute inset-x-0 bottom-0 h-[2px]"
+                style={{ backgroundColor: ceRarityPal.bright }}
+              />
+            </button>
+
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="font-display text-[14px] font-semibold text-[var(--text-primary)]">
+                    {sanitizeFgoName(ce.name)}
+                  </span>
+                  <span
+                    className="tabular-nums-ui text-[11.5px] font-semibold"
+                    style={{ color: ceRarityPal.cssVar }}
+                  >
+                    {ce.rarity}★
+                  </span>
+                  {ce.mlb && (
+                    <span
+                      className="text-[11px] font-semibold"
+                      style={{ color: FGO_GOLD }}
+                    >
+                      MLB
+                    </span>
+                  )}
+                </div>
+
+                {ce.atlas_url && (
+                  <button
+                    type="button"
+                    onClick={() => openProfileExternal(ce.atlas_url)}
+                    className="btn-press inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    <span>Atlas Academy</span>
+                    <ExternalLink aria-hidden="true" className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
+              <div className="tabular-nums-ui flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--text-muted)]">
+                <span>
+                  Lv.{" "}
+                  <strong className="font-medium text-[var(--text-primary)]">
+                    {ce.level}
+                  </strong>
+                </span>
+                {ce.atk > 0 && (
+                  <span>
+                    ATK{" "}
+                    <strong className="font-medium text-[var(--text-secondary)]">
+                      +{ce.atk.toLocaleString()}
+                    </strong>
+                  </span>
+                )}
+                {ce.hp > 0 && (
+                  <span>
+                    HP{" "}
+                    <strong className="font-medium text-[var(--text-secondary)]">
+                      +{ce.hp.toLocaleString()}
+                    </strong>
+                  </span>
+                )}
+              </div>
+
+              {activeCeEffect && (
+                <ParsedEffectList
+                  detail={activeCeEffect}
+                  dotColor={ceRarityPal.cssVar}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {commandCodes.length > 0 && (
+        <div className="px-4 py-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-medium text-[var(--text-secondary)]">
+              Engraved command codes
+            </span>
+            <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+              {commandCodes.length} engraved
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {commandCodes.map((cc, idx) => {
+              const cardName = cardByCode.get(cc);
+              const cardPal = cardName ? getCardPalette(cardName) : null;
+              return (
+                <div
+                  key={`${cc.collection_no}-${cc.card_index}-${idx}`}
+                  className="flex items-start gap-2.5 rounded-lg bg-[var(--bg-recessed)]/65 p-2.5"
+                >
+                  <SafeIcon
+                    src={cc.icon_url}
+                    alt={cc.name}
+                    fallbackText="CC"
+                    className="mt-0.5 h-7 w-7 shrink-0 rounded-md bg-[var(--bg-icon-well)] p-0.5"
+                  />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-baseline justify-between gap-1.5">
+                      <span className="text-[12px] font-medium leading-snug text-[var(--text-primary)]">
+                        {sanitizeFgoName(cc.name)}
+                      </span>
+                      {cardPal && (
+                        <span
+                          className="text-[10.5px] font-semibold"
+                          style={{ color: cardPal.color }}
+                        >
+                          {cardPal.label}
+                        </span>
+                      )}
+                    </div>
+                    {cc.detail && (
+                      <ParsedEffectList
+                        detail={cc.detail}
+                        dotColor={cardPal?.color ?? FGO_ACCENT}
+                        compact
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 /* ===========================
-   3. CHALDEA SERVANT INSPECTOR (SUPPORT)
+   3. REUSABLE DECK INVESTMENT RAIL & SAINT GRAPH BUILD STUDIO
 =========================== */
 
-function SupportServantInspector({
-  servant,
-  onClose,
-  onOpenLightbox,
+function DeckInvestmentRail({
+  investment,
+  label,
 }: {
-  servant: FgoSupportServant;
-  onClose: () => void;
-  onOpenLightbox: (state: LightboxState) => void;
+  investment: DeckInvestmentSummary;
+  label?: string;
 }) {
-  const stages = useMemo(
-    () =>
-      getAscensionGallery(
-        servant.ascension_urls,
-        servant.portrait_url,
-        servant.face_url
-      ),
-    [servant.ascension_urls, servant.portrait_url, servant.face_url]
-  );
-
-  const [stageIdx, setStageIdx] = useState<number>(() =>
-    Math.max(0, stages.length - 1)
-  );
-
-  useEffect(() => {
-    setStageIdx(Math.max(0, stages.length - 1));
-  }, [servant.servant_id, servant.slot_index, stages.length]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (e.defaultPrevented || document.querySelector('[role="dialog"]')) return;
-      onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
-  const activeStage = stages[stageIdx] ?? stages[0];
-  const rarityPal = getRarityColor(servant.rarity);
-  const classColor = getClassColor(servant.class_name);
-  const attr = formatAttribute(servant.attribute);
-
-  const handleOpenArt = () => {
-    if (stages.length === 0) return;
-    onOpenLightbox({
-      src: activeStage?.url ?? stages[0].url,
-      label: `${servant.name} — ${activeStage?.label ?? "Portrait"}`,
-      items: stages.map((st) => ({
-        src: st.url,
-        label: `${servant.name} — ${st.label}`,
-      })),
-      initialIndex: stageIdx,
-    });
-  };
-
   return (
-    <section className="animate-panel-enter surface-card-lifted overflow-hidden rounded-xl">
-      <span
-        aria-hidden="true"
-        className="block h-[2px] w-full"
-        style={{
-          background: `linear-gradient(90deg, ${rarityPal.cssVar} 0%, ${classColor} 55%, transparent 100%)`,
-        }}
-      />
-
-      <div className="flex flex-col md:flex-row divide-y md:divide-y-0 md:divide-x divide-[var(--border-hairline)]">
-        {/* Left Saint Graph Bay — native 512:724 framing prevents horizontal clipping */}
-        <div
-          className="w-full md:w-[252px] lg:w-[278px] shrink-0 relative flex flex-col justify-between gap-2.5 bg-[#131215] p-3"
-          style={{
-            background: `radial-gradient(240px 240px at 50% 22%, color-mix(in srgb, ${rarityPal.bright} 18%, transparent), #131215 76%)`,
-          }}
-        >
-          <div
-            aria-hidden="true"
-            className="chrome-dither pointer-events-none absolute inset-0 opacity-30"
-            style={{ backgroundPosition: getDitherOffset(servant.name) }}
-          />
-
-          <div className="relative z-10 flex flex-col gap-2">
-            <button
-              type="button"
-              onClick={handleOpenArt}
-              title="Click to inspect full Ascension art"
-              className="group/art relative aspect-[512/724] w-full max-w-[260px] mx-auto overflow-hidden rounded-xl bg-[#131215] ring-1 ring-white/10 shadow-md text-left focus-visible:outline-none"
-            >
-              <PortraitFrame
-                src={activeStage?.url ?? servant.portrait_url ?? servant.face_url}
-                fallbackSrc={servant.face_url}
-                alt={servant.name}
-                variant="bust"
-                focalPosition="50% 50%"
-                scrim={false}
-                accentColor={rarityPal.bright}
-                hoverScale
-                className="h-full w-full !bg-transparent"
-              />
-              <span className="pointer-events-none absolute right-2 top-2 z-20 inline-flex h-6 w-6 items-center justify-center rounded-md bg-[#131215]/82 text-[#c5beb4] opacity-0 ring-1 ring-white/12 transition-opacity duration-150 group-hover/art:opacity-100">
-                <Maximize2 className="h-3 w-3" />
-              </span>
-            </button>
-
-            {/* Ascension Stage Switcher */}
-            {stages.length > 1 && (
-              <div className="flex items-center gap-1 rounded-lg bg-[#1a181e]/95 p-1 ring-1 ring-white/10">
-                {stages.map((st, idx) => {
-                  const active = idx === stageIdx;
-                  return (
-                    <button
-                      key={st.label}
-                      type="button"
-                      onClick={() => setStageIdx(idx)}
-                      className={cn(
-                        "btn-press flex-1 rounded-md py-1 text-[10.5px] font-medium transition-colors",
-                        active
-                          ? "bg-[#2d2a34] text-[#ece7df] ring-1 ring-white/12"
-                          : "text-[#9e9890] hover:bg-[#232028] hover:text-[#ece7df]"
-                      )}
-                    >
-                      {st.shortLabel}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <div className="relative z-10 flex items-center justify-between gap-2 border-t border-white/10 pt-2 text-[10.5px] text-[#9e9890]">
-            <span className="font-mono-tech">No. {servant.collection_no}</span>
-            <span className="tabular-nums-ui font-medium" style={{ color: rarityPal.bright }}>
-              {activeStage?.label ?? "Saint Graph"}
+    <div className="tabular-nums-ui flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-y border-white/[0.06] py-2 text-[11.5px] text-[var(--text-muted)]">
+      <div className="flex flex-wrap items-center gap-y-1">
+        {label && (
+          <>
+            <span className="font-medium text-[var(--text-secondary)]">
+              {label}
             </span>
-          </div>
-        </div>
-
-        {/* Right Chaldea Dossier */}
-        <div className="min-w-0 flex-1 divide-y divide-[var(--border-hairline)]">
-          {/* Header Row */}
-          <div className="flex flex-wrap items-start justify-between gap-3 px-4 py-3">
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="font-display text-[18px] font-semibold leading-tight text-[var(--text-primary)]">
-                  {servant.name}
-                </h3>
-                <span
-                  className="tabular-nums-ui rounded-md px-1.5 py-0.5 text-[11px] font-semibold leading-none"
-                  style={{
-                    color: rarityPal.cssVar,
-                    backgroundColor: `color-mix(in srgb, ${rarityPal.cssVar} 16%, transparent)`,
-                  }}
-                >
-                  {servant.rarity}★
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-[var(--text-muted)]">
-                <span className="font-medium" style={{ color: classColor }}>
-                  {formatClassName(servant.class_name)}
-                </span>
-                {servant.slot_class && (
-                  <>
-                    <span className="text-[var(--text-subtle)]">·</span>
-                    <span>Slot: {formatClassName(servant.slot_class)}</span>
-                  </>
-                )}
-                {attr && (
-                  <>
-                    <span className="text-[var(--text-subtle)]">·</span>
-                    <span>{attr} attribute</span>
-                  </>
-                )}
-                {servant.collection_no > 0 && (
-                  <>
-                    <span className="text-[var(--text-subtle)]">·</span>
-                    <span className="font-mono-tech text-[11px]">
-                      No. {servant.collection_no}
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {servant.atlas_url && (
-                <button
-                  type="button"
-                  onClick={() => openProfileExternal(servant.atlas_url)}
-                  className="btn-press inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                >
-                  <span>Atlas Academy DB</span>
-                  <ExternalLink aria-hidden="true" className="h-3 w-3" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onClose}
-                className="btn-press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-3.5 w-3.5" />
-                <span>Close</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Core Telemetry & Command Card Deck */}
-          <div className="px-4 py-3 space-y-3">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div>
-                <div className="text-[11px] text-[var(--text-muted)]">Level</div>
-                <div className="font-display tabular-nums-ui mt-0.5 text-[17px] font-semibold leading-tight text-[var(--text-primary)]">
-                  Lv. {servant.level}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-[var(--text-muted)]">
-                  Noble Phantasm
-                </div>
-                <div
-                  className="font-display tabular-nums-ui mt-0.5 text-[17px] font-semibold leading-tight"
-                  style={{ color: servant.np_level >= 5 ? FGO_GOLD : FGO_ACCENT }}
-                >
-                  NP{servant.np_level}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-[var(--text-muted)]">ATK</div>
-                <div className="tabular-nums-ui mt-0.5 flex flex-wrap items-baseline gap-1.5">
-                  <span className="font-display text-[17px] font-semibold leading-tight text-[var(--text-primary)]">
-                    {servant.atk.toLocaleString()}
-                  </span>
-                  {servant.fou_atk > 0 && (
-                    <span
-                      className="text-[11px] font-medium"
-                      style={{ color: FGO_GOLD }}
-                    >
-                      +{servant.fou_atk.toLocaleString()} Fou
-                    </span>
-                  )}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-[var(--text-muted)]">HP</div>
-                <div className="tabular-nums-ui mt-0.5 flex flex-wrap items-baseline gap-1.5">
-                  <span className="font-display text-[17px] font-semibold leading-tight text-[var(--text-primary)]">
-                    {servant.hp.toLocaleString()}
-                  </span>
-                  {servant.fou_hp > 0 && (
-                    <span
-                      className="text-[11px] font-medium"
-                      style={{ color: FGO_QUICK }}
-                    >
-                      +{servant.fou_hp.toLocaleString()} Fou
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {servant.cards.length > 0 && (
-              <div className="pt-2 border-t border-[var(--border-hairline)]">
-                <CommandDeckStrip
-                  cards={servant.cards}
-                  commandCodes={servant.command_codes}
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Noble Phantasm */}
-          {servant.noble_phantasm && (
-            <NoblePhantasmBand np={servant.noble_phantasm} />
-          )}
-
-          {/* Active Skills */}
-          <ActiveSkillsGrid skills={servant.skills} showLevel />
-
-          {/* Append Skills */}
-          <AppendSkillsStrip
-            appends={servant.append_skills}
-            fallbackLevels={servant.append_levels}
-            showLevel
-          />
-
-          {/* Equipped Craft Essence */}
-          {servant.ce && (
-            <EquippedCeBand ce={servant.ce} onOpenLightbox={onOpenLightbox} />
-          )}
-        </div>
+            <span aria-hidden="true" className="mx-2 text-[var(--text-subtle)]/70">
+              ·
+            </span>
+          </>
+        )}
+        <span>
+          Avg Lv.{" "}
+          <strong
+            className="font-semibold"
+            style={{
+              color:
+                investment.avgLv >= 90 ? FGO_GOLD : "var(--text-primary)",
+            }}
+          >
+            {Number.isInteger(investment.avgLv)
+              ? investment.avgLv
+              : investment.avgLv.toFixed(1)}
+          </strong>
+        </span>
+        <span aria-hidden="true" className="mx-2 text-[var(--text-subtle)]/70">
+          ·
+        </span>
+        <span>
+          <strong
+            className="font-semibold"
+            style={{
+              color:
+                investment.grailed > 0 ? FGO_GOLD : "var(--text-secondary)",
+            }}
+          >
+            {investment.grailed}
+          </strong>{" "}
+          Grailed
+        </span>
+        <span aria-hidden="true" className="mx-2 text-[var(--text-subtle)]/70">
+          ·
+        </span>
+        <span>
+          <strong
+            className="font-semibold"
+            style={{
+              color: investment.np5 > 0 ? FGO_GOLD : "var(--text-secondary)",
+            }}
+          >
+            {investment.np5}
+          </strong>{" "}
+          NP5
+        </span>
+        <span aria-hidden="true" className="mx-2 text-[var(--text-subtle)]/70">
+          ·
+        </span>
+        <span>
+          <strong
+            className="font-semibold"
+            style={{
+              color:
+                investment.maxedSkills > 0
+                  ? "var(--tone-success)"
+                  : "var(--text-secondary)",
+            }}
+          >
+            {investment.maxedSkills}
+          </strong>{" "}
+          10/10/10
+        </span>
+        <span aria-hidden="true" className="mx-2 text-[var(--text-subtle)]/70">
+          ·
+        </span>
+        <span>
+          <strong className="font-semibold text-[var(--text-primary)]">
+            {investment.engravedCcs}
+          </strong>{" "}
+          Engraved CC{investment.engravedCcs === 1 ? "" : "s"}
+        </span>
+        {investment.mlbCes > 0 && (
+          <>
+            <span aria-hidden="true" className="mx-2 text-[var(--text-subtle)]/70">
+              ·
+            </span>
+            <span>
+              <strong className="font-semibold text-[var(--text-secondary)]">
+                {investment.mlbCes}
+              </strong>{" "}
+              MLB CE{investment.mlbCes === 1 ? "" : "s"}
+            </span>
+          </>
+        )}
       </div>
-    </section>
+      <span className="text-[11px] text-[var(--text-subtle)]">
+        {investment.count} slot{investment.count === 1 ? "" : "s"} assigned
+      </span>
+    </div>
   );
 }
 
-/* ===========================
-   4. COMPENDIUM SERVANT DOSSIER (SERVANT INDEX)
-=========================== */
+const INSPECTOR_SUBTAB_ORDER: readonly InspectorSubTab[] = [
+  "kit",
+  "passives",
+  "equipment",
+];
 
-function CompendiumServantDossier({
-  dossier,
-  onClose,
+function SaintGraphBuildStudio({
+  supportServant,
+  supportDeckLabel,
+  compendiumEntry,
+  compendiumDossier,
+  compendiumRegion,
+  loadingCompendium = false,
+  compendiumError = null,
+  returnLabel,
+  onBack,
+  pagerIndex,
+  pagerTotal,
+  onPrev,
+  onNext,
+  direction,
   onOpenLightbox,
 }: {
-  dossier: FgoServantDossier;
-  onClose: () => void;
+  supportServant?: FgoSupportServant | null;
+  supportDeckLabel?: string;
+  compendiumEntry?: FgoServantIndexEntry | null;
+  compendiumDossier?: FgoServantDossier | null;
+  compendiumRegion?: string;
+  loadingCompendium?: boolean;
+  compendiumError?: string | null;
+  returnLabel: string;
+  onBack: () => void;
+  pagerIndex: number;
+  pagerTotal: number;
+  onPrev: () => void;
+  onNext: () => void;
+  direction: number;
   onOpenLightbox: (state: LightboxState) => void;
 }) {
-  const stages = useMemo(
-    () => getAscensionGallery(dossier.ascension_urls, null, dossier.face_url),
-    [dossier.ascension_urls, dossier.face_url]
-  );
+  const { showDitherTextures, enableAnimations } = useVisualPrefs();
+  const isSupport = Boolean(supportServant);
+
+  const displayName = supportServant
+    ? sanitizeFgoName(supportServant.name)
+    : sanitizeFgoName(compendiumDossier?.name ?? compendiumEntry?.name ?? "");
+  const rawName =
+    supportServant?.name ?? compendiumDossier?.name ?? compendiumEntry?.name ?? "";
+  const rarity =
+    supportServant?.rarity ??
+    compendiumDossier?.rarity ??
+    compendiumEntry?.rarity ??
+    5;
+  const className =
+    supportServant?.class_name ??
+    compendiumDossier?.class_name ??
+    compendiumEntry?.class_name ??
+    "";
+  const attribute = supportServant?.attribute ?? compendiumDossier?.attribute ?? "";
+  const collectionNo =
+    supportServant?.collection_no ??
+    compendiumDossier?.collection_no ??
+    compendiumEntry?.collection_no ??
+    0;
+  const atlasUrl =
+    supportServant?.atlas_url ?? compendiumDossier?.atlas_url ?? "";
+  const fallbackFaceUrl =
+    supportServant?.face_url ??
+    compendiumDossier?.face_url ??
+    compendiumEntry?.face_url ??
+    null;
+
+  const servantIdentityKey = supportServant
+    ? `sup-${supportServant.servant_id}-${supportServant.slot_index}`
+    : `idx-${compendiumEntry?.id ?? compendiumDossier?.id ?? collectionNo}`;
+
+  const stages = useMemo(() => {
+    if (supportServant) {
+      return getAscensionGallery(
+        supportServant.ascension_urls,
+        supportServant.portrait_url,
+        supportServant.face_url
+      );
+    }
+    if (compendiumDossier) {
+      return getAscensionGallery(
+        compendiumDossier.ascension_urls,
+        compendiumEntry
+          ? getServantCharaGraphUrl(compendiumEntry, compendiumRegion ?? "NA")
+          : null,
+        compendiumDossier.face_url || compendiumEntry?.face_url
+      );
+    }
+    if (compendiumEntry) {
+      return getAscensionGallery(
+        [],
+        getServantCharaGraphUrl(compendiumEntry, compendiumRegion ?? "NA"),
+        compendiumEntry.face_url
+      );
+    }
+    return [];
+  }, [supportServant, compendiumDossier, compendiumEntry, compendiumRegion]);
 
   const [stageIdx, setStageIdx] = useState<number>(() =>
     Math.max(0, stages.length - 1)
   );
+  const [stageDir, setStageDir] = useState<number>(1);
+  const [activeTab, setActiveTab] = useState<InspectorSubTab>("kit");
+  const subTabDir = useTabDirection(activeTab, INSPECTOR_SUBTAB_ORDER);
 
   useEffect(() => {
     setStageIdx(Math.max(0, stages.length - 1));
-  }, [dossier.id, stages.length]);
+    setStageDir(direction);
+    setActiveTab("kit");
+  }, [servantIdentityKey, stages.length, direction]);
 
+  const handleSelectStage = useCallback(
+    (nextIdx: number) => {
+      setStageDir(nextIdx >= stageIdx ? 1 : -1);
+      setStageIdx(nextIdx);
+    },
+    [stageIdx]
+  );
+
+  const hasPassivesOrAppends = supportServant
+    ? supportServant.append_skills.length > 0 ||
+      supportServant.append_levels.some((lv) => lv > 0)
+    : Boolean(
+        compendiumDossier &&
+          (compendiumDossier.passive_skills.length > 0 ||
+            compendiumDossier.append_skills.length > 0)
+      );
+
+  const hasEquipment = Boolean(
+    supportServant &&
+      (supportServant.ce || supportServant.command_codes.length > 0)
+  );
+
+  const subTabOptions = useMemo<readonly ProfileTabOption<InspectorSubTab>[]>(() => {
+    const opts: ProfileTabOption<InspectorSubTab>[] = [
+      { id: "kit", label: "Kit" },
+    ];
+    if (hasPassivesOrAppends) {
+      const count = supportServant
+        ? supportServant.append_skills.length ||
+          supportServant.append_levels.filter((lv) => lv > 0).length
+        : (compendiumDossier?.passive_skills.length ?? 0) +
+          (compendiumDossier?.append_skills.length ?? 0);
+      opts.push({
+        id: "passives",
+        label: "Passives & Appends",
+        count: count > 0 ? count : undefined,
+      });
+    }
+    if (hasEquipment && supportServant) {
+      const eqCount =
+        (supportServant.ce ? 1 : 0) + supportServant.command_codes.length;
+      opts.push({
+        id: "equipment",
+        label: "CE & Codes",
+        count: eqCount > 0 ? eqCount : undefined,
+      });
+    }
+    return opts;
+  }, [hasPassivesOrAppends, hasEquipment, supportServant, compendiumDossier]);
+
+  useEffect(() => {
+    if (!subTabOptions.some((o) => o.id === activeTab)) {
+      setActiveTab("kit");
+    }
+  }, [subTabOptions, activeTab]);
+
+  // Escape returns cleanly when no modal or text input is focused
+  // (ArrowLeft / ArrowRight paging is handled by InspectorPagerControls)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (e.defaultPrevented || document.querySelector('[role="dialog"]')) return;
-      onClose();
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      onBack();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onBack]);
 
   const activeStage = stages[stageIdx] ?? stages[0];
-  const rarityPal = getRarityColor(dossier.rarity);
-  const classColor = getClassColor(dossier.class_name);
-  const attr = formatAttribute(dossier.attribute);
+  const rarityPal = getRarityColor(rarity);
+  const classColor = getClassColor(className);
+  const formattedClass = formatClassName(className);
+  const formattedSlot = supportServant?.slot_class
+    ? formatSlotShortLabel(supportServant.slot_class, supportServant.class_name)
+    : "";
+  const attr = formatAttribute(attribute);
+  const cards = supportServant?.cards ?? compendiumDossier?.cards ?? [];
+  const commandCodes = supportServant?.command_codes;
+  const isGrailed = Boolean(
+    supportServant &&
+      supportServant.level > getFgoNaturalLevelCap(supportServant.rarity)
+  );
+
+  const genderLabel = compendiumDossier?.gender
+    ? formatAttribute(compendiumDossier.gender)
+    : "";
   const distinctOriginal =
-    dossier.original_name &&
-    dossier.original_name.trim().toLowerCase() !==
-      dossier.name.trim().toLowerCase()
-      ? dossier.original_name.trim()
+    compendiumDossier?.original_name &&
+    compendiumDossier.original_name.trim().toLowerCase() !==
+      compendiumDossier.name.trim().toLowerCase()
+      ? compendiumDossier.original_name.trim()
       : null;
 
   const handleOpenArt = () => {
     if (stages.length === 0) return;
     onOpenLightbox({
       src: activeStage?.url ?? stages[0].url,
-      label: `${dossier.name} — ${activeStage?.label ?? "Portrait"}`,
+      label: `${rawName} — ${activeStage?.label ?? "Portrait"}`,
       items: stages.map((st) => ({
         src: st.url,
-        label: `${dossier.name} — ${st.label}`,
+        label: `${rawName} — ${st.label}`,
       })),
       initialIndex: stageIdx,
     });
   };
 
   return (
-    <section className="animate-panel-enter surface-card-lifted overflow-hidden rounded-xl">
-      <span
-        aria-hidden="true"
-        className="block h-[2px] w-full"
-        style={{
-          background: `linear-gradient(90deg, ${rarityPal.cssVar} 0%, ${classColor} 55%, transparent 100%)`,
-        }}
-      />
+    <section
+      aria-label={`${displayName} Saint Graph Build Studio`}
+      className="pt-1"
+    >
+      {/* Top Studio Header Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.07]">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 min-w-0">
+          <button
+            type="button"
+            onClick={onBack}
+            className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md px-2 -ml-2 text-[12px] font-medium text-[var(--text-muted)] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
+          >
+            <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />
+            <span>{returnLabel}</span>
+          </button>
 
-      <div className="flex flex-col md:flex-row divide-y md:divide-y-0 md:divide-x divide-[var(--border-hairline)]">
-        {/* Left Saint Graph Bay — native 512:724 framing prevents horizontal clipping */}
-        <div
-          className="w-full md:w-[252px] lg:w-[278px] shrink-0 relative flex flex-col justify-between gap-2.5 bg-[#131215] p-3"
-          style={{
-            background: `radial-gradient(240px 240px at 50% 22%, color-mix(in srgb, ${rarityPal.bright} 18%, transparent), #131215 76%)`,
-          }}
-        >
-          <div
+          <span
             aria-hidden="true"
-            className="chrome-dither pointer-events-none absolute inset-0 opacity-30"
-            style={{ backgroundPosition: getDitherOffset(dossier.name) }}
+            className="h-4 w-px shrink-0 bg-white/[0.09]"
           />
 
-          <div className="relative z-10 flex flex-col gap-2">
-            <button
-              type="button"
-              onClick={handleOpenArt}
-              title="Click to inspect full Ascension art"
-              className="group/art relative aspect-[512/724] w-full max-w-[260px] mx-auto overflow-hidden rounded-xl bg-[#131215] ring-1 ring-white/10 shadow-md text-left focus-visible:outline-none"
-            >
-              <PortraitFrame
-                src={activeStage?.url ?? dossier.face_url}
-                fallbackSrc={dossier.face_url}
-                alt={dossier.name}
-                variant="bust"
-                focalPosition="50% 50%"
-                scrim={false}
-                accentColor={rarityPal.bright}
-                hoverScale
-                className="h-full w-full !bg-transparent"
-              />
-              <span className="pointer-events-none absolute right-2 top-2 z-20 inline-flex h-6 w-6 items-center justify-center rounded-md bg-[#131215]/82 text-[#c5beb4] opacity-0 ring-1 ring-white/12 transition-opacity duration-150 group-hover/art:opacity-100">
-                <Maximize2 className="h-3 w-3" />
-              </span>
-            </button>
+          <h2 className="font-display text-[20px] font-semibold tracking-[-0.02em] leading-none text-[var(--text-primary)] truncate">
+            {displayName}
+          </h2>
 
-            {stages.length > 1 && (
-              <div className="flex items-center gap-1 rounded-lg bg-[#1a181e]/95 p-1 ring-1 ring-white/10">
-                {stages.map((st, idx) => {
-                  const active = idx === stageIdx;
-                  return (
-                    <button
-                      key={st.label}
-                      type="button"
-                      onClick={() => setStageIdx(idx)}
-                      className={cn(
-                        "btn-press flex-1 rounded-md py-1 text-[10.5px] font-medium transition-colors",
-                        active
-                          ? "bg-[#2d2a34] text-[#ece7df] ring-1 ring-white/12"
-                          : "text-[#9e9890] hover:bg-[#232028] hover:text-[#ece7df]"
-                      )}
-                    >
-                      {st.shortLabel}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <div className="relative z-10 flex items-center justify-between gap-2 border-t border-white/10 pt-2 text-[10.5px] text-[#9e9890]">
-            <span className="font-mono-tech">No. {dossier.collection_no}</span>
-            <span className="tabular-nums-ui font-medium" style={{ color: rarityPal.bright }}>
-              {activeStage?.label ?? "Saint Graph"}
+          <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[var(--text-muted)]">
+            <span className="font-medium" style={{ color: classColor }}>
+              {formattedClass}
             </span>
-          </div>
-        </div>
+            <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
+              ·
+            </span>
+            <span
+              aria-label={`${rarity} star`}
+              className="tabular-nums-ui font-semibold"
+              style={{ color: rarityPal.cssVar }}
+            >
+              {rarity}★
+            </span>
 
-        {/* Right Compendium Dossier */}
-        <div className="min-w-0 flex-1 divide-y divide-[var(--border-hairline)]">
-          {/* Header */}
-          <div className="flex flex-wrap items-start justify-between gap-3 px-4 py-3">
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="font-display text-[18px] font-semibold leading-tight text-[var(--text-primary)]">
-                  {dossier.name}
-                </h3>
+            {supportServant ? (
+              <>
+                <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
+                  ·
+                </span>
+                <span className="tabular-nums-ui font-medium text-[var(--text-secondary)]">
+                  Lv. {supportServant.level}
+                </span>
+                <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
+                  ·
+                </span>
                 <span
-                  className="tabular-nums-ui rounded-md px-1.5 py-0.5 text-[11px] font-semibold leading-none"
+                  className="tabular-nums-ui font-semibold"
                   style={{
-                    color: rarityPal.cssVar,
-                    backgroundColor: `color-mix(in srgb, ${rarityPal.cssVar} 16%, transparent)`,
+                    color: supportServant.np_level >= 5 ? FGO_GOLD : FGO_ACCENT,
                   }}
                 >
-                  {dossier.rarity}★
+                  NP{supportServant.np_level}
                 </span>
-                {dossier.cost > 0 && (
-                  <span className="tabular-nums-ui rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)]">
-                    Cost {dossier.cost}
-                  </span>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-[var(--text-muted)]">
-                <span className="font-medium" style={{ color: classColor }}>
-                  {formatClassName(dossier.class_name)}
-                </span>
-                <span className="text-[var(--text-subtle)]">·</span>
-                <span className="font-mono-tech text-[11px]">
-                  No. {dossier.collection_no}
-                </span>
-                {attr && (
+                {(supportDeckLabel || formattedSlot) && (
                   <>
-                    <span className="text-[var(--text-subtle)]">·</span>
-                    <span>{attr}</span>
-                  </>
-                )}
-                {dossier.gender && (
-                  <>
-                    <span className="text-[var(--text-subtle)]">·</span>
-                    <span>{formatAttribute(dossier.gender)}</span>
-                  </>
-                )}
-                {distinctOriginal && (
-                  <>
-                    <span className="text-[var(--text-subtle)]">·</span>
-                    <span className="text-[var(--text-subtle)] truncate max-w-[200px]">
-                      {distinctOriginal}
+                    <span
+                      aria-hidden="true"
+                      className="text-[var(--text-subtle)]/65"
+                    >
+                      ·
+                    </span>
+                    <span className="text-[var(--text-subtle)]">
+                      {[supportDeckLabel, formattedSlot ? `${formattedSlot} slot` : ""]
+                        .filter(Boolean)
+                        .join(" · ")}
                     </span>
                   </>
                 )}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {dossier.atlas_url && (
-                <button
-                  type="button"
-                  onClick={() => openProfileExternal(dossier.atlas_url)}
-                  className="btn-press inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                >
-                  <span>Atlas Academy DB</span>
-                  <ExternalLink aria-hidden="true" className="h-3 w-3" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onClose}
-                className="btn-press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-3.5 w-3.5" />
-                <span>Close</span>
-              </button>
-            </div>
+              </>
+            ) : (
+              <>
+                {attr && (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="text-[var(--text-subtle)]/65"
+                    >
+                      ·
+                    </span>
+                    <span>{attr}</span>
+                  </>
+                )}
+                {collectionNo > 0 && (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="text-[var(--text-subtle)]/65"
+                    >
+                      ·
+                    </span>
+                    <span className="tabular-nums-ui text-[var(--text-subtle)]">
+                      No. {collectionNo}
+                    </span>
+                  </>
+                )}
+              </>
+            )}
           </div>
+        </div>
 
-          {/* Stats & Command Deck */}
-          <div className="px-4 py-3 space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <div className="text-[11px] text-[var(--text-muted)]">
-                  Natural max level
-                </div>
-                <div className="font-display tabular-nums-ui mt-0.5 text-[17px] font-semibold leading-tight text-[var(--text-primary)]">
-                  Lv. {dossier.lv_max}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-[var(--text-muted)]">
-                  ATK (Base → Max)
-                </div>
-                <div className="tabular-nums-ui mt-0.5 flex items-baseline gap-1.5">
-                  <span className="text-[12px] text-[var(--text-muted)]">
-                    {dossier.atk_base.toLocaleString()} →
-                  </span>
-                  <span className="font-display text-[17px] font-semibold leading-tight text-[var(--text-primary)]">
-                    {dossier.atk_max.toLocaleString()}
-                  </span>
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-[var(--text-muted)]">
-                  HP (Base → Max)
-                </div>
-                <div className="tabular-nums-ui mt-0.5 flex items-baseline gap-1.5">
-                  <span className="text-[12px] text-[var(--text-muted)]">
-                    {dossier.hp_base.toLocaleString()} →
-                  </span>
-                  <span className="font-display text-[17px] font-semibold leading-tight text-[var(--text-primary)]">
-                    {dossier.hp_max.toLocaleString()}
-                  </span>
-                </div>
-              </div>
-            </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {loadingCompendium && (
+            <PixelLoader variant="verifying" size={12} color={FGO_ACCENT} />
+          )}
+          {atlasUrl && (
+            <button
+              type="button"
+              onClick={() => openProfileExternal(atlasUrl)}
+              className="btn-press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium text-[var(--text-muted)] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
+            >
+              <span>Atlas Academy</span>
+              <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
+            </button>
+          )}
+          {pagerTotal > 1 && (
+            <InspectorPagerControls
+              index={pagerIndex}
+              total={pagerTotal}
+              onPrev={onPrev}
+              onNext={onNext}
+            />
+          )}
+        </div>
+      </div>
 
-            {dossier.cards.length > 0 && (
-              <div className="pt-2 border-t border-[var(--border-hairline)]">
-                <CommandDeckStrip cards={dossier.cards} />
+      {/* Full-Bleed Saint Graph Studio Surface */}
+      <div className="mt-4 surface-card-lifted rounded-2xl border border-white/[0.07] overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[540px]">
+        {/* Left Stage: Saint Graph Art + Hairline Ascension Switcher + 5-Card Command Deck */}
+        <ServantStageColumn
+          servantKey={servantIdentityKey}
+          direction={stageDir}
+          name={rawName}
+          rarity={rarity}
+          stages={stages}
+          stageIdx={stageIdx}
+          onSelectStage={handleSelectStage}
+          fallbackFaceUrl={fallbackFaceUrl}
+          cards={cards}
+          commandCodes={commandCodes}
+          onOpenArt={handleOpenArt}
+          onInspectCodes={
+            hasEquipment ? () => setActiveTab("equipment") : undefined
+          }
+          footer={
+            supportServant ? (
+              supportServant.ce ? (
+                <EquippedCeCompactCard
+                  ce={supportServant.ce}
+                  onOpenLightbox={onOpenLightbox}
+                  onInspectFull={() => setActiveTab("equipment")}
+                />
+              ) : (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                    Support details
+                  </div>
+                  <dl className="m-0 grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
+                    <div>
+                      <dt className="text-[10px] text-[var(--text-subtle)]">
+                        Active skills
+                      </dt>
+                      <dd className="tabular-nums-ui m-0 font-medium text-[var(--text-secondary)]">
+                        {formatSkillLevels(supportServant.skill_levels)}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[10px] text-[var(--text-subtle)]">
+                        Fou bonus
+                      </dt>
+                      <dd className="tabular-nums-ui m-0 font-medium text-[var(--text-secondary)]">
+                        {supportServant.fou_atk > 0 || supportServant.fou_hp > 0
+                          ? `+${supportServant.fou_atk.toLocaleString()} / +${supportServant.fou_hp.toLocaleString()}`
+                          : "None"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[10px] text-[var(--text-subtle)]">
+                        Craft Essence
+                      </dt>
+                      <dd className="m-0 text-[var(--text-muted)]">
+                        None equipped
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[10px] text-[var(--text-subtle)]">
+                        Saint Graph
+                      </dt>
+                      <dd className="m-0 font-medium text-[var(--text-secondary)]">
+                        {activeStage?.label ?? "Portrait"}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              )
+            ) : (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                    Saint Graph
+                  </span>
+                  <span className="tabular-nums-ui text-[10.5px] text-[var(--text-subtle)]">
+                    {activeStage?.label ?? "Portrait"}
+                  </span>
+                </div>
+                <dl className="m-0 grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
+                  <div>
+                    <dt className="text-[10px] text-[var(--text-subtle)]">
+                      Class
+                    </dt>
+                    <dd
+                      className="m-0 font-medium truncate"
+                      style={{ color: classColor }}
+                    >
+                      {formattedClass}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[10px] text-[var(--text-subtle)]">
+                      Attribute
+                    </dt>
+                    <dd className="m-0 font-medium text-[var(--text-secondary)]">
+                      {attr || "—"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[10px] text-[var(--text-subtle)]">
+                      Gender
+                    </dt>
+                    <dd className="m-0 font-medium text-[var(--text-secondary)]">
+                      {genderLabel || "—"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[10px] text-[var(--text-subtle)]">
+                      Base stats
+                    </dt>
+                    <dd className="tabular-nums-ui m-0 font-medium text-[var(--text-secondary)]">
+                      {compendiumDossier
+                        ? `${compendiumDossier.atk_base.toLocaleString()} / ${compendiumDossier.hp_base.toLocaleString()}`
+                        : "—"}
+                    </dd>
+                  </div>
+                  {distinctOriginal && (
+                    <div className="col-span-2 pt-0.5">
+                      <dt className="text-[10px] text-[var(--text-subtle)]">
+                        Original name
+                      </dt>
+                      <dd
+                        title={distinctOriginal}
+                        className="m-0 truncate text-[11px] text-[var(--text-muted)]"
+                      >
+                        {distinctOriginal}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
               </div>
+            )
+          }
+        />
+
+        {/* Right Editorial Sheet — Combat Telemetry, Gliding Sub-Tabs, NP/Skills/Passives/CE */}
+        <motion.div
+          key={`studio-sheet-${servantIdentityKey}`}
+          initial={enableAnimations ? { opacity: 0, x: direction * 14 } : false}
+          animate={{ opacity: 1, x: 0 }}
+          transition={
+            enableAnimations
+              ? { duration: 0.22, ease: gentleEase }
+              : instantTransition
+          }
+          className={cn(
+            "lg:col-span-8 relative z-10 flex flex-col overflow-hidden",
+            showDitherTextures && "surface-dot-grid"
+          )}
+        >
+          <ProfileDitherOverlay
+            className="right-0 top-0 h-28 w-52 max-w-[45%] opacity-[0.22]"
+            style={{
+              maskImage: CORNER_DITHER_TR_MASK,
+              WebkitMaskImage: CORNER_DITHER_TR_MASK,
+              backgroundPosition: hashProfileDitherOffset(
+                `fgo-studio:${servantIdentityKey}`
+              ),
+            }}
+          />
+
+          {/* Top 4-Metric Combat Strip */}
+          <div className="relative z-10 grid grid-cols-2 sm:grid-cols-4 gap-y-3 sm:divide-x sm:divide-white/[0.06] border-b border-white/[0.06] px-5 py-4">
+            {isSupport && supportServant ? (
+              <>
+                <div className="sm:pr-3 min-w-0">
+                  <div className="text-[11px] font-medium text-[var(--text-subtle)]">
+                    Level
+                  </div>
+                  <div className="mt-1 flex items-baseline gap-1.5">
+                    <span className="font-display tabular-nums-ui text-[20px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)]">
+                      <DossierMetricValue value={`Lv. ${supportServant.level}`} />
+                    </span>
+                    {isGrailed && (
+                      <span
+                        className="text-[10.5px] font-semibold shrink-0"
+                        style={{ color: FGO_GOLD }}
+                      >
+                        Grailed
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="sm:px-4 min-w-0">
+                  <div className="text-[11px] font-medium text-[var(--text-subtle)]">
+                    Noble Phantasm
+                  </div>
+                  <div
+                    className="mt-1 font-display tabular-nums-ui text-[20px] font-semibold leading-none tracking-[-0.02em]"
+                    style={{
+                      color:
+                        supportServant.np_level >= 5 ? FGO_GOLD : FGO_ACCENT,
+                    }}
+                  >
+                    <span>NP</span>
+                    <DossierMetricValue value={supportServant.np_level} />
+                  </div>
+                </div>
+
+                <div className="sm:px-4 min-w-0">
+                  <div className="text-[11px] font-medium text-[var(--text-subtle)]">
+                    ATK
+                  </div>
+                  <div className="mt-1 tabular-nums-ui flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                    <span className="font-display text-[20px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)]">
+                      <DossierMetricValue value={supportServant.atk} />
+                    </span>
+                    {supportServant.fou_atk > 0 && (
+                      <span
+                        className="text-[10.5px] font-semibold whitespace-nowrap"
+                        style={{ color: FGO_GOLD }}
+                      >
+                        +{supportServant.fou_atk.toLocaleString()} Fou
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="sm:pl-4 min-w-0">
+                  <div className="text-[11px] font-medium text-[var(--text-subtle)]">
+                    HP
+                  </div>
+                  <div className="mt-1 tabular-nums-ui flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                    <span className="font-display text-[20px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)]">
+                      <DossierMetricValue value={supportServant.hp} />
+                    </span>
+                    {supportServant.fou_hp > 0 && (
+                      <span
+                        className="text-[10.5px] font-semibold whitespace-nowrap"
+                        style={{ color: FGO_QUICK }}
+                      >
+                        +{supportServant.fou_hp.toLocaleString()} Fou
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="sm:pr-3 min-w-0">
+                  <div className="text-[11px] font-medium text-[var(--text-subtle)]">
+                    Max level
+                  </div>
+                  <div className="mt-1 font-display tabular-nums-ui text-[20px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)]">
+                    <DossierMetricValue
+                      value={`Lv. ${
+                        compendiumDossier?.lv_max ??
+                        getFgoNaturalLevelCap(rarity)
+                      }`}
+                    />
+                  </div>
+                </div>
+
+                <div className="sm:px-4 min-w-0">
+                  <div className="text-[11px] font-medium text-[var(--text-subtle)]">
+                    Party cost
+                  </div>
+                  <div className="mt-1 font-display tabular-nums-ui text-[20px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)]">
+                    {compendiumDossier && compendiumDossier.cost > 0 ? (
+                      <DossierMetricValue value={compendiumDossier.cost} />
+                    ) : (
+                      <span>—</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="sm:px-4 min-w-0">
+                  <div className="text-[11px] font-medium text-[var(--text-subtle)]">
+                    Max ATK
+                  </div>
+                  <div className="mt-1 tabular-nums-ui flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                    <span className="font-display text-[20px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)]">
+                      <DossierMetricValue
+                        value={
+                          compendiumDossier?.atk_max ??
+                          compendiumEntry?.atk_max ??
+                          0
+                        }
+                      />
+                    </span>
+                    {compendiumDossier && (
+                      <span className="text-[10.5px] text-[var(--text-subtle)] whitespace-nowrap">
+                        base {compendiumDossier.atk_base.toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="sm:pl-4 min-w-0">
+                  <div className="text-[11px] font-medium text-[var(--text-subtle)]">
+                    Max HP
+                  </div>
+                  <div className="mt-1 tabular-nums-ui flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                    <span className="font-display text-[20px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)]">
+                      <DossierMetricValue
+                        value={
+                          compendiumDossier?.hp_max ??
+                          compendiumEntry?.hp_max ??
+                          0
+                        }
+                      />
+                    </span>
+                    {compendiumDossier && (
+                      <span className="text-[10.5px] text-[var(--text-subtle)] whitespace-nowrap">
+                        base {compendiumDossier.hp_base.toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </>
             )}
           </div>
 
-          {/* Noble Phantasm */}
-          {dossier.noble_phantasm && (
-            <NoblePhantasmBand np={dossier.noble_phantasm} />
+          {/* Gliding Underline Sub-Tabs (Kit · Passives & Appends · CE & Codes) */}
+          {subTabOptions.length > 1 && (
+            <ProfileTabs
+              value={activeTab}
+              options={subTabOptions}
+              onChange={setActiveTab}
+              accentColor={rarityPal.cssVar}
+              className="relative z-10 px-2"
+            />
           )}
 
-          {/* Active Skills */}
-          <ActiveSkillsGrid skills={dossier.skills} showLevel={false} />
-
-          {/* Append Skills */}
-          <AppendSkillsStrip appends={dossier.append_skills} showLevel={false} />
-
-          {/* Class / Passive Skills */}
-          {dossier.passive_skills.length > 0 && (
-            <div className="px-4 py-3 space-y-2">
-              <div className="text-[12px] font-medium text-[var(--text-secondary)]">
-                Class skills
+          {/* Active Sub-Tab Body */}
+          <div className="relative z-10 min-w-0 flex-1">
+            {!isSupport && loadingCompendium && !compendiumDossier ? (
+              <div className="flex items-center gap-3 px-5 py-8 text-[12.5px] text-[var(--text-muted)]">
+                <PixelLoader variant="verifying" size={14} color={FGO_ACCENT} />
+                <span>Loading full Servant kit from Atlas Academy…</span>
               </div>
-              <div className="flex flex-wrap gap-2">
-                {dossier.passive_skills.map((ps) => (
-                  <div
-                    key={`ps-${ps.num}-${ps.name}`}
-                    title={ps.detail || ps.name}
-                    className="inline-flex items-start gap-2 rounded-lg bg-[var(--bg-recessed)] px-2.5 py-1.5 max-w-full sm:max-w-[320px]"
-                  >
-                    <SafeIcon
-                      src={ps.icon_url}
-                      alt={ps.name}
-                      fallbackText="P"
-                      className="mt-0.5 h-5 w-5 shrink-0 rounded"
+            ) : !isSupport && compendiumError && !compendiumDossier ? (
+              <div className="px-5 py-6 text-[12px] text-[var(--tone-error)]">
+                {compendiumError}
+              </div>
+            ) : (
+              <ProfileTabPanel tabKey={`${servantIdentityKey}-${activeTab}`} direction={subTabDir}>
+                {activeTab === "kit" && supportServant && (
+                  <div className="divide-y divide-[var(--border-hairline)]">
+                    {supportServant.noble_phantasm && (
+                      <NoblePhantasmCard
+                        np={supportServant.noble_phantasm}
+                        activeStageIdx={stageIdx}
+                        showLevel
+                        resetKey={servantIdentityKey}
+                      />
+                    )}
+                    <ActiveSkillsAccordion
+                      skills={supportServant.skills}
+                      showLevel
+                      resetKey={servantIdentityKey}
+                      accentColor={classColor}
+                      activeStageIdx={stageIdx}
                     />
-                    <div className="min-w-0">
-                      <div className="text-[11.5px] font-medium text-[var(--text-primary)] truncate">
-                        {ps.name}
-                      </div>
-                      {ps.detail && (
-                        <div className="text-[10.5px] leading-snug text-[var(--text-muted)] line-clamp-2">
-                          {ps.detail}
-                        </div>
-                      )}
-                    </div>
                   </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
+                )}
+
+                {activeTab === "kit" && !supportServant && compendiumDossier && (
+                  <div className="divide-y divide-[var(--border-hairline)]">
+                    {compendiumDossier.noble_phantasm && (
+                      <NoblePhantasmCard
+                        np={compendiumDossier.noble_phantasm}
+                        activeStageIdx={stageIdx}
+                        showLevel={false}
+                        resetKey={compendiumDossier.id}
+                      />
+                    )}
+                    <ActiveSkillsAccordion
+                      skills={compendiumDossier.skills}
+                      showLevel={false}
+                      resetKey={compendiumDossier.id}
+                      accentColor={classColor}
+                      activeStageIdx={stageIdx}
+                    />
+                  </div>
+                )}
+
+                {activeTab === "passives" && supportServant && (
+                  <PassivesAndAppendsPanel
+                    appends={supportServant.append_skills}
+                    fallbackAppendLevels={supportServant.append_levels}
+                    showAppendLevel
+                    accentColor={classColor}
+                  />
+                )}
+
+                {activeTab === "passives" &&
+                  !supportServant &&
+                  compendiumDossier && (
+                    <PassivesAndAppendsPanel
+                      passives={compendiumDossier.passive_skills}
+                      appends={compendiumDossier.append_skills}
+                      showAppendLevel={false}
+                      accentColor={classColor}
+                    />
+                  )}
+
+                {activeTab === "equipment" && supportServant && (
+                  <EquipmentDetailsPanel
+                    ce={supportServant.ce}
+                    cards={supportServant.cards}
+                    commandCodes={supportServant.command_codes}
+                    onOpenLightbox={onOpenLightbox}
+                  />
+                )}
+              </ProfileTabPanel>
+            )}
+          </div>
+        </motion.div>
       </div>
     </section>
   );
@@ -1848,10 +3598,10 @@ function EventBannerRibbon({
 
 function SummaryTab({
   data,
-  nowMs,
-  elapsedSinceFetch,
+  fetchedAnchorMs,
   weeklyCheckedIds,
   onToggleWeeklyId,
+  onInspectSupportServant,
   onJumpToSupport,
   onJumpToEvents,
   onOpenLightbox,
@@ -1859,41 +3609,55 @@ function SummaryTab({
   syncing,
 }: {
   data: FgoProfile;
-  nowMs: number;
-  elapsedSinceFetch: number;
+  fetchedAnchorMs: number;
   weeklyCheckedIds: number[];
   onToggleWeeklyId: (id: number) => void;
-  onJumpToSupport: (servantKey?: string) => void;
+  onInspectSupportServant: (deckKey: string, servantIdx: number) => void;
+  onJumpToSupport: () => void;
   onJumpToEvents: () => void;
   onOpenLightbox: (state: LightboxState) => void;
   onRefresh: (force?: boolean) => void;
   syncing: boolean;
 }) {
-  const dailyResetLeft =
-    data.daily_gate.daily_reset_in_secs > 0
-      ? ((data.daily_gate.daily_reset_in_secs - elapsedSinceFetch) % 86400 +
-          86400) %
-        86400
-      : 0;
-  const weeklyResetLeft =
-    data.daily_gate.weekly_reset_in_secs > 0
-      ? ((data.daily_gate.weekly_reset_in_secs - elapsedSinceFetch) % 604800 +
-          604800) %
-        604800
-      : 0;
-
-  const dailyResetText = formatResetHms(dailyResetLeft);
-  const weeklyResetText = formatWeeklyReset(weeklyResetLeft);
-  const dailyLocalText =
-    dailyResetLeft > 0
-      ? formatResetLocalTime(nowMs + dailyResetLeft * 1000, false)
-      : null;
-  const weeklyLocalText =
-    weeklyResetLeft > 0
-      ? formatResetLocalTime(nowMs + weeklyResetLeft * 1000, true)
-      : null;
+  const { showDitherTextures, enableAnimations } = useVisualPrefs();
 
   const firstDeck = data.decks[0] ?? null;
+  const spotlightServants = useMemo(
+    () => (firstDeck ? firstDeck.servants.slice(0, 9) : []),
+    [firstDeck]
+  );
+
+  const [spotlightIdx, setSpotlightIdx] = useState(0);
+  const [spotlightDir, setSpotlightDir] = useState<1 | -1>(1);
+
+  useEffect(() => {
+    setSpotlightIdx((prev) =>
+      spotlightServants.length === 0
+        ? 0
+        : Math.min(prev, spotlightServants.length - 1)
+    );
+  }, [spotlightServants.length]);
+
+  const safeSpotlightIdx =
+    spotlightServants.length > 0
+      ? Math.min(spotlightIdx, spotlightServants.length - 1)
+      : 0;
+  const spotlightServant = spotlightServants[safeSpotlightIdx] ?? null;
+
+  const selectSpotlightSlot = useCallback(
+    (nextIdx: number) => {
+      if (nextIdx === safeSpotlightIdx) return;
+      setSpotlightDir(nextIdx > safeSpotlightIdx ? 1 : -1);
+      setSpotlightIdx(nextIdx);
+    },
+    [safeSpotlightIdx]
+  );
+
+  const deckInvestment = useMemo(
+    () => (firstDeck ? computeDeckInvestment(firstDeck.servants) : null),
+    [firstDeck]
+  );
+
   const topEvents = useMemo(() => {
     const combined: FgoEventItem[] = [
       ...data.active_events,
@@ -1913,23 +3677,591 @@ function SummaryTab({
   const weeklyPct =
     weeklyTotal > 0 ? Math.min(100, Math.round((weeklyDone / weeklyTotal) * 100)) : 0;
 
+  const spotlightRarityPal = spotlightServant
+    ? getRarityColor(spotlightServant.rarity)
+    : getRarityColor(5);
+  const spotlightClassColor = spotlightServant
+    ? getClassColor(spotlightServant.class_name)
+    : FGO_ACCENT;
+  const spotlightKey =
+    firstDeck && spotlightServant
+      ? getSupportServantKey(firstDeck.key, spotlightServant)
+      : "none";
+  const spotlightIsGrailed = Boolean(
+    spotlightServant &&
+      spotlightServant.level > getFgoNaturalLevelCap(spotlightServant.rarity)
+  );
+  const spotlightAllSkillsMax = Boolean(
+    spotlightServant &&
+      spotlightServant.skill_levels.length >= 3 &&
+      spotlightServant.skill_levels.slice(0, 3).every((lv) => lv >= 10)
+  );
+  const spotlightCeSummary = useMemo(() => {
+    if (!spotlightServant?.ce) return "";
+    const active =
+      spotlightServant.ce.mlb && spotlightServant.ce.mlb_effect
+        ? spotlightServant.ce.mlb_effect
+        : spotlightServant.ce.effect;
+    return summarizeFgoEffect(active);
+  }, [spotlightServant]);
+
   return (
-    <div className="space-y-4">
-      {/* Row 1: Server Resets & Today's Chaldea Gate */}
-      <section className="surface-card-lifted relative overflow-hidden rounded-xl grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
-        <div
-          aria-hidden="true"
-          className="chrome-dither pointer-events-none absolute right-0 bottom-0 h-24 w-48 max-w-[60%] opacity-[0.26]"
+    <div className="space-y-5">
+      {/* BAND 1 — Full-Width Live Chaldea Support Spotlight + 9-Slot Class Selector Strip */}
+      {firstDeck && spotlightServant ? (
+        <div>
+          <section
+            aria-label="Live Chaldea support spotlight"
+            className="surface-card relative rounded-2xl overflow-hidden transition-[background-image] duration-300"
+            style={{
+              backgroundImage: `radial-gradient(560px 360px at 18% 30%, color-mix(in srgb, ${spotlightRarityPal.bright} 16%, transparent), transparent 74%)`,
+            }}
+          >
+            <div className="grid grid-cols-1 md:grid-cols-12 min-h-[296px]">
+              {/* Left Art Plate — Overlapped Simultaneous Directional Slide (Zero Blank Flash!) */}
+              <div className="relative min-h-[248px] md:min-h-[304px] md:col-span-4 overflow-hidden">
+                <AnimatePresence initial={false} custom={spotlightDir}>
+                  <motion.div
+                    key={spotlightKey}
+                    custom={spotlightDir}
+                    initial={
+                      enableAnimations
+                        ? { opacity: 0, x: spotlightDir * 30, scale: 1.035 }
+                        : false
+                    }
+                    animate={{ opacity: 1, x: 0, scale: 1 }}
+                    exit={
+                      enableAnimations
+                        ? { opacity: 0, x: spotlightDir * -24, scale: 0.975 }
+                        : undefined
+                    }
+                    transition={
+                      enableAnimations ? deckSpring : instantTransition
+                    }
+                    className="absolute inset-0 z-10"
+                  >
+                    <PortraitFrame
+                      src={
+                        spotlightServant.portrait_url ||
+                        spotlightServant.face_url
+                      }
+                      fallbackSrc={spotlightServant.face_url}
+                      alt={spotlightServant.name}
+                      variant="bust"
+                      focalPosition="50% 16%"
+                      scrim={false}
+                      accentColor={spotlightRarityPal.bright}
+                      className="!absolute inset-0 h-full w-full !bg-transparent"
+                    />
+                  </motion.div>
+                </AnimatePresence>
+
+                {/* Smooth right-edge gradient dissolve into --bg-surface */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 z-20 hidden md:block"
+                  style={{
+                    background:
+                      "linear-gradient(to right, transparent 40%, color-mix(in srgb, var(--bg-surface) 54%, transparent) 72%, var(--bg-surface) 98%)",
+                  }}
+                />
+                {/* Soft bottom fade */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-16"
+                  style={{
+                    background:
+                      "linear-gradient(to top, var(--bg-surface) 0%, color-mix(in srgb, var(--bg-surface) 58%, transparent) 44%, transparent 100%)",
+                  }}
+                />
+              </div>
+
+              {/* Right Spotlight Build Sheet (Full 8-col Breathing Room, Crisp Directional Glide) */}
+              <motion.div
+                key={`fgo-spotlight-sheet-${spotlightKey}`}
+                initial={
+                  enableAnimations
+                    ? { opacity: 0, x: spotlightDir * 14 }
+                    : false
+                }
+                animate={{ opacity: 1, x: 0 }}
+                transition={
+                  enableAnimations
+                    ? { duration: 0.21, ease: gentleEase }
+                    : instantTransition
+                }
+                className={cn(
+                  "md:col-span-8 relative z-20 px-6 py-4.5 flex flex-col justify-between gap-3.5 overflow-hidden",
+                  showDitherTextures && "surface-dot-grid"
+                )}
+              >
+                {/* Halcyon dither bloom + whisper ASCII halftone strictly in open negative space */}
+                <ProfileDitherOverlay
+                  className="right-0 top-0 h-32 w-56 max-w-[52%] opacity-[0.24]"
+                  style={{
+                    maskImage: CORNER_DITHER_TR_MASK,
+                    WebkitMaskImage: CORNER_DITHER_TR_MASK,
+                    backgroundPosition: hashProfileDitherOffset(
+                      `fgo-spot:${spotlightKey}`
+                    ),
+                  }}
+                />
+                <AsciiHalftoneAccent
+                  variant="corner"
+                  className="absolute right-6 bottom-[54px] hidden sm:block text-right opacity-90"
+                />
+
+                {/* Header: Servant Name + Class / Stars / Lv / NP */}
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <h2 className="font-display text-[22px] font-semibold tracking-[-0.02em] leading-tight text-[var(--text-primary)] truncate">
+                      {sanitizeFgoName(spotlightServant.name)}
+                    </h2>
+                    <span className="shrink-0 text-[11px] font-medium text-[var(--text-subtle)]">
+                      {firstDeck.label} ·{" "}
+                      {formatSlotShortLabel(
+                        spotlightServant.slot_class,
+                        spotlightServant.class_name
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-[var(--text-muted)]">
+                    <span
+                      className="font-medium"
+                      style={{ color: spotlightClassColor }}
+                    >
+                      {formatClassName(spotlightServant.class_name)}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="text-[var(--text-subtle)]/65"
+                    >
+                      ·
+                    </span>
+                    <span
+                      aria-label={`${spotlightServant.rarity} star`}
+                      className="tabular-nums-ui font-semibold"
+                      style={{ color: spotlightRarityPal.cssVar }}
+                    >
+                      {spotlightServant.rarity}★
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="text-[var(--text-subtle)]/65"
+                    >
+                      ·
+                    </span>
+                    <span className="tabular-nums-ui font-medium text-[var(--text-secondary)]">
+                      Lv. {spotlightServant.level}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="text-[var(--text-subtle)]/65"
+                    >
+                      ·
+                    </span>
+                    <span
+                      className="tabular-nums-ui font-semibold"
+                      style={{
+                        color:
+                          spotlightServant.np_level >= 5
+                            ? FGO_GOLD
+                            : FGO_ACCENT,
+                      }}
+                    >
+                      NP{spotlightServant.np_level}
+                    </span>
+                    {spotlightServant.attribute && (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className="text-[var(--text-subtle)]/65"
+                        >
+                          ·
+                        </span>
+                        <span>{formatAttribute(spotlightServant.attribute)}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* 4 Headline Combat Metrics */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-y-2.5 sm:divide-x sm:divide-white/[0.06] pt-0.5">
+                  <div className="sm:pr-3 min-w-0">
+                    <div className="text-[11px] font-medium text-[var(--text-subtle)] truncate">
+                      Level
+                    </div>
+                    <div className="mt-1 flex items-baseline gap-1.5">
+                      <span className="font-display tabular-nums-ui text-[20px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)] whitespace-nowrap">
+                        <DossierMetricValue
+                          value={`Lv. ${spotlightServant.level}`}
+                        />
+                      </span>
+                      {spotlightIsGrailed && (
+                        <span
+                          className="text-[10.5px] font-semibold shrink-0"
+                          style={{ color: FGO_GOLD }}
+                        >
+                          Grailed
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="sm:px-4 min-w-0">
+                    <div className="text-[11px] font-medium text-[var(--text-subtle)] truncate">
+                      ATK
+                    </div>
+                    <div className="mt-1 tabular-nums-ui flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                      <span className="font-display text-[20px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)] whitespace-nowrap">
+                        <DossierMetricValue value={spotlightServant.atk} />
+                      </span>
+                      {spotlightServant.fou_atk > 0 && (
+                        <span
+                          className="text-[10.5px] font-semibold whitespace-nowrap"
+                          style={{ color: FGO_GOLD }}
+                        >
+                          +{spotlightServant.fou_atk.toLocaleString()} Fou
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="sm:px-4 min-w-0">
+                    <div className="text-[11px] font-medium text-[var(--text-subtle)] truncate">
+                      HP
+                    </div>
+                    <div className="mt-1 tabular-nums-ui flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                      <span className="font-display text-[20px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)] whitespace-nowrap">
+                        <DossierMetricValue value={spotlightServant.hp} />
+                      </span>
+                      {spotlightServant.fou_hp > 0 && (
+                        <span
+                          className="text-[10.5px] font-semibold whitespace-nowrap"
+                          style={{ color: FGO_QUICK }}
+                        >
+                          +{spotlightServant.fou_hp.toLocaleString()} Fou
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="sm:pl-4 min-w-0">
+                    <div className="text-[11px] font-medium text-[var(--text-subtle)] truncate">
+                      Active skills
+                    </div>
+                    <div
+                      className="mt-1 font-display tabular-nums-ui text-[19px] font-semibold leading-none tracking-[-0.02em] whitespace-nowrap"
+                      style={{
+                        color: spotlightAllSkillsMax
+                          ? FGO_GOLD
+                          : "var(--text-primary)",
+                      }}
+                    >
+                      {formatSkillLevels(spotlightServant.skill_levels)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Compact Equipped Craft Essence & Command Codes Row */}
+                <div className="border-t border-white/[0.06] pt-3 space-y-2">
+                  {spotlightServant.ce ? (
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <SafeIcon
+                        src={
+                          spotlightServant.ce.face_url ||
+                          spotlightServant.ce.portrait_url
+                        }
+                        alt={spotlightServant.ce.name}
+                        fallbackText="CE"
+                        fit="cover"
+                        className="h-9 w-9 shrink-0 rounded-md bg-white/[0.03] ring-1 ring-white/[0.08]"
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                          <span
+                            className="text-[12.5px] font-medium text-[var(--text-primary)] truncate"
+                            title={sanitizeFgoName(spotlightServant.ce.name)}
+                          >
+                            {sanitizeFgoName(spotlightServant.ce.name)}
+                          </span>
+                          <span className="tabular-nums-ui shrink-0 text-[11px] font-medium text-[var(--text-secondary)]">
+                            Lv. {spotlightServant.ce.level} ·{" "}
+                            {spotlightServant.ce.rarity}★
+                            {spotlightServant.ce.mlb && (
+                              <span
+                                className="ml-1.5 font-semibold"
+                                style={{ color: FGO_GOLD }}
+                              >
+                                MLB
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                        {spotlightCeSummary && (
+                          <div className="text-[11px] text-[var(--text-muted)] truncate">
+                            {spotlightCeSummary}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-[11.5px] text-[var(--text-subtle)]">
+                      No Craft Essence equipped
+                    </div>
+                  )}
+
+                  {(spotlightServant.cards.length > 0 ||
+                    spotlightServant.command_codes.length > 0) && (
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px]">
+                      {spotlightServant.cards.length > 0 && (
+                        <div className="inline-flex items-center gap-1">
+                          <span className="text-[var(--text-subtle)] mr-1">
+                            Deck
+                          </span>
+                          {spotlightServant.cards
+                            .slice(0, 5)
+                            .map((card, idx) => {
+                              const cp = getCardPalette(card);
+                              return (
+                                <span
+                                  key={`${card}-${idx}`}
+                                  title={cp.label}
+                                  className="inline-flex h-4.5 w-4.5 items-center justify-center rounded text-[10px] font-semibold leading-none"
+                                  style={{
+                                    color: cp.color,
+                                    backgroundColor: `color-mix(in srgb, ${cp.color} 14%, transparent)`,
+                                  }}
+                                >
+                                  {cp.short}
+                                </span>
+                              );
+                            })}
+                        </div>
+                      )}
+                      {spotlightServant.command_codes.length > 0 && (
+                        <>
+                          <span
+                            aria-hidden="true"
+                            className="text-[var(--text-subtle)]/60"
+                          >
+                            ·
+                          </span>
+                          <span className="tabular-nums-ui font-medium text-[var(--text-secondary)]">
+                            {spotlightServant.command_codes.length} Command Code
+                            {spotlightServant.command_codes.length === 1
+                              ? ""
+                              : "s"}{" "}
+                            engraved
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Action Footer */}
+                <div className="border-t border-white/[0.06] pt-3 flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onInspectSupportServant(firstDeck.key, safeSpotlightIdx)
+                    }
+                    className="btn-tactile btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)]"
+                  >
+                    <span>Inspect Saint Graph</span>
+                    <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onJumpToSupport}
+                    className="btn-press inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--text-muted)] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
+                  >
+                    <span>Support Setup</span>
+                    <ChevronRight aria-hidden="true" className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </motion.div>
+            </div>
+          </section>
+
+          {/* Compact 9-Slot Class Support Strip (Hollow Glowing layoutId Focus Ring) */}
+          {spotlightServants.length > 1 && (
+            <div
+              role="listbox"
+              aria-label="Featured support slots"
+              className="mt-2.5 grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2"
+            >
+              {spotlightServants.map((sv, idx) => {
+                const svKey = getSupportServantKey(firstDeck.key, sv);
+                const isActive = idx === safeSpotlightIdx;
+                const cColor = getClassColor(sv.class_name);
+                const rPal = getRarityColor(sv.rarity);
+                const slotLabel = formatSlotShortLabel(
+                  sv.slot_class,
+                  sv.class_name
+                );
+
+                return (
+                  <motion.button
+                    key={svKey}
+                    type="button"
+                    role="option"
+                    aria-selected={isActive}
+                    whileHover={enableAnimations ? { y: -1.5 } : undefined}
+                    whileTap={enableAnimations ? { scale: 0.985 } : undefined}
+                    transition={snappySpring}
+                    onClick={() => selectSpotlightSlot(idx)}
+                    title={`${sanitizeFgoName(sv.name)} · ${slotLabel} · Lv. ${sv.level} · NP${sv.np_level} · ${formatSkillLevelsCompact(sv.skill_levels)}`}
+                    style={
+                      isActive
+                        ? {
+                            backgroundColor: `color-mix(in srgb, ${cColor} 12%, var(--bg-elevated))`,
+                          }
+                        : undefined
+                    }
+                    className={cn(
+                      "group relative flex flex-col items-center gap-1.5 rounded-xl border px-1.5 py-2 text-center transition-[background-color,border-color,color] duration-200",
+                      isActive
+                        ? "z-20 border-transparent text-[var(--text-primary)]"
+                        : "z-0 border-white/[0.06] bg-[var(--bg-surface)]/80 text-[var(--text-secondary)] hover:border-white/[0.14] hover:bg-[var(--bg-elevated)]"
+                    )}
+                  >
+                    {isActive && (
+                      <motion.span
+                        layoutId="fgo-spotlight-active-frame"
+                        aria-hidden="true"
+                        transition={
+                          enableAnimations ? pillSpring : instantTransition
+                        }
+                        style={{
+                          backgroundColor: "transparent",
+                          boxShadow: `inset 0 0 0 1.5px color-mix(in srgb, ${cColor} 78%, transparent), 0 0 16px -4px color-mix(in srgb, ${cColor} 36%, transparent)`,
+                        }}
+                        className="pointer-events-none absolute inset-0 z-20 rounded-xl"
+                      />
+                    )}
+
+                    <span
+                      className="relative z-10 text-[9.5px] font-medium leading-none truncate max-w-full"
+                      style={{
+                        color: isActive ? cColor : "var(--text-subtle)",
+                      }}
+                    >
+                      {slotLabel}
+                    </span>
+
+                    <div className="relative z-10 h-10 w-10 shrink-0 overflow-hidden rounded-lg">
+                      <PortraitFrame
+                        src={sv.face_url || sv.portrait_url}
+                        fallbackSrc={sv.portrait_url}
+                        alt={sv.name}
+                        variant="avatar"
+                        isCroppedFace
+                        accentColor={rPal.cssVar}
+                        className="h-full w-full rounded-lg border-0 transition-transform duration-200 group-hover:scale-[1.05]"
+                      />
+                    </div>
+
+                    <div className="relative z-10 w-full min-w-0 space-y-0.5">
+                      <div className="line-clamp-2 min-h-[24px] text-[10.5px] font-medium leading-[1.15] text-[var(--text-primary)]">
+                        {sanitizeFgoName(sv.name)}
+                      </div>
+                      <div className="tabular-nums-ui flex items-center justify-center gap-1 text-[9.5px] leading-none text-[var(--text-muted)]">
+                        <span>Lv.{sv.level}</span>
+                        <span
+                          aria-hidden="true"
+                          className="text-[var(--text-subtle)]/50"
+                        >
+                          ·
+                        </span>
+                        <span
+                          className="font-semibold"
+                          style={{
+                            color: sv.np_level >= 5 ? FGO_GOLD : FGO_ACCENT,
+                          }}
+                        >
+                          NP{sv.np_level}
+                        </span>
+                      </div>
+                    </div>
+                  </motion.button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : (
+        <section className="surface-card rounded-2xl px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+              No Rayshift Support Decks synced yet
+            </div>
+            <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+              {data.account.region === "NA" || data.account.region === "JP"
+                ? "Look up your Friend Code once on Rayshift.io so your public Support Setup is indexed, then click Refresh."
+                : `Rayshift public support indexing covers NA and JP servers. You can still browse live ${data.account.region} events, missions, and the Servant Index here.`}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => openProfileExternal("https://rayshift.io/lookup")}
+              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            >
+              <span>Index on Rayshift.io</span>
+              <ExternalLink aria-hidden="true" className="h-3 w-3" />
+            </button>
+            <motion.button
+              type="button"
+              whileTap={enableAnimations ? { scale: 0.97 } : undefined}
+              transition={snappySpring}
+              disabled={syncing}
+              onClick={() => onRefresh(true)}
+              className="btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
+            >
+              {syncing ? (
+                <PixelLoader variant="verifying" size={12} />
+              ) : (
+                <RefreshCw aria-hidden="true" className="h-3 w-3" />
+              )}
+              <span>{syncing ? "Syncing…" : "Refresh"}</span>
+            </motion.button>
+          </div>
+        </section>
+      )}
+
+      {/* Below the Fold — Support Deck Summary Metrics Hairline Rail */}
+      {deckInvestment && firstDeck && (
+        <DeckInvestmentRail
+          investment={deckInvestment}
+          label={firstDeck.label}
+        />
+      )}
+
+      {/* BAND 2 — Server Resets & Today's Chaldea Gate */}
+      <section
+        className={cn(
+          "surface-card relative overflow-hidden rounded-2xl border-white/[0.06] grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-white/[0.06]",
+          showDitherTextures && "surface-dot-grid"
+        )}
+      >
+        <ProfileDitherOverlay
+          className="right-0 bottom-0 h-24 w-48 max-w-[60%] opacity-[0.22]"
           style={{
             maskImage: CORNER_DITHER_BR_MASK,
             WebkitMaskImage: CORNER_DITHER_BR_MASK,
-            backgroundPosition: "120px 64px",
+            backgroundPosition: hashProfileDitherOffset(
+              `fgo-gate:${data.daily_gate.day_name}`
+            ),
           }}
         />
 
         {/* Server Resets */}
         <div className="lg:col-span-6 relative z-10 p-4 sm:p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
             <span className="inline-flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
               <CalendarClock
                 aria-hidden="true"
@@ -1938,43 +4270,39 @@ function SummaryTab({
               />
               <span>Server resets</span>
             </span>
-            <span className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]">
+            <span className="text-[11px] font-medium text-[var(--text-muted)]">
               {data.daily_gate.day_name} · {data.daily_gate.server_label}
             </span>
           </div>
 
-          <div className="grid grid-cols-2 divide-x divide-[var(--border-hairline)]">
+          <div className="grid grid-cols-2 divide-x divide-white/[0.06]">
             <div className="pr-4">
-              <div className="text-[11px] text-[var(--text-muted)]">
+              <div className="text-[11px] font-medium text-[var(--text-subtle)]">
                 Daily login reset
               </div>
-              <div className="mt-0.5 text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-                <RollingCounter value={dailyResetText} />
-              </div>
-              {dailyLocalText && (
-                <div className="tabular-nums-ui mt-0.5 text-[10.5px] text-[var(--text-subtle)]">
-                  {dailyLocalText}
-                </div>
-              )}
+              <LiveFgoResetValue
+                initialSecs={data.daily_gate.daily_reset_in_secs}
+                periodSecs={86400}
+                fetchedAnchorMs={fetchedAnchorMs}
+                mode="daily"
+              />
             </div>
             <div className="pl-4">
-              <div className="text-[11px] text-[var(--text-muted)]">
+              <div className="text-[11px] font-medium text-[var(--text-subtle)]">
                 Weekly mission reset
               </div>
-              <div className="mt-0.5 text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-                <RollingCounter value={weeklyResetText} />
-              </div>
-              {weeklyLocalText && (
-                <div className="tabular-nums-ui mt-0.5 text-[10.5px] text-[var(--text-subtle)]">
-                  {weeklyLocalText}
-                </div>
-              )}
+              <LiveFgoResetValue
+                initialSecs={data.daily_gate.weekly_reset_in_secs}
+                periodSecs={604800}
+                fetchedAnchorMs={fetchedAnchorMs}
+                mode="weekly"
+              />
             </div>
           </div>
         </div>
 
         {/* Today's Chaldea Gate */}
-        <div className="lg:col-span-6 relative z-10 p-4 sm:p-5 bg-[var(--bg-recessed)]/55 space-y-2.5 flex flex-col justify-center">
+        <div className="lg:col-span-6 relative z-10 p-4 sm:p-5 bg-[var(--bg-recessed)]/50 space-y-2.5 flex flex-col justify-center">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--text-primary)]">
               <Flame
@@ -1986,168 +4314,69 @@ function SummaryTab({
             </span>
           </div>
 
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+          <div className="divide-y divide-white/[0.05]">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 py-1.5 first:pt-0 text-[12px]">
               <span className="text-[var(--text-muted)]">Ember Gathering</span>
-              <div className="flex flex-wrap items-center justify-end gap-1">
+              <div className="flex flex-wrap items-center justify-end gap-y-1">
                 {data.daily_gate.ember_classes.length > 0 ? (
-                  data.daily_gate.ember_classes.map((cls) => {
+                  data.daily_gate.ember_classes.map((cls, idx) => {
                     const cColor = getClassColor(cls);
                     return (
-                      <span
-                        key={cls}
-                        className="rounded px-1.5 py-0.5 text-[10.5px] font-medium"
-                        style={{
-                          color: cColor,
-                          backgroundColor: `color-mix(in srgb, ${cColor} 14%, transparent)`,
-                        }}
+                      <span key={cls} className="inline-flex items-center">
+                        {idx > 0 && (
+                          <span
+                            aria-hidden="true"
+                            className="mx-1.5 text-[var(--text-subtle)]/70 select-none"
+                          >
+                            ·
+                          </span>
+                        )}
+                        <span
+                          className="inline-flex items-center gap-1.5 text-[11.5px] font-medium"
+                          style={{ color: cColor }}
                         >
-                          {formatClassName(cls)}
+                          <span
+                            aria-hidden="true"
+                            className="h-1.5 w-1.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: cColor }}
+                          />
+                          <span>{formatClassName(cls)}</span>
                         </span>
-                      );
-                    })
-                  ) : (
-                    <span className="text-[var(--text-subtle)]">—</span>
-                  )}
-                </div>
+                      </span>
+                    );
+                  })
+                ) : (
+                  <span className="text-[var(--text-subtle)]">—</span>
+                )}
               </div>
+            </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
-                <span className="text-[var(--text-muted)]">Training Ground</span>
+            <div className="flex flex-wrap items-baseline justify-between gap-2 py-1.5 last:pb-0 text-[12px]">
+              <span className="text-[var(--text-muted)]">Training Ground</span>
+              <span
+                className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold"
+                style={{
+                  color: getClassColor(data.daily_gate.training_class),
+                }}
+              >
                 <span
-                  className="rounded px-2 py-0.5 text-[10.5px] font-semibold"
-                  style={{
-                    color: getClassColor(data.daily_gate.training_class),
-                    backgroundColor: `color-mix(in srgb, ${getClassColor(
-                      data.daily_gate.training_class
-                    )} 15%, transparent)`,
-                  }}
-                >
-                  {formatClassName(data.daily_gate.training_class)}
-                </span>
-              </div>
-            </div>
-          </div>
-        </section>
-
-      {/* Row 2: Featured Support Lineup Strip */}
-      <section className="surface-card rounded-xl overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 sm:px-5 py-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <Users
-              aria-hidden="true"
-              className="h-3.5 w-3.5 shrink-0"
-              style={{ color: FGO_ACCENT }}
-            />
-            <h3 className="text-[13px] font-medium text-[var(--text-primary)] truncate">
-              {firstDeck
-                ? `Featured Support Lineup · ${firstDeck.label}`
-                : "Featured Support Lineup"}
-            </h3>
-            {firstDeck && (
-              <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-                {firstDeck.servants.length} Servants
-              </span>
-            )}
-          </div>
-
-          {firstDeck ? (
-            <button
-              type="button"
-              onClick={() => onJumpToSupport()}
-              className="btn-press inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            >
-              <span>Inspect Support Setup</span>
-              <ChevronRight aria-hidden="true" className="h-3.5 w-3.5" />
-            </button>
-          ) : null}
-        </div>
-
-        {firstDeck && firstDeck.servants.length > 0 ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-9 divide-y sm:divide-y-0 divide-x divide-[var(--border-hairline)]">
-            {firstDeck.servants.slice(0, 9).map((sv) => {
-              const rPal = getRarityColor(sv.rarity);
-              const svKey = `${firstDeck.key}:${sv.slot_index}:${sv.servant_id}`;
-              return (
-                <button
-                  key={svKey}
-                  type="button"
-                  onClick={() => onJumpToSupport(svKey)}
-                  title={`${sv.name} · ${formatClassName(sv.slot_class)} · Lv. ${sv.level} · NP${sv.np_level} · ${formatSkillLevels(sv.skill_levels)}`}
-                  className="btn-press group flex flex-col items-center gap-1.5 p-2.5 text-center transition-colors hover:bg-[var(--bg-hover)]/65"
-                >
-                  <div className="relative h-12 w-12 overflow-hidden rounded-lg bg-[#131215] ring-1 ring-[var(--border-hairline)]">
-                    <SafeIcon
-                      src={sv.face_url || sv.portrait_url}
-                      alt={sv.name}
-                      fallbackText={sv.name.slice(0, 2)}
-                      fit="cover"
-                      className="h-full w-full transition-transform duration-150 group-hover:scale-105"
-                    />
-                    <span
-                      aria-hidden="true"
-                      className="absolute inset-x-0 bottom-0 h-[2px]"
-                      style={{ backgroundColor: rPal.bright }}
-                    />
-                    <span className="tabular-nums-ui absolute right-0.5 top-0.5 rounded bg-[#131215]/88 px-1 text-[9px] font-semibold text-[#ece7df]">
-                      NP{sv.np_level}
-                    </span>
-                  </div>
-                  <div className="w-full min-w-0 space-y-0.5">
-                    <div className="text-[10px] text-[var(--text-subtle)] truncate">
-                      {formatClassName(sv.slot_class)}
-                    </div>
-                    <div className="text-[11px] font-medium text-[var(--text-primary)] truncate">
-                      {sv.name}
-                    </div>
-                    <div className="tabular-nums-ui text-[10px] text-[var(--text-muted)]">
-                      Lv.{sv.level} · {formatSkillLevels(sv.skill_levels)}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 bg-[var(--bg-recessed)]/45">
-            <div className="min-w-0">
-              <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
-                No Rayshift Support Decks synced yet
-              </div>
-              <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-                {data.account.region === "NA" || data.account.region === "JP"
-                  ? "Look up your Friend Code once on Rayshift.io so your public Support Setup is indexed, then click Refresh."
-                  : `Rayshift public support indexing covers NA and JP servers. You can still browse live ${data.account.region} events, missions, and the Servant Index here.`}
-              </p>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => openProfileExternal("https://rayshift.io/lookup")}
-                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-              >
-                <span>Index on Rayshift.io</span>
-                <ExternalLink aria-hidden="true" className="h-3 w-3" />
-              </button>
-              <button
-                type="button"
-                disabled={syncing}
-                onClick={() => onRefresh(true)}
-                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
-              >
-                <RefreshCw
                   aria-hidden="true"
-                  className={cn("h-3 w-3", syncing ? "animate-spin" : "")}
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: getClassColor(
+                      data.daily_gate.training_class
+                    ),
+                  }}
                 />
-                <span>Refresh</span>
-              </button>
+                <span>{formatClassName(data.daily_gate.training_class)}</span>
+              </span>
             </div>
           </div>
-        )}
+        </div>
       </section>
 
-      {/* Row 3: Live Events & Weekly Missions Quick Glance */}
-      <section className="surface-card rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
+      {/* BAND 3 — Live Events & Weekly Master Missions Quick Glance */}
+      <section className="surface-card rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
         {/* Left: Live Events & Campaigns */}
         <div className="lg:col-span-7 flex flex-col">
           <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 sm:px-5 py-3">
@@ -2171,43 +4400,40 @@ function SummaryTab({
 
           {topEvents.length > 0 ? (
             <div className="divide-y divide-[var(--border-hairline)]">
-              {topEvents.map((ev) => {
-                const cd = formatEventCountdown(ev.ended_at, nowMs);
-                return (
-                  <div
-                    key={ev.id}
-                    className="px-4 sm:px-5 py-3"
-                  >
-                    <EventBannerRibbon
-                      bannerUrl={ev.banner_url}
-                      name={ev.name}
-                      compact
-                      onOpenLightbox={onOpenLightbox}
-                    />
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="min-w-0 flex-1">
-                        <button
-                          type="button"
-                          onClick={() => openProfileExternal(ev.atlas_url)}
-                          className="text-left text-[12.5px] font-medium text-[var(--text-primary)] hover:underline underline-offset-2 truncate block max-w-full"
-                        >
-                          {ev.name}
-                        </button>
-                        <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                          <span>{ev.category || ev.event_type || "Event"}</span>
-                          {formatUnixShortDate(ev.ended_at) && (
-                            <>
-                              <span className="text-[var(--text-subtle)]">·</span>
-                              <span>Ends {formatUnixShortDate(ev.ended_at)}</span>
-                            </>
-                          )}
-                        </div>
+              {topEvents.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="px-4 sm:px-5 py-3"
+                >
+                  <EventBannerRibbon
+                    bannerUrl={ev.banner_url}
+                    name={ev.name}
+                    compact
+                    onOpenLightbox={onOpenLightbox}
+                  />
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => openProfileExternal(ev.atlas_url)}
+                        className="text-left text-[12.5px] font-medium text-[var(--text-primary)] hover:underline underline-offset-2 truncate block max-w-full"
+                      >
+                        {ev.name}
+                      </button>
+                      <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                        <span>{ev.category || ev.event_type || "Event"}</span>
+                        {formatUnixShortDate(ev.ended_at) && (
+                          <>
+                            <span className="text-[var(--text-subtle)]">·</span>
+                            <span>Ends {formatUnixShortDate(ev.ended_at)}</span>
+                          </>
+                        )}
                       </div>
-                      <EndgameResetPill label={cd.label} tier={cd.tier} />
                     </div>
+                    <LiveFgoEventCountdown endedAt={ev.ended_at} />
                   </div>
-                );
-              })}
+                </div>
+              ))}
             </div>
           ) : (
             <div className="px-5 py-6 text-[12px] text-[var(--text-muted)]">
@@ -2256,7 +4482,7 @@ function SummaryTab({
                             : "var(--text-primary)",
                       }}
                     >
-                      {weeklyDone}
+                      <DossierMetricValue value={weeklyDone} />
                     </span>
                     <span className="text-[12px] text-[var(--text-muted)]">
                       / {weeklyTotal} completed
@@ -2336,8 +4562,7 @@ function SupportSetupTab({
   data,
   activeDeckKey,
   onSelectDeckKey,
-  selectedServantKey,
-  onSelectServantKey,
+  onInspectServant,
   onOpenLightbox,
   onRefresh,
   syncing,
@@ -2345,32 +4570,39 @@ function SupportSetupTab({
   data: FgoProfile;
   activeDeckKey: string;
   onSelectDeckKey: (key: string) => void;
-  selectedServantKey: string | null;
-  onSelectServantKey: (key: string | null) => void;
+  onInspectServant: (deckKey: string, servantIndex: number) => void;
   onOpenLightbox: (state: LightboxState) => void;
   onRefresh: (force?: boolean) => void;
   syncing: boolean;
 }) {
+  const { showDitherTextures, enableAnimations } = useVisualPrefs();
   const activeDeck =
     data.decks.find((d) => d.key === activeDeckKey) ?? data.decks[0] ?? null;
 
-  const selectedServant = useMemo(() => {
-    if (!activeDeck || !selectedServantKey) return null;
-    return (
-      activeDeck.servants.find(
-        (sv) =>
-          `${activeDeck.key}:${sv.slot_index}:${sv.servant_id}` ===
-          selectedServantKey
-      ) ?? null
-    );
-  }, [activeDeck, selectedServantKey]);
+  const deckInvestment = useMemo(
+    () => (activeDeck ? computeDeckInvestment(activeDeck.servants) : null),
+    [activeDeck]
+  );
+
+  const deckOptions = useMemo<readonly SegmentedOption<string>[]>(
+    () =>
+      data.decks.map((d) => ({
+        id: d.key,
+        label: d.label,
+      })),
+    [data.decks]
+  );
 
   if (!activeDeck) {
     return (
-      <section className="surface-card-lifted relative overflow-hidden rounded-xl p-6">
-        <div
-          aria-hidden="true"
-          className="chrome-dither pointer-events-none absolute right-0 top-0 h-28 w-52 max-w-[65%] opacity-[0.30]"
+      <section
+        className={cn(
+          "surface-card-lifted relative overflow-hidden rounded-2xl border-white/[0.06] p-6",
+          showDitherTextures && "surface-dot-grid"
+        )}
+      >
+        <ProfileDitherOverlay
+          className="right-0 top-0 h-28 w-52 max-w-[65%] opacity-[0.30]"
           style={{
             maskImage: CORNER_DITHER_TR_MASK,
             WebkitMaskImage: CORNER_DITHER_TR_MASK,
@@ -2397,18 +4629,21 @@ function SupportSetupTab({
               <span>Open Rayshift Lookup</span>
               <ExternalLink aria-hidden="true" className="h-3 w-3" />
             </button>
-            <button
+            <motion.button
               type="button"
+              whileTap={enableAnimations ? { scale: 0.97 } : undefined}
+              transition={snappySpring}
               disabled={syncing}
               onClick={() => onRefresh(true)}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
+              className="btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
             >
-              <RefreshCw
-                aria-hidden="true"
-                className={cn("h-3 w-3", syncing ? "animate-spin" : "")}
-              />
-              <span>Refresh</span>
-            </button>
+              {syncing ? (
+                <PixelLoader variant="verifying" size={12} />
+              ) : (
+                <RefreshCw aria-hidden="true" className="h-3 w-3" />
+              )}
+              <span>{syncing ? "Syncing…" : "Refresh"}</span>
+            </motion.button>
           </div>
         </div>
       </section>
@@ -2417,49 +4652,19 @@ function SupportSetupTab({
 
   return (
     <div className="space-y-4">
-      {/* Deck Selector & Rayshift Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {data.decks.map((deck) => {
-            const active = deck.key === activeDeck.key;
-            return (
-              <button
-                key={deck.key}
-                type="button"
-                aria-pressed={active}
-                onClick={() => {
-                  onSelectDeckKey(deck.key);
-                  onSelectServantKey(null);
-                }}
-                style={
-                  active
-                    ? {
-                        color: FGO_ACCENT,
-                        backgroundColor:
-                          "color-mix(in srgb, var(--fgo-accent, #86a0d4) 15%, transparent)",
-                        boxShadow:
-                          "inset 0 0 0 1px color-mix(in srgb, var(--fgo-accent, #86a0d4) 32%, transparent)",
-                      }
-                    : undefined
-                }
-                className={cn(
-                  "btn-press inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium transition-colors",
-                  active
-                    ? ""
-                    : "border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                )}
-              >
-                <Layers aria-hidden="true" className="h-3 w-3 opacity-80" />
-                <span>{deck.label}</span>
-                <span className="tabular-nums-ui text-[10.5px] opacity-75">
-                  ({deck.servants.length})
-                </span>
-              </button>
-            );
-          })}
+      {/* Single-Row Deck Switcher & Quiet Rayshift Actions */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <SegmentedControl
+            value={activeDeck.key}
+            options={deckOptions}
+            onChange={(key) => onSelectDeckKey(key)}
+            variant="subtle"
+            size="sm"
+          />
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex shrink-0 items-center gap-1">
           {activeDeck.image_url && (
             <button
               type="button"
@@ -2469,7 +4674,7 @@ function SupportSetupTab({
                   label: `${data.account.master_name || "Chaldea"} — ${activeDeck.label}`,
                 })
               }
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11.5px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <Image aria-hidden="true" className="h-3.5 w-3.5" />
               <span>View Deck Card</span>
@@ -2482,20 +4687,22 @@ function SupportSetupTab({
                 data.account.rayshift_url || "https://rayshift.io/lookup"
               )
             }
-            className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            className="btn-press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
-            <span>Open on Rayshift</span>
-            <ExternalLink aria-hidden="true" className="h-3 w-3" />
+            <span>Rayshift</span>
+            <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
           </button>
         </div>
       </div>
 
-      {/* 5-column Servant Portrait Gallery */}
+      {/* Compact Borderless Deck Investment Summary */}
+      {deckInvestment && <DeckInvestmentRail investment={deckInvestment} />}
+
+      {/* 5-column Servant Portrait Gallery — opens full-bleed Saint Graph Build Studio */}
       {activeDeck.servants.length > 0 ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          {activeDeck.servants.map((sv) => {
-            const svKey = `${activeDeck.key}:${sv.slot_index}:${sv.servant_id}`;
-            const isSelected = selectedServantKey === svKey;
+          {activeDeck.servants.map((sv, idx) => {
+            const svKey = getSupportServantKey(activeDeck.key, sv);
             const rarityPal = getRarityColor(sv.rarity);
             const classColor = getClassColor(sv.class_name);
 
@@ -2503,9 +4710,8 @@ function SupportSetupTab({
               <button
                 key={svKey}
                 type="button"
-                aria-pressed={isSelected}
-                onClick={() => onSelectServantKey(isSelected ? null : svKey)}
-                style={getInteractiveCardStyle(rarityPal.cssVar, isSelected, {
+                onClick={() => onInspectServant(activeDeck.key, idx)}
+                style={getInteractiveCardStyle(rarityPal.cssVar, false, {
                   topTint: true,
                 })}
                 className="surface-card btn-press group relative flex flex-col overflow-hidden rounded-xl text-left"
@@ -2517,17 +4723,6 @@ function SupportSetupTab({
                     background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${rarityPal.bright} 18%, transparent), #131215 76%)`,
                   }}
                 >
-                  <div
-                    aria-hidden="true"
-                    className="chrome-dither pointer-events-none absolute inset-0 opacity-30"
-                    style={{ backgroundPosition: getDitherOffset(sv.name) }}
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px]"
-                    style={{ backgroundColor: rarityPal.bright }}
-                  />
-
                   <PortraitFrame
                     src={sv.portrait_url || sv.face_url}
                     fallbackSrc={sv.face_url}
@@ -2540,7 +4735,7 @@ function SupportSetupTab({
                     className="h-full w-full !bg-transparent"
                   />
 
-                  {/* Corner Badges: Slot Class (top-left) & Inspecting / NP (top-right) */}
+                  {/* Corner Badges: Slot Class (top-left) & NP (top-right) */}
                   <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1">
                     <span
                       className="rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10 truncate max-w-[65%]"
@@ -2549,26 +4744,14 @@ function SupportSetupTab({
                       {formatClassName(sv.slot_class || sv.class_name)}
                     </span>
 
-                    {isSelected ? (
-                      <span
-                        className="rounded-[5px] px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/15"
-                        style={{
-                          color: "#131215",
-                          backgroundColor: rarityPal.bright,
-                        }}
-                      >
-                        Inspecting
-                      </span>
-                    ) : (
-                      <span
-                        className="tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10"
-                        style={{
-                          color: sv.np_level >= 5 ? FGO_GOLD_HEX : "#ece7df",
-                        }}
-                      >
-                        NP{sv.np_level}
-                      </span>
-                    )}
+                    <span
+                      className="tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10"
+                      style={{
+                        color: sv.np_level >= 5 ? FGO_GOLD_HEX : "#ece7df",
+                      }}
+                    >
+                      NP{sv.np_level}
+                    </span>
                   </div>
                 </div>
 
@@ -2577,10 +4760,10 @@ function SupportSetupTab({
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-1.5 min-w-0">
                       <span
-                        title={sv.name}
+                        title={sanitizeFgoName(sv.name)}
                         className="text-[12px] font-semibold leading-tight text-[var(--text-primary)] truncate"
                       >
-                        {sv.name}
+                        {sanitizeFgoName(sv.name)}
                       </span>
                       <span className="tabular-nums-ui shrink-0 text-[10.5px] font-medium text-[var(--text-secondary)]">
                         Lv. {sv.level}
@@ -2595,7 +4778,7 @@ function SupportSetupTab({
                         {sv.rarity}★
                       </span>
                       <span className="text-[var(--text-muted)]">
-                        {formatSkillLevels(sv.skill_levels)}
+                        {formatSkillLevelsCompact(sv.skill_levels)}
                       </span>
                     </div>
                   </div>
@@ -2611,10 +4794,10 @@ function SupportSetupTab({
                         className="h-4.5 w-4.5 shrink-0 rounded-sm"
                       />
                       <span
-                        title={sv.ce.name}
+                        title={sanitizeFgoName(sv.ce.name)}
                         className="text-[10.5px] text-[var(--text-muted)] truncate flex-1"
                       >
-                        {sv.ce.name}
+                        {sanitizeFgoName(sv.ce.name)}
                       </span>
                       {sv.ce.mlb && (
                         <span
@@ -2644,15 +4827,6 @@ function SupportSetupTab({
           This deck currently has no Servants assigned.
         </div>
       )}
-
-      {/* Rich Chaldea Servant Inspector */}
-      {selectedServant && (
-        <SupportServantInspector
-          servant={selectedServant}
-          onClose={() => onSelectServantKey(null)}
-          onOpenLightbox={onOpenLightbox}
-        />
-      )}
     </div>
   );
 }
@@ -2680,6 +4854,7 @@ function MissionChecklistGroup({
   collapsible?: boolean;
   defaultExpanded?: boolean;
 }) {
+  const { enableAnimations } = useVisualPrefs();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const total = group.missions.length;
   const completed = group.missions.filter((m) =>
@@ -2692,9 +4867,9 @@ function MissionChecklistGroup({
   return (
     <section
       key={`${storagePrefix}-${group.id}`}
-      className="surface-card rounded-xl overflow-hidden"
+      className="surface-card rounded-xl border-white/[0.06] overflow-hidden"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-[var(--border-hairline)]">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-white/[0.06]">
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
           {collapsible ? (
             <button
@@ -2729,13 +4904,13 @@ function MissionChecklistGroup({
 
           <span
             className={cn(
-              "tabular-nums-ui shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold",
+              "tabular-nums-ui shrink-0 text-[12px] font-semibold",
               allDone
-                ? "bg-[var(--tone-success)]/15 text-[var(--tone-success)]"
-                : "bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                ? "text-[var(--tone-success)]"
+                : "text-[var(--text-secondary)]"
             )}
           >
-            {completed} / {total}
+            <DossierMetricValue value={`${completed} / ${total}`} />
           </span>
         </div>
 
@@ -2757,73 +4932,81 @@ function MissionChecklistGroup({
         </div>
       </div>
 
-      {expanded && (
-        <div>
-          <div className="px-4 py-2 bg-[var(--bg-recessed)]/50">
-            <DotMatrixBar
-              percent={pct}
-              color={allDone ? "var(--tone-success)" : FGO_ACCENT}
-              size="xs"
-              simpleHeightClass="h-1"
-              ariaLabel={`${group.title} progress`}
-            />
-          </div>
+      <AnimatePresence initial={false}>
+        {expanded && (
+          <motion.div
+            key={`mission-group-body-${group.id}`}
+            variants={collapseRevealVariants}
+            initial={enableAnimations ? "initial" : false}
+            animate="animate"
+            exit={enableAnimations ? "exit" : undefined}
+            transition={enableAnimations ? undefined : instantTransition}
+            className="overflow-hidden !mt-0"
+          >
+            <div className="px-4 py-2 bg-[var(--bg-recessed)]/50">
+              <DotMatrixBar
+                percent={pct}
+                color={allDone ? "var(--tone-success)" : FGO_ACCENT}
+                size="xs"
+                simpleHeightClass="h-1"
+                ariaLabel={`${group.title} progress`}
+              />
+            </div>
 
-          <div className="divide-y divide-[var(--border-hairline)]">
-            {group.missions.map((mission) => {
-              const checked = checkedIds.includes(mission.id);
-              return (
-                <button
-                  key={mission.id}
-                  type="button"
-                  role="checkbox"
-                  aria-checked={checked}
-                  onClick={() => onToggleId(mission.id)}
-                  className="btn-press flex w-full items-start gap-3 px-4 sm:px-5 py-2.5 text-left transition-colors hover:bg-[var(--bg-hover)]/45"
-                >
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
-                      checked
-                        ? "border-[var(--tone-success)] bg-[var(--tone-success)]/20 text-[var(--tone-success)]"
-                        : "border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent"
-                    )}
+            <div className="divide-y divide-[var(--border-hairline)]">
+              {group.missions.map((mission) => {
+                const checked = checkedIds.includes(mission.id);
+                return (
+                  <button
+                    key={mission.id}
+                    type="button"
+                    role="checkbox"
+                    aria-checked={checked}
+                    onClick={() => onToggleId(mission.id)}
+                    className="btn-press flex w-full items-start gap-3 px-4 sm:px-5 py-2.5 text-left transition-colors hover:bg-[var(--bg-hover)]/45"
                   >
-                    <Check className="h-3 w-3" />
-                  </span>
-                  <span
-                    className={cn(
-                      "text-[12.5px] leading-relaxed",
-                      checked
-                        ? "line-through text-[var(--text-subtle)]"
-                        : "text-[var(--text-primary)]"
-                    )}
-                  >
-                    {mission.detail}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
+                        checked
+                          ? "border-[var(--tone-success)] bg-[var(--tone-success)]/20 text-[var(--tone-success)]"
+                          : "border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent"
+                      )}
+                    >
+                      <Check className="h-3 w-3" />
+                    </span>
+                    <span
+                      className={cn(
+                        "text-[12.5px] leading-relaxed",
+                        checked
+                          ? "line-through text-[var(--text-subtle)]"
+                          : "text-[var(--text-primary)]"
+                      )}
+                    >
+                      {mission.detail}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </section>
   );
 }
 
 function EventsMissionsTab({
   data,
-  nowMs,
-  elapsedSinceFetch,
+  fetchedAnchorMs,
   weeklyCheckedIds,
   onToggleWeeklyId,
   onSetWeeklyIds,
   onOpenLightbox,
 }: {
   data: FgoProfile;
-  nowMs: number;
-  elapsedSinceFetch: number;
+  fetchedAnchorMs: number;
   weeklyCheckedIds: number[];
   onToggleWeeklyId: (id: number) => void;
   onSetWeeklyIds: (ids: number[]) => void;
@@ -2890,7 +5073,6 @@ function EventsMissionsTab({
       {items.length > 0 ? (
         <div className="divide-y divide-[var(--border-hairline)]">
           {items.map((ev) => {
-            const cd = formatEventCountdown(ev.ended_at, nowMs);
             const startLabel = formatUnixShortDate(ev.started_at);
             const endLabel = formatUnixShortDate(ev.ended_at);
             return (
@@ -2905,26 +5087,29 @@ function EventsMissionsTab({
                 />
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[13px] font-medium text-[var(--text-primary)]">
-                        {ev.name}
-                      </span>
-                      {ev.category && (
-                        <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)]">
-                          {ev.category}
-                        </span>
-                      )}
+                    <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                      {ev.name}
                     </div>
-                    {(startLabel || endLabel) && (
-                      <div className="tabular-nums-ui text-[11px] text-[var(--text-muted)]">
-                        {startLabel ? `${startLabel} – ` : "Ends "}
-                        {endLabel || "TBD"}
+                    {(ev.category || startLabel || endLabel) && (
+                      <div className="tabular-nums-ui flex flex-wrap items-center gap-y-0.5 text-[11px] text-[var(--text-muted)]">
+                        {ev.category && <span>{ev.category}</span>}
+                        {ev.category && (startLabel || endLabel) && (
+                          <span aria-hidden="true" className="mx-1.5 text-[var(--text-subtle)]/70">
+                            ·
+                          </span>
+                        )}
+                        {(startLabel || endLabel) && (
+                          <span>
+                            {startLabel ? `${startLabel} – ` : "Ends "}
+                            {endLabel || "TBD"}
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    <EndgameResetPill label={cd.label} tier={cd.tier} />
+                    <LiveFgoEventCountdown endedAt={ev.ended_at} />
                     {ev.atlas_url && (
                       <button
                         type="button"
@@ -3049,39 +5234,31 @@ function EventsMissionsTab({
                 />
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[13px] font-medium text-[var(--text-primary)]">
-                        {ev.name}
-                      </span>
-                      {ev.category && (
-                        <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)]">
-                          {ev.category}
-                        </span>
-                      )}
+                    <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                      {ev.name}
                     </div>
-                    {formatUnixShortDate(ev.started_at) && (
-                      <div className="tabular-nums-ui text-[11px] text-[var(--text-muted)]">
-                        Opens {formatUnixShortDate(ev.started_at)}
+                    {(ev.category || formatUnixShortDate(ev.started_at)) && (
+                      <div className="tabular-nums-ui flex flex-wrap items-center gap-y-0.5 text-[11px] text-[var(--text-muted)]">
+                        {ev.category && <span>{ev.category}</span>}
+                        {ev.category && formatUnixShortDate(ev.started_at) && (
+                          <span aria-hidden="true" className="mx-1.5 text-[var(--text-subtle)]/70">
+                            ·
+                          </span>
+                        )}
+                        {formatUnixShortDate(ev.started_at) && (
+                          <span>Opens {formatUnixShortDate(ev.started_at)}</span>
+                        )}
                       </div>
                     )}
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    <span
-                      className="tabular-nums-ui rounded-md px-2 py-0.5 text-[10.5px] font-medium"
-                      style={{
-                        color: FGO_EXTRA,
-                        backgroundColor:
-                          "color-mix(in srgb, var(--fgo-extra, #a696d6) 14%, transparent)",
-                      }}
-                    >
-                      {formatStartsIn(
-                        ev.started_at,
-                        ev.starts_in_secs,
-                        elapsedSinceFetch,
-                        nowMs
-                      )}
-                    </span>
+                    <LiveFgoEventCountdown
+                      variant="upcoming"
+                      startedAt={ev.started_at}
+                      startsInSecs={ev.starts_in_secs}
+                      fetchedAnchorMs={fetchedAnchorMs}
+                    />
                     {ev.atlas_url && (
                       <button
                         type="button"
@@ -3107,58 +5284,274 @@ function EventsMissionsTab({
    8. TAB 4 — SERVANT INDEX (ATLAS ACADEMY)
 =========================== */
 
+function getServantCharaGraphUrl(
+  entry: FgoServantIndexEntry,
+  profileRegion: string
+): string {
+  const face = entry.face_url ?? "";
+  let atlasRegion: "NA" | "JP";
+  if (/\/JP\//i.test(face)) {
+    atlasRegion = "JP";
+  } else if (/\/NA\//i.test(face)) {
+    atlasRegion = "NA";
+  } else {
+    atlasRegion = normalizeRegion(profileRegion) === "NA" ? "NA" : "JP";
+  }
+  return `https://static.atlasacademy.io/${atlasRegion}/CharaGraph/${entry.id}/${entry.id}a@1.png`;
+}
+
+interface IndexedFgoServant {
+  entry: FgoServantIndexEntry;
+  cleanName: string;
+  searchHaystack: string;
+  classLabel: string;
+  normClass: string;
+  isExtra: boolean;
+  colStr: string;
+  idStr: string;
+}
+
+const ServantIndexPortraitCard = memo(function ServantIndexPortraitCard({
+  entry,
+  cleanName,
+  classLabel,
+  region,
+  index,
+  isSelected,
+  enableAnimations,
+  onSelectIndex,
+}: {
+  entry: FgoServantIndexEntry;
+  cleanName: string;
+  classLabel: string;
+  region: string;
+  index: number;
+  isSelected: boolean;
+  enableAnimations: boolean;
+  onSelectIndex: (index: number) => void;
+}) {
+  const primarySrc = getServantCharaGraphUrl(entry, region);
+  const fallbackSrc = entry.face_url || null;
+  const [failedPrimary, setFailedPrimary] = useState<string | null>(null);
+  const [failedFallback, setFailedFallback] = useState<string | null>(null);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+
+  const usingFallback = Boolean(
+    failedPrimary === primarySrc && fallbackSrc && failedFallback !== fallbackSrc
+  );
+  const activeSrc =
+    failedPrimary !== primarySrc
+      ? primarySrc
+      : fallbackSrc && failedFallback !== fallbackSrc
+      ? fallbackSrc
+      : null;
+
+  useLayoutEffect(() => {
+    const el = imgRef.current;
+    if (el && activeSrc && el.complete && el.naturalWidth > 0) {
+      setLoadedSrc(activeSrc);
+    }
+  }, [activeSrc]);
+
+  const isLoaded = activeSrc !== null && loadedSrc === activeSrc;
+  const rPal = getRarityColor(entry.rarity);
+  const cColor = getClassColor(entry.class_name);
+  const initials = cleanName
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w.charAt(0).toUpperCase())
+    .join("");
+
+  const handleImgError = () => {
+    if (activeSrc === primarySrc) {
+      setFailedPrimary(primarySrc);
+    } else if (activeSrc === fallbackSrc) {
+      setFailedFallback(fallbackSrc);
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      aria-pressed={isSelected}
+      title={`${cleanName} — ${classLabel} (No. ${entry.collection_no})`}
+      onClick={() => onSelectIndex(index)}
+      style={getInteractiveCardStyle(rPal.cssVar, isSelected)}
+      className="surface-card btn-press group relative flex flex-col overflow-hidden rounded-xl text-left"
+    >
+      {/* Vertical Saint Graph Artwork Bay */}
+      <div
+        className="relative aspect-[5/7] w-full overflow-hidden bg-[#131215]"
+        style={{
+          background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${rPal.bright} 16%, transparent), #131215 76%)`,
+        }}
+      >
+        {activeSrc ? (
+          <img
+            ref={imgRef}
+            src={activeSrc}
+            alt={cleanName}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            onLoad={() => setLoadedSrc(activeSrc)}
+            onError={handleImgError}
+            className={cn(
+              "h-full w-full object-cover",
+              usingFallback ? "object-center" : "object-top",
+              enableAnimations && "img-fade-in portrait-hover-scale",
+              enableAnimations
+                ? isLoaded
+                  ? "opacity-100"
+                  : "opacity-0"
+                : "opacity-100"
+            )}
+          />
+        ) : (
+          <div
+            className="flex h-full w-full items-center justify-center text-[15px] font-semibold tracking-tight"
+            style={{ color: rPal.bright }}
+          >
+            {initials || "?"}
+          </div>
+        )}
+
+        {/* Quiet Top Readability Feather */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-11 bg-gradient-to-b from-[#131215]/70 via-[#131215]/25 to-transparent"
+        />
+
+        {/* Quiet Top-Left Collection No. & Top-Right Rarity / Inspecting */}
+        <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1">
+          <span className="tabular-nums-ui text-[10px] font-medium leading-none text-[#ece7df]/85 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
+            No. {entry.collection_no}
+          </span>
+          {isSelected ? (
+            <span
+              className="rounded-[5px] px-1.5 py-0.5 text-[9.5px] font-semibold leading-none"
+              style={{
+                color: "#131215",
+                backgroundColor: rPal.bright,
+              }}
+            >
+              Inspecting
+            </span>
+          ) : (
+            <span
+              className="tabular-nums-ui text-[10.5px] font-semibold leading-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
+              style={{ color: rPal.bright }}
+            >
+              {entry.rarity}★
+            </span>
+          )}
+        </div>
+
+        {/* Clean Bottom Gradient Vignette */}
+        <div
+          aria-hidden="true"
+          className={cn(
+            "pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[46%] bg-gradient-to-t to-transparent",
+            isSelected
+              ? "from-[var(--bg-elevated)] via-[var(--bg-elevated)]/45"
+              : "from-[var(--bg-surface)] via-[var(--bg-surface)]/45"
+          )}
+        />
+
+        {/* Servant Name & Class anchored in the Vignette */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-2.5 pb-1.5 pt-6">
+          <div className="text-[12.5px] font-semibold leading-tight text-[var(--text-primary)] truncate">
+            {cleanName}
+          </div>
+          <div
+            className="mt-0.5 text-[10.5px] font-medium leading-tight truncate"
+            style={{ color: cColor }}
+          >
+            {classLabel}
+          </div>
+        </div>
+      </div>
+
+      {/* Subtle Borderless ATK / HP Footer Metadata */}
+      <div className="tabular-nums-ui mt-auto flex items-center justify-between gap-2 px-2.5 pb-2 pt-1 text-[10.5px] text-[var(--text-muted)]">
+        <span className="truncate">
+          <span className="text-[var(--text-subtle)]">ATK </span>
+          {entry.atk_max.toLocaleString()}
+        </span>
+        <span className="shrink-0">
+          <span className="text-[var(--text-subtle)]">HP </span>
+          {entry.hp_max.toLocaleString()}
+        </span>
+      </div>
+    </button>
+  );
+});
+
 function ServantIndexTab({
   region,
   totalInRegion,
-  onOpenLightbox,
+  filterState,
+  onChangeFilterState,
+  onInspectCompendium,
 }: {
   region: string;
   totalInRegion: number;
-  onOpenLightbox: (state: LightboxState) => void;
+  filterState: ServantIndexFilterState;
+  onChangeFilterState: (
+    updater:
+      | ServantIndexFilterState
+      | ((prev: ServantIndexFilterState) => ServantIndexFilterState)
+  ) => void;
+  onInspectCompendium: (
+    results: FgoServantIndexEntry[],
+    index: number
+  ) => void;
 }) {
-  const [query, setQuery] = useState("");
-  const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [classFilter, setClassFilter] =
-    useState<(typeof FGO_CLASS_FILTERS)[number]>("All");
-  const [rarityFilter, setRarityFilter] = useState<number | null>(null);
+  const { enableAnimations } = useVisualPrefs();
+  const {
+    query,
+    selectedRarities,
+    selectedClasses,
+    sortBy,
+    viewMode,
+    indexPage,
+  } = filterState;
 
-  const [results, setResults] = useState<FgoServantIndexEntry[]>([]);
-  const [searching, setSearching] = useState(false);
+  const [catalog, setCatalog] = useState<FgoServantIndexEntry[]>(
+    () => fgoServantIndexCache.get(region) ?? []
+  );
+  const [searching, setSearching] = useState(
+    () => !fgoServantIndexCache.has(region)
+  );
   const [searchError, setSearchError] = useState<string | null>(null);
-
-  const [selectedCollectionNo, setSelectedCollectionNo] = useState<
-    number | null
-  >(null);
-  const [dossier, setDossier] = useState<FgoServantDossier | null>(null);
-  const [loadingDossier, setLoadingDossier] = useState(false);
-  const [dossierError, setDossierError] = useState<string | null>(null);
-
   const searchReqIdRef = useRef(0);
-  const detailReqIdRef = useRef(0);
-  const dossierAnchorRef = useRef<HTMLDivElement | null>(null);
 
-  // Debounce search input
+  // Load full regional Atlas Academy Servant catalog once & cache in-memory for instant filtering/sorting
   useEffect(() => {
-    const t = window.setTimeout(() => {
-      setDebouncedQuery(query.trim());
-    }, 240);
-    return () => window.clearTimeout(t);
-  }, [query]);
+    const cached = fgoServantIndexCache.get(region);
+    if (cached) {
+      setCatalog(cached);
+      setSearching(false);
+      setSearchError(null);
+      return;
+    }
 
-  // Execute live Atlas Academy Servant search
-  useEffect(() => {
     const reqId = ++searchReqIdRef.current;
     let active = true;
     setSearching(true);
     setSearchError(null);
 
-    const apiClass = classFilter === "All" ? undefined : classFilter;
-    const apiRarity = rarityFilter ?? undefined;
-
-    searchFgoServants(debouncedQuery, apiClass, apiRarity, region)
+    searchFgoServants("", undefined, undefined, region)
       .then((list) => {
         if (!active || reqId !== searchReqIdRef.current) return;
-        setResults(list);
+        const deduped = new Map<number, FgoServantIndexEntry>();
+        for (const sv of list) {
+          if (!deduped.has(sv.id)) deduped.set(sv.id, sv);
+        }
+        const entries = Array.from(deduped.values());
+        fgoServantIndexCache.set(region, entries);
+        setCatalog(entries);
       })
       .catch((err) => {
         if (!active || reqId !== searchReqIdRef.current) return;
@@ -3175,287 +5568,413 @@ function ServantIndexTab({
     return () => {
       active = false;
     };
-  }, [debouncedQuery, classFilter, rarityFilter, region]);
+  }, [region]);
 
-  const handleInspectServant = useCallback(
-    async (entry: FgoServantIndexEntry) => {
-      if (selectedCollectionNo === entry.collection_no && dossier) {
-        setSelectedCollectionNo(null);
-        setDossier(null);
-        setDossierError(null);
-        return;
-      }
-
-      const reqId = ++detailReqIdRef.current;
-      setSelectedCollectionNo(entry.collection_no);
-      setLoadingDossier(true);
-      setDossierError(null);
-
-      window.requestAnimationFrame(() => {
-        dossierAnchorRef.current?.scrollIntoView({
-          behavior: "smooth",
-          block: "nearest",
-        });
-      });
-
-      try {
-        const detail = await fetchFgoServantDetail(entry.collection_no, region);
-        if (reqId !== detailReqIdRef.current) return;
-        setDossier(detail);
-      } catch (err) {
-        if (reqId !== detailReqIdRef.current) return;
-        setDossier(null);
-        setDossierError(
-          formatErrorMessage(
-            err,
-            `Could not load Servant dossier for ${entry.name}.`
-          )
-        );
-      } finally {
-        if (reqId === detailReqIdRef.current) {
-          setLoadingDossier(false);
-        }
-      }
-    },
-    [dossier, region, selectedCollectionNo]
+  // Precompute normalized search & display metadata once per catalog load
+  const indexedCatalog = useMemo<IndexedFgoServant[]>(
+    () =>
+      catalog.map((entry) => {
+        const cleanName = sanitizeFgoName(entry.name);
+        const classLabel = formatClassName(entry.class_name);
+        const normClass = entry.class_name.trim().toLowerCase();
+        const isExtra = !FGO_STANDARD_CLASS_SET.has(normClass);
+        const colStr = String(entry.collection_no);
+        const idStr = String(entry.id);
+        const searchHaystack = `${entry.name}\n${cleanName}\n${classLabel}\n${normClass}`.toLowerCase();
+        return {
+          entry,
+          cleanName,
+          searchHaystack,
+          classLabel,
+          normClass,
+          isExtra,
+          colStr,
+          idStr,
+        };
+      }),
+    [catalog]
   );
 
+  // Defer search input filtering so typing stays 60fps across all 475+ Servants
+  const deferredQuery = useDeferredValue(query);
+
+  // Expand selected rarity buckets to concrete FGO star counts
+  const selectedRaritySet = useMemo(() => {
+    const set = new Set<number>();
+    if (selectedRarities.length === 0) return set;
+    for (const id of selectedRarities) {
+      const bucket = FGO_INDEX_RARITIES.find((r) => r.id === id);
+      if (bucket) {
+        for (const n of bucket.rarities) set.add(n);
+      }
+    }
+    return set;
+  }, [selectedRarities]);
+
+  const selectedClassTargets = useMemo(
+    () => ({
+      hasExtra: selectedClasses.includes("Extra"),
+      standardSet: new Set(
+        selectedClasses
+          .filter((cls) => cls !== "Extra")
+          .map((cls) => cls.toLowerCase())
+      ),
+    }),
+    [selectedClasses]
+  );
+
+  // Instant jank-free client-side filtering & sorting across precomputed 475+ Atlas Academy Servants
+  const results = useMemo(() => {
+    const q = deferredQuery.trim().toLowerCase();
+    const numericQuery = q.replace(/^#/, "");
+    const hasRarityFilter = selectedRaritySet.size > 0;
+    const hasClassFilter = selectedClasses.length > 0;
+
+    const filtered = indexedCatalog.filter((item) => {
+      if (hasRarityFilter && !selectedRaritySet.has(item.entry.rarity)) {
+        return false;
+      }
+      if (hasClassFilter) {
+        const matches =
+          (selectedClassTargets.hasExtra && item.isExtra) ||
+          selectedClassTargets.standardSet.has(item.normClass);
+        if (!matches) return false;
+      }
+      if (q) {
+        if (
+          !item.searchHaystack.includes(q) &&
+          item.colStr !== numericQuery &&
+          !item.colStr.includes(numericQuery) &&
+          item.idStr !== numericQuery
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    return [...filtered].sort((a, b) => {
+      switch (sortBy) {
+        case "collection":
+          return a.entry.collection_no - b.entry.collection_no;
+        case "atk":
+          if (b.entry.atk_max !== a.entry.atk_max) {
+            return b.entry.atk_max - a.entry.atk_max;
+          }
+          return b.entry.rarity - a.entry.rarity;
+        case "hp":
+          if (b.entry.hp_max !== a.entry.hp_max) {
+            return b.entry.hp_max - a.entry.hp_max;
+          }
+          return b.entry.rarity - a.entry.rarity;
+        case "name":
+          return a.cleanName.localeCompare(b.cleanName);
+        case "rarity":
+        default:
+          if (b.entry.rarity !== a.entry.rarity) {
+            return b.entry.rarity - a.entry.rarity;
+          }
+          return b.entry.collection_no - a.entry.collection_no;
+      }
+    });
+  }, [
+    indexedCatalog,
+    deferredQuery,
+    selectedRaritySet,
+    selectedClasses.length,
+    selectedClassTargets,
+    sortBy,
+  ]);
+
+  const resultEntries = useMemo(
+    () => results.map((item) => item.entry),
+    [results]
+  );
+
+  const handleSelectResultIndex = useCallback(
+    (resultIndex: number) => {
+      onInspectCompendium(resultEntries, resultIndex);
+    },
+    [onInspectCompendium, resultEntries]
+  );
+
+  const setQuery = useCallback(
+    (next: string) =>
+      onChangeFilterState((prev) => ({ ...prev, query: next, indexPage: 0 })),
+    [onChangeFilterState]
+  );
+
+  const toggleRarity = useCallback(
+    (id: string) =>
+      onChangeFilterState((prev) => ({
+        ...prev,
+        selectedRarities: prev.selectedRarities.includes(id)
+          ? prev.selectedRarities.filter((item) => item !== id)
+          : [...prev.selectedRarities, id],
+        indexPage: 0,
+      })),
+    [onChangeFilterState]
+  );
+
+  const toggleClass = useCallback(
+    (id: string) =>
+      onChangeFilterState((prev) => ({
+        ...prev,
+        selectedClasses: prev.selectedClasses.includes(id)
+          ? prev.selectedClasses.filter((item) => item !== id)
+          : [...prev.selectedClasses, id],
+        indexPage: 0,
+      })),
+    [onChangeFilterState]
+  );
+
+  const clearAllFilters = useCallback(() => {
+    onChangeFilterState((prev) => ({
+      ...prev,
+      query: "",
+      selectedRarities: [],
+      selectedClasses: [],
+      indexPage: 0,
+    }));
+  }, [onChangeFilterState]);
+
   const hasFilters =
-    query.trim().length > 0 || classFilter !== "All" || rarityFilter !== null;
+    query.trim().length > 0 ||
+    selectedRarities.length > 0 ||
+    selectedClasses.length > 0;
+
+  const filterGroups = useMemo<RosterFilterGroup[]>(
+    () => [
+      {
+        id: "rarity",
+        label: "Rarity",
+        options: FGO_INDEX_RARITIES.map((r) => ({
+          id: r.id,
+          label: r.label,
+          accent: getRarityColor(r.rarities[0]).cssVar,
+        })),
+        selected: selectedRarities,
+        onToggle: toggleRarity,
+        onClear: () =>
+          onChangeFilterState((prev) => ({
+            ...prev,
+            selectedRarities: [],
+            indexPage: 0,
+          })),
+      },
+      {
+        id: "class",
+        label: "Class",
+        options: FGO_INDEX_CLASSES.map((cls) => ({
+          id: cls,
+          label: cls,
+          accent: cls === "Extra" ? FGO_EXTRA : getClassColor(cls),
+        })),
+        selected: selectedClasses,
+        onToggle: toggleClass,
+        onClear: () =>
+          onChangeFilterState((prev) => ({
+            ...prev,
+            selectedClasses: [],
+            indexPage: 0,
+          })),
+      },
+    ],
+    [
+      selectedRarities,
+      selectedClasses,
+      toggleRarity,
+      toggleClass,
+      onChangeFilterState,
+    ]
+  );
+
+  const indexPageCount = Math.max(
+    1,
+    Math.ceil(results.length / SERVANT_INDEX_PAGE_SIZE)
+  );
+  const safeIndexPage = Math.min(indexPage, indexPageCount - 1);
+  const pageOffset = safeIndexPage * SERVANT_INDEX_PAGE_SIZE;
+  const pagedResults = useMemo(
+    () => results.slice(pageOffset, pageOffset + SERVANT_INDEX_PAGE_SIZE),
+    [results, pageOffset]
+  );
 
   return (
     <div className="space-y-4">
-      {/* Search & Filter Command Bar */}
-      <section className="surface-card rounded-xl overflow-hidden divide-y divide-[var(--border-hairline)]">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="relative flex-1 min-w-[220px] max-w-md">
-            <Search
-              aria-hidden="true"
-              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-subtle)]"
-            />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={`Search ${totalInRegion > 0 ? totalInRegion.toLocaleString() : ""} ${region} Servants by name or ID…`}
-              aria-label="Search Fate/Grand Order Servants"
-              className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-8 pr-8 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] focus:border-[var(--border-strong)]"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery("")}
-                aria-label="Clear search"
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
+      {/* Unified Multi-Select Servant Index Roster Toolbar */}
+      <RosterToolbar
+        search={query}
+        onSearchChange={setQuery}
+        searchPlaceholder={`Search ${totalInRegion > 0 ? totalInRegion.toLocaleString() : ""} ${region} Servants by name, #No., or class…`}
+        sortValue={sortBy}
+        sortOptions={SERVANT_INDEX_SORT_OPTIONS}
+        onSortChange={(val) =>
+          onChangeFilterState((prev) => ({
+            ...prev,
+            sortBy: val as ServantIndexSortKey,
+            indexPage: 0,
+          }))
+        }
+        filterGroups={filterGroups}
+        viewMode={viewMode}
+        viewModeOptions={SERVANT_INDEX_VIEW_OPTIONS}
+        onViewModeChange={(val) =>
+          onChangeFilterState((prev) => ({
+            ...prev,
+            viewMode: val as ServantIndexViewMode,
+          }))
+        }
+        totalCount={
+          catalog.length > 0
+            ? catalog.length
+            : totalInRegion > 0
+            ? totalInRegion
+            : results.length
+        }
+        filteredCount={results.length}
+        itemLabel="servants"
+        hasActiveFilters={hasFilters}
+        onClearAll={clearAllFilters}
+        extraRight={
+          searching ? (
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-subtle)]">
+              <PixelLoader variant="searching" size={12} />
+              <span>Loading index…</span>
+            </span>
+          ) : undefined
+        }
+      />
 
-          {/* Rarity Filter Pills */}
-          <div className="flex flex-wrap items-center gap-1">
-            {FGO_RARITY_FILTERS.map((r) => {
-              const active = rarityFilter === r;
-              const pal = r ? getRarityColor(r) : null;
-              return (
-                <button
-                  key={r ?? "all"}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setRarityFilter(r)}
-                  style={
-                    active && pal
-                      ? {
-                          color: pal.cssVar,
-                          backgroundColor: `color-mix(in srgb, ${pal.cssVar} 16%, transparent)`,
-                        }
-                      : undefined
-                  }
-                  className={cn(
-                    "btn-press tabular-nums-ui rounded-md px-2 py-1 text-[11px] font-medium transition-colors",
-                    active
-                      ? pal
-                        ? ""
-                        : "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                      : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                  )}
-                >
-                  {r === null ? "All ★" : `${r}★`}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Class Filter Pills */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[var(--bg-recessed)]/50">
-          <div className="flex flex-wrap items-center gap-1">
-            {FGO_CLASS_FILTERS.map((cls) => {
-              const active = classFilter === cls;
-              const cColor = cls === "All" ? null : getClassColor(cls);
-              return (
-                <button
-                  key={cls}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setClassFilter(cls)}
-                  style={
-                    active && cColor
-                      ? {
-                          color: cColor,
-                          backgroundColor: `color-mix(in srgb, ${cColor} 16%, transparent)`,
-                        }
-                      : undefined
-                  }
-                  className={cn(
-                    "btn-press rounded-md px-2 py-1 text-[11px] transition-colors",
-                    active
-                      ? cColor
-                        ? "font-medium"
-                        : "bg-[var(--bg-hover)] font-medium text-[var(--text-primary)]"
-                      : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                  )}
-                >
-                  {cls}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex items-center gap-2 text-[11px] text-[var(--text-subtle)] shrink-0">
-            {searching ? (
-              <span className="inline-flex items-center gap-1.5">
-                <Loader2 className="h-3 w-3 animate-spin" />
-                <span>Searching…</span>
-              </span>
-            ) : (
-              <span className="tabular-nums-ui">
-                {results.length.toLocaleString()} shown
-              </span>
-            )}
-            {hasFilters && (
-              <button
-                type="button"
-                onClick={() => {
-                  setQuery("");
-                  setClassFilter("All");
-                  setRarityFilter(null);
-                }}
-                className="btn-press text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline-offset-2 hover:underline"
-              >
-                Reset
-              </button>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {/* Selected Compendium Servant Dossier */}
-      <div ref={dossierAnchorRef} />
-      {loadingDossier && (
-        <section className="surface-card-lifted rounded-xl p-5 flex items-center gap-3 text-[12.5px] text-[var(--text-muted)]">
-          <Loader2
-            className="h-4 w-4 animate-spin shrink-0"
-            style={{ color: FGO_ACCENT }}
-          />
-          <span>Loading full Servant dossier from Atlas Academy…</span>
-        </section>
-      )}
-      {!loadingDossier && dossierError && (
-        <section className="surface-card rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-[12px] text-[var(--tone-error)]">
-          <span>{dossierError}</span>
-          <button
-            type="button"
-            onClick={() => {
-              setDossierError(null);
-              setSelectedCollectionNo(null);
-            }}
-            className="btn-press text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-          >
-            Dismiss
-          </button>
-        </section>
-      )}
-      {!loadingDossier && dossier && (
-        <CompendiumServantDossier
-          dossier={dossier}
-          onClose={() => {
-            setSelectedCollectionNo(null);
-            setDossier(null);
-          }}
-          onOpenLightbox={onOpenLightbox}
-        />
-      )}
-
-      {/* Search Results 5-Column Grid */}
+      {/* Search Results — Vertical Saint Graph Cards or Compact List (Opens Full-Bleed Build Studio) */}
       {searchError ? (
         <section className="surface-card rounded-xl px-5 py-4 text-[12px] text-[var(--tone-error)]">
           {searchError}
         </section>
-      ) : results.length > 0 ? (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
-          {results.map((sv) => {
-            const isSelected = selectedCollectionNo === sv.collection_no;
-            const rPal = getRarityColor(sv.rarity);
-            const cColor = getClassColor(sv.class_name);
+      ) : pagedResults.length > 0 ? (
+        <>
+          {viewMode === "cards" ? (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+              {pagedResults.map((item, idx) => (
+                <ServantIndexPortraitCard
+                  key={`${item.entry.id}-${item.entry.collection_no}`}
+                  entry={item.entry}
+                  cleanName={item.cleanName}
+                  classLabel={item.classLabel}
+                  region={region}
+                  index={pageOffset + idx}
+                  isSelected={false}
+                  enableAnimations={enableAnimations}
+                  onSelectIndex={handleSelectResultIndex}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+              {pagedResults.map((item, idx) => {
+                const sv = item.entry;
+                const rPal = getRarityColor(sv.rarity);
+                const cColor = getClassColor(sv.class_name);
 
-            return (
-              <button
-                key={`${sv.id}-${sv.collection_no}`}
-                type="button"
-                aria-pressed={isSelected}
-                onClick={() => void handleInspectServant(sv)}
-                style={getInteractiveCardStyle(rPal.cssVar, isSelected)}
-                className="surface-card btn-press group flex flex-col overflow-hidden rounded-xl text-left"
-              >
-                <div className="flex items-center gap-2.5 p-2.5">
-                  <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-[#131215] ring-1 ring-[var(--border-hairline)]">
-                    <SafeIcon
-                      src={sv.face_url}
-                      alt={sv.name}
-                      fallbackText={sv.name.slice(0, 2)}
-                      fit="cover"
-                      className="h-full w-full transition-transform duration-150 group-hover:scale-105"
-                    />
-                    <span
-                      aria-hidden="true"
-                      className="absolute inset-x-0 bottom-0 h-[2px]"
-                      style={{ backgroundColor: rPal.bright }}
-                    />
-                  </div>
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div
-                      title={sv.name}
-                      className="text-[12px] font-semibold leading-tight text-[var(--text-primary)] truncate"
-                    >
-                      {sv.name}
+                return (
+                  <button
+                    key={`${sv.id}-${sv.collection_no}`}
+                    type="button"
+                    onClick={() => handleSelectResultIndex(pageOffset + idx)}
+                    style={getInteractiveCardStyle(rPal.cssVar, false)}
+                    className="surface-card btn-press group flex flex-col overflow-hidden rounded-xl text-left"
+                  >
+                    <div className="flex items-center gap-2.5 p-2.5">
+                      <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-[#131215] ring-1 ring-[var(--border-hairline)]">
+                        <SafeIcon
+                          src={sv.face_url}
+                          alt={item.cleanName}
+                          fallbackText={item.cleanName.slice(0, 2)}
+                          fit="cover"
+                          className={cn(
+                            "h-full w-full",
+                            enableAnimations &&
+                              "transition-transform duration-150 group-hover:scale-105"
+                          )}
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div
+                          title={item.cleanName}
+                          className="text-[12px] font-semibold leading-tight text-[var(--text-primary)] truncate"
+                        >
+                          {item.cleanName}
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[10.5px]">
+                          <span
+                            className="tabular-nums-ui font-semibold"
+                            style={{ color: rPal.cssVar }}
+                          >
+                            {sv.rarity}★
+                          </span>
+                          <span className="truncate" style={{ color: cColor }}>
+                            {item.classLabel}
+                          </span>
+                        </div>
+                        <div className="tabular-nums-ui text-[10px] text-[var(--text-subtle)]">
+                          No. {sv.collection_no}
+                        </div>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1.5 text-[10.5px]">
-                      <span
-                        className="tabular-nums-ui font-semibold"
-                        style={{ color: rPal.cssVar }}
-                      >
-                        {sv.rarity}★
-                      </span>
-                      <span className="truncate" style={{ color: cColor }}>
-                        {formatClassName(sv.class_name)}
-                      </span>
-                    </div>
-                    <div className="font-mono-tech text-[10px] text-[var(--text-subtle)]">
-                      No. {sv.collection_no}
-                    </div>
-                  </div>
-                </div>
 
-                <div className="tabular-nums-ui mt-auto flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2.5 py-1.5 text-[10.5px] text-[var(--text-muted)]">
-                  <span>ATK {sv.atk_max.toLocaleString()}</span>
-                  <span>HP {sv.hp_max.toLocaleString()}</span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
+                    <div className="tabular-nums-ui mt-auto flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2.5 py-1.5 text-[10.5px] text-[var(--text-muted)]">
+                      <span>ATK {sv.atk_max.toLocaleString()}</span>
+                      <span>HP {sv.hp_max.toLocaleString()}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {indexPageCount > 1 && (
+            <div className="flex items-center justify-between pt-1 text-[11.5px] text-[var(--text-muted)]">
+              <span className="tabular-nums-ui">
+                Showing {pageOffset + 1}–
+                {Math.min(pageOffset + SERVANT_INDEX_PAGE_SIZE, results.length)}{" "}
+                of {results.length.toLocaleString()}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safeIndexPage === 0}
+                  onClick={() =>
+                    onChangeFilterState((prev) => ({
+                      ...prev,
+                      indexPage: Math.max(0, prev.indexPage - 1),
+                    }))
+                  }
+                  className="btn-press inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[11px] disabled:opacity-40 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                >
+                  <ChevronLeft aria-hidden="true" className="h-3.5 w-3.5" />
+                  <span>Prev</span>
+                </button>
+                <span className="tabular-nums-ui px-1.5 text-[11px]">
+                  {safeIndexPage + 1} / {indexPageCount}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeIndexPage >= indexPageCount - 1}
+                  onClick={() =>
+                    onChangeFilterState((prev) => ({
+                      ...prev,
+                      indexPage: Math.min(indexPageCount - 1, prev.indexPage + 1),
+                    }))
+                  }
+                  className="btn-press inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[11px] disabled:opacity-40 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                >
+                  <span>Next</span>
+                  <ChevronRight aria-hidden="true" className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+        </>
       ) : !searching ? (
         <section className="surface-card rounded-xl px-5 py-7 text-center text-[12.5px] text-[var(--text-muted)]">
           No Servants match your current search filters.
@@ -3477,26 +5996,41 @@ export function FgoProfileView({
   onDisconnect,
   onRefresh,
 }: FgoProfileViewProps) {
+  const { enableAnimations } = useVisualPrefs();
   const [subTab, setSubTab] = useState<FgoSubTab>("summary");
   const tabDirection = useTabDirection(subTab, FGO_TAB_ORDER);
 
   const [editingLink, setEditingLink] = useState(false);
-  const [copiedCode, setCopiedCode] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [failedBannerUrl, setFailedBannerUrl] = useState<string | null>(null);
 
   const [activeDeckKey, setActiveDeckKey] = useState<string>("");
-  const [selectedServantKey, setSelectedServantKey] = useState<string | null>(
-    null
-  );
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+
+  // Full-Bleed Saint Graph Build Studio state (supports both Support Servants & 475+ Compendium Servants)
+  const [studioState, setStudioState] = useState<FgoStudioState | null>(null);
+  const [studioDir, setStudioDir] = useState<1 | -1>(1);
+  const [compendiumDossier, setCompendiumDossier] =
+    useState<FgoServantDossier | null>(null);
+  const [loadingCompendium, setLoadingCompendium] = useState(false);
+  const [compendiumError, setCompendiumError] = useState<string | null>(null);
+  const dossierReqIdRef = useRef(0);
+
+  // Preserved Servant Index filter/pagination state across Build Studio round-trips
+  const [indexFilterState, setIndexFilterState] =
+    useState<ServantIndexFilterState>({
+      query: "",
+      selectedRarities: [],
+      selectedClasses: [],
+      sortBy: "rarity",
+      viewMode: "cards",
+      indexPage: 0,
+    });
 
   const data = profile?.profile ?? null;
   const connected = Boolean(status?.connected || profile?.connected);
 
-  // Live 1-second clock for AP regeneration, server resets, and event countdowns
-  const nowMs = useLiveSecondClock(Boolean(data));
-
-  // Anchor fetch timestamp so relative reset durations tick smoothly
+  // Anchor fetch timestamp so isolated leaf countdown timers tick smoothly without re-rendering root
   const [fetchedAnchorMs, setFetchedAnchorMs] = useState<number>(() =>
     Date.now()
   );
@@ -3504,11 +6038,6 @@ export function FgoProfileView({
     const parsed = profile?.fetched_at ? Date.parse(profile.fetched_at) : NaN;
     setFetchedAnchorMs(Number.isNaN(parsed) ? Date.now() : parsed);
   }, [profile?.fetched_at, data]);
-
-  const elapsedSinceFetch = Math.max(
-    0,
-    Math.floor((nowMs - fetchedAnchorMs) / 1000)
-  );
 
   // Sync active deck key when decks arrive
   useEffect(() => {
@@ -3567,24 +6096,18 @@ export function FgoProfileView({
     [data]
   );
 
-  const handleCopyFriendCode = async (code: string) => {
-    if (!code) return;
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopiedCode(true);
-      toast.success(`Copied Friend Code ${code}`);
-      window.setTimeout(() => setCopiedCode(false), 1600);
-    } catch {
-      toast.error("Could not copy Friend Code");
-    }
-  };
+  const headerBannerUrl =
+    featuredServant?.narrow_url || featuredServant?.portrait_url || null;
+  const showHeaderBanner = Boolean(
+    headerBannerUrl && failedBannerUrl !== headerBannerUrl
+  );
 
   const handleDisconnect = async () => {
     setDisconnecting(true);
     try {
       await onDisconnect();
       setEditingLink(false);
-      setSelectedServantKey(null);
+      setStudioState(null);
     } catch (err) {
       toast.error(formatErrorMessage(err, "Could not disconnect FGO profile."));
     } finally {
@@ -3592,20 +6115,162 @@ export function FgoProfileView({
     }
   };
 
-  const handleJumpToSupport = useCallback(
-    (servantKey?: string) => {
-      if (data?.decks[0]) {
-        setActiveDeckKey(data.decks[0].key);
-      }
-      if (servantKey) {
-        setSelectedServantKey(servantKey);
-      }
-      setSubTab("support");
+  // Open Saint Graph Build Studio for a Support Servant (from Summary Spotlight or Support Setup)
+  const openSupportStudio = useCallback(
+    (deckKey: string, servantIndex: number, returnTab: FgoSubTab) => {
+      setActiveDeckKey(deckKey);
+      setStudioDir(1);
+      setStudioState({
+        mode: "support",
+        deckKey,
+        index: Math.max(0, servantIndex),
+        returnTab,
+      });
     },
-    [data?.decks]
+    []
   );
 
-  const dossierStats = useMemo<DossierStatCell[]>(() => {
+  // Open Saint Graph Build Studio for a Compendium Servant (from 475+ Servant Index)
+  const openCompendiumStudio = useCallback(
+    (list: FgoServantIndexEntry[], index: number) => {
+      if (!list.length) return;
+      const safeIdx = Math.max(0, Math.min(index, list.length - 1));
+      setStudioDir(1);
+      setStudioState({
+        mode: "compendium",
+        list,
+        index: safeIdx,
+        returnTab: "index",
+      });
+    },
+    []
+  );
+
+  const closeStudio = useCallback(() => {
+    setStudioState((prev) => {
+      if (prev) setSubTab(prev.returnTab);
+      return null;
+    });
+  }, []);
+
+  // Fetch full Atlas Academy dossier when viewing a Compendium Servant in Build Studio (cached for instant paging)
+  const activeCompendiumEntry =
+    studioState?.mode === "compendium"
+      ? studioState.list[studioState.index] ?? null
+      : null;
+  const activeRegion = data?.account.region ?? "NA";
+
+  useEffect(() => {
+    if (!activeCompendiumEntry) {
+      setCompendiumDossier(null);
+      setLoadingCompendium(false);
+      setCompendiumError(null);
+      return;
+    }
+
+    const cacheKey = `${activeRegion}:${activeCompendiumEntry.collection_no}`;
+    const cached = fgoServantDossierCache.get(cacheKey);
+    if (cached) {
+      setCompendiumDossier(cached);
+      setLoadingCompendium(false);
+      setCompendiumError(null);
+      return;
+    }
+
+    const reqId = ++dossierReqIdRef.current;
+    let active = true;
+    setCompendiumDossier(null);
+    setLoadingCompendium(true);
+    setCompendiumError(null);
+
+    fetchFgoServantDetail(activeCompendiumEntry.collection_no, activeRegion)
+      .then((detail) => {
+        if (!active || reqId !== dossierReqIdRef.current) return;
+        fgoServantDossierCache.set(cacheKey, detail);
+        setCompendiumDossier(detail);
+      })
+      .catch((err) => {
+        if (!active || reqId !== dossierReqIdRef.current) return;
+        setCompendiumError(
+          formatErrorMessage(
+            err,
+            `Could not load Servant dossier for ${sanitizeFgoName(activeCompendiumEntry.name)}.`
+          )
+        );
+      })
+      .finally(() => {
+        if (active && reqId === dossierReqIdRef.current) {
+          setLoadingCompendium(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [activeCompendiumEntry, activeRegion]);
+
+  // Resolve active Support Servant + deck for Build Studio
+  const studioSupportContext = useMemo(() => {
+    if (!data || studioState?.mode !== "support") return null;
+    const deck =
+      data.decks.find((d) => d.key === studioState.deckKey) ??
+      data.decks[0] ??
+      null;
+    if (!deck || deck.servants.length === 0) return null;
+    const safeIdx = Math.min(studioState.index, deck.servants.length - 1);
+    return {
+      deck,
+      index: safeIdx,
+      total: deck.servants.length,
+      servant: deck.servants[safeIdx],
+    };
+  }, [data, studioState]);
+
+  const handlePageStudio = useCallback(
+    (delta: 1 | -1) => {
+      if (!studioState) return;
+      if (document.querySelector('[role="dialog"]')) return;
+      setStudioDir(delta);
+
+      if (studioState.mode === "support") {
+        const deck =
+          data?.decks.find((d) => d.key === studioState.deckKey) ??
+          data?.decks[0];
+        if (!deck || deck.servants.length <= 1) return;
+        const len = deck.servants.length;
+        const nextIdx = (((studioState.index + delta) % len) + len) % len;
+        setStudioState({ ...studioState, index: nextIdx });
+      } else {
+        const len = studioState.list.length;
+        if (len <= 1) return;
+        const nextIdx = (((studioState.index + delta) % len) + len) % len;
+        setStudioState({ ...studioState, index: nextIdx });
+        setIndexFilterState((prev) => ({
+          ...prev,
+          indexPage: Math.floor(nextIdx / SERVANT_INDEX_PAGE_SIZE),
+        }));
+      }
+    },
+    [studioState, data?.decks]
+  );
+
+  const handlePrevStudio = useCallback(
+    () => handlePageStudio(-1),
+    [handlePageStudio]
+  );
+  const handleNextStudio = useCallback(
+    () => handlePageStudio(1),
+    [handlePageStudio]
+  );
+
+  const handleJumpToSupport = useCallback(() => {
+    if (data?.decks[0]) {
+      setActiveDeckKey(data.decks[0].key);
+    }
+    setSubTab("support");
+  }, [data?.decks]);
+
+  const headerMetrics = useMemo(() => {
     if (!data) return [];
     const totalActiveEvents =
       data.active_events.length + data.active_campaigns.length;
@@ -3626,6 +6291,7 @@ export function FgoProfileView({
       {
         label: "Support decks",
         value: data.decks.length,
+        accent: undefined,
       },
       {
         label: "Active events",
@@ -3640,45 +6306,37 @@ export function FgoProfileView({
     ];
   }, [data, weeklyCheckedIds]);
 
-  const headerMeta = useMemo(() => {
-    if (!data) return [];
-    const items: { label: string; value: string }[] = [];
-    if (profile?.fetched_at) {
-      items.push({
-        label: "Synced",
-        value: formatRelativeTimestamp(profile.fetched_at),
-      });
-    }
-    const rayshiftRel = formatUnixRelative(data.account.last_rayshift_update);
-    if (rayshiftRel) {
-      items.push({
-        label: "Rayshift updated",
-        value: rayshiftRel,
-      });
-    }
-    if (data.servant_count_in_region > 0) {
-      items.push({
-        label: `${data.account.region} Servants`,
-        value: data.servant_count_in_region.toLocaleString(),
-      });
-    }
-    return items;
-  }, [data, profile?.fetched_at]);
-
-  const tabOptions = useMemo<readonly SegmentedOption<FgoSubTab>[]>(() => {
+  const tabOptions = useMemo<readonly ProfileTabOption<FgoSubTab>[]>(() => {
     const activeEventCount =
       (data?.active_events.length ?? 0) + (data?.active_campaigns.length ?? 0);
     return [
       { id: "summary", label: "Summary" },
-      { id: "support", label: "Support Setup" },
+      {
+        id: "support",
+        label: "Support Setup",
+        count: data && data.decks.length > 0 ? data.decks.length : undefined,
+      },
       {
         id: "events",
         label: "Events & Missions",
-        badge: activeEventCount > 0 ? String(activeEventCount) : undefined,
+        count: activeEventCount > 0 ? activeEventCount : undefined,
       },
-      { id: "index", label: "Servant Index" },
+      {
+        id: "index",
+        label: "Servant Index",
+        count:
+          data && data.servant_count_in_region > 0
+            ? data.servant_count_in_region.toLocaleString()
+            : undefined,
+      },
     ];
-  }, [data?.active_events.length, data?.active_campaigns.length]);
+  }, [
+    data,
+    data?.active_events.length,
+    data?.active_campaigns.length,
+    data?.decks.length,
+    data?.servant_count_in_region,
+  ]);
 
   const formattedCode =
     data?.account.formatted_friend_code ||
@@ -3686,6 +6344,19 @@ export function FgoProfileView({
     status?.account?.formatted_friend_code ||
     status?.account?.friend_code ||
     "";
+
+  const studioReturnLabel =
+    studioState?.returnTab === "support"
+      ? "Back to Support Setup"
+      : studioState?.returnTab === "index"
+      ? "Back to Servant Index"
+      : "Back to Summary";
+
+  const isStudioVisible = Boolean(
+    studioState &&
+      ((studioState.mode === "support" && studioSupportContext) ||
+        (studioState.mode === "compendium" && activeCompendiumEntry))
+  );
 
   return (
     <div className="mt-4 space-y-5 pb-6">
@@ -3725,128 +6396,241 @@ export function FgoProfileView({
       {/* Connected Chaldea Master Dossier */}
       {connected && data && (
         <>
-          <DossierHeaderShell
-            name={data.account.master_name || "Chaldea Master"}
-            avatarUrl={featuredServant?.face_url ?? null}
-            avatarFallbackSrc={featuredServant?.portrait_url ?? null}
-            avatarFallback={
-              (data.account.master_name || "CH").slice(0, 2).toUpperCase()
-            }
-            avatarShape="circle"
-            accentColor={FGO_ACCENT}
-            backdropUrl={
-              featuredServant?.narrow_url || featuredServant?.portrait_url || null
-            }
-            backdropFit="portrait"
-            ditherCorner
-            badges={
-              <>
-                <span
-                  className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold"
+          {/* 1. Compact Single-Row Framed Chaldea Master Namecard Header */}
+          <header className="surface-card-lifted relative overflow-hidden rounded-2xl border border-white/[0.07] px-5 py-3.5">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background:
+                  "radial-gradient(380px 140px at 14% 50%, color-mix(in srgb, var(--fgo-accent, #86a0d4) 11%, transparent), transparent 74%)",
+              }}
+            />
+            <ProfileDitherOverlay
+              className="inset-y-0 left-0 w-44 opacity-[0.22]"
+              style={{
+                maskImage:
+                  "linear-gradient(to right, black 0%, rgba(0,0,0,0.45) 48%, transparent 100%)",
+                WebkitMaskImage:
+                  "linear-gradient(to right, black 0%, rgba(0,0,0,0.45) 48%, transparent 100%)",
+                backgroundPosition: hashProfileDitherOffset(
+                  `fgo-hdr:${formattedCode || data.account.master_name}`
+                ),
+              }}
+            />
+
+            {/* Right-side Faded Banner Art — uses -inset-y-px -right-px for zero 1px dark sliver at 125% DPI */}
+            {showHeaderBanner && headerBannerUrl && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -inset-y-px -right-px w-[54%] overflow-hidden"
+                style={{
+                  maskImage:
+                    "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.16) 18%, rgba(0,0,0,0.62) 48%, rgba(0,0,0,0.9) 78%, black 100%)",
+                  WebkitMaskImage:
+                    "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.16) 18%, rgba(0,0,0,0.62) 48%, rgba(0,0,0,0.9) 78%, black 100%)",
+                }}
+              >
+                <img
+                  src={headerBannerUrl}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  onError={() => setFailedBannerUrl(headerBannerUrl)}
+                  className="h-full w-full object-cover object-[50%_20%] opacity-[0.40]"
+                />
+                <div
+                  className="absolute inset-0"
                   style={{
-                    color: FGO_ACCENT,
-                    backgroundColor:
-                      "color-mix(in srgb, var(--fgo-accent, #86a0d4) 16%, transparent)",
+                    background:
+                      "linear-gradient(to left, rgba(16,15,20,0.88) 0%, rgba(16,15,20,0.68) 48%, rgba(16,15,20,0.28) 78%, transparent 100%)",
                   }}
-                >
-                  <Globe aria-hidden="true" className="h-3 w-3" />
-                  <span>{data.account.region}</span>
-                </span>
-
-                {data.account.master_level > 0 && (
-                  <span className="tabular-nums-ui rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
-                    Master Lv. {data.account.master_level}
-                  </span>
-                )}
-
-                {formattedCode && (
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyFriendCode(formattedCode)}
-                    title="Copy Friend Code"
-                    className="btn-press font-mono-tech inline-flex items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  >
-                    <span>{formattedCode}</span>
-                    {copiedCode ? (
-                      <Check className="h-2.5 w-2.5 text-[var(--tone-success)]" />
-                    ) : (
-                      <Copy className="h-2.5 w-2.5 opacity-70" />
-                    )}
-                  </button>
-                )}
-
-                {data.account.rayshift_synced ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      openProfileExternal(
-                        data.account.rayshift_url || "https://rayshift.io/lookup"
-                      )
-                    }
-                    className="btn-press inline-flex items-center gap-1 rounded-md bg-[var(--tone-success)]/14 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-success)] hover:bg-[var(--tone-success)]/20"
-                  >
-                    <span>Rayshift synced</span>
-                    <ExternalLink aria-hidden="true" className="h-2.5 w-2.5" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      openProfileExternal("https://rayshift.io/lookup")
-                    }
-                    className="btn-press inline-flex items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  >
-                    <span>Rayshift unindexed</span>
-                    <ExternalLink aria-hidden="true" className="h-2.5 w-2.5" />
-                  </button>
-                )}
-
-                {data.stale && (
-                  <span className="rounded-md bg-[var(--tone-warning)]/14 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-warning)]">
-                    Cached
-                  </span>
-                )}
-              </>
-            }
-            signature={data.account.message || null}
-            meta={headerMeta}
-            rightSlot={
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={syncing}
-                  onClick={() => onRefresh(true)}
-                  className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-45"
-                >
-                  <RefreshCw
-                    aria-hidden="true"
-                    className={cn("h-3.5 w-3.5", syncing ? "animate-spin" : "")}
-                  />
-                  <span>{syncing ? "Syncing…" : "Refresh"}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setEditingLink((v) => !v)}
-                  title="Update Friend Code or region"
-                  aria-label="Update Friend Code or region"
-                  className="btn-press inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                >
-                  <Link2 className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  disabled={disconnecting}
-                  onClick={() => void handleDisconnect()}
-                  title="Disconnect Chaldea profile"
-                  aria-label="Disconnect Chaldea profile"
-                  className="btn-press inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger-text)] disabled:opacity-45"
-                >
-                  <Unlink className="h-3.5 w-3.5" />
-                </button>
+                />
               </div>
-            }
-            stats={dossierStats}
-          />
+            )}
+
+            <div className="relative z-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+              {/* Left Identity */}
+              <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                <PortraitFrame
+                  src={featuredServant?.face_url ?? null}
+                  fallbackSrc={featuredServant?.portrait_url ?? null}
+                  alt={data.account.master_name || "Chaldea Master"}
+                  fallbackText={(data.account.master_name || "CH")
+                    .slice(0, 2)
+                    .toUpperCase()}
+                  variant="avatar"
+                  shape="rounded"
+                  isCroppedFace
+                  accentColor={FGO_ACCENT}
+                  className="h-[52px] w-[52px] shrink-0 rounded-xl border border-white/[0.12] bg-[#161519]"
+                />
+
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                    <h1 className="font-display text-[24px] font-semibold tracking-[-0.02em] leading-tight text-[var(--text-primary)] truncate">
+                      {data.account.master_name || "Chaldea Master"}
+                    </h1>
+                  </div>
+
+                  {/* Compact Inline Metadata Rail (middot paired with token so it never dangles) */}
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] text-[var(--text-muted)] [text-shadow:0_1px_6px_rgba(12,11,14,0.85)]">
+                    <span
+                      className="font-semibold whitespace-nowrap"
+                      style={{ color: FGO_ACCENT }}
+                    >
+                      {data.account.region}
+                    </span>
+
+                    {data.account.master_level > 0 && (
+                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                        <span
+                          aria-hidden="true"
+                          className="text-[var(--text-subtle)]/65"
+                        >
+                          ·
+                        </span>
+                        <span className="tabular-nums-ui font-medium text-[var(--text-secondary)]">
+                          Master Lv. {data.account.master_level}
+                        </span>
+                      </span>
+                    )}
+
+                    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                      <span
+                        aria-hidden="true"
+                        className="text-[var(--text-subtle)]/65"
+                      >
+                        ·
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openProfileExternal(
+                            data.account.rayshift_synced
+                              ? data.account.rayshift_url ||
+                                  "https://rayshift.io/lookup"
+                              : "https://rayshift.io/lookup"
+                          )
+                        }
+                        title={
+                          data.account.rayshift_synced
+                            ? "Open Support Setup on Rayshift.io"
+                            : "Index your Friend Code on Rayshift.io"
+                        }
+                        className={cn(
+                          "btn-press inline-flex items-center gap-0.5 text-[11.5px] font-medium transition-colors",
+                          data.account.rayshift_synced
+                            ? "text-[var(--tone-success)] hover:text-[var(--text-primary)]"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        )}
+                      >
+                        <span>
+                          {data.account.rayshift_synced
+                            ? "Rayshift synced"
+                            : "Rayshift unindexed"}
+                        </span>
+                        <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
+                      </button>
+                    </span>
+
+                    {formattedCode && (
+                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                        <span
+                          aria-hidden="true"
+                          className="text-[var(--text-subtle)]/65"
+                        >
+                          ·
+                        </span>
+                        <MaskedUid
+                          uid={formattedCode}
+                          prefix="FC"
+                          copyLabel="FGO Friend Code"
+                        />
+                      </span>
+                    )}
+
+                    {data.stale && (
+                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                        <span
+                          aria-hidden="true"
+                          className="text-[var(--text-subtle)]/65"
+                        >
+                          ·
+                        </span>
+                        <span className="text-[11.5px] font-medium text-[var(--tone-warning)]">
+                          Cached
+                        </span>
+                      </span>
+                    )}
+                  </div>
+
+                  {data.account.message?.trim() && (
+                    <p className="mt-1 max-w-2xl truncate text-[12px] italic text-[var(--text-muted)]/90">
+                      “{data.account.message.trim()}”
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Right Inline 4-Metric Readout + Subtle Icon-Only Actions */}
+              <div className="flex items-center gap-3.5 shrink-0">
+                {headerMetrics.length > 0 && (
+                  <div className="flex items-center divide-x divide-white/[0.1] shrink-0 [text-shadow:0_1px_8px_rgba(12,11,14,0.9)]">
+                    {headerMetrics.map((m) => (
+                      <div
+                        key={m.label}
+                        className="px-3 first:pl-0 last:pr-0 text-left"
+                      >
+                        <div className="text-[10.5px] font-medium leading-none text-[var(--text-secondary)]/85 whitespace-nowrap">
+                          {m.label}
+                        </div>
+                        <div
+                          className="mt-1 font-display tabular-nums-ui text-[17px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)] whitespace-nowrap"
+                          style={m.accent ? { color: m.accent } : undefined}
+                        >
+                          <DossierMetricValue value={m.value} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <span
+                  aria-hidden="true"
+                  className="hidden sm:block h-6 w-px shrink-0 bg-white/[0.1]"
+                />
+
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setEditingLink((v) => !v)}
+                    title="Update Friend Code or region"
+                    aria-label="Update Friend Code or region"
+                    className={cn(
+                      "btn-press inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors",
+                      editingLink
+                        ? "bg-white/[0.1] text-[var(--text-primary)]"
+                        : "text-[var(--text-muted)] hover:bg-white/[0.08] hover:text-[var(--text-primary)]"
+                    )}
+                  >
+                    <Link2 aria-hidden="true" className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disconnecting}
+                    onClick={() => void handleDisconnect()}
+                    title="Disconnect Chaldea profile"
+                    aria-label="Disconnect Chaldea profile"
+                    className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--danger-bg)] hover:text-[var(--danger-text)] disabled:opacity-45"
+                  >
+                    <Unlink aria-hidden="true" className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </header>
 
           {/* Non-fatal sync warning banner */}
           {profile?.error && (
@@ -3855,71 +6639,136 @@ export function FgoProfileView({
             </div>
           )}
 
-          {/* Underline Sub-Navigation */}
-          <SegmentedControl
-            value={subTab}
-            onChange={setSubTab}
-            variant="underline"
-            accentColor={FGO_ACCENT}
-            options={tabOptions}
-          />
+          {/* 2. Full-Bleed Saint Graph Build Studio OR Tabbed Profile Body */}
+          <AnimatePresence mode="wait" initial={false}>
+            {isStudioVisible && studioState ? (
+              <motion.div
+                key="fgo-build-studio"
+                initial={
+                  enableAnimations ? { opacity: 0, y: 10, scale: 0.99 } : false
+                }
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={
+                  enableAnimations
+                    ? { opacity: 0, y: -6, scale: 0.992 }
+                    : undefined
+                }
+                transition={
+                  enableAnimations
+                    ? { duration: 0.22, ease: gentleEase }
+                    : instantTransition
+                }
+              >
+                {studioState.mode === "support" && studioSupportContext ? (
+                  <SaintGraphBuildStudio
+                    supportServant={studioSupportContext.servant}
+                    supportDeckLabel={studioSupportContext.deck.label}
+                    returnLabel={studioReturnLabel}
+                    onBack={closeStudio}
+                    pagerIndex={studioSupportContext.index}
+                    pagerTotal={studioSupportContext.total}
+                    onPrev={handlePrevStudio}
+                    onNext={handleNextStudio}
+                    direction={studioDir}
+                    onOpenLightbox={setLightbox}
+                  />
+                ) : studioState.mode === "compendium" &&
+                  activeCompendiumEntry ? (
+                  <SaintGraphBuildStudio
+                    compendiumEntry={activeCompendiumEntry}
+                    compendiumDossier={compendiumDossier}
+                    compendiumRegion={data.account.region}
+                    loadingCompendium={loadingCompendium}
+                    compendiumError={compendiumError}
+                    returnLabel={studioReturnLabel}
+                    onBack={closeStudio}
+                    pagerIndex={studioState.index}
+                    pagerTotal={studioState.list.length}
+                    onPrev={handlePrevStudio}
+                    onNext={handleNextStudio}
+                    direction={studioDir}
+                    onOpenLightbox={setLightbox}
+                  />
+                ) : null}
+              </motion.div>
+            ) : (
+              <motion.div
+                key="fgo-tabbed-body"
+                initial={enableAnimations ? { opacity: 0, y: 6 } : false}
+                animate={{ opacity: 1, y: 0 }}
+                exit={enableAnimations ? { opacity: 0, y: -6 } : undefined}
+                transition={
+                  enableAnimations
+                    ? { duration: 0.18, ease: gentleEase }
+                    : instantTransition
+                }
+                className="space-y-4"
+              >
+                {/* Gliding Underline Sub-Navigation */}
+                <ProfileTabs
+                  value={subTab}
+                  options={tabOptions}
+                  onChange={setSubTab}
+                  accentColor={FGO_ACCENT}
+                />
 
-          {/* Sub-Tab Panels */}
-          {subTab === "summary" && (
-            <ProfileTabPanel tabKey="fgo-summary" direction={tabDirection}>
-              <SummaryTab
-                data={data}
-                nowMs={nowMs}
-                elapsedSinceFetch={elapsedSinceFetch}
-                weeklyCheckedIds={weeklyCheckedIds}
-                onToggleWeeklyId={toggleWeeklyMissionId}
-                onJumpToSupport={handleJumpToSupport}
-                onJumpToEvents={() => setSubTab("events")}
-                onOpenLightbox={setLightbox}
-                onRefresh={onRefresh}
-                syncing={syncing}
-              />
-            </ProfileTabPanel>
-          )}
+                {/* Sub-Tab Panels */}
+                <ProfileTabPanel tabKey={`fgo-${subTab}`} direction={tabDirection}>
+                  {subTab === "summary" && (
+                    <SummaryTab
+                      data={data}
+                      fetchedAnchorMs={fetchedAnchorMs}
+                      weeklyCheckedIds={weeklyCheckedIds}
+                      onToggleWeeklyId={toggleWeeklyMissionId}
+                      onInspectSupportServant={(deckKey, idx) =>
+                        openSupportStudio(deckKey, idx, "summary")
+                      }
+                      onJumpToSupport={handleJumpToSupport}
+                      onJumpToEvents={() => setSubTab("events")}
+                      onOpenLightbox={setLightbox}
+                      onRefresh={onRefresh}
+                      syncing={syncing}
+                    />
+                  )}
 
-          {subTab === "support" && (
-            <ProfileTabPanel tabKey="fgo-support" direction={tabDirection}>
-              <SupportSetupTab
-                data={data}
-                activeDeckKey={activeDeckKey}
-                onSelectDeckKey={setActiveDeckKey}
-                selectedServantKey={selectedServantKey}
-                onSelectServantKey={setSelectedServantKey}
-                onOpenLightbox={setLightbox}
-                onRefresh={onRefresh}
-                syncing={syncing}
-              />
-            </ProfileTabPanel>
-          )}
+                  {subTab === "support" && (
+                    <SupportSetupTab
+                      data={data}
+                      activeDeckKey={activeDeckKey}
+                      onSelectDeckKey={setActiveDeckKey}
+                      onInspectServant={(deckKey, idx) =>
+                        openSupportStudio(deckKey, idx, "support")
+                      }
+                      onOpenLightbox={setLightbox}
+                      onRefresh={onRefresh}
+                      syncing={syncing}
+                    />
+                  )}
 
-          {subTab === "events" && (
-            <ProfileTabPanel tabKey="fgo-events" direction={tabDirection}>
-              <EventsMissionsTab
-                data={data}
-                nowMs={nowMs}
-                elapsedSinceFetch={elapsedSinceFetch}
-                weeklyCheckedIds={weeklyCheckedIds}
-                onToggleWeeklyId={toggleWeeklyMissionId}
-                onSetWeeklyIds={updateWeeklyCheckedIds}
-                onOpenLightbox={setLightbox}
-              />
-            </ProfileTabPanel>
-          )}
+                  {subTab === "events" && (
+                    <EventsMissionsTab
+                      data={data}
+                      fetchedAnchorMs={fetchedAnchorMs}
+                      weeklyCheckedIds={weeklyCheckedIds}
+                      onToggleWeeklyId={toggleWeeklyMissionId}
+                      onSetWeeklyIds={updateWeeklyCheckedIds}
+                      onOpenLightbox={setLightbox}
+                    />
+                  )}
 
-          {subTab === "index" && (
-            <ProfileTabPanel tabKey="fgo-index" direction={tabDirection}>
-              <ServantIndexTab
-                region={data.account.region}
-                totalInRegion={data.servant_count_in_region}
-                onOpenLightbox={setLightbox}
-              />
-            </ProfileTabPanel>
-          )}
+                  {subTab === "index" && (
+                    <ServantIndexTab
+                      region={data.account.region}
+                      totalInRegion={data.servant_count_in_region}
+                      filterState={indexFilterState}
+                      onChangeFilterState={setIndexFilterState}
+                      onInspectCompendium={openCompendiumStudio}
+                    />
+                  )}
+                </ProfileTabPanel>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </>
       )}
 
