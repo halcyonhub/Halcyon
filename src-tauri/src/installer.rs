@@ -978,6 +978,7 @@ Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {{ $_.TaskName -l
 }}
 Remove-Item -LiteralPath (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Halcyon.lnk') -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Halcyon.lnk') -Force -ErrorAction SilentlyContinue
+Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Halcyon' -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath '{UNINSTALL_REG_PATH}' -Recurse -Force -ErrorAction SilentlyContinue
 "#
         );
@@ -1056,5 +1057,198 @@ if ({remove_app}) {{
             .spawn();
     }
 
+    Ok(())
+}
+
+/* ===========================
+   ADMIN MODE (OPT-IN ELEVATION)
+=========================== */
+
+const APP_COMPAT_LAYERS_KEY: &str =
+    r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminModeStatus {
+    pub is_elevated: bool,
+    pub run_as_admin_enabled: bool,
+    pub exe_path: String,
+}
+
+#[cfg(windows)]
+pub fn is_current_process_elevated() -> bool {
+    use std::ffi::c_void;
+
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_ELEVATION_CLASS: u32 = 20;
+
+    #[repr(C)]
+    struct TokenElevation {
+        token_is_elevated: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn OpenProcessToken(
+            process_handle: *mut c_void,
+            desired_access: u32,
+            token_handle: *mut *mut c_void,
+        ) -> i32;
+        fn GetTokenInformation(
+            token_handle: *mut c_void,
+            token_information_class: u32,
+            token_information: *mut c_void,
+            token_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    unsafe {
+        let mut token: *mut c_void = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 || token.is_null() {
+            return false;
+        }
+        let mut elevation = TokenElevation {
+            token_is_elevated: 0,
+        };
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TOKEN_ELEVATION_CLASS,
+            &mut elevation as *mut TokenElevation as *mut c_void,
+            std::mem::size_of::<TokenElevation>() as u32,
+            &mut ret_len,
+        );
+        CloseHandle(token);
+        ok != 0 && elevation.token_is_elevated != 0
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_current_process_elevated() -> bool {
+    false
+}
+
+fn read_run_as_admin_flag(exe_path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let p_str = normalize_dir_str(&exe_path.to_string_lossy());
+        if p_str.is_empty() {
+            return false;
+        }
+        if let Ok(out) = hidden_cmd("reg.exe")
+            .args(["query", APP_COMPAT_LAYERS_KEY, "/v", &p_str])
+            .output()
+        {
+            if out.status.success() {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                return stdout.to_ascii_uppercase().contains("RUNASADMIN");
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = exe_path;
+    false
+}
+
+pub fn get_admin_mode_status_sync() -> AdminModeStatus {
+    let preferred = preferred_halcyon_exe();
+    let current = std::env::current_exe().unwrap_or_else(|_| preferred.clone());
+    let run_as_admin_enabled = read_run_as_admin_flag(&preferred)
+        || (!paths_equal_ci(&preferred, &current) && read_run_as_admin_flag(&current));
+    AdminModeStatus {
+        is_elevated: is_current_process_elevated(),
+        run_as_admin_enabled,
+        exe_path: preferred.to_string_lossy().to_string(),
+    }
+}
+
+pub fn set_admin_mode_sync(enabled: bool) -> Result<AdminModeStatus, String> {
+    #[cfg(windows)]
+    {
+        let preferred = preferred_halcyon_exe();
+        let current = std::env::current_exe().unwrap_or_else(|_| preferred.clone());
+        let mut targets: Vec<PathBuf> = vec![preferred.clone()];
+        if !paths_equal_ci(&preferred, &current) {
+            targets.push(current);
+        }
+
+        for target in targets {
+            let p_str = normalize_dir_str(&target.to_string_lossy());
+            if p_str.is_empty() {
+                continue;
+            }
+            if enabled {
+                let out = hidden_cmd("reg.exe")
+                    .args([
+                        "add",
+                        APP_COMPAT_LAYERS_KEY,
+                        "/v",
+                        &p_str,
+                        "/t",
+                        "REG_SZ",
+                        "/d",
+                        "~ RUNASADMIN",
+                        "/f",
+                    ])
+                    .output()
+                    .map_err(|e| format!("Failed to update Windows AppCompat flag: {e}"))?;
+                if !out.status.success() {
+                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    return Err(format!(
+                        "Failed to enable Run as Administrator: {}",
+                        if err.is_empty() { "reg.exe failed" } else { &err }
+                    ));
+                }
+            } else {
+                let _ = hidden_cmd("reg.exe")
+                    .args(["delete", APP_COMPAT_LAYERS_KEY, "/v", &p_str, "/f"])
+                    .output();
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = enabled;
+
+    Ok(get_admin_mode_status_sync())
+}
+
+pub fn relaunch_as_admin_sync() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Failed to resolve current executable: {e}"))?;
+        let exe_esc = exe.to_string_lossy().replace('\'', "''");
+        let ps = format!("Start-Process -FilePath '{exe_esc}' -Verb RunAs");
+        let out = hidden_cmd("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &ps,
+            ])
+            .output()
+            .map_err(|e| format!("Failed to launch elevated process: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let lower = err.to_ascii_lowercase();
+            if lower.contains("canceled") || lower.contains("cancelled") || lower.contains("1223") {
+                return Err("Elevation was cancelled at the Windows UAC prompt.".to_string());
+            }
+            return Err(if err.is_empty() {
+                "Failed to relaunch Halcyon as Administrator.".to_string()
+            } else {
+                format!("Failed to relaunch as Administrator: {err}")
+            });
+        }
+    }
     Ok(())
 }

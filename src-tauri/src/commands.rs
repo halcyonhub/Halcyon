@@ -699,6 +699,9 @@ pub async fn install_dependency(
 ) -> Result<String, String> {
     let events = core.events.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let alias = format!("install_dep:{id}");
+        let _dl_guard =
+            crate::http_client::register_download_control_with_aliases(&id, &[alias.as_str()]);
         setup_manager::install_dependency_sync(id, Some(events))
     })
     .await
@@ -710,6 +713,23 @@ pub async fn export_halcyon_backup() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(setup_manager::export_halcyon_backup_sync)
         .await
         .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn export_halcyon_backup_to_file(
+    window: tauri::WebviewWindow,
+    default_filename: Option<String>,
+) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    let owner_hwnd = window.hwnd().ok().map(|h| h.0 as isize);
+    #[cfg(not(windows))]
+    let owner_hwnd: Option<isize> = None;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        setup_manager::export_halcyon_backup_to_file_sync(default_filename, owner_hwnd)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -888,6 +908,20 @@ pub async fn get_morimens_status() -> Result<MorimensStatus, String> {
 #[tauri::command]
 pub async fn save_morimens_uid(uid: String) -> Result<MorimensStatus, String> {
     tauri::async_runtime::spawn_blocking(move || morimens_api::save_morimens_uid_sync(uid))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn select_morimens_uid(uid: String) -> Result<MorimensStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || morimens_api::select_morimens_uid_sync(uid))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn remove_morimens_uid(uid: String) -> Result<MorimensStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || morimens_api::remove_morimens_uid_sync(uid))
         .await
         .map_err(|e| format!("Task failed: {e}"))?
 }
@@ -1280,4 +1314,131 @@ pub async fn migrate_legacy_install(
     })
     .await
     .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_admin_mode_status() -> Result<crate::installer::AdminModeStatus, String> {
+    tauri::async_runtime::spawn_blocking(crate::installer::get_admin_mode_status_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn set_admin_mode(enabled: bool) -> Result<crate::installer::AdminModeStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::installer::set_admin_mode_sync(enabled))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn relaunch_as_admin(
+    app: tauri::AppHandle,
+    core: State<'_, CoreServices>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(crate::installer::relaunch_as_admin_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))??;
+    let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
+    let _ = core.ui_state.flush();
+    app.exit(0);
+    Ok(())
+}
+
+/* ===========================
+   GAME UPDATER COMMANDS
+=========================== */
+
+use crate::game_updater::{self, GameUpdateInfo, GameUpdaterJobState, VerifyReport};
+
+#[tauri::command]
+pub async fn check_game_update(game_id: String) -> Result<GameUpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || game_updater::check_game_update_sync(&game_id))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn check_all_game_updates() -> Result<Vec<GameUpdateInfo>, String> {
+    tauri::async_runtime::spawn_blocking(game_updater::check_all_game_updates_sync)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn start_game_update(
+    core: State<'_, CoreServices>,
+    game_id: String,
+    mode: String,
+    voice_packs: Option<Vec<String>>,
+) -> Result<GameUpdaterJobState, String> {
+    let events = core.events.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        game_updater::start_game_update_sync(events, game_id, mode, voice_packs)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn verify_game_files(
+    core: State<'_, CoreServices>,
+    game_id: String,
+    repair: bool,
+    voice_packs: Option<Vec<String>>,
+) -> Result<GameUpdaterJobState, String> {
+    let events = core.events.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        game_updater::verify_game_files_sync(events, game_id, repair, voice_packs)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn get_game_verify_report(game_id: String) -> Option<VerifyReport> {
+    game_updater::get_game_verify_report_sync(&game_id)
+}
+
+#[tauri::command]
+pub fn pause_game_update(game_id: String) -> Result<GameUpdaterJobState, String> {
+    game_updater::pause_game_update_sync(&game_id)
+}
+
+#[tauri::command]
+pub fn resume_game_update(game_id: String) -> Result<GameUpdaterJobState, String> {
+    game_updater::resume_game_update_sync(&game_id)
+}
+
+#[tauri::command]
+pub fn cancel_game_update(game_id: String) -> Result<GameUpdaterJobState, String> {
+    game_updater::cancel_game_update_sync(&game_id)
+}
+
+#[tauri::command]
+pub fn get_game_updater_jobs() -> Vec<GameUpdaterJobState> {
+    game_updater::get_game_updater_jobs_sync()
+}
+
+#[tauri::command]
+pub async fn open_game_platform_updater(game_id: String, action: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        game_updater::open_game_platform_updater_sync(&game_id, &action)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn pause_bot_download(key: String) {
+    crate::http_client::pause_download(&key);
+}
+
+#[tauri::command]
+pub fn resume_bot_download(key: String) {
+    crate::http_client::resume_download(&key);
+}
+
+#[tauri::command]
+pub fn cancel_bot_download(key: String) {
+    crate::http_client::cancel_download(&key);
 }

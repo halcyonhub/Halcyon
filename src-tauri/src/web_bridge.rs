@@ -51,7 +51,7 @@ use crate::hoyolab::{
 };
 use crate::morimens_api::{
     disconnect_morimens_sync, fetch_morimens_profile_sync, get_morimens_status_sync,
-    save_morimens_uid_sync,
+    remove_morimens_uid_sync, save_morimens_uid_sync, select_morimens_uid_sync,
 };
 use crate::nikke_api::{
     disconnect_nikke_sync, fetch_nikke_character_detail_sync, fetch_nikke_notes_sync,
@@ -74,8 +74,9 @@ use crate::runner::{
 };
 use crate::setup_manager::{
     auto_detect_paths_sync, check_system_dependencies_sync, export_halcyon_backup_sync,
-    import_halcyon_backup_sync, install_dependency_sync, load_paths_config_sync, pick_folder_sync,
-    save_and_reload_paths_config_sync, set_workspace_root_sync,
+    export_halcyon_backup_to_file_sync, import_halcyon_backup_sync, install_dependency_sync,
+    load_paths_config_sync, pick_folder_sync, save_and_reload_paths_config_sync,
+    set_workspace_root_sync,
 };
 use crate::skport_nikke_profile::load_arknights_profile_cache;
 use crate::startup::CoreServices;
@@ -443,6 +444,19 @@ fn opt_str(args: &Value, keys: &[&str]) -> Option<String> {
     None
 }
 
+fn opt_str_list(args: &Value, keys: &[&str]) -> Option<Vec<String>> {
+    for key in keys {
+        if let Some(arr) = args.get(*key).and_then(|v| v.as_array()) {
+            return Some(
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect(),
+            );
+        }
+    }
+    None
+}
+
 fn req_bool(args: &Value, keys: &[&str]) -> Result<bool, String> {
     for key in keys {
         if let Some(b) = args.get(*key).and_then(|v| v.as_bool()) {
@@ -633,9 +647,85 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
                 Some(&ctx.core.events),
             ))
         }
+        "get_admin_mode_status" => val_json(crate::installer::get_admin_mode_status_sync()),
+        "set_admin_mode" => {
+            let enabled = args
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .ok_or_else(|| "Missing required argument: enabled".to_string())?;
+            to_json(crate::installer::set_admin_mode_sync(enabled))
+        }
+        "relaunch_as_admin" => to_json(crate::installer::relaunch_as_admin_sync()),
+        "check_game_update" => {
+            let game_id = req_str(&args, &["gameId", "game_id"])?;
+            to_json(crate::game_updater::check_game_update_sync(&game_id))
+        }
+        "check_all_game_updates" => val_json(crate::game_updater::check_all_game_updates_sync()),
+        "start_game_update" => {
+            let game_id = req_str(&args, &["gameId", "game_id"])?;
+            let mode = opt_str(&args, &["mode"]).unwrap_or_else(|| "update".to_string());
+            let voice_packs = opt_str_list(&args, &["voicePacks", "voice_packs"]);
+            to_json(crate::game_updater::start_game_update_sync(
+                ctx.core.events.clone(),
+                game_id,
+                mode,
+                voice_packs,
+            ))
+        }
+        "verify_game_files" => {
+            let game_id = req_str(&args, &["gameId", "game_id"])?;
+            let repair = req_bool(&args, &["repair"]).unwrap_or(false);
+            let voice_packs = opt_str_list(&args, &["voicePacks", "voice_packs"]);
+            to_json(crate::game_updater::verify_game_files_sync(
+                ctx.core.events.clone(),
+                game_id,
+                repair,
+                voice_packs,
+            ))
+        }
+        "get_game_verify_report" => {
+            let game_id = req_str(&args, &["gameId", "game_id"])?;
+            val_json(crate::game_updater::get_game_verify_report_sync(&game_id))
+        }
+        "pause_game_update" => {
+            let game_id = req_str(&args, &["gameId", "game_id"])?;
+            to_json(crate::game_updater::pause_game_update_sync(&game_id))
+        }
+        "resume_game_update" => {
+            let game_id = req_str(&args, &["gameId", "game_id"])?;
+            to_json(crate::game_updater::resume_game_update_sync(&game_id))
+        }
+        "cancel_game_update" => {
+            let game_id = req_str(&args, &["gameId", "game_id"])?;
+            to_json(crate::game_updater::cancel_game_update_sync(&game_id))
+        }
+        "pause_bot_download" => {
+            let key = req_str(&args, &["key"])?;
+            crate::http_client::pause_download(&key);
+            val_json(())
+        }
+        "resume_bot_download" => {
+            let key = req_str(&args, &["key"])?;
+            crate::http_client::resume_download(&key);
+            val_json(())
+        }
+        "cancel_bot_download" => {
+            let key = req_str(&args, &["key"])?;
+            crate::http_client::cancel_download(&key);
+            val_json(())
+        }
+        "get_game_updater_jobs" => val_json(crate::game_updater::get_game_updater_jobs_sync()),
+        "open_game_platform_updater" => {
+            let game_id = req_str(&args, &["gameId", "game_id"])?;
+            let action = opt_str(&args, &["action"]).unwrap_or_else(|| "update".to_string());
+            to_json(crate::game_updater::open_game_platform_updater_sync(&game_id, &action))
+        }
         "check_system_dependencies" => val_json(check_system_dependencies_sync()),
         "install_dependency" => {
             let id = req_str(&args, &["id"])?;
+            let alias = format!("install_dep:{id}");
+            let _dl_guard =
+                crate::http_client::register_download_control_with_aliases(&id, &[alias.as_str()]);
             to_json(install_dependency_sync(id, Some(ctx.core.events.clone())))
         }
         "get_endfield_status" => val_json(get_endfield_status_sync()),
@@ -661,6 +751,14 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         "save_morimens_uid" => {
             let uid = req_str(&args, &["uid"])?;
             to_json(save_morimens_uid_sync(uid))
+        }
+        "select_morimens_uid" => {
+            let uid = req_str(&args, &["uid"])?;
+            to_json(select_morimens_uid_sync(uid))
+        }
+        "remove_morimens_uid" => {
+            let uid = req_str(&args, &["uid"])?;
+            to_json(remove_morimens_uid_sync(uid))
         }
         "disconnect_morimens" => to_json(disconnect_morimens_sync()),
         "fetch_morimens_profile" => val_json(fetch_morimens_profile_sync()),
@@ -917,6 +1015,10 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
             to_json(dry_run_routine_sync(routine))
         }
         "export_halcyon_backup" => to_json(export_halcyon_backup_sync()),
+        "export_halcyon_backup_to_file" => {
+            let default_filename = opt_str(&args, &["defaultFilename", "default_filename"]);
+            to_json(export_halcyon_backup_to_file_sync(default_filename, None))
+        }
         "import_halcyon_backup" => {
             let json_str = req_str(&args, &["jsonStr", "json_str"])?;
             to_json(import_halcyon_backup_sync(json_str))

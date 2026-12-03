@@ -117,6 +117,18 @@ pub fn hidden_cmd(program: &str) -> Command {
     cmd
 }
 
+/// Non-interactive, anonymous `git` subprocess for public repositories.
+/// Disables terminal prompts and overrides Windows Git Credential Manager so
+/// updating public bots never pops up a GitHub sign-in dialog.
+fn hidden_git_cmd() -> Command {
+    let mut cmd = hidden_cmd("git");
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .env("GIT_ASKPASS", "")
+        .args(["-c", "credential.helper="]);
+    cmd
+}
+
 static RESOLVED_PWSH: OnceLock<String> = OnceLock::new();
 static TEMP_PATH_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -150,6 +162,17 @@ impl TempPathGuard {
         Ok(Self { path, is_dir: true })
     }
 
+    fn new_dir_in(parent: &Path, prefix: &str) -> Result<Self, String> {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to prepare staging parent {}: {e}", parent.display()))?;
+        let seq = TEMP_PATH_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!(".{prefix}_{}_{seq}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path)
+            .map_err(|e| format!("Failed to create staging folder {}: {e}", path.display()))?;
+        Ok(Self { path, is_dir: true })
+    }
+
     fn path(&self) -> &Path {
         &self.path
     }
@@ -157,10 +180,24 @@ impl TempPathGuard {
 
 impl Drop for TempPathGuard {
     fn drop(&mut self) {
-        if self.is_dir {
-            let _ = fs::remove_dir_all(&self.path);
-        } else {
-            let _ = fs::remove_file(&self.path);
+        if !self.path.exists() {
+            return;
+        }
+        for attempt in 0..4 {
+            let res = if self.is_dir {
+                fs::remove_dir_all(&self.path)
+            } else {
+                fs::remove_file(&self.path)
+            };
+            match res {
+                Ok(()) => return,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) => {
+                    if attempt < 3 {
+                        std::thread::sleep(Duration::from_millis(40 * (attempt + 1)));
+                    }
+                }
+            }
         }
     }
 }
@@ -666,39 +703,47 @@ pub(crate) fn runner_supports_hide_bot_windows() -> bool {
         .unwrap_or(false)
 }
 
+fn find_pwsh_exe() -> Option<String> {
+    // Check standard PowerShell 7 installation locations first (0 process spawns)
+    for candidate in [
+        r"C:\Program Files\PowerShell\7\pwsh.exe",
+        r"C:\Program Files (x86)\PowerShell\7\pwsh.exe",
+    ] {
+        if Path::new(candidate).is_file() {
+            return Some(candidate.to_string());
+        }
+    }
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        let user_pwsh = PathBuf::from(local_app)
+            .join("Microsoft")
+            .join("PowerShell")
+            .join("7")
+            .join("pwsh.exe");
+        if user_pwsh.is_file() {
+            return Some(user_pwsh.to_string_lossy().to_string());
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join("pwsh.exe");
+            if cand.is_file() {
+                return Some(cand.to_string_lossy().to_string());
+            }
+        }
+    }
+    None
+}
+
 pub fn resolve_pwsh() -> &'static str {
-    RESOLVED_PWSH
-        .get_or_init(|| {
-            // Check standard PowerShell 7 installation locations first (0 process spawns)
-            for candidate in [
-                r"C:\Program Files\PowerShell\7\pwsh.exe",
-                r"C:\Program Files (x86)\PowerShell\7\pwsh.exe",
-            ] {
-                if Path::new(candidate).is_file() {
-                    return candidate.to_string();
-                }
-            }
-            if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-                let user_pwsh = PathBuf::from(local_app)
-                    .join("Microsoft")
-                    .join("PowerShell")
-                    .join("7")
-                    .join("pwsh.exe");
-                if user_pwsh.is_file() {
-                    return user_pwsh.to_string_lossy().to_string();
-                }
-            }
-            if let Some(path_var) = std::env::var_os("PATH") {
-                for dir in std::env::split_paths(&path_var) {
-                    let cand = dir.join("pwsh.exe");
-                    if cand.is_file() {
-                        return cand.to_string_lossy().to_string();
-                    }
-                }
-            }
-            "powershell.exe".to_string()
-        })
-        .as_str()
+    if let Some(cached) = RESOLVED_PWSH.get() {
+        return cached.as_str();
+    }
+    // Only cache once PowerShell 7 is actually present so a mid-session install
+    // (e.g. during onboarding) is picked up immediately without restarting Halcyon.
+    if let Some(found) = find_pwsh_exe() {
+        return RESOLVED_PWSH.get_or_init(|| found).as_str();
+    }
+    "powershell.exe"
 }
 
 pub(crate) fn now_iso_like() -> String {
@@ -726,7 +771,48 @@ pub(crate) fn current_local_weekday_win() -> u8 {
     }
 }
 
+const ENV_SCAN_CACHE_TTL: Duration = Duration::from_secs(15);
+
+struct CachedEnvScan {
+    generation: u64,
+    captured_at: Instant,
+    scan: EnvironmentScan,
+}
+
+static ENV_SCAN_CACHE: OnceLock<Mutex<Option<CachedEnvScan>>> = OnceLock::new();
+
+/// Drop the cached environment scan so the next `scan_environment_sync()` re-probes disk.
+pub fn invalidate_environment_scan_cache() {
+    if let Some(cache) = ENV_SCAN_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = None;
+        }
+    }
+}
+
 pub fn scan_environment_sync() -> EnvironmentScan {
+    let cur_gen = crate::setup_manager::paths_config_generation();
+    let cache = ENV_SCAN_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some(ref entry) = *guard {
+            if entry.generation == cur_gen && entry.captured_at.elapsed() < ENV_SCAN_CACHE_TTL {
+                return entry.scan.clone();
+            }
+        }
+    }
+
+    let scan = scan_environment_uncached();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some(CachedEnvScan {
+            generation: cur_gen,
+            captured_at: Instant::now(),
+            scan: scan.clone(),
+        });
+    }
+    scan
+}
+
+fn scan_environment_uncached() -> EnvironmentScan {
     let custom_paths = crate::setup_manager::load_paths_config_sync();
     let root_path = PathBuf::from(&custom_paths.automation_root);
     let shots_dir = root_path.join("screenshots");
@@ -835,8 +921,12 @@ pub fn scan_environment_sync() -> EnvironmentScan {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(default_game_exe)
                 .to_string();
-            if id == "Morimens" && !Path::new(&game_exe).exists() {
-                for drive in ["C:", "D:", "E:", "F:"] {
+            let mut game_detected = !game_exe.is_empty() && Path::new(&game_exe).exists();
+            if id == "Morimens" && !game_detected {
+                'morimens_drives: for drive in ["C:", "D:", "E:", "F:"] {
+                    if !crate::setup_manager::drive_exists(drive) {
+                        continue;
+                    }
                     for rel in [
                         r"SteamLibrary\steamapps\common\Morimens\Morimens.exe",
                         r"Program Files (x86)\Steam\steamapps\common\Morimens\Morimens.exe",
@@ -846,16 +936,17 @@ pub fn scan_environment_sync() -> EnvironmentScan {
                         let cand = format!(r"{drive}\{rel}");
                         if Path::new(&cand).exists() {
                             game_exe = cand;
-                            break;
+                            game_detected = true;
+                            break 'morimens_drives;
                         }
-                    }
-                    if Path::new(&game_exe).exists() {
-                        break;
                     }
                 }
             }
-            if id == "WutheringWaves" && !Path::new(&game_exe).exists() {
-                for drive in ["C:", "D:", "E:", "F:"] {
+            if id == "WutheringWaves" && !game_detected {
+                'wuwa_drives: for drive in ["C:", "D:", "E:", "F:"] {
+                    if !crate::setup_manager::drive_exists(drive) {
+                        continue;
+                    }
                     for rel in [
                         r"Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
                         r"Wuthering Waves\Wuthering Waves Game\Client\Binaries\Win64\Client-Win64-Shipping.exe",
@@ -870,60 +961,58 @@ pub fn scan_environment_sync() -> EnvironmentScan {
                         let cand = format!(r"{drive}\{rel}");
                         if Path::new(&cand).exists() {
                             game_exe = cand;
-                            break;
+                            game_detected = true;
+                            break 'wuwa_drives;
                         }
-                    }
-                    if Path::new(&game_exe).exists() {
-                        break;
                     }
                 }
             }
-            if id == "FateGrandOrder" && !Path::new(&game_exe).exists() {
+            if id == "FateGrandOrder" && !game_detected {
                 if let Some(found) = crate::setup_manager::detect_fgo_emulator_exe() {
                     game_exe = found;
+                    game_detected = true;
                 }
             }
             let custom_bot = override_entry
                 .map(|o| o.bot_exe.trim())
                 .filter(|s| !s.is_empty());
-            let resolved_bot_exe = if let Some(cb) = custom_bot {
+            let (resolved_bot_exe, bot_detected) = if let Some(cb) = custom_bot {
                 if Path::new(cb).exists() {
-                    cb.to_string()
+                    (cb.to_string(), true)
                 } else {
-                    match id {
-                        "Endfield" => find_maaend_exe()
-                            .map(|p| p.to_string_lossy().to_string())
-                            .unwrap_or_else(|| cb.to_string()),
-                        "Nikke" => find_nkas_exe()
-                            .map(|p| p.to_string_lossy().to_string())
-                            .unwrap_or_else(|| cb.to_string()),
-                        "FateGrandOrder" => find_maafgo_exe()
-                            .map(|p| p.to_string_lossy().to_string())
-                            .unwrap_or_else(|| cb.to_string()),
-                        _ => cb.to_string(),
+                    let fallback = match id {
+                        "Endfield" => find_maaend_exe(),
+                        "Nikke" => find_nkas_exe(),
+                        "FateGrandOrder" => find_maafgo_exe(),
+                        _ => None,
+                    };
+                    match fallback {
+                        Some(p) => (p.to_string_lossy().to_string(), true),
+                        None => (cb.to_string(), false),
                     }
                 }
             } else {
-                match id {
-                    "Endfield" => find_maaend_exe()
-                        .map(|p| p.to_string_lossy().to_string())
-                        .unwrap_or(default_bot_exe),
-                    "Nikke" => find_nkas_exe()
-                        .map(|p| p.to_string_lossy().to_string())
-                        .unwrap_or(default_bot_exe),
-                    "FateGrandOrder" => find_maafgo_exe()
-                        .map(|p| p.to_string_lossy().to_string())
-                        .unwrap_or(default_bot_exe),
-                    _ => default_bot_exe,
+                let fallback = match id {
+                    "Endfield" => find_maaend_exe(),
+                    "Nikke" => find_nkas_exe(),
+                    "FateGrandOrder" => find_maafgo_exe(),
+                    _ => None,
+                };
+                match fallback {
+                    Some(p) => (p.to_string_lossy().to_string(), true),
+                    None => {
+                        let exists = !default_bot_exe.is_empty() && Path::new(&default_bot_exe).exists();
+                        (default_bot_exe, exists)
+                    }
                 }
             };
             GameProbe {
                 id: id.to_string(),
                 display_name: display_name.to_string(),
                 bot_name: bot_name.to_string(),
-                game_detected: Path::new(&game_exe).exists(),
+                game_detected,
                 game_exe,
-                bot_detected: !resolved_bot_exe.is_empty() && Path::new(&resolved_bot_exe).exists(),
+                bot_detected,
                 bot_exe: resolved_bot_exe,
                 latest_screenshot: if !latest_shot.is_empty() && Path::new(&latest_shot).exists() {
                     Some(latest_shot)
@@ -1269,6 +1358,37 @@ fn find_seven_zip() -> Option<String> {
     None
 }
 
+fn find_windows_tar() -> Option<String> {
+    let sys_tar = r"C:\Windows\System32\tar.exe";
+    if Path::new(sys_tar).exists() {
+        return Some(sys_tar.to_string());
+    }
+    if hidden_cmd("tar.exe")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+    {
+        return Some("tar.exe".to_string());
+    }
+    None
+}
+
+enum ArchiveExtractor {
+    SevenZip(String),
+    WindowsTar(String),
+}
+
+fn find_archive_extractor() -> Option<ArchiveExtractor> {
+    if let Some(sz) = find_seven_zip() {
+        return Some(ArchiveExtractor::SevenZip(sz));
+    }
+    if let Some(tar) = find_windows_tar() {
+        return Some(ArchiveExtractor::WindowsTar(tar));
+    }
+    None
+}
+
 fn find_maaend_exe() -> Option<PathBuf> {
     let bots = crate::setup_manager::bots_dir();
     let candidates = [
@@ -1336,12 +1456,29 @@ fn find_nkas_exe() -> Option<PathBuf> {
 fn find_onedragon_dir() -> Option<PathBuf> {
     let root = crate::setup_manager::bots_dir().join("OneDragon-Env");
     if let Ok(entries) = fs::read_dir(&root) {
+        let mut non_git_candidate: Option<PathBuf> = None;
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.is_dir() && p.join(".git").exists() {
+            if !p.is_dir() {
+                continue;
+            }
+            if p.join(".git").exists() {
                 return Some(p);
             }
+            if non_git_candidate.is_none()
+                && (p.join("OneDragon-Launcher.exe").exists()
+                    || p.join("OneDragon-RuntimeLauncher.exe").exists())
+            {
+                non_git_candidate = Some(p);
+            }
         }
+        if non_git_candidate.is_some() {
+            return non_git_candidate;
+        }
+    }
+    let preferred = root.join("ZenlessZoneZero-OneDragon");
+    if preferred.exists() {
+        return Some(preferred);
     }
     let fallback = root.join("ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment");
     if fallback.exists() {
@@ -1437,6 +1574,90 @@ fn fetch_latest_release_json(repo: &str) -> Result<serde_json::Value, String> {
     })
 }
 
+const PHASE_RESOLVE_START: u8 = 2;
+const PHASE_DOWNLOAD_START: u8 = 6;
+const PHASE_DOWNLOAD_END: u8 = 62;
+const PHASE_EXTRACT_START: u8 = 62;
+const PHASE_EXTRACT_TAR_START: u8 = 64;
+const PHASE_EXTRACT_END: u8 = 88;
+const PHASE_INSTALL_START: u8 = 88;
+const PHASE_INSTALL_END: u8 = 98;
+const PHASE_DONE: u8 = 100;
+
+static PROGRESS_WATERMARKS: OnceLock<Mutex<HashMap<String, u8>>> = OnceLock::new();
+
+fn progress_watermarks() -> &'static Mutex<HashMap<String, u8>> {
+    PROGRESS_WATERMARKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn reset_progress_watermark(key: &str) {
+    let mut map = match progress_watermarks().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    map.remove(key);
+}
+
+struct ProgressRunGuard {
+    key: String,
+}
+
+impl ProgressRunGuard {
+    fn new(key: impl Into<String>) -> Self {
+        let key = key.into();
+        reset_progress_watermark(&key);
+        Self { key }
+    }
+}
+
+impl Drop for ProgressRunGuard {
+    fn drop(&mut self) {
+        reset_progress_watermark(&self.key);
+    }
+}
+
+fn scale_phase_ratio(done: u64, total: u64, start: u8, end: u8) -> u8 {
+    if total == 0 || end <= start {
+        return start.min(100);
+    }
+    let span = u128::from(end - start);
+    let clamped = u128::from(done.min(total));
+    let offset = (clamped * span) / u128::from(total);
+    start.saturating_add(offset.min(span) as u8).min(end).min(100)
+}
+
+fn scale_phase_percent(pct: u8, start: u8, end: u8) -> u8 {
+    scale_phase_ratio(u64::from(pct.min(100)), 100, start, end)
+}
+
+fn normalize_monotonic_progress(key: &str, stage: &str, percent: Option<u8>) -> Option<u8> {
+    let mut map = match progress_watermarks().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+
+    if stage == "cancelled" || stage == "error" {
+        map.remove(key);
+        return percent.map(|p| p.min(100));
+    }
+
+    if stage == "done" {
+        let prev = map.remove(key).unwrap_or(0);
+        return Some(percent.map_or(PHASE_DONE, |p| p.min(100).max(prev)));
+    }
+
+    let prev = map.get(key).copied();
+    match percent {
+        Some(p) => {
+            let clamped = p.min(100);
+            let mono = prev.map_or(clamped, |last| clamped.max(last));
+            map.insert(key.to_string(), mono);
+            Some(mono)
+        }
+        None => prev,
+    }
+}
+
 fn emit_progress(
     events: Option<&EventSink>,
     key: &str,
@@ -1448,13 +1669,14 @@ fn emit_progress(
     total_bytes: Option<u64>,
     speed_bps: u64,
 ) {
+    let monotonic_percent = normalize_monotonic_progress(key, stage, percent);
     if let Some(sink) = events {
         sink.emit_activity_progress(ActivityProgressEvent {
             key: key.to_string(),
             title: title.to_string(),
             stage: stage.to_string(),
             message: message.into(),
-            percent,
+            percent: monotonic_percent,
             downloaded_bytes,
             total_bytes,
             speed_bps,
@@ -1469,7 +1691,24 @@ fn should_skip_rel(rel_lower: &str, skip_rel_prefixes: &[&str]) -> bool {
     })
 }
 
-fn count_copy_files(src: &Path, skip_rel_prefixes: &[&str], root: &Path) -> u64 {
+fn is_parent_of_skip(rel_lower: &str, skip_rel_prefixes: &[&str]) -> bool {
+    skip_rel_prefixes.iter().any(|p| {
+        let pl = p.to_lowercase();
+        pl.starts_with(&format!("{rel_lower}/"))
+    })
+}
+
+fn is_dir_empty(dir: &Path) -> bool {
+    if !dir.exists() {
+        return true;
+    }
+    match fs::read_dir(dir) {
+        Ok(mut it) => it.next().is_none(),
+        Err(_) => false,
+    }
+}
+
+fn count_move_units(src: &Path, skip_rel_prefixes: &[&str], root: &Path) -> u64 {
     let mut total = 0u64;
     let Ok(entries) = fs::read_dir(src) else {
         return 0;
@@ -1485,8 +1724,8 @@ fn count_copy_files(src: &Path, skip_rel_prefixes: &[&str], root: &Path) -> u64 
         if should_skip_rel(&rel, skip_rel_prefixes) {
             continue;
         }
-        if path.is_dir() {
-            total += count_copy_files(&path, skip_rel_prefixes, root);
+        if path.is_dir() && is_parent_of_skip(&rel, skip_rel_prefixes) {
+            total += count_move_units(&path, skip_rel_prefixes, root);
         } else {
             total += 1;
         }
@@ -1494,15 +1733,44 @@ fn count_copy_files(src: &Path, skip_rel_prefixes: &[&str], root: &Path) -> u64 
     total
 }
 
-fn copy_dir_overlay_progress<F>(
+fn copy_dir_overlay_fallback(
     src: &Path,
     dst: &Path,
     skip_rel_prefixes: &[&str],
     root: &Path,
-    copied: &mut u64,
+) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("Failed to create {}: {e}", dst.display()))?;
+    for entry in fs::read_dir(src).map_err(|e| format!("Failed to read {}: {e}", src.display()))? {
+        let entry = entry.map_err(|e| format!("Failed to read entry: {e}"))?;
+        let path = entry.path();
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_lowercase();
+        if should_skip_rel(&rel, skip_rel_prefixes) {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir_overlay_fallback(&path, &target, skip_rel_prefixes, root)?;
+        } else {
+            let _ = fs::copy(&path, &target);
+        }
+    }
+    Ok(())
+}
+
+fn move_dir_overlay_progress<F>(
+    src: &Path,
+    dst: &Path,
+    skip_rel_prefixes: &[&str],
+    root: &Path,
+    moved: &mut u64,
     total: u64,
     last_emit: &mut Instant,
-    on_copy: &mut F,
+    on_move: &mut F,
 ) -> Result<(), String>
 where
     F: FnMut(u64, u64),
@@ -1522,22 +1790,49 @@ where
         }
         let target = dst.join(entry.file_name());
         if path.is_dir() {
-            copy_dir_overlay_progress(
-                &path,
-                &target,
-                skip_rel_prefixes,
-                root,
-                copied,
-                total,
-                last_emit,
-                on_copy,
-            )?;
+            if is_parent_of_skip(&rel_lower, skip_rel_prefixes) {
+                move_dir_overlay_progress(
+                    &path,
+                    &target,
+                    skip_rel_prefixes,
+                    root,
+                    moved,
+                    total,
+                    last_emit,
+                    on_move,
+                )?;
+            } else {
+                if target.exists() {
+                    if target.is_dir() {
+                        let _ = fs::remove_dir_all(&target);
+                    } else {
+                        let _ = fs::remove_file(&target);
+                    }
+                }
+                if fs::rename(&path, &target).is_err() {
+                    copy_dir_overlay_fallback(&path, &target, skip_rel_prefixes, root)?;
+                }
+                *moved += 1;
+                if *moved >= total || last_emit.elapsed() >= Duration::from_millis(160) {
+                    *last_emit = Instant::now();
+                    on_move(*moved, total);
+                }
+            }
         } else {
-            let _ = fs::copy(&path, &target);
-            *copied += 1;
-            if *copied == total || last_emit.elapsed() >= Duration::from_millis(160) {
+            if target.exists() {
+                if target.is_dir() {
+                    let _ = fs::remove_dir_all(&target);
+                } else {
+                    let _ = fs::remove_file(&target);
+                }
+            }
+            if fs::rename(&path, &target).is_err() {
+                let _ = fs::copy(&path, &target);
+            }
+            *moved += 1;
+            if *moved >= total || last_emit.elapsed() >= Duration::from_millis(160) {
                 *last_emit = Instant::now();
-                on_copy(*copied, total);
+                on_move(*moved, total);
             }
         }
     }
@@ -1566,65 +1861,209 @@ fn parse_seven_zip_percent(chunk: &str) -> Option<u8> {
 }
 
 fn extract_archive_with_progress(
-    seven_zip: &str,
+    extractor: &ArchiveExtractor,
     archive_path: &Path,
     stage_dir: &Path,
     asset_name: &str,
     events: Option<&EventSink>,
     activity_key: &str,
     bot_name: &str,
+    control: Option<&crate::http_client::DownloadControl>,
 ) -> Result<(), String> {
-    let mut child = hidden_cmd(seven_zip)
-        .args([
-            "x",
-            "-y",
-            "-bsp1",
-            &format!("-o{}", stage_dir.to_string_lossy()),
-            &archive_path.to_string_lossy(),
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Failed to extract {asset_name}: {e}"))?;
+    if let Some(ctl) = control {
+        ctl.checkpoint()?;
+    }
+    match extractor {
+        ArchiveExtractor::SevenZip(seven_zip) => {
+            let mut child = hidden_cmd(seven_zip)
+                .args([
+                    "x",
+                    "-y",
+                    "-mmt=on",
+                    "-bsp1",
+                    &format!("-o{}", stage_dir.to_string_lossy()),
+                    &archive_path.to_string_lossy(),
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Failed to extract {asset_name}: {e}"))?;
 
-    if let Some(mut stdout) = child.stdout.take() {
-        let mut buf = [0u8; 512];
-        let mut last_pct: Option<u8> = None;
-        let mut last_emit = Instant::now() - Duration::from_secs(1);
-        while let Ok(n) = stdout.read(&mut buf) {
-            if n == 0 {
-                break;
-            }
-            let text = String::from_utf8_lossy(&buf[..n]);
-            if let Some(pct) = parse_seven_zip_percent(&text) {
-                if last_pct != Some(pct)
-                    && (pct == 100 || last_emit.elapsed() >= Duration::from_millis(180))
-                {
-                    last_pct = Some(pct);
-                    last_emit = Instant::now();
-                    emit_progress(
-                        events,
-                        activity_key,
-                        bot_name,
-                        "extracting",
-                        format!("Extracting {asset_name}…"),
-                        Some(pct),
-                        0,
-                        None,
-                        0,
-                    );
+            let stdout = child.stdout.take();
+            let mut cancelled = false;
+            let status_res = std::thread::scope(|scope| {
+                if let Some(mut out_pipe) = stdout {
+                    scope.spawn(move || {
+                        let mut buf = [0u8; 512];
+                        let mut last_pct: Option<u8> = None;
+                        let mut last_emit = Instant::now() - Duration::from_secs(1);
+                        while let Ok(n) = out_pipe.read(&mut buf) {
+                            if n == 0 {
+                                break;
+                            }
+                            if control.is_some_and(|c| c.is_cancelled()) {
+                                break;
+                            }
+                            let text = String::from_utf8_lossy(&buf[..n]);
+                            if let Some(pct) = parse_seven_zip_percent(&text) {
+                                let scaled_pct = scale_phase_percent(
+                                    pct,
+                                    PHASE_EXTRACT_START,
+                                    PHASE_EXTRACT_END,
+                                );
+                                if last_pct != Some(scaled_pct)
+                                    && (pct == 100
+                                        || last_emit.elapsed() >= Duration::from_millis(180))
+                                {
+                                    last_pct = Some(scaled_pct);
+                                    last_emit = Instant::now();
+                                    emit_progress(
+                                        events,
+                                        activity_key,
+                                        bot_name,
+                                        "extracting",
+                                        format!("Extracting {asset_name}…"),
+                                        Some(scaled_pct),
+                                        0,
+                                        None,
+                                        0,
+                                    );
+                                }
+                            }
+                        }
+                    });
                 }
+
+                loop {
+                    if control.is_some_and(|c| c.is_cancelled()) {
+                        cancelled = true;
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Ok(None);
+                    }
+                    match child.try_wait() {
+                        Ok(Some(st)) => return Ok(Some(st)),
+                        Ok(None) => std::thread::sleep(Duration::from_millis(60)),
+                        Err(e) => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return Err(format!("Failed waiting for 7-Zip on {asset_name}: {e}"));
+                        }
+                    }
+                }
+            });
+
+            if cancelled {
+                return Err(crate::http_client::DOWNLOAD_CANCELLED.to_string());
             }
+            let status = status_res?
+                .ok_or_else(|| crate::http_client::DOWNLOAD_CANCELLED.to_string())?;
+            if !status.success() {
+                return Err(format!("Failed to extract {asset_name}."));
+            }
+            emit_progress(
+                events,
+                activity_key,
+                bot_name,
+                "extracting",
+                format!("Extracted {asset_name}"),
+                Some(PHASE_EXTRACT_END),
+                0,
+                None,
+                0,
+            );
+            Ok(())
+        }
+        ArchiveExtractor::WindowsTar(tar_exe) => {
+            fs::create_dir_all(stage_dir)
+                .map_err(|e| format!("Failed to create staging folder: {e}"))?;
+            let mut tar_pct = PHASE_EXTRACT_TAR_START;
+            let mut last_tar_tick = Instant::now();
+            emit_progress(
+                events,
+                activity_key,
+                bot_name,
+                "extracting",
+                format!("Extracting {asset_name}…"),
+                Some(tar_pct),
+                0,
+                None,
+                0,
+            );
+            let mut child = hidden_cmd(tar_exe)
+                .args([
+                    "-xf",
+                    &archive_path.to_string_lossy(),
+                    "-C",
+                    &stage_dir.to_string_lossy(),
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("Failed to extract {asset_name} with Windows tar: {e}"))?;
+
+            let mut stderr_pipe = child.stderr.take();
+            let status = loop {
+                if control.is_some_and(|c| c.is_cancelled()) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(crate::http_client::DOWNLOAD_CANCELLED.to_string());
+                }
+                match child.try_wait() {
+                    Ok(Some(st)) => break st,
+                    Ok(None) => {
+                        if tar_pct < PHASE_EXTRACT_END - 2
+                            && last_tar_tick.elapsed() >= Duration::from_millis(1200)
+                        {
+                            tar_pct = (tar_pct + 2).min(PHASE_EXTRACT_END - 2);
+                            last_tar_tick = Instant::now();
+                            emit_progress(
+                                events,
+                                activity_key,
+                                bot_name,
+                                "extracting",
+                                format!("Extracting {asset_name}…"),
+                                Some(tar_pct),
+                                0,
+                                None,
+                                0,
+                            );
+                        }
+                        std::thread::sleep(Duration::from_millis(60));
+                    }
+                    Err(e) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(format!("Failed waiting for Windows tar on {asset_name}: {e}"));
+                    }
+                }
+            };
+            if !status.success() {
+                let mut err_buf = Vec::new();
+                if let Some(ref mut pipe) = stderr_pipe {
+                    let _ = pipe.read_to_end(&mut err_buf);
+                }
+                let err = String::from_utf8_lossy(&err_buf).trim().to_string();
+                return Err(if err.is_empty() {
+                    format!("Failed to extract {asset_name} with Windows tar.")
+                } else {
+                    format!("Failed to extract {asset_name} with Windows tar: {err}")
+                });
+            }
+            emit_progress(
+                events,
+                activity_key,
+                bot_name,
+                "extracting",
+                format!("Extracted {asset_name}"),
+                Some(PHASE_EXTRACT_END),
+                0,
+                None,
+                0,
+            );
+            Ok(())
         }
     }
-
-    let status = child
-        .wait()
-        .map_err(|e| format!("Failed waiting for 7-Zip on {asset_name}: {e}"))?;
-    if !status.success() {
-        return Err(format!("Failed to extract {asset_name}."));
-    }
-    Ok(())
 }
 
 fn apply_mirror_url(url: &str, mirror: Option<&str>) -> String {
@@ -1648,9 +2087,40 @@ fn update_from_7z_release(
     skip_rel_prefixes: &[&str],
     mirror: Option<&str>,
     events: Option<&EventSink>,
+    control: Option<&crate::http_client::DownloadControl>,
 ) -> Result<String, String> {
-    let seven_zip = find_seven_zip()
-        .ok_or_else(|| "7-Zip not found. Install 7-Zip to enable silent updates.".to_string())?;
+    update_from_7z_release_ranked(
+        activity_key,
+        bot_name,
+        repo,
+        target_dir,
+        process_name,
+        |name| if asset_matcher(name) { Some(0) } else { None },
+        skip_rel_prefixes,
+        mirror,
+        events,
+        control,
+    )
+}
+
+fn update_from_7z_release_ranked(
+    activity_key: &str,
+    bot_name: &str,
+    repo: &str,
+    target_dir: &Path,
+    process_name: &str,
+    asset_ranker: impl Fn(&str) -> Option<u8>,
+    skip_rel_prefixes: &[&str],
+    mirror: Option<&str>,
+    events: Option<&EventSink>,
+    control: Option<&crate::http_client::DownloadControl>,
+) -> Result<String, String> {
+    if let Some(ctl) = control {
+        ctl.checkpoint()?;
+    }
+    let extractor = find_archive_extractor().ok_or_else(|| {
+        "No archive extractor found (neither 7-Zip nor Windows tar.exe is available).".to_string()
+    })?;
 
     emit_progress(
         events,
@@ -1658,7 +2128,7 @@ fn update_from_7z_release(
         bot_name,
         "checking",
         format!("Fetching latest {bot_name} release from GitHub…"),
-        None,
+        Some(PHASE_RESOLVE_START),
         0,
         None,
         0,
@@ -1678,12 +2148,13 @@ fn update_from_7z_release(
 
     let asset = assets
         .iter()
-        .find(|a| {
-            a.get("name")
-                .and_then(|n| n.as_str())
-                .map(&asset_matcher)
-                .unwrap_or(false)
+        .filter_map(|a| {
+            let name = a.get("name").and_then(|n| n.as_str())?;
+            let rank = asset_ranker(name)?;
+            Some((rank, a))
         })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, a)| a)
         .ok_or_else(|| format!("No compatible archive found in {bot_name} {tag} release."))?;
 
     let asset_name = asset
@@ -1700,9 +2171,23 @@ fn update_from_7z_release(
         .ok_or_else(|| format!("Missing download URL for {asset_name}."))?;
     let download_url = apply_mirror_url(raw_download_url, mirror);
 
-    let tmp_guard = TempPathGuard::new_dir(&format!("halcyon_update_{}", bot_name.to_lowercase()))?;
+    let bot_slug: String = bot_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .collect();
+    let stage_prefix = format!("halcyon_stage_{bot_slug}");
+    let tmp_guard = target_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .and_then(|parent| TempPathGuard::new_dir_in(parent, &stage_prefix).ok())
+        .map(Ok)
+        .unwrap_or_else(|| TempPathGuard::new_dir(&stage_prefix))?;
     let archive_path = tmp_guard.path().join(asset_name);
     let stage_dir = tmp_guard.path().join("stage");
+
+    if let Some(ctl) = control {
+        ctl.checkpoint()?;
+    }
 
     emit_progress(
         events,
@@ -1710,36 +2195,58 @@ fn update_from_7z_release(
         bot_name,
         "downloading",
         format!("Downloading {asset_name}"),
-        Some(0),
+        Some(PHASE_DOWNLOAD_START),
         0,
         asset_size_hint,
         0,
     );
 
-    crate::http_client::download_to_file_with_progress(
+    crate::http_client::download_to_file_with_progress_controlled(
         &download_url,
         &[("User-Agent", "Halcyon-App")],
         &archive_path,
         600,
+        control,
         |downloaded, content_len, speed_bps| {
             let total = content_len.or(asset_size_hint);
-            let pct = total
-                .filter(|&t| t > 0)
-                .map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
+            let pct = match total.filter(|&t| t > 0) {
+                Some(t) => Some(scale_phase_ratio(
+                    downloaded,
+                    t,
+                    PHASE_DOWNLOAD_START,
+                    PHASE_DOWNLOAD_END,
+                )),
+                None => Some(PHASE_DOWNLOAD_START),
+            };
+            let is_paused = control.is_some_and(|c| c.is_paused());
             emit_progress(
                 events,
                 activity_key,
                 bot_name,
-                "downloading",
-                format!("Downloading {asset_name}"),
+                if is_paused { "paused" } else { "downloading" },
+                if is_paused {
+                    format!("Paused — {asset_name}")
+                } else {
+                    format!("Downloading {asset_name}")
+                },
                 pct,
                 downloaded,
                 total,
-                speed_bps,
+                if is_paused { 0 } else { speed_bps },
             );
         },
     )
-    .map_err(|e| format!("Failed to download {asset_name} from release mirror: {e}"))?;
+    .map_err(|e| {
+        if crate::http_client::is_cancelled_err(&e) {
+            crate::http_client::DOWNLOAD_CANCELLED.to_string()
+        } else {
+            format!("Failed to download {asset_name} from release mirror: {e}")
+        }
+    })?;
+
+    if let Some(ctl) = control {
+        ctl.checkpoint()?;
+    }
 
     // Ensure the bot executable isn't locking files
     let _ = hidden_cmd("taskkill.exe")
@@ -1752,21 +2259,29 @@ fn update_from_7z_release(
         bot_name,
         "extracting",
         format!("Extracting {asset_name}…"),
-        Some(0),
+        Some(match extractor {
+            ArchiveExtractor::SevenZip(_) => PHASE_EXTRACT_START,
+            ArchiveExtractor::WindowsTar(_) => PHASE_EXTRACT_TAR_START,
+        }),
         0,
         None,
         0,
     );
 
     extract_archive_with_progress(
-        &seven_zip,
+        &extractor,
         &archive_path,
         &stage_dir,
         asset_name,
         events,
         activity_key,
         bot_name,
+        control,
     )?;
+
+    if let Some(ctl) = control {
+        ctl.checkpoint()?;
+    }
 
     // Unwrap single top-level folder if archive contains one (e.g. BetterGI/ or March7thAssistant_full/)
     let mut copy_root = stage_dir.clone();
@@ -1778,52 +2293,90 @@ fn update_from_7z_release(
         }
     }
 
-    let total_files = count_copy_files(&copy_root, skip_rel_prefixes, &copy_root);
-    emit_progress(
-        events,
-        activity_key,
-        bot_name,
-        "installing",
-        if total_files > 0 {
-            format!("Installing files (0 / {total_files})…")
-        } else {
-            "Installing files…".to_string()
-        },
-        if total_files > 0 { Some(0) } else { None },
-        0,
-        None,
-        0,
-    );
-
-    let mut copied = 0u64;
-    let mut last_copy_emit = Instant::now();
-    copy_dir_overlay_progress(
-        &copy_root,
-        target_dir,
-        skip_rel_prefixes,
-        &copy_root,
-        &mut copied,
-        total_files,
-        &mut last_copy_emit,
-        &mut |done, tot| {
-            let pct = if tot > 0 {
-                Some(((done.saturating_mul(100)) / tot).min(100) as u8)
-            } else {
-                None
-            };
+    // Fast path: fresh install (target_dir missing or empty) -> instant O(1) NTFS directory swap!
+    let mut installed_fast = false;
+    if is_dir_empty(target_dir) {
+        emit_progress(
+            events,
+            activity_key,
+            bot_name,
+            "installing",
+            "Installing files…",
+            Some(PHASE_INSTALL_START),
+            0,
+            None,
+            0,
+        );
+        if target_dir.exists() {
+            let _ = fs::remove_dir(target_dir);
+        }
+        if let Some(parent) = target_dir.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if fs::rename(&copy_root, target_dir).is_ok() {
+            installed_fast = true;
             emit_progress(
                 events,
                 activity_key,
                 bot_name,
                 "installing",
-                format!("Installing files ({done} / {tot})…"),
-                pct,
+                "Finalizing installation…",
+                Some(PHASE_INSTALL_END),
                 0,
                 None,
                 0,
             );
-        },
-    )?;
+        }
+    }
+
+    if !installed_fast {
+        let total_units = count_move_units(&copy_root, skip_rel_prefixes, &copy_root);
+        emit_progress(
+            events,
+            activity_key,
+            bot_name,
+            "installing",
+            if total_units > 0 {
+                format!("Installing files (0 / {total_units})…")
+            } else {
+                "Installing files…".to_string()
+            },
+            Some(PHASE_INSTALL_START),
+            0,
+            None,
+            0,
+        );
+
+        let mut moved = 0u64;
+        let mut last_move_emit = Instant::now();
+        move_dir_overlay_progress(
+            &copy_root,
+            target_dir,
+            skip_rel_prefixes,
+            &copy_root,
+            &mut moved,
+            total_units,
+            &mut last_move_emit,
+            &mut |done, tot| {
+                let pct = if tot > 0 {
+                    scale_phase_ratio(done, tot, PHASE_INSTALL_START, PHASE_INSTALL_END)
+                } else {
+                    PHASE_INSTALL_END
+                };
+                emit_progress(
+                    events,
+                    activity_key,
+                    bot_name,
+                    "installing",
+                    format!("Installing files ({done} / {tot})…"),
+                    Some(pct),
+                    0,
+                    None,
+                    0,
+                );
+            },
+        )?;
+    }
 
     emit_progress(
         events,
@@ -1831,13 +2384,338 @@ fn update_from_7z_release(
         bot_name,
         "done",
         format!("{bot_name} {tag} ready"),
-        Some(100),
+        Some(PHASE_DONE),
         0,
         None,
         0,
     );
 
     Ok(format!("Updated {bot_name} silently to {tag}"))
+}
+
+fn bot_display_name_for_game(game: &str) -> &'static str {
+    match game {
+        "ZenlessZoneZero" => "OneDragon",
+        "StarRail" => "March7thAssistant",
+        "GenshinImpact" => "BetterGI",
+        "Endfield" => "MaaEnd",
+        "Arknights" => "MAA",
+        "Nikke" => "NIKKEAutoScript",
+        "FateGrandOrder" => "MaaFgo",
+        _ => "Bot",
+    }
+}
+
+fn format_friendly_updater_error(bot_name: &str, raw_err: &str) -> String {
+    let trimmed = raw_err.trim();
+    let lower = trimmed.to_ascii_lowercase();
+
+    if lower.contains("user cancelled dialog")
+        || lower.contains("/dev/tty")
+        || lower.contains("could not read username")
+        || lower.contains("could not read password")
+        || lower.contains("terminal prompts disabled")
+        || lower.contains("failed to execute prompt script")
+        || lower.contains("authentication failed")
+        || lower.contains("invalid username or token")
+    {
+        return format!(
+            "{bot_name} update couldn't reach GitHub anonymously — check your connection or try again."
+        );
+    }
+
+    if lower.contains("403") || lower.contains("429") || lower.contains("rate limit") {
+        return format!(
+            "GitHub rate limit reached while checking {bot_name} updates — try again in a few minutes."
+        );
+    }
+
+    if lower.contains("timed out") || lower.contains("timeout") || lower.contains("(28)") {
+        return format!(
+            "{bot_name} update timed out — check your internet connection and try again."
+        );
+    }
+
+    if lower.contains("could not resolve")
+        || lower.contains("dns")
+        || lower.contains("no such host")
+        || lower.contains("failed to connect")
+        || lower.contains("connection reset")
+        || lower.contains("connection refused")
+        || lower.contains("connection closed")
+        || lower.contains("network is unreachable")
+        || lower.contains("ssl")
+        || lower.contains("tls")
+        || lower.contains("certificate")
+        || lower.contains("(6)")
+        || lower.contains("(7)")
+    {
+        return format!(
+            "{bot_name} update couldn't connect to GitHub — check your internet connection or try a mirror."
+        );
+    }
+
+    if lower.contains("access is denied")
+        || lower.contains("permission denied")
+        || lower.contains("os error 5")
+        || lower.contains("os error 32")
+        || lower.contains("being used by another process")
+        || lower.contains("sharing violation")
+    {
+        return format!(
+            "{bot_name} files are in use or protected — close {bot_name} and try updating again."
+        );
+    }
+
+    if lower.contains("no space left")
+        || lower.contains("disk full")
+        || lower.contains("not enough space")
+        || lower.contains("os error 112")
+    {
+        return format!(
+            "Not enough free disk space to update {bot_name} — free up space and try again."
+        );
+    }
+
+    if lower.contains("extract")
+        || lower.contains("7-zip")
+        || lower.contains("windows tar")
+        || lower.contains("headers error")
+        || lower.contains("unexpected eof")
+        || lower.contains("corrupt")
+    {
+        return format!(
+            "Failed to extract the {bot_name} update archive — the download may be incomplete; try again."
+        );
+    }
+
+    if lower.contains("http 404") || lower.contains("repository not found") {
+        return format!(
+            "Could not find the latest {bot_name} release on GitHub — try again later."
+        );
+    }
+
+    let looks_noisy = trimmed.is_empty()
+        || trimmed.contains('\n')
+        || lower.contains("fatal:")
+        || lower.contains("bash:")
+        || lower.contains("exit code")
+        || lower.contains("stderr")
+        || lower.contains("os error")
+        || lower.contains("git fetch failed")
+        || lower.contains("git checkout failed")
+        || trimmed.len() > 180;
+
+    if looks_noisy {
+        format!("{bot_name} update failed — check your connection or try again shortly.")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn is_public_onedragon_https_remote(url: &str) -> bool {
+    let trimmed = url.trim().trim_end_matches('/').to_ascii_lowercase();
+    let trimmed = trimmed.strip_suffix(".git").unwrap_or(&trimmed);
+    trimmed == "https://github.com/onedragon-anything/zenlesszonezero-onedragon"
+}
+
+fn try_update_onedragon_via_git(
+    dir: &Path,
+    mirror_ref: Option<&str>,
+    key: &str,
+    events: Option<&EventSink>,
+    control: Option<&crate::http_client::DownloadControl>,
+) -> Result<String, String> {
+    if let Some(ctl) = control {
+        ctl.checkpoint()?;
+    }
+    let dir_str = dir.to_string_lossy().to_string();
+
+    let mut git_pct = PHASE_DOWNLOAD_START;
+    let mut last_git_tick = Instant::now();
+    emit_progress(
+        events,
+        key,
+        "OneDragon",
+        "downloading",
+        "Fetching latest OneDragon commits via git…",
+        Some(git_pct),
+        0,
+        None,
+        0,
+    );
+
+    let canonical_url = "https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon.git";
+    let remote_url = apply_mirror_url(canonical_url, mirror_ref);
+    let use_mirror = mirror_ref.is_some() && mirror_ref != Some("github");
+
+    let origin_is_public_github = !use_mirror
+        && hidden_git_cmd()
+            .args(["-C", &dir_str, "remote", "get-url", "origin"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| is_public_onedragon_https_remote(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or(false);
+
+    let fetch_target = if origin_is_public_github {
+        "origin"
+    } else {
+        &remote_url
+    };
+
+    let mut fetch_child = hidden_git_cmd()
+        .args([
+            "-C",
+            &dir_str,
+            "fetch",
+            "--depth",
+            "1",
+            "--tags",
+            "--force",
+            fetch_target,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to run git fetch for OneDragon: {e}"))?;
+    let mut fetch_stderr = fetch_child.stderr.take();
+    let fetch_status = loop {
+        if control.is_some_and(|c| c.is_cancelled()) {
+            let _ = fetch_child.kill();
+            let _ = fetch_child.wait();
+            return Err(crate::http_client::DOWNLOAD_CANCELLED.to_string());
+        }
+        match fetch_child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if git_pct < PHASE_DOWNLOAD_END - 4
+                    && last_git_tick.elapsed() >= Duration::from_millis(1200)
+                {
+                    git_pct = (git_pct + 2).min(PHASE_DOWNLOAD_END - 4);
+                    last_git_tick = Instant::now();
+                    emit_progress(
+                        events,
+                        key,
+                        "OneDragon",
+                        "downloading",
+                        "Fetching latest OneDragon commits via git…",
+                        Some(git_pct),
+                        0,
+                        None,
+                        0,
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            Err(e) => {
+                let _ = fetch_child.kill();
+                let _ = fetch_child.wait();
+                return Err(format!("Failed waiting for git fetch for OneDragon: {e}"));
+            }
+        }
+    };
+    if !fetch_status.success() {
+        let mut err_buf = Vec::new();
+        if let Some(ref mut pipe) = fetch_stderr {
+            let _ = pipe.read_to_end(&mut err_buf);
+        }
+        let err = String::from_utf8_lossy(&err_buf).trim().to_string();
+        return Err(format_friendly_updater_error("OneDragon", &err));
+    }
+
+    if let Some(ctl) = control {
+        ctl.checkpoint()?;
+    }
+
+    emit_progress(
+        events,
+        key,
+        "OneDragon",
+        "checking",
+        "Resolving latest OneDragon release tag…",
+        Some(72),
+        0,
+        None,
+        0,
+    );
+
+    // Get latest release tag from GitHub (or fall back to latest git tag)
+    let target_tag =
+        fetch_latest_release_json("OneDragon-Anything/ZenlessZoneZero-OneDragon")
+            .ok()
+            .and_then(|v| {
+                v.get("tag_name")
+                    .and_then(|t| t.as_str())
+                    .map(|s| s.to_string())
+            })
+            .or_else(|| {
+                let describe_ref = if origin_is_public_github {
+                    "origin/main"
+                } else {
+                    "FETCH_HEAD"
+                };
+                let out = hidden_git_cmd()
+                    .args([
+                        "-C",
+                        &dir_str,
+                        "describe",
+                        "--tags",
+                        "--abbrev=0",
+                        describe_ref,
+                    ])
+                    .output()
+                    .ok()?;
+                if out.status.success() {
+                    let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !t.is_empty() {
+                        return Some(t);
+                    }
+                }
+                None
+            })
+            .unwrap_or_else(|| {
+                if origin_is_public_github {
+                    "origin/main".to_string()
+                } else {
+                    "FETCH_HEAD".to_string()
+                }
+            });
+
+    emit_progress(
+        events,
+        key,
+        "OneDragon",
+        "installing",
+        format!("Checking out {target_tag}…"),
+        Some(PHASE_INSTALL_START),
+        0,
+        None,
+        0,
+    );
+
+    let checkout = hidden_git_cmd()
+        .args(["-C", &dir_str, "checkout", "-f", &target_tag])
+        .output()
+        .map_err(|e| format!("Failed to checkout {target_tag}: {e}"))?;
+    if !checkout.status.success() {
+        let err = String::from_utf8_lossy(&checkout.stderr).trim().to_string();
+        return Err(format_friendly_updater_error("OneDragon", &err));
+    }
+
+    emit_progress(
+        events,
+        key,
+        "OneDragon",
+        "done",
+        format!("OneDragon {target_tag} ready"),
+        Some(PHASE_DONE),
+        0,
+        None,
+        0,
+    );
+
+    Ok(format!("Updated OneDragon silently via git to {target_tag}"))
 }
 
 pub(crate) fn update_bot_silent_pub(
@@ -1856,235 +2734,254 @@ fn update_bot_silent_sync(
     events: Option<&EventSink>,
 ) -> Result<String, String> {
     let key = activity_key.unwrap_or(game.as_str());
+    let _progress_guard = ProgressRunGuard::new(key);
     let mirror_ref = mirror.as_deref();
-    match game.as_str() {
-        "ZenlessZoneZero" => {
-            let dir = find_onedragon_dir()
-                .ok_or_else(|| "OneDragon folder not found.".to_string())?;
-            let dir_str = dir.to_string_lossy().to_string();
+    let bot_name = bot_display_name_for_game(&game);
 
-            emit_progress(
-                events,
-                key,
-                "OneDragon",
-                "downloading",
-                "Fetching latest OneDragon commits via git…",
-                None,
-                0,
-                None,
-                0,
-            );
+    let alias_bot_key = format!("bot_update:{key}");
+    let alias_bot_game = format!("bot_update:{game}");
+    let alias_dep_key = format!("install_dep:{key}");
+    let dl_guard = crate::http_client::register_download_control_with_aliases(
+        key,
+        &[
+            alias_bot_key.as_str(),
+            alias_bot_game.as_str(),
+            alias_dep_key.as_str(),
+            game.as_str(),
+        ],
+    );
+    let control = Some(dl_guard.control().as_ref());
 
-            // Fetch latest tags/branches silently (optionally via mirror URL)
-            let remote_url = apply_mirror_url(
-                "https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon.git",
-                mirror_ref,
-            );
-            let fetch = if mirror_ref.is_some() && mirror_ref != Some("github") {
-                hidden_cmd("git")
-                    .args(["-C", &dir_str, "fetch", "--tags", "--force", &remote_url])
+    let outcome = (|| -> Result<String, String> {
+        match game.as_str() {
+            "ZenlessZoneZero" => {
+                let dir = find_onedragon_dir().unwrap_or_else(|| {
+                    crate::setup_manager::bots_dir()
+                        .join("OneDragon-Env")
+                        .join("ZenlessZoneZero-OneDragon")
+                });
+                let has_git_repo = dir.join(".git").exists();
+                let has_git_exe = hidden_git_cmd()
+                    .arg("--version")
                     .output()
-            } else {
-                hidden_cmd("git")
-                    .args(["-C", &dir_str, "fetch", "--tags", "--force", "origin"])
-                    .output()
-            }
-            .map_err(|e| format!("Failed to run git fetch for OneDragon: {e}"))?;
-            if !fetch.status.success() {
-                let err = String::from_utf8_lossy(&fetch.stderr).trim().to_string();
-                return Err(format!("OneDragon git fetch failed: {err}"));
-            }
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
 
-            emit_progress(
-                events,
-                key,
-                "OneDragon",
-                "checking",
-                "Resolving latest OneDragon release tag…",
-                None,
-                0,
-                None,
-                0,
-            );
-
-            // Get latest release tag from GitHub (or fall back to latest git tag)
-            let target_tag = fetch_latest_release_json("OneDragon-Anything/ZenlessZoneZero-OneDragon")
-                .ok()
-                .and_then(|v| v.get("tag_name").and_then(|t| t.as_str()).map(|s| s.to_string()))
-                .or_else(|| {
-                    let out = hidden_cmd("git")
-                        .args(["-C", &dir_str, "describe", "--tags", "--abbrev=0", "origin/main"])
-                        .output()
-                        .ok()?;
-                    if out.status.success() {
-                        let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                        if !t.is_empty() {
-                            return Some(t);
-                        }
+                if has_git_repo && has_git_exe {
+                    match try_update_onedragon_via_git(&dir, mirror_ref, key, events, control) {
+                        Ok(msg) => return Ok(msg),
+                        Err(e) if crate::http_client::is_cancelled_err(&e) => return Err(e),
+                        Err(_) => {}
                     }
-                    None
-                })
-                .unwrap_or_else(|| "origin/main".to_string());
+                    emit_progress(
+                        events,
+                        key,
+                        "OneDragon",
+                        "checking",
+                        "Git update unavailable — falling back to GitHub release archive…",
+                        Some(PHASE_RESOLVE_START),
+                        0,
+                        None,
+                        0,
+                    );
+                }
 
+                // Release archive install/update path (no Git required)
+                if !dir.exists() {
+                    fs::create_dir_all(&dir)
+                        .map_err(|e| format!("Failed to create OneDragon folder: {e}"))?;
+                }
+                let res = update_from_7z_release_ranked(
+                    key,
+                    "OneDragon",
+                    "OneDragon-Anything/ZenlessZoneZero-OneDragon",
+                    &dir,
+                    "OneDragon-Launcher.exe",
+                    |name| {
+                        let lower = name.to_ascii_lowercase();
+                        if !lower.ends_with(".zip") {
+                            return None;
+                        }
+                        if lower.ends_with("withruntime.zip") && !lower.contains("full") {
+                            Some(0)
+                        } else if lower.ends_with("withruntime-full.zip")
+                            || (lower.contains("withruntime") && lower.ends_with(".zip"))
+                        {
+                            Some(1)
+                        } else if lower.ends_with("full.zip") {
+                            Some(2)
+                        } else {
+                            Some(3)
+                        }
+                    },
+                    &["config", "log", ".env"],
+                    mirror_ref,
+                    events,
+                    control,
+                )?;
+
+                // Ensure run_zzz_onedragon.cmd exists so default bot_exe detection works cleanly
+                let cmd_wrapper = crate::setup_manager::bots_dir().join("run_zzz_onedragon.cmd");
+                if !cmd_wrapper.exists() {
+                    let dir_display = dir.to_string_lossy();
+                    let script = format!(
+                        "@echo off\r\ncd /d \"{dir_display}\"\r\nif exist \"OneDragon-RuntimeLauncher.exe\" (\r\n  start \"\" /wait \"OneDragon-RuntimeLauncher.exe\" %*\r\n) else (\r\n  start \"\" /wait \"OneDragon-Launcher.exe\" %*\r\n)\r\n"
+                    );
+                    let _ = fs::write(&cmd_wrapper, script);
+                }
+
+                Ok(res)
+            }
+            "StarRail" => {
+                let target = crate::setup_manager::bots_dir()
+                    .join("March7thAssistant")
+                    .join("March7thAssistant_full");
+                if !target.exists() {
+                    return Err("March7thAssistant folder not found.".to_string());
+                }
+                update_from_7z_release(
+                    key,
+                    "March7thAssistant",
+                    "moesnow/March7thAssistant",
+                    &target,
+                    "March7th Assistant.exe",
+                    |name| name.eq_ignore_ascii_case("update.7z"),
+                    &["config.yaml", "logs"],
+                    mirror_ref,
+                    events,
+                    control,
+                )
+            }
+            "GenshinImpact" => {
+                let target = crate::setup_manager::bots_dir()
+                    .join("BetterGI")
+                    .join("BetterGI");
+                if !target.exists() {
+                    return Err("BetterGI folder not found.".to_string());
+                }
+                update_from_7z_release(
+                    key,
+                    "BetterGI",
+                    "babalae/better-genshin-impact",
+                    &target,
+                    "BetterGI.exe",
+                    |name| name.to_lowercase().ends_with(".7z"),
+                    &["User", "log"],
+                    mirror_ref,
+                    events,
+                    control,
+                )
+            }
+            "Endfield" => {
+                let target = crate::setup_manager::bots_dir().join("MaaEnd");
+                if !target.exists() {
+                    fs::create_dir_all(&target)
+                        .map_err(|e| format!("Failed to create MaaEnd folder: {e}"))?;
+                }
+                update_from_7z_release(
+                    key,
+                    "MaaEnd",
+                    "MaaEnd/MaaEnd",
+                    &target,
+                    "MaaEnd.exe",
+                    |name| {
+                        let lower = name.to_lowercase();
+                        lower.contains("win-x86_64") && (lower.ends_with(".zip") || lower.ends_with(".7z"))
+                    },
+                    &["config", "debug", "logs"],
+                    mirror_ref,
+                    events,
+                    control,
+                )
+            }
+            "Arknights" => {
+                let target = crate::setup_manager::bots_dir().join("MAA");
+                if !target.exists() {
+                    fs::create_dir_all(&target)
+                        .map_err(|e| format!("Failed to create MAA folder: {e}"))?;
+                }
+                update_from_7z_release(
+                    key,
+                    "MAA",
+                    "MaaAssistantArknights/MaaAssistantArknights",
+                    &target,
+                    "MAA.exe",
+                    |name| {
+                        let lower = name.to_lowercase();
+                        lower.starts_with("maa-") && lower.contains("win-x64") && lower.ends_with(".zip")
+                    },
+                    &["config", "debug", "cache"],
+                    mirror_ref,
+                    events,
+                    control,
+                )
+            }
+            "Nikke" => {
+                let target = find_nkas_root()
+                    .unwrap_or_else(|| crate::setup_manager::bots_dir().join("NKAS"));
+                if !target.exists() {
+                    fs::create_dir_all(&target)
+                        .map_err(|e| format!("Failed to create NKAS folder: {e}"))?;
+                }
+                update_from_7z_release(
+                    key,
+                    "NIKKEAutoScript",
+                    "megumiss/NIKKEAutoScript",
+                    &target,
+                    "nkas.exe",
+                    |name| {
+                        let lower = name.to_lowercase();
+                        lower.contains("full") && lower.ends_with(".7z")
+                    },
+                    &["config", "log"],
+                    mirror_ref,
+                    events,
+                    control,
+                )
+            }
+            "FateGrandOrder" => {
+                let target = crate::setup_manager::bots_dir().join("MaaFgo");
+                if !target.exists() {
+                    fs::create_dir_all(&target)
+                        .map_err(|e| format!("Failed to create MaaFgo folder: {e}"))?;
+                }
+                update_from_7z_release(
+                    key,
+                    "MaaFgo",
+                    "xlxyvergil/MaaFgo",
+                    &target,
+                    "MaaFgo.exe",
+                    |name| {
+                        let lower = name.to_lowercase();
+                        lower.contains("win-x86_64") && (lower.ends_with(".zip") || lower.ends_with(".7z"))
+                    },
+                    &["config", "debug", "logs"],
+                    mirror_ref,
+                    events,
+                    control,
+                )
+            }
+            _ => Err(format!("Unknown game: {game}")),
+        }
+    })();
+
+    match outcome {
+        Ok(msg) => Ok(msg),
+        Err(err) if crate::http_client::is_cancelled_err(&err) => {
             emit_progress(
                 events,
                 key,
-                "OneDragon",
-                "installing",
-                format!("Checking out {target_tag}…"),
+                bot_name,
+                "cancelled",
+                "Update cancelled.",
                 None,
                 0,
                 None,
                 0,
             );
-
-            let checkout = hidden_cmd("git")
-                .args(["-C", &dir_str, "checkout", "-f", &target_tag])
-                .output()
-                .map_err(|e| format!("Failed to checkout {target_tag}: {e}"))?;
-            if !checkout.status.success() {
-                let err = String::from_utf8_lossy(&checkout.stderr).trim().to_string();
-                return Err(format!("OneDragon git checkout failed: {err}"));
-            }
-
-            emit_progress(
-                events,
-                key,
-                "OneDragon",
-                "done",
-                format!("OneDragon {target_tag} ready"),
-                Some(100),
-                0,
-                None,
-                0,
-            );
-
-            Ok(format!("Updated OneDragon silently via git to {target_tag}"))
+            Ok("Update cancelled.".to_string())
         }
-        "StarRail" => {
-            let target = crate::setup_manager::bots_dir()
-                .join("March7thAssistant")
-                .join("March7thAssistant_full");
-            if !target.exists() {
-                return Err("March7thAssistant folder not found.".to_string());
-            }
-            update_from_7z_release(
-                key,
-                "March7thAssistant",
-                "moesnow/March7thAssistant",
-                &target,
-                "March7th Assistant.exe",
-                |name| name.eq_ignore_ascii_case("update.7z"),
-                &["config.yaml", "logs"],
-                mirror_ref,
-                events,
-            )
-        }
-        "GenshinImpact" => {
-            let target = crate::setup_manager::bots_dir()
-                .join("BetterGI")
-                .join("BetterGI");
-            if !target.exists() {
-                return Err("BetterGI folder not found.".to_string());
-            }
-            update_from_7z_release(
-                key,
-                "BetterGI",
-                "babalae/better-genshin-impact",
-                &target,
-                "BetterGI.exe",
-                |name| name.to_lowercase().ends_with(".7z"),
-                &["User", "log"],
-                mirror_ref,
-                events,
-            )
-        }
-        "Endfield" => {
-            let target = crate::setup_manager::bots_dir().join("MaaEnd");
-            if !target.exists() {
-                fs::create_dir_all(&target)
-                    .map_err(|e| format!("Failed to create MaaEnd folder: {e}"))?;
-            }
-            update_from_7z_release(
-                key,
-                "MaaEnd",
-                "MaaEnd/MaaEnd",
-                &target,
-                "MaaEnd.exe",
-                |name| {
-                    let lower = name.to_lowercase();
-                    lower.contains("win-x86_64") && (lower.ends_with(".zip") || lower.ends_with(".7z"))
-                },
-                &["config", "debug", "logs"],
-                mirror_ref,
-                events,
-            )
-        }
-        "Arknights" => {
-            let target = crate::setup_manager::bots_dir().join("MAA");
-            if !target.exists() {
-                fs::create_dir_all(&target)
-                    .map_err(|e| format!("Failed to create MAA folder: {e}"))?;
-            }
-            update_from_7z_release(
-                key,
-                "MAA",
-                "MaaAssistantArknights/MaaAssistantArknights",
-                &target,
-                "MAA.exe",
-                |name| {
-                    let lower = name.to_lowercase();
-                    lower.starts_with("maa-") && lower.contains("win-x64") && lower.ends_with(".zip")
-                },
-                &["config", "debug", "cache"],
-                mirror_ref,
-                events,
-            )
-        }
-        "Nikke" => {
-            let target = find_nkas_root()
-                .unwrap_or_else(|| crate::setup_manager::bots_dir().join("NKAS"));
-            if !target.exists() {
-                fs::create_dir_all(&target)
-                    .map_err(|e| format!("Failed to create NKAS folder: {e}"))?;
-            }
-            update_from_7z_release(
-                key,
-                "NIKKEAutoScript",
-                "megumiss/NIKKEAutoScript",
-                &target,
-                "nkas.exe",
-                |name| {
-                    let lower = name.to_lowercase();
-                    lower.contains("full") && lower.ends_with(".7z")
-                },
-                &["config", "log"],
-                mirror_ref,
-                events,
-            )
-        }
-        "FateGrandOrder" => {
-            let target = crate::setup_manager::bots_dir().join("MaaFgo");
-            if !target.exists() {
-                fs::create_dir_all(&target)
-                    .map_err(|e| format!("Failed to create MaaFgo folder: {e}"))?;
-            }
-            update_from_7z_release(
-                key,
-                "MaaFgo",
-                "xlxyvergil/MaaFgo",
-                &target,
-                "MaaFgo.exe",
-                |name| {
-                    let lower = name.to_lowercase();
-                    lower.contains("win-x86_64") && (lower.ends_with(".zip") || lower.ends_with(".7z"))
-                },
-                &["config", "debug", "logs"],
-                mirror_ref,
-                events,
-            )
-        }
-        _ => Err(format!("Unknown game: {game}")),
+        Err(err) => Err(format_friendly_updater_error(bot_name, &err)),
     }
 }
 
@@ -2283,7 +3180,7 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
         }
         "ZenlessZoneZero" => {
             if let Some(dir) = find_onedragon_dir() {
-                if let Ok(out) = hidden_cmd("git")
+                if let Ok(out) = hidden_git_cmd()
                     .args([
                         "-C",
                         &dir.to_string_lossy(),
@@ -2348,7 +3245,7 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
         }
         "Nikke" => {
             if let Some(root) = find_nkas_root() {
-                if let Ok(out) = hidden_cmd("git")
+                if let Ok(out) = hidden_git_cmd()
                     .args(["-C", &root.to_string_lossy(), "describe", "--tags", "--abbrev=0"])
                     .output()
                 {
@@ -3156,7 +4053,7 @@ fn split_cli_args(raw: &str) -> Vec<String> {
     args
 }
 
-fn resolve_nikke_launcher_exe(game_exe: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_nikke_launcher_exe(game_exe: &Path) -> Option<PathBuf> {
     if game_exe.exists() {
         if let Some(fname) = game_exe.file_name().and_then(|s| s.to_str()) {
             if fname.to_ascii_lowercase().starts_with("nikke_launcher") {
@@ -3429,11 +4326,163 @@ pub fn start_run_internal(
         });
     }
 
-    let mut rollback = ActiveRunRollbackGuard {
+    let rollback = ActiveRunRollbackGuard {
         active: Arc::clone(&active_arc),
         armed: true,
     };
 
+    // Optional pre-daily native game update: runs on a background worker while the reserved
+    // slot (pid 0) shows the run as active, so Stop cancels the update or the bot cleanly.
+    let pre_update_targets = if crate::game_updater::current_settings().auto_update_before_dailies {
+        crate::game_updater::pre_daily_targets(&game)
+    } else {
+        Vec::new()
+    };
+    if !pre_update_targets.is_empty() {
+        return start_run_after_pre_update(
+            events,
+            active_arc,
+            game,
+            hide_bot_windows,
+            started_at,
+            rollback,
+            script_path,
+            root_dir,
+            pre_update_targets,
+        );
+    }
+
+    spawn_reserved_run(
+        events,
+        active_arc,
+        game,
+        hide_bot_windows,
+        started_at,
+        rollback,
+        script_path,
+        root_dir,
+    )
+}
+
+static PRE_RUN_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+#[allow(clippy::too_many_arguments)]
+fn start_run_after_pre_update(
+    events: EventSink,
+    active_arc: Arc<Mutex<Option<ActiveRun>>>,
+    game: String,
+    hide_bot_windows: bool,
+    started_at: String,
+    mut rollback: ActiveRunRollbackGuard,
+    script_path: PathBuf,
+    root_dir: PathBuf,
+    targets: Vec<String>,
+) -> Result<ActiveRun, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut slot) = PRE_RUN_CANCEL.lock() {
+        *slot = Some(Arc::clone(&cancel));
+    }
+    let reserved = ActiveRun {
+        pid: 0,
+        game: game.clone(),
+        started_at: started_at.clone(),
+    };
+    events.emit_runner_state(RunnerStateEvent {
+        running: true,
+        game: Some(game.clone()),
+        exit_code: None,
+        message: Some(format!("Checking game updates before {game} dailies")),
+    });
+    // Ownership of the reservation moves to the worker thread.
+    rollback.disarm();
+    let active_on_err = Arc::clone(&active_arc);
+    let worker = thread::Builder::new()
+        .name("halcyon-pre-daily-update".to_string())
+        .spawn(move || {
+            let mut failure: Option<String> = None;
+            for target in &targets {
+                if cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                if let Err(e) =
+                    crate::game_updater::auto_update_before_daily_sync(target, &cancel, &events)
+                {
+                    failure = Some(format!("{target}: {e}"));
+                    break;
+                }
+            }
+            if let Ok(mut slot) = PRE_RUN_CANCEL.lock() {
+                if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+                    *slot = None;
+                }
+            }
+            let still_reserved = active_arc
+                .lock()
+                .map(|g| {
+                    g.as_ref()
+                        .is_some_and(|r| r.pid == 0 && r.started_at == started_at && r.game == game)
+                })
+                .unwrap_or(false);
+            if !still_reserved || cancel.load(Ordering::SeqCst) {
+                // Stopped by the user: stop_dailies_internal already released the slot and
+                // emitted the stop event.
+                return;
+            }
+            let guard = ActiveRunRollbackGuard {
+                active: Arc::clone(&active_arc),
+                armed: true,
+            };
+            if let Some(err) = failure {
+                drop(guard);
+                events.emit_runner_state(RunnerStateEvent {
+                    running: false,
+                    game: Some(game.clone()),
+                    exit_code: None,
+                    message: Some(format!("Pre-daily game update failed — dailies not started ({err})")),
+                });
+                return;
+            }
+            if let Err(e) = spawn_reserved_run(
+                events.clone(),
+                Arc::clone(&active_arc),
+                game.clone(),
+                hide_bot_windows,
+                started_at,
+                guard,
+                script_path,
+                root_dir,
+            ) {
+                events.emit_runner_state(RunnerStateEvent {
+                    running: false,
+                    game: Some(game),
+                    exit_code: None,
+                    message: Some(e),
+                });
+            }
+        });
+    if let Err(e) = worker {
+        if let Ok(mut g) = PRE_RUN_CANCEL.lock() {
+            *g = None;
+        }
+        if let Ok(mut g) = active_on_err.lock() {
+            *g = None;
+        }
+        return Err(format!("Failed to start pre-daily update worker: {e}"));
+    }
+    Ok(reserved)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_reserved_run(
+    events: EventSink,
+    active_arc: Arc<Mutex<Option<ActiveRun>>>,
+    game: String,
+    hide_bot_windows: bool,
+    started_at: String,
+    mut rollback: ActiveRunRollbackGuard,
+    script_path: PathBuf,
+    root_dir: PathBuf,
+) -> Result<ActiveRun, String> {
     let pwsh = resolve_pwsh();
     let mut args = vec![
         "-NoProfile".to_string(),
@@ -3550,6 +4599,7 @@ pub fn start_run_internal(
             Some(c) => format!("{game_wait} dailies exited with code {c}"),
             None => format!("{game_wait} dailies stopped"),
         };
+        invalidate_environment_scan_cache();
         events_wait.emit_runner_state(RunnerStateEvent {
             running: false,
             game: Some(game_wait.clone()),
@@ -3566,6 +4616,12 @@ pub fn stop_dailies_internal(
     events: &EventSink,
     active_arc: &Arc<Mutex<Option<ActiveRun>>>,
 ) -> Result<(), String> {
+    // Cancel an in-flight pre-daily game update (if any) before releasing the slot.
+    if let Ok(slot) = PRE_RUN_CANCEL.lock() {
+        if let Some(flag) = slot.as_ref() {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
     let active = {
         let mut guard = active_arc.lock().map_err(|_| "State lock poisoned")?;
         guard.take()
@@ -3616,64 +4672,168 @@ pub fn cleanup_processes_sync() -> Result<String, String> {
     }
 }
 
-pub fn get_schedule_sync() -> ScheduleInfo {
-    let script = format!(
-        r#"
-$activeName = '{TASK_NAME}'
-$t = Get-ScheduledTask -TaskName $activeName -ErrorAction SilentlyContinue
-if (-not $t) {{
-    $activeName = '{LEGACY_TASK_NAME}'
-    $t = Get-ScheduledTask -TaskName $activeName -ErrorAction SilentlyContinue
-}}
-if (-not $t) {{
-    [ordered]@{{ exists = $false; mode = 'manual'; time = '04:00'; state = 'Not registered'; next_run = $null }} | ConvertTo-Json -Compress
-    exit 0
-}}
-$info = Get-ScheduledTaskInfo -TaskName $activeName -ErrorAction SilentlyContinue
-$enabledTrigger = $t.Triggers | Where-Object {{ $_.Enabled -eq $true }} | Select-Object -First 1
-$mode = 'manual'
-$time = '04:00'
-if ($enabledTrigger) {{
-    $cim = $enabledTrigger.CimClass.CimClassName
-    if ($cim -eq 'MSFT_TaskDailyTrigger') {{
-        $mode = 'daily'
-        try {{ $time = ([datetime]$enabledTrigger.StartBoundary).ToString('HH:mm') }} catch {{ $time = '04:00' }}
-    }} elseif ($cim -eq 'MSFT_TaskLogonTrigger') {{
-        $mode = 'logon'
-    }}
-}}
-$nextRun = $null
-if ($info -and $info.NextRunTime -and $info.NextRunTime.Year -gt 2000) {{
-    $nextRun = $info.NextRunTime.ToString('o')
-}}
-[ordered]@{{
-    exists = $true
-    mode = $mode
-    time = $time
-    state = [string]$t.State
-    next_run = $nextRun
-}} | ConvertTo-Json -Compress
-"#
-    );
+fn parse_schedule_from_xml(xml: &str) -> (String, String, String) {
+    let mut mode = "manual".to_string();
+    let mut time = "04:00".to_string();
 
-    let out = hidden_cmd("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
-        .output();
+    if let Some(trig_start) = xml.find("<Triggers") {
+        let slice = &xml[trig_start..];
+        let trig_end = slice.find("</Triggers>").unwrap_or(slice.len());
+        let triggers = &slice[..trig_end];
 
-    if let Ok(o) = out {
-        if o.status.success() {
-            let text = String::from_utf8_lossy(&o.stdout);
-            if let Ok(parsed) = serde_json::from_str::<ScheduleInfo>(text.trim()) {
-                return parsed;
+        if let Some(cal_idx) = triggers.find("<CalendarTrigger") {
+            let cal_slice = &triggers[cal_idx..];
+            let cal_end = cal_slice
+                .find("</CalendarTrigger>")
+                .unwrap_or(cal_slice.len());
+            let cal_block = &cal_slice[..cal_end];
+            if !cal_block.contains("<Enabled>false</Enabled>")
+                && !cal_block.contains("<Enabled>False</Enabled>")
+            {
+                mode = "daily".to_string();
+                if let Some(sb_start) = cal_block.find("<StartBoundary>") {
+                    let after = &cal_block[sb_start + "<StartBoundary>".len()..];
+                    if let Some(sb_end) = after.find("</StartBoundary>") {
+                        let boundary = after[..sb_end].trim();
+                        if let Some(t_pos) = boundary.find('T') {
+                            let t_part = &boundary[t_pos + 1..];
+                            if t_part.len() >= 5 {
+                                let candidate = &t_part[..5];
+                                if candidate.as_bytes()[2] == b':'
+                                    && candidate[0..2].chars().all(|c| c.is_ascii_digit())
+                                    && candidate[3..5].chars().all(|c| c.is_ascii_digit())
+                                {
+                                    time = candidate.to_string();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let Some(logon_idx) = triggers.find("<LogonTrigger") {
+            let logon_slice = &triggers[logon_idx..];
+            let logon_end = logon_slice
+                .find("</LogonTrigger>")
+                .unwrap_or(logon_slice.len());
+            let logon_block = &logon_slice[..logon_end];
+            if !logon_block.contains("<Enabled>false</Enabled>")
+                && !logon_block.contains("<Enabled>False</Enabled>")
+            {
+                mode = "logon".to_string();
             }
         }
     }
 
+    let state = if crate::bot_config::is_task_xml_enabled(xml) {
+        "Ready".to_string()
+    } else {
+        "Disabled".to_string()
+    };
+
+    (mode, time, state)
+}
+
+fn build_schedule_task_xml(
+    mode: &str,
+    clean_time: &str,
+    pwsh_exe: &str,
+    runner_script: &str,
+    root_dir: &str,
+    elevated: bool,
+) -> String {
+    let trigger_xml = if mode == "daily" {
+        format!(
+            r#"    <CalendarTrigger>
+      <StartBoundary>2025-01-01T{clean_time}:00</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByDay>
+        <DaysInterval>1</DaysInterval>
+      </ScheduleByDay>
+    </CalendarTrigger>"#
+        )
+    } else {
+        r#"    <LogonTrigger>
+      <Enabled>true</Enabled>
+    </LogonTrigger>"#
+            .to_string()
+    };
+
+    let run_level = if elevated {
+        "HighestAvailable"
+    } else {
+        "LeastPrivilege"
+    };
+    let cmd_xml = crate::bot_config::xml_escape(pwsh_exe);
+    let args_xml = crate::bot_config::xml_escape(&format!(
+        r#"-NoProfile -ExecutionPolicy Bypass -File "{runner_script}" -Game All"#
+    ));
+    let workdir_xml = crate::bot_config::xml_escape(root_dir);
+
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Runs configured gacha dailies via Halcyon.</Description>
+  </RegistrationInfo>
+  <Triggers>
+{trigger_xml}
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>{run_level}</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT4H</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{cmd_xml}</Command>
+      <Arguments>{args_xml}</Arguments>
+      <WorkingDirectory>{workdir_xml}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>"#
+    )
+}
+
+pub fn get_schedule_sync() -> ScheduleInfo {
+    // Fast native path (~20-35ms): query Task Scheduler XML directly via schtasks.exe
+    let found = crate::bot_config::schtasks_query_xml(TASK_NAME)
+        .map(|xml| (TASK_NAME, xml))
+        .or_else(|| {
+            crate::bot_config::schtasks_query_xml(LEGACY_TASK_NAME)
+                .map(|xml| (LEGACY_TASK_NAME, xml))
+        });
+
+    let Some((_active_name, xml)) = found else {
+        return ScheduleInfo {
+            exists: false,
+            mode: "manual".to_string(),
+            time: "04:00".to_string(),
+            state: "Not registered".to_string(),
+            next_run: None,
+        };
+    };
+
+    let (mode, time, state) = parse_schedule_from_xml(&xml);
+
     ScheduleInfo {
-        exists: false,
-        mode: "manual".to_string(),
-        time: "04:00".to_string(),
-        state: "Unknown".to_string(),
+        exists: true,
+        mode,
+        time,
+        state,
         next_run: None,
     }
 }
@@ -3695,11 +4855,35 @@ pub fn set_schedule_sync(mode: String, time: String) -> Result<ScheduleInfo, Str
         "04:00".to_string()
     };
 
-    // If user chose Manual only and no scheduled task is currently registered, skip UAC completely
+    // If user chose Manual only, check cheaply via schtasks.exe (~20ms) and avoid PowerShell/UAC when not needed
     if clean_mode == "manual" {
-        let current = get_schedule_sync();
-        if !current.exists {
-            return Ok(current);
+        let has_primary = crate::bot_config::schtasks_task_exists(TASK_NAME);
+        let has_legacy = crate::bot_config::schtasks_task_exists(LEGACY_TASK_NAME);
+        if !has_primary && !has_legacy {
+            return Ok(ScheduleInfo {
+                exists: false,
+                mode: "manual".to_string(),
+                time: "04:00".to_string(),
+                state: "Not registered".to_string(),
+                next_run: None,
+            });
+        }
+
+        let mut needs_uac = false;
+        if has_primary && crate::bot_config::schtasks_delete_task(TASK_NAME).is_err() {
+            needs_uac = true;
+        }
+        if has_legacy && crate::bot_config::schtasks_delete_task(LEGACY_TASK_NAME).is_err() {
+            needs_uac = true;
+        }
+        if !needs_uac {
+            return Ok(ScheduleInfo {
+                exists: false,
+                mode: "manual".to_string(),
+                time: "04:00".to_string(),
+                state: "Not registered".to_string(),
+                next_run: None,
+            });
         }
 
         let remove_script = format!(
@@ -3722,17 +4906,46 @@ foreach ($name in @('{TASK_NAME}', '{LEGACY_TASK_NAME}')) {{
         return Ok(get_schedule_sync());
     }
 
+    let runner_script_raw = crate::setup_manager::runner_script_path()
+        .to_string_lossy()
+        .to_string();
+    let root_dir_raw = crate::setup_manager::automation_root_dir()
+        .to_string_lossy()
+        .to_string();
+    let pwsh_exe = resolve_pwsh();
+    let is_elevated = crate::installer::is_current_process_elevated();
+
+    // Fast native path (~30ms, zero PowerShell cold-start): register task via schtasks.exe /XML.
+    // Uses HighestAvailable when already elevated, or LeastPrivilege when non-elevated (no UAC).
+    // If an existing admin-owned task denies overwrite, fall back to run_elevated_powershell below.
+    let xml = build_schedule_task_xml(
+        clean_mode,
+        &clean_time,
+        pwsh_exe,
+        &runner_script_raw,
+        &root_dir_raw,
+        is_elevated,
+    );
+    if crate::bot_config::schtasks_create_from_xml(TASK_NAME, &xml).is_ok() {
+        if crate::bot_config::schtasks_task_exists(LEGACY_TASK_NAME) {
+            let _ = crate::bot_config::schtasks_delete_task(LEGACY_TASK_NAME);
+        }
+        return Ok(ScheduleInfo {
+            exists: true,
+            mode: clean_mode.to_string(),
+            time: clean_time,
+            state: "Ready".to_string(),
+            next_run: None,
+        });
+    }
+
     let trigger_block = match clean_mode {
         "daily" => format!(r#"$trigger = New-ScheduledTaskTrigger -Daily -At '{clean_time}'"#),
         _ => r#"$trigger = New-ScheduledTaskTrigger -AtLogOn"#.to_string(),
     };
 
-    let runner_script_str = crate::setup_manager::runner_script_path()
-        .to_string_lossy()
-        .replace('\'', "''");
-    let root_dir_str = crate::setup_manager::automation_root_dir()
-        .to_string_lossy()
-        .replace('\'', "''");
+    let runner_script_str = runner_script_raw.replace('\'', "''");
+    let root_dir_str = root_dir_raw.replace('\'', "''");
     let script = format!(
         r#"$ErrorActionPreference = 'Stop'
 $user = "$env:USERDOMAIN\$env:USERNAME"
@@ -3905,6 +5118,7 @@ pub fn check_halcyon_update_sync() -> HalcyonUpdateInfo {
 pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String, String> {
     const KEY: &str = "halcyon:self-update";
     const TITLE: &str = "Updating Halcyon";
+    let _progress_guard = ProgressRunGuard::new(KEY);
 
     emit_progress(
         events,
@@ -3912,7 +5126,7 @@ pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String,
         TITLE,
         "resolving",
         "Fetching latest Halcyon release from GitHub...",
-        None,
+        Some(PHASE_RESOLVE_START),
         0,
         None,
         0,
@@ -3972,6 +5186,10 @@ pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String,
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .unwrap_or_else(|| format!("Halcyon_{latest}_x64-setup.exe"));
+    let asset_size_hint = matched_asset
+        .and_then(|a| a.get("size"))
+        .and_then(|v| v.as_u64())
+        .filter(|&n| n > 0);
 
     let safe_ver: String = latest
         .chars()
@@ -3986,15 +5204,21 @@ pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String,
         ("Accept", "application/octet-stream"),
     ];
 
+    let dl_guard = crate::http_client::register_download_control_with_aliases(
+        KEY,
+        &[&format!("bot_update:{KEY}")],
+    );
+    let control = Some(dl_guard.control().as_ref());
+
     emit_progress(
         events,
         KEY,
         TITLE,
         "downloading",
         format!("Downloading Halcyon v{latest} installer..."),
-        Some(0),
+        Some(PHASE_DOWNLOAD_START),
         0,
-        None,
+        asset_size_hint,
         0,
     );
 
@@ -4004,40 +5228,64 @@ pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String,
 
     let mut on_progress = |downloaded: u64, total: Option<u64>, speed_bps: u64| {
         let now = std::time::Instant::now();
+        let effective_total = total.or(asset_size_hint);
         if now.duration_since(last_emit).as_millis() < 120
-            && total.map(|t| downloaded < t).unwrap_or(true)
+            && effective_total.map(|t| downloaded < t).unwrap_or(true)
         {
             return;
         }
         last_emit = now;
-        let pct = total.and_then(|t| {
-            if t > 0 {
-                Some(((downloaded.saturating_mul(100)) / t).min(100) as u8)
-            } else {
-                None
-            }
-        });
+        let pct = match effective_total.filter(|&t| t > 0) {
+            Some(t) => Some(scale_phase_ratio(
+                downloaded,
+                t,
+                PHASE_DOWNLOAD_START,
+                PHASE_EXTRACT_END,
+            )),
+            None => Some(PHASE_DOWNLOAD_START),
+        };
+        let is_paused = control.is_some_and(|c| c.is_paused());
         emit_progress(
             events,
             KEY,
             TITLE,
-            "downloading",
-            format!("Downloading Halcyon v{latest} installer..."),
+            if is_paused { "paused" } else { "downloading" },
+            if is_paused {
+                format!("Paused — Halcyon v{latest} installer")
+            } else {
+                format!("Downloading Halcyon v{latest} installer...")
+            },
             pct,
             downloaded,
-            total,
-            speed_bps,
+            effective_total,
+            if is_paused { 0 } else { speed_bps },
         );
     };
 
-    let bytes_written = match crate::http_client::download_to_file_with_progress(
+    let bytes_written = match crate::http_client::download_to_file_with_progress_controlled(
         &asset_url,
         &headers,
         &installer_path,
         300,
+        control,
         &mut on_progress,
     ) {
         Ok(n) => n,
+        Err(public_err) if crate::http_client::is_cancelled_err(&public_err) => {
+            let _ = fs::remove_file(&installer_path);
+            emit_progress(
+                events,
+                KEY,
+                TITLE,
+                "cancelled",
+                "Update cancelled.",
+                None,
+                0,
+                None,
+                0,
+            );
+            return Ok("Update cancelled.".to_string());
+        }
         Err(public_err) => {
             // Private-repository fallback: try authenticated GitHub API asset download via `gh auth token`,
             // then fall back to `gh release download`.
@@ -4056,11 +5304,12 @@ pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String,
                     ("Accept", "application/octet-stream"),
                     ("Authorization", auth_header.as_str()),
                 ];
-                crate::http_client::download_to_file_with_progress(
+                crate::http_client::download_to_file_with_progress_controlled(
                     api_url,
                     &auth_headers,
                     &installer_path,
                     300,
+                    control,
                     &mut on_progress,
                 )
             } else {
@@ -4069,6 +5318,21 @@ pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String,
 
             match auth_res {
                 Ok(n) => n,
+                Err(auth_err) if crate::http_client::is_cancelled_err(&auth_err) => {
+                    let _ = fs::remove_file(&installer_path);
+                    emit_progress(
+                        events,
+                        KEY,
+                        TITLE,
+                        "cancelled",
+                        "Update cancelled.",
+                        None,
+                        0,
+                        None,
+                        0,
+                    );
+                    return Ok("Update cancelled.".to_string());
+                }
                 Err(_) => {
                     let _ = fs::create_dir_all(&installer_dir);
                     let gh_dl = hidden_cmd("gh")
@@ -4121,7 +5385,7 @@ pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String,
         TITLE,
         "installing",
         format!("Launching Halcyon v{latest} installer..."),
-        Some(100),
+        Some(95),
         bytes_written,
         Some(bytes_written),
         0,
@@ -4142,11 +5406,102 @@ pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String,
         TITLE,
         "done",
         format!("Halcyon v{latest} installer launched — closing Halcyon to apply update."),
-        Some(100),
+        Some(PHASE_DONE),
         bytes_written,
         Some(bytes_written),
         0,
     );
 
     Ok(format!("Launching Halcyon v{latest} installer..."))
+}
+
+#[cfg(test)]
+mod monotonic_progress_tests {
+    use super::*;
+
+    #[test]
+    fn phase_scaling_spans_exact_bounds() {
+        assert_eq!(scale_phase_ratio(0, 1000, PHASE_DOWNLOAD_START, PHASE_DOWNLOAD_END), 6);
+        assert_eq!(scale_phase_ratio(500, 1000, PHASE_DOWNLOAD_START, PHASE_DOWNLOAD_END), 34);
+        assert_eq!(scale_phase_ratio(1000, 1000, PHASE_DOWNLOAD_START, PHASE_DOWNLOAD_END), 62);
+        assert_eq!(scale_phase_ratio(2000, 1000, PHASE_DOWNLOAD_START, PHASE_DOWNLOAD_END), 62);
+        assert_eq!(scale_phase_ratio(0, 0, PHASE_INSTALL_START, PHASE_INSTALL_END), 88);
+
+        assert_eq!(scale_phase_percent(0, PHASE_EXTRACT_START, PHASE_EXTRACT_END), 62);
+        assert_eq!(scale_phase_percent(50, PHASE_EXTRACT_START, PHASE_EXTRACT_END), 75);
+        assert_eq!(scale_phase_percent(100, PHASE_EXTRACT_START, PHASE_EXTRACT_END), 88);
+
+        // Large 64-bit byte counts must not overflow.
+        let ten_gb = 10u64 * 1024 * 1024 * 1024;
+        assert_eq!(scale_phase_ratio(ten_gb / 2, ten_gb, PHASE_DOWNLOAD_START, PHASE_DOWNLOAD_END), 34);
+        assert_eq!(scale_phase_ratio(ten_gb, ten_gb, PHASE_DOWNLOAD_START, PHASE_DOWNLOAD_END), 62);
+    }
+
+    #[test]
+    fn monotonic_guard_never_regresses_and_resets_between_runs() {
+        let key = "test:monotonic:maa";
+        {
+            let _guard = ProgressRunGuard::new(key);
+            assert_eq!(normalize_monotonic_progress(key, "checking", Some(PHASE_RESOLVE_START)), Some(2));
+            assert_eq!(normalize_monotonic_progress(key, "downloading", Some(PHASE_DOWNLOAD_START)), Some(6));
+            assert_eq!(normalize_monotonic_progress(key, "downloading", Some(42)), Some(42));
+            // Pause or transient None must never regress or clear numeric progress.
+            assert_eq!(normalize_monotonic_progress(key, "paused", Some(42)), Some(42));
+            assert_eq!(normalize_monotonic_progress(key, "downloading", None), Some(42));
+            // Fallback retry starting lower must clamp to the watermark.
+            assert_eq!(normalize_monotonic_progress(key, "downloading", Some(10)), Some(42));
+            assert_eq!(normalize_monotonic_progress(key, "extracting", Some(PHASE_EXTRACT_START)), Some(62));
+            assert_eq!(normalize_monotonic_progress(key, "extracting", Some(0)), Some(62));
+            assert_eq!(normalize_monotonic_progress(key, "extracting", Some(PHASE_EXTRACT_END)), Some(88));
+            assert_eq!(normalize_monotonic_progress(key, "installing", Some(PHASE_INSTALL_START)), Some(88));
+            assert_eq!(normalize_monotonic_progress(key, "installing", Some(PHASE_INSTALL_END)), Some(98));
+            assert_eq!(normalize_monotonic_progress(key, "done", Some(PHASE_DONE)), Some(100));
+        }
+
+        // Subsequent run for the same key starts cleanly at 2%.
+        {
+            let _guard = ProgressRunGuard::new(key);
+            assert_eq!(normalize_monotonic_progress(key, "checking", Some(PHASE_RESOLVE_START)), Some(2));
+            assert_eq!(normalize_monotonic_progress(key, "downloading", Some(35)), Some(35));
+            // Simulate early error return dropping the guard without "done".
+        }
+
+        // Retry after error also starts cleanly at 2%.
+        {
+            let _guard = ProgressRunGuard::new(key);
+            assert_eq!(normalize_monotonic_progress(key, "checking", Some(PHASE_RESOLVE_START)), Some(2));
+            assert_eq!(normalize_monotonic_progress(key, "cancelled", None), None);
+        }
+    }
+
+    #[test]
+    fn monotonic_guard_isolates_concurrent_keys() {
+        let k1 = "test:monotonic:concurrent_a";
+        let k2 = "test:monotonic:concurrent_b";
+        let _g1 = ProgressRunGuard::new(k1);
+        let _g2 = ProgressRunGuard::new(k2);
+
+        assert_eq!(normalize_monotonic_progress(k1, "downloading", Some(55)), Some(55));
+        assert_eq!(normalize_monotonic_progress(k2, "checking", Some(2)), Some(2));
+        assert_eq!(normalize_monotonic_progress(k1, "extracting", Some(70)), Some(70));
+        assert_eq!(normalize_monotonic_progress(k2, "downloading", Some(18)), Some(18));
+    }
+
+    #[test]
+    fn warm_scan_environment_hits_cache_under_5ms() {
+        invalidate_environment_scan_cache();
+        let first = scan_environment_sync();
+        assert_eq!(first.games.len(), 9);
+
+        let t0 = Instant::now();
+        let second = scan_environment_sync();
+        let elapsed = t0.elapsed();
+        assert_eq!(second.games.len(), first.games.len());
+        assert_eq!(second.automation_root, first.automation_root);
+        assert!(
+            elapsed < Duration::from_millis(5),
+            "warm scan_environment_sync took {:?}, expected < 5ms",
+            elapsed
+        );
+    }
 }

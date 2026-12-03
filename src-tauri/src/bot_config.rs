@@ -2298,43 +2298,225 @@ pub struct AutostartStatus {
     pub state: String,
 }
 
+const HKCU_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const HKCU_RUN_VALUE: &str = "Halcyon";
+
+pub(crate) fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub(crate) fn schtasks_query_xml(task_name: &str) -> Option<String> {
+    let out = hidden_cmd("schtasks.exe")
+        .args(["/Query", "/TN", task_name, "/XML"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+pub(crate) fn schtasks_task_exists(task_name: &str) -> bool {
+    hidden_cmd("schtasks.exe")
+        .args(["/Query", "/TN", task_name])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+pub(crate) fn schtasks_delete_task(task_name: &str) -> Result<(), String> {
+    let out = hidden_cmd("schtasks.exe")
+        .args(["/Delete", "/TN", task_name, "/F"])
+        .output()
+        .map_err(|e| format!("Failed to invoke schtasks.exe: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("cannot find the file") || lower.contains("does not exist") {
+        return Ok(());
+    }
+    Err(stderr)
+}
+
+pub(crate) fn schtasks_create_from_xml(task_name: &str, xml: &str) -> Result<(), String> {
+    let tmp_path = std::env::temp_dir().join(format!(
+        "halcyon_task_{}_{}.xml",
+        task_name,
+        std::process::id()
+    ));
+    let mut bytes = Vec::with_capacity(2 + xml.len() * 2);
+    bytes.extend_from_slice(&[0xFF, 0xFE]); // UTF-16LE BOM expected by schtasks /XML
+    for u in xml.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    fs::write(&tmp_path, bytes)
+        .map_err(|e| format!("Failed to write temporary task XML: {e}"))?;
+
+    let tmp_str = tmp_path.to_string_lossy().to_string();
+    let out = hidden_cmd("schtasks.exe")
+        .args(["/Create", "/TN", task_name, "/XML", &tmp_str, "/F"])
+        .output();
+
+    let _ = fs::remove_file(&tmp_path);
+
+    let out = out.map_err(|e| format!("Failed to invoke schtasks.exe: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if stderr.is_empty() {
+            "schtasks.exe failed to register task.".to_string()
+        } else {
+            stderr
+        })
+    }
+}
+
+pub(crate) fn is_task_xml_enabled(xml: &str) -> bool {
+    // Check <Settings> ... <Enabled>false</Enabled> (locale-independent)
+    if let Some(settings_idx) = xml.find("<Settings") {
+        let settings_slice = &xml[settings_idx..];
+        let end_idx = settings_slice
+            .find("</Settings>")
+            .unwrap_or(settings_slice.len());
+        let block = &settings_slice[..end_idx];
+        if block.contains("<Enabled>false</Enabled>") || block.contains("<Enabled>False</Enabled>") {
+            return false;
+        }
+    }
+    true
+}
+
+fn read_hkcu_run_autostart() -> bool {
+    hidden_cmd("reg.exe")
+        .args(["query", HKCU_RUN_KEY, "/v", HKCU_RUN_VALUE])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn write_hkcu_run_autostart(exe: &str) -> Result<(), String> {
+    let value = format!("\"{exe}\"");
+    let out = hidden_cmd("reg.exe")
+        .args([
+            "add",
+            HKCU_RUN_KEY,
+            "/v",
+            HKCU_RUN_VALUE,
+            "/t",
+            "REG_SZ",
+            "/d",
+            &value,
+            "/f",
+        ])
+        .output()
+        .map_err(|e| format!("Failed to update Windows startup registry: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if stderr.is_empty() {
+            "Failed to register Windows startup entry.".to_string()
+        } else {
+            stderr
+        })
+    }
+}
+
+fn delete_hkcu_run_autostart() {
+    let _ = hidden_cmd("reg.exe")
+        .args(["delete", HKCU_RUN_KEY, "/v", HKCU_RUN_VALUE, "/f"])
+        .output();
+}
+
+fn build_autostart_task_xml(exe: &str, elevated: bool) -> String {
+    let exe_xml = xml_escape(exe);
+    let run_level = if elevated {
+        "HighestAvailable"
+    } else {
+        "LeastPrivilege"
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Launches Halcyon at Windows sign-in.</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>{run_level}</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>false</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{exe_xml}</Command>
+    </Exec>
+  </Actions>
+</Task>"#
+    )
+}
+
 pub fn get_autostart_sync() -> AutostartStatus {
     let exe = crate::installer::preferred_halcyon_exe()
         .to_string_lossy()
         .to_string();
 
-    let script = format!(
-        r#"
-$t = Get-ScheduledTask -TaskName '{AUTOSTART_TASK_NAME}' -ErrorAction SilentlyContinue
-if (-not $t) {{
-    [ordered]@{{ enabled = $false; state = 'Disabled' }} | ConvertTo-Json -Compress
-    exit 0
-}}
-$enabled = ($t.State -ne 'Disabled')
-[ordered]@{{ enabled = $enabled; state = [string]$t.State }} | ConvertTo-Json -Compress
-"#
-    );
+    // Fast native path (~20ms): check scheduled task via schtasks.exe /XML first
+    if let Some(xml) = schtasks_query_xml(AUTOSTART_TASK_NAME) {
+        let enabled = is_task_xml_enabled(&xml);
+        return AutostartStatus {
+            enabled,
+            task_name: AUTOSTART_TASK_NAME.to_string(),
+            exe_path: exe,
+            state: if enabled { "Ready" } else { "Disabled" }.to_string(),
+        };
+    }
 
-    let out = hidden_cmd("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
-        .output();
-
-    if let Ok(o) = out {
-        if o.status.success() {
-            let text = String::from_utf8_lossy(&o.stdout);
-            if let Ok(v) = serde_json::from_str::<Value>(text.trim()) {
-                return AutostartStatus {
-                    enabled: v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false),
-                    task_name: AUTOSTART_TASK_NAME.to_string(),
-                    exe_path: exe,
-                    state: v
-                        .get("state")
-                        .and_then(|x| x.as_str())
-                        .unwrap_or("Unknown")
-                        .to_string(),
-                };
-            }
-        }
+    // Fallback native path (~12ms): check per-user HKCU\...\Run entry
+    if read_hkcu_run_autostart() {
+        return AutostartStatus {
+            enabled: true,
+            task_name: AUTOSTART_TASK_NAME.to_string(),
+            exe_path: exe,
+            state: "Ready".to_string(),
+        };
     }
 
     AutostartStatus {
@@ -2350,22 +2532,19 @@ pub fn run_elevated_powershell(
     tmp_prefix: &str,
     cancel_msg: &str,
 ) -> Result<(), String> {
-    // 1. Try directly first (instant & silent if Halcyon is already running elevated)
-    let out = hidden_cmd("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
-        .output()
-        .map_err(|e| format!("Failed to update Windows Task Scheduler: {e}"))?;
+    // 1. Check elevation via Win32 token query first (~0.01ms) so non-elevated processes
+    //    never waste ~1.5-2.5s spawning a doomed non-elevated powershell.exe.
+    if crate::installer::is_current_process_elevated() {
+        let out = hidden_cmd("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
+            .output()
+            .map_err(|e| format!("Failed to update Windows Task Scheduler: {e}"))?;
 
-    if out.status.success() {
-        return Ok(());
-    }
+        if out.status.success() {
+            return Ok(());
+        }
 
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    let needs_uac = stderr.contains("Access is denied")
-        || stderr.contains("PermissionDenied")
-        || stderr.contains("0x80070005");
-
-    if !needs_uac {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let first_line = stderr
             .lines()
             .next()
@@ -2374,7 +2553,7 @@ pub fn run_elevated_powershell(
         return Err(first_line.to_string());
     }
 
-    // 2. Not elevated yet -> write temp script and request one-time UAC elevation
+    // 2. Not elevated -> go straight to temp script + one-time UAC elevation
     let tmp_path = std::env::temp_dir().join(format!("{tmp_prefix}_{}.ps1", std::process::id()));
     fs::write(&tmp_path, script)
         .map_err(|e| format!("Failed to prepare elevated script: {e}"))?;
@@ -2415,9 +2594,63 @@ pub fn set_autostart_sync(enabled: bool) -> Result<AutostartStatus, String> {
         .to_string_lossy()
         .to_string();
 
-    let script = if enabled {
+    if !enabled {
+        // Always clear per-user HKCU Run key first (~12ms, no UAC)
+        delete_hkcu_run_autostart();
+
+        // Fast no-op when scheduled task does not exist (~20ms)
+        if !schtasks_task_exists(AUTOSTART_TASK_NAME) {
+            return Ok(AutostartStatus {
+                enabled: false,
+                task_name: AUTOSTART_TASK_NAME.to_string(),
+                exe_path: exe,
+                state: "Disabled".to_string(),
+            });
+        }
+
+        // Try direct native schtasks delete first (~20ms)
+        if schtasks_delete_task(AUTOSTART_TASK_NAME).is_ok() {
+            return Ok(AutostartStatus {
+                enabled: false,
+                task_name: AUTOSTART_TASK_NAME.to_string(),
+                exe_path: exe,
+                state: "Disabled".to_string(),
+            });
+        }
+
+        // Admin-owned task while non-elevated -> request one-time UAC removal
+        let script = format!(
+            r#"$ErrorActionPreference = 'Stop'
+$t = Get-ScheduledTask -TaskName '{AUTOSTART_TASK_NAME}' -ErrorAction SilentlyContinue
+if ($t) {{
+    Unregister-ScheduledTask -TaskName '{AUTOSTART_TASK_NAME}' -Confirm:$false
+}}
+"#
+        );
+        run_elevated_powershell(
+            &script,
+            "halcyon_autostart",
+            "Administrator approval was cancelled. Approve the UAC prompt to change elevated autostart.",
+        )?;
+        return Ok(get_autostart_sync());
+    }
+
+    // Enabling autostart:
+    if crate::installer::is_current_process_elevated() {
+        // Running elevated: register highest-privilege logon task natively (~30ms, no PowerShell)
+        delete_hkcu_run_autostart();
+        let xml = build_autostart_task_xml(&exe, true);
+        if schtasks_create_from_xml(AUTOSTART_TASK_NAME, &xml).is_ok() {
+            return Ok(AutostartStatus {
+                enabled: true,
+                task_name: AUTOSTART_TASK_NAME.to_string(),
+                exe_path: exe,
+                state: "Ready".to_string(),
+            });
+        }
+        // Fallback to elevated PowerShell if XML import ever fails
         let escaped = exe.replace('\'', "''");
-        format!(
+        let script = format!(
             r#"$ErrorActionPreference = 'Stop'
 $user = "$env:USERDOMAIN\$env:USERNAME"
 $action = New-ScheduledTaskAction -Execute '{escaped}'
@@ -2426,23 +2659,33 @@ $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -Ru
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Days 0)
 Register-ScheduledTask -TaskName '{AUTOSTART_TASK_NAME}' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -Description 'Launches Halcyon elevated at Windows sign-in.' | Out-Null
 "#
-        )
-    } else {
-        format!(
-            r#"$ErrorActionPreference = 'Stop'
-$t = Get-ScheduledTask -TaskName '{AUTOSTART_TASK_NAME}' -ErrorAction SilentlyContinue
-if ($t) {{
-    Unregister-ScheduledTask -TaskName '{AUTOSTART_TASK_NAME}' -Confirm:$false
-}}
-"#
-        )
-    };
+        );
+        run_elevated_powershell(
+            &script,
+            "halcyon_autostart",
+            "Administrator approval was cancelled. Approve the UAC prompt to change elevated autostart.",
+        )?;
+        return Ok(get_autostart_sync());
+    }
 
-    run_elevated_powershell(
-        &script,
-        "halcyon_autostart",
-        "Administrator approval was cancelled. Approve the UAC prompt to change elevated autostart.",
-    )?;
+    // Non-elevated process: if an enabled HalcyonAutostart task already exists, keep it
+    if let Some(xml) = schtasks_query_xml(AUTOSTART_TASK_NAME) {
+        if is_task_xml_enabled(&xml) {
+            return Ok(AutostartStatus {
+                enabled: true,
+                task_name: AUTOSTART_TASK_NAME.to_string(),
+                exe_path: exe,
+                state: "Ready".to_string(),
+            });
+        }
+    }
 
-    Ok(get_autostart_sync())
+    // Fast native per-user startup entry via HKCU\...\Run (~15ms, zero UAC)
+    write_hkcu_run_autostart(&exe)?;
+    Ok(AutostartStatus {
+        enabled: true,
+        task_name: AUTOSTART_TASK_NAME.to_string(),
+        exe_path: exe,
+        state: "Ready".to_string(),
+    })
 }

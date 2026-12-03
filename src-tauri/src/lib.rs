@@ -7,6 +7,7 @@ pub mod discord_webhook;
 pub mod endfield_api;
 pub mod events;
 pub mod fgo_api;
+pub mod game_updater;
 pub mod game_registry;
 pub mod game_tracker;
 pub mod hoyo_profile;
@@ -146,6 +147,13 @@ pub fn run() {
         return;
     }
 
+    // Headless native game update (`--update-game <GameId|All>`) for Task Scheduler / scripts
+    if let StartupMode::UpdateGame(ref target) = cli.mode {
+        game_updater::register_ui_state(UiStateStore::open_default());
+        let code = game_updater::run_cli_update(target);
+        std::process::exit(code);
+    }
+
     // Wait briefly for the previous installer process to exit during post-install handoff
     if let Some(wait_pid) = cli.post_install_wait_pid {
         installer::wait_for_pid_exit(wait_pid, 5_000);
@@ -230,6 +238,12 @@ pub fn run() {
                         }
                         CoreEvent::ActivityProgress(payload) => {
                             let _ = forward_handle.emit("activity:progress", payload);
+                        }
+                        CoreEvent::GameUpdaterProgress(payload) => {
+                            let _ = forward_handle.emit("game_updater:progress", payload);
+                        }
+                        CoreEvent::GameVerifyDone(payload) => {
+                            let _ = forward_handle.emit("game_updater:verify_done", payload);
                         }
                     }
                 }
@@ -324,22 +338,31 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() != "main" {
-                    return;
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::Resized(size) => {
+                    // On Windows, minimizing to taskbar reports 0x0; relax process polling while minimized
+                    let visible = (size.width > 0 && size.height > 0)
+                        && window.is_visible().unwrap_or(true);
+                    crate::game_tracker::set_main_window_visible(visible);
                 }
-                let behavior = window.state::<WindowBehaviorState>();
-                if behavior.minimize_to_tray.load(Ordering::Relaxed) && !is_alt_f4_pressed() {
-                    // Hide to system tray instead of closing (Alt+F4 always quits the full process)
-                    let _ = window.hide();
-                    crate::game_tracker::set_main_window_visible(false);
-                    api.prevent_close();
-                } else {
-                    let core = window.state::<CoreServices>();
-                    let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
-                    let _ = core.ui_state.flush();
-                    window.app_handle().exit(0);
+                WindowEvent::CloseRequested { api, .. } => {
+                    let behavior = window.state::<WindowBehaviorState>();
+                    if behavior.minimize_to_tray.load(Ordering::Relaxed) && !is_alt_f4_pressed() {
+                        // Hide to system tray instead of closing (Alt+F4 always quits the full process)
+                        let _ = window.hide();
+                        crate::game_tracker::set_main_window_visible(false);
+                        api.prevent_close();
+                    } else {
+                        let core = window.state::<CoreServices>();
+                        let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
+                        let _ = core.ui_state.flush();
+                        window.app_handle().exit(0);
+                    }
                 }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -396,6 +419,7 @@ pub fn run() {
             check_system_dependencies,
             install_dependency,
             export_halcyon_backup,
+            export_halcyon_backup_to_file,
             import_halcyon_backup,
             get_endfield_status,
             save_endfield_token,
@@ -409,6 +433,8 @@ pub fn run() {
             fetch_nikke_notes,
             get_morimens_status,
             save_morimens_uid,
+            select_morimens_uid,
+            remove_morimens_uid,
             disconnect_morimens,
             fetch_morimens_profile,
             get_wuwa_status,
@@ -474,6 +500,22 @@ pub fn run() {
             handoff_to_installed_halcyon,
             uninstall_halcyon,
             migrate_legacy_install,
+            get_admin_mode_status,
+            set_admin_mode,
+            relaunch_as_admin,
+            check_game_update,
+            check_all_game_updates,
+            start_game_update,
+            verify_game_files,
+            get_game_verify_report,
+            pause_game_update,
+            resume_game_update,
+            cancel_game_update,
+            get_game_updater_jobs,
+            open_game_platform_updater,
+            pause_bot_download,
+            resume_bot_download,
+            cancel_bot_download,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

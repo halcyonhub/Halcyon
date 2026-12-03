@@ -993,14 +993,19 @@ fn zzz_element_name(et: i64, sub: i64) -> (String, Option<String>) {
         201 => "Fire",
         202 => "Ice",
         203 => "Electric",
+        204 => "Wind",
         205 => "Ether",
+        206 => "Lumiflux",
         _ => "Physical",
     }
     .to_string();
     let sub_name = match sub {
         1 => Some("Frost".to_string()),
         2 => Some("Auric Ink".to_string()),
-        _ => None,
+        3 | 4 => Some("Honed Edge".to_string()),
+        5 => Some("Lumiflux".to_string()),
+        6 => Some("Genesis Flare".to_string()),
+        _ => if et == 206 { Some("Lumiflux".to_string()) } else { None },
     };
     (base, sub_name)
 }

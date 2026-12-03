@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -17,9 +17,20 @@ const FLUSH_INTERVAL_SECS: u64 = 60;
 const MAX_DAILY_HISTORY_DAYS: usize = 35;
 
 static MAIN_WINDOW_VISIBLE: AtomicBool = AtomicBool::new(true);
+static VISIBILITY_WAKE: OnceLock<(Mutex<()>, Condvar)> = OnceLock::new();
+
+fn visibility_wake() -> &'static (Mutex<()>, Condvar) {
+    VISIBILITY_WAKE.get_or_init(|| (Mutex::new(()), Condvar::new()))
+}
 
 pub fn set_main_window_visible(visible: bool) {
-    MAIN_WINDOW_VISIBLE.store(visible, Ordering::Relaxed);
+    let prev = MAIN_WINDOW_VISIBLE.swap(visible, Ordering::Relaxed);
+    if visible && !prev {
+        let (lock, cv) = visibility_wake();
+        if let Ok(_guard) = lock.lock() {
+            cv.notify_all();
+        }
+    }
 }
 
 fn is_main_window_visible() -> bool {
@@ -37,6 +48,8 @@ pub const TRACKED_GAMES: &[(&str, &str, &[&str])] = &[
     ("WutheringWaves", "Wuthering Waves", &["client-win64-shipping.exe"]),
     ("FateGrandOrder", "Fate/Grand Order", &[]),
 ];
+
+const NUM_TRACKED_GAMES: usize = TRACKED_GAMES.len();
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct GamePlaytimeRecord {
@@ -93,8 +106,57 @@ pub struct GameRuntimeSnapshot {
 
 struct CachedExeTargets {
     generation: u64,
-    /// Aligned 1:1 with `TRACKED_GAMES`; each entry holds pre-lowercased UTF-16 exe names.
-    targets: Vec<(&'static str, Vec<Vec<u16>>)>,
+    /// Flattened `(game_idx, pre-lowercased UTF-16 exe name)` for contiguous scanning.
+    flat_targets: Vec<(usize, Vec<u16>)>,
+    /// Bitmask of target UTF-16 lengths (< 64) for O(1) rejection of non-matching processes.
+    len_mask: u64,
+    /// True if any custom target exe name has UTF-16 length >= 64.
+    has_long_target: bool,
+}
+
+impl CachedExeTargets {
+    fn from_targets(generation: u64, per_game: Vec<(&'static str, Vec<Vec<u16>>)>) -> Self {
+        let mut flat_targets = Vec::new();
+        let mut len_mask = 0u64;
+        let mut has_long_target = false;
+        for (idx, (_, exe_list)) in per_game.into_iter().enumerate() {
+            for wide in exe_list {
+                let len = wide.len();
+                if len < 64 {
+                    len_mask |= 1u64 << len;
+                } else {
+                    has_long_target = true;
+                }
+                flat_targets.push((idx, wide));
+            }
+        }
+        Self {
+            generation,
+            flat_targets,
+            len_mask,
+            has_long_target,
+        }
+    }
+
+    #[inline]
+    fn match_wide_into(&self, wide: &[u16], pid: u32, matched: &mut [Vec<u32>; NUM_TRACKED_GAMES]) {
+        let len = wide.len();
+        if len == 0 {
+            return;
+        }
+        if len < 64 {
+            if (self.len_mask & (1u64 << len)) == 0 {
+                return;
+            }
+        } else if !self.has_long_target {
+            return;
+        }
+        for (idx, target) in &self.flat_targets {
+            if wide_eq_lower_utf16(wide, target) {
+                matched[*idx].push(pid);
+            }
+        }
+    }
 }
 
 struct TrackerInner {
@@ -106,6 +168,7 @@ struct TrackerInner {
 pub struct GameTrackerState {
     inner: Mutex<TrackerInner>,
     exe_cache: Mutex<Option<CachedExeTargets>>,
+    has_active: AtomicBool,
 }
 
 impl Default for GameTrackerState {
@@ -119,6 +182,7 @@ impl Default for GameTrackerState {
                 store_path: path,
             }),
             exe_cache: Mutex::new(None),
+            has_active: AtomicBool::new(false),
         }
     }
 }
@@ -388,10 +452,10 @@ pub fn is_process_running(_exe_name: &str) -> bool {
 }
 
 /// Scan running processes against cached target exe names with 0 heap allocations
-/// for non-matching processes. Returns PIDs per game aligned with `targets`.
+/// when no tracked game is running. Returns PIDs per game aligned with `TRACKED_GAMES`.
 #[cfg(windows)]
-fn scan_target_processes(targets: &[(&'static str, Vec<Vec<u16>>)]) -> Vec<Vec<u32>> {
-    let mut matched: Vec<Vec<u32>> = vec![Vec::new(); targets.len()];
+fn scan_target_processes(cache: &CachedExeTargets) -> [Vec<u32>; NUM_TRACKED_GAMES] {
+    let mut matched: [Vec<u32>; NUM_TRACKED_GAMES] = std::array::from_fn(|_| Vec::new());
     let snap = unsafe { win_proc::CreateToolhelp32Snapshot(win_proc::TH32CS_SNAPPROCESS, 0) };
     if snap.is_null() || snap == win_proc::INVALID_HANDLE_VALUE {
         return matched;
@@ -401,13 +465,7 @@ fn scan_target_processes(targets: &[(&'static str, Vec<Vec<u16>>)]) -> Vec<Vec<u
     let mut ok = unsafe { win_proc::Process32FirstW(snap, &mut entry) };
     while ok != 0 {
         let wide = wide_cstr_slice(&entry.sz_exe_file);
-        if !wide.is_empty() {
-            for (idx, (_, exe_list)) in targets.iter().enumerate() {
-                if exe_list.iter().any(|t| wide_eq_lower_utf16(wide, t)) {
-                    matched[idx].push(entry.th32_process_id);
-                }
-            }
-        }
+        cache.match_wide_into(wide, entry.th32_process_id, &mut matched);
         ok = unsafe { win_proc::Process32NextW(snap, &mut entry) };
     }
 
@@ -418,8 +476,8 @@ fn scan_target_processes(targets: &[(&'static str, Vec<Vec<u16>>)]) -> Vec<Vec<u
 }
 
 #[cfg(not(windows))]
-fn scan_target_processes(targets: &[(&'static str, Vec<Vec<u16>>)]) -> Vec<Vec<u32>> {
-    vec![Vec::new(); targets.len()]
+fn scan_target_processes(_cache: &CachedExeTargets) -> [Vec<u32>; NUM_TRACKED_GAMES] {
+    std::array::from_fn(|_| Vec::new())
 }
 
 fn exe_names_for_games() -> Vec<(String, Vec<String>)> {
@@ -501,29 +559,20 @@ fn display_name_for_game(game: &str) -> &str {
 }
 
 impl GameTrackerState {
-    fn scan_with_cached_targets(&self) -> Vec<(&'static str, Vec<u32>)> {
+    fn scan_with_cached_targets(&self) -> [Vec<u32>; NUM_TRACKED_GAMES] {
         let cur_gen = paths_config_generation();
-        let pids_by_game = {
-            let mut cache = self.exe_cache.lock().unwrap_or_else(|e| e.into_inner());
-            let needs_rebuild = cache
-                .as_ref()
-                .map(|c| c.generation != cur_gen)
-                .unwrap_or(true);
-            if needs_rebuild {
-                *cache = Some(CachedExeTargets {
-                    generation: cur_gen,
-                    targets: build_utf16_exe_targets(),
-                });
-            }
-            let targets = &cache.as_ref().unwrap().targets;
-            let matched = scan_target_processes(targets);
-            targets
-                .iter()
-                .zip(matched)
-                .map(|((id, _), pids)| (*id, pids))
-                .collect()
-        };
-        pids_by_game
+        let mut cache = self.exe_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let needs_rebuild = cache
+            .as_ref()
+            .map(|c| c.generation != cur_gen)
+            .unwrap_or(true);
+        if needs_rebuild {
+            *cache = Some(CachedExeTargets::from_targets(
+                cur_gen,
+                build_utf16_exe_targets(),
+            ));
+        }
+        scan_target_processes(cache.as_ref().unwrap())
     }
 
     /// Core poll routine. Builds a `GameRuntimeSnapshot` ONLY when `force_snapshot` is
@@ -531,6 +580,14 @@ impl GameTrackerState {
     /// writing `playtime.json` to disk.
     fn poll_inner(&self, force_snapshot: bool) -> (bool, bool, Option<GameRuntimeSnapshot>) {
         let matched = self.scan_with_cached_targets();
+        let any_matched = matched.iter().any(|p| !p.is_empty());
+
+        // Fast idle path: no tracked game running now or previously and no snapshot requested.
+        // Avoids acquiring `self.inner`, `SystemTime::now()`, and 9 HashMap lookups every tick.
+        if !any_matched && !force_snapshot && !self.has_active.load(Ordering::Relaxed) {
+            return (false, false, None);
+        }
+
         let now = now_unix_secs();
 
         let mut changed = false;
@@ -557,14 +614,14 @@ impl GameTrackerState {
 
             let mut should_save = false;
 
-            for (game_id, mut pids) in matched {
+            for ((game_id, _, _), mut pids) in TRACKED_GAMES.iter().zip(matched) {
                 pids.sort_unstable();
                 pids.dedup();
                 let is_running = !pids.is_empty();
 
                 if is_running {
                     any_running = true;
-                    if let Some(sess) = inner.active.get_mut(game_id) {
+                    if let Some(sess) = inner.active.get_mut(*game_id) {
                         if sess.pids != pids {
                             sess.pids = pids;
                         }
@@ -573,7 +630,7 @@ impl GameTrackerState {
                         if delta >= FLUSH_INTERVAL_SECS {
                             sess.last_flushed_at = now;
                             let today = today_cached.get_or_insert_with(today_key);
-                            let rec = inner.store.games.entry(game_id.to_string()).or_default();
+                            let rec = inner.store.games.entry((*game_id).to_string()).or_default();
                             rec.total_seconds = rec.total_seconds.saturating_add(delta);
                             rec.last_played_at = Some(now);
                             *rec.daily_seconds.entry(today.clone()).or_insert(0) += delta;
@@ -582,22 +639,22 @@ impl GameTrackerState {
                         }
                     } else {
                         inner.active.insert(
-                            game_id.to_string(),
+                            (*game_id).to_string(),
                             ActiveSession {
                                 started_at: now,
                                 last_flushed_at: now,
                                 pids,
                             },
                         );
-                        let rec = inner.store.games.entry(game_id.to_string()).or_default();
+                        let rec = inner.store.games.entry((*game_id).to_string()).or_default();
                         rec.sessions = rec.sessions.saturating_add(1);
                         rec.last_played_at = Some(now);
                         should_save = true;
                         changed = true;
                     }
-                } else if let Some(sess) = inner.active.remove(game_id) {
+                } else if let Some(sess) = inner.active.remove(*game_id) {
                     let delta = now.saturating_sub(sess.last_flushed_at);
-                    let rec = inner.store.games.entry(game_id.to_string()).or_default();
+                    let rec = inner.store.games.entry((*game_id).to_string()).or_default();
                     if delta > 0 {
                         let today = today_cached.get_or_insert_with(today_key);
                         rec.total_seconds = rec.total_seconds.saturating_add(delta);
@@ -609,6 +666,8 @@ impl GameTrackerState {
                     changed = true;
                 }
             }
+
+            self.has_active.store(!inner.active.is_empty(), Ordering::Relaxed);
 
             if should_save {
                 save_payload = Some((inner.store_path.clone(), inner.store.clone()));
@@ -661,13 +720,18 @@ impl GameTrackerState {
         thread::spawn(move || {
             // Prime initial state on boot
             let (_, mut any_running, _) = tracker.poll_inner(false);
+            let (wake_lock, wake_cv) = visibility_wake();
             loop {
                 let sleep_secs = if any_running || is_main_window_visible() {
                     WATCH_INTERVAL_SECS
                 } else {
                     IDLE_HIDDEN_WATCH_INTERVAL_SECS
                 };
-                thread::sleep(Duration::from_secs(sleep_secs));
+                if let Ok(guard) = wake_lock.lock() {
+                    let _ = wake_cv.wait_timeout(guard, Duration::from_secs(sleep_secs));
+                } else {
+                    thread::sleep(Duration::from_secs(sleep_secs));
+                }
                 let (changed, running, maybe_snap) = tracker.poll_inner(false);
                 any_running = running;
                 if changed {
@@ -877,5 +941,30 @@ mod tests {
             gi.recent_days.iter().map(|d| d.seconds).sum::<u64>(),
             gi.week_seconds
         );
+    }
+
+    #[test]
+    fn cached_exe_targets_matches_case_insensitively_with_length_mask() {
+        let targets = CachedExeTargets::from_targets(1, build_utf16_exe_targets());
+        let mut matched: [Vec<u32>; NUM_TRACKED_GAMES] = std::array::from_fn(|_| Vec::new());
+
+        let star_rail: Vec<u16> = "StarRail.EXE".encode_utf16().collect();
+        let unrelated: Vec<u16> = "svchost.exe".encode_utf16().collect();
+        let long_unrelated: Vec<u16> = "x".repeat(80).encode_utf16().collect();
+
+        targets.match_wide_into(&star_rail, 4242, &mut matched);
+        targets.match_wide_into(&unrelated, 1111, &mut matched);
+        targets.match_wide_into(&long_unrelated, 9999, &mut matched);
+
+        let sr_idx = TRACKED_GAMES
+            .iter()
+            .position(|(id, _, _)| *id == "StarRail")
+            .unwrap();
+        assert_eq!(matched[sr_idx], vec![4242]);
+        for (idx, pids) in matched.iter().enumerate() {
+            if idx != sr_idx {
+                assert!(pids.is_empty(), "unexpected match at idx {idx}");
+            }
+        }
     }
 }

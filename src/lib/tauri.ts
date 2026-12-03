@@ -649,6 +649,7 @@ export interface MorimensAccount {
 export interface MorimensStatus {
   connected: boolean;
   account: MorimensAccount | null;
+  accounts?: MorimensAccount[];
 }
 
 export interface MorimensTalent {
@@ -1082,10 +1083,16 @@ interface BridgeEnvelope<T> {
   error?: string;
 }
 
-const LONG_BRIDGE_COMMANDS = new Set([
-  "open_account_login",
+const VERY_LONG_BRIDGE_COMMANDS = new Set([
   "install_dependency",
   "launch_bot_updater",
+]);
+
+const LONG_BRIDGE_COMMANDS = new Set([
+  "check_game_update",
+  "check_all_game_updates",
+  "open_game_platform_updater",
+  "open_account_login",
   "check_bot_updates",
   "sync_pity_from_webcache",
   "fetch_hoyo_profile",
@@ -1106,7 +1113,11 @@ async function callBackend<T>(
   if (isTauriEnv()) {
     return invoke<T>(cmd, args);
   }
-  const timeoutMs = LONG_BRIDGE_COMMANDS.has(cmd) ? 120_000 : 30_000;
+  const timeoutMs = VERY_LONG_BRIDGE_COMMANDS.has(cmd)
+    ? 1_800_000
+    : LONG_BRIDGE_COMMANDS.has(cmd)
+    ? 120_000
+    : 30_000;
   const signal =
     typeof AbortSignal !== "undefined" &&
     typeof AbortSignal.timeout === "function"
@@ -1570,6 +1581,172 @@ export async function onActivityProgress(
   );
 }
 
+/* ===========================
+   GAME UPDATER (native Sophon / Kuro / Gryphline + platform-assisted)
+=========================== */
+
+export type GameUpdateProvider =
+  | "sophon"
+  | "kuro"
+  | "gryphline"
+  | "steam"
+  | "launcher"
+  | "emulator";
+
+export type GameUpdateMode = "update" | "predownload" | "install";
+export type GameUpdaterAction = "update" | "predownload" | "install" | "verify" | "repair";
+
+export interface GameUpdateInfo {
+  game_id: string;
+  provider: GameUpdateProvider;
+  region: "global" | "cn";
+  install_dir: string | null;
+  installed_version: string | null;
+  latest_version: string | null;
+  predownload_version: string | null;
+  update_available: boolean;
+  predownload_available: boolean;
+  download_bytes: number;
+  unpacked_bytes: number;
+  supports_native_update: boolean;
+  supports_verify: boolean;
+  supports_predownload: boolean;
+  available_voice_packs: string[];
+  installed_voice_packs: string[];
+  status_note: string | null;
+}
+
+export interface VerifyFileIssue {
+  path: string;
+  kind: "missing" | "size_mismatch" | "hash_mismatch";
+  expected_size: number;
+  actual_size: number;
+}
+
+export interface VerifyReport {
+  game_id: string;
+  total_files: number;
+  verified_files: number;
+  missing_files: number;
+  corrupted_files: number;
+  repair_bytes: number;
+  issues: VerifyFileIssue[];
+  repaired_files: number;
+  duration_ms: number;
+  cancelled: boolean;
+}
+
+export interface GameUpdaterJobState {
+  game_id: string;
+  action: GameUpdaterAction;
+  /** "checking" | "verifying" | "downloading" | "installing" | "extracting" | "done" | "error" | "cancelled" */
+  stage: string;
+  message: string;
+  percent: number;
+  downloaded_bytes: number;
+  total_bytes: number;
+  speed_bps: number;
+  files_done: number;
+  files_total: number;
+  paused: boolean;
+  running: boolean;
+  error: string | null;
+}
+
+export async function checkGameUpdate(gameId: string): Promise<GameUpdateInfo> {
+  return callBackend<GameUpdateInfo>("check_game_update", { gameId });
+}
+
+export async function checkAllGameUpdates(): Promise<GameUpdateInfo[]> {
+  return callBackend<GameUpdateInfo[]>("check_all_game_updates");
+}
+
+/** Starts a background job and resolves immediately with its initial state. */
+export async function startGameUpdate(
+  gameId: string,
+  mode: GameUpdateMode = "update",
+  voicePacks?: string[] | null
+): Promise<GameUpdaterJobState> {
+  return callBackend<GameUpdaterJobState>("start_game_update", {
+    gameId,
+    mode,
+    voicePacks: voicePacks ?? null,
+  });
+}
+
+/**
+ * Starts a background verify (or verify + repair) job. The final report arrives via
+ * `onGameVerifyDone` and stays retrievable with `getGameVerifyReport`.
+ */
+export async function verifyGameFiles(
+  gameId: string,
+  repair = false,
+  voicePacks?: string[] | null
+): Promise<GameUpdaterJobState> {
+  return callBackend<GameUpdaterJobState>("verify_game_files", {
+    gameId,
+    repair,
+    voicePacks: voicePacks ?? null,
+  });
+}
+
+export async function getGameVerifyReport(gameId: string): Promise<VerifyReport | null> {
+  return callBackend<VerifyReport | null>("get_game_verify_report", { gameId });
+}
+
+export async function pauseGameUpdate(gameId: string): Promise<GameUpdaterJobState> {
+  return callBackend<GameUpdaterJobState>("pause_game_update", { gameId });
+}
+
+export async function resumeGameUpdate(gameId: string): Promise<GameUpdaterJobState> {
+  return callBackend<GameUpdaterJobState>("resume_game_update", { gameId });
+}
+
+export async function cancelGameUpdate(gameId: string): Promise<GameUpdaterJobState> {
+  return callBackend<GameUpdaterJobState>("cancel_game_update", { gameId });
+}
+
+export async function pauseBotDownload(key: string): Promise<void> {
+  return callBackend<void>("pause_bot_download", { key });
+}
+
+export async function resumeBotDownload(key: string): Promise<void> {
+  return callBackend<void>("resume_bot_download", { key });
+}
+
+export async function cancelBotDownload(key: string): Promise<void> {
+  return callBackend<void>("cancel_bot_download", { key });
+}
+
+export async function getGameUpdaterJobs(): Promise<GameUpdaterJobState[]> {
+  return callBackend<GameUpdaterJobState[]>("get_game_updater_jobs");
+}
+
+export async function openGamePlatformUpdater(
+  gameId: string,
+  action: "update" | "verify" | "open" = "update"
+): Promise<string> {
+  return callBackend<string>("open_game_platform_updater", { gameId, action });
+}
+
+export async function onGameUpdaterProgress(
+  cb: (state: GameUpdaterJobState) => void
+): Promise<UnlistenFn> {
+  if (!isTauriEnv()) {
+    return subscribeBridgeEvent<GameUpdaterJobState>("game_updater:progress", cb);
+  }
+  return listen<GameUpdaterJobState>("game_updater:progress", (e) => cb(e.payload));
+}
+
+export async function onGameVerifyDone(
+  cb: (report: VerifyReport) => void
+): Promise<UnlistenFn> {
+  if (!isTauriEnv()) {
+    return subscribeBridgeEvent<VerifyReport>("game_updater:verify_done", cb);
+  }
+  return listen<VerifyReport>("game_updater:verify_done", (e) => cb(e.payload));
+}
+
 export async function onPowerCountdown(
   cb: (event: PowerCountdownEvent) => void
 ): Promise<UnlistenFn> {
@@ -1652,6 +1829,14 @@ export async function installHalcyonUpdate(): Promise<string> {
 
 export async function exportHalcyonBackup(): Promise<string> {
   return callBackend<string>("export_halcyon_backup");
+}
+
+export async function exportHalcyonBackupToFile(
+  defaultFilename?: string
+): Promise<string | null> {
+  return callBackend<string | null>("export_halcyon_backup_to_file", {
+    defaultFilename,
+  });
 }
 
 export async function importHalcyonBackup(jsonStr: string): Promise<string> {
@@ -1839,6 +2024,14 @@ export async function getMorimensStatus(): Promise<MorimensStatus> {
 
 export async function saveMorimensUid(uid: string): Promise<MorimensStatus> {
   return callBackend<MorimensStatus>("save_morimens_uid", { uid });
+}
+
+export async function selectMorimensUid(uid: string): Promise<MorimensStatus> {
+  return callBackend<MorimensStatus>("select_morimens_uid", { uid });
+}
+
+export async function removeMorimensUid(uid: string): Promise<MorimensStatus> {
+  return callBackend<MorimensStatus>("remove_morimens_uid", { uid });
 }
 
 export async function disconnectMorimens(): Promise<void> {
@@ -3018,6 +3211,12 @@ export interface FgoSupportCe {
   atlas_url: string;
 }
 
+export interface FgoMultiplierRow {
+  label: string;
+  values: string[];
+  scaling: "lv" | "np" | "oc" | string;
+}
+
 export interface FgoServantSkill {
   num: number;
   name: string;
@@ -3026,6 +3225,7 @@ export interface FgoServantSkill {
   cooldown: number;
   icon_url: string;
   detail: string;
+  multipliers?: FgoMultiplierRow[];
 }
 
 export interface FgoAppendSkill {
@@ -3043,6 +3243,7 @@ export interface FgoNoblePhantasm {
   np_type: string;
   level: number;
   detail: string;
+  multipliers?: FgoMultiplierRow[];
 }
 
 export interface FgoSupportServant {
@@ -3262,4 +3463,22 @@ export async function saveFgoBattlePlan(
 
 export async function deleteFgoBattlePlan(fileName: string): Promise<void> {
   return callBackend<void>("delete_fgo_battle_plan", { fileName });
+}
+
+export interface AdminModeStatus {
+  is_elevated: boolean;
+  run_as_admin_enabled: boolean;
+  exe_path: string;
+}
+
+export async function getAdminModeStatus(): Promise<AdminModeStatus> {
+  return callBackend<AdminModeStatus>("get_admin_mode_status");
+}
+
+export async function setAdminMode(enabled: boolean): Promise<AdminModeStatus> {
+  return callBackend<AdminModeStatus>("set_admin_mode", { enabled });
+}
+
+export async function relaunchAsAdmin(): Promise<void> {
+  return callBackend<void>("relaunch_as_admin");
 }

@@ -20,6 +20,8 @@ pub struct MorimensAccount {
 pub struct MorimensStatus {
     pub connected: bool,
     pub account: Option<MorimensAccount>,
+    #[serde(default)]
+    pub accounts: Vec<MorimensAccount>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,6 +147,114 @@ pub struct MorimensNotesResponse {
 struct StoredMorimens {
     uid: String,
     account: Option<MorimensAccount>,
+    #[serde(default)]
+    accounts: Vec<MorimensAccount>,
+}
+
+impl StoredMorimens {
+    fn normalize(&mut self) {
+        self.uid = self.uid.trim().to_string();
+
+        // Deduplicate saved accounts by UID while preserving insertion order and dropping blank UIDs
+        let mut deduped: Vec<MorimensAccount> = Vec::with_capacity(self.accounts.len());
+        for mut acc in self.accounts.drain(..) {
+            let trimmed_uid = acc.uid.trim().to_string();
+            if trimmed_uid.is_empty() {
+                continue;
+            }
+            acc.uid = trimmed_uid;
+            if let Some(existing) = deduped.iter_mut().find(|a| a.uid == acc.uid) {
+                *existing = acc;
+            } else {
+                deduped.push(acc);
+            }
+        }
+        self.accounts = deduped;
+
+        // Migrate / seed legacy single-account JSON into `accounts`
+        if let Some(ref mut acc) = self.account {
+            acc.uid = acc.uid.trim().to_string();
+            if !acc.uid.is_empty() && !self.accounts.iter().any(|a| a.uid == acc.uid) {
+                self.accounts.push(acc.clone());
+            }
+            if self.uid.is_empty() && !acc.uid.is_empty() {
+                self.uid = acc.uid.clone();
+            }
+        }
+
+        // Backfill active `account` from `accounts` if active `uid` is present
+        if !self.uid.is_empty() && self.account.is_none() {
+            if let Some(found) = self.accounts.iter().find(|a| a.uid == self.uid).cloned() {
+                self.account = Some(found);
+            }
+        }
+    }
+
+    fn upsert_account(&mut self, mut account: MorimensAccount, make_active: bool) {
+        self.normalize();
+        account.uid = account.uid.trim().to_string();
+        if let Some(existing) = self.accounts.iter_mut().find(|a| a.uid == account.uid) {
+            *existing = account.clone();
+        } else if !account.uid.is_empty() {
+            self.accounts.push(account.clone());
+        }
+        if make_active {
+            self.uid = account.uid.clone();
+            self.account = Some(account);
+        } else if self.uid == account.uid {
+            self.account = Some(account);
+        }
+    }
+
+    fn select_uid(&mut self, raw_uid: &str) -> Result<(), String> {
+        self.normalize();
+        let target = raw_uid.trim();
+        let found = self
+            .accounts
+            .iter()
+            .find(|a| a.uid == target)
+            .cloned()
+            .ok_or_else(|| format!("Saved Morimens profile with UID {target} was not found."))?;
+        self.uid = found.uid.clone();
+        self.account = Some(found);
+        Ok(())
+    }
+
+    fn remove_uid(&mut self, raw_uid: &str) -> Result<(), String> {
+        self.normalize();
+        let target = raw_uid.trim();
+        let before_len = self.accounts.len();
+        self.accounts.retain(|a| a.uid != target);
+        let removed_any = self.accounts.len() != before_len || self.uid == target;
+        if !removed_any {
+            return Err(format!("Saved Morimens profile with UID {target} was not found."));
+        }
+        if self.uid == target {
+            if let Some(next) = self.accounts.first().cloned() {
+                self.uid = next.uid.clone();
+                self.account = Some(next);
+            } else {
+                self.uid.clear();
+                self.account = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn to_status(&self) -> MorimensStatus {
+        if self.uid.trim().is_empty() {
+            return MorimensStatus {
+                connected: false,
+                account: None,
+                accounts: self.accounts.clone(),
+            };
+        }
+        MorimensStatus {
+            connected: true,
+            account: self.account.clone(),
+            accounts: self.accounts.clone(),
+        }
+    }
 }
 
 fn config_path() -> PathBuf {
@@ -154,10 +264,12 @@ fn config_path() -> PathBuf {
 
 fn load_stored() -> StoredMorimens {
     let path = config_path();
-    fs::read_to_string(path)
+    let mut stored: StoredMorimens = fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    stored.normalize();
+    stored
 }
 
 fn save_stored(data: &StoredMorimens) -> Result<(), String> {
@@ -960,31 +1072,30 @@ fn fetch_profile_from_eremora(uid: &str) -> Result<(MorimensAccount, MorimensPro
 }
 
 pub fn get_morimens_status_sync() -> MorimensStatus {
-    let stored = load_stored();
-    if stored.uid.trim().is_empty() {
-        return MorimensStatus {
-            connected: false,
-            account: None,
-        };
-    }
-    MorimensStatus {
-        connected: true,
-        account: stored.account,
-    }
+    load_stored().to_status()
 }
 
 pub fn save_morimens_uid_sync(raw_uid: String) -> Result<MorimensStatus, String> {
     let uid = extract_morimens_uid(&raw_uid)?;
     let (account, _profile) = fetch_profile_from_eremora(&uid)?;
-    let stored = StoredMorimens {
-        uid,
-        account: Some(account.clone()),
-    };
+    let mut stored = load_stored();
+    stored.upsert_account(account, true);
     save_stored(&stored)?;
-    Ok(MorimensStatus {
-        connected: true,
-        account: Some(account),
-    })
+    Ok(stored.to_status())
+}
+
+pub fn select_morimens_uid_sync(uid: String) -> Result<MorimensStatus, String> {
+    let mut stored = load_stored();
+    stored.select_uid(&uid)?;
+    save_stored(&stored)?;
+    Ok(stored.to_status())
+}
+
+pub fn remove_morimens_uid_sync(uid: String) -> Result<MorimensStatus, String> {
+    let mut stored = load_stored();
+    stored.remove_uid(&uid)?;
+    save_stored(&stored)?;
+    Ok(stored.to_status())
 }
 
 pub fn disconnect_morimens_sync() -> Result<(), String> {
@@ -1008,7 +1119,7 @@ pub fn fetch_morimens_profile_sync() -> MorimensNotesResponse {
 
     match fetch_profile_from_eremora(&stored.uid) {
         Ok((account, profile)) => {
-            stored.account = Some(account);
+            stored.upsert_account(account, true);
             let _ = save_stored(&stored);
             MorimensNotesResponse {
                 connected: true,
@@ -1072,6 +1183,106 @@ mod tests {
         assert_eq!(val["header"]["name"], json!("Lilith"));
         assert_eq!(val["header"]["tags"], json!(["Chaos", "SSR"]));
         assert!(val["header"]["missing"].is_null());
+    }
+
+    fn sample_account(uid: &str, name: &str, level: i64) -> MorimensAccount {
+        MorimensAccount {
+            uid: uid.to_string(),
+            name: name.to_string(),
+            level,
+            note: String::new(),
+            avatar_url: format!("https://eremora.com/avatar/{uid}.png"),
+        }
+    }
+
+    #[test]
+    fn migrates_legacy_single_account_json() {
+        let legacy_json = r#"{
+            "uid": "101498467",
+            "account": {
+                "uid": "101498467",
+                "name": "Lilith",
+                "level": 64,
+                "note": "Mythag Keeper",
+                "avatar_url": "https://eremora.com/avatar/101498467.png"
+            }
+        }"#;
+        let mut stored: StoredMorimens =
+            serde_json::from_str(legacy_json).expect("legacy json should deserialize");
+        assert!(stored.accounts.is_empty());
+
+        stored.normalize();
+        assert_eq!(stored.uid, "101498467");
+        assert_eq!(stored.accounts.len(), 1);
+        assert_eq!(stored.accounts[0].uid, "101498467");
+        assert_eq!(stored.accounts[0].name, "Lilith");
+
+        let status = stored.to_status();
+        assert!(status.connected);
+        assert_eq!(status.account.as_ref().map(|a| a.uid.as_str()), Some("101498467"));
+        assert_eq!(status.accounts.len(), 1);
+    }
+
+    #[test]
+    fn upserts_and_switches_multiple_profiles() {
+        let mut stored = StoredMorimens::default();
+        stored.upsert_account(sample_account("101498467", "Lilith", 64), true);
+        stored.upsert_account(sample_account("202509911", "Ramona", 52), true);
+
+        assert_eq!(stored.uid, "202509911");
+        assert_eq!(stored.accounts.len(), 2);
+        assert_eq!(stored.accounts[0].uid, "101498467");
+        assert_eq!(stored.accounts[1].uid, "202509911");
+
+        // Upsert an existing UID with fresh level/name — updates in place without duplicating
+        stored.upsert_account(sample_account("101498467", "Lilith Prime", 65), true);
+        assert_eq!(stored.accounts.len(), 2);
+        assert_eq!(stored.uid, "101498467");
+        assert_eq!(stored.accounts[0].name, "Lilith Prime");
+        assert_eq!(stored.accounts[0].level, 65);
+
+        // Instant switch to second saved profile
+        stored.select_uid("202509911").expect("select existing uid");
+        let status = stored.to_status();
+        assert!(status.connected);
+        assert_eq!(status.account.as_ref().map(|a| a.uid.as_str()), Some("202509911"));
+        assert_eq!(status.account.as_ref().map(|a| a.name.as_str()), Some("Ramona"));
+        assert_eq!(status.accounts.len(), 2);
+
+        // Unknown UID fails cleanly
+        assert!(stored.select_uid("999999999").is_err());
+    }
+
+    #[test]
+    fn removes_profiles_with_active_fallback_and_clean_disconnect() {
+        let mut stored = StoredMorimens::default();
+        stored.upsert_account(sample_account("101498467", "Lilith", 64), true);
+        stored.upsert_account(sample_account("202509911", "Ramona", 52), true);
+        stored.upsert_account(sample_account("303610022", "Tawil", 70), true);
+        stored.select_uid("202509911").unwrap();
+
+        // Removing an inactive profile leaves active profile untouched
+        stored.remove_uid("303610022").expect("remove inactive");
+        assert_eq!(stored.uid, "202509911");
+        assert_eq!(stored.accounts.len(), 2);
+
+        // Removing the active profile falls back to the next remaining saved profile
+        stored.remove_uid("202509911").expect("remove active");
+        let after_active = stored.to_status();
+        assert!(after_active.connected);
+        assert_eq!(after_active.account.as_ref().map(|a| a.uid.as_str()), Some("101498467"));
+        assert_eq!(after_active.accounts.len(), 1);
+
+        // Removing the last remaining profile disconnects cleanly
+        stored.remove_uid("101498467").expect("remove last");
+        let after_last = stored.to_status();
+        assert!(!after_last.connected);
+        assert!(after_last.account.is_none());
+        assert!(after_last.accounts.is_empty());
+        assert!(stored.uid.is_empty());
+
+        // Removing an absent UID returns an error
+        assert!(stored.remove_uid("101498467").is_err());
     }
 
     #[test]

@@ -42,6 +42,10 @@ fn default_endgame_hours() -> u32 {
     24
 }
 
+fn default_game_updater_max_threads() -> u8 {
+    16
+}
+
 fn default_window_size() -> String {
     "default".to_string()
 }
@@ -313,6 +317,14 @@ pub struct AppPreferences {
     #[serde(default = "default_true")]
     pub high_dpi_canvas: bool,
 
+    // Built-in game updater
+    #[serde(default)]
+    pub auto_update_games_before_dailies: bool,
+    #[serde(default = "default_game_updater_max_threads")]
+    pub game_updater_max_threads: u8,
+    #[serde(default)]
+    pub game_updater_speed_limit_mbps: u32,
+
     /// Preserves any future or frontend-specific keys losslessly.
     #[serde(flatten, default)]
     pub extra: Map<String, Value>,
@@ -356,6 +368,9 @@ impl Default for AppPreferences {
             enable_backdrop_blur: true,
             enable_animations: true,
             high_dpi_canvas: true,
+            auto_update_games_before_dailies: false,
+            game_updater_max_threads: default_game_updater_max_threads(),
+            game_updater_speed_limit_mbps: 0,
             extra: Map::new(),
         }
     }
@@ -466,9 +481,6 @@ pub fn write_ui_state_atomic(path: &Path, state: &UiState) -> Result<(), String>
 }
 
 fn load_ui_state_from_disk(path: &Path) -> (UiState, bool) {
-    if !path.exists() {
-        return (UiState::default(), false);
-    }
     let Ok(raw) = fs::read_to_string(path) else {
         return (UiState::default(), false);
     };
@@ -714,20 +726,26 @@ impl UiStateStore {
 
     /// Replace the entire `UiState` and schedule a debounced atomic write.
     pub fn set(&self, next: UiState) {
+        let mut changed = false;
         if let Ok(mut guard) = self.guard.channel.state.lock() {
-            guard.current = next;
-            guard.persisted_on_disk = true;
-            guard.dirty = true;
-            guard.revision = guard.revision.saturating_add(1);
-            guard.last_mutation = Some(Instant::now());
+            if !guard.persisted_on_disk || guard.current != next {
+                guard.current = next;
+                guard.persisted_on_disk = true;
+                guard.dirty = true;
+                guard.revision = guard.revision.saturating_add(1);
+                guard.last_mutation = Some(Instant::now());
+                changed = true;
+            }
         }
-        self.guard.channel.cv.notify_all();
+        if changed {
+            self.guard.channel.cv.notify_all();
+        }
     }
 
     /// Merge a JSON object patch (e.g. from the Tauri React frontend or web bridge) into
     /// the typed `UiState` without losing fields omitted by the caller, and schedule a save.
     pub fn merge_json_value(&self, patch: Value) -> Result<UiState, String> {
-        let merged = {
+        let (merged, changed) = {
             let mut guard = self
                 .guard
                 .channel
@@ -751,14 +769,20 @@ impl UiStateStore {
             let next: UiState = serde_json::from_value(base)
                 .map_err(|e| format!("Failed to parse merged UI state: {e}"))?;
 
-            guard.current = next.clone();
-            guard.persisted_on_disk = true;
-            guard.dirty = true;
-            guard.revision = guard.revision.saturating_add(1);
-            guard.last_mutation = Some(Instant::now());
-            next
+            if guard.persisted_on_disk && next == guard.current {
+                (next, false)
+            } else {
+                guard.current = next.clone();
+                guard.persisted_on_disk = true;
+                guard.dirty = true;
+                guard.revision = guard.revision.saturating_add(1);
+                guard.last_mutation = Some(Instant::now());
+                (next, true)
+            }
         };
-        self.guard.channel.cv.notify_all();
+        if changed {
+            self.guard.channel.cv.notify_all();
+        }
         Ok(merged)
     }
 
@@ -1056,5 +1080,33 @@ mod tests {
         let decoded: OverviewWidgetInstance =
             serde_json::from_str(&encoded).expect("deserializes configured widget");
         assert_eq!(configured, decoded);
+    }
+
+    #[test]
+    fn noop_ui_state_save_skips_redundant_disk_write() {
+        let path = temp_state_path("noop_skip");
+        let store = UiStateStore::open_with_debounce(path.clone(), Duration::from_millis(40));
+
+        store
+            .merge_json_value(json!({ "onboarded": true, "theme": "dark" }))
+            .expect("initial save");
+        store.flush().expect("flush initial save");
+
+        let rev_after_flush = store.guard.channel.state.lock().unwrap().revision;
+        // Identical merge and identical set must not dirty the store or increment revision.
+        store
+            .merge_json_value(json!({ "onboarded": true, "theme": "dark" }))
+            .expect("noop merge");
+        store.set(store.get());
+
+        let state_guard = store.guard.channel.state.lock().unwrap();
+        assert_eq!(state_guard.revision, rev_after_flush);
+        assert!(!state_guard.dirty);
+        drop(state_guard);
+        drop(store);
+
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
     }
 }

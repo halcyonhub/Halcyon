@@ -22,6 +22,7 @@ const SERVANT_INDEX_TTL_SECS: u64 = 7 * 86_400;
 const EVENTS_CACHE_TTL_SECS: u64 = 6 * 3_600;
 const MISSIONS_CACHE_TTL_SECS: u64 = 6 * 3_600;
 const DETAIL_BATCH_SIZE: usize = 6;
+const SERVANT_DETAIL_SCHEMA_V: u8 = 2;
 
 const SLOT_CLASSES: [&str; 9] = [
     "All",
@@ -111,6 +112,14 @@ pub struct FgoSupportCe {
     pub atlas_url: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FgoMultiplierRow {
+    pub label: String,
+    pub values: Vec<String>,
+    /// "lv" (skill Lv.1..10), "np" (NP1..NP5), or "oc" (Overcharge 100%..500%)
+    pub scaling: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FgoServantSkill {
     pub num: i32,
@@ -120,6 +129,8 @@ pub struct FgoServantSkill {
     pub cooldown: i32,
     pub icon_url: String,
     pub detail: String,
+    #[serde(default)]
+    pub multipliers: Vec<FgoMultiplierRow>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,6 +150,8 @@ pub struct FgoNoblePhantasm {
     pub np_type: String,
     pub level: i32,
     pub detail: String,
+    #[serde(default)]
+    pub multipliers: Vec<FgoMultiplierRow>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -368,10 +381,14 @@ struct CachedServantSkill {
     cooldowns: Vec<i32>,
     icon_url: String,
     detail: String,
+    #[serde(default)]
+    multipliers: Vec<FgoMultiplierRow>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CachedServantDetail {
+    #[serde(default)]
+    detail_schema_v: u8,
     id: i64,
     collection_no: i64,
     name: String,
@@ -1303,6 +1320,114 @@ fn parse_append_numbers(section: &str) -> Vec<(i32, bool)> {
     out
 }
 
+fn is_html_void_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
+/// Parse direct child slots inside Rayshift's `<div class="command-codes">...</div>`.
+/// Each direct child element corresponds to one card slot (`0..5`), preserving exact
+/// card alignment when empty placeholders (`<div class="cc-empty">`, `<span>`, etc.)
+/// appear between engraved `<a href=".../command-code/<id>">` links.
+fn parse_command_codes_container(container_div: &str) -> Vec<(usize, i64)> {
+    let Some(open_end) = container_div.find('>') else {
+        return Vec::new();
+    };
+    let after_open = &container_div[open_end + 1..];
+    let inner = after_open.strip_suffix("</div>").unwrap_or(after_open);
+
+    let mut out: Vec<(usize, i64)> = Vec::new();
+    let mut pos = 0usize;
+    let mut depth = 0usize;
+    let mut child_start: Option<usize> = None;
+    let mut slot_idx = 0usize;
+
+    while pos < inner.len() && slot_idx < 5 {
+        let Some(rel) = inner[pos..].find('<') else {
+            break;
+        };
+        let tag_start = pos + rel;
+
+        // Skip HTML comments
+        if inner[tag_start..].starts_with("<!--") {
+            if let Some(end_rel) = inner[tag_start + 4..].find("-->") {
+                pos = tag_start + 4 + end_rel + 3;
+                continue;
+            } else {
+                break;
+            }
+        }
+
+        let Some(gt_rel) = inner[tag_start..].find('>') else {
+            break;
+        };
+        let tag_end = tag_start + gt_rel + 1;
+        let tag_text = &inner[tag_start..tag_end];
+
+        if tag_text.starts_with("<!") {
+            pos = tag_end;
+            continue;
+        }
+
+        if tag_text.starts_with("</") {
+            if depth > 0 {
+                depth -= 1;
+                if depth == 0 {
+                    if let Some(start) = child_start.take() {
+                        let child_slice = &inner[start..tag_end];
+                        if let Some(cc_no) = extract_atlas_no(child_slice, "command-code") {
+                            out.push((slot_idx, cc_no));
+                        }
+                        slot_idx += 1;
+                    }
+                }
+            }
+            pos = tag_end;
+            continue;
+        }
+
+        let tag_name: String = tag_text[1..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        let self_closing = tag_text.ends_with("/>") || is_html_void_tag(&tag_name);
+
+        if depth == 0 {
+            if self_closing {
+                if let Some(cc_no) = extract_atlas_no(tag_text, "command-code") {
+                    out.push((slot_idx, cc_no));
+                }
+                slot_idx += 1;
+            } else {
+                child_start = Some(tag_start);
+                depth = 1;
+            }
+        } else if !self_closing {
+            depth += 1;
+        }
+
+        pos = tag_end;
+    }
+
+    out
+}
+
 fn parse_command_cards_and_codes(card_html: &str) -> (Vec<String>, Vec<(usize, i64)>) {
     let mut card_positions: Vec<(usize, String)> = Vec::new();
     let mut pos = 0usize;
@@ -1332,30 +1457,38 @@ fn parse_command_cards_and_codes(card_html: &str) -> (Vec<String>, Vec<(usize, i
     let cards: Vec<String> = card_positions.iter().map(|(_, c)| c.clone()).collect();
     let mut command_codes: Vec<(usize, i64)> = Vec::new();
 
-    if !card_positions.is_empty() {
-        for (idx, (start_pos, _)) in card_positions.iter().enumerate() {
-            let end_pos = card_positions
-                .get(idx + 1)
-                .map(|(p, _)| *p)
-                .unwrap_or(card_html.len());
-            let slice = &card_html[*start_pos..end_pos];
-            if let Some(cc_no) = extract_atlas_no(slice, "command-code") {
-                command_codes.push((idx, cc_no));
+    // Primary Rayshift layout: sibling `<div class="command-codes">...</div>` containing up to 5 slots.
+    if let Some(cc_div) = find_first_div_with_class(card_html, "command-codes") {
+        command_codes = parse_command_codes_container(cc_div);
+    }
+
+    // Inline fallback: `<div class="cc-a"><a href=".../command-code/95">...`
+    if command_codes.is_empty() {
+        if !card_positions.is_empty() {
+            for (idx, (start_pos, _)) in card_positions.iter().enumerate() {
+                let end_pos = card_positions
+                    .get(idx + 1)
+                    .map(|(p, _)| *p)
+                    .unwrap_or(card_html.len());
+                let slice = &card_html[*start_pos..end_pos];
+                if let Some(cc_no) = extract_atlas_no(slice, "command-code") {
+                    command_codes.push((idx, cc_no));
+                }
             }
-        }
-    } else {
-        // Fallback if command codes appear without cc-q/cc-a/cc-b classes
-        let marker = "/command-code/";
-        let mut search_pos = 0usize;
-        let mut idx = 0usize;
-        while let Some(rel) = card_html[search_pos..].find(marker) {
-            let rest = &card_html[search_pos + rel + marker.len()..];
-            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if let Ok(cc_no) = digits.parse::<i64>() {
-                command_codes.push((idx, cc_no));
-                idx += 1;
+        } else {
+            // Fallback if command codes appear without cc-q/cc-a/cc-b classes
+            let marker = "/command-code/";
+            let mut search_pos = 0usize;
+            let mut idx = 0usize;
+            while let Some(rel) = card_html[search_pos..].find(marker) {
+                let rest = &card_html[search_pos + rel + marker.len()..];
+                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(cc_no) = digits.parse::<i64>() {
+                    command_codes.push((idx, cc_no));
+                    idx += 1;
+                }
+                search_pos += rel + marker.len();
             }
-            search_pos += rel + marker.len();
         }
     }
 
@@ -1589,6 +1722,447 @@ fn first_asset_url(map_opt: Option<&Value>) -> String {
         .unwrap_or_default()
 }
 
+fn format_scaled_f64(raw: f64, divisor: f64, suffix: &str) -> String {
+    let val = if divisor > 0.0 { raw / divisor } else { raw };
+    let rounded = (val * 100.0).round() / 100.0;
+    let mut s = if (rounded - rounded.round()).abs() < 1e-6 {
+        format!("{}", rounded.round() as i64)
+    } else {
+        let tmp = format!("{rounded:.2}");
+        tmp.trim_end_matches('0').trim_end_matches('.').to_string()
+    };
+    if !suffix.is_empty() {
+        s.push_str(suffix);
+    }
+    s
+}
+
+fn sval_number(sval: &Value, key: &str) -> Option<f64> {
+    sval.get(key).and_then(|v| {
+        v.as_f64()
+            .or_else(|| v.as_i64().map(|n| n as f64))
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+    })
+}
+
+/// Resolve Atlas Academy template placeholders such as `{{1:Value:m}}%` or `{{1:Value:y}}%`
+/// using the skill's `functions[].svals` array. Never leaves raw `{{...}}` syntax in output.
+fn resolve_atlas_detail_placeholders(detail: &str, functions: &[Value]) -> String {
+    if !detail.contains("{{") {
+        return detail.to_string();
+    }
+
+    let mut out = String::with_capacity(detail.len() + 16);
+    let mut pos = 0usize;
+
+    while let Some(open_rel) = detail[pos..].find("{{") {
+        let open_idx = pos + open_rel;
+        out.push_str(&detail[pos..open_idx]);
+
+        let after_open = open_idx + 2;
+        let Some(close_rel) = detail[after_open..].find("}}") else {
+            // Malformed unclosed `{{`: drop the braces cleanly
+            pos = after_open;
+            break;
+        };
+        let token = detail[after_open..after_open + close_rel].trim();
+        let after_close = after_open + close_rel + 2;
+        let next_has_pct = detail[after_close..].starts_with('%')
+            || detail[after_close..].starts_with('％');
+
+        let parts: Vec<&str> = token.split(':').map(|s| s.trim()).collect();
+        let func_idx = parts
+            .first()
+            .and_then(|s| s.parse::<usize>().ok())
+            .and_then(|n| n.checked_sub(1));
+        let field = parts.get(1).copied().unwrap_or("Value");
+        let modifier = parts.get(2).copied().unwrap_or("");
+
+        let resolved = func_idx.and_then(|idx| {
+            let func = functions.get(idx)?;
+            let svals = func.get("svals").and_then(|s| s.as_array())?;
+            let first = sval_number(svals.first()?, field)?;
+            let last = sval_number(svals.last()?, field).unwrap_or(first);
+            let func_type = json_str(func.get("funcType"));
+
+            let (divisor, is_pct) = match modifier {
+                "y" => {
+                    // Atlas Academy `gainNp` uses hundredths of a percent (1000..2000 -> 10%..20%),
+                    // while compact fixtures may use tenths (100..200 -> 10%..20%).
+                    let div = if first.abs() >= 500.0 || last.abs() >= 500.0 {
+                        100.0
+                    } else if func_type.starts_with("gainNp") || func_type.starts_with("lossNp") {
+                        10.0
+                    } else {
+                        100.0
+                    };
+                    (div, true)
+                }
+                "m" => (10.0, true),
+                _ if field.eq_ignore_ascii_case("Rate") => (10.0, true),
+                _ if func_type.starts_with("gainNp") && field.eq_ignore_ascii_case("Value") => {
+                    let div = if first.abs() >= 500.0 || last.abs() >= 500.0 {
+                        100.0
+                    } else {
+                        10.0
+                    };
+                    (div, true)
+                }
+                _ => (1.0, false),
+            };
+
+            let suffix = if is_pct && !next_has_pct { "%" } else { "" };
+            let f_str = format_scaled_f64(first, divisor, "");
+            let l_str = format_scaled_f64(last, divisor, "");
+            if f_str == l_str {
+                Some(format!("{f_str}{suffix}"))
+            } else {
+                Some(format!("{f_str}–{l_str}{suffix}"))
+            }
+        });
+
+        if let Some(val_str) = resolved {
+            out.push_str(&val_str);
+        }
+        pos = after_close;
+    }
+
+    out.push_str(&detail[pos..]);
+    out
+}
+
+fn clean_func_label(func: &Value, fallback: &str) -> String {
+    let buff_name = func
+        .get("buffs")
+        .and_then(|b| b.as_array())
+        .and_then(|arr| arr.first())
+        .map(|b| json_str(b.get("name")))
+        .unwrap_or_default()
+        .replace('\n', " ");
+    let buff_trimmed = buff_name.trim();
+    if !buff_trimmed.is_empty() && !buff_trimmed.eq_ignore_ascii_case("none") && buff_trimmed != "なし" {
+        return sanitize_fgo_name(buff_trimmed);
+    }
+
+    let popup = json_str(func.get("funcPopupText")).replace('\n', " ");
+    let popup_trimmed = popup.trim();
+    if !popup_trimmed.is_empty()
+        && !popup_trimmed.eq_ignore_ascii_case("none")
+        && popup_trimmed != "なし"
+    {
+        return sanitize_fgo_name(popup_trimmed);
+    }
+
+    fallback.to_string()
+}
+
+#[derive(Clone, Copy)]
+enum MultiplierMetric {
+    ValuePermillePct,
+    ValueNpGaugePct,
+    ValueFlat,
+    RatePermillePct,
+    CountHits,
+}
+
+fn classify_func_multiplier(func: &Value) -> Option<(String, MultiplierMetric)> {
+    let func_type = json_str(func.get("funcType"));
+    let ft = func_type.as_str();
+
+    // Skip enemy-AI charge bars and purely cosmetic/non-numeric helpers
+    if matches!(
+        ft,
+        "" | "none" | "hastenNpturn" | "changeCommandCardType" | "subState" | "moveToLastSubmember"
+    ) {
+        return None;
+    }
+
+    if ft.starts_with("damageNp") {
+        return Some(("NP Damage".to_string(), MultiplierMetric::ValuePermillePct));
+    }
+    if ft.starts_with("gainNp") {
+        return Some(("NP Charge".to_string(), MultiplierMetric::ValueNpGaugePct));
+    }
+    if ft == "lossNp" {
+        return Some(("NP Drain".to_string(), MultiplierMetric::ValueNpGaugePct));
+    }
+    if ft == "gainStar" {
+        return Some(("C. Stars".to_string(), MultiplierMetric::ValueFlat));
+    }
+    if ft == "lossStar" {
+        return Some(("C. Star Loss".to_string(), MultiplierMetric::ValueFlat));
+    }
+    if ft == "gainHp" {
+        return Some(("HP Recovery".to_string(), MultiplierMetric::ValueFlat));
+    }
+    if ft == "gainHpPer" {
+        return Some(("HP Recovery".to_string(), MultiplierMetric::ValuePermillePct));
+    }
+    if ft == "lossHp" || ft == "lossHpSafe" {
+        return Some(("HP Demerit".to_string(), MultiplierMetric::ValueFlat));
+    }
+    if ft == "instantDeath" {
+        return Some((
+            "Instant Death Chance".to_string(),
+            MultiplierMetric::RatePermillePct,
+        ));
+    }
+
+    if ft == "addState" || ft == "addStateShort" {
+        let buff = func
+            .get("buffs")
+            .and_then(|b| b.as_array())
+            .and_then(|arr| arr.first());
+        let buff_type = buff.map(|b| json_str(b.get("type"))).unwrap_or_default();
+        let bt = buff_type.as_str();
+        let label = clean_func_label(func, "Effect");
+
+        let has_value = func
+            .get("svals")
+            .and_then(|s| s.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|s0| sval_number(s0, "Value"))
+            .is_some_and(|v| v.abs() > 0.0);
+
+        if matches!(bt, "regainNp") {
+            return Some((label, MultiplierMetric::ValueNpGaugePct));
+        }
+        if matches!(
+            bt,
+            "regainHp"
+                | "regainStar"
+                | "guts"
+                | "upMaxhp"
+                | "downMaxhp"
+                | "addDamage"
+                | "subDamage"
+                | "damagePlus"
+                | "damageMinus"
+                | "poison"
+                | "burn"
+                | "curse"
+        ) && has_value
+        {
+            return Some((label, MultiplierMetric::ValueFlat));
+        }
+        if matches!(bt, "specialInvincible" | "invincible" | "avoidance") && !has_value {
+            return Some((label, MultiplierMetric::CountHits));
+        }
+        if has_value {
+            return Some((label, MultiplierMetric::ValuePermillePct));
+        }
+        // Chance-based status effects (Stun, Charm, Skill Seal, etc.)
+        return Some((label, MultiplierMetric::RatePermillePct));
+    }
+
+    None
+}
+
+fn format_metric_from_sval(sval: &Value, metric: MultiplierMetric) -> Option<String> {
+    match metric {
+        MultiplierMetric::ValuePermillePct => {
+            let v = sval_number(sval, "Value")?;
+            if v.abs() < 1e-6 {
+                return None;
+            }
+            Some(format_scaled_f64(v, 10.0, "%"))
+        }
+        MultiplierMetric::ValueNpGaugePct => {
+            let v = sval_number(sval, "Value")?;
+            if v.abs() < 1e-6 {
+                return None;
+            }
+            let div = if v.abs() >= 500.0 { 100.0 } else { 10.0 };
+            Some(format_scaled_f64(v, div, "%"))
+        }
+        MultiplierMetric::ValueFlat => {
+            let v = sval_number(sval, "Value")?;
+            if v.abs() < 1e-6 {
+                return None;
+            }
+            Some(format_scaled_f64(v, 1.0, ""))
+        }
+        MultiplierMetric::RatePermillePct => {
+            let r = sval_number(sval, "Rate")?;
+            if r.abs() < 1e-6 {
+                return None;
+            }
+            Some(format_scaled_f64(r, 10.0, "%"))
+        }
+        MultiplierMetric::CountHits => {
+            let c = sval_number(sval, "Count")?;
+            if c <= 0.0 {
+                return None;
+            }
+            Some(format!("{}×", c.round() as i64))
+        }
+    }
+}
+
+fn series_varies(values: &[String]) -> bool {
+    values.first().is_some_and(|first| values.iter().any(|v| v != first))
+}
+
+fn push_unique_multiplier(rows: &mut Vec<FgoMultiplierRow>, row: FgoMultiplierRow) {
+    if rows.len() >= 6 || row.values.is_empty() {
+        return;
+    }
+    if !rows.iter().any(|r| {
+        r.scaling == row.scaling && r.label == row.label && r.values == row.values
+    }) {
+        rows.push(row);
+    }
+}
+
+fn extract_skill_multipliers(functions: &[Value]) -> Vec<FgoMultiplierRow> {
+    let mut rows: Vec<FgoMultiplierRow> = Vec::new();
+    for func in functions {
+        let Some((label, metric)) = classify_func_multiplier(func) else {
+            continue;
+        };
+        let Some(svals) = func.get("svals").and_then(|s| s.as_array()) else {
+            continue;
+        };
+        if svals.len() < 2 {
+            continue;
+        }
+        let formatted: Vec<String> = svals
+            .iter()
+            .take(10)
+            .filter_map(|sv| format_metric_from_sval(sv, metric))
+            .collect();
+        if formatted.len() != svals.len().min(10) {
+            continue;
+        }
+        // For Rate/Count metrics on skills, only show if they actually scale across Lv.1..10
+        if matches!(
+            metric,
+            MultiplierMetric::RatePermillePct | MultiplierMetric::CountHits
+        ) && !series_varies(&formatted)
+        {
+            continue;
+        }
+        push_unique_multiplier(
+            &mut rows,
+            FgoMultiplierRow {
+                label,
+                values: formatted,
+                scaling: "lv".to_string(),
+            },
+        );
+    }
+    rows
+}
+
+fn extract_np_multipliers(functions: &[Value]) -> Vec<FgoMultiplierRow> {
+    let mut rows: Vec<FgoMultiplierRow> = Vec::new();
+    for func in functions {
+        let Some((label, metric)) = classify_func_multiplier(func) else {
+            continue;
+        };
+        let Some(svals) = func.get("svals").and_then(|s| s.as_array()) else {
+            continue;
+        };
+        if svals.is_empty() {
+            continue;
+        }
+
+        let np_vals: Vec<String> = svals
+            .iter()
+            .take(5)
+            .filter_map(|sv| format_metric_from_sval(sv, metric))
+            .collect();
+
+        let oc_svals: Vec<&Value> = [
+            svals.first(),
+            func.get("svals2").and_then(|s| s.as_array()).and_then(|a| a.first()),
+            func.get("svals3").and_then(|s| s.as_array()).and_then(|a| a.first()),
+            func.get("svals4").and_then(|s| s.as_array()).and_then(|a| a.first()),
+            func.get("svals5").and_then(|s| s.as_array()).and_then(|a| a.first()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let oc_vals: Vec<String> = oc_svals
+            .iter()
+            .filter_map(|sv| format_metric_from_sval(sv, metric))
+            .collect();
+
+        let func_type = json_str(func.get("funcType"));
+        let np_varies = np_vals.len() >= 2 && series_varies(&np_vals);
+        let oc_varies = oc_vals.len() >= 2 && series_varies(&oc_vals);
+
+        if np_varies || (func_type.starts_with("damageNp") && !np_vals.is_empty()) {
+            push_unique_multiplier(
+                &mut rows,
+                FgoMultiplierRow {
+                    label: label.clone(),
+                    values: np_vals,
+                    scaling: "np".to_string(),
+                },
+            );
+        }
+        if oc_varies {
+            push_unique_multiplier(
+                &mut rows,
+                FgoMultiplierRow {
+                    label: label.clone(),
+                    values: oc_vals,
+                    scaling: "oc".to_string(),
+                },
+            );
+        }
+
+        // Special ATK NP modifier (`Correction` in damageNpIndividual / damageNpStateIndividual)
+        if func_type.starts_with("damageNp") {
+            let corr_oc: Vec<String> = oc_svals
+                .iter()
+                .filter_map(|sv| {
+                    let c = sval_number(sv, "Correction")?;
+                    if c > 0.0 {
+                        Some(format_scaled_f64(c, 10.0, "%"))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let corr_np: Vec<String> = svals
+                .iter()
+                .take(5)
+                .filter_map(|sv| {
+                    let c = sval_number(sv, "Correction")?;
+                    if c > 0.0 {
+                        Some(format_scaled_f64(c, 10.0, "%"))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+            if corr_oc.len() >= 2 && series_varies(&corr_oc) {
+                push_unique_multiplier(
+                    &mut rows,
+                    FgoMultiplierRow {
+                        label: "Special ATK Mod".to_string(),
+                        values: corr_oc,
+                        scaling: "oc".to_string(),
+                    },
+                );
+            } else if corr_np.len() >= 2 && series_varies(&corr_np) {
+                push_unique_multiplier(
+                    &mut rows,
+                    FgoMultiplierRow {
+                        label: "Special ATK Mod".to_string(),
+                        values: corr_np,
+                        scaling: "np".to_string(),
+                    },
+                );
+            }
+        }
+    }
+    rows
+}
+
 fn parse_nice_servant(v: &Value, region: &str) -> Option<CachedServantDetail> {
     let collection_no = json_i64(v.get("collectionNo"));
     if collection_no <= 0 {
@@ -1668,13 +2242,29 @@ fn parse_nice_servant(v: &Value, region: &str) -> Option<CachedServantDetail> {
                     .map(|arr| arr.iter().map(|x| json_i32(Some(x))).collect())
                     .unwrap_or_default();
                 let strength_status = json_i64(best.get("strengthStatus"));
+                let funcs = best
+                    .get("functions")
+                    .and_then(|f| f.as_array())
+                    .map(|a| a.as_slice())
+                    .unwrap_or(&[]);
+                let raw_detail = {
+                    let d = json_str(best.get("detail"));
+                    if d.is_empty() {
+                        json_str(best.get("unmodifiedDetail"))
+                    } else {
+                        d
+                    }
+                };
+                let resolved_detail = resolve_atlas_detail_placeholders(&raw_detail, funcs);
+                let multipliers = extract_skill_multipliers(funcs);
                 skills.push(CachedServantSkill {
                     num,
-                    name: json_str(best.get("name")),
+                    name: sanitize_fgo_name(&json_str(best.get("name"))),
                     upgraded: has_multiple || strength_status >= 2,
                     cooldowns,
                     icon_url: json_str(best.get("icon")),
-                    detail: json_str(best.get("detail")),
+                    detail: sanitize_fgo_text(&resolved_detail),
+                    multipliers,
                 });
             }
         }
@@ -1697,12 +2287,26 @@ fn parse_nice_servant(v: &Value, region: &str) -> Option<CachedServantDetail> {
                         }
                     };
                     let sk = item.get("skill").unwrap_or(item);
+                    let funcs = sk
+                        .get("functions")
+                        .and_then(|f| f.as_array())
+                        .map(|a| a.as_slice())
+                        .unwrap_or(&[]);
+                    let raw_detail = {
+                        let d = json_str(sk.get("detail"));
+                        if d.is_empty() {
+                            json_str(sk.get("unmodifiedDetail"))
+                        } else {
+                            d
+                        }
+                    };
+                    let resolved_detail = resolve_atlas_detail_placeholders(&raw_detail, funcs);
                     FgoAppendSkill {
                         num,
-                        name: json_str(sk.get("name")),
+                        name: sanitize_fgo_name(&json_str(sk.get("name"))),
                         level: 0,
                         icon_url: json_str(sk.get("icon")),
-                        detail: json_str(sk.get("detail")),
+                        detail: sanitize_fgo_text(&resolved_detail),
                     }
                 })
                 .collect()
@@ -1717,14 +2321,31 @@ fn parse_nice_servant(v: &Value, region: &str) -> Option<CachedServantDetail> {
         .map(|arr| {
             arr.iter()
                 .enumerate()
-                .map(|(i, sk)| FgoServantSkill {
-                    num: (i + 1) as i32,
-                    name: json_str(sk.get("name")),
-                    level: 1,
-                    upgraded: false,
-                    cooldown: 0,
-                    icon_url: json_str(sk.get("icon")),
-                    detail: json_str(sk.get("detail")),
+                .map(|(i, sk)| {
+                    let funcs = sk
+                        .get("functions")
+                        .and_then(|f| f.as_array())
+                        .map(|a| a.as_slice())
+                        .unwrap_or(&[]);
+                    let raw_detail = {
+                        let d = json_str(sk.get("detail"));
+                        if d.is_empty() {
+                            json_str(sk.get("unmodifiedDetail"))
+                        } else {
+                            d
+                        }
+                    };
+                    let resolved_detail = resolve_atlas_detail_placeholders(&raw_detail, funcs);
+                    FgoServantSkill {
+                        num: (i + 1) as i32,
+                        name: sanitize_fgo_name(&json_str(sk.get("name"))),
+                        level: 1,
+                        upgraded: false,
+                        cooldown: 0,
+                        icon_url: json_str(sk.get("icon")),
+                        detail: sanitize_fgo_text(&resolved_detail),
+                        multipliers: Vec::new(),
+                    }
                 })
                 .collect()
         })
@@ -1745,19 +2366,38 @@ fn parse_nice_servant(v: &Value, region: &str) -> Option<CachedServantDetail> {
             });
             candidates.last().copied()
         })
-        .map(|np| FgoNoblePhantasm {
-            name: json_str(np.get("name")),
-            card: normalize_card(&json_str(np.get("card"))),
-            rank: json_str(np.get("rank")),
-            np_type: json_str(np.get("type")),
-            level: 1,
-            detail: json_str(np.get("detail")),
+        .map(|np| {
+            let funcs = np
+                .get("functions")
+                .and_then(|f| f.as_array())
+                .map(|a| a.as_slice())
+                .unwrap_or(&[]);
+            let raw_detail = {
+                let d = json_str(np.get("detail"));
+                if d.is_empty() {
+                    json_str(np.get("unmodifiedDetail"))
+                } else {
+                    d
+                }
+            };
+            let resolved_detail = resolve_atlas_detail_placeholders(&raw_detail, funcs);
+            let multipliers = extract_np_multipliers(funcs);
+            FgoNoblePhantasm {
+                name: sanitize_fgo_name(&json_str(np.get("name"))),
+                card: normalize_card(&json_str(np.get("card"))),
+                rank: json_str(np.get("rank")),
+                np_type: sanitize_fgo_name(&json_str(np.get("type"))),
+                level: 1,
+                detail: sanitize_fgo_text(&resolved_detail),
+                multipliers,
+            }
         });
 
     Some(CachedServantDetail {
+        detail_schema_v: SERVANT_DETAIL_SCHEMA_V,
         id,
         collection_no,
-        name,
+        name: sanitize_fgo_name(&name),
         original_name,
         class_name,
         rarity,
@@ -1976,7 +2616,12 @@ fn ensure_servants_cached(
     let missing: Vec<i64> = needed
         .iter()
         .copied()
-        .filter(|no| *no > 0 && !cache.contains_key(no))
+        .filter(|no| {
+            *no > 0
+                && cache
+                    .get(no)
+                    .is_none_or(|d| d.detail_schema_v < SERVANT_DETAIL_SCHEMA_V)
+        })
         .collect();
     if missing.is_empty() {
         return cache;
@@ -2707,6 +3352,20 @@ fn preprocess_fgo_terms(text: &str, src_lang: &str) -> String {
         ("『人』", "\"Man\""),
         ("『星』", "\"Star\""),
         ("『死霊』", "\"Undead\""),
+        ("〔第一・第二再臨時〕", "[Ascension 1–2]"),
+        ("〔第1・第2再臨時〕", "[Ascension 1–2]"),
+        ("〔第三再臨時〕", "[Ascension 3]"),
+        ("〔第3再臨時〕", "[Ascension 3]"),
+        ("〔第一再臨時〕", "[Ascension 1]"),
+        ("〔第二再臨時〕", "[Ascension 2]"),
+        ("【デメリット】", "(Demerit)"),
+        ("1騎の時無効", "disabled if only 1 Servant"),
+        ("1騎の時は無効", "disabled if only 1 Servant"),
+        ("対軍宝具", "Anti-Army Noble Phantasm"),
+        ("対人宝具", "Anti-Unit Noble Phantasm"),
+        ("対城宝具", "Anti-Fortress Noble Phantasm"),
+        ("対界宝具", "Anti-World Noble Phantasm"),
+        ("特攻攻撃", "Special ATK"),
     ];
     let mut out = text.to_string();
     for &(from, to) in replacements {
@@ -2717,9 +3376,53 @@ fn preprocess_fgo_terms(text: &str, src_lang: &str) -> String {
     out
 }
 
-fn postprocess_fgo_translation(text: &str) -> String {
-    let mut out = text.trim().to_string();
-    let fixes: &[(&str, &str)] = &[
+fn replace_ascii_case_insensitive(input: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() || input.len() < needle.len() {
+        return input.to_string();
+    }
+    let needle_lower = needle.to_ascii_lowercase();
+    let input_lower = input.to_ascii_lowercase();
+    if !input_lower.contains(&needle_lower) {
+        return input.to_string();
+    }
+
+    let mut out = String::with_capacity(input.len());
+    let mut pos = 0usize;
+    while pos < input.len() {
+        if let Some(rel) = input_lower[pos..].find(&needle_lower) {
+            let match_start = pos + rel;
+            let match_end = match_start + needle_lower.len();
+            // Ensure UTF-8 char boundaries before slicing `input`
+            if input.is_char_boundary(match_start) && input.is_char_boundary(match_end) {
+                out.push_str(&input[pos..match_start]);
+                out.push_str(replacement);
+                pos = match_end;
+            } else {
+                let ch_len = input[pos..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+                out.push_str(&input[pos..pos + ch_len]);
+                pos += ch_len;
+            }
+        } else {
+            out.push_str(&input[pos..]);
+            break;
+        }
+    }
+    out
+}
+
+fn sanitize_fgo_text(text: &str) -> String {
+    let mut out = text
+        .replace('〔', "[")
+        .replace('〕', "]")
+        .replace('【', "[")
+        .replace('】', "]")
+        .trim()
+        .to_string();
+    if out.is_empty() {
+        return out;
+    }
+
+    let ci_fixes: &[(&str, &str)] = &[
         ("Odile Call", "Ordeal Call"),
         ("Audile Call", "Ordeal Call"),
         ("Ordeal call", "Ordeal Call"),
@@ -2728,16 +3431,188 @@ fn postprocess_fgo_translation(text: &str) -> String {
         ("master missions", "Master Missions"),
         ("master mission", "Master Mission"),
         ("craft essence", "Craft Essence"),
-        ("noble phantasm", "Noble Phantasm"),
         ("saint quartz", "Saint Quartz"),
-        ("  ", " "),
+        ("disabled for 1 horse", "disabled if only 1 Servant"),
+        ("invalid for 1 horse", "disabled if only 1 Servant"),
+        ("for 1 horse", "if only 1 Servant"),
+        ("1 horse", "1 Servant"),
+        ("Anti-military treasure", "Anti-Army Noble Phantasm"),
+        ("Anti-army treasure", "Anti-Army Noble Phantasm"),
+        ("Anti-personnel treasure", "Anti-Unit Noble Phantasm"),
+        ("Anti-fortress treasure", "Anti-Fortress Noble Phantasm"),
+        ("Anti-world treasure", "Anti-World Noble Phantasm"),
+        ("Anti-team treasure", "Anti-Army Noble Phantasm"),
+        ("treasure phantom", "Noble Phantasm"),
+        ("treasure tool", "Noble Phantasm"),
+        ("treasure power", "NP Strength"),
+        ("treasure gauge", "NP Gauge"),
+        ("noble phantasm", "Noble Phantasm"),
+        ("special attack attack", "Special ATK"),
+        ("special attack", "Special ATK"),
+        ("[Disadvantages]", "(Demerit)"),
+        ("[Disadvantage]", "(Demerit)"),
+        ("[Demerit]", "(Demerit)"),
+        ("[At the time of the first and second comings]", "[Ascension 1–2]"),
+        ("[During the first and second comings]", "[Ascension 1–2]"),
+        ("[Time of the first and second comings]", "[Ascension 1–2]"),
+        ("[First and second comings]", "[Ascension 1–2]"),
+        ("[Time of the 1st and 2nd Ascensions]", "[Ascension 1–2]"),
+        ("[At the time of the Third Ascension]", "[Ascension 3]"),
+        ("[During the Third Ascension]", "[Ascension 3]"),
+        ("[Time of the Third Ascension]", "[Ascension 3]"),
+        ("[At the time of the third coming]", "[Ascension 3]"),
+        ("[Time of the third coming]", "[Ascension 3]"),
+        ("[Time of the 3rd Ascension]", "[Ascension 3]"),
+        ("[Time of the First Ascension]", "[Ascension 1]"),
+        ("[Time of the Second Ascension]", "[Ascension 2]"),
     ];
-    for &(from, to) in fixes {
-        if out.contains(from) {
-            out = out.replace(from, to);
-        }
+
+    for &(from, to) in ci_fixes {
+        out = replace_ascii_case_insensitive(&out, from, to);
+    }
+
+    while out.contains("  ") {
+        out = out.replace("  ", " ");
     }
     out.trim().to_string()
+}
+
+fn is_fgo_small_word(lower: &str) -> bool {
+    matches!(
+        lower,
+        "a" | "an"
+            | "and"
+            | "as"
+            | "at"
+            | "by"
+            | "de"
+            | "del"
+            | "der"
+            | "du"
+            | "for"
+            | "from"
+            | "in"
+            | "la"
+            | "le"
+            | "no"
+            | "nor"
+            | "of"
+            | "on"
+            | "or"
+            | "per"
+            | "the"
+            | "to"
+            | "van"
+            | "von"
+            | "vs"
+            | "vs."
+            | "with"
+    )
+}
+
+fn is_fgo_roman_or_rank(token: &str) -> bool {
+    let trimmed = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '+' && c != '-' && c != '~');
+    if trimmed.is_empty() {
+        return false;
+    }
+    if matches!(
+        trimmed,
+        "I" | "II" | "III" | "IV" | "V" | "VI" | "VII" | "VIII" | "IX" | "X" | "EX" | "NP" | "HP" | "ATK" | "DEF" | "CE" | "CC"
+    ) {
+        return true;
+    }
+    // FGO rank suffix like A, A+, A++, B-, E~A++
+    let bytes = trimmed.as_bytes();
+    if matches!(bytes[0], b'A'..=b'E')
+        && bytes[1..]
+            .iter()
+            .all(|b| matches!(*b, b'+' | b'-' | b'~' | b'A'..=b'E'))
+    {
+        return true;
+    }
+    false
+}
+
+fn title_case_segment(seg: &str, force_cap: bool) -> String {
+    if seg.is_empty() || is_fgo_roman_or_rank(seg) {
+        return seg.to_string();
+    }
+    // Preserve words that already contain intentional internal uppercase (e.g. McCoy, BB, PhantasmalOS)
+    let mut chars = seg.chars();
+    let first_ch = chars.next();
+    if chars.any(|c| c.is_ascii_uppercase()) {
+        return seg.to_string();
+    }
+
+    // Separate leading non-alphabetic punctuation (e.g. `(`, `"`, `[`)
+    let alpha_start = seg.find(|c: char| c.is_alphabetic());
+    let Some(alpha_idx) = alpha_start else {
+        return seg.to_string();
+    };
+    let prefix = &seg[..alpha_idx];
+    let rest = &seg[alpha_idx..];
+    let lower = rest.to_ascii_lowercase();
+    let core_lower = lower.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.');
+
+    if !force_cap && is_fgo_small_word(core_lower) {
+        return seg.to_string();
+    }
+
+    if let Some(ch) = rest.chars().next() {
+        if ch.is_ascii_lowercase() {
+            let mut out = String::with_capacity(seg.len());
+            out.push_str(prefix);
+            out.push(ch.to_ascii_uppercase());
+            out.push_str(&rest[ch.len_utf8()..]);
+            return out;
+        }
+    }
+    let _ = first_ch;
+    seg.to_string()
+}
+
+fn sanitize_fgo_name(name: &str) -> String {
+    let cleaned = sanitize_fgo_text(name);
+    if cleaned.is_empty() || contains_cjk_or_kana(&cleaned) {
+        return cleaned;
+    }
+
+    let words: Vec<&str> = cleaned.split_whitespace().collect();
+    let mut out_words: Vec<String> = Vec::with_capacity(words.len());
+    let mut force_next = true;
+
+    for (idx, word) in words.iter().enumerate() {
+        let is_edge = idx == 0 || idx + 1 == words.len();
+        let force_cap = force_next || is_edge;
+        if word.contains('-') && !is_fgo_roman_or_rank(word) {
+            let parts: Vec<String> = word
+                .split('-')
+                .enumerate()
+                .map(|(p_idx, part)| title_case_segment(part, force_cap || p_idx > 0))
+                .collect();
+            out_words.push(parts.join("-"));
+        } else if word.contains('/') && !is_fgo_roman_or_rank(word) {
+            let parts: Vec<String> = word
+                .split('/')
+                .map(|part| title_case_segment(part, true))
+                .collect();
+            out_words.push(parts.join("/"));
+        } else {
+            out_words.push(title_case_segment(word, force_cap));
+        }
+
+        force_next = word.ends_with(':')
+            || word.ends_with('—')
+            || *word == "-"
+            || *word == "–"
+            || *word == "—";
+    }
+
+    out_words.join(" ")
+}
+
+fn postprocess_fgo_translation(text: &str) -> String {
+    sanitize_fgo_text(text)
 }
 
 fn load_translations_cache() -> HashMap<String, String> {
@@ -2989,12 +3864,17 @@ fn profile_has_untranslated_cjk(profile: &FgoProfile) -> bool {
     for deck in &profile.decks {
         for svt in &deck.servants {
             if contains_cjk_or_kana(&svt.name)
-                || svt.skills.iter().any(|sk| contains_cjk_or_kana(&sk.name) || contains_cjk_or_kana(&sk.detail))
+                || svt.skills.iter().any(|sk| {
+                    contains_cjk_or_kana(&sk.name)
+                        || contains_cjk_or_kana(&sk.detail)
+                        || sk.multipliers.iter().any(|m| contains_cjk_or_kana(&m.label))
+                })
                 || svt.append_skills.iter().any(|ap| contains_cjk_or_kana(&ap.name) || contains_cjk_or_kana(&ap.detail))
                 || svt.noble_phantasm.as_ref().is_some_and(|np| {
                     contains_cjk_or_kana(&np.name)
                         || contains_cjk_or_kana(&np.np_type)
                         || contains_cjk_or_kana(&np.detail)
+                        || np.multipliers.iter().any(|m| contains_cjk_or_kana(&m.label))
                 })
                 || svt.command_codes.iter().any(|cc| contains_cjk_or_kana(&cc.name) || contains_cjk_or_kana(&cc.detail))
                 || svt.ce.as_ref().is_some_and(|ce| {
@@ -3010,8 +3890,92 @@ fn profile_has_untranslated_cjk(profile: &FgoProfile) -> bool {
     false
 }
 
+fn sanitize_fgo_profile_in_place(profile: &mut FgoProfile) {
+    for e in &mut profile.active_events {
+        e.name = sanitize_fgo_text(&e.name);
+    }
+    for e in &mut profile.active_campaigns {
+        e.name = sanitize_fgo_text(&e.name);
+    }
+    for e in &mut profile.upcoming_events {
+        e.name = sanitize_fgo_text(&e.name);
+    }
+    if let Some(ref mut w) = profile.weekly_missions {
+        for m in &mut w.missions {
+            m.detail = sanitize_fgo_text(&m.detail);
+        }
+    }
+    for g in &mut profile.campaign_missions {
+        g.title = sanitize_fgo_text(&g.title);
+        for m in &mut g.missions {
+            m.detail = sanitize_fgo_text(&m.detail);
+        }
+    }
+    for deck in &mut profile.decks {
+        for svt in &mut deck.servants {
+            svt.name = sanitize_fgo_name(&svt.name);
+            for sk in &mut svt.skills {
+                sk.name = sanitize_fgo_name(&sk.name);
+                sk.detail = sanitize_fgo_text(&sk.detail);
+                for row in &mut sk.multipliers {
+                    row.label = sanitize_fgo_name(&row.label);
+                }
+            }
+            for ap in &mut svt.append_skills {
+                ap.name = sanitize_fgo_name(&ap.name);
+                ap.detail = sanitize_fgo_text(&ap.detail);
+            }
+            if let Some(ref mut np) = svt.noble_phantasm {
+                np.name = sanitize_fgo_name(&np.name);
+                np.np_type = sanitize_fgo_name(&np.np_type);
+                np.detail = sanitize_fgo_text(&np.detail);
+                for row in &mut np.multipliers {
+                    row.label = sanitize_fgo_name(&row.label);
+                }
+            }
+            for cc in &mut svt.command_codes {
+                cc.name = sanitize_fgo_name(&cc.name);
+                cc.detail = sanitize_fgo_text(&cc.detail);
+            }
+            if let Some(ref mut ce) = svt.ce {
+                ce.name = sanitize_fgo_name(&ce.name);
+                ce.effect = sanitize_fgo_text(&ce.effect);
+                ce.mlb_effect = sanitize_fgo_text(&ce.mlb_effect);
+            }
+        }
+    }
+}
+
+fn sanitize_servant_dossier_in_place(dossier: &mut FgoServantDossier) {
+    dossier.name = sanitize_fgo_name(&dossier.name);
+    for sk in &mut dossier.skills {
+        sk.name = sanitize_fgo_name(&sk.name);
+        sk.detail = sanitize_fgo_text(&sk.detail);
+        for row in &mut sk.multipliers {
+            row.label = sanitize_fgo_name(&row.label);
+        }
+    }
+    for ap in &mut dossier.append_skills {
+        ap.name = sanitize_fgo_name(&ap.name);
+        ap.detail = sanitize_fgo_text(&ap.detail);
+    }
+    for ps in &mut dossier.passive_skills {
+        ps.name = sanitize_fgo_name(&ps.name);
+        ps.detail = sanitize_fgo_text(&ps.detail);
+    }
+    if let Some(ref mut np) = dossier.noble_phantasm {
+        np.name = sanitize_fgo_name(&np.name);
+        np.np_type = sanitize_fgo_name(&np.np_type);
+        np.detail = sanitize_fgo_text(&np.detail);
+        for row in &mut np.multipliers {
+            row.label = sanitize_fgo_name(&row.label);
+        }
+    }
+}
+
 fn translate_fgo_profile_in_place(profile: &mut FgoProfile) {
     if !profile_has_untranslated_cjk(profile) {
+        sanitize_fgo_profile_in_place(profile);
         return;
     }
     let mut texts: Vec<String> = Vec::new();
@@ -3047,6 +4011,9 @@ fn translate_fgo_profile_in_place(profile: &mut FgoProfile) {
             for sk in &svt.skills {
                 push_if_cjk(&mut texts, &sk.name);
                 push_if_cjk(&mut texts, &sk.detail);
+                for row in &sk.multipliers {
+                    push_if_cjk(&mut texts, &row.label);
+                }
             }
             for ap in &svt.append_skills {
                 push_if_cjk(&mut texts, &ap.name);
@@ -3056,6 +4023,9 @@ fn translate_fgo_profile_in_place(profile: &mut FgoProfile) {
                 push_if_cjk(&mut texts, &np.name);
                 push_if_cjk(&mut texts, &np.np_type);
                 push_if_cjk(&mut texts, &np.detail);
+                for row in &np.multipliers {
+                    push_if_cjk(&mut texts, &row.label);
+                }
             }
             for cc in &svt.command_codes {
                 push_if_cjk(&mut texts, &cc.name);
@@ -3070,57 +4040,62 @@ fn translate_fgo_profile_in_place(profile: &mut FgoProfile) {
     }
 
     let map = translate_texts_to_english(&profile.account.region, &texts);
-    if map.is_empty() {
-        return;
-    }
-
-    for e in &mut profile.active_events {
-        apply_tr(&mut e.name, &map);
-    }
-    for e in &mut profile.active_campaigns {
-        apply_tr(&mut e.name, &map);
-    }
-    for e in &mut profile.upcoming_events {
-        apply_tr(&mut e.name, &map);
-    }
-    if let Some(ref mut w) = profile.weekly_missions {
-        for m in &mut w.missions {
-            apply_tr(&mut m.detail, &map);
+    if !map.is_empty() {
+        for e in &mut profile.active_events {
+            apply_tr(&mut e.name, &map);
         }
-    }
-    for g in &mut profile.campaign_missions {
-        apply_tr(&mut g.title, &map);
-        for m in &mut g.missions {
-            apply_tr(&mut m.detail, &map);
+        for e in &mut profile.active_campaigns {
+            apply_tr(&mut e.name, &map);
         }
-    }
-    for deck in &mut profile.decks {
-        for svt in &mut deck.servants {
-            apply_tr(&mut svt.name, &map);
-            for sk in &mut svt.skills {
-                apply_tr(&mut sk.name, &map);
-                apply_tr(&mut sk.detail, &map);
-            }
-            for ap in &mut svt.append_skills {
-                apply_tr(&mut ap.name, &map);
-                apply_tr(&mut ap.detail, &map);
-            }
-            if let Some(ref mut np) = svt.noble_phantasm {
-                apply_tr(&mut np.name, &map);
-                apply_tr(&mut np.np_type, &map);
-                apply_tr(&mut np.detail, &map);
-            }
-            for cc in &mut svt.command_codes {
-                apply_tr(&mut cc.name, &map);
-                apply_tr(&mut cc.detail, &map);
-            }
-            if let Some(ref mut ce) = svt.ce {
-                apply_tr(&mut ce.name, &map);
-                apply_tr(&mut ce.effect, &map);
-                apply_tr(&mut ce.mlb_effect, &map);
+        for e in &mut profile.upcoming_events {
+            apply_tr(&mut e.name, &map);
+        }
+        if let Some(ref mut w) = profile.weekly_missions {
+            for m in &mut w.missions {
+                apply_tr(&mut m.detail, &map);
             }
         }
+        for g in &mut profile.campaign_missions {
+            apply_tr(&mut g.title, &map);
+            for m in &mut g.missions {
+                apply_tr(&mut m.detail, &map);
+            }
+        }
+        for deck in &mut profile.decks {
+            for svt in &mut deck.servants {
+                apply_tr(&mut svt.name, &map);
+                for sk in &mut svt.skills {
+                    apply_tr(&mut sk.name, &map);
+                    apply_tr(&mut sk.detail, &map);
+                    for row in &mut sk.multipliers {
+                        apply_tr(&mut row.label, &map);
+                    }
+                }
+                for ap in &mut svt.append_skills {
+                    apply_tr(&mut ap.name, &map);
+                    apply_tr(&mut ap.detail, &map);
+                }
+                if let Some(ref mut np) = svt.noble_phantasm {
+                    apply_tr(&mut np.name, &map);
+                    apply_tr(&mut np.np_type, &map);
+                    apply_tr(&mut np.detail, &map);
+                    for row in &mut np.multipliers {
+                        apply_tr(&mut row.label, &map);
+                    }
+                }
+                for cc in &mut svt.command_codes {
+                    apply_tr(&mut cc.name, &map);
+                    apply_tr(&mut cc.detail, &map);
+                }
+                if let Some(ref mut ce) = svt.ce {
+                    apply_tr(&mut ce.name, &map);
+                    apply_tr(&mut ce.effect, &map);
+                    apply_tr(&mut ce.mlb_effect, &map);
+                }
+            }
+        }
     }
+    sanitize_fgo_profile_in_place(profile);
 }
 
 fn translate_servant_dossier_in_place(dossier: &mut FgoServantDossier, region: &str) {
@@ -3134,6 +4109,9 @@ fn translate_servant_dossier_in_place(dossier: &mut FgoServantDossier, region: &
     for sk in &dossier.skills {
         push_if_cjk(&mut texts, &sk.name);
         push_if_cjk(&mut texts, &sk.detail);
+        for row in &sk.multipliers {
+            push_if_cjk(&mut texts, &row.label);
+        }
     }
     for ap in &dossier.append_skills {
         push_if_cjk(&mut texts, &ap.name);
@@ -3147,32 +4125,40 @@ fn translate_servant_dossier_in_place(dossier: &mut FgoServantDossier, region: &
         push_if_cjk(&mut texts, &np.name);
         push_if_cjk(&mut texts, &np.np_type);
         push_if_cjk(&mut texts, &np.detail);
+        for row in &np.multipliers {
+            push_if_cjk(&mut texts, &row.label);
+        }
     }
-    if texts.is_empty() {
-        return;
+    if !texts.is_empty() {
+        let map = translate_texts_to_english(region, &texts);
+        if !map.is_empty() {
+            apply_tr(&mut dossier.name, &map);
+            for sk in &mut dossier.skills {
+                apply_tr(&mut sk.name, &map);
+                apply_tr(&mut sk.detail, &map);
+                for row in &mut sk.multipliers {
+                    apply_tr(&mut row.label, &map);
+                }
+            }
+            for ap in &mut dossier.append_skills {
+                apply_tr(&mut ap.name, &map);
+                apply_tr(&mut ap.detail, &map);
+            }
+            for ps in &mut dossier.passive_skills {
+                apply_tr(&mut ps.name, &map);
+                apply_tr(&mut ps.detail, &map);
+            }
+            if let Some(ref mut np) = dossier.noble_phantasm {
+                apply_tr(&mut np.name, &map);
+                apply_tr(&mut np.np_type, &map);
+                apply_tr(&mut np.detail, &map);
+                for row in &mut np.multipliers {
+                    apply_tr(&mut row.label, &map);
+                }
+            }
+        }
     }
-    let map = translate_texts_to_english(region, &texts);
-    if map.is_empty() {
-        return;
-    }
-    apply_tr(&mut dossier.name, &map);
-    for sk in &mut dossier.skills {
-        apply_tr(&mut sk.name, &map);
-        apply_tr(&mut sk.detail, &map);
-    }
-    for ap in &mut dossier.append_skills {
-        apply_tr(&mut ap.name, &map);
-        apply_tr(&mut ap.detail, &map);
-    }
-    for ps in &mut dossier.passive_skills {
-        apply_tr(&mut ps.name, &map);
-        apply_tr(&mut ps.detail, &map);
-    }
-    if let Some(ref mut np) = dossier.noble_phantasm {
-        apply_tr(&mut np.name, &map);
-        apply_tr(&mut np.np_type, &map);
-        apply_tr(&mut np.detail, &map);
-    }
+    sanitize_servant_dossier_in_place(dossier);
 }
 
 /* ===========================
@@ -3284,6 +4270,7 @@ fn build_support_decks(
                             cooldown: cooldown_for_level(&sk.cooldowns, lv),
                             icon_url: sk.icon_url.clone(),
                             detail: sk.detail.clone(),
+                            multipliers: sk.multipliers.clone(),
                         }
                     })
                     .collect()
@@ -3607,6 +4594,8 @@ pub fn fetch_fgo_profile_sync(force_refresh: Option<bool>) -> FgoNotesResponse {
                 if profile_has_untranslated_cjk(&cached) {
                     translate_fgo_profile_in_place(&mut cached);
                     cache_dirty = true;
+                } else {
+                    sanitize_fgo_profile_in_place(&mut cached);
                 }
                 let reg_for_banners = cached.account.region.clone();
                 if enrich_event_banners_for_lists(
@@ -3880,6 +4869,9 @@ pub fn search_fgo_servants_sync(
             apply_tr(&mut entry.name, &tr_map);
         }
     }
+    for entry in &mut matches {
+        entry.name = sanitize_fgo_name(&entry.name);
+    }
     Ok(matches)
 }
 
@@ -3919,6 +4911,7 @@ pub fn fetch_fgo_servant_detail_sync(
             cooldown: cooldown_for_level(&sk.cooldowns, 10),
             icon_url: sk.icon_url.clone(),
             detail: sk.detail.clone(),
+            multipliers: sk.multipliers.clone(),
         })
         .collect();
 
@@ -4254,6 +5247,253 @@ mod tests {
             "Clear 3 Free Quests in Ordeal Call"
         );
         assert_eq!(percent_encode_query("A B&C"), "A%20B%26C");
+    }
+
+    #[test]
+    fn parses_rayshift_sibling_command_codes_div_all_five_slots() {
+        let html = r#"
+        <div class="support-full-view">
+          <div class="svt-card">
+            <div class="card-inner" id="_Normal_1_0_abc999" title="Sen no Rikyu">
+              <a href="https://apps.atlasacademy.io/db/#/JP/servant/361">Atlas</a>
+              <div class="command-cards">
+                <div class="cc-q"></div>
+                <div class="cc-q"></div>
+                <div class="cc-a"></div>
+                <div class="cc-b"></div>
+                <div class="cc-b"></div>
+              </div>
+              <div class="command-codes">
+                <a class="cc-74 cc-i cc no-highlight" href="https://apps.atlasacademy.io/db/#/JP/command-code/74"></a>
+                <a class="cc-95 cc-i cc no-highlight" href="https://apps.atlasacademy.io/db/#/JP/command-code/95"></a>
+                <a class="cc-112 cc-i cc no-highlight" href="https://apps.atlasacademy.io/db/#/JP/command-code/112"></a>
+                <a class="cc-128 cc-i cc no-highlight" href="https://apps.atlasacademy.io/db/#/JP/command-code/128"></a>
+                <a class="cc-144 cc-i cc no-highlight" href="https://apps.atlasacademy.io/db/#/JP/command-code/144"></a>
+              </div>
+              <div class="servant-level">Lv. 120</div>
+              <div class="np-level">NP 5</div>
+            </div>
+          </div>
+        </div>
+        "#;
+
+        let parsed = parse_rayshift_html(html);
+        assert_eq!(parsed.servants.len(), 1);
+        let svt = &parsed.servants[0];
+        assert_eq!(svt.cards, vec!["quick", "quick", "arts", "buster", "buster"]);
+        assert_eq!(
+            svt.command_codes,
+            vec![(0, 74), (1, 95), (2, 112), (3, 128), (4, 144)]
+        );
+
+        // Also verify sparse placeholders preserve exact card slot alignment
+        let sparse_html = r#"
+          <div class="command-cards">
+            <div class="cc-q"></div>
+            <div class="cc-a"></div>
+            <div class="cc-a"></div>
+            <div class="cc-b"></div>
+            <div class="cc-b"></div>
+          </div>
+          <div class="command-codes">
+            <div class="cc-empty"></div>
+            <a class="cc-i cc" href="https://apps.atlasacademy.io/db/#/JP/command-code/74"><img src="x.png"></a>
+            <span class="cc-empty"></span>
+            <a class="cc-i cc" href="https://apps.atlasacademy.io/db/#/JP/command-code/128"></a>
+            <div class="cc-empty"></div>
+          </div>
+        "#;
+        let (sparse_cards, sparse_ccs) = parse_command_cards_and_codes(sparse_html);
+        assert_eq!(sparse_cards.len(), 5);
+        assert_eq!(sparse_ccs, vec![(1, 74), (3, 128)]);
+    }
+
+    #[test]
+    fn resolves_atlas_append_placeholders_and_extracts_multipliers() {
+        let sample = serde_json::json!({
+            "id": 999001,
+            "collectionNo": 999,
+            "name": "dynamite rikyu",
+            "className": "berserker",
+            "rarity": 5,
+            "cost": 16,
+            "attribute": "man",
+            "gender": "female",
+            "atkBase": 1800,
+            "atkMax": 12000,
+            "hpBase": 2000,
+            "hpMax": 14000,
+            "lvMax": 90,
+            "cards": ["quick", "quick", "arts", "buster", "buster"],
+            "skills": [
+                {
+                    "num": 1,
+                    "priority": 1,
+                    "name": "power of light A",
+                    "coolDown": [8,8,8,8,8,7,7,7,7,6],
+                    "icon": "https://example.com/s1.png",
+                    "detail": "[Time of the first and second comings] Increases ATK [Disadvantages] disabled for 1 horse",
+                    "functions": [
+                        {
+                            "funcType": "addStateShort",
+                            "funcPopupText": "ATK Up",
+                            "buffs": [{ "name": "ATK Up", "type": "upAtk" }],
+                            "svals": [
+                                {"Value": 200}, {"Value": 210}, {"Value": 220}, {"Value": 230}, {"Value": 240},
+                                {"Value": 250}, {"Value": 260}, {"Value": 270}, {"Value": 280}, {"Value": 300}
+                            ]
+                        },
+                        {
+                            "funcType": "gainNp",
+                            "funcPopupText": "NP Gain",
+                            "buffs": [],
+                            "svals": [
+                                {"Value": 2000}, {"Value": 2100}, {"Value": 2200}, {"Value": 2300}, {"Value": 2400},
+                                {"Value": 2500}, {"Value": 2600}, {"Value": 2700}, {"Value": 2800}, {"Value": 3000}
+                            ]
+                        }
+                    ]
+                }
+            ],
+            "appendPassive": [
+                {
+                    "num": 1,
+                    "skill": {
+                        "name": "Extra Attack Boost",
+                        "icon": "https://example.com/a1.png",
+                        "detail": "Increase Extra Attack Card's effectiveness by {{1:Value:m}}% for yourself",
+                        "functions": [{
+                            "funcType": "addStateShort",
+                            "svals": [{"Value": 300}, {"Value": 500}]
+                        }]
+                    }
+                },
+                {
+                    "num": 2,
+                    "skill": {
+                        "name": "Load Magical Energy",
+                        "icon": "https://example.com/a2.png",
+                        "detail": "Begin battle with NP charged at {{1:Value:y}}% for yourself",
+                        "functions": [{
+                            "funcType": "gainNp",
+                            "svals": [{"Value": 1000}, {"Value": 2000}]
+                        }]
+                    }
+                },
+                {
+                    "num": 3,
+                    "skill": {
+                        "name": "Anti-Saber (ATK Up)",
+                        "icon": "https://example.com/a3.png",
+                        "detail": "Increase ATK against [Saber] class by {{1:Value:m}}% for yourself",
+                        "functions": [{
+                            "funcType": "addStateShort",
+                            "svals": [{"Value": 200}, {"Value": 300}]
+                        }]
+                    }
+                }
+            ],
+            "noblePhantasms": [
+                {
+                    "id": 1,
+                    "priority": 1,
+                    "name": "Yamatai combination B",
+                    "card": "quick",
+                    "rank": "EX",
+                    "type": "Anti-military treasure",
+                    "detail": "[Time of the Third Ascension] Powerful special attack attack against [Human] enemies",
+                    "functions": [
+                        {
+                            "funcType": "damageNp",
+                            "svals": [
+                                {"Value": 6000}, {"Value": 8000}, {"Value": 9000}, {"Value": 9500}, {"Value": 10000}
+                            ],
+                            "svals2": [{"Value": 6000}],
+                            "svals3": [{"Value": 6000}],
+                            "svals4": [{"Value": 6000}],
+                            "svals5": [{"Value": 6000}]
+                        },
+                        {
+                            "funcType": "addStateShort",
+                            "buffs": [{ "name": "NP Strength Up", "type": "upNpdamage" }],
+                            "svals": [{"Value": 100}, {"Value": 100}, {"Value": 100}, {"Value": 100}, {"Value": 100}],
+                            "svals2": [{"Value": 150}],
+                            "svals3": [{"Value": 200}],
+                            "svals4": [{"Value": 250}],
+                            "svals5": [{"Value": 300}]
+                        }
+                    ]
+                }
+            ]
+        });
+
+        let parsed = parse_nice_servant(&sample, "JP").expect("expected parsed servant");
+        assert_eq!(parsed.name, "Dynamite Rikyu");
+        assert_eq!(parsed.skills[0].name, "Power of Light A");
+        assert_eq!(
+            parsed.skills[0].detail,
+            "[Ascension 1–2] Increases ATK (Demerit) disabled if only 1 Servant"
+        );
+        assert_eq!(parsed.skills[0].multipliers.len(), 2);
+        assert_eq!(parsed.skills[0].multipliers[0].label, "ATK Up");
+        assert_eq!(parsed.skills[0].multipliers[0].scaling, "lv");
+        assert_eq!(parsed.skills[0].multipliers[0].values[0], "20%");
+        assert_eq!(parsed.skills[0].multipliers[0].values[9], "30%");
+        assert_eq!(parsed.skills[0].multipliers[1].label, "NP Charge");
+        assert_eq!(parsed.skills[0].multipliers[1].values[0], "20%");
+        assert_eq!(parsed.skills[0].multipliers[1].values[9], "30%");
+
+        assert_eq!(
+            parsed.append_skills[0].detail,
+            "Increase Extra Attack Card's effectiveness by 30–50% for yourself"
+        );
+        assert_eq!(
+            parsed.append_skills[1].detail,
+            "Begin battle with NP charged at 10–20% for yourself"
+        );
+        assert_eq!(
+            parsed.append_skills[2].detail,
+            "Increase ATK against [Saber] class by 20–30% for yourself"
+        );
+        assert!(!parsed.append_skills.iter().any(|a| a.detail.contains("{{")));
+
+        let np = parsed.noble_phantasm.expect("expected NP");
+        assert_eq!(np.name, "Yamatai Combination B");
+        assert_eq!(np.np_type, "Anti-Army Noble Phantasm");
+        assert_eq!(
+            np.detail,
+            "[Ascension 3] Powerful Special ATK against [Human] enemies"
+        );
+        assert_eq!(np.multipliers.len(), 2);
+        assert_eq!(np.multipliers[0].scaling, "np");
+        assert_eq!(
+            np.multipliers[0].values,
+            vec!["600%", "800%", "900%", "950%", "1000%"]
+        );
+        assert_eq!(np.multipliers[1].scaling, "oc");
+        assert_eq!(
+            np.multipliers[1].values,
+            vec!["10%", "15%", "20%", "25%", "30%"]
+        );
+    }
+
+    #[test]
+    fn sanitizes_fgo_names_and_jp_translation_quirks() {
+        assert_eq!(sanitize_fgo_name("dynamite rikyu"), "Dynamite Rikyu");
+        assert_eq!(sanitize_fgo_name("power of light A"), "Power of Light A");
+        assert_eq!(sanitize_fgo_name("power of darkness B"), "Power of Darkness B");
+        assert_eq!(sanitize_fgo_name("Yamatai combination B"), "Yamatai Combination B");
+        assert_eq!(sanitize_fgo_name("Sen no Rikyu"), "Sen no Rikyu");
+        assert_eq!(sanitize_fgo_name("charisma of hope A++"), "Charisma of Hope A++");
+        assert_eq!(sanitize_fgo_name("king of heroes EX"), "King of Heroes EX");
+        assert_eq!(
+            sanitize_fgo_text("Disabled for 1 horse; Anti-military treasure; treasure phantom; special attack attack"),
+            "disabled if only 1 Servant; Anti-Army Noble Phantasm; Noble Phantasm; Special ATK"
+        );
+        assert_eq!(
+            sanitize_fgo_text("[Time of the first and second comings] Grants buff [Disadvantages] [Time of the Third Ascension] Deals damage"),
+            "[Ascension 1–2] Grants buff (Demerit) [Ascension 3] Deals damage"
+        );
     }
 
     #[test]
