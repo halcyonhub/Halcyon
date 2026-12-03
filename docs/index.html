@@ -6,7 +6,7 @@
     <title>Halcyon · Windows Gacha Hub</title>
     <meta
       name="description"
-      content="Automate daily bots, run visual routines, and track live profiles, builds, and banner pity across 9 gacha games in one lightweight Windows hub."
+      content="One calm Windows hub to launch your gacha games, keep them updated, track stamina and profiles, and run your dailies automatically in the background."
     />
     <meta name="theme-color" content="#d7d0c5" />
 
@@ -17,20 +17,20 @@
     <meta property="og:title" content="Halcyon · Windows Gacha Hub" />
     <meta
       property="og:description"
-      content="Automate daily bots, run visual routines, and track live profiles, builds, and banner pity across 9 games."
+      content="One calm Windows hub to launch your gacha games, keep them updated, track stamina and profiles, and run your dailies automatically."
     />
     <meta property="og:image" content="https://halcyonhub.github.io/assets/og-card.png?v=0.5.0" />
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="Halcyon: Wake up to finished dailies. Cozy dark Windows hub for 9 gacha games." />
+    <meta property="og:image:alt" content="Halcyon: Wake up to finished dailies. One calm Windows hub for your gacha games." />
 
     <!-- Twitter / X Large Image Card (also enables large banner embed in Discord) -->
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Halcyon · Windows Gacha Hub" />
     <meta
       name="twitter:description"
-      content="Automate daily bots, run visual routines, and track live profiles, builds, and banner pity across 9 games."
+      content="One calm Windows hub to launch your gacha games, keep them updated, track stamina and profiles, and run your dailies automatically."
     />
     <meta name="twitter:image" content="https://halcyonhub.github.io/assets/og-card.png?v=0.5.0" />
 
@@ -191,8 +191,8 @@
 
             <div class="hero-aside">
               <p class="hero-desc">
-                One lightweight Windows hub for your open-source gacha bots, visual routines,
-                unified game profiles, pre-launch settings, banner pity, and daily check-ins.
+                One calm Windows hub to launch your gacha games, keep them updated,
+                track your stamina and profiles, and run your dailies automatically in the background.
               </p>
 
               <div class="hero-actions">
@@ -213,7 +213,7 @@
                   </svg>
                   <span class="btn-label">Download for Windows</span>
                 </a>
-                <span class="hero-meta-note">Native Rust · Free &amp; open source</span>
+                <span class="hero-meta-note">One installer · Nothing extra to set up · Free &amp; open source</span>
               </div>
             </div>
           </div>
@@ -296,7 +296,7 @@
                         </div>
                         <div class="hw-pill-row">
                           <span class="hw-pill-k">Remote &amp; alerts</span>
-                          <span class="hw-pill-v" style="color: var(--sage)">Discord + Tailscale</span>
+                          <span class="hw-pill-v" style="color: var(--sage)">Discord + Phone peek</span>
                         </div>
                       </div>
 
@@ -314,13 +314,13 @@
                     <div class="hw-main-pane">
                       <div class="hw-queue-head">
                         <span>Scheduled morning queue</span>
-                        <span class="hw-queue-sub">Sequential · 1 bot at a time</span>
+                        <span class="hw-queue-sub">Runs one game at a time</span>
                       </div>
                       <div class="cc-games" id="hero-stamina-list">
                         <!-- Populated by app.js with official game icons -->
                       </div>
                       <div class="hw-routine-bar">
-                        <span class="hw-routine-label">Active routine: <strong>Morning sweep</strong> · Daily 04:00 · Safe PC sleep</span>
+                        <span class="hw-routine-label">Active routine: <strong>Morning sweep</strong> · Pre-daily update · Safe PC sleep</span>
                         <a href="#routines" class="hw-routine-link">Edit flow</a>
                       </div>
                     </div>
@@ -340,9 +340,9 @@
             <div>
               <h2 id="games-heading" class="section-title">All your worlds, one cozy desk.</h2>
               <p class="section-sub">
-                9 supported games in one hub: 7 automated daily with the open-source community bots
-                you already trust (including Fate/Grand Order in Alpha with MaaFgo), and all 9 wired
-                with live profiles, launch settings, and local playtime tracking.
+                Nine supported games in one place: automate your daily runs with the open-source
+                community bots you already trust, and keep live profiles, launch settings, and
+                playtime tracking side by side.
               </p>
             </div>
           </div>
@@ -366,9 +366,8 @@
             <div>
               <h2 id="routines-heading" class="section-title">Build routines visually. No scripts to write.</h2>
               <p class="section-sub">
-                Chain triggers, live stamina checks, per-game overrides, and safe PC sleep on a visual
-                canvas. Click any block below or slide Resin to test your path live without touching
-                PowerShell or YAML.
+                Connect schedules, live stamina checks, custom game steps, and safe PC sleep on a visual
+                canvas. Click any block below or slide Resin to preview how your routine adapts.
               </p>
             </div>
           </div>
@@ -405,7 +404,7 @@
                       <span class="wf-status mono" id="wf-trigger-pill">04:00</span>
                     </div>
                     <div class="wf-title" id="wf-trigger-title">Daily 4:00 AM</div>
-                    <div class="wf-meta" id="wf-trigger-meta">Windows Task Scheduler</div>
+                    <div class="wf-meta" id="wf-trigger-meta">Scheduled · Standard</div>
                   </button>
 
                   <div class="wf-wire is-lit" aria-hidden="true"></div>
@@ -449,12 +448,12 @@
                       <span class="wf-status is-sage" id="wf-end-pill">Safe</span>
                     </div>
                     <div class="wf-title" id="wf-end-title">Put PC to sleep</div>
-                    <div class="wf-meta" id="wf-end-meta">30s modal · Skips on error</div>
+                    <div class="wf-meta" id="wf-end-meta">30s countdown · Skips on error</div>
                   </button>
                 </div>
 
                 <div class="wb-canvas-hint">
-                  <span>Click any block to inspect or override its settings. Halcyon snapshots your original bot configs before every run.</span>
+                  <span>Click any block to inspect or customize its settings. Halcyon backs up your bot settings before every run and restores them afterward.</span>
                 </div>
               </div>
 
@@ -478,28 +477,29 @@
             <div>
               <h2 id="features-heading" class="section-title">Everything you check before logging in.</h2>
               <p class="section-sub">
-                Beyond running your dailies, Halcyon replaces juggling HoYoLAB, SKPort, BlaBlaLink,
-                Kuro Pass, Rayshift, and Enka with unified game profiles, pre-launch settings, local
-                playtime tracking, banner pity, and one-click check-ins.
+                Beyond running your dailies, Halcyon keeps your games updated, gathers your profiles
+                and stamina in one view, tracks your pulls and playtime, and claims daily web rewards
+                automatically.
               </p>
             </div>
           </div>
 
           <div class="companion-chapters">
-            <!-- Chapter 1: Unified Game Profiles & Build Inspector -->
+            <!-- Chapter 1: Unified Game Profiles & Full-Bleed Build Studios -->
             <article class="companion-chapter">
               <div class="chapter-copy">
-                <h3>Unified game profiles &amp; build inspector.</h3>
+                <h3>Flagship profiles &amp; full-bleed Build Studios.</h3>
                 <p>
-                  Stop jumping between HoYoLAB, SKPort, BlaBlaLink, Kuro Pass, Rayshift, and Enka.
-                  Inspect monthly pull income, automatic Crit Value builds, Waveplates &amp; Convene
-                  history, FGO Support Lists &amp; MaaFgo battle plans, Arknights RIIC drones, NIKKE
-                  squads, Endfield Dijiang crews, and Morimens Keepers in one desktop dossier.
+                  Stop jumping between companion apps and browser tabs. Browse compact single-row
+                  Namecards, live Character Spotlights, interactive LED Monthly Income Ledgers, and
+                  full-bleed Build Studios across all 9 games from one calm desktop view.
                 </p>
 
                 <div class="seg-control seg-control--lg seg-control--wrap" data-seg="profiles" role="tablist" aria-label="Unified game profile preview">
                   <span class="seg-thumb" aria-hidden="true"></span>
-                  <button type="button" class="is-on" role="tab" aria-selected="true" data-profile-game="hoyolab">HoYoLAB</button>
+                  <button type="button" class="is-on" role="tab" aria-selected="true" data-profile-game="genshin">Genshin</button>
+                  <button type="button" role="tab" aria-selected="false" data-profile-game="hsr">Star Rail</button>
+                  <button type="button" role="tab" aria-selected="false" data-profile-game="zzz">ZZZ</button>
                   <button type="button" role="tab" aria-selected="false" data-profile-game="wuwa">WuWa</button>
                   <button type="button" role="tab" aria-selected="false" data-profile-game="fgo">FGO</button>
                   <button type="button" role="tab" aria-selected="false" data-profile-game="arknights">Arknights</button>
@@ -516,22 +516,95 @@
               </div>
             </article>
 
-            <!-- Chapter 2: Pre-Launch Game Settings & Automatic Playtime Tracking (Reversed) -->
+            <!-- Chapter 2: Built-in Game Updates, File Repair & Background Downloads (Reversed) -->
             <article class="companion-chapter is-reversed">
               <div class="chapter-copy">
-                <h3>Pre-launch game settings &amp; local playtime tracking.</h3>
+                <h3>Built-in game updates, file repair &amp; background downloads.</h3>
                 <p>
-                  Adjust display mode, resolution, audio, language, and per-engine graphics controls
-                  before launching (like Genshin HDR &amp; Global Illumination, 120 FPS + DLSS in Star
-                  Rail, Unlimited FPS in ZZZ, Frame Gen in Endfield, or Unreal &amp; emulator CLI flags
-                  for WuWa and FGO), with JSON preset export and automatic local playtime tracking across
-                  all 9 games.
+                  Update your games directly inside Halcyon without opening separate launchers.
+                  Pre-download upcoming patches, manage voiceover packs, repair damaged files, and
+                  let Pre-Daily Auto-Update patch your games before morning runs start. Pause, resume,
+                  or cancel background downloads anytime with automatic cleanup.
                 </p>
 
-                <div class="seg-control seg-control--lg" data-seg="desk" role="tablist" aria-label="Pre-launch settings or playtime tracking">
+                <div class="seg-control seg-control--lg" data-seg="updater" role="tablist" aria-label="Game updater or background downloads">
+                  <span class="seg-thumb" aria-hidden="true"></span>
+                  <button type="button" class="is-on" role="tab" aria-selected="true" data-updater-tab="engines">Game updater</button>
+                  <button type="button" role="tab" aria-selected="false" data-updater-tab="tray">Downloads &amp; log</button>
+                </div>
+              </div>
+
+              <div class="chapter-stage">
+                <!-- Built-in Multi-Game Updater & Verify/Repair Pane -->
+                <div class="updater-pane" id="pane-updater-engines">
+                  <div class="upd-head">
+                    <div>
+                      <div class="upd-title">Pre-Daily Auto-Update</div>
+                      <div class="upd-sub" id="upd-predaily-sub">Patches queued games before morning bots run</div>
+                    </div>
+                    <button type="button" class="halcyon-switch" role="switch" aria-checked="true" id="upd-predaily-sw" aria-label="Toggle Pre-Daily Auto-Update"></button>
+                  </div>
+
+                  <div class="upd-list" id="upd-engine-list">
+                    <!-- Populated by app.js -->
+                  </div>
+
+                  <div class="upd-foot">
+                    <span class="upd-foot-status tabular" id="upd-verify-status">Built-in file check &amp; repair · <span id="upd-verify-pct">100</span>% healthy</span>
+                    <button type="button" class="btn-soft" id="upd-verify-btn">Verify &amp; Repair</button>
+                  </div>
+                </div>
+
+                <!-- Persistent Background Downloads & Timestamped Activity Log Pane -->
+                <div class="updater-pane" id="pane-updater-tray" hidden>
+                  <div class="dl-active-card">
+                    <div class="dl-active-top">
+                      <div class="dl-active-id">
+                        <img src="./assets/icon-genshin.jpg" alt="" class="dl-active-icon" />
+                        <div>
+                          <div class="dl-active-name">Genshin Impact · Patch Pre-Download</div>
+                          <div class="dl-active-sub tabular" id="dl-active-sub">Fast background download · <span id="dl-speed-val">48</span> MB/s · EN &amp; JP voice</div>
+                        </div>
+                      </div>
+                      <span class="dl-state-text tabular" id="dl-state-text"><span id="dl-pct-val">68</span>%</span>
+                    </div>
+
+                    <div class="dl-bar"><i id="dl-bar-fill" style="--dl-ratio: 0.68"></i></div>
+
+                    <div class="dl-controls">
+                      <span class="dl-meta" id="dl-meta-note">Keeps downloading quietly while you browse</span>
+                      <div class="dl-btn-group">
+                        <button type="button" class="btn-soft" id="dl-pause-btn">Pause</button>
+                        <button type="button" class="text-action" id="dl-cancel-btn">Cancel &amp; clean</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="act-log-head">
+                    <span>Activity Log</span>
+                    <span class="act-log-sub">Timestamped · Local</span>
+                  </div>
+                  <div class="act-log-list" id="act-log-list" aria-live="polite">
+                    <!-- Populated by app.js -->
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            <!-- Chapter 3: Pre-Launch Game Settings & Game Detail Overview Telemetry -->
+            <article class="companion-chapter">
+              <div class="chapter-copy">
+                <h3>Pre-launch settings, live Overview telemetry &amp; playtime.</h3>
+                <p>
+                  Tune per-game display mode, resolution, frame rate, audio, and graphics options
+                  before hitting Play, then watch live Daily reset countdowns, 2-column stamina
+                  telemetry, and automatic local playtime across all 9 games.
+                </p>
+
+                <div class="seg-control seg-control--lg" data-seg="desk" role="tablist" aria-label="Pre-launch settings or Game Detail Overview">
                   <span class="seg-thumb" aria-hidden="true"></span>
                   <button type="button" class="is-on" role="tab" aria-selected="true" data-desk-tab="settings">Game settings</button>
-                  <button type="button" role="tab" aria-selected="false" data-desk-tab="playtime">Playtime &amp; launch</button>
+                  <button type="button" role="tab" aria-selected="false" data-desk-tab="playtime">Overview &amp; playtime</button>
                 </div>
               </div>
 
@@ -575,10 +648,14 @@
                   </div>
                 </div>
 
-                <!-- Automatic Local Playtime & 1-Click Play Pane (mirrors Halcyon GameDetailView Hero) -->
+                <!-- Game Detail Overview & Local Playtime Pane (mirrors Halcyon GameDetailView Hero + 2-column telemetry strip) -->
                 <div class="desk-pane" id="pane-playtime" hidden>
                   <div class="pt-hero" id="pt-hero">
-                    <!-- Populated by app.js to mirror Halcyon's GameDetailView header + telemetry strip -->
+                    <!-- Populated by app.js to mirror Halcyon's GameDetailView header + Daily reset & playtime rail -->
+                  </div>
+
+                  <div class="pt-overview-grid" id="pt-overview-grid">
+                    <!-- Populated by app.js to mirror Halcyon's 2-column hairline stamina & telemetry strip -->
                   </div>
 
                   <div class="pt-list" id="pt-list">
@@ -595,14 +672,14 @@
               </div>
             </article>
 
-            <!-- Chapter 3: 5★ Pity & Endgame Timers -->
-            <article class="companion-chapter">
+            <!-- Chapter 4: 5★ Pity & Endgame Timers (Reversed) -->
+            <article class="companion-chapter is-reversed">
               <div class="chapter-copy">
                 <h3>Never lose track of your pulls or endgame resets.</h3>
                 <p>
-                  Watch your 5★ and S-Rank pity climb toward soft pity from local game history (HoYo
-                  webCaches and Wuthering Waves Client.log), and keep endgame reset timers across your
-                  games in one glance with zero third-party cloud uploads.
+                  Watch your 5★ and S-Rank pity climb toward soft pity straight from your local game
+                  history, and see every endgame reset timer at a glance. Everything stays private on
+                  your PC with no cloud uploads.
                 </p>
 
                 <div class="seg-control seg-control--lg seg-control--wrap" data-seg="pity" role="tablist" aria-label="Pity preview game">
@@ -621,8 +698,8 @@
               </div>
             </article>
 
-            <!-- Chapter 4: Daily Web Check-ins & 1-Click Redeem Codes (Reversed on desktop) -->
-            <article class="companion-chapter is-reversed">
+            <!-- Chapter 5: Daily Web Check-ins & 1-Click Redeem Codes -->
+            <article class="companion-chapter">
               <div class="chapter-copy">
                 <h3>Claim web logins &amp; livestream codes in one click.</h3>
                 <p>
@@ -666,13 +743,14 @@
               </div>
             </article>
 
-            <!-- Chapter 5: Discord Completion Cards & Private Tailscale Phone Peek -->
-            <article class="companion-chapter">
+            <!-- Chapter 6: Discord Completion Cards & Private Phone Peek (Reversed) -->
+            <article class="companion-chapter is-reversed">
               <div class="chapter-copy">
                 <h3>Wake up to a clean summary, or peek from your phone.</h3>
                 <p>
-                  Get a quiet Discord card with run times and completion captures as soon as dailies wrap up,
-                  or check your desktop and trigger runs over private Tailscale without exposing any ports.
+                  Get a quiet Discord summary with run times and screenshots as soon as dailies wrap
+                  up, or optionally check in on your PC and start runs remotely from your phone over
+                  a private connection.
                 </p>
 
                 <div class="seg-control seg-control--lg" data-seg="remote" role="tablist" aria-label="Notification or remote view">
@@ -713,19 +791,19 @@
                 <div class="remote-pane" id="pane-phone" hidden>
                   <div class="phone-bar">
                     <span class="mono">https://desktop.tailnet.ts.net</span>
-                    <span class="phone-status" id="phone-status">Tailscale Serve · 1/3</span>
+                    <span class="phone-status" id="phone-status">Private link · 1/3</span>
                   </div>
                   <div class="peek-viewport" id="peek-viewport" role="button" tabindex="0" aria-label="Capture next desktop peek frame">
                     <img src="./assets/banner-hsr.jpg" alt="Desktop monitor live peek preview" class="peek-img peek-img--back" id="peek-img-back" />
                     <img src="./assets/banner-hsr.jpg" alt="" class="peek-img peek-img--front" id="peek-img-front" aria-hidden="true" />
                     <div class="peek-scanline" id="peek-scanline" aria-hidden="true"></div>
                     <div class="peek-overlay">
-                      <span class="mono" id="peek-stamp">Star Rail · 04:08:19 AM</span>
-                      <span class="peek-live-tag">127.0.0.1:1422</span>
+                      <span class="mono" id="peek-stamp"><span id="peek-stamp-label">Star Rail</span> · <span id="peek-stamp-time" class="tabular">04:08:19</span></span>
+                      <span class="peek-live-tag">Live view</span>
                     </div>
                   </div>
                   <div class="phone-actions">
-                    <span class="phone-note" id="peek-note">Zero port forwarding over private WireGuard</span>
+                    <span class="phone-note" id="peek-note">Optional private remote access · No open ports</span>
                     <button type="button" class="btn-soft" id="peek-snap-btn">Refresh peek</button>
                   </div>
                 </div>
@@ -742,20 +820,20 @@
             <div>
               <h2 id="perf-heading" class="section-title">Stays completely out of your way.</h2>
               <p class="section-sub">
-                Built natively in Rust with pooled rustls HTTP, direct Win32 FFI, zero bundled
-                Chromium browser, a light tray footprint (~33 MB in tray, 0 MB when closed), and
-                only one community bot running at a time.
+                Designed as a lightweight native Windows app that stays quiet in the background. It
+                opens fast, feels smooth, uses around 33 MB in the system tray, and drops to 0 MB
+                when closed.
               </p>
             </div>
           </div>
 
           <div class="perf-bars-grid" id="perf-bars">
-            <!-- Metric 1: Hub Overhead -->
+            <!-- Metric 1: Cold Startup Speed -->
             <div class="perf-bar-block" style="--col-d: 0ms">
               <div class="perf-bar-head">
-                <span class="perf-hero-stat tabular">0</span>
-                <span class="perf-bar-title">Bundled browsers</span>
-                <span class="perf-bar-unit">Reuses system Windows WebView2</span>
+                <span class="perf-hero-stat tabular">&lt; 1s</span>
+                <span class="perf-bar-title">Cold startup</span>
+                <span class="perf-bar-unit">Native Rust launch · 88 kB gzip UI</span>
               </div>
               <div class="perf-track-list">
                 <div class="perf-track-row is-halcyon" style="--row-d: 0ms">
@@ -764,23 +842,23 @@
                       <svg width="16" height="16" viewBox="0 0 48 48" aria-hidden="true"><use href="#halcyon-mark" /></svg>
                       <span>Halcyon</span>
                     </span>
-                    <span>Native Rust + WebView2</span>
+                    <span class="tabular">Sub-second · 88 kB gzip UI</span>
                   </div>
-                  <div class="perf-track"><i style="--pct: 0.08"></i></div>
+                  <div class="perf-track"><i style="--pct: 0.14"></i></div>
                 </div>
                 <div class="perf-track-row" style="--row-d: 55ms">
                   <div class="perf-track-meta">
                     <span>Electron hubs</span>
-                    <span>Bundled Chromium + Node</span>
+                    <span class="tabular">~2 to 4s · Chromium + V8 boot</span>
                   </div>
-                  <div class="perf-track"><i style="--pct: 0.76"></i></div>
+                  <div class="perf-track"><i style="--pct: 0.72"></i></div>
                 </div>
                 <div class="perf-track-row" style="--row-d: 105ms">
                   <div class="perf-track-meta">
                     <span>HoYoPlay launcher</span>
-                    <span>Bundled QtWebEngine / CEF</span>
+                    <span class="tabular">~3 to 6s · Web engine + banners</span>
                   </div>
-                  <div class="perf-track"><i style="--pct: 0.96"></i></div>
+                  <div class="perf-track"><i style="--pct: 0.94"></i></div>
                 </div>
               </div>
             </div>
@@ -790,7 +868,7 @@
               <div class="perf-bar-head">
                 <span class="perf-hero-stat tabular">~33 MB</span>
                 <span class="perf-bar-title">Tray &amp; idle memory</span>
-                <span class="perf-bar-unit">Rust tray daemon (0 MB closed)</span>
+                <span class="perf-bar-unit">Quiet tray mode (0 MB closed)</span>
               </div>
               <div class="perf-track-list">
                 <div class="perf-track-row is-halcyon" style="--row-d: 0ms">
@@ -825,7 +903,7 @@
               <div class="perf-bar-head">
                 <span class="perf-hero-stat tabular">~0%</span>
                 <span class="perf-bar-title">Idle background CPU</span>
-                <span class="perf-bar-unit">Tray polls &amp; sequential runs</span>
+                <span class="perf-bar-unit">Runs one game at a time</span>
               </div>
               <div class="perf-track-list">
                 <div class="perf-track-row is-halcyon" style="--row-d: 0ms">
@@ -834,21 +912,21 @@
                       <svg width="16" height="16" viewBox="0 0 48 48" aria-hidden="true"><use href="#halcyon-mark" /></svg>
                       <span>Halcyon</span>
                     </span>
-                    <span class="tabular">~0% idle · 1 bot at a time</span>
+                    <span class="tabular">~0% idle · 1 game at a time</span>
                   </div>
                   <div class="perf-track"><i style="--pct: 0.04"></i></div>
                 </div>
                 <div class="perf-track-row" style="--row-d: 55ms">
                   <div class="perf-track-meta">
                     <span>HoYoPlay</span>
-                    <span class="tabular">HYP.exe tray + banners</span>
+                    <span class="tabular">Background tray + banners</span>
                   </div>
                   <div class="perf-track"><i style="--pct: 0.65"></i></div>
                 </div>
                 <div class="perf-track-row" style="--row-d: 105ms">
                   <div class="perf-track-meta">
                     <span>Open bot GUIs</span>
-                    <span class="tabular">WPF + Qt + Electron</span>
+                    <span class="tabular">Multiple bot windows open</span>
                   </div>
                   <div class="perf-track"><i style="--pct: 0.88"></i></div>
                 </div>
@@ -857,7 +935,7 @@
           </div>
 
           <p class="perf-footnote">
-            * Measures Halcyon's own native Rust desktop hub footprint (uses Windows WebView2 instead of bundling Chromium). Your games, launchers, and whichever optional community bots you enable stay in their own folders.
+            * Measures Halcyon's own desktop app footprint (326.68 kB / 87.76 kB gzip eager UI entry, -61% startup JS cut, zero chunk warnings). Your games and whichever optional community bots you enable stay in their own folders.
             <a
               href="https://github.com/halcyonhub/Halcyon/blob/main/docs/PERFORMANCE.md"
               target="_blank"
@@ -878,7 +956,7 @@
             <div>
               <h2 id="how-heading" class="section-title">Set up once in three minutes.</h2>
               <p class="section-sub">
-                No hand-editing YAML files. Halcyon walks you through connecting your games on first launch.
+                No config files to edit by hand. Halcyon walks you through connecting your games on first launch.
               </p>
             </div>
           </div>
@@ -886,26 +964,28 @@
           <ol class="steps-strip">
             <li class="step-col">
               <span class="step-num">Step 1</span>
-              <h3>Install &amp; auto-detect</h3>
+              <h3>One installer, nothing extra to set up</h3>
               <p>
-                Open Halcyon on Windows. It automatically finds games and bots you already have installed, or
-                downloads missing community bots in one click.
+                Install and launch Halcyon without administrator prompts or extra helper tools. It
+                finds your installed games and bots automatically, and downloads anything missing
+                in a few clicks.
               </p>
             </li>
             <li class="step-col">
               <span class="step-num">Step 2</span>
-              <h3>Pick stages &amp; build a routine</h3>
+              <h3>Make it yours &amp; build a routine</h3>
               <p>
-                Choose your domains or HIA stages from a searchable picker, wire up any stamina conditions
-                visually, and choose your daily run time.
+                Arrange your Overview cards the way you like, pick farming stages from a searchable
+                list, turn on Pre-Daily Auto-Update, and set up your schedule visually.
               </p>
             </li>
             <li class="step-col">
               <span class="step-num">Step 3</span>
               <h3>Sleep in, play the fun parts</h3>
               <p>
-                Halcyon clears your dailies sequentially, saves completion screenshots, claims web check-ins,
-                and sends a clean Discord card before morning.
+                Halcyon updates your games, runs your dailies one by one, saves completion
+                screenshots, claims daily web check-ins, and sends a clean Discord summary before
+                morning.
               </p>
             </li>
           </ol>
@@ -931,18 +1011,19 @@
               <div class="faq-panel">
                 <div class="faq-panel-inner">
                   <p>
-                    <strong>Halcyon itself never modifies your game files.</strong> It does not patch binaries,
-                    inject DLLs, read game memory, or tamper with anti-cheat drivers, and it reads official
-                    companion endpoints for stamina and profiles. For automation, Halcyon caters mainly to routine
-                    dailies using open-source computer-vision assistants (BetterGI, March7thAssistant, OneDragon,
-                    MAA, MaaEnd, NIKKEAutoScript, and MaaFgo in Alpha) rather than cheats or combat exploits.
+                    <strong>Halcyon itself never modifies your game files.</strong> It does not alter
+                    games, inject code, or touch anti-cheat software, and it reads your stamina and
+                    profiles through official companion portals. For dailies, Halcyon works with
+                    trusted open-source assistants that interact with the screen (BetterGI,
+                    March7thAssistant, OneDragon, MAA, MaaEnd, NIKKEAutoScript, and MaaFgo in Alpha)
+                    rather than cheats or combat exploits.
                   </p>
                   <p>
-                    In practice, most real ban waves target memory hacks, DLL/file mods, blocked x86 emulators,
-                    and rapid-fire combat macros in competitive raids. That said, automated inputs still violate
-                    most publishers&rsquo; Terms of Service and are never 0% risk, especially on PC games running
-                    kernel anti-cheat like ACE (such as NIKKE and Arknights: Endfield). Automation is optional per
-                    game, and strict titles like Morimens and Wuthering Waves stay launcher-only.
+                    In practice, bans usually target game hacks, file mods, and combat macros. Even
+                    so, automated gameplay still goes against most publishers&rsquo; Terms of Service
+                    and is never 0% risk, especially on games with strict anti-cheat (such as NIKKE
+                    and Arknights: Endfield). Automation is completely optional per game, and titles
+                    like Morimens and Wuthering Waves stay launcher-only.
                   </p>
                 </div>
               </div>
@@ -971,11 +1052,10 @@
               <div class="faq-panel" inert>
                 <div class="faq-panel-inner">
                   <p>
-                    Yes! Pick only the games you play during setup (and hide or add any of the 9 supported
-                    titles anytime). Even if you only play one game, or a launcher-only title like Morimens
-                    or Wuthering Waves, you still get unified game profiles, pre-launch game settings, local
-                    playtime tracking, visual routines, live stamina &amp; pity, auto check-ins, and 1-click
-                    redeem codes.
+                    Yes! Pick only the games you play during setup, and add or hide titles anytime.
+                    Even if you only play one game, or a launcher-only title like Morimens or
+                    Wuthering Waves, you still get profiles, pre-launch settings, playtime tracking,
+                    visual routines, live stamina and pity, auto check-ins, and one-click redeem codes.
                   </p>
                 </div>
               </div>
@@ -989,11 +1069,29 @@
               <div class="faq-panel" inert>
                 <div class="faq-panel-inner">
                   <p>
-                    Halcyon checks for Halcyon and community bot updates automatically with auto-translated
-                    English release notes so you can see upstream changelogs at a glance. It also snaps a
-                    completion screenshot when a run ends, writes a crash-safe backup before any routine
-                    override so your original bot config restores cleanly after a reboot, and automatically
-                    cancels scheduled PC sleep or shutdown if any game fails.
+                    With <strong>Pre-Daily Auto-Update</strong> turned on, Halcyon updates your games
+                    before bots start and keeps community bots up to date with English patch notes.
+                    It also saves a screenshot when a run finishes, backs up your bot settings so they
+                    always restore cleanly after a crash or reboot, and cancels scheduled PC sleep or
+                    shutdown if any step runs into trouble.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div class="faq-item" data-open="false">
+              <button type="button" class="faq-btn" aria-expanded="false">
+                <span>Does Halcyon need Administrator privileges or extra tools installed?</span>
+                <span class="faq-plus" aria-hidden="true">+</span>
+              </button>
+              <div class="faq-panel" inert>
+                <div class="faq-panel-inner">
+                  <p>
+                    <strong>No.</strong> Halcyon runs without administrator prompts by default, with
+                    an optional one-click <strong>Admin Mode</strong> only if you automate games whose
+                    anti-cheat requires it. Everything needed to install and update bots is built right
+                    in, with nothing extra to download. You can also export a full backup or uninstall
+                    cleanly right from Settings.
                   </p>
                 </div>
               </div>
@@ -1007,10 +1105,10 @@
               <div class="faq-panel" inert>
                 <div class="faq-panel-inner">
                   <p>
-                    Halcyon's web bridge binds strictly to loopback (<code class="mono">127.0.0.1:1422</code>) and pairs
-                    with <strong>Tailscale Serve</strong> over your private WireGuard tailnet with no router port forwarding
-                    and no third-party servers. Save it to your phone home screen to peek your monitor, start a routine,
-                    or stop a run.
+                    Halcyon includes optional private remote access that pairs with
+                    <strong>Tailscale</strong>, so only your own devices can reach your PC with no
+                    router setup and no third-party servers. Add it to your phone&rsquo;s home screen
+                    to peek at your monitor, check progress, or start and stop a run from anywhere.
                   </p>
                 </div>
               </div>
@@ -1027,8 +1125,8 @@
           <svg class="download-icon" width="48" height="48" viewBox="0 0 48 48" aria-hidden="true"><use href="#halcyon-mark" /></svg>
           <h2 id="download-title">Calm mornings start here.</h2>
           <p>
-            Install Halcyon on Windows, link your existing bots in two minutes, and let daily
-            automation run quietly in the background.
+            Install Halcyon on Windows, connect your games in minutes, and let your updates,
+            profiles, and dailies run quietly in one place.
           </p>
 
           <div class="download-actions">

@@ -81,26 +81,27 @@ Chain multi-game daily and weekly schedules on an interactive node canvas withou
 - **Per-node config overrides:** Temporarily swap a game's domain, stage, or weekly tasks (such as Divergent Universe on Sundays) with crash-safe config snapshots and automatic recovery on startup.
 - **Auto-layout, dry-run & stage pickers:** Organize graphs in one click, sync per-routine Windows Task Scheduler jobs (`HalcyonRoutine_<id>`), simulate which branch runs right now, and pick stages directly for BetterGI, March7thAssistant, all 76 OneDragon ZZZ stages, MaaEnd, MAA, NKAS, and MaaFgo (complete with an in-app **Battle Plan / Skill Maker** for 3-turn FGO farming scripts).
 
-### Unified game profiles & build inspector
+### Flagship game profiles & full-bleed build studios
 View cohesive in-app dossiers across all nine games without hopping between HoYoLAB, SKPort, BlaBlaLink, Kuro Pass, Rayshift, Atlas Academy, Enka, and Eremora:
 
 <p align="center">
-  <img src="./.github/assets/feature-profiles.png" alt="Halcyon Unified Game Profile Dossier with endgame cycles, monthly pull ledger, and character showcase" width="860" />
+  <img src="./.github/assets/feature-profiles.png" alt="Halcyon Flagship Game Profile Dossier with endgame cycles, Canvas LED monthly pull ledger, and full-bleed character build studio" width="860" />
 </p>
 
-- **Automatic Crit Value (CV) scoring:** Calculates per-piece and total substat CV tiers on artifacts, relics, planar ornaments, and drive discs across Genshin, Star Rail, and ZZZ.
-- **Monthly pull ledgers & clear logs:** Review monthly currency income alongside current and previous endgame clear histories.
+- **Full-bleed build studios & Crit Value (CV) scoring:** Inspect character builds on full-bleed art canvases with per-piece and total substat CV tiers on artifacts, relics, planar ornaments, and drive discs across Genshin, Star Rail, and ZZZ (including all Void Hunter special attributes & Wind), plus standing art, Saint Graph, and HD Artbook views across the rest of the 9-game roster.
+- **Canvas-backed LED Monthly Income Ledger & clear logs:** Multi-segment dot-matrix LED currency breakdown with whole-column `MATRIX_PITCH` snapping, truthful 90-pull pity trough fill, and a shared 60fps canvas ticker (auto-paused when hidden, with a reduced-motion static fallback) alongside current and previous endgame clear drawers with lockstep scroll glide.
+- **Game Detail Overview live Hero telemetry:** Each game's hero header pairs an isolated 1-second `Daily reset` countdown with hairline playtime and status telemetry that ticks in place with zero re-renders of surrounding panels or heavy rosters.
 
 <details>
-<summary><strong>What's included in each game's profile dossier</strong></summary>
+<summary><strong>What's included in each game's flagship profile studio</strong></summary>
 
-- **Genshin Impact, Star Rail & ZZZ (HoYoLAB + Enka):** Showcase and searchable roster, weapon/light cone/W-Engine and gear drawers with CV tiers, monthly pull ledger, current and previous endgame clear logs, Genshin exploration/TCG/Serenitea Pot, HSR Simulated/Divergent Universe summary, and ZZZ Hollow Zero and Bangboo roster.
-- **Arknights (Yostar Passport):** Doctor card, support units, filterable operator roster (E2, M3, modules, skins), live countdowns for Public Recruitment (with Top/Senior Op highlights), RIIC Base morale and drones, and Training Room mastery, plus Depot, Medals, Integrated Strategies, SSS, Reclamation Algorithm, and Contingency Contract records.
-- **Arknights: Endfield (SKPort):** Endministrator card, field squad and operator inspector (skills, weapons, Protocol gear), expandable Talos-II domains/zones/settlements, and Dijiang spaceship rooms with assigned crew.
-- **Goddess of Victory: NIKKE (BlaBlaLink):** Commander file, Pinned and Top-5 Squad CP, searchable roster with on-demand Overload gear, cube, and Favorite Item inspection, Tribe and Manufacturer Towers, Recycling Room, Sim Room Overclock, and currencies.
-- **Morimens (Eremora UID):** Keeper profile, Awakener showcase and teams with Enlightenment pips, talents, and card slots, story progression, and D-Zone / Phantasmal Dive challenge cycle history.
-- **Wuthering Waves (Kuro Pass + `Client.log`):** Rover card, live Waveplates & Crystal Solvent overflow timers, Daily Activity and Pioneer Podcast progress, plus local `Client.log` Convene history with 5★/4★ pity and 50/50 tracking.
-- **Fate/Grand Order — Alpha (Rayshift + Atlas Academy):** Master Support Lists (Servants, Skills, Append Skills, Noble Phantasms, Craft Essences, and Command Codes), searchable Servant Index with full Atlas Academy dossiers, live NA/JP event schedules, and a visual **MaaFgo Battle Plan / Skill Maker**.
+- **Genshin Impact, Star Rail & ZZZ (HoYoLAB + Enka):** Full-bleed build studios and searchable rosters (`100+` Genshin characters), weapon/light cone/W-Engine and gear drawers with CV tiers, all ZZZ Void Hunter special attributes & Wind, Canvas LED monthly income ledger, current and previous endgame clear logs, Genshin exploration/TCG/Serenitea Pot, HSR Simulated/Divergent Universe summary, and ZZZ Hollow Zero and Bangboo roster.
+- **Arknights (Yostar Passport):** Doctor card, support units, filterable `386+` operator roster (E2, M3, modules, skins) with an **HD Artbook Lightbox**, live isolated countdowns for Public Recruitment (with Top/Senior Op highlights), RIIC Base morale and drones, and Training Room mastery, plus Depot, Medals, Integrated Strategies, SSS, Reclamation Algorithm, and Contingency Contract records.
+- **Arknights: Endfield (SKPort):** Endministrator card, field squad and full-bleed operator build studio (skills, weapons, Protocol gear), expandable Talos-II domains/zones/settlements, and Dijiang spaceship rooms with assigned crew.
+- **Goddess of Victory: NIKKE (BlaBlaLink):** Commander file, Pinned and Top-5 Squad CP, searchable `160+` NIKKE roster with **full-height standing art**, a **2×2 Overload Gear matrix**, cube, and Favorite Item inspection, Tribe and Manufacturer Towers, Recycling Room, Sim Room Overclock, and currencies.
+- **Morimens (Eremora UID):** Keeper profile, full-bleed Awakener showcase and teams with Enlightenment pips, talents, and card slots, story progression, and D-Zone / Phantasmal Dive challenge cycle history.
+- **Wuthering Waves (Kuro Pass + `Client.log`):** Rover card, live Waveplates & Crystal Solvent overflow timers, Daily Activity and Pioneer Podcast progress, plus local `Client.log` Convene history with 5★/4★ pity, 50/50 tracking, **Convene Forecast**, and **Luck Percentile**.
+- **Fate/Grand Order — Alpha (Rayshift + Atlas Academy):** **9-slot Support Lineup & Saint Graph Studio** (Servants, Skills, Append Skills, Noble Phantasms, Craft Essences, and Command Codes), searchable `475+` Servant Index with full Atlas Academy dossiers, live NA/JP event schedules, and a visual **MaaFgo Battle Plan / Skill Maker**.
 
 </details>
 
@@ -113,7 +114,7 @@ View cohesive in-app dossiers across all nine games without hopping between HoYo
 - **6-column overview grid:** Drag and resize from 29 widgets (or switch between 3 one-click presets: *Balanced Hub*, *Daily Command*, *Compact Focus*), including all 9 dithered Braille game cards, Action Queue, Launch Dock, Playtime Pulse, Daily Radar, Currency Ledger, Arknights RIIC, Automation Ops, Live Screen, Stamina/Resin/Sanity, Endgame & Resets, Daily Web Check-ins, Redeem Codes, Banner Pity, Quick Routines, Server Reset Odometers, Bot Health, Latest Captures, Recent Runs, and Quick Notes.
 - **9 live endgame trackers:** Clear progress and exact reset countdowns for Spiral Abyss, Imaginarium Theater, Stygian Onslaught, Memory of Chaos, Pure Fiction, Apocalyptic Shadow, Shiyu Defense, Deadly Assault, and Arknights Weekly Annihilation.
 - **Auto web check-ins & redeem codes:** Claims HoYoLAB and SKPort daily attendance once per day and redeems active Genshin, Star Rail, and ZZZ codes with rate-limited **Redeem all**.
-- **Local 5★ / S-Rank pity counter:** Safely reads a temp copy of each HoYo game's local Chromium `webCaches`—and Wuthering Waves' local `Client.log`—to compute 5★/4★ pity, 50/50 vs. Guaranteed status, average pity, and pull history.
+- **Local 5★ / S-Rank pity & Convene analytics:** Safely reads a temp copy of each HoYo game's local Chromium `webCaches`—and Wuthering Waves' local `Client.log`—to compute 5★/4★ pity, 50/50 vs. Guaranteed status, average pity, pull history, and Wuthering Waves **Convene Forecast & Luck Percentile**.
 
 ### Pre-launch settings, playtime & Discord alerts
 
@@ -156,15 +157,17 @@ View cohesive in-app dossiers across all nine games without hopping between HoYo
 
 ## Native footprint
 
-Compiled natively with **Tauri v2 + Rust** (`lto = true`, `strip = true`, `opt-level = 3`) using Windows' built-in Edge WebView2 instead of bundling Chromium:
+Compiled natively with **Tauri v2 + Rust** (`lto = true`, `strip = true`, `opt-level = 3`) and **React 19 + Vite 8.3.8 (Rolldown)** using Windows' built-in Edge WebView2 instead of bundling Chromium:
 
 | Metric | Halcyon (`v0.5.0`) | Typical Electron hubs |
 | :--- | :--- | :--- |
 | **Installer &amp; binary** | **13.1 MB** setup `.exe` (`halcyon.exe`), **6.6 MB** MSI | 180–350 MB installed |
 | **Tray memory** | **~33 MB** working set (~4.3 MB private), **0 MB** when closed | 150–350+ MB in tray |
 | **Background load** | **~0%** idle CPU, **0** background services, **1** bot at a time | Persistent Chromium/Node tray |
+| **Frontend bundle &amp; builds** | **`326.68 kB`** (`87.76 kB` gzip) eager entry (`-61.2%` vs. peak) · **`200.55 kB`** (`28.61 kB` gzip) CSS · all chunks `< 330 kB` (`0` warnings) · lazy route/widget &amp; 9 profile chunks (`62.30–130.27 kB`) · **`1.96s`** clean `tsc && vite build` (`6,902` modules, `0` TS errors) | Monolithic bundled renderer |
+| **Backend verification** | **80 passed, 0 failed** Rust unit tests (`cargo test`, **`1.27s`**, `0` warnings) | — |
 
-> Measurements cover Halcyon's own desktop hub footprint (excluding games and optional community bots). See **[docs/PERFORMANCE.md](./docs/PERFORMANCE.md)** for the full breakdown and methodology.
+> Measurements cover Halcyon's own desktop hub footprint (excluding games and optional community bots). See **[docs/PERFORMANCE.md](./docs/PERFORMANCE.md)** for the full architecture study, code-splitting progression (`842.18 kB → 737.29 kB → 326.68 kB`), runtime rendering optimizations, and methodology.
 
 ---
 

@@ -229,9 +229,6 @@ select:focus-visible {
     border-color 160ms ease,
     box-shadow 180ms var(--ease-out);
 }
-.btn:active {
-  transform: scale(0.97);
-}
 .btn-sm {
   height: 36px;
   padding: 0 14px;
@@ -279,9 +276,6 @@ select:focus-visible {
     background-color 150ms ease,
     color 150ms ease,
     border-color 150ms ease;
-}
-.btn-soft:active {
-  transform: scale(0.97);
 }
 .btn-soft.is-claimed,
 .btn-soft--sage {
@@ -1088,43 +1082,60 @@ html.has-reveal .hero-stage-wrap {
 }
 .cc-clock-val {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   font-size: var(--text-heading);
   font-weight: 600;
-  line-height: 1.08;
+  line-height: 1;
   letter-spacing: -0.025em;
   color: var(--text-bright);
 }
-/* Rolling Odometer Digits */
+/* Snappy GPU-Composited Rolling Digit Reel (1:1 with Halcyon desktop NumberFlow) */
+.digit-reel {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
 .odo-digit {
   display: inline-flex;
-  height: 1.08em;
+  height: 1em;
+  line-height: 1;
   overflow: hidden;
-  vertical-align: bottom;
+  letter-spacing: 0;
 }
 .odo-track {
   display: flex;
   flex-direction: column;
-  height: 1000%;
   transform: translate3d(0, 0, 0);
-  transition: transform 260ms var(--ease-out) var(--odo-d, 0ms);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1) var(--odo-d, 0ms);
   will-change: transform;
 }
-.cc-clock-val.is-region-roll .odo-track {
-  transition-duration: 340ms;
-  transition-timing-function: var(--ease-in-out);
+.odo-track.is-instant {
+  transition-duration: 0ms !important;
+  transition-delay: 0ms !important;
 }
 .odo-track span {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 10%;
-  line-height: 1.08;
+  height: 1em;
+  line-height: 1;
+  flex-shrink: 0;
 }
 .odo-sep {
   display: inline-block;
-  padding-inline: 0.04em;
+  padding-inline: 0;
+  line-height: 1;
+  letter-spacing: 0;
   color: var(--text-muted);
+}
+.odo-static {
+  display: inline-block;
+  line-height: 1;
+}
+.pt-session-clock {
+  color: var(--sage);
+  font-weight: 600;
 }
 .cc-status-label {
   display: inline-flex;
@@ -1236,14 +1247,16 @@ html.has-reveal .hero-stage-wrap {
 .cc-alpha-tag {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(134, 160, 212, 0.16);
+  gap: 5px;
   color: var(--fgo-accent);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.25;
   flex-shrink: 0;
+}
+.cc-alpha-tag::before {
+  content: "·";
+  color: var(--text-subtle);
 }
 .cc-row-val {
   font-size: var(--text-sm);
@@ -1368,13 +1381,13 @@ html.has-reveal .hero-stage-wrap {
   flex-shrink: 0;
   transition: transform 130ms var(--ease-out), background-color 150ms ease, color 150ms ease;
 }
-.btn-run:active {
-  transform: scale(0.97);
-}
 @media (hover: hover) and (pointer: fine) {
   .btn-run:hover {
     background: var(--text-bright);
   }
+}
+.btn-run:active {
+  transform: scale(0.97);
 }
 .btn-run.is-stop {
   background: rgba(235, 165, 173, 0.16);
@@ -2194,9 +2207,6 @@ html.has-reveal .reveal.is-in {
   color: var(--gold);
   transition: color 140ms ease, transform 120ms var(--ease-out);
 }
-.wbi-reset:active {
-  transform: scale(0.97);
-}
 .wbi-reset[hidden] {
   display: none;
 }
@@ -2252,6 +2262,9 @@ html.has-reveal .reveal.is-in {
   .wbi-reset:hover {
     color: var(--text-bright);
   }
+}
+.wbi-reset:active {
+  transform: scale(0.97);
 }
 
 .wbi-toggle-row {
@@ -2389,16 +2402,28 @@ html.has-reveal .reveal.is-in {
 .dossier-backdrop {
   position: absolute;
   inset: 0 0 0 auto;
-  width: 56%;
+  width: 58%;
   pointer-events: none;
-  opacity: 0.28;
-  mask-image: linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.4) 44%, black 85%);
-  -webkit-mask-image: linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.4) 44%, black 85%);
+  mask-image: linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.16) 16%, rgba(0, 0, 0, 0.65) 44%, rgba(0, 0, 0, 0.92) 76%, black 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.16) 16%, rgba(0, 0, 0, 0.65) 44%, rgba(0, 0, 0, 0.92) 76%, black 100%);
 }
 .dossier-backdrop img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  opacity: 0.48;
+}
+.dossier-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    to left,
+    rgba(16, 15, 20, 0.86) 0%,
+    rgba(16, 15, 20, 0.66) 44%,
+    rgba(16, 15, 20, 0.30) 74%,
+    rgba(16, 15, 20, 0.08) 100%
+  );
 }
 .dossier-top {
   position: relative;
@@ -2416,18 +2441,19 @@ html.has-reveal .reveal.is-in {
   gap: 12px;
   min-width: 0;
   flex: 1;
+  text-shadow: 0 1px 8px rgba(12, 11, 14, 0.92);
 }
 .dossier-avatar {
   width: 46px;
   height: 46px;
-  border-radius: 12px;
+  border-radius: 10px;
   object-fit: cover;
   border: 1px solid rgba(255, 248, 235, 0.18);
   box-shadow: 0 6px 14px rgba(0, 0, 0, 0.42);
   flex-shrink: 0;
 }
 .dossier-avatar.is-circle {
-  border-radius: 999px;
+  border-radius: 9999px;
 }
 .dossier-name-row {
   display: flex;
@@ -2445,11 +2471,11 @@ html.has-reveal .reveal.is-in {
 .dossier-badge {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
-  border-radius: 6px;
+  padding: 1px 7px;
+  border-radius: 5px;
   font-size: var(--text-sm);
   font-weight: 600;
-  background: color-mix(in srgb, var(--prof-accent, var(--gold)) 18%, transparent);
+  background: color-mix(in srgb, var(--prof-accent, var(--gold)) 13%, transparent);
   color: var(--prof-accent, var(--gold));
   line-height: 1.3;
 }
@@ -2466,9 +2492,10 @@ html.has-reveal .reveal.is-in {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 1px 7px;
-  border-radius: 6px;
-  background: rgba(35, 32, 40, 0.88);
+  padding: 1px 5px;
+  margin-left: -5px;
+  border-radius: 5px;
+  background: transparent;
   color: var(--text-secondary);
   font-size: var(--text-sm);
   transition: background-color 150ms ease, color 150ms ease, transform 130ms var(--ease-out);
@@ -2485,21 +2512,26 @@ html.has-reveal .reveal.is-in {
 .dossier-stats {
   position: relative;
   z-index: 2;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 22px;
-  padding: 10px 18px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   border-top: 1px solid var(--border-hairline);
-  background: rgba(23, 21, 26, 0.78);
+  background: rgba(18, 16, 21, 0.72);
 }
 .dossier-stat {
   min-width: 0;
+  padding: 9px 14px;
+  border-right: 1px solid var(--border-hairline);
+}
+.dossier-stat:last-child {
+  border-right: 0;
 }
 .dossier-stat-k {
   font-size: var(--text-sm);
   color: var(--text-muted);
   line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .dossier-stat-v {
   margin-top: 2px;
@@ -2507,6 +2539,753 @@ html.has-reveal .reveal.is-in {
   font-weight: 600;
   color: var(--text-bright);
   line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Compact Single-Row Framed Namecard Header with inline 4-metric readout */
+.dossier-top--single {
+  padding: 13px 16px;
+  align-items: center;
+  gap: 12px 16px;
+}
+.dossier-inline-metrics {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, auto));
+  align-items: center;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: rgba(16, 15, 20, 0.8);
+  overflow: hidden;
+  max-width: 100%;
+}
+.dossier-inline-cell {
+  min-width: 0;
+  padding: 6px 11px;
+  border-right: 1px solid var(--border-hairline);
+}
+.dossier-inline-cell:last-child {
+  border-right: 0;
+}
+.dossier-inline-k {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  line-height: 1.15;
+  white-space: nowrap;
+}
+.dossier-inline-v {
+  margin-top: 2px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-bright);
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+/* Gliding Underline Profile Sub-Tabs (mirrors ProfileTabs in ProfilePrimitives.tsx) */
+.prof-subtabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: rgba(23, 21, 26, 0.56);
+}
+.prof-subtabs {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.prof-subtabs::-webkit-scrollbar {
+  display: none;
+}
+.prof-subtab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 10px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 150ms ease;
+}
+.prof-subtab.is-active {
+  color: var(--text-bright);
+  font-weight: 600;
+}
+@media (hover: hover) and (pointer: fine) {
+  .prof-subtab:hover {
+    color: var(--text-primary);
+  }
+}
+.prof-subtab:active {
+  opacity: 0.85;
+}
+.prof-subtab-ink {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 99px;
+  background: var(--prof-accent, var(--gold));
+  pointer-events: none;
+  transition: transform 220ms var(--ease-out), width 220ms var(--ease-out);
+  will-change: transform, width;
+}
+.prof-subtabs-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 5px 0;
+}
+
+/* Full-Width Live Character Spotlight + Selector with Hollow Focus Ring */
+.prof-spotlight {
+  position: relative;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-notes-card);
+}
+.prof-spot-art {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 62%;
+  pointer-events: none;
+  opacity: 0.34;
+  mask-image: linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.35) 36%, black 86%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.35) 36%, black 86%);
+}
+.prof-spot-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.prof-spot-wash {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(360px 180px at 85% 15%, color-mix(in srgb, var(--spot-accent, var(--prof-accent, var(--gold))) 18%, transparent), transparent 72%);
+}
+.prof-spot-body {
+  position: relative;
+  z-index: 2;
+  padding: 15px 18px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.prof-spot-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.prof-spot-id {
+  min-width: 0;
+  flex: 1;
+}
+.prof-spot-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--text-sm);
+  color: var(--spot-accent, var(--prof-accent, var(--gold)));
+  font-weight: 600;
+}
+.prof-spot-name-row {
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.prof-spot-name {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--text-bright);
+  letter-spacing: -0.02em;
+}
+.prof-spot-sub {
+  margin-top: 4px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+.prof-spot-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.prof-spot-metrics strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* Selector Rail with Signature Hollow Focus Ring */
+.prof-selector {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 18px 13px;
+  border-top: 1px solid var(--border-hairline);
+  background: rgba(19, 18, 22, 0.72);
+}
+.prof-sel-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-hairline);
+  background: rgba(30, 28, 34, 0.78);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease, box-shadow 150ms ease, transform 130ms var(--ease-out);
+}
+.prof-sel-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--chip-accent, var(--prof-accent, var(--gold)));
+  flex-shrink: 0;
+}
+.prof-sel-chip.is-active {
+  color: var(--text-bright);
+  font-weight: 600;
+  background: var(--bg-elevated);
+  border-color: var(--chip-accent, var(--prof-accent, var(--gold)));
+  box-shadow: 0 0 0 1px var(--chip-accent, var(--prof-accent, var(--gold))), inset 0 0 0 2px rgba(19, 18, 21, 0.85);
+}
+@media (hover: hover) and (pointer: fine) {
+  .prof-sel-chip:hover:not(.is-active) {
+    border-color: var(--border-strong);
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+}
+.prof-sel-chip:active {
+  transform: scale(0.97);
+}
+
+/* Refined Flush Multi-Segment LED Monthly Income Ledger (mirrors DotMatrixScannerBar + HoyoMonthlyLedgerCard) */
+.led-ledger {
+  padding: 14px 18px 15px;
+  border-bottom: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  background: rgba(24, 22, 28, 0.6);
+}
+.led-ledger-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.led-ledger-total {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.led-ledger-num {
+  font-size: var(--text-heading);
+  font-weight: 600;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+  color: var(--text-bright);
+}
+.led-ledger-unit {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--prof-accent, var(--gold));
+}
+.led-ledger-pity {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.led-ledger-focus {
+  margin-top: 4px;
+  min-height: 20px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.led-focus-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+.led-ledger-focus strong {
+  color: var(--text-bright);
+  font-weight: 600;
+}
+.led-scan-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-hairline);
+  background: rgba(23, 21, 26, 0.88);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 130ms var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .led-scan-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    color: var(--text-bright);
+  }
+}
+.led-scan-btn:active {
+  transform: scale(0.97);
+}
+.led-trough {
+  position: relative;
+  height: 54px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #0b0b0e;
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+  cursor: crosshair;
+}
+.led-ledger-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+.led-legend {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 24px;
+}
+.led-legend-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 6px;
+  margin: 0 -6px;
+  border-radius: 6px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  text-align: left;
+  min-width: 0;
+  transition: opacity 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+.led-legend-btn.is-focused {
+  background: rgba(255, 248, 235, 0.05);
+  color: var(--text-bright);
+}
+.led-legend-btn.is-dimmed {
+  opacity: 0.36;
+}
+.led-legend-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.led-legend-lbl i {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+.led-legend-amt {
+  font-weight: 600;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+/* Full-Bleed Build Studios (All 9 Games: ZZZ Wide, NIKKE Standing + 2x2 Overload, Arknights Lightbox, FGO 9-Slot + Saint Graph) */
+.prof-studio {
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-notes-card);
+}
+.prof-studio-hero {
+  position: relative;
+  overflow: hidden;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+.prof-studio-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.24;
+  mask-image: linear-gradient(120deg, rgba(0, 0, 0, 0.12) 0%, rgba(0, 0, 0, 0.58) 52%, black 100%);
+  -webkit-mask-image: linear-gradient(120deg, rgba(0, 0, 0, 0.12) 0%, rgba(0, 0, 0, 0.58) 52%, black 100%);
+}
+.prof-studio-bg img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.prof-studio-head {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.prof-studio-title {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--text-bright);
+  letter-spacing: -0.02em;
+}
+.prof-studio-sub {
+  margin-top: 3px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+.prof-studio-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-bottom: 1px solid var(--border-hairline);
+}
+.prof-studio-grid--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.prof-studio-slot {
+  padding: 11px 15px;
+  border-right: 1px solid var(--border-hairline);
+  border-bottom: 1px solid var(--border-hairline);
+  min-width: 0;
+}
+.prof-studio-grid > .prof-studio-slot:nth-child(2n) {
+  border-right: 0;
+}
+.prof-studio-grid--3 > .prof-studio-slot:nth-child(2n) {
+  border-right: 1px solid var(--border-hairline);
+}
+.prof-studio-grid--3 > .prof-studio-slot:nth-child(3n) {
+  border-right: 0;
+}
+.prof-studio-slot-k {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.prof-studio-slot-v {
+  margin-top: 3px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-bright);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.prof-studio-slot-sub {
+  margin-top: 2px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ZZZ Wide Build Studio Special Attributes & Wind Chips */
+.zzz-attr-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 11px 18px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: rgba(18, 16, 21, 0.74);
+}
+.zzz-attr-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--attr-color, var(--zzz-accent)) 35%, transparent);
+  background: color-mix(in srgb, var(--attr-color, var(--zzz-accent)) 11%, transparent);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--attr-color, var(--zzz-accent));
+}
+.zzz-attr-chip i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* NIKKE Full-Height Standing Art + 2x2 Overload Gear Matrix */
+.nikke-studio-split {
+  display: grid;
+  grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.28fr);
+  border-bottom: 1px solid var(--border-hairline);
+}
+.nikke-standing-stage {
+  position: relative;
+  min-height: 224px;
+  border-right: 1px solid var(--border-hairline);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 14px;
+  background: #141219;
+}
+.nikke-standing-stage img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 18%;
+  opacity: 0.56;
+  mask-image: linear-gradient(to bottom, black 45%, rgba(0, 0, 0, 0.3) 82%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, black 45%, rgba(0, 0, 0, 0.3) 82%, transparent 100%);
+}
+.nikke-standing-caption {
+  position: relative;
+  z-index: 2;
+}
+.nikke-ol-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.nikke-ol-card {
+  padding: 11px 13px;
+  border-right: 1px solid var(--border-hairline);
+  border-bottom: 1px solid var(--border-hairline);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.nikke-ol-card:nth-child(2n) {
+  border-right: 0;
+}
+.nikke-ol-card:nth-last-child(-n + 2) {
+  border-bottom: 0;
+}
+.nikke-ol-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-bright);
+}
+.nikke-ol-tag {
+  color: var(--nikke-accent);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.nikke-ol-line {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nikke-ol-line.is-blackline {
+  color: var(--gold);
+  font-weight: 600;
+}
+
+/* Arknights Cropped Portrait + Clickable Full-Art Lightbox */
+.ak-studio-split {
+  display: grid;
+  grid-template-columns: 164px minmax(0, 1fr);
+  border-bottom: 1px solid var(--border-hairline);
+}
+.ak-crop-btn {
+  position: relative;
+  min-height: 184px;
+  border-right: 1px solid var(--border-hairline);
+  overflow: hidden;
+  background: #13141a;
+  display: flex;
+  align-items: flex-end;
+  padding: 10px;
+  text-align: left;
+  transition: filter 160ms ease, transform 130ms var(--ease-out);
+}
+.ak-crop-btn img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 22%;
+  opacity: 0.72;
+  transition: transform 240ms var(--ease-out), opacity 180ms ease;
+}
+.ak-crop-badge {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: rgba(16, 15, 20, 0.86);
+  border: 1px solid var(--border-subtle);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-bright);
+}
+@media (hover: hover) and (pointer: fine) {
+  .ak-crop-btn:hover img {
+    transform: scale(1.04);
+    opacity: 0.88;
+  }
+}
+.ak-crop-btn:active {
+  transform: scale(0.985);
+}
+
+/* Full-Art Lightbox Overlay (inline inside stage, Escape to close) */
+.prof-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(10, 9, 13, 0.82);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  animation: paneFade 160ms var(--ease-out);
+}
+.prof-lightbox-card {
+  width: min(760px, 100%);
+  border-radius: 16px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  overflow: hidden;
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.65);
+}
+.prof-lightbox-media {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: #0e0d12;
+  overflow: hidden;
+}
+.prof-lightbox-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.prof-lightbox-bar {
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--border-hairline);
+}
+.prof-lightbox-title {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--text-bright);
+}
+.prof-lightbox-sub {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+/* FGO 9-Slot Support Lineup Grid (3x3 interactive slots with hollow focus ring) */
+.fgo-support-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: rgba(19, 18, 22, 0.54);
+}
+.fgo-slot-btn {
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: rgba(30, 28, 34, 0.84);
+  text-align: left;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease, transform 130ms var(--ease-out);
+}
+.fgo-slot-btn.is-active {
+  background: var(--bg-elevated);
+  border-color: var(--slot-accent, var(--fgo-accent));
+  box-shadow: 0 0 0 1px var(--slot-accent, var(--fgo-accent)), inset 0 0 0 2px rgba(19, 18, 21, 0.85);
+}
+@media (hover: hover) and (pointer: fine) {
+  .fgo-slot-btn:hover:not(.is-active) {
+    border-color: var(--border-strong);
+    background: var(--bg-hover);
+  }
+}
+.fgo-slot-btn:active {
+  transform: scale(0.98);
+}
+.fgo-slot-cls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.fgo-slot-name {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-bright);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fgo-slot-ce {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .prof-pill-btn {
@@ -2844,9 +3623,6 @@ html.has-reveal .reveal.is-in {
   white-space: nowrap;
 }
 .prof-cv-pill {
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: rgba(214, 180, 106, 0.16);
   color: var(--gold);
   font-weight: 600;
 }
@@ -2938,6 +3714,235 @@ html.has-reveal .reveal.is-in {
   font-weight: 600;
 }
 
+/* Native Multi-Game Updater, Verify & Repair & Persistent Downloads Tray */
+.updater-pane {
+  animation: paneFade 190ms var(--ease-out);
+}
+.upd-head {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-notes-card);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.upd-title {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--text-bright);
+  line-height: 1.25;
+}
+.upd-sub {
+  margin-top: 2px;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.upd-list {
+  display: flex;
+  flex-direction: column;
+}
+.upd-row {
+  padding: 11px 18px;
+  border-bottom: 1px solid var(--border-hairline);
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.upd-row:last-child {
+  border-bottom: 0;
+}
+.upd-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  object-fit: cover;
+  border: 1px solid var(--border-subtle);
+}
+.upd-mid {
+  min-width: 0;
+}
+.upd-name {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.upd-engine {
+  margin-top: 2px;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.upd-state {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  text-align: right;
+}
+.upd-state.is-ready {
+  color: var(--sage);
+}
+.upd-state.is-predl {
+  color: var(--gold);
+}
+.upd-foot {
+  padding: 12px 18px;
+  border-top: 1px solid var(--border-hairline);
+  background: rgba(30, 28, 34, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.upd-foot-status {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.dl-active-card {
+  padding: 15px 18px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-notes-card);
+}
+.dl-active-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dl-active-id {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.dl-active-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+.dl-active-name {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-bright);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dl-active-sub {
+  margin-top: 2px;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.dl-state-text {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--gold);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.dl-state-text.is-paused {
+  color: var(--text-muted);
+}
+.dl-state-text.is-done {
+  color: var(--sage);
+}
+.dl-bar {
+  margin-top: 12px;
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(14, 13, 17, 0.85);
+  overflow: hidden;
+}
+.dl-bar i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--gold);
+  transform-origin: left center;
+  transform: scaleX(var(--dl-ratio, 0.68));
+  transition: transform 320ms var(--ease-out), background-color 180ms ease;
+}
+.dl-bar i.is-paused {
+  background: var(--text-subtle);
+}
+.dl-bar i.is-done {
+  background: var(--sage);
+}
+.dl-controls {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dl-meta {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.dl-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.act-log-head {
+  padding: 9px 18px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: rgba(23, 21, 26, 0.58);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.act-log-sub {
+  font-weight: 500;
+  color: var(--text-muted);
+}
+.act-log-list {
+  display: flex;
+  flex-direction: column;
+}
+.act-log-row {
+  padding: 9px 18px;
+  border-bottom: 1px solid var(--border-hairline);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: var(--text-sm);
+}
+.act-log-row:last-child {
+  border-bottom: 0;
+}
+.act-log-msg {
+  color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.act-log-time {
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 /* Pre-Launch Game Settings & Local Playtime Panes (Mirrors InGameSettingsTab + GameDetailView) */
 .desk-pane {
   animation: paneFade 190ms var(--ease-out);
@@ -2972,13 +3977,20 @@ html.has-reveal .reveal.is-in {
   height: 32px;
 }
 .gs-dirty-pill {
-  padding: 2px 8px;
-  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: var(--text-sm);
   font-weight: 600;
-  background: color-mix(in srgb, var(--gs-accent, var(--violet)) 20%, transparent);
   color: var(--gs-accent, var(--violet));
   white-space: nowrap;
+}
+.gs-dirty-pill::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
 .gs-dirty-pill[hidden] {
   display: none;
@@ -3130,12 +4142,9 @@ html.has-reveal .reveal.is-in {
   gap: 8px;
 }
 .gs-val-chip {
-  padding: 1px 8px;
-  border-radius: 6px;
-  background: var(--bg-sidebar);
   font-size: var(--text-sm);
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--gs-accent, var(--text-primary));
 }
 /* Real Halcyon CozySlider */
 .cozy-slider {
@@ -3288,6 +4297,120 @@ html.has-reveal .reveal.is-in {
   color: var(--text-primary);
   font-weight: 600;
 }
+.pt-reset-val {
+  color: var(--pt-accent, var(--gold));
+  font-weight: 600;
+}
+
+/* Game Detail Overview 2-Column Hairline Stamina & Telemetry Strip */
+.pt-overview-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.94fr) minmax(0, 1.06fr);
+  border-bottom: 1px solid var(--border-hairline);
+  background: rgba(21, 19, 25, 0.72);
+}
+.pt-ov-left {
+  padding: 13px 16px;
+  border-right: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 9px;
+  min-width: 0;
+}
+.pt-ov-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pt-ov-label {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+.pt-ov-val {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--pt-accent, var(--violet));
+}
+.pt-ov-bar {
+  height: 7px;
+  border-radius: 99px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+.pt-ov-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--pt-accent, var(--violet));
+  transition: width 260ms var(--ease-out);
+}
+.pt-ov-subgrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 8px;
+}
+.pt-ov-subcell {
+  min-width: 0;
+  padding-right: 10px;
+}
+.pt-ov-subcell + .pt-ov-subcell {
+  padding-left: 10px;
+  padding-right: 0;
+  border-left: 1px solid var(--border-hairline);
+}
+.pt-ov-subk {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pt-ov-subv {
+  margin-top: 2px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pt-ov-right {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+}
+.pt-ov-row {
+  padding: 9px 16px;
+  border-bottom: 1px solid var(--border-hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: var(--text-sm);
+  min-width: 0;
+}
+.pt-ov-row:last-child {
+  border-bottom: 0;
+}
+.pt-ov-row-k {
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pt-ov-row-v {
+  color: var(--text-bright);
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.pt-ov-row-v.is-sage {
+  color: var(--sage);
+}
 .pt-list {
   display: flex;
   flex-direction: column;
@@ -3299,7 +4422,13 @@ html.has-reveal .reveal.is-in {
   grid-template-columns: 28px minmax(0, 1fr) auto;
   align-items: center;
   gap: 11px;
+  cursor: pointer;
   transition: background-color 160ms ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .pt-row:hover {
+    background: rgba(255, 248, 235, 0.03);
+  }
 }
 .pt-row.is-running {
   background: rgba(130, 190, 144, 0.06);
@@ -4681,8 +5810,47 @@ html.has-reveal .perf-bar-block:not(.is-block-in) .perf-track i {
   .eg-cards--2,
   .prof-strip--4,
   .prof-recruit-grid,
-  .gs-grid {
+  .prof-studio-grid,
+  .prof-studio-grid--3,
+  .nikke-studio-split,
+  .ak-studio-split,
+  .pt-overview-grid,
+  .gs-grid,
+  .led-legend {
     grid-template-columns: 1fr;
+  }
+  .dossier-inline-metrics,
+  .dossier-stats,
+  .fgo-support-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dossier-inline-metrics {
+    width: 100%;
+  }
+  .dossier-inline-cell:nth-child(2n),
+  .dossier-stat:nth-child(2n) {
+    border-right: 0;
+  }
+  .dossier-inline-cell:nth-child(-n + 2),
+  .dossier-stat:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--border-hairline);
+  }
+  .nikke-standing-stage,
+  .ak-crop-btn {
+    border-right: 0;
+    border-bottom: 1px solid var(--border-hairline);
+    min-height: 152px;
+  }
+  .pt-ov-left {
+    border-right: 0;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+  .prof-studio-slot {
+    border-right: 0 !important;
+  }
+  .prof-subtabs-bar {
+    flex-wrap: wrap;
+    padding: 0 14px;
   }
   .ledger-left,
   .eg-card,
@@ -4866,6 +6034,8 @@ html.has-reveal .perf-bar-block:not(.is-block-in) .perf-track i {
   .eg-cell.is-swap,
   .wb-inspector-inner,
   .profile-panel-inner,
+  .prof-lightbox,
+  .updater-pane,
   .desk-pane,
   .rewards-pane,
   .remote-pane {
@@ -4877,13 +6047,17 @@ html.has-reveal .perf-bar-block:not(.is-block-in) .perf-track i {
   }
   .odo-track,
   .seg-thumb,
+  .prof-subtab-ink,
   .game-dock-thumb,
   .halcyon-switch::after,
   .cc-bar i,
+  .dl-bar i,
   .spot-meter-bar i,
   .pity-fill,
   .pt-bar i,
+  .pt-ov-bar i,
   .prof-ledger-bar span,
+  .ak-crop-btn img,
   .cc-state-check path,
   .rw-check-svg,
   .rw-check-svg path,
@@ -4908,6 +6082,10 @@ html.has-reveal .perf-bar-block:not(.is-block-in) .perf-track i {
   .rw-row,
   .peek-viewport,
   .prof-pill-btn,
+  .prof-sel-chip,
+  .fgo-slot-btn,
+  .led-scan-btn,
+  .ak-crop-btn,
   .pt-play-btn,
   .faq-btn,
   .brand-icon {
@@ -4922,6 +6100,10 @@ html.has-reveal .perf-bar-block:not(.is-block-in) .perf-track i {
   .rw-row:active,
   .peek-viewport:active,
   .prof-pill-btn:active,
+  .prof-sel-chip:active,
+  .fgo-slot-btn:active,
+  .led-scan-btn:active,
+  .ak-crop-btn:active,
   .dossier-uid-btn:active,
   .gs-ghost-btn:active,
   .gs-apply-btn:active,

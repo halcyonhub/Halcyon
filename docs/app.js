@@ -588,8 +588,13 @@
     }
 
     function maybeStartHeroSky() {
-      if (hInView && !document.hidden && !prefersReducedMotion && !hRaf) {
-        hRaf = requestAnimationFrame((ts) => drawHeroSky(ts, false));
+      if (hInView && !document.hidden && !prefersReducedMotion) {
+        if (!hRaf) {
+          hRaf = requestAnimationFrame((ts) => drawHeroSky(ts, false));
+        }
+      } else if (hRaf) {
+        cancelAnimationFrame(hRaf);
+        hRaf = 0;
       }
     }
 
@@ -618,8 +623,146 @@
   }
 
   /* ========================================================================
-     5. ROLLING ODOMETER RESET CLOCK & ZERO-TEARDOWN MORNING RUN SIMULATOR
+     5. ROLLING DIGIT REEL, RESET CLOCK & ZERO-TEARDOWN MORNING RUN SIMULATOR
      ======================================================================== */
+  const DIGIT_STACK_HTML = "<span>0</span><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span><span>9</span>";
+  const secondTickListeners = [];
+
+  function createDigitReel(el, initialText = "", options = {}) {
+    if (!el) return null;
+    const { ariaLabelFn = null, regionDelays = null } = options;
+    el.classList.add("digit-reel");
+
+    let currentStr = "";
+    let slots = [];
+
+    function setAria(str) {
+      el.setAttribute("aria-label", ariaLabelFn ? ariaLabelFn(str) : str);
+    }
+
+    function buildSlots(str, instant) {
+      const frag = document.createDocumentFragment();
+      slots = [];
+      let digitIdx = 0;
+      for (let i = 0; i < str.length; i++) {
+        const ch = str[i];
+        if (ch >= "0" && ch <= "9") {
+          const wrap = document.createElement("span");
+          wrap.className = "odo-digit";
+          wrap.setAttribute("aria-hidden", "true");
+          const track = document.createElement("span");
+          track.className = instant ? "odo-track is-instant" : "odo-track";
+          if (regionDelays && regionDelays[digitIdx] != null) {
+            track.setAttribute("data-region-delay", `${regionDelays[digitIdx]}ms`);
+          }
+          track.innerHTML = DIGIT_STACK_HTML;
+          track.style.transform = `translate3d(0, -${Number(ch)}em, 0)`;
+          wrap.appendChild(track);
+          frag.appendChild(wrap);
+          slots.push({ type: "digit", el: wrap, track, val: ch });
+          digitIdx += 1;
+        } else {
+          const sep = document.createElement("span");
+          sep.className = ch === ":" ? "odo-sep" : "odo-static";
+          sep.setAttribute("aria-hidden", "true");
+          sep.textContent = ch;
+          frag.appendChild(sep);
+          slots.push({ type: "sep", el: sep, track: null, val: ch });
+        }
+      }
+      el.textContent = "";
+      el.appendChild(frag);
+      if (instant) {
+        requestAnimationFrame(() => {
+          slots.forEach((s) => {
+            if (s.track) s.track.classList.remove("is-instant");
+          });
+        });
+      }
+      currentStr = str;
+      setAria(str);
+    }
+
+    function update(nextText, opts = {}) {
+      const str = String(nextText);
+      const { instant = false, useRegionDelay = false } = opts;
+      const sameShape =
+        slots.length === str.length &&
+        slots.every((s, idx) => {
+          const isDigit = str[idx] >= "0" && str[idx] <= "9";
+          return (s.type === "digit") === isDigit && (isDigit || s.val === str[idx]);
+        });
+
+      if (!sameShape) {
+        if (instant || prefersReducedMotion || !currentStr) {
+          buildSlots(str, true);
+          return;
+        }
+        const prevDigits = currentStr.replace(/\D/g, "");
+        const nextDigits = str.replace(/\D/g, "");
+        const seeded = [];
+        let dPos = 0;
+        const offset = nextDigits.length - prevDigits.length;
+        for (let i = 0; i < str.length; i++) {
+          const ch = str[i];
+          if (ch >= "0" && ch <= "9") {
+            const prevIdx = dPos - offset;
+            seeded.push(prevIdx >= 0 && prevIdx < prevDigits.length ? prevDigits[prevIdx] : "0");
+            dPos += 1;
+          } else {
+            seeded.push(ch);
+          }
+        }
+        buildSlots(seeded.join(""), true);
+        void el.offsetHeight;
+        slots.forEach((s, idx) => {
+          if (s.type === "digit" && s.track) {
+            s.track.classList.remove("is-instant");
+            const ch = str[idx];
+            s.val = ch;
+            s.track.style.setProperty("--odo-d", "0ms");
+            s.track.style.transform = `translate3d(0, -${Number(ch)}em, 0)`;
+          }
+        });
+        currentStr = str;
+        setAria(str);
+        return;
+      }
+
+      for (let i = 0; i < slots.length; i++) {
+        const s = slots[i];
+        const ch = str[i];
+        if (s.type === "digit" && s.val !== ch) {
+          s.val = ch;
+          if (instant || prefersReducedMotion) {
+            s.track.classList.add("is-instant");
+            s.track.style.setProperty("--odo-d", "0ms");
+            s.track.style.transform = `translate3d(0, -${Number(ch)}em, 0)`;
+            requestAnimationFrame(() => s.track.classList.remove("is-instant"));
+          } else {
+            s.track.classList.remove("is-instant");
+            const d = useRegionDelay ? s.track.getAttribute("data-region-delay") || "0ms" : "0ms";
+            s.track.style.setProperty("--odo-d", d);
+            s.track.style.transform = `translate3d(0, -${Number(ch)}em, 0)`;
+          }
+        }
+      }
+      currentStr = str;
+      setAria(str);
+    }
+
+    if (initialText !== "") buildSlots(String(initialText), true);
+    return { update };
+  }
+
+  function formatDurationHms(totalSec) {
+    const safe = Math.max(0, Math.floor(totalSec));
+    const h = String(Math.floor(safe / 3600)).padStart(2, "0");
+    const m = String(Math.floor((safe % 3600) / 60)).padStart(2, "0");
+    const s = String(safe % 60).padStart(2, "0");
+    return `${h}:${m}:${s}`;
+  }
+
   const REGIONS = {
     asia: { offset: 8, label: "Next server reset · Asia (04:00)" },
     na: { offset: -5, label: "Next server reset · America (04:00)" },
@@ -629,26 +772,6 @@
 
   const clockEl = document.getElementById("hero-reset-clock");
   const clockSubEl = document.getElementById("hero-reset-sub");
-  const odoTracks = [];
-  let prevClockDigits = "";
-
-  function initOdometerClock() {
-    if (!clockEl) return;
-    const digitStack = Array.from({ length: 10 }, (_, d) => `<span>${d}</span>`).join("");
-    const delays = [40, 40, 20, 20, 0, 0]; // subtle right-to-left cascade on region switch
-    let dIdx = 0;
-    const parts = [];
-    for (let i = 0; i < 8; i++) {
-      if (i === 2 || i === 5) {
-        parts.push(`<span class="odo-sep" aria-hidden="true">:</span>`);
-      } else {
-        parts.push(`<span class="odo-digit" aria-hidden="true"><span class="odo-track" data-odo="${dIdx}" style="--odo-d: 0ms" data-region-delay="${delays[dIdx]}ms">${digitStack}</span></span>`);
-        dIdx += 1;
-      }
-    }
-    clockEl.innerHTML = parts.join("");
-    clockEl.querySelectorAll(".odo-track").forEach((tr) => odoTracks.push(tr));
-  }
 
   function getResetCountdown(utcOffsetHours) {
     const now = new Date();
@@ -661,37 +784,36 @@
       nextReset.setUTCDate(nextReset.getUTCDate() + 1);
     }
     const diff = Math.max(0, Math.floor((nextReset.getTime() - serverMs) / 1000));
-    const h = String(Math.floor(diff / 3600)).padStart(2, "0");
-    const m = String(Math.floor((diff % 3600) / 60)).padStart(2, "0");
-    const s = String(diff % 60).padStart(2, "0");
-    return `${h}:${m}:${s}`;
+    return formatDurationHms(diff);
   }
 
-  let regionRollTimer = null;
-  function tickClock(isRegionChange = false) {
-    const str = getResetCountdown(REGIONS[activeRegion].offset);
-    const digits = str.replace(/:/g, "");
-    if (clockEl) {
-      clockEl.setAttribute("aria-label", `${str} until server reset`);
-      if (isRegionChange && !prefersReducedMotion) {
-        clockEl.classList.add("is-region-roll");
-        window.clearTimeout(regionRollTimer);
-        regionRollTimer = window.setTimeout(() => clockEl.classList.remove("is-region-roll"), 420);
-      }
-      for (let i = 0; i < odoTracks.length; i++) {
-        const ch = Number(digits[i]);
-        if (prevClockDigits[i] !== digits[i] || !prevClockDigits) {
-          const track = odoTracks[i];
-          track.style.setProperty("--odo-d", isRegionChange ? track.getAttribute("data-region-delay") || "0ms" : "0ms");
-          track.style.transform = `translate3d(0, -${ch * 10}%, 0)`;
+  const clockReel = createDigitReel(clockEl, getResetCountdown(REGIONS[activeRegion].offset), {
+    ariaLabelFn: (s) => `${s} until server reset`,
+    regionDelays: [28, 28, 14, 14, 0, 0],
+  });
+
+  let heroWindowInView = true;
+  const heroWindowEl = document.querySelector(".halcyon-window");
+  if ("IntersectionObserver" in window && heroWindowEl) {
+    new IntersectionObserver(
+      (entries) => {
+        heroWindowInView = Boolean(entries[0]?.isIntersecting);
+        if (heroWindowInView && !document.hidden) {
+          tickClock(false, true);
         }
-      }
-      prevClockDigits = digits;
+      },
+      { threshold: 0.02 }
+    ).observe(heroWindowEl);
+  }
+
+  function tickClock(isRegionChange = false, instant = false) {
+    const str = getResetCountdown(REGIONS[activeRegion].offset);
+    if (clockReel) {
+      clockReel.update(str, { useRegionDelay: isRegionChange, instant });
     }
     if (clockSubEl) clockSubEl.textContent = REGIONS[activeRegion].label;
   }
 
-  initOdometerClock();
   document.querySelectorAll("[data-region]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const next = btn.getAttribute("data-region") || "asia";
@@ -704,11 +826,22 @@
         b.setAttribute("aria-selected", String(on));
       });
       positionSegThumb(seg, false);
-      tickClock(true);
+      tickClock(true, false);
     });
   });
-  tickClock(false);
-  window.setInterval(() => tickClock(false), 1000);
+  tickClock(false, true);
+  window.setInterval(() => {
+    if (document.hidden) return;
+    if (heroWindowInView) tickClock(false, false);
+    for (let i = 0; i < secondTickListeners.length; i++) {
+      secondTickListeners[i]();
+    }
+  }, 1000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && heroWindowInView) {
+      tickClock(false, true);
+    }
+  });
 
   /* Zero-Teardown Hero Morning Run Simulator */
   const HERO_STAMINA = [
@@ -721,8 +854,8 @@
     { id: "fgo", name: "Fate/Grand Order", icon: "./assets/icon-fgo.jpg", accent: "#86a0d4", cur: 134, max: 144, after: 14, unit: "AP", alpha: true, task: "Running 3-turn MaaFgo plan..." },
   ];
 
-  function formatHeroStamina(g, val) {
-    return g.isPct ? `${val}% ${g.unit}` : `${val}/${g.max} ${g.unit}`;
+  function formatHeroStaminaUnit(g) {
+    return g.isPct ? `% ${g.unit}` : `/${g.max} ${g.unit}`;
   }
 
   const staminaListEl = document.getElementById("hero-stamina-list");
@@ -733,7 +866,6 @@
   const staminaRefs = [];
   let sweepTimer = null;
   let sweepIndex = -1;
-  let drainRaf = 0;
   let activeSweepAnim = null;
 
   function initHeroStamina() {
@@ -746,7 +878,7 @@
           <div class="cc-row-mid">
             <div class="cc-row-head">
               <span class="cc-row-name">${g.name}${g.alpha ? `<span class="cc-alpha-tag">Alpha</span>` : ""}</span>
-              <span class="cc-row-val tabular">${formatHeroStamina(g, g.cur)}</span>
+              <span class="cc-row-val tabular"><span class="cc-row-num">${g.cur}</span><span class="cc-row-unit">${formatHeroStaminaUnit(g)}</span></span>
             </div>
             <div class="cc-bar"><i style="--bar-ratio: ${ratio}; background: ${g.accent}"></i></div>
           </div>
@@ -761,9 +893,11 @@
     }).join("");
 
     staminaListEl.querySelectorAll(".cc-row").forEach((row, idx) => {
+      const g = HERO_STAMINA[idx];
+      const numEl = row.querySelector(".cc-row-num");
       staminaRefs[idx] = {
         row,
-        valEl: row.querySelector(".cc-row-val"),
+        valReel: createDigitReel(numEl, String(g.cur)),
         barEl: row.querySelector(".cc-bar i"),
         stateEl: row.querySelector(".cc-row-state"),
         stateTextEl: row.querySelector(".cc-state-text"),
@@ -773,7 +907,6 @@
   }
 
   function animateRowDrain(idx) {
-    window.cancelAnimationFrame(drainRaf);
     if (activeSweepAnim) {
       activeSweepAnim.cancel();
       activeSweepAnim = null;
@@ -792,21 +925,7 @@
       );
     }
 
-    if (prefersReducedMotion) {
-      ref.valEl.textContent = formatHeroStamina(g, g.after);
-      return;
-    }
-
-    const start = performance.now();
-    const dur = 920;
-    function step(now) {
-      const p = Math.min(1, (now - start) / dur);
-      const eased = 1 - Math.pow(1 - p, 3);
-      const val = Math.round(g.cur + (g.after - g.cur) * eased);
-      ref.valEl.textContent = formatHeroStamina(g, val);
-      if (p < 1) drainRaf = requestAnimationFrame(step);
-    }
-    drainRaf = requestAnimationFrame(step);
+    ref.valReel?.update(String(g.after));
   }
 
   function syncHeroStaminaUI(isReset = false) {
@@ -824,11 +943,11 @@
       if (isReset) {
         ref.barEl.classList.add("is-resetting");
         ref.barEl.style.setProperty("--bar-ratio", (g.cur / g.max).toFixed(4));
-        ref.valEl.textContent = formatHeroStamina(g, g.cur);
+        ref.valReel?.update(String(g.cur));
       } else if (isDone) {
         ref.barEl.classList.remove("is-resetting");
         ref.barEl.style.setProperty("--bar-ratio", (g.after / g.max).toFixed(4));
-        ref.valEl.textContent = formatHeroStamina(g, g.after);
+        ref.valReel?.update(String(g.after));
       }
     });
   }
@@ -838,7 +957,6 @@
       window.clearInterval(sweepTimer);
       sweepTimer = null;
     }
-    window.cancelAnimationFrame(drainRaf);
     if (activeSweepAnim) {
       activeSweepAnim.cancel();
       activeSweepAnim = null;
@@ -921,11 +1039,11 @@
       meterRight: "Full in 6h 56m",
       tasks: [
         "Spends Original or Condensed Resin at your chosen artifact, talent, or weapon domain",
-        "Claims Daily Commissions from Katheryne and re-dispatches expeditions",
+        "Built-in game updates, patch Pre-Download, voiceover pack control, and file repair",
         "Tracks Spiral Abyss, Imaginarium Theater, Stygian Onslaught, and 5★ wish pity",
         "Auto-claims daily HoYoLAB check-ins and redeems livestream codes in one click",
       ],
-      tags: ["Searchable domain picker", "Auto-pick & salvage", "UID mask for captures", "Auto HDR toggle"],
+      tags: ["Built-in updater", "Verify & Repair", "Searchable domain picker", "Auto HDR toggle"],
     },
     {
       id: "hsr",
@@ -946,11 +1064,11 @@
       meterRight: "Reserved: 1,420",
       tasks: [
         "Farms your chosen Cavern of Corrosion, Planar Ornament, Trace Calyx, or Echo of War",
-        "Collects Daily Training points, Assignments, and Nameless Honor rewards",
+        "Built-in game updates, patch Pre-Download, voiceover control, and Pre-Daily Auto-Update",
         "Supports per-routine overrides (like enabling weekly Divergent Universe on Sundays)",
         "Tracks 5★ warp pity plus Memory of Chaos, Pure Fiction & Apocalyptic Shadow",
       ],
-      tags: ["All 6 instance types", "Sunday DU override", "Reserved Power tracking", "1-click redeem codes"],
+      tags: ["Built-in updater", "Sunday DU override", "Reserved Power tracking", "1-click redeem codes"],
     },
     {
       id: "zzz",
@@ -971,10 +1089,10 @@
       tasks: [
         "Opens your Video Store, grabs daily Coffee, scratches Howl's card, and collects Errands",
         "Spends Battery Charge on any of OneDragon's 76 HIA & Routine Cleanup stages",
-        "Tracks Shiyu Defense & Deadly Assault timers alongside S-Rank Signal Search pity",
-        "Optionally uses Backup Battery or Ether Batteries when you want extra runs",
+        "Built-in game updates, patch Pre-Download, voiceover packs, and fast file repair",
+        "Wide Build Studio with special attributes & Wind, LED Polychrome Ledger, and S-Rank pity",
       ],
-      tags: ["All 76 stages built-in", "Daily coffee & scratch", "Backup Battery control", "Auto-close on finish"],
+      tags: ["All 76 stages built-in", "Built-in updater", "Wide Build Studio", "Auto-close on finish"],
     },
     {
       id: "endfield",
@@ -986,19 +1104,19 @@
       banner: "./assets/banner-endfield.jpg",
       pos: "50% 45%",
       blurb:
-        "Keeps your Talos-II factory humming and Sanity spent automatically via MaaEnd, paired with live SKPort Sanity telemetry and daily web check-ins.",
+        "Keeps your Talos-II factory humming and Sanity spent automatically via MaaEnd, paired with live SKPort Sanity tracking and daily web check-ins.",
       meterLabel: "Sanity",
       meterVal: "205 / 240",
       meterPct: 85,
       meterLeft: "AIC Factory · Valley IV online",
       meterRight: "SKPort synced",
       tasks: [
-        "Runs MaaEnd headless dailies for Sanity spending, deliveries, and AIC factory tasks",
-        "Syncs live Sanity and daily activity progress straight from SKPort",
-        "Auto-claims daily SKPort check-ins alongside your HoYoLAB games",
+        "Runs MaaEnd dailies automatically for Sanity spending, deliveries, and AIC factory tasks",
+        "Built-in game updates, fast file repair, and Pre-Daily Auto-Update",
+        "Syncs live Sanity and daily activity progress straight from SKPort with auto web check-ins",
         "Saves completion captures and Discord run summaries automatically",
       ],
-      tags: ["MaaEnd integration", "SKPort live notes", "Auto web check-in", "Clean post-run close"],
+      tags: ["MaaEnd integration", "Built-in updater", "SKPort live notes", "Auto web check-in"],
     },
     {
       id: "arknights",
@@ -1046,9 +1164,9 @@
         "Collects Outpost Defense rewards, sends Friend Points, and clears Dispatch missions",
         "Runs Simulation Room, Interception, Tribe Tower, and Rookie Arena automatically",
         "Handles Daily Shop freebies and Nikke Advise sessions",
-        "Pairs with BlaBlaLink status checks and completion captures",
+        "Full-bleed NIKKE Build Studio with standing art & 2x2 Overload Gear matrix via BlaBlaLink",
       ],
-      tags: ["Outpost collection", "Sim Room & Tower", "Rookie Arena", "BlaBlaLink sync"],
+      tags: ["Outpost collection", "Sim Room & Tower", "2x2 Overload Studio", "BlaBlaLink sync"],
     },
     {
       id: "morimens",
@@ -1072,9 +1190,9 @@
         "Fetches your Keeper profile, Awakener showcase, and Wheel of Destiny setups via Eremora UID",
         "Displays Enlightenment build pips, realm compositions, and stat breakdowns cleanly",
         "Tracks D-Zone, Phantasmal Dive, and seasonal challenge cycle history",
-        "Includes pre-launch display/graphics settings, 1-click Play launch, and local playtime tracking",
+        "Includes Steam integration, pre-launch graphics and language settings, 1-click Play, and local playtime",
       ],
-      tags: ["Eremora UID profile", "Enlightenment builds", "D-Zone & Dive history", "Playtime & settings"],
+      tags: ["Eremora UID profile", "Steam integration", "D-Zone & Dive history", "Playtime & settings"],
     },
     {
       id: "wuwa",
@@ -1088,19 +1206,19 @@
       banner: "./assets/banner-wuwa.jpg",
       pos: "50% 28%",
       blurb:
-        "Stays strictly launcher-only while giving you a live Rover dossier via Kuro Pass, real-time Waveplates and Crystal Solvent overflow, exploration and Melody Box telemetry, and local Client.log Convene pity tracking.",
+        "Stays strictly launcher-only while giving you a live Rover profile via Kuro Pass, real-time Waveplates and Crystal Solvent tracking, exploration progress, and private local Convene pity tracking.",
       meterLabel: "Waveplates",
       meterVal: "186 / 240",
       meterPct: 78,
       meterLeft: "+120 Crystal Solvent · 100/100 Activity",
       meterRight: "Kuro Pass synced",
       tasks: [
+        "Built-in game updates with fast background downloads and file repair",
         "Tracks live Waveplates, Crystal Solvent overflow, Daily Activity, Pioneer Podcast BP, and Weekly Bosses",
-        "Parses your local Client.log for 5★ Convene pity (soft pity at 66 / hard pity at 80) with zero cloud uploads",
-        "Signs in natively via Kuro Global PC SDK with an isolated WebView2 verification popup",
-        "Includes direct Play launch, Unreal Engine CLI flags (-dx11/-dx12), Discord RPC, and local playtime tracking",
+        "Tracks 5★ Convene pity locally (soft pity at 66 / hard pity at 80) with zero cloud uploads",
+        "Includes direct Play launch, launch options (like DirectX 11/12), Discord status, and local playtime tracking",
       ],
-      tags: ["Live Waveplates", "Local Convene pity", "Kuro Pass dossier", "Launcher-only & RPC"],
+      tags: ["Built-in updater", "Live Waveplates", "Local Convene pity", "Launcher-only & Discord"],
     },
     {
       id: "fgo",
@@ -1123,10 +1241,10 @@
       tasks: [
         "Builds 3-turn farming plans visually with Servant skills, Mystic Codes, NP chains, and card priority",
         "Launches MaaFgo cleanly inside Halcyon schedules and visual routines with live run captures",
-        "Syncs your Master dossier and Support Lists via Rayshift Friend Code with Servant & CE inspection",
+        "9-slot Rayshift Support Lineup & Saint Graph Studio with Servant, Append, and CE inspection",
         "Includes active event & Weekly Master Mission timers plus a searchable Atlas Academy Servant index",
       ],
-      tags: ["MaaFgo (Alpha)", "Battle Skill Maker", "Rayshift Support Lists", "Atlas Servant index"],
+      tags: ["MaaFgo (Alpha)", "Battle Skill Maker", "9-Slot & Saint Graph", "Atlas Servant index"],
     },
   ];
 
@@ -1418,7 +1536,7 @@
     mobileOpen: true,
     resin: 176,
     triggerMode: "Daily 4:00 AM",
-    elevatedTask: true,
+    elevatedTask: false,
     giDomain: "Faded Theater (Whimsy)",
     giCondense: true,
     hsrStage: "Path of Dreamdive",
@@ -1517,7 +1635,7 @@
     const trigMeta = document.getElementById("wf-trigger-meta");
     if (trigPill) trigPill.textContent = wbState.triggerMode === "Manual only" ? "Manual" : "04:00";
     if (trigTitle) trigTitle.textContent = wbState.triggerMode;
-    if (trigMeta) trigMeta.textContent = wbState.elevatedTask ? "Task Scheduler · Elevated" : "Task Scheduler · Standard";
+    if (trigMeta) trigMeta.textContent = wbState.elevatedTask ? "Scheduled · Admin mode" : "Scheduled · Standard";
 
     const condPill = document.getElementById("wf-cond-pill");
     const condMeta = document.getElementById("wf-cond-meta");
@@ -1564,7 +1682,7 @@
     const endMeta = document.getElementById("wf-end-meta");
     const endPill = document.getElementById("wf-end-pill");
     if (endTitle) endTitle.textContent = wbState.endAction;
-    if (endMeta) endMeta.textContent = wbState.cancelOnError ? "30s modal · Skips on error" : "Runs after final game";
+    if (endMeta) endMeta.textContent = wbState.cancelOnError ? "30s countdown · Skips on error" : "Runs after final game";
     if (endPill) {
       endPill.textContent = wbState.cancelOnError ? "Safe" : "Direct";
       endPill.className = `wf-status ${wbState.cancelOnError ? "is-sage" : "is-gold"}`;
@@ -1676,19 +1794,19 @@
               <select id="wbi-trig-sel" class="wbi-select">
                 <option value="Daily 4:00 AM">Daily · 4:00 AM (after server reset)</option>
                 <option value="Sunday 4:00 AM">Weekly · Sunday 4:00 AM</option>
-                <option value="Manual only">Manual run only (no Windows task)</option>
+                <option value="Manual only">Manual run only (no schedule)</option>
               </select>
             </div>
             <div class="wbi-toggle-row">
               <div>
-                <strong>Elevated Task Scheduler</strong>
-                <span>Runs cleanly via HalcyonGachaDailies</span>
+                <strong>Admin Mode (optional)</strong>
+                <span>No admin prompts by default · Optional for anti-cheat</span>
               </div>
-              <button type="button" class="halcyon-switch" role="switch" aria-checked="true" id="wbi-elev-sw" aria-label="Toggle elevated task"></button>
+              <button type="button" class="halcyon-switch" role="switch" aria-checked="false" id="wbi-elev-sw" aria-label="Toggle optional Admin Mode"></button>
             </div>
           </div>
         </div>
-        <div class="wbi-foot">Halcyon registers native Windows Task Scheduler jobs with zero always-on background process required.</div>
+        <div class="wbi-foot">Schedules run automatically through Windows with no heavy background process required.</div>
       </div>`;
       document.getElementById("wbi-trig-sel")?.addEventListener("change", (e) => {
         wbState.triggerMode = e.target.value;
@@ -1968,15 +2086,96 @@
   renderWorkbenchInspector(null);
 
   /* ========================================================================
-     8A. UNIFIED GAME PROFILES & BUILD INSPECTOR + PRE-LAUNCH SETTINGS & PLAYTIME
-     Mirrors Halcyon's actual DossierHeaderShell, HoyoMonthlyLedgerCard,
-     EndgameCycleGrid, InGameSettingsTab, and GameDetailView components.
+     8A. FLAGSHIP GAME PROFILES, FULL-BLEED BUILD STUDIOS & CANVAS LED LEDGER
+     Mirrors Halcyon's single-row framed Namecards, gliding underline ProfileTabs,
+     Full-Width Live Character Spotlights (with hollow focus ring), flush
+     multi-segment Canvas LED Monthly Income Ledger, and 9-game Build Studios.
      ======================================================================== */
   const profilePanelEl = document.getElementById("profile-panel");
   const profileTabs = Array.from(document.querySelectorAll("[data-profile-game]"));
-  let activeProfileGame = "hoyolab";
+  let activeProfileGame = "genshin";
+  let activeSubTabs = {
+    genshin: "summary",
+    hsr: "summary",
+    zzz: "summary",
+    wuwa: "summary",
+    fgo: "lineup",
+    arknights: "summary",
+    nikke: "summary",
+    endfield: "summary",
+    morimens: "summary",
+  };
+  let activeSpotIdx = {
+    genshin: 0,
+    hsr: 0,
+    zzz: 0,
+    wuwa: 0,
+    fgo: 5, // Altria Caster (Caster slot in 9-slot lineup)
+    arknights: 0,
+    nikke: 0,
+    endfield: 0,
+    morimens: 0,
+  };
   let hoyoCycleMode = "current"; // "current" | "previous"
   let nikkeSquadMode = "pinned"; // "pinned" | "top5"
+  let fgoDeckMode = "normal"; // "normal" | "event"
+  let ledLedgerRafId = null;
+  let ledLedgerCleanup = null;
+  let activeLightboxEl = null;
+
+  function stopLedLedgerAnim() {
+    if (ledLedgerRafId !== null) {
+      window.cancelAnimationFrame(ledLedgerRafId);
+      ledLedgerRafId = null;
+    }
+    if (typeof ledLedgerCleanup === "function") {
+      ledLedgerCleanup();
+      ledLedgerCleanup = null;
+    }
+  }
+
+  function closeProfileLightbox() {
+    if (activeLightboxEl) {
+      activeLightboxEl.remove();
+      activeLightboxEl = null;
+    }
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && activeLightboxEl) {
+      closeProfileLightbox();
+    }
+  });
+
+  function openProfileLightbox({ title, subtitle, src, pos = "50% 28%" }) {
+    closeProfileLightbox();
+    const el = document.createElement("div");
+    el.className = "prof-lightbox";
+    el.setAttribute("role", "dialog");
+    el.setAttribute("aria-modal", "true");
+    el.setAttribute("aria-label", `${title} full art lightbox`);
+    el.innerHTML = `
+      <div class="prof-lightbox-card">
+        <div class="prof-lightbox-media">
+          <img src="${src}" alt="${title} full artwork" style="object-position: ${pos}" />
+        </div>
+        <div class="prof-lightbox-bar">
+          <div>
+            <div class="prof-lightbox-title">${title}</div>
+            <div class="prof-lightbox-sub">${subtitle}</div>
+          </div>
+          <button type="button" class="btn-soft" id="prof-lightbox-close">Close</button>
+        </div>
+      </div>
+    `;
+    el.addEventListener("click", (ev) => {
+      if (ev.target === el) closeProfileLightbox();
+    });
+    document.body.appendChild(el);
+    activeLightboxEl = el;
+    el.querySelector("#prof-lightbox-close")?.addEventListener("click", closeProfileLightbox);
+    el.querySelector("#prof-lightbox-close")?.focus();
+  }
 
   function wireCopyUidButtons(root) {
     root?.querySelectorAll("[data-copy-uid]").forEach((btn) => {
@@ -1990,617 +2189,2162 @@
     });
   }
 
-  function renderProfilePanel() {
-    if (!profilePanelEl) return;
+  function renderPipsHtml(filled, total, color, label = "") {
+    return `<span class="prof-pips" aria-label="${label || `${filled} of ${total}`}">
+      <span class="prof-pip-row">
+        ${Array.from({ length: total }, (_, idx) => `<i class="prof-pip ${idx < filled ? "is-lit" : ""}" style="--pip-color: ${color}"></i>`).join("")}
+      </span>
+      ${label ? `<span class="prof-pip-lbl tabular" style="--pip-color: ${color}">${label}</span>` : ""}
+    </span>`;
+  }
 
-    if (activeProfileGame === "hoyolab") {
-      const isCur = hoyoCycleMode === "current";
-      const cycles = isCur
-        ? [
-            { k: "Spiral Abyss", v: "36 / 36★", sub: "Resets in 6d · 12 battles", accent: "var(--gold)", pct: 100 },
-            { k: "MoC · PF · AS", v: "36★ · 12★ · 12★", sub: "Current · Full clear", accent: "var(--violet)", pct: 100 },
-            { k: "Shiyu · Assault", v: "7/7 S · 9★", sub: "Current · 142k pts", accent: "var(--zzz-accent)", pct: 100 },
-          ]
-        : [
-            { k: "Spiral Abyss", v: "36 / 36★", sub: "Ended Nov 16 · 12 battles", accent: "var(--gold)", pct: 100 },
-            { k: "MoC · PF · AS", v: "36★ · 12★ · 12★", sub: "Previous · 4 cycles", accent: "var(--violet)", pct: 100 },
-            { k: "Shiyu · Assault", v: "7/7 S · 9★", sub: "Previous · 138k pts", accent: "var(--zzz-accent)", pct: 100 },
-          ];
-
-      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--gold)">
-        <div class="dossier-shell">
-          <div class="dossier-wash" aria-hidden="true"></div>
-          <div class="dossier-dither" aria-hidden="true"></div>
-          <div class="dossier-backdrop" aria-hidden="true">
-            <img src="./assets/banner-genshin.jpg" alt="" style="object-position: 50% 30%" />
-          </div>
-          <div class="dossier-top">
-            <div class="dossier-id">
-              <img src="./assets/icon-genshin.jpg" alt="" class="dossier-avatar is-circle" />
-              <div style="min-width: 0">
-                <div class="dossier-name-row">
-                  <span class="dossier-name">Traveler</span>
-                  <span class="dossier-badge tabular">AR 60</span>
-                </div>
-                <div class="dossier-meta-row">
-                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="800000001" title="Copy UID">UID 800000001</button>
-                  <span>GI · HSR · ZZZ</span>
-                </div>
-              </div>
-            </div>
-            <button type="button" class="prof-pill-btn" id="prof-hoyo-cycle-btn" aria-pressed="${!isCur}">
-              <span class="prof-pill-dot" aria-hidden="true"></span>
-              <span>${isCur ? "Current cycle" : "Previous cycle"}</span>
-            </button>
-          </div>
-          <div class="dossier-stats tabular">
-            <div class="dossier-stat"><div class="dossier-stat-k">Active days</div><div class="dossier-stat-v">1,148</div></div>
-            <div class="dossier-stat"><div class="dossier-stat-k">Achievements</div><div class="dossier-stat-v">1,312</div></div>
-            <div class="dossier-stat"><div class="dossier-stat-k">Characters</div><div class="dossier-stat-v">76</div></div>
-            <div class="dossier-stat"><div class="dossier-stat-k">Extra modes</div><div class="dossier-stat-v">TCG · DU · Hollow</div></div>
-          </div>
-        </div>
-
-        <div class="ledger-split">
-          <div class="ledger-left">
-            <div class="ledger-head">
-              <span>Monthly income</span>
-              <span class="ledger-pulls tabular">~71 pulls</span>
-            </div>
-            <div class="ledger-big-row">
-              <span class="ledger-big tabular">11,420</span>
-              <span class="ledger-mom tabular">+14% vs last mo</span>
-            </div>
-            <div class="ledger-head">
-              <span>Primogems</span>
-              <span class="tabular">Mora · 11.2M</span>
-            </div>
-          </div>
-          <div class="ledger-right">
-            <div class="ledger-head">
-              <span>Income breakdown</span>
-              <span class="ledger-pulls">By source</span>
-            </div>
-            <div class="prof-ledger-bar" aria-label="Income source breakdown">
-              <span style="width: 34%; background: var(--gold)"></span>
-              <span style="width: 28%; background: var(--sage)"></span>
-              <span style="width: 22%; background: var(--violet)"></span>
-              <span style="width: 16%; background: var(--periwinkle)"></span>
-            </div>
-            <div class="prof-ledger-legend tabular">
-              <span class="prof-legend-item"><i style="background: var(--gold)"></i>Events 34%</span>
-              <span class="prof-legend-item"><i style="background: var(--sage)"></i>Dailies 28%</span>
-              <span class="prof-legend-item"><i style="background: var(--violet)"></i>Endgame 22%</span>
-              <span class="prof-legend-item"><i style="background: var(--periwinkle)"></i>World 16%</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="eg-cards eg-cards--3">
-          ${cycles
-            .map(
-              (c) => `
-            <div class="eg-card" style="--eg-accent: ${c.accent}">
-              <div class="eg-card-k">${c.k}</div>
-              <div class="eg-card-v tabular">${c.v}</div>
-              <div class="eg-card-bar"><i style="width: ${c.pct}%"></i></div>
-              <div class="eg-card-sub">${c.sub}</div>
-            </div>
-          `
-            )
-            .join("")}
-        </div>
-
-        <div class="prof-list">
-          <div class="prof-row is-drawer-accent" style="--row-accent: #d67d6b">
-            <div class="prof-row-main">
-              <div class="prof-row-title">
-                <span>Arlecchino · Whimsy (4pc)</span>
-                <span class="prof-pips" aria-label="Constellation C1">
-                  <span class="prof-pip-row">
-                    ${[1, 2, 3, 4, 5, 6]
-                      .map((n) => `<i class="prof-pip ${n <= 1 ? "is-lit" : ""}" style="--pip-color: #d67d6b"></i>`)
-                      .join("")}
-                  </span>
-                </span>
-              </div>
-              <div class="prof-row-sub tabular">CR 84.2% · CD 216.4% · Auto Crit Value across artifacts, relics &amp; discs</div>
-            </div>
-            <div class="prof-row-right tabular"><span class="prof-cv-pill">234.8 CV</span></div>
-          </div>
-        </div>
-      </div>`;
-
-      wireCopyUidButtons(profilePanelEl);
-      document.getElementById("prof-hoyo-cycle-btn")?.addEventListener("click", () => {
-        hoyoCycleMode = hoyoCycleMode === "current" ? "previous" : "current";
-        renderProfilePanel();
-        document.getElementById("prof-hoyo-cycle-btn")?.focus();
-      });
-      return;
-    }
-
-    if (activeProfileGame === "arknights") {
-      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--ak-prts)">
-        <div class="dossier-shell">
-          <div class="dossier-wash" aria-hidden="true"></div>
-          <div class="dossier-dither" aria-hidden="true"></div>
-          <div class="dossier-backdrop" aria-hidden="true">
-            <img src="./assets/banner-arknights.jpg" alt="" style="object-position: 50% 24%" />
-          </div>
-          <div class="dossier-top">
-            <div class="dossier-id">
-              <img src="./assets/icon-arknights.jpg" alt="" class="dossier-avatar" />
-              <div style="min-width: 0">
-                <div class="dossier-name-row">
-                  <span class="dossier-name">Doctor</span>
-                  <span class="dossier-badge tabular">Lv. 120</span>
-                </div>
-                <div class="dossier-meta-row">
-                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="10000001" title="Copy UID">UID 10000001</button>
-                  <span>SKPort synced</span>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="dossier-stats tabular">
-            <div class="dossier-stat"><div class="dossier-stat-k">Operators</div><div class="dossier-stat-v">248</div></div>
-            <div class="dossier-stat"><div class="dossier-stat-k">Elite 2</div><div class="dossier-stat-v">94</div></div>
-            <div class="dossier-stat"><div class="dossier-stat-k">Outfits</div><div class="dossier-stat-v">68</div></div>
-            <div class="dossier-stat"><div class="dossier-stat-k">Depot</div><div class="dossier-stat-v">412 items</div></div>
-          </div>
-        </div>
-
-        <div class="prof-recruit-grid" aria-label="4-slot Public Recruitment timers">
-          <div class="prof-recruit-slot is-top-slot">
-            <div class="prof-recruit-top">
-              <span class="prof-recruit-slot-id">Slot 1</span>
-              <span class="prof-recruit-time tabular">4h 12m</span>
-            </div>
-            <div class="prof-tag-chips">
-              <span class="prof-tag-chip is-top">Top Operator</span>
-              <span class="prof-tag-chip">Vanguard</span>
-            </div>
-          </div>
-          <div class="prof-recruit-slot is-senior-slot">
-            <div class="prof-recruit-top">
-              <span class="prof-recruit-slot-id">Slot 2</span>
-              <span class="prof-recruit-time tabular">8h 41m</span>
-            </div>
-            <div class="prof-tag-chips">
-              <span class="prof-tag-chip is-senior">Senior Operator</span>
-              <span class="prof-tag-chip">Crowd-Control</span>
-            </div>
-          </div>
-          <div class="prof-recruit-slot">
-            <div class="prof-recruit-top">
-              <span class="prof-recruit-slot-id">Slot 3</span>
-              <span class="prof-recruit-time tabular">1h 05m</span>
-            </div>
-            <div class="prof-tag-chips">
-              <span class="prof-tag-chip is-rare">Fast-Redeploy</span>
-              <span class="prof-tag-chip">Specialist</span>
-            </div>
-          </div>
-          <div class="prof-recruit-slot">
-            <div class="prof-recruit-top">
-              <span class="prof-recruit-slot-id">Slot 4</span>
-              <span class="prof-recruit-time is-ready">Ready to hire</span>
-            </div>
-            <div class="prof-tag-chips">
-              <span class="prof-tag-chip is-rare">Robot</span>
-              <span class="prof-tag-chip">Healing</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="prof-list">
-          <div class="prof-row">
-            <div class="prof-row-main">
-              <div class="prof-row-title"><span>RIIC Base · Drones &amp; Mastery Training</span></div>
-              <div class="prof-row-sub">Training Room · Wiš'adel S3 → M3 (6h 14m) · Dorms rested</div>
-            </div>
-            <div class="prof-row-right tabular" style="color: var(--sage)">184 / 200</div>
-          </div>
-        </div>
-
-        <div class="prof-foot">
-          <span>Resolved <strong>module &amp; skin names</strong> across full roster</span>
-          <span>Searchable Depot</span>
-        </div>
-      </div>`;
-      wireCopyUidButtons(profilePanelEl);
-      return;
-    }
-
-    if (activeProfileGame === "nikke") {
-      const isPinned = nikkeSquadMode === "pinned";
-      const totalCp = isPinned ? "584,920 CP" : "608,440 CP";
-      const rows = isPinned
-        ? [
-            { name: "Cinderella", skin: "Glass Princess", manuf: "Pilgrim", color: "#b496d6", role: "4× Overload · Arena 118k", cp: "118,420 CP" },
-            { name: "Rapi: Red Hood", skin: "Red Flavor", manuf: "Elysion", color: "#7e97b8", role: "4× Overload · Burst III", cp: "115,610 CP" },
-            { name: "Crown", skin: "Naked King", manuf: "Pilgrim", color: "#b496d6", role: "4× Overload · Burst II", cp: "112,950 CP" },
-          ]
-        : [
-            { name: "Red Hood", skin: "Nonsense Red", manuf: "Pilgrim", color: "#b496d6", role: "Top 5 CP · 4× Overload", cp: "124,880 CP" },
-            { name: "Scarlet: Black Shadow", skin: "Longing Flower", manuf: "Pilgrim", color: "#b496d6", role: "Top 5 CP · 4× Overload", cp: "121,340 CP" },
-            { name: "Cinderella", skin: "Glass Princess", manuf: "Pilgrim", color: "#b496d6", role: "Top 5 CP · 4× Overload", cp: "118,420 CP" },
-          ];
-
-      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--nikke-accent)">
-        <div class="dossier-shell">
-          <div class="dossier-wash" aria-hidden="true"></div>
-          <div class="dossier-dither" aria-hidden="true"></div>
-          <div class="dossier-backdrop" aria-hidden="true">
-            <img src="./assets/banner-nikke.jpg" alt="" style="object-position: 50% 24%" />
-          </div>
-          <div class="dossier-top">
-            <div class="dossier-id">
-              <img src="./assets/icon-nikke.jpg" alt="" class="dossier-avatar" />
-              <div style="min-width: 0">
-                <div class="dossier-name-row">
-                  <span class="dossier-name">Commander</span>
-                  <span class="dossier-badge tabular">Sync Lv. 342</span>
-                </div>
-                <div class="dossier-meta-row">
-                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="00000001" title="Copy UID">UID 00000001</button>
-                  <span class="tabular">${totalCp}</span>
-                </div>
-              </div>
-            </div>
-            <button type="button" class="prof-pill-btn" id="prof-nikke-mode-btn" aria-pressed="${!isPinned}">
-              <span class="prof-pill-dot" aria-hidden="true"></span>
-              <span>${isPinned ? "Pinned squad" : "Top 5 CP"}</span>
-            </button>
-          </div>
-          <div class="dossier-stats tabular">
-            <div class="dossier-stat"><div class="dossier-stat-k">Gems</div><div class="dossier-stat-v" style="color: #cf889f">42.8K</div></div>
-            <div class="dossier-stat"><div class="dossier-stat-k">Adv. Vouchers</div><div class="dossier-stat-v" style="color: var(--gold)">45</div></div>
-            <div class="dossier-stat"><div class="dossier-stat-k">Gold Mileage</div><div class="dossier-stat-v" style="color: var(--gold)">185</div></div>
-            <div class="dossier-stat"><div class="dossier-stat-k">Core Dust</div><div class="dossier-stat-v">64.2K</div></div>
-            <div class="dossier-stat"><div class="dossier-stat-k">Credits</div><div class="dossier-stat-v">14.2M</div></div>
-          </div>
-        </div>
-
-        <div class="prof-list">
-          ${rows
-            .map(
-              (r) => `
-            <div class="prof-row is-drawer-accent" style="--row-accent: ${r.color}">
-              <div class="prof-row-main">
-                <div class="prof-row-title">
-                  <span>${r.name} · ${r.skin}</span>
-                </div>
-                <div class="prof-row-sub">${r.manuf} · ${r.role}</div>
-              </div>
-              <div class="prof-row-right tabular" style="color: var(--nikke-accent)">${r.cp}</div>
-            </div>
-          `
-            )
-            .join("")}
-        </div>
-
-        <div class="prof-foot">
-          <span>Sim Room Overclock <strong>Ratio 25</strong> · Outpost <strong>Lv. 286</strong></span>
-          <span>All 5 Manufacturer Recycling Rooms</span>
-        </div>
-      </div>`;
-
-      wireCopyUidButtons(profilePanelEl);
-      document.getElementById("prof-nikke-mode-btn")?.addEventListener("click", () => {
-        nikkeSquadMode = nikkeSquadMode === "pinned" ? "top5" : "pinned";
-        renderProfilePanel();
-        document.getElementById("prof-nikke-mode-btn")?.focus();
-      });
-      return;
-    }
-
-    if (activeProfileGame === "endfield") {
-      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--ef-ochre)">
-        <div class="dossier-shell">
-          <div class="dossier-wash" aria-hidden="true"></div>
-          <div class="dossier-dither" aria-hidden="true"></div>
-          <div class="dossier-backdrop" aria-hidden="true">
-            <img src="./assets/banner-endfield.jpg" alt="" style="object-position: 50% 24%" />
-          </div>
-          <div class="dossier-top">
-            <div class="dossier-id">
-              <img src="./assets/icon-endfield.jpg" alt="" class="dossier-avatar" />
-              <div style="min-width: 0">
-                <div class="dossier-name-row">
-                  <span class="dossier-name">Endministrator</span>
-                  <span class="dossier-badge tabular">Auth Lv. 60</span>
-                </div>
-                <div class="dossier-meta-row">
-                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="10000001" title="Copy UID">UID 10000001</button>
-                  <span>World Lv. 6 · SKPort</span>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="dossier-stats tabular">
-            <div class="dossier-stat"><div class="dossier-stat-k">Operators</div><div class="dossier-stat-v">22</div></div>
-            <div class="dossier-stat"><div class="dossier-stat-k">Valley IV</div><div class="dossier-stat-v" style="color: var(--sage)">94%</div></div>
-            <div class="dossier-stat"><div class="dossier-stat-k">Wuling</div><div class="dossier-stat-v">81%</div></div>
-            <div class="dossier-stat"><div class="dossier-stat-k">Check-in</div><div class="dossier-stat-v">28d claimed</div></div>
-          </div>
-        </div>
-
-        <div class="prof-strip prof-strip--4">
-          <div class="prof-cell">
-            <div class="prof-cell-k">Field squad</div>
-            <div class="prof-cell-v">Perlica</div>
-            <div class="prof-cell-sub tabular">Lv. 80 · Caster</div>
-          </div>
-          <div class="prof-cell">
-            <div class="prof-cell-k">Field squad</div>
-            <div class="prof-cell-v">Chen Qianyu</div>
-            <div class="prof-cell-sub tabular">Lv. 80 · Guard</div>
-          </div>
-          <div class="prof-cell">
-            <div class="prof-cell-k">Field squad</div>
-            <div class="prof-cell-v">Ember</div>
-            <div class="prof-cell-sub tabular">Lv. 80 · Defender</div>
-          </div>
-          <div class="prof-cell">
-            <div class="prof-cell-k">Field squad</div>
-            <div class="prof-cell-v">Lifeng</div>
-            <div class="prof-cell-sub tabular">Lv. 75 · Striker</div>
-          </div>
-        </div>
-
-        <div class="prof-list">
-          <div class="prof-row">
-            <div class="prof-row-main">
-              <div class="prof-row-title"><span>Dijiang · Control Nexus</span></div>
-              <div class="prof-row-sub">Stationed crew: Perlica, Chen Qianyu, Ember</div>
-            </div>
-            <div class="prof-row-right tabular" style="color: var(--sage)">3 / 3 crew</div>
-          </div>
-          <div class="prof-row">
-            <div class="prof-row-main">
-              <div class="prof-row-title"><span>Dijiang · Manufacturing Cabin</span></div>
-              <div class="prof-row-sub">Stationed crew: Wulfgard, Da Pan, Avywenna, Gilberta</div>
-            </div>
-            <div class="prof-row-right tabular" style="color: var(--sage)">4 / 4 crew</div>
-          </div>
-        </div>
-
-        <div class="prof-foot tabular">
-          <span><strong>Valley IV</strong> · 142/150 Chests · 28/30 Puzzles · 12/12 Blackboxes</span>
-          <span>Per-zone breakdown</span>
-        </div>
-      </div>`;
-      wireCopyUidButtons(profilePanelEl);
-      return;
-    }
-
-    if (activeProfileGame === "wuwa") {
-      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--wuwa-accent)">
-        <div class="dossier-shell">
-          <div class="dossier-wash" aria-hidden="true"></div>
-          <div class="dossier-dither" aria-hidden="true"></div>
-          <div class="dossier-backdrop" aria-hidden="true">
-            <img src="./assets/banner-wuwa.jpg" alt="" style="object-position: 50% 24%" />
-          </div>
-          <div class="dossier-top">
-            <div class="dossier-id">
-              <img src="./assets/icon-wuwa.jpg" alt="" class="dossier-avatar" />
-              <div style="min-width: 0">
-                <div class="dossier-name-row">
-                  <span class="dossier-name">Rover</span>
-                  <span class="dossier-badge tabular">Union Lv. 80 · SOL3 8</span>
-                </div>
-                <div class="dossier-meta-row">
-                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="500000001" title="Copy UID">UID 500000001</button>
-                  <span>Kuro Pass · Global PC</span>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="dossier-stats tabular">
-            <div class="dossier-stat"><div class="dossier-stat-k">Waveplates</div><div class="dossier-stat-v" style="color: var(--wuwa-accent)">186 / 240</div></div>
-            <div class="dossier-stat"><div class="dossier-stat-k">Crystal Solvent</div><div class="dossier-stat-v">+120 / 480</div></div>
-            <div class="dossier-stat"><div class="dossier-stat-k">Daily Activity</div><div class="dossier-stat-v">100 / 100</div></div>
-          </div>
-        </div>
-
-        <div class="eg-cards eg-cards--2">
-          <div class="eg-card" style="--eg-accent: var(--wuwa-accent)">
-            <div class="eg-card-k">Waveplates &amp; overflow</div>
-            <div class="eg-card-v tabular">186 / 240</div>
-            <div class="eg-card-bar"><i style="width: 78%"></i></div>
-            <div class="eg-card-sub">+120 Crystal Solvent · Full in 5h 24m</div>
-          </div>
-          <div class="eg-card" style="--eg-accent: var(--gold)">
-            <div class="eg-card-k">Local Convene pity</div>
-            <div class="eg-card-v tabular">58 / 80 · Soft at 66</div>
-            <div class="eg-card-bar"><i style="width: 73%"></i></div>
-            <div class="eg-card-sub">Parsed from Client.log · Zero uploads</div>
-          </div>
-        </div>
-
-        <div class="prof-list">
-          <div class="prof-row">
-            <div class="prof-row-main">
-              <div class="prof-row-title"><span>Pioneer Podcast &amp; Weekly Bosses</span></div>
-              <div class="prof-row-sub">BP Lv. 58 · Weekly Challenges 3 / 3 cleared</div>
-            </div>
-            <div class="prof-row-right tabular"><span class="prof-row-val" style="color: var(--sage)">Done</span></div>
-          </div>
-          <div class="prof-row">
-            <div class="prof-row-main">
-              <div class="prof-row-title"><span>Exploration, Motorbike &amp; Melody Box</span></div>
-              <div class="prof-row-sub">Live Kuro Global PC SDK telemetry &amp; Discord RPC</div>
-            </div>
-            <div class="prof-row-right tabular"><span class="prof-row-val">Synced</span></div>
-          </div>
-        </div>
-      </div>`;
-      wireCopyUidButtons(profilePanelEl);
-      return;
-    }
-
-    if (activeProfileGame === "fgo") {
-      const supports = [
-        { name: "Altria Caster", cls: "Caster", card: "Arts", color: "#6fa6d6", build: "Skills 10/10/10 · Append 10 · Chaldea Teatime", np: "NP2" },
-        { name: "Morgan", cls: "Berserker", card: "Buster", color: "#d67d6b", build: "Skills 10/10/10 · Append 10 · Kaleidoscope", np: "NP3" },
-        { name: "Skadi (Ruler)", cls: "Ruler", card: "Quick", color: "#74bfa9", build: "Skills 10/10/10 · Append 9 · Chaldea Lunchtime", np: "NP1" },
-      ];
-
-      profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--fgo-accent)">
-        <div class="dossier-shell">
-          <div class="dossier-wash" aria-hidden="true"></div>
-          <div class="dossier-dither" aria-hidden="true"></div>
-          <div class="dossier-backdrop" aria-hidden="true">
-            <img src="./assets/banner-fgo.jpg" alt="" style="object-position: 50% 42%" />
-          </div>
-          <div class="dossier-top">
-            <div class="dossier-id">
-              <img src="./assets/icon-fgo.jpg" alt="" class="dossier-avatar" />
-              <div style="min-width: 0">
-                <div class="dossier-name-row">
-                  <span class="dossier-name">Chaldea Master</span>
-                  <span class="dossier-badge tabular">Lv. 160 · Alpha</span>
-                </div>
-                <div class="dossier-meta-row">
-                  <button type="button" class="dossier-uid-btn mono" data-copy-uid="412,889,301" title="Copy Friend Code">FC 412,889,301</button>
-                  <span>Rayshift + Atlas Academy · NA</span>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="dossier-stats tabular">
-            <div class="dossier-stat"><div class="dossier-stat-k">Support Decks</div><div class="dossier-stat-v">3</div></div>
-            <div class="dossier-stat"><div class="dossier-stat-k">Servant Index</div><div class="dossier-stat-v">410+</div></div>
-            <div class="dossier-stat"><div class="dossier-stat-k">Regions</div><div class="dossier-stat-v">NA / JP / CN</div></div>
-          </div>
-        </div>
-
-        <div class="prof-list">
-          ${supports
-            .map(
-              (s) => `
-            <div class="prof-row is-drawer-accent" style="--row-accent: ${s.color}">
-              <div class="prof-row-main">
-                <div class="prof-row-title">
-                  <span>${s.name} · ${s.cls}</span>
-                </div>
-                <div class="prof-row-sub">${s.build}</div>
-              </div>
-              <div class="prof-row-right tabular">
-                <span class="prof-row-val" style="color: ${s.color}">${s.card} · ${s.np}</span>
-              </div>
-            </div>
-          `
-            )
-            .join("")}
-        </div>
-
-        <div class="eg-cards eg-cards--2">
-          <div class="eg-card" style="--eg-accent: var(--fgo-accent)">
-            <div class="eg-card-k">MaaFgo Battle Skill Maker</div>
-            <div class="eg-card-v">3-Turn Wave Planner</div>
-            <div class="eg-card-bar"><i style="width: 100%"></i></div>
-            <div class="eg-card-sub">Visual skills, NP chains &amp; Mystic Code</div>
-          </div>
-          <div class="eg-card" style="--eg-accent: var(--gold)">
-            <div class="eg-card-k">Events &amp; Master Missions</div>
-            <div class="eg-card-v tabular">7 / 7 Weekly</div>
-            <div class="eg-card-bar"><i style="width: 100%"></i></div>
-            <div class="eg-card-sub">Live event &amp; weekly reset countdowns</div>
-          </div>
-        </div>
-      </div>`;
-      wireCopyUidButtons(profilePanelEl);
-      return;
-    }
-
-    // Morimens (mirrors KeeperHeaderCard + EnlightenmentPips diamond pips + D-Zone / Phantasmal Dive)
-    const awakeners = [
-      { name: "Tawil", realm: "Chaos", color: "#d6b46a", build: "Wheel of Destiny · Lv. 80", pips: 3, badge: "E3" },
-      { name: "Thais", realm: "Caro", color: "#cf7d84", build: "Covenant +12 · Lv. 80", pips: 2, badge: "E2" },
-      { name: "Tulu", realm: "Aequor", color: "#75a3cf", build: "Abyssal Pact · Lv. 80", pips: 2, badge: "E2" },
-    ];
-
-    profilePanelEl.innerHTML = `<div class="profile-panel-inner" style="--prof-accent: var(--teal)">
-      <div class="dossier-shell">
-        <div class="dossier-wash" aria-hidden="true"></div>
-        <div class="dossier-dither" aria-hidden="true"></div>
-        <div class="dossier-backdrop" aria-hidden="true">
-          <img src="./assets/banner-morimens.jpg" alt="" style="object-position: 62% 24%" />
-        </div>
-        <div class="dossier-top">
-          <div class="dossier-id">
-            <img src="./assets/icon-morimens.jpg" alt="" class="dossier-avatar" />
-            <div style="min-width: 0">
-              <div class="dossier-name-row">
-                <span class="dossier-name">Keeper</span>
-                <span class="dossier-badge tabular">Lv. 65</span>
-              </div>
-              <div class="dossier-meta-row">
-                <button type="button" class="dossier-uid-btn mono" data-copy-uid="100000001" title="Copy UID">UID 100000001</button>
-                <span>Eremora lookup · No login</span>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="dossier-stats tabular">
-          <div class="dossier-stat"><div class="dossier-stat-k">Collection</div><div class="dossier-stat-v">48</div></div>
-          <div class="dossier-stat"><div class="dossier-stat-k">Likes</div><div class="dossier-stat-v">312</div></div>
-          <div class="dossier-stat"><div class="dossier-stat-k">Assists</div><div class="dossier-stat-v">84</div></div>
-        </div>
+  function renderNamecardHeader({
+    accent,
+    banner,
+    bannerPos = "50% 30%",
+    avatar,
+    avatarCircle = false,
+    name,
+    badge,
+    uid,
+    uidPrefix = "UID",
+    meta,
+    metrics,
+  }) {
+    return `<div class="dossier-shell">
+      <div class="dossier-wash" aria-hidden="true"></div>
+      <div class="dossier-dither" aria-hidden="true"></div>
+      <div class="dossier-backdrop" aria-hidden="true">
+        <img src="${banner}" alt="" style="object-position: ${bannerPos}" />
       </div>
-
-      <div class="prof-list">
-        ${awakeners
-          .map(
-            (a) => `
-          <div class="prof-row is-drawer-accent" style="--row-accent: ${a.color}">
-            <div class="prof-row-main">
-              <div class="prof-row-title">
-                <span>${a.name} · ${a.realm}</span>
-              </div>
-              <div class="prof-row-sub">${a.build}</div>
+      <div class="dossier-top dossier-top--single">
+        <div class="dossier-id">
+          <img src="${avatar}" alt="" class="dossier-avatar ${avatarCircle ? "is-circle" : ""}" />
+          <div style="min-width: 0">
+            <div class="dossier-name-row">
+              <span class="dossier-name">${name}</span>
+              <span class="dossier-badge tabular">${badge}</span>
             </div>
-            <div class="prof-row-right">
-              <span class="prof-pips" aria-label="Enlightenment ${a.badge}">
-                <span class="prof-pip-row">
-                  ${[1, 2, 3, 4]
-                    .map((n) => `<i class="prof-pip ${n <= a.pips ? "is-lit" : ""}" style="--pip-color: ${a.color}"></i>`)
-                    .join("")}
-                </span>
-                <span class="prof-pip-lbl tabular" style="--pip-color: ${a.color}">${a.badge}</span>
-              </span>
+            <div class="dossier-meta-row">
+              <button type="button" class="dossier-uid-btn mono" data-copy-uid="${uid}" title="Copy ${uidPrefix}">${uidPrefix} ${uid}</button>
+              <span>${meta}</span>
             </div>
           </div>
-        `
-          )
-          .join("")}
-      </div>
-
-      <div class="eg-cards eg-cards--2">
-        <div class="eg-card" style="--eg-accent: var(--gold)">
-          <div class="eg-card-k">D-Zone</div>
-          <div class="eg-card-v tabular">Wave 5 · Alert IV</div>
-          <div class="eg-card-bar"><i style="width: 100%"></i></div>
-          <div class="eg-card-sub">Current cycle cleared</div>
         </div>
-        <div class="eg-card" style="--eg-accent: #75a3cf">
-          <div class="eg-card-k">Phantasmal Dive</div>
-          <div class="eg-card-v tabular">42,800 pts</div>
-          <div class="eg-card-bar"><i style="width: 88%"></i></div>
-          <div class="eg-card-sub">Full cycle history archived</div>
+        <div class="dossier-inline-metrics tabular" aria-label="Account summary metrics">
+          ${metrics
+            .slice(0, 4)
+            .map(
+              (m) => `<div class="dossier-inline-cell">
+                <div class="dossier-inline-k">${m.k}</div>
+                <div class="dossier-inline-v" ${m.color ? `style="color: ${m.color}"` : ""}>${m.v}</div>
+              </div>`
+            )
+            .join("")}
         </div>
       </div>
     </div>`;
+  }
+
+  function renderSubTabsHtml(tabs, activeId, rightHtml = "") {
+    return `<div class="prof-subtabs-bar">
+      <div class="prof-subtabs" role="tablist" aria-label="Profile sections" id="prof-subtabs">
+        ${tabs
+          .map(
+            (t) => `<button type="button" class="prof-subtab ${t.id === activeId ? "is-active" : ""}" role="tab" aria-selected="${t.id === activeId}" data-prof-subtab="${t.id}">${t.label}</button>`
+          )
+          .join("")}
+        <span class="prof-subtab-ink" id="prof-subtab-ink" aria-hidden="true"></span>
+      </div>
+      ${rightHtml ? `<div class="prof-subtabs-right">${rightHtml}</div>` : ""}
+    </div>`;
+  }
+
+  function positionSubTabInk(instant = false) {
+    const bar = document.getElementById("prof-subtabs");
+    const ink = document.getElementById("prof-subtab-ink");
+    if (!bar || !ink) return;
+    const active = bar.querySelector(".prof-subtab.is-active");
+    if (!active) return;
+    const inset = 6;
+    const left = active.offsetLeft + inset;
+    const width = Math.max(0, active.offsetWidth - inset * 2);
+    if (instant || prefersReducedMotion) {
+      ink.style.transition = "none";
+      ink.style.width = `${width}px`;
+      ink.style.transform = `translate3d(${left}px, 0, 0)`;
+      ink.getBoundingClientRect();
+      ink.style.transition = "";
+    } else {
+      ink.style.width = `${width}px`;
+      ink.style.transform = `translate3d(${left}px, 0, 0)`;
+    }
+  }
+
+  function hexToRgbTuple(hex) {
+    const h = hex.replace("#", "");
+    if (h.length !== 6) return [214, 180, 106];
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  }
+
+  function mixRgb(a, b, t) {
+    return [
+      Math.round(a[0] + (b[0] - a[0]) * t),
+      Math.round(a[1] + (b[1] - a[1]) * t),
+      Math.round(a[2] + (b[2] - a[2]) * t),
+    ];
+  }
+
+  function hash3Led(x, y, s) {
+    let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(s, 2147483647);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  }
+
+  function renderLedLedgerHtml(ledger) {
+    const pulls = ledger.pulls ?? 0;
+    const pityGoal = pulls > 90 ? Math.ceil(pulls / 90) * 90 : 90;
+    return `<div class="led-ledger" id="prof-led-ledger">
+      <div class="led-ledger-head">
+        <div style="min-width: 0">
+          <div class="led-ledger-total tabular">
+            <span class="led-ledger-num">${ledger.total.toLocaleString()}</span>
+            <span class="led-ledger-unit">${ledger.currency}</span>
+            ${pulls > 0 ? `<span class="led-ledger-pity">· ${pulls} / ${pityGoal} pity</span>` : ""}
+          </div>
+          <div class="led-ledger-focus tabular" id="led-ledger-focus">
+            <span>${ledger.month} income</span>
+            <span style="color: var(--sage); font-weight: 600">· ${ledger.mom} vs last mo</span>
+            <span>· +${ledger.secondary}</span>
+          </div>
+        </div>
+        <button type="button" class="led-scan-btn" id="led-scan-btn" title="Replay LED income scan">
+          <span>Scan</span>
+        </button>
+      </div>
+      <div class="led-trough">
+        <canvas class="led-ledger-canvas" id="led-ledger-canvas" aria-label="${ledger.currency} monthly income LED matrix"></canvas>
+      </div>
+      <div class="led-legend tabular" id="led-legend">
+        ${ledger.segments
+          .map(
+            (s, i) => `<button type="button" class="led-legend-btn" data-led-seg="${i}">
+              <span class="led-legend-lbl"><i style="background: ${s.color}"></i><span>${s.label}</span></span>
+              <span class="led-legend-amt">${s.shortAmt}</span>
+            </button>`
+          )
+          .join("")}
+      </div>
+    </div>`;
+  }
+
+  function wireLedLedger(ledger) {
+    stopLedLedgerAnim();
+    const canvas = document.getElementById("led-ledger-canvas");
+    const focusEl = document.getElementById("led-ledger-focus");
+    const legendBtns = Array.from(document.querySelectorAll("[data-led-seg]"));
+    const scanBtn = document.getElementById("led-scan-btn");
+    if (!canvas) return;
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const BAYER4 = [
+      0, 8, 2, 10,
+      12, 4, 14, 6,
+      3, 11, 1, 9,
+      15, 7, 13, 5,
+    ].map((v) => (v + 0.5) / 16);
+
+    const PITCH = 3;
+    const CELL = 2;
+    const PAD = 5;
+    const pulls = ledger.pulls ?? 0;
+    const pityGoal = pulls > 90 ? Math.ceil(pulls / 90) * 90 : 90;
+    const troughFillPct =
+      pulls > 0 ? Math.max(12, Math.min(100, Math.round((pulls / pityGoal) * 100))) : 100;
+    const clampedFill = Math.max(8, Math.min(100, troughFillPct));
+    const parsedSegs = ledger.segments
+      .map((s, idx) => ({
+        idx,
+        weight: Math.max(0, s.amount || s.pct || 0),
+        rgb: hexToRgbTuple(s.color),
+      }))
+      .filter((s) => s.weight > 0);
+    const totalWeight = parsedSegs.reduce((acc, s) => acc + s.weight, 0);
+
+    let hoveredIdx = null;
+    let scanStart = performance.now();
+    const scanDuration = 700;
+    let lastBoxes = [];
+
+    function drawRoundedRectPath(x, y, w, h, r) {
+      const rr = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + rr, y);
+      ctx.lineTo(x + w - rr, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+      ctx.lineTo(x + w, y + h - rr);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+      ctx.lineTo(x + rr, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+      ctx.lineTo(x, y + rr);
+      ctx.quadraticCurveTo(x, y, x + rr, y);
+      ctx.closePath();
+    }
+
+    function updateFocusCopy() {
+      if (!focusEl) return;
+      if (hoveredIdx === null) {
+        focusEl.innerHTML = `<span>${ledger.month} income</span>
+          <span style="color: var(--sage); font-weight: 600">· ${ledger.mom} vs last mo</span>
+          <span>· +${ledger.secondary}</span>`;
+      } else {
+        const seg = ledger.segments[hoveredIdx];
+        const segPulls = (seg.amount / 160).toFixed(1);
+        focusEl.innerHTML = `<span class="led-focus-dot" style="background: ${seg.color}"></span>
+          <strong>${seg.label}</strong>
+          <span>${seg.amount.toLocaleString()}</span>
+          <span>· ${seg.pct}% share (~${segPulls} pulls)</span>`;
+      }
+      legendBtns.forEach((btn, idx) => {
+        btn.classList.toggle("is-focused", hoveredIdx === idx);
+        btn.classList.toggle("is-dimmed", hoveredIdx !== null && hoveredIdx !== idx);
+      });
+    }
+
+    function drawLedger(now) {
+      const rect = canvas.getBoundingClientRect();
+      const w = Math.max(120, Math.round(rect.width));
+      const h = Math.max(36, Math.round(rect.height));
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const cw = Math.round(w * dpr);
+      const ch = Math.round(h * dpr);
+      if (canvas.width !== cw || canvas.height !== ch) {
+        canvas.width = cw;
+        canvas.height = ch;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      const innerW = Math.max(20, w - PAD * 2);
+      const innerH = Math.max(12, h - PAD * 2);
+      const cols = Math.floor(innerW / PITCH);
+      const rows = Math.floor(innerH / PITCH);
+      const gridOffX = PAD + Math.floor((innerW - cols * PITCH) / 2);
+      const gridOffY = PAD + Math.floor((innerH - rows * PITCH) / 2);
+
+      // 1. Quiet unlit LED dot-matrix sockets across the full recessed trough
+      ctx.fillStyle = "rgba(255, 255, 255, 0.055)";
+      for (let r = 0; r < rows; r++) {
+        const py = gridOffY + r * PITCH;
+        for (let c = 0; c < cols; c++) {
+          ctx.fillRect(gridOffX + c * PITCH, py, CELL, CELL);
+        }
+      }
+
+      if (totalWeight <= 0 || cols <= 0) {
+        lastBoxes = [];
+        return;
+      }
+
+      // 2. Snap every non-zero segment to whole PITCH (3px) LED columns so dividers
+      // always fall inside the 1px dark channel between dots, never mid-dot.
+      const minSegCols = cols >= parsedSegs.length * 2 ? 2 : 1;
+      const targetCols = Math.max(
+        Math.min(cols, parsedSegs.length * minSegCols),
+        Math.min(cols, Math.round(cols * (clampedFill / 100)))
+      );
+
+      const colCounts = new Array(parsedSegs.length).fill(0);
+      const locked = new Array(parsedSegs.length).fill(false);
+      let colsLeft = targetCols;
+
+      while (true) {
+        const unlockedWeight = parsedSegs.reduce(
+          (acc, s, i) => (locked[i] ? acc : acc + s.weight),
+          0
+        );
+        if (unlockedWeight <= 0) break;
+        let newlyLocked = false;
+        for (let i = 0; i < parsedSegs.length; i++) {
+          if (locked[i]) continue;
+          const exact = (parsedSegs[i].weight / unlockedWeight) * colsLeft;
+          if (exact < minSegCols) {
+            const grant = Math.min(minSegCols, Math.max(0, colsLeft));
+            colCounts[i] = grant;
+            locked[i] = true;
+            colsLeft -= grant;
+            newlyLocked = true;
+          }
+        }
+        if (!newlyLocked) break;
+      }
+
+      const unlockedWeight = parsedSegs.reduce(
+        (acc, s, i) => (locked[i] ? acc : acc + s.weight),
+        0
+      );
+      const remainders = [];
+      let assignedUnlocked = 0;
+      for (let i = 0; i < parsedSegs.length; i++) {
+        if (locked[i]) continue;
+        const exact = unlockedWeight > 0 ? (parsedSegs[i].weight / unlockedWeight) * colsLeft : 0;
+        const floored = Math.max(minSegCols, Math.floor(exact));
+        colCounts[i] = floored;
+        assignedUnlocked += floored;
+        remainders.push({ i, frac: exact - Math.floor(exact) });
+      }
+      let surplus = colsLeft - assignedUnlocked;
+      remainders.sort((a, b) => b.frac - a.frac);
+      for (let k = 0; k < remainders.length && surplus > 0; k++) {
+        colCounts[remainders[k].i] += 1;
+        surplus -= 1;
+      }
+      if (surplus < 0) {
+        for (let k = remainders.length - 1; k >= 0 && surplus < 0; k--) {
+          const idx = remainders[k].i;
+          if (colCounts[idx] > minSegCols) {
+            colCounts[idx] -= 1;
+            surplus += 1;
+          }
+        }
+      }
+
+      let cursorCol = 0;
+      const boxes = [];
+      for (let i = 0; i < parsedSegs.length; i++) {
+        const spanCols = colCounts[i];
+        if (spanCols <= 0) continue;
+        const colStart = cursorCol;
+        const colEnd = Math.min(cols, colStart + spanCols);
+        boxes.push({
+          idx: parsedSegs[i].idx,
+          colStart,
+          colEnd,
+          x0: gridOffX + colStart * PITCH,
+          x1: gridOffX + colEnd * PITCH,
+          rgb: parsedSegs[i].rgb,
+        });
+        cursorCol = colEnd;
+      }
+      lastBoxes = boxes;
+
+      const rawScan = prefersReducedMotion
+        ? 1
+        : Math.min(1, Math.max(0, (now - scanStart) / scanDuration));
+      const scanEase = 1 - Math.pow(1 - rawScan, 3);
+      const filledTotalW = Math.max(0, cursorCol * PITCH - 1);
+      const sweepFrontX = gridOffX + filledTotalW * scanEase;
+      const timeSec = prefersReducedMotion ? 0 : now * 0.001;
+
+      ctx.save();
+      drawRoundedRectPath(gridOffX, PAD, Math.max(2, sweepFrontX - gridOffX), innerH, 5);
+      ctx.clip();
+
+      for (let bi = 0; bi < boxes.length; bi++) {
+        const box = boxes[bi];
+        if (box.x0 >= sweepFrontX) continue;
+        // Stop visual fill at box.x1 - 1 so the trailing 1px channel stays clean
+        const segRightX = Math.max(box.x0, box.x1 - 1);
+        const visX1 = Math.min(segRightX, sweepFrontX);
+        const visW = visX1 - box.x0;
+        if (visW < 1) continue;
+
+        const isFocused = hoveredIdx === box.idx;
+        const isDimmed = hoveredIdx !== null && hoveredIdx !== box.idx;
+        const [r, g, b] = box.rgb;
+        const brightRgb = mixRgb(box.rgb, [255, 250, 240], 0.56);
+        const sparkleRgb = mixRgb(box.rgb, [255, 252, 246], 0.86);
+        const alphaScale = isDimmed ? 0.22 : isFocused ? 1.18 : 1.0;
+
+        // Soft vertical phosphor depth gradient
+        const wash = ctx.createLinearGradient(0, PAD, 0, PAD + innerH);
+        const baseWash = isFocused ? 0.22 : isDimmed ? 0.035 : 0.11;
+        wash.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${(baseWash * 0.55).toFixed(3)})`);
+        wash.addColorStop(0.58, `rgba(${r}, ${g}, ${b}, ${baseWash.toFixed(3)})`);
+        wash.addColorStop(1, `rgba(${r}, ${g}, ${b}, ${(baseWash * 1.25).toFixed(3)})`);
+        ctx.fillStyle = wash;
+        ctx.fillRect(box.x0, PAD, visW, innerH);
+
+        for (let row = 0; row < rows; row++) {
+          const py = gridOffY + row * PITCH;
+          const vNorm = rows > 1 ? row / (rows - 1) : 0.5;
+          const verticalDepth = 0.62 + Math.sin(vNorm * Math.PI) * 0.38;
+
+          for (let col = box.colStart; col < box.colEnd; col++) {
+            const px = gridOffX + col * PITCH;
+            if (px >= visX1) break;
+
+            const seedA = hash3Led(col, row, 19);
+            const seedB = hash3Led(col, row, 53);
+            const bayer = BAYER4[((row & 3) << 2) | (col & 3)];
+
+            const distFromSweep = rawScan < 1 ? sweepFrontX - px : 999;
+            if (distFromSweep >= 0 && distFromSweep < 20 && seedA > 0.32) {
+              const hot = 1 - distFromSweep / 20;
+              ctx.fillStyle = `rgba(255, 252, 246, ${(0.45 + hot * 0.55).toFixed(3)})`;
+              ctx.fillRect(px, py, CELL, CELL);
+              continue;
+            }
+
+            const speed = 0.9 + seedA * 1.9;
+            const pulse = 0.5 + 0.5 * Math.sin(timeSec * speed + seedB * Math.PI * 2);
+            const sparklePeak = Math.pow(pulse, 5.5);
+            const glintGate = isFocused ? 0.55 : 0.70;
+            if (!isDimmed && seedA > 0.42 && sparklePeak > glintGate) {
+              const gStrength = (sparklePeak - glintGate) / (1 - glintGate);
+              const gAlpha = Math.min(1, (0.58 + gStrength * 0.42) * alphaScale);
+              ctx.fillStyle = `rgba(${sparkleRgb[0]}, ${sparkleRgb[1]}, ${sparkleRgb[2]}, ${gAlpha.toFixed(3)})`;
+              ctx.fillRect(px, py, CELL, CELL);
+              continue;
+            }
+
+            const organicDensity = verticalDepth * (0.58 + 0.42 * (0.45 * seedA + 0.55 * pulse));
+            if (organicDensity > bayer * 0.88) {
+              const lift = Math.max(0, pulse - 0.55) * 0.5;
+              const lr = Math.round(r + (brightRgb[0] - r) * lift);
+              const lg = Math.round(g + (brightRgb[1] - g) * lift);
+              const lb = Math.round(b + (brightRgb[2] - b) * lift);
+              const la = Math.min(0.92, (0.30 + organicDensity * 0.48) * alphaScale);
+              ctx.fillStyle = `rgba(${lr}, ${lg}, ${lb}, ${la.toFixed(3)})`;
+              ctx.fillRect(px, py, CELL, CELL);
+            } else {
+              const la = Math.min(0.32, 0.14 * alphaScale);
+              ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${la.toFixed(3)})`;
+              ctx.fillRect(px, py, CELL, CELL);
+            }
+          }
+        }
+
+        // Crisp 1px dark channel separator strictly between LED columns
+        if (bi > 0 && box.x0 < sweepFrontX) {
+          ctx.fillStyle = "rgba(11, 11, 14, 0.88)";
+          ctx.fillRect(box.x0 - 1, PAD, 1, innerH);
+        }
+
+        // Subtle crisp top hairline accent only on the actively hovered segment
+        if (isFocused) {
+          ctx.fillStyle = `rgba(${brightRgb[0]}, ${brightRgb[1]}, ${brightRgb[2]}, 0.88)`;
+          ctx.fillRect(box.x0, PAD, visW, 1.5);
+        }
+      }
+
+      // 3. Soft white-tinted leading scan edge during initial sweep
+      if (rawScan < 0.995 && !prefersReducedMotion) {
+        const beamGrad = ctx.createLinearGradient(sweepFrontX - 18, 0, sweepFrontX + 2, 0);
+        beamGrad.addColorStop(0, "rgba(255, 252, 246, 0)");
+        beamGrad.addColorStop(0.78, "rgba(255, 252, 246, 0.34)");
+        beamGrad.addColorStop(1, "rgba(255, 252, 246, 0.82)");
+        ctx.fillStyle = beamGrad;
+        ctx.fillRect(Math.max(gridOffX, sweepFrontX - 18), PAD, 20, innerH);
+      }
+
+      ctx.restore();
+
+      if (!prefersReducedMotion && rawScan < 1) {
+        ledLedgerRafId = window.requestAnimationFrame(drawLedger);
+      } else {
+        ledLedgerRafId = null;
+      }
+    }
+
+    function scheduleStaticRedraw() {
+      if (ledLedgerRafId !== null) {
+        window.cancelAnimationFrame(ledLedgerRafId);
+        ledLedgerRafId = null;
+      }
+      drawLedger(performance.now());
+    }
+
+    canvas.addEventListener("pointermove", (ev) => {
+      const rect = canvas.getBoundingClientRect();
+      const x = ev.clientX - rect.left;
+      const hitBox = lastBoxes.find((b) => x >= b.x0 && x < b.x1);
+      const nextHit = hitBox ? hitBox.idx : null;
+      if (nextHit !== hoveredIdx) {
+        hoveredIdx = nextHit;
+        updateFocusCopy();
+        scheduleStaticRedraw();
+      }
+    });
+
+    canvas.addEventListener("pointerleave", () => {
+      if (hoveredIdx !== null) {
+        hoveredIdx = null;
+        updateFocusCopy();
+        scheduleStaticRedraw();
+      }
+    });
+
+    legendBtns.forEach((btn, idx) => {
+      const enter = () => {
+        hoveredIdx = idx;
+        updateFocusCopy();
+        scheduleStaticRedraw();
+      };
+      const leave = () => {
+        hoveredIdx = null;
+        updateFocusCopy();
+        scheduleStaticRedraw();
+      };
+      btn.addEventListener("mouseenter", enter);
+      btn.addEventListener("focus", enter);
+      btn.addEventListener("mouseleave", leave);
+      btn.addEventListener("blur", leave);
+      btn.addEventListener("click", () => {
+        hoveredIdx = hoveredIdx === idx ? null : idx;
+        updateFocusCopy();
+        scheduleStaticRedraw();
+      });
+    });
+
+    scanBtn?.addEventListener("click", () => {
+      scanStart = performance.now();
+      if (ledLedgerRafId !== null) {
+        window.cancelAnimationFrame(ledLedgerRafId);
+        ledLedgerRafId = null;
+      }
+      drawLedger(scanStart);
+    });
+
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(() => scheduleStaticRedraw());
+      ro.observe(canvas);
+      ledLedgerCleanup = () => ro.disconnect();
+    }
+
+    drawLedger(scanStart);
+  }
+
+  function renderSpotlightSection({
+    kicker,
+    banner,
+    bannerPos = "50% 28%",
+    accent,
+    units,
+    selectedIdx,
+    studioTabId,
+    studioBtnLabel = "Open Build Studio",
+  }) {
+    const unit = units[selectedIdx] || units[0];
+    return `<div class="prof-spotlight" style="--spot-accent: ${unit.color || accent}">
+      <div class="prof-spot-wash" aria-hidden="true"></div>
+      <div class="prof-spot-art" aria-hidden="true">
+        <img src="${banner}" alt="" style="object-position: ${bannerPos}" />
+      </div>
+      <div class="prof-spot-body">
+        <div class="prof-spot-top">
+          <div class="prof-spot-id">
+            <div class="prof-spot-kicker">${kicker} · ${unit.role}</div>
+            <div class="prof-spot-name-row">
+              <span class="prof-spot-name">${unit.name}</span>
+              ${unit.pips ? renderPipsHtml(unit.pips.filled, unit.pips.total, unit.color || accent, unit.pips.label) : `<span class="dossier-badge tabular" style="color: ${unit.color || accent}; background: color-mix(in srgb, ${unit.color || accent} 14%, transparent)">${unit.badge}</span>`}
+            </div>
+            <div class="prof-spot-sub">${unit.headline}</div>
+          </div>
+          <button type="button" class="btn-soft" data-open-studio="${studioTabId}">${studioBtnLabel}</button>
+        </div>
+        <div class="prof-spot-metrics tabular">
+          ${unit.stats.map((s) => `<span>${s.k} <strong>${s.v}</strong></span>`).join("")}
+        </div>
+      </div>
+      <div class="prof-selector" role="listbox" aria-label="Select spotlight character">
+        ${units
+          .map(
+            (u, idx) => `<button type="button" class="prof-sel-chip ${idx === selectedIdx ? "is-active" : ""}" style="--chip-accent: ${u.color || accent}" data-spot-select="${idx}" role="option" aria-selected="${idx === selectedIdx}">
+              <span class="prof-sel-dot" aria-hidden="true"></span>
+              <span>${u.shortName || u.name}</span>
+            </button>`
+          )
+          .join("")}
+      </div>
+    </div>`;
+  }
+
+  function renderProfilePanel() {
+    if (!profilePanelEl) return;
+    stopLedLedgerAnim();
+
+    const g = activeProfileGame;
+    const sub = activeSubTabs[g] || "summary";
+    const sIdx = activeSpotIdx[g] || 0;
+
+    let html = "";
+    let ledgerToWire = null;
+    let lightboxPayload = null;
+
+    if (g === "genshin") {
+      const units = [
+        {
+          name: "Arlecchino",
+          role: "Pyro · Polearm",
+          color: "#d67d6b",
+          headline: "Crimson Moon's Semblance R1 · Fragment of Harmonic Whimsy (4pc)",
+          pips: { filled: 1, total: 6, label: "C1" },
+          stats: [
+            { k: "Crit Rate", v: "84.2%" },
+            { k: "Crit DMG", v: "216.4%" },
+            { k: "ATK", v: "2,418" },
+            { k: "Artifact CV", v: "234.8 CV" },
+          ],
+          slots: [
+            { k: "Flower · 41.2 CV", v: "HP 4,780", sub: "CR 11.7% · CD 17.8% · ATK 5.8%" },
+            { k: "Plume · 44.6 CV", v: "ATK 311", sub: "CR 10.5% · CD 23.6% · EM 21" },
+            { k: "Sands · 39.8 CV", v: "ATK 46.6%", sub: "CR 12.1% · CD 15.6% · ER 5.2%" },
+            { k: "Goblet · 36.4 CV", v: "Pyro DMG 46.6%", sub: "CR 7.8% · CD 20.8% · ATK 9.9%" },
+            { k: "Circlet · 31.8 CV", v: "Crit DMG 62.2%", sub: "CR 15.9% · ATK 11.1% · EM 40" },
+            { k: "Talents · Lv. 90", v: "10 / 9 / 9", sub: "Normal Crowned · Whimsy 4pc active" },
+          ],
+        },
+        {
+          name: "Furina",
+          role: "Hydro · Sword",
+          color: "#6fa6d6",
+          headline: "Splendor of Tranquil Waters R1 · Golden Troupe (4pc)",
+          pips: { filled: 2, total: 6, label: "C2" },
+          stats: [
+            { k: "Max HP", v: "41,620" },
+            { k: "Crit Rate", v: "78.6%" },
+            { k: "Crit DMG", v: "208.1%" },
+            { k: "ER", v: "164.2%" },
+          ],
+          slots: [
+            { k: "Flower · 38.4 CV", v: "HP 4,780", sub: "CR 9.7% · CD 19.0% · HP 10.5%" },
+            { k: "Plume · 40.2 CV", v: "ATK 311", sub: "CR 10.1% · CD 20.0% · ER 11.7%" },
+            { k: "Sands · 34.1 CV", v: "HP 46.6%", sub: "CR 7.4% · CD 19.3% · ER 16.2%" },
+            { k: "Goblet · 33.6 CV", v: "HP 46.6%", sub: "CR 10.9% · CD 11.8% · ER 11.0%" },
+            { k: "Circlet · 28.4 CV", v: "Crit Rate 31.1%", sub: "CD 28.4% · HP 9.3% · ER 5.8%" },
+            { k: "Talents · Lv. 90", v: "6 / 10 / 10", sub: "Skill & Burst Crowned · C2 Fanfare" },
+          ],
+        },
+        {
+          name: "Xilonen",
+          role: "Geo · Sword",
+          color: "#d6b46a",
+          headline: "Peak Patrol Song R1 · Scroll of the Hero of Cinder City (4pc)",
+          pips: { filled: 0, total: 6, label: "C0" },
+          stats: [
+            { k: "DEF", v: "3,420" },
+            { k: "ER", v: "188.5%" },
+            { k: "Healing", v: "+35.9%" },
+            { k: "Res Shred", v: "36%" },
+          ],
+          slots: [
+            { k: "Flower · Support", v: "HP 4,780", sub: "DEF 18.2% · ER 16.8% · CR 6.6%" },
+            { k: "Plume · Support", v: "ATK 311", sub: "DEF 21.1% · ER 12.3% · CR 7.0%" },
+            { k: "Sands · Support", v: "DEF 58.3%", sub: "ER 20.1% · CR 7.4% · HP 9.9%" },
+            { k: "Goblet · Support", v: "DEF 58.3%", sub: "ER 17.5% · CR 6.2% · CD 12.4%" },
+            { k: "Circlet · Support", v: "Healing 35.9%", sub: "DEF 19.7% · ER 11.0% · CR 3.9%" },
+            { k: "Talents · Lv. 90", v: "4 / 10 / 9", sub: "Sample Source Crowned · Cinder City 4pc" },
+          ],
+        },
+      ];
+      const ledger = {
+        total: 11420,
+        currency: "Primogems",
+        pulls: 71,
+        month: "November",
+        mom: "+14%",
+        secondary: "11.2M Mora",
+        segments: [
+          { label: "Events", amount: 3880, shortAmt: "3.9K", pct: 34, color: "#d6b46a" },
+          { label: "Dailies", amount: 3200, shortAmt: "3.2K", pct: 28, color: "#82be90" },
+          { label: "Abyss & Theater", amount: 2510, shortAmt: "2.5K", pct: 22, color: "#a696d6" },
+          { label: "World & Quests", amount: 1830, shortAmt: "1.8K", pct: 16, color: "#7e97b8" },
+        ],
+      };
+      const isCur = hoyoCycleMode === "current";
+      const unit = units[sIdx] || units[0];
+      const rightBtn =
+        sub === "endgame"
+          ? `<button type="button" class="prof-pill-btn" id="prof-hoyo-cycle-btn" aria-pressed="${!isCur}"><span class="prof-pill-dot" aria-hidden="true"></span><span>${isCur ? "Current cycle" : "Previous cycle"}</span></button>`
+          : "";
+
+      html = `<div class="profile-panel-inner" style="--prof-accent: var(--gold)">
+        ${renderNamecardHeader({
+          accent: "var(--gold)",
+          banner: "./assets/banner-genshin.jpg",
+          bannerPos: "50% 30%",
+          avatar: "./assets/icon-genshin.jpg",
+          avatarCircle: true,
+          name: "Traveler",
+          badge: "AR 60",
+          uid: "800000001",
+          meta: "HoYoLAB · Asia",
+          metrics: [
+            { k: "Active", v: "1,148d" },
+            { k: "Achieve", v: "1,312" },
+            { k: "Units", v: "76" },
+            { k: "Abyss", v: "36 / 36★", color: "var(--gold)" },
+          ],
+        })}
+        ${renderSubTabsHtml(
+          [
+            { id: "summary", label: "Summary" },
+            { id: "studio", label: "Build Studio" },
+            { id: "endgame", label: "Endgame" },
+          ],
+          sub,
+          rightBtn
+        )}
+        ${
+          sub === "summary"
+            ? `${renderSpotlightSection({
+                kicker: "Live Character Spotlight",
+                banner: "./assets/banner-genshin.jpg",
+                bannerPos: "50% 26%",
+                accent: "var(--gold)",
+                units,
+                selectedIdx: sIdx,
+                studioTabId: "studio",
+              })}${renderLedLedgerHtml(ledger)}`
+            : sub === "studio"
+            ? `<div class="prof-studio">
+                <div class="prof-studio-hero">
+                  <div class="prof-studio-bg" aria-hidden="true"><img src="./assets/banner-genshin.jpg" alt="" style="object-position: 50% 28%" /></div>
+                  <div class="prof-studio-head">
+                    <div>
+                      <div class="prof-studio-title">${unit.name} · Full-Bleed Build Studio</div>
+                      <div class="prof-studio-sub">${unit.headline}</div>
+                    </div>
+                    ${renderPipsHtml(unit.pips.filled, unit.pips.total, unit.color, unit.pips.label)}
+                  </div>
+                </div>
+                <div class="prof-studio-grid prof-studio-grid--3 tabular">
+                  ${unit.slots
+                    .map(
+                      (sl) => `<div class="prof-studio-slot">
+                        <div class="prof-studio-slot-k"><span>${sl.k}</span></div>
+                        <div class="prof-studio-slot-v">${sl.v}</div>
+                        <div class="prof-studio-slot-sub">${sl.sub}</div>
+                      </div>`
+                    )
+                    .join("")}
+                </div>
+                <div class="prof-selector" role="listbox" aria-label="Switch Build Studio character">
+                  ${units
+                    .map(
+                      (u, idx) => `<button type="button" class="prof-sel-chip ${idx === sIdx ? "is-active" : ""}" style="--chip-accent: ${u.color}" data-spot-select="${idx}" role="option" aria-selected="${idx === sIdx}"><span class="prof-sel-dot" aria-hidden="true"></span><span>${u.name}</span></button>`
+                    )
+                    .join("")}
+                </div>
+              </div>`
+            : `<div class="eg-cards eg-cards--3">
+                <div class="eg-card" style="--eg-accent: var(--gold)">
+                  <div class="eg-card-k">Spiral Abyss</div>
+                  <div class="eg-card-v tabular">36 / 36★</div>
+                  <div class="eg-card-bar"><i style="width: 100%"></i></div>
+                  <div class="eg-card-sub">${isCur ? "Resets in 6d · 12 battles" : "Ended Nov 16 · 12 battles"}</div>
+                </div>
+                <div class="eg-card" style="--eg-accent: #d67d6b">
+                  <div class="eg-card-k">Imaginarium Theater</div>
+                  <div class="eg-card-v tabular">10 / 10 Acts</div>
+                  <div class="eg-card-bar"><i style="width: 100%"></i></div>
+                  <div class="eg-card-sub">${isCur ? "Visionary · 10 Stellas" : "Previous · 10 Stellas"}</div>
+                </div>
+                <div class="eg-card" style="--eg-accent: var(--violet)">
+                  <div class="eg-card-k">Stygian Onslaught</div>
+                  <div class="eg-card-v tabular">Fearless Clear</div>
+                  <div class="eg-card-bar"><i style="width: 100%"></i></div>
+                  <div class="eg-card-sub">${isCur ? "Current cycle cleared" : "Previous cycle archived"}</div>
+                </div>
+              </div>
+              <div class="prof-foot">
+                <span>Toggle <strong>Current / Previous</strong> cycles with instant NumberFlow transitions</span>
+                <span>HoYoLAB live sync</span>
+              </div>`
+        }
+      </div>`;
+      if (sub === "summary") ledgerToWire = ledger;
+    } else if (g === "hsr") {
+      const units = [
+        {
+          name: "Acheron",
+          role: "Lightning · Nihility",
+          color: "#ab8fd6",
+          headline: "Along the Passing Shore S1 · Pioneer Diver (4pc) + Izumo (2pc)",
+          pips: { filled: 2, total: 6, label: "E2" },
+          stats: [
+            { k: "Crit Rate", v: "74.8%" },
+            { k: "Crit DMG", v: "228.5%" },
+            { k: "ATK", v: "4,120" },
+            { k: "SPD", v: "105" },
+          ],
+          slots: [
+            { k: "Head · Pioneer", v: "HP 705", sub: "CR 8.7% · CD 18.1% · ATK 8.2%" },
+            { k: "Hands · Pioneer", v: "ATK 352", sub: "CR 9.0% · CD 17.4% · SPD 2" },
+            { k: "Body · Pioneer", v: "Crit DMG 64.8%", sub: "CR 11.6% · ATK 11.2% · SPD 4" },
+            { k: "Feet · Pioneer", v: "ATK 43.2%", sub: "CR 8.4% · CD 19.4% · BE 5.8%" },
+            { k: "Sphere · Izumo", v: "Lightning 38.8%", sub: "CR 6.1% · CD 22.6% · ATK 7.7%" },
+            { k: "Rope · Izumo", v: "ATK 43.2%", sub: "CR 8.7% · CD 17.4% · EHR 4.3%" },
+          ],
+        },
+        {
+          name: "Castorice",
+          role: "Quantum · Remembrance",
+          color: "#818cd6",
+          headline: "Make Farewells More Beautiful S1 · Poet of Mourning Collapse (4pc)",
+          pips: { filled: 1, total: 6, label: "E1" },
+          stats: [
+            { k: "Max HP", v: "9,140" },
+            { k: "Crit Rate", v: "62.4%" },
+            { k: "Crit DMG", v: "214.0%" },
+            { k: "SPD", v: "92" },
+          ],
+          slots: [
+            { k: "Head · Poet", v: "HP 705", sub: "CR 8.4% · CD 19.4% · HP 8.6%" },
+            { k: "Hands · Poet", v: "ATK 352", sub: "CR 9.3% · CD 18.7% · HP 11.2%" },
+            { k: "Body · Poet", v: "Crit DMG 64.8%", sub: "CR 10.3% · HP 12.1%" },
+            { k: "Feet · Poet", v: "HP 43.2%", sub: "CR 6.4% · CD 23.3% · Res 4.3%" },
+            { k: "Sphere · Bone", v: "Quantum 38.8%", sub: "CR 8.1% · CD 18.1% · HP 7.7%" },
+            { k: "Rope · Bone", v: "HP 43.2%", sub: "CR 9.0% · CD 16.8% · DEF 4.8%" },
+          ],
+        },
+        {
+          name: "Sunday",
+          role: "Imaginary · Harmony",
+          color: "#d6be6a",
+          headline: "A Grounded Ascent S1 · Sacerdos' Relived Ordeal (4pc) + Lushaka",
+          pips: { filled: 0, total: 6, label: "E0" },
+          stats: [
+            { k: "SPD", v: "134.2" },
+            { k: "Crit DMG", v: "218.4%" },
+            { k: "Effect RES", v: "44.8%" },
+            { k: "ERR", v: "124.4%" },
+          ],
+          slots: [
+            { k: "Head · Sacerdos", v: "HP 705", sub: "CD 18.1% · SPD 6 · Res 7.7%" },
+            { k: "Hands · Sacerdos", v: "ATK 352", sub: "CD 22.0% · SPD 4 · HP 8.2%" },
+            { k: "Body · Sacerdos", v: "Crit DMG 64.8%", sub: "SPD 7 · Res 11.6% · DEF 8.6%" },
+            { k: "Feet · Sacerdos", v: "SPD 25", sub: "CD 17.4% · Res 10.8% · HP 7.3%" },
+            { k: "Sphere · Lushaka", v: "HP 43.2%", sub: "CD 18.7% · SPD 4 · Res 7.3%" },
+            { k: "Rope · Lushaka", v: "ERR 19.4%", sub: "CD 16.2% · SPD 4 · DEF 5.4%" },
+          ],
+        },
+      ];
+      const ledger = {
+        total: 14680,
+        currency: "Stellar Jade",
+        pulls: 91,
+        month: "November",
+        mom: "+18%",
+        secondary: "8.4M Credits",
+        segments: [
+          { label: "Events", amount: 4700, shortAmt: "4.7K", pct: 32, color: "#a696d6" },
+          { label: "Endgame", amount: 3820, shortAmt: "3.8K", pct: 26, color: "#d6b46a" },
+          { label: "Daily Training", amount: 3230, shortAmt: "3.2K", pct: 22, color: "#82be90" },
+          { label: "SU / DU & Other", amount: 2930, shortAmt: "2.9K", pct: 20, color: "#78a9c4" },
+        ],
+      };
+      const isCur = hoyoCycleMode === "current";
+      const unit = units[sIdx] || units[0];
+      const rightBtn =
+        sub === "endgame"
+          ? `<button type="button" class="prof-pill-btn" id="prof-hoyo-cycle-btn" aria-pressed="${!isCur}"><span class="prof-pill-dot" aria-hidden="true"></span><span>${isCur ? "Current cycle" : "Previous cycle"}</span></button>`
+          : "";
+
+      html = `<div class="profile-panel-inner" style="--prof-accent: var(--violet)">
+        ${renderNamecardHeader({
+          accent: "var(--violet)",
+          banner: "./assets/banner-hsr.jpg",
+          bannerPos: "50% 40%",
+          avatar: "./assets/icon-hsr.jpg",
+          avatarCircle: true,
+          name: "Trailblazer",
+          badge: "TL 70",
+          uid: "800000042",
+          meta: "HoYoLAB · Asia",
+          metrics: [
+            { k: "Active", v: "624d" },
+            { k: "Achieve", v: "918" },
+            { k: "Units", v: "58" },
+            { k: "MoC", v: "36 / 36★", color: "var(--violet)" },
+          ],
+        })}
+        ${renderSubTabsHtml(
+          [
+            { id: "summary", label: "Summary" },
+            { id: "studio", label: "Build Studio" },
+            { id: "endgame", label: "Endgame" },
+          ],
+          sub,
+          rightBtn
+        )}
+        ${
+          sub === "summary"
+            ? `${renderSpotlightSection({
+                kicker: "Live Character Spotlight",
+                banner: "./assets/banner-hsr.jpg",
+                bannerPos: "50% 38%",
+                accent: "var(--violet)",
+                units,
+                selectedIdx: sIdx,
+                studioTabId: "studio",
+              })}${renderLedLedgerHtml(ledger)}`
+            : sub === "studio"
+            ? `<div class="prof-studio">
+                <div class="prof-studio-hero">
+                  <div class="prof-studio-bg" aria-hidden="true"><img src="./assets/banner-hsr.jpg" alt="" style="object-position: 50% 38%" /></div>
+                  <div class="prof-studio-head">
+                    <div>
+                      <div class="prof-studio-title">${unit.name} · Relic &amp; Light Cone Studio</div>
+                      <div class="prof-studio-sub">${unit.headline}</div>
+                    </div>
+                    ${renderPipsHtml(unit.pips.filled, unit.pips.total, unit.color, unit.pips.label)}
+                  </div>
+                </div>
+                <div class="prof-studio-grid prof-studio-grid--3 tabular">
+                  ${unit.slots
+                    .map(
+                      (sl) => `<div class="prof-studio-slot">
+                        <div class="prof-studio-slot-k"><span>${sl.k}</span></div>
+                        <div class="prof-studio-slot-v">${sl.v}</div>
+                        <div class="prof-studio-slot-sub">${sl.sub}</div>
+                      </div>`
+                    )
+                    .join("")}
+                </div>
+                <div class="prof-selector" role="listbox" aria-label="Switch Build Studio character">
+                  ${units
+                    .map(
+                      (u, idx) => `<button type="button" class="prof-sel-chip ${idx === sIdx ? "is-active" : ""}" style="--chip-accent: ${u.color}" data-spot-select="${idx}" role="option" aria-selected="${idx === sIdx}"><span class="prof-sel-dot" aria-hidden="true"></span><span>${u.name}</span></button>`
+                    )
+                    .join("")}
+                </div>
+              </div>`
+            : `<div class="eg-cards eg-cards--3">
+                <div class="eg-card" style="--eg-accent: var(--violet)">
+                  <div class="eg-card-k">Memory of Chaos</div>
+                  <div class="eg-card-v tabular">36 / 36★</div>
+                  <div class="eg-card-bar"><i style="width: 100%"></i></div>
+                  <div class="eg-card-sub">${isCur ? "4 cycles · Resets in 11d" : "Previous · 5 cycles"}</div>
+                </div>
+                <div class="eg-card" style="--eg-accent: #74bfa9">
+                  <div class="eg-card-k">Pure Fiction</div>
+                  <div class="eg-card-v tabular">12 / 12★</div>
+                  <div class="eg-card-bar"><i style="width: 100%"></i></div>
+                  <div class="eg-card-sub">${isCur ? "76,400 pts · Full clear" : "Previous · 74,200 pts"}</div>
+                </div>
+                <div class="eg-card" style="--eg-accent: var(--gold)">
+                  <div class="eg-card-k">Apocalyptic Shadow</div>
+                  <div class="eg-card-v tabular">12 / 12★</div>
+                  <div class="eg-card-bar"><i style="width: 100%"></i></div>
+                  <div class="eg-card-sub">${isCur ? "7,310 pts · Full clear" : "Previous · 7,190 pts"}</div>
+                </div>
+              </div>
+              <div class="prof-foot">
+                <span>Divergent Universe Synchronicity <strong>Lv. 80</strong></span>
+                <span>HoYoLAB live sync</span>
+              </div>`
+        }
+      </div>`;
+      if (sub === "summary") ledgerToWire = ledger;
+    } else if (g === "zzz") {
+      const units = [
+        {
+          name: "Hoshimi Miyabi",
+          shortName: "Miyabi",
+          role: "Frost (Void Hunter) · Anomaly",
+          color: "#8be6f8",
+          headline: "Hailstorm Shrine W5 · Branch & Blade Song (4pc) + Woodpecker (2pc)",
+          pips: { filled: 2, total: 6, label: "M2" },
+          stats: [
+            { k: "Crit Rate", v: "82.6%" },
+            { k: "Crit DMG", v: "168.4%" },
+            { k: "ATK", v: "3,142" },
+            { k: "Proficiency", v: "268" },
+          ],
+          slots: [
+            { k: "Disc [1] · Branch", v: "HP 2,200", sub: "CR +7.2% · CD +14.4% · ATK +6%" },
+            { k: "Disc [2] · Branch", v: "ATK 316", sub: "CR +9.6% · CD +9.6% · AP +18" },
+            { k: "Disc [3] · Woodpecker", v: "DEF 184", sub: "CR +7.2% · CD +19.2% · ATK +3%" },
+            { k: "Disc [4] · Branch", v: "Crit DMG 48%", sub: "CR +9.6% · ATK +9% · AP +9" },
+            { k: "Disc [5] · Woodpecker", v: "Ice DMG 30%", sub: "CR +7.2% · CD +14.4% · PEN +9" },
+            { k: "Disc [6] · Branch", v: "ATK 30%", sub: "CR +4.8% · CD +19.2% · AP +18" },
+          ],
+        },
+        {
+          name: "Yixuan",
+          shortName: "Yixuan",
+          role: "Auric Ink · Rupture",
+          color: "#e8b858",
+          headline: "Qingming Birdcage · Yunkui Tales (4pc) + Branch & Blade (2pc)",
+          pips: { filled: 1, total: 6, label: "M1" },
+          stats: [
+            { k: "Sheer Force", v: "2,680" },
+            { k: "Crit Rate", v: "76.2%" },
+            { k: "Crit DMG", v: "184.0%" },
+            { k: "Max HP", v: "18,920" },
+          ],
+          slots: [
+            { k: "Disc [1] · Yunkui", v: "HP 2,200", sub: "CR +7.2% · CD +14.4% · HP +6%" },
+            { k: "Disc [2] · Yunkui", v: "ATK 316", sub: "CR +9.6% · CD +14.4% · HP +3%" },
+            { k: "Disc [3] · Branch", v: "DEF 184", sub: "CR +7.2% · CD +19.2% · HP +6%" },
+            { k: "Disc [4] · Yunkui", v: "Crit DMG 48%", sub: "CR +9.6% · HP +9% · ATK +3%" },
+            { k: "Disc [5] · Branch", v: "Ether DMG 30%", sub: "CR +7.2% · CD +14.4% · HP +6%" },
+            { k: "Disc [6] · Yunkui", v: "HP 30%", sub: "CR +7.2% · CD +14.4% · ATK +6%" },
+          ],
+        },
+        {
+          name: "Astra Yao",
+          shortName: "Astra Yao",
+          role: "Ether · Support",
+          color: "#bf82c7",
+          headline: "Elegant Vanity · Astral Voice (4pc) + Swing Jazz (2pc)",
+          pips: { filled: 0, total: 6, label: "M0" },
+          stats: [
+            { k: "ATK", v: "3,468" },
+            { k: "Energy Regen", v: "3.14 / s" },
+            { k: "Core Skill", v: "F (Max)" },
+            { k: "Buff Cap", v: "100%" },
+          ],
+          slots: [
+            { k: "Disc [1] · Astral", v: "HP 2,200", sub: "ATK +12% · ATK +38 · AP +9" },
+            { k: "Disc [2] · Astral", v: "ATK 316", sub: "ATK +9% · CR +4.8% · CD +9.6%" },
+            { k: "Disc [3] · Swing", v: "DEF 184", sub: "ATK +12% · ATK +19 · HP +3%" },
+            { k: "Disc [4] · Astral", v: "ATK 30%", sub: "ATK +38 · CR +4.8% · CD +4.8%" },
+            { k: "Disc [5] · Swing", v: "ATK 30%", sub: "ATK +57 · AP +9 · HP +3%" },
+            { k: "Disc [6] · Astral", v: "Energy Regen 60%", sub: "ATK +9% · ATK +19 · CR +4.8%" },
+          ],
+        },
+      ];
+      const ledger = {
+        total: 13920,
+        currency: "Polychromes",
+        pulls: 87,
+        month: "November",
+        mom: "+11%",
+        secondary: "6.8M Dennies",
+        segments: [
+          { label: "Events", amount: 4450, shortAmt: "4.5K", pct: 32, color: "#e08e52" },
+          { label: "Shiyu & Assault", amount: 3480, shortAmt: "3.5K", pct: 25, color: "#8be6f8" },
+          { label: "Errands & Scratch", amount: 3060, shortAmt: "3.1K", pct: 22, color: "#82be90" },
+          { label: "Hollow Zero", amount: 2930, shortAmt: "2.9K", pct: 21, color: "#bf82c7" },
+        ],
+      };
+      const unit = units[sIdx] || units[0];
+      const zzzSpecialAttrs = [
+        { name: "Frost", color: "#8be6f8" },
+        { name: "Auric Ink", color: "#e8b858" },
+        { name: "Honed Edge", color: "#c6d5e6" },
+        { name: "Lumiflux", color: "#f08cc4" },
+        { name: "Genesis Flare", color: "#ff7a45" },
+        { name: "Wind", color: "#6ad1b3" },
+      ];
+
+      html = `<div class="profile-panel-inner" style="--prof-accent: var(--zzz-accent)">
+        ${renderNamecardHeader({
+          accent: "var(--zzz-accent)",
+          banner: "./assets/banner-zzz.jpg",
+          bannerPos: "55% 22%",
+          avatar: "./assets/icon-zzz.jpg",
+          avatarCircle: true,
+          name: "Proxy",
+          badge: "IK 60",
+          uid: "130000009",
+          meta: "HoYoLAB · Asia",
+          metrics: [
+            { k: "Active", v: "340d" },
+            { k: "Agents", v: "38" },
+            { k: "Shiyu", v: "7 / 7 S", color: "var(--zzz-accent)" },
+            { k: "Assault", v: "9 / 9★", color: "#8be6f8" },
+          ],
+        })}
+        ${renderSubTabsHtml(
+          [
+            { id: "summary", label: "Summary" },
+            { id: "studio", label: "Wide Build Studio" },
+            { id: "endgame", label: "Endgame" },
+          ],
+          sub
+        )}
+        ${
+          sub === "summary"
+            ? `${renderSpotlightSection({
+                kicker: "Live Agent Spotlight",
+                banner: "./assets/banner-zzz.jpg",
+                bannerPos: "55% 20%",
+                accent: "var(--zzz-accent)",
+                units,
+                selectedIdx: sIdx,
+                studioTabId: "studio",
+                studioBtnLabel: "Open Wide Studio",
+              })}${renderLedLedgerHtml(ledger)}`
+            : sub === "studio"
+            ? `<div class="prof-studio prof-studio--wide">
+                <div class="prof-studio-hero">
+                  <div class="prof-studio-bg" aria-hidden="true"><img src="./assets/banner-zzz.jpg" alt="" style="object-position: 55% 22%" /></div>
+                  <div class="prof-studio-head">
+                    <div>
+                      <div class="prof-studio-title">${unit.name} · Wide Build Studio</div>
+                      <div class="prof-studio-sub">${unit.headline}</div>
+                    </div>
+                    ${renderPipsHtml(unit.pips.filled, unit.pips.total, unit.color, unit.pips.label)}
+                  </div>
+                </div>
+                <div class="zzz-attr-strip" aria-label="ZZZ special attributes and Wind palette">
+                  ${zzzSpecialAttrs.map((a) => `<span class="zzz-attr-chip" style="--attr-color: ${a.color}"><i></i>${a.name}</span>`).join("")}
+                </div>
+                <div class="prof-studio-grid prof-studio-grid--3 tabular">
+                  ${unit.slots
+                    .map(
+                      (sl) => `<div class="prof-studio-slot">
+                        <div class="prof-studio-slot-k"><span>${sl.k}</span></div>
+                        <div class="prof-studio-slot-v">${sl.v}</div>
+                        <div class="prof-studio-slot-sub">${sl.sub}</div>
+                      </div>`
+                    )
+                    .join("")}
+                </div>
+                <div class="prof-selector" role="listbox" aria-label="Switch Wide Build Studio agent">
+                  ${units
+                    .map(
+                      (u, idx) => `<button type="button" class="prof-sel-chip ${idx === sIdx ? "is-active" : ""}" style="--chip-accent: ${u.color}" data-spot-select="${idx}" role="option" aria-selected="${idx === sIdx}"><span class="prof-sel-dot" aria-hidden="true"></span><span>${u.shortName}</span></button>`
+                    )
+                    .join("")}
+                </div>
+              </div>`
+            : `<div class="eg-cards eg-cards--2">
+                <div class="eg-card" style="--eg-accent: var(--zzz-accent)">
+                  <div class="eg-card-k">Shiyu Defense · Critical Node</div>
+                  <div class="eg-card-v tabular">7 / 7 S-Rank</div>
+                  <div class="eg-card-bar"><i style="width: 100%"></i></div>
+                  <div class="eg-card-sub">Fastest clear 1m 42s · Resets in 8d</div>
+                </div>
+                <div class="eg-card" style="--eg-accent: #8be6f8">
+                  <div class="eg-card-k">Deadly Assault</div>
+                  <div class="eg-card-v tabular">9 / 9★ · 142,800 pts</div>
+                  <div class="eg-card-bar"><i style="width: 100%"></i></div>
+                  <div class="eg-card-sub">3 Bosses cleared · Top 2.4%</div>
+                </div>
+              </div>
+              <div class="prof-foot">
+                <span>Supports all <strong>Void Hunter special attributes &amp; Wind</strong> natively</span>
+                <span>HoYoLAB live sync</span>
+              </div>`
+        }
+      </div>`;
+      if (sub === "summary") ledgerToWire = ledger;
+    } else if (g === "wuwa") {
+      const units = [
+        {
+          name: "Carlotta",
+          role: "Glacio · Pistols",
+          color: "#7eb5d6",
+          headline: "The Last Dance R1 · Frosty Resolve (5pc) · 4-3-3-1-1",
+          pips: { filled: 1, total: 6, label: "S1" },
+          stats: [
+            { k: "Crit Rate", v: "76.4%" },
+            { k: "Crit DMG", v: "294.2%" },
+            { k: "ATK", v: "2,284" },
+            { k: "Skill DMG", v: "+46.2%" },
+          ],
+          slots: [
+            { k: "4-Cost · Sentry Construct", v: "Crit Rate 22.0%", sub: "CR 8.1% · CD 18.6% · Skill 9.4%" },
+            { k: "3-Cost · Glacio DMG", v: "Glacio 30.0%", sub: "CR 7.5% · CD 17.4% · ATK 8.6%" },
+            { k: "3-Cost · Glacio DMG", v: "Glacio 30.0%", sub: "CR 6.9% · CD 19.8% · ER 9.2%" },
+            { k: "1-Cost · ATK%", v: "ATK 18.0%", sub: "CR 8.7% · CD 16.2% · Skill 8.6%" },
+            { k: "1-Cost · ATK%", v: "ATK 18.0%", sub: "CR 7.5% · CD 18.6% · ATK 7.9%" },
+            { k: "Forte Skills · Lv. 90", v: "10 / 10 / 10", sub: "Resonance Skill, Forte & Lib Maxed" },
+          ],
+        },
+        {
+          name: "Shorekeeper",
+          role: "Spectro · Rectifier",
+          color: "#6db8ae",
+          headline: "Stellar Symphony R1 · Rejuvenating Glow (5pc)",
+          pips: { filled: 2, total: 6, label: "S2" },
+          stats: [
+            { k: "Energy Regen", v: "252.4%" },
+            { k: "Max HP", v: "39,840" },
+            { k: "Crit DMG", v: "218.0%" },
+            { k: "S2 ATK Buff", v: "+40%" },
+          ],
+          slots: [
+            { k: "4-Cost · Fallacy", v: "Healing 26.4%", sub: "ER 11.6% · HP 9.4% · CD 15.0%" },
+            { k: "3-Cost · Energy Regen", v: "ER 32.0%", sub: "ER 10.0% · HP 8.6% · CD 17.4%" },
+            { k: "3-Cost · Energy Regen", v: "ER 32.0%", sub: "ER 9.2% · HP 10.1% · CD 16.2%" },
+            { k: "1-Cost · HP%", v: "HP 22.8%", sub: "ER 10.8% · CD 18.6% · HP 420" },
+            { k: "1-Cost · HP%", v: "HP 22.8%", sub: "ER 9.2% · CD 15.0% · HP 390" },
+            { k: "Forte Skills · Lv. 90", v: "6 / 10 / 10", sub: "Stellarealm Crit & S2 ATK active" },
+          ],
+        },
+      ];
+      const unit = units[sIdx] || units[0];
+      html = `<div class="profile-panel-inner" style="--prof-accent: var(--wuwa-accent)">
+        ${renderNamecardHeader({
+          accent: "var(--wuwa-accent)",
+          banner: "./assets/banner-wuwa.jpg",
+          bannerPos: "50% 24%",
+          avatar: "./assets/icon-wuwa.jpg",
+          avatarCircle: true,
+          name: "Rover",
+          badge: "Union 80 · SOL3 8",
+          uid: "500000001",
+          meta: "Kuro Pass · Global PC",
+          metrics: [
+            { k: "Waveplates", v: "186 / 240", color: "var(--wuwa-accent)" },
+            { k: "Solvent", v: "+120 / 480" },
+            { k: "Activity", v: "100 / 100" },
+            { k: "Convene", v: "58 / 80", color: "var(--gold)" },
+          ],
+        })}
+        ${renderSubTabsHtml(
+          [
+            { id: "summary", label: "Summary" },
+            { id: "studio", label: "Build Studio" },
+            { id: "world", label: "World & BP" },
+          ],
+          sub
+        )}
+        ${
+          sub === "summary"
+            ? `${renderSpotlightSection({
+                kicker: "Live Resonator Spotlight",
+                banner: "./assets/banner-wuwa.jpg",
+                bannerPos: "50% 26%",
+                accent: "var(--wuwa-accent)",
+                units,
+                selectedIdx: sIdx,
+                studioTabId: "studio",
+              })}
+              <div class="eg-cards eg-cards--2">
+                <div class="eg-card" style="--eg-accent: var(--wuwa-accent)">
+                  <div class="eg-card-k">Waveplates &amp; Crystal Solvent</div>
+                  <div class="eg-card-v tabular">186 / 240</div>
+                  <div class="eg-card-bar"><i style="width: 78%"></i></div>
+                  <div class="eg-card-sub">+120 Crystal Solvent · Full in 5h 24m</div>
+                </div>
+                <div class="eg-card" style="--eg-accent: var(--gold)">
+                  <div class="eg-card-k">Local Convene pity</div>
+                  <div class="eg-card-v tabular">58 / 80 · Soft at 66</div>
+                  <div class="eg-card-bar"><i style="width: 73%"></i></div>
+                  <div class="eg-card-sub">Read from local history · Zero uploads</div>
+                </div>
+              </div>`
+            : sub === "studio"
+            ? `<div class="prof-studio">
+                <div class="prof-studio-hero">
+                  <div class="prof-studio-bg" aria-hidden="true"><img src="./assets/banner-wuwa.jpg" alt="" style="object-position: 50% 24%" /></div>
+                  <div class="prof-studio-head">
+                    <div>
+                      <div class="prof-studio-title">${unit.name} · Echo &amp; Weapon Studio</div>
+                      <div class="prof-studio-sub">${unit.headline}</div>
+                    </div>
+                    ${renderPipsHtml(unit.pips.filled, unit.pips.total, unit.color, unit.pips.label)}
+                  </div>
+                </div>
+                <div class="prof-studio-grid prof-studio-grid--3 tabular">
+                  ${unit.slots
+                    .map(
+                      (sl) => `<div class="prof-studio-slot">
+                        <div class="prof-studio-slot-k"><span>${sl.k}</span></div>
+                        <div class="prof-studio-slot-v">${sl.v}</div>
+                        <div class="prof-studio-slot-sub">${sl.sub}</div>
+                      </div>`
+                    )
+                    .join("")}
+                </div>
+                <div class="prof-selector" role="listbox" aria-label="Switch Resonator">
+                  ${units
+                    .map(
+                      (u, idx) => `<button type="button" class="prof-sel-chip ${idx === sIdx ? "is-active" : ""}" style="--chip-accent: ${u.color}" data-spot-select="${idx}" role="option" aria-selected="${idx === sIdx}"><span class="prof-sel-dot" aria-hidden="true"></span><span>${u.name}</span></button>`
+                    )
+                    .join("")}
+                </div>
+              </div>`
+            : `<div class="prof-list">
+                <div class="prof-row">
+                  <div class="prof-row-main">
+                    <div class="prof-row-title"><span>Pioneer Podcast &amp; Weekly Bosses</span></div>
+                    <div class="prof-row-sub">BP Lv. 58 · Weekly Challenges 3 / 3 cleared</div>
+                  </div>
+                  <div class="prof-row-right tabular"><span class="prof-row-val" style="color: var(--sage)">Done</span></div>
+                </div>
+                <div class="prof-row">
+                  <div class="prof-row-main">
+                    <div class="prof-row-title"><span>Exploration, Motorbike &amp; Melody Box</span></div>
+                    <div class="prof-row-sub">Live Kuro Pass progress · Strictly launcher-only</div>
+                  </div>
+                  <div class="prof-row-right tabular"><span class="prof-row-val">Synced</span></div>
+                </div>
+              </div>`
+        }
+      </div>`;
+    } else if (g === "fgo") {
+      const lineup =
+        fgoDeckMode === "normal"
+          ? [
+              { cls: "All", name: "Koyanskaya (Light)", card: "Buster", color: "#d67d6b", np: "NP2", lv: "Lv. 90", ce: "Chaldea Teatime", skills: "10 / 10 / 10", append: "0 / 10 / 0", cc: "Crimson Spear · Da Vinci" },
+              { cls: "Saber", name: "Muramasa", card: "Arts", color: "#6fa6d6", np: "NP3", lv: "Lv. 100", ce: "Black Grail (MLB)", skills: "10 / 10 / 10", append: "10 / 10 / 0", cc: "Art of Death · Magus" },
+              { cls: "Archer", name: "Gilgamesh", card: "Buster", color: "#d67d6b", np: "NP2", lv: "Lv. 100", ce: "Cranking (MLB)", skills: "10 / 10 / 10", append: "0 / 10 / 0", cc: "Babylonia · White Vessel" },
+              { cls: "Lancer", name: "Melusine", card: "Buster", color: "#d67d6b", np: "NP3", lv: "Lv. 110", ce: "Black Grail (MLB)", skills: "10 / 10 / 10", append: "10 / 10 / 0", cc: "Dragon Slayer · Fairy" },
+              { cls: "Rider", name: "Habetrot", card: "Arts", color: "#6fa6d6", np: "NP5", lv: "Lv. 90", ce: "Bella Lisa (MLB)", skills: "10 / 10 / 10", append: "0 / 10 / 0", cc: "Bride's Blessing" },
+              { cls: "Caster", name: "Altria Caster", card: "Arts", color: "#6fa6d6", np: "NP2", lv: "Lv. 100", ce: "Chaldea Teatime", skills: "10 / 10 / 10", append: "0 / 10 / 0", cc: "Lady of Avalon · Star" },
+              { cls: "Assassin", name: "Kama", card: "Quick", color: "#74bfa9", np: "NP2", lv: "Lv. 100", ce: "Traces of Christmases", skills: "10 / 10 / 10", append: "0 / 10 / 0", cc: "Lover's Arrow" },
+              { cls: "Berserker", name: "Morgan", card: "Buster", color: "#d67d6b", np: "NP3", lv: "Lv. 120", ce: "Kaleidoscope (MLB)", skills: "10 / 10 / 10", append: "10 / 10 / 10", cc: "Queen's Crown · Seal" },
+              { cls: "Extra", name: "Oberon", card: "Buster", color: "#a696d6", np: "NP2", lv: "Lv. 90", ce: "Chaldea Lunchtime", skills: "10 / 10 / 10", append: "0 / 10 / 0", cc: "Blanca · Midsummer" },
+            ]
+          : [
+              { cls: "All", name: "Arcueid", card: "Buster", color: "#d6b46a", np: "NP3", lv: "Lv. 110", ce: "Event Bonus (MLB)", skills: "10 / 10 / 10", append: "0 / 10 / 0", cc: "Millennium Castle" },
+              { cls: "Saber", name: "Ibuki-Douji", card: "Buster", color: "#d67d6b", np: "NP2", lv: "Lv. 100", ce: "Event Drop +2", skills: "10 / 10 / 10", append: "0 / 10 / 0", cc: "Divine Blade" },
+              { cls: "Archer", name: "Space Ishtar", card: "Arts", color: "#6fa6d6", np: "NP3", lv: "Lv. 100", ce: "Event Drop +2", skills: "10 / 10 / 10", append: "0 / 10 / 0", cc: "Ashtart" },
+              { cls: "Lancer", name: "Percival", card: "Arts", color: "#6fa6d6", np: "NP5", lv: "Lv. 90", ce: "Event Drop +1", skills: "10 / 10 / 10", append: "0 / 10 / 0", cc: "Holy Lance" },
+              { cls: "Rider", name: "Taigong Wang", card: "Quick", color: "#74bfa9", np: "NP2", lv: "Lv. 90", ce: "Event Drop +2", skills: "10 / 10 / 10", append: "0 / 10 / 0", cc: "Tactics Scroll" },
+              { cls: "Caster", name: "Altria Caster", card: "Arts", color: "#6fa6d6", np: "NP2", lv: "Lv. 100", ce: "Event Bond +20%", skills: "10 / 10 / 10", append: "0 / 10 / 0", cc: "Lady of Avalon" },
+              { cls: "Assassin", name: "Koyanskaya (Light)", card: "Buster", color: "#d67d6b", np: "NP2", lv: "Lv. 90", ce: "Event Drop +2", skills: "10 / 10 / 10", append: "0 / 10 / 0", cc: "Crimson Spear" },
+              { cls: "Berserker", name: "Arjuna (Alter)", card: "Buster", color: "#d67d6b", np: "NP2", lv: "Lv. 100", ce: "Event Damage +200%", skills: "10 / 10 / 10", append: "0 / 10 / 0", cc: "Pashupata" },
+              { cls: "Extra", name: "Skadi (Ruler)", card: "Quick", color: "#74bfa9", np: "NP1", lv: "Lv. 90", ce: "Event Bond +20%", skills: "10 / 10 / 10", append: "0 / 9 / 0", cc: "Rune of Ice" },
+            ];
+      const fgoIdx = Math.min(sIdx, lineup.length - 1);
+      const svt = lineup[fgoIdx] || lineup[5];
+      const deckBtn =
+        sub === "lineup"
+          ? `<button type="button" class="prof-pill-btn" id="prof-fgo-deck-btn" aria-pressed="${fgoDeckMode === "event"}"><span class="prof-pill-dot" aria-hidden="true"></span><span>${fgoDeckMode === "normal" ? "Normal deck" : "Event deck"}</span></button>`
+          : "";
+
+      html = `<div class="profile-panel-inner" style="--prof-accent: var(--fgo-accent)">
+        ${renderNamecardHeader({
+          accent: "var(--fgo-accent)",
+          banner: "./assets/banner-fgo.jpg",
+          bannerPos: "50% 42%",
+          avatar: "./assets/icon-fgo.jpg",
+          name: "Chaldea Master",
+          badge: "Lv. 160 · Alpha",
+          uid: "412,889,301",
+          uidPrefix: "FC",
+          meta: "Rayshift + Atlas · NA",
+          metrics: [
+            { k: "Slots", v: "9 / 9", color: "var(--fgo-accent)" },
+            { k: "Decks", v: "3 Normal · 3 Ev" },
+            { k: "Index", v: "410+ Svts" },
+            { k: "Regions", v: "NA / JP / CN" },
+          ],
+        })}
+        ${renderSubTabsHtml(
+          [
+            { id: "lineup", label: "9-Slot Lineup" },
+            { id: "studio", label: "Saint Graph Studio" },
+            { id: "events", label: "MaaFgo & Events" },
+          ],
+          sub,
+          deckBtn
+        )}
+        ${
+          sub === "lineup"
+            ? `<div class="fgo-support-grid" role="listbox" aria-label="FGO 9-slot Support Lineup">
+                ${lineup
+                  .map(
+                    (s, idx) => `<button type="button" class="fgo-slot-btn ${idx === fgoIdx ? "is-active" : ""}" style="--slot-accent: ${s.color}" data-spot-select="${idx}" role="option" aria-selected="${idx === fgoIdx}">
+                      <div class="fgo-slot-cls"><span>${s.cls}</span><span class="tabular" style="color: ${s.color}">${s.np}</span></div>
+                      <div class="fgo-slot-name">${s.name}</div>
+                      <div class="fgo-slot-ce">${s.ce}</div>
+                    </button>`
+                  )
+                  .join("")}
+              </div>
+              <div class="prof-foot">
+                <span>Selected: <strong>${svt.name}</strong> (${svt.cls} · ${svt.skills})</span>
+                <button type="button" class="btn-soft" data-open-studio="studio">Inspect Saint Graph</button>
+              </div>`
+            : sub === "studio"
+            ? `<div class="prof-studio">
+                <div class="prof-studio-hero">
+                  <div class="prof-studio-bg" aria-hidden="true"><img src="./assets/banner-fgo.jpg" alt="" style="object-position: 50% 38%" /></div>
+                  <div class="prof-studio-head">
+                    <div>
+                      <div class="prof-studio-title">${svt.name} · Saint Graph Studio</div>
+                      <div class="prof-studio-sub">${svt.cls} · ${svt.lv} · ${svt.card} Noble Phantasm (${svt.np})</div>
+                    </div>
+                    <span class="dossier-badge tabular" style="color: ${svt.color}; background: color-mix(in srgb, ${svt.color} 15%, transparent)">${svt.card} · ${svt.np}</span>
+                  </div>
+                </div>
+                <div class="prof-studio-grid tabular">
+                  <div class="prof-studio-slot">
+                    <div class="prof-studio-slot-k"><span>Active Skills</span><span>Maxed</span></div>
+                    <div class="prof-studio-slot-v">${svt.skills}</div>
+                    <div class="prof-studio-slot-sub">Synced from Rayshift Support List</div>
+                  </div>
+                  <div class="prof-studio-slot">
+                    <div class="prof-studio-slot-k"><span>Append Skills</span><span>Mana Loading</span></div>
+                    <div class="prof-studio-slot-v">${svt.append}</div>
+                    <div class="prof-studio-slot-sub">Extra Attack · Mana Loading · Class</div>
+                  </div>
+                  <div class="prof-studio-slot">
+                    <div class="prof-studio-slot-k"><span>Craft Essence</span><span>Equipped</span></div>
+                    <div class="prof-studio-slot-v">${svt.ce}</div>
+                    <div class="prof-studio-slot-sub">Resolved via Atlas Academy DB</div>
+                  </div>
+                  <div class="prof-studio-slot">
+                    <div class="prof-studio-slot-k"><span>Command Codes</span><span>Engraved</span></div>
+                    <div class="prof-studio-slot-v">${svt.cc}</div>
+                    <div class="prof-studio-slot-sub">Full Saint Graph &amp; Ascension stage</div>
+                  </div>
+                </div>
+              </div>`
+            : `<div class="eg-cards eg-cards--2">
+                <div class="eg-card" style="--eg-accent: var(--fgo-accent)">
+                  <div class="eg-card-k">MaaFgo Battle Skill Maker</div>
+                  <div class="eg-card-v">3-Turn Wave Planner</div>
+                  <div class="eg-card-bar"><i style="width: 100%"></i></div>
+                  <div class="eg-card-sub">Visual skills, NP chains &amp; Mystic Code</div>
+                </div>
+                <div class="eg-card" style="--eg-accent: var(--gold)">
+                  <div class="eg-card-k">Events &amp; Master Missions</div>
+                  <div class="eg-card-v tabular">7 / 7 Weekly</div>
+                  <div class="eg-card-bar"><i style="width: 100%"></i></div>
+                  <div class="eg-card-sub">Live event &amp; weekly reset countdowns</div>
+                </div>
+              </div>`
+        }
+      </div>`;
+    } else if (g === "arknights") {
+      const units = [
+        {
+          name: "Wis'adel",
+          role: "Assistant · 6★ Sniper",
+          color: "#d69b62",
+          badge: "E2 Lv. 90",
+          headline: "S3 Explosive Dawn M3 · Module Δ Lv. 3 · Potential 3",
+          stats: [
+            { k: "Elite", v: "E2 Lv. 90" },
+            { k: "Mastery", v: "S2 M3 · S3 M3" },
+            { k: "Module", v: "Stage 3" },
+            { k: "Trust", v: "200%" },
+          ],
+          slots: [
+            { k: "Skill 3 · Equipped", v: "Explosive Dawn (M3)", sub: "SP 50 · Massive splash burst + Revenant" },
+            { k: "Module · Equipped", v: "Ancestral Relic Δ (Lv. 3)", sub: "ATK +105 · Fling splash DMG upgraded" },
+            { k: "Outfit · Active", v: "E2 Promotion Art", sub: "Click cropped portrait for Full-Art Lightbox" },
+            { k: "RIIC Specialty", v: "Training Room +60%", sub: "Sniper Mastery speed up" },
+          ],
+        },
+        {
+          name: "Logos",
+          role: "Support · 6★ Caster",
+          color: "#ab8fd6",
+          badge: "E2 Lv. 90",
+          headline: "S1 & S3 M3 · Module Δ Lv. 3 · Potential 2",
+          stats: [
+            { k: "Elite", v: "E2 Lv. 90" },
+            { k: "Mastery", v: "S1 M3 · S3 M3" },
+            { k: "Module", v: "Stage 3" },
+            { k: "Trust", v: "200%" },
+          ],
+          slots: [
+            { k: "Skill 3 · Equipped", v: "Extending Incantation (M3)", sub: "Multi-target Arts + Necrosis burst" },
+            { k: "Module · Equipped", v: "Banshee Bone Pen Δ (Lv. 3)", sub: "Elemental Necrosis + RES shred" },
+            { k: "Outfit · Active", v: "E2 Promotion Art", sub: "Click cropped portrait for Full-Art Lightbox" },
+            { k: "RIIC Specialty", v: "Control Center", sub: "Morale preservation & Clue boost" },
+          ],
+        },
+        {
+          name: "Shu",
+          role: "Support · 6★ Defender",
+          color: "#82be90",
+          badge: "E2 Lv. 90",
+          headline: "S3 Transcendence M3 · Module X Lv. 3 · Potential 1",
+          stats: [
+            { k: "Elite", v: "E2 Lv. 90" },
+            { k: "Mastery", v: "S1 M3 · S3 M3" },
+            { k: "Module", v: "Stage 3" },
+            { k: "Trust", v: "200%" },
+          ],
+          slots: [
+            { k: "Skill 3 · Equipped", v: "Greening the Fields (M3)", sub: "Teleport loop + ATK & ASPD aura" },
+            { k: "Module · Equipped", v: "Sown Tiles X (Lv. 3)", sub: "Enhanced healing & Sanctuary field" },
+            { k: "Outfit · Active", v: "E2 Promotion Art", sub: "Click cropped portrait for Full-Art Lightbox" },
+            { k: "RIIC Specialty", v: "Trading Post +35%", sub: "Sui sibling synergy" },
+          ],
+        },
+      ];
+      const unit = units[sIdx] || units[0];
+      lightboxPayload = {
+        title: `${unit.name} · Full Operator Artwork`,
+        subtitle: `${unit.role} · ${unit.headline}`,
+        src: "./assets/banner-arknights.jpg",
+        pos: "50% 24%",
+      };
+
+      html = `<div class="profile-panel-inner" style="--prof-accent: var(--ak-prts)">
+        ${renderNamecardHeader({
+          accent: "var(--ak-prts)",
+          banner: "./assets/banner-arknights.jpg",
+          bannerPos: "50% 24%",
+          avatar: "./assets/icon-arknights.jpg",
+          name: "Doctor",
+          badge: "Lv. 120",
+          uid: "10000001",
+          meta: "SKPort · Global",
+          metrics: [
+            { k: "Operators", v: "248" },
+            { k: "Elite 2", v: "94", color: "var(--ak-prts)" },
+            { k: "Outfits", v: "68" },
+            { k: "Depot", v: "412 items" },
+          ],
+        })}
+        ${renderSubTabsHtml(
+          [
+            { id: "summary", label: "Summary" },
+            { id: "studio", label: "Artbook Studio" },
+            { id: "base", label: "Recruitment & RIIC" },
+          ],
+          sub
+        )}
+        ${
+          sub === "summary"
+            ? `${renderSpotlightSection({
+                kicker: "Live Assistant Spotlight",
+                banner: "./assets/banner-arknights.jpg",
+                bannerPos: "50% 26%",
+                accent: "var(--ak-prts)",
+                units,
+                selectedIdx: sIdx,
+                studioTabId: "studio",
+                studioBtnLabel: "Open Artbook Studio",
+              })}
+              <div class="prof-foot">
+                <span>Cropped portrait + <strong>Full-Art Lightbox</strong>, resolved skins &amp; searchable Depot</span>
+                <span>SKPort live sync</span>
+              </div>`
+            : sub === "studio"
+            ? `<div class="prof-studio">
+                <div class="ak-studio-split">
+                  <button type="button" class="ak-crop-btn" id="ak-lightbox-trigger" title="Open Full-Art Lightbox">
+                    <img src="./assets/banner-arknights.jpg" alt="${unit.name} cropped portrait" />
+                    <span class="ak-crop-badge">View full art</span>
+                  </button>
+                  <div class="prof-studio-grid tabular" style="border-bottom: 0">
+                    ${unit.slots
+                      .map(
+                        (sl) => `<div class="prof-studio-slot">
+                          <div class="prof-studio-slot-k"><span>${sl.k}</span></div>
+                          <div class="prof-studio-slot-v">${sl.v}</div>
+                          <div class="prof-studio-slot-sub">${sl.sub}</div>
+                        </div>`
+                      )
+                      .join("")}
+                  </div>
+                </div>
+                <div class="prof-selector" role="listbox" aria-label="Switch Operator">
+                  ${units
+                    .map(
+                      (u, idx) => `<button type="button" class="prof-sel-chip ${idx === sIdx ? "is-active" : ""}" style="--chip-accent: ${u.color}" data-spot-select="${idx}" role="option" aria-selected="${idx === sIdx}"><span class="prof-sel-dot" aria-hidden="true"></span><span>${u.name}</span></button>`
+                    )
+                    .join("")}
+                </div>
+              </div>`
+            : `<div class="prof-recruit-grid" aria-label="4-slot Public Recruitment timers">
+                <div class="prof-recruit-slot is-top-slot">
+                  <div class="prof-recruit-top"><span class="prof-recruit-slot-id">Slot 1</span><span class="prof-recruit-time tabular">4h 12m</span></div>
+                  <div class="prof-tag-chips"><span class="prof-tag-chip is-top">Top Operator</span><span class="prof-tag-chip">Vanguard</span></div>
+                </div>
+                <div class="prof-recruit-slot is-senior-slot">
+                  <div class="prof-recruit-top"><span class="prof-recruit-slot-id">Slot 2</span><span class="prof-recruit-time tabular">8h 41m</span></div>
+                  <div class="prof-tag-chips"><span class="prof-tag-chip is-senior">Senior Operator</span><span class="prof-tag-chip">Crowd-Control</span></div>
+                </div>
+                <div class="prof-recruit-slot">
+                  <div class="prof-recruit-top"><span class="prof-recruit-slot-id">Slot 3</span><span class="prof-recruit-time tabular">1h 05m</span></div>
+                  <div class="prof-tag-chips"><span class="prof-tag-chip is-rare">Fast-Redeploy</span><span class="prof-tag-chip">Specialist</span></div>
+                </div>
+                <div class="prof-recruit-slot">
+                  <div class="prof-recruit-top"><span class="prof-recruit-slot-id">Slot 4</span><span class="prof-recruit-time is-ready">Ready to hire</span></div>
+                  <div class="prof-tag-chips"><span class="prof-tag-chip is-rare">Robot</span><span class="prof-tag-chip">Healing</span></div>
+                </div>
+              </div>
+              <div class="prof-list">
+                <div class="prof-row">
+                  <div class="prof-row-main">
+                    <div class="prof-row-title"><span>RIIC Base · Drones &amp; Mastery Training</span></div>
+                    <div class="prof-row-sub">Training Room · Wis'adel S3 to M3 (6h 14m) · Dorms rested</div>
+                  </div>
+                  <div class="prof-row-right tabular" style="color: var(--sage)">184 / 200</div>
+                </div>
+              </div>`
+        }
+      </div>`;
+    } else if (g === "nikke") {
+      const isPinned = nikkeSquadMode === "pinned";
+      const units = isPinned
+        ? [
+            {
+              name: "Cinderella",
+              role: "Pilgrim · Burst III · Electric",
+              color: "#b496d6",
+              badge: "118,420 CP",
+              headline: "Glass Princess · 4/4 Overload · Skills 10/10/10 · Bastion Lv. 11",
+              stats: [
+                { k: "Combat Power", v: "118,420" },
+                { k: "Overload", v: "4 / 4 T10" },
+                { k: "Elem DMG", v: "+84.6%" },
+                { k: "ATK", v: "+38.2%" },
+              ],
+              overload: [
+                { slot: "Head", lv: "OL Lv. 5", lines: [{ t: "Elem DMG +23.4%", black: true }, { t: "ATK +11.8%", black: false }, { t: "Max Ammo +68.9%", black: false }] },
+                { slot: "Torso", lv: "OL Lv. 5", lines: [{ t: "Elem DMG +21.1%", black: true }, { t: "Crit Rate +9.2%", black: false }, { t: "ATK +9.7%", black: false }] },
+                { slot: "Arms", lv: "OL Lv. 5", lines: [{ t: "Elem DMG +19.8%", black: false }, { t: "ATK +12.5%", black: true }, { t: "Charge Speed +4.9%", black: false }] },
+                { slot: "Legs", lv: "OL Lv. 5", lines: [{ t: "Elem DMG +20.3%", black: false }, { t: "Max Ammo +60.7%", black: false }, { t: "Crit DMG +16.4%", black: false }] },
+              ],
+            },
+            {
+              name: "Rapi: Red Hood",
+              role: "Elysion · Burst I / III · Fire",
+              color: "#7e97b8",
+              badge: "115,610 CP",
+              headline: "Red Flavor · 4/4 Overload · Skills 10/10/10 · Resilience Lv. 10",
+              stats: [
+                { k: "Combat Power", v: "115,610" },
+                { k: "Overload", v: "4 / 4 T10" },
+                { k: "Elem DMG", v: "+79.2%" },
+                { k: "ATK", v: "+41.5%" },
+              ],
+              overload: [
+                { slot: "Head", lv: "OL Lv. 5", lines: [{ t: "ATK +13.2%", black: true }, { t: "Elem DMG +20.4%", black: false }, { t: "Max Ammo +64.8%", black: false }] },
+                { slot: "Torso", lv: "OL Lv. 5", lines: [{ t: "Elem DMG +22.9%", black: true }, { t: "ATK +10.4%", black: false }, { t: "Crit Rate +7.9%", black: false }] },
+                { slot: "Arms", lv: "OL Lv. 5", lines: [{ t: "ATK +11.8%", black: false }, { t: "Elem DMG +18.3%", black: false }, { t: "Hit Rate +11.1%", black: false }] },
+                { slot: "Legs", lv: "OL Lv. 5", lines: [{ t: "Elem DMG +17.6%", black: false }, { t: "ATK +6.1%", black: false }, { t: "Max Ammo +56.6%", black: false }] },
+              ],
+            },
+            {
+              name: "Crown",
+              role: "Pilgrim · Burst II · Iron",
+              color: "#d6b46a",
+              badge: "112,950 CP",
+              headline: "Naked King · 4/4 Overload · Skills 10/10/10 · Bastion Lv. 11",
+              stats: [
+                { k: "Combat Power", v: "112,950" },
+                { k: "Overload", v: "4 / 4 T10" },
+                { k: "Max Ammo", v: "+192%" },
+                { k: "ATK", v: "+32.4%" },
+              ],
+              overload: [
+                { slot: "Head", lv: "OL Lv. 5", lines: [{ t: "Max Ammo +73.0%", black: true }, { t: "ATK +11.1%", black: false }, { t: "Elem DMG +15.2%", black: false }] },
+                { slot: "Torso", lv: "OL Lv. 5", lines: [{ t: "Max Ammo +64.8%", black: false }, { t: "ATK +10.4%", black: false }, { t: "DEF +9.7%", black: false }] },
+                { slot: "Arms", lv: "OL Lv. 5", lines: [{ t: "Max Ammo +54.2%", black: false }, { t: "ATK +10.9%", black: false }, { t: "Hit Rate +9.2%", black: false }] },
+                { slot: "Legs", lv: "OL Lv. 5", lines: [{ t: "Elem DMG +19.1%", black: false }, { t: "Crit DMG +15.0%", black: false }, { t: "Charge DMG +8.2%", black: false }] },
+              ],
+            },
+          ]
+        : [
+            {
+              name: "Red Hood",
+              role: "Pilgrim · Burst I/II/III · Iron",
+              color: "#e07589",
+              badge: "124,880 CP",
+              headline: "Nonsense Red · 4/4 Overload · Core +7 · Skills 10/10/10",
+              stats: [
+                { k: "Combat Power", v: "124,880" },
+                { k: "Overload", v: "4 / 4 T10" },
+                { k: "Elem DMG", v: "+88.4%" },
+                { k: "ATK", v: "+46.1%" },
+              ],
+              overload: [
+                { slot: "Head", lv: "OL Lv. 5", lines: [{ t: "Elem DMG +24.8%", black: true }, { t: "ATK +13.2%", black: true }, { t: "Charge SPD +5.5%", black: false }] },
+                { slot: "Torso", lv: "OL Lv. 5", lines: [{ t: "Elem DMG +22.1%", black: true }, { t: "ATK +11.8%", black: false }, { t: "Max Ammo +60.7%", black: false }] },
+                { slot: "Arms", lv: "OL Lv. 5", lines: [{ t: "ATK +12.5%", black: true }, { t: "Elem DMG +21.3%", black: false }, { t: "Charge DMG +11.1%", black: false }] },
+                { slot: "Legs", lv: "OL Lv. 5", lines: [{ t: "Elem DMG +20.2%", black: false }, { t: "ATK +8.6%", black: false }, { t: "Charge SPD +4.9%", black: false }] },
+              ],
+            },
+            {
+              name: "Scarlet: Black Shadow",
+              shortName: "Scarlet: BS",
+              role: "Pilgrim · Burst III · Wind",
+              color: "#b496d6",
+              badge: "121,340 CP",
+              headline: "Longing Flower · 4/4 Overload · Skills 10/7/10",
+              stats: [
+                { k: "Combat Power", v: "121,340" },
+                { k: "Overload", v: "4 / 4 T10" },
+                { k: "Elem DMG", v: "+85.2%" },
+                { k: "Charge SPD", v: "+14.4%" },
+              ],
+              overload: [
+                { slot: "Head", lv: "OL Lv. 5", lines: [{ t: "Elem DMG +23.4%", black: true }, { t: "ATK +11.8%", black: false }, { t: "Charge SPD +4.9%", black: false }] },
+                { slot: "Torso", lv: "OL Lv. 5", lines: [{ t: "Elem DMG +21.8%", black: true }, { t: "Max Ammo +68.9%", black: false }, { t: "ATK +9.7%", black: false }] },
+                { slot: "Arms", lv: "OL Lv. 5", lines: [{ t: "Elem DMG +20.4%", black: false }, { t: "Charge SPD +4.9%", black: false }, { t: "ATK +10.4%", black: false }] },
+                { slot: "Legs", lv: "OL Lv. 5", lines: [{ t: "Elem DMG +19.6%", black: false }, { t: "Charge SPD +4.6%", black: false }, { t: "Max Ammo +56.6%", black: false }] },
+              ],
+            },
+          ];
+      const nIdx = Math.min(sIdx, units.length - 1);
+      const unit = units[nIdx] || units[0];
+      const modeBtn = `<button type="button" class="prof-pill-btn" id="prof-nikke-mode-btn" aria-pressed="${!isPinned}"><span class="prof-pill-dot" aria-hidden="true"></span><span>${isPinned ? "Pinned squad" : "Top 5 CP"}</span></button>`;
+
+      html = `<div class="profile-panel-inner" style="--prof-accent: var(--nikke-accent)">
+        ${renderNamecardHeader({
+          accent: "var(--nikke-accent)",
+          banner: "./assets/banner-nikke.jpg",
+          bannerPos: "50% 24%",
+          avatar: "./assets/icon-nikke.jpg",
+          name: "Commander",
+          badge: "Sync Lv. 342",
+          uid: "00000001",
+          meta: `BlaBlaLink · ${isPinned ? "584,920 CP" : "608,440 CP"}`,
+          metrics: [
+            { k: "Gems", v: "42.8K", color: "#cf889f" },
+            { k: "Vouchers", v: "45", color: "var(--gold)" },
+            { k: "Mileage", v: "185", color: "var(--gold)" },
+            { k: "Core Dust", v: "64.2K" },
+          ],
+        })}
+        ${renderSubTabsHtml(
+          [
+            { id: "summary", label: "Summary" },
+            { id: "studio", label: "Build Studio" },
+            { id: "outpost", label: "Outpost & Sim" },
+          ],
+          sub,
+          modeBtn
+        )}
+        ${
+          sub === "summary"
+            ? `${renderSpotlightSection({
+                kicker: isPinned ? "Pinned Squad Spotlight" : "Top 5 CP Spotlight",
+                banner: "./assets/banner-nikke.jpg",
+                bannerPos: "50% 24%",
+                accent: "var(--nikke-accent)",
+                units,
+                selectedIdx: nIdx,
+                studioTabId: "studio",
+                studioBtnLabel: "Open Overload Studio",
+              })}
+              <div class="prof-foot">
+                <span>Full-height standing art + <strong>2x2 Overload Gear matrix</strong> with black-line highlights</span>
+                <span>BlaBlaLink sync</span>
+              </div>`
+            : sub === "studio"
+            ? `<div class="prof-studio">
+                <div class="nikke-studio-split">
+                  <div class="nikke-standing-stage">
+                    <img src="./assets/banner-nikke.jpg" alt="${unit.name} standing art stage" />
+                    <div class="nikke-standing-caption">
+                      <div class="prof-studio-title">${unit.name}</div>
+                      <div class="prof-studio-sub">${unit.role}</div>
+                      <div class="prof-studio-sub tabular" style="color: var(--nikke-accent); font-weight: 600">${unit.badge}</div>
+                    </div>
+                  </div>
+                  <div class="nikke-ol-grid tabular" aria-label="2x2 Overload Gear matrix">
+                    ${unit.overload
+                      .map(
+                        (ol) => `<div class="nikke-ol-card">
+                          <div class="nikke-ol-head"><span>${ol.slot}</span><span class="nikke-ol-tag">${ol.lv}</span></div>
+                          ${ol.lines.map((ln) => `<div class="nikke-ol-line ${ln.black ? "is-blackline" : ""}">${ln.t}</div>`).join("")}
+                        </div>`
+                      )
+                      .join("")}
+                  </div>
+                </div>
+                <div class="prof-selector" role="listbox" aria-label="Switch NIKKE Build Studio">
+                  ${units
+                    .map(
+                      (u, idx) => `<button type="button" class="prof-sel-chip ${idx === nIdx ? "is-active" : ""}" style="--chip-accent: ${u.color}" data-spot-select="${idx}" role="option" aria-selected="${idx === nIdx}"><span class="prof-sel-dot" aria-hidden="true"></span><span>${u.shortName || u.name}</span></button>`
+                    )
+                    .join("")}
+                </div>
+              </div>`
+            : `<div class="eg-cards eg-cards--2">
+                <div class="eg-card" style="--eg-accent: var(--nikke-accent)">
+                  <div class="eg-card-k">Sim Room Overclock</div>
+                  <div class="eg-card-v tabular">Ratio 25</div>
+                  <div class="eg-card-bar"><i style="width: 100%"></i></div>
+                  <div class="eg-card-sub">Outpost Defense Lv. 286 · 14.2M Credits</div>
+                </div>
+                <div class="eg-card" style="--eg-accent: #b496d6">
+                  <div class="eg-card-k">Recycling Rooms</div>
+                  <div class="eg-card-v tabular">All 5 Manufacturers</div>
+                  <div class="eg-card-bar"><i style="width: 92%"></i></div>
+                  <div class="eg-card-sub">Elysion · Missilis · Tetra · Pilgrim · Abnormal</div>
+                </div>
+              </div>`
+        }
+      </div>`;
+    } else if (g === "endfield") {
+      const units = [
+        {
+          name: "Perlica",
+          role: "Field Squad · Caster",
+          color: "#cfc96c",
+          badge: "Lv. 80",
+          headline: "Arc Staff Protocol · Arts Mastery Lv. 9 · Valley IV Vanguard",
+          stats: [
+            { k: "Level", v: "Lv. 80" },
+            { k: "Role", v: "Caster" },
+            { k: "Weapon", v: "Lv. 80" },
+            { k: "Potency", v: "P2" },
+          ],
+          slots: [
+            { k: "Weapon · Signature", v: "Protocol Arc Staff", sub: "Lv. 80 · Electric Arts +24%" },
+            { k: "Gear Set · 3pc", v: "Aether Conductive", sub: "Arts Intensity +18% · Skill Haste" },
+            { k: "Combat Skills", v: "9 / 9 / 8", sub: "Combo Trigger · Chain Lightning" },
+            { k: "Dijiang Assignment", v: "Control Nexus", sub: "Factory efficiency +15%" },
+          ],
+        },
+        {
+          name: "Chen Qianyu",
+          role: "Field Squad · Guard",
+          color: "#d67d6b",
+          badge: "Lv. 80",
+          headline: "Crimson Edge · Physical Break · Lv. 80",
+          stats: [
+            { k: "Level", v: "Lv. 80" },
+            { k: "Role", v: "Guard" },
+            { k: "Weapon", v: "Lv. 80" },
+            { k: "Potency", v: "P3" },
+          ],
+          slots: [
+            { k: "Weapon · Equipped", v: "Redblade Protocol", sub: "Lv. 80 · Stagger DMG +22%" },
+            { k: "Gear Set · 3pc", v: "Frontier Vanguard", sub: "Physical ATK +20% · Crit +12%" },
+            { k: "Combat Skills", v: "9 / 8 / 9", sub: "Rapid Slash · Break Finisher" },
+            { k: "Dijiang Assignment", v: "Control Nexus", sub: "Squad dispatch ready" },
+          ],
+        },
+        {
+          name: "Ember",
+          role: "Field Squad · Defender",
+          color: "#e08e52",
+          badge: "Lv. 80",
+          headline: "Aegis Greatsword · Heat Shield · Lv. 80",
+          stats: [
+            { k: "Level", v: "Lv. 80" },
+            { k: "Role", v: "Defender" },
+            { k: "Weapon", v: "Lv. 80" },
+            { k: "Potency", v: "P1" },
+          ],
+          slots: [
+            { k: "Weapon · Equipped", v: "Bastion Claymore", sub: "Lv. 80 · Shield Strength +26%" },
+            { k: "Gear Set · 3pc", v: "Talos Bulwark", sub: "DEF +24% · Team Barrier" },
+            { k: "Combat Skills", v: "8 / 9 / 8", sub: "Guard Counter · Flame Aegis" },
+            { k: "Dijiang Assignment", v: "Control Nexus", sub: "Base defense active" },
+          ],
+        },
+      ];
+      const unit = units[sIdx] || units[0];
+      html = `<div class="profile-panel-inner" style="--prof-accent: var(--ef-ochre)">
+        ${renderNamecardHeader({
+          accent: "var(--ef-ochre)",
+          banner: "./assets/banner-endfield.jpg",
+          bannerPos: "50% 24%",
+          avatar: "./assets/icon-endfield.jpg",
+          name: "Endministrator",
+          badge: "Auth Lv. 60",
+          uid: "10000001",
+          meta: "World Lv. 6 · SKPort",
+          metrics: [
+            { k: "Operators", v: "22" },
+            { k: "Valley IV", v: "94%", color: "var(--sage)" },
+            { k: "Wuling", v: "81%" },
+            { k: "Check-in", v: "28d" },
+          ],
+        })}
+        ${renderSubTabsHtml(
+          [
+            { id: "summary", label: "Summary" },
+            { id: "studio", label: "Build Studio" },
+            { id: "dijiang", label: "Dijiang & Zones" },
+          ],
+          sub
+        )}
+        ${
+          sub === "summary"
+            ? `${renderSpotlightSection({
+                kicker: "Live Field Squad Spotlight",
+                banner: "./assets/banner-endfield.jpg",
+                bannerPos: "50% 28%",
+                accent: "var(--ef-ochre)",
+                units,
+                selectedIdx: sIdx,
+                studioTabId: "studio",
+              })}
+              <div class="prof-foot tabular">
+                <span><strong>Valley IV</strong> · 142/150 Chests · 28/30 Puzzles · 12/12 Blackboxes</span>
+                <span>SKPort live sync</span>
+              </div>`
+            : sub === "studio"
+            ? `<div class="prof-studio">
+                <div class="prof-studio-hero">
+                  <div class="prof-studio-bg" aria-hidden="true"><img src="./assets/banner-endfield.jpg" alt="" style="object-position: 50% 28%" /></div>
+                  <div class="prof-studio-head">
+                    <div>
+                      <div class="prof-studio-title">${unit.name} · Operator Build Studio</div>
+                      <div class="prof-studio-sub">${unit.headline}</div>
+                    </div>
+                    <span class="dossier-badge tabular">${unit.badge}</span>
+                  </div>
+                </div>
+                <div class="prof-studio-grid tabular">
+                  ${unit.slots
+                    .map(
+                      (sl) => `<div class="prof-studio-slot">
+                        <div class="prof-studio-slot-k"><span>${sl.k}</span></div>
+                        <div class="prof-studio-slot-v">${sl.v}</div>
+                        <div class="prof-studio-slot-sub">${sl.sub}</div>
+                      </div>`
+                    )
+                    .join("")}
+                </div>
+                <div class="prof-selector" role="listbox" aria-label="Switch Endfield Operator">
+                  ${units
+                    .map(
+                      (u, idx) => `<button type="button" class="prof-sel-chip ${idx === sIdx ? "is-active" : ""}" style="--chip-accent: ${u.color}" data-spot-select="${idx}" role="option" aria-selected="${idx === sIdx}"><span class="prof-sel-dot" aria-hidden="true"></span><span>${u.name}</span></button>`
+                    )
+                    .join("")}
+                </div>
+              </div>`
+            : `<div class="prof-list">
+                <div class="prof-row">
+                  <div class="prof-row-main">
+                    <div class="prof-row-title"><span>Dijiang · Control Nexus</span></div>
+                    <div class="prof-row-sub">Stationed crew: Perlica, Chen Qianyu, Ember</div>
+                  </div>
+                  <div class="prof-row-right tabular" style="color: var(--sage)">3 / 3 crew</div>
+                </div>
+                <div class="prof-row">
+                  <div class="prof-row-main">
+                    <div class="prof-row-title"><span>Dijiang · Manufacturing Cabin</span></div>
+                    <div class="prof-row-sub">Stationed crew: Wulfgard, Da Pan, Avywenna, Gilberta</div>
+                  </div>
+                  <div class="prof-row-right tabular" style="color: var(--sage)">4 / 4 crew</div>
+                </div>
+              </div>`
+        }
+      </div>`;
+    } else {
+      // Morimens
+      const units = [
+        {
+          name: "Tawil",
+          role: "Chaos · Awakener",
+          color: "#d6b46a",
+          headline: "Wheel of Destiny · Lv. 80 · Covenant +12",
+          pips: { filled: 3, total: 4, label: "E3" },
+          stats: [
+            { k: "Enlightenment", v: "E3" },
+            { k: "Realm", v: "Chaos" },
+            { k: "Wheel", v: "+12 Max" },
+            { k: "Level", v: "Lv. 80" },
+          ],
+          slots: [
+            { k: "Wheel of Destiny", v: "Endless Cycle +12", sub: "Keyflare Regen +24% · Crit DMG" },
+            { k: "Covenant · 4pc", v: "Rite of Chaos", sub: "Aliemus Gain +18% · Strike DMG" },
+            { k: "Enlightenment", v: "E3 Unlocked", sub: "Rotated diamond progression pips" },
+            { k: "D-Zone Clear", v: "Wave 5 · Alert IV", sub: "Archived in Keeper dossier" },
+          ],
+        },
+        {
+          name: "Thais",
+          role: "Caro · Awakener",
+          color: "#cf7d84",
+          headline: "Covenant +12 · Lv. 80 · Embryo Fusion",
+          pips: { filled: 2, total: 4, label: "E2" },
+          stats: [
+            { k: "Enlightenment", v: "E2" },
+            { k: "Realm", v: "Caro" },
+            { k: "Wheel", v: "+12 Max" },
+            { k: "Level", v: "Lv. 80" },
+          ],
+          slots: [
+            { k: "Wheel of Destiny", v: "Crimson Cradle +12", sub: "Embryo Generation · Max HP" },
+            { k: "Covenant · 4pc", v: "Flesh & Covenant", sub: "Card Copy + Crit Rate buff" },
+            { k: "Enlightenment", v: "E2 Unlocked", sub: "Rotated diamond progression pips" },
+            { k: "Phantasmal Dive", v: "42,800 pts", sub: "Top Caro support setup" },
+          ],
+        },
+        {
+          name: "Tulu",
+          role: "Aequor · Awakener",
+          color: "#75a3cf",
+          headline: "Abyssal Pact · Lv. 80 · Tentacle Swarm",
+          pips: { filled: 2, total: 4, label: "E2" },
+          stats: [
+            { k: "Enlightenment", v: "E2" },
+            { k: "Realm", v: "Aequor" },
+            { k: "Wheel", v: "+12 Max" },
+            { k: "Level", v: "Lv. 80" },
+          ],
+          slots: [
+            { k: "Wheel of Destiny", v: "Abyssal Pact +12", sub: "Tentacle DMG +32% · Shield" },
+            { k: "Covenant · 4pc", v: "Deep Tide", sub: "Aequor resonance & Aliemus" },
+            { k: "Enlightenment", v: "E2 Unlocked", sub: "Rotated diamond progression pips" },
+            { k: "D-Zone Clear", v: "Wave 5 · Alert IV", sub: "Archived via Eremora UID" },
+          ],
+        },
+      ];
+      const unit = units[sIdx] || units[0];
+      html = `<div class="profile-panel-inner" style="--prof-accent: var(--teal)">
+        ${renderNamecardHeader({
+          accent: "var(--teal)",
+          banner: "./assets/banner-morimens.jpg",
+          bannerPos: "62% 24%",
+          avatar: "./assets/icon-morimens.jpg",
+          avatarCircle: true,
+          name: "Keeper",
+          badge: "Lv. 65",
+          uid: "100000001",
+          meta: "Eremora UID · No login",
+          metrics: [
+            { k: "Collection", v: "48" },
+            { k: "Likes", v: "312" },
+            { k: "Assists", v: "84" },
+            { k: "D-Zone", v: "Wave 5", color: "var(--gold)" },
+          ],
+        })}
+        ${renderSubTabsHtml(
+          [
+            { id: "summary", label: "Summary" },
+            { id: "studio", label: "Build Studio" },
+            { id: "cycles", label: "D-Zone & Dive" },
+          ],
+          sub
+        )}
+        ${
+          sub === "summary"
+            ? `${renderSpotlightSection({
+                kicker: "Live Awakener Spotlight",
+                banner: "./assets/banner-morimens.jpg",
+                bannerPos: "62% 26%",
+                accent: "var(--teal)",
+                units,
+                selectedIdx: sIdx,
+                studioTabId: "studio",
+              })}
+              <div class="prof-foot">
+                <span>Keeper dossier fetched via <strong>Eremora UID</strong> · No account login required</span>
+                <span>Steam integrated</span>
+              </div>`
+            : sub === "studio"
+            ? `<div class="prof-studio">
+                <div class="prof-studio-hero">
+                  <div class="prof-studio-bg" aria-hidden="true"><img src="./assets/banner-morimens.jpg" alt="" style="object-position: 62% 26%" /></div>
+                  <div class="prof-studio-head">
+                    <div>
+                      <div class="prof-studio-title">${unit.name} · Awakener Build Studio</div>
+                      <div class="prof-studio-sub">${unit.headline}</div>
+                    </div>
+                    ${renderPipsHtml(unit.pips.filled, unit.pips.total, unit.color, unit.pips.label)}
+                  </div>
+                </div>
+                <div class="prof-studio-grid tabular">
+                  ${unit.slots
+                    .map(
+                      (sl) => `<div class="prof-studio-slot">
+                        <div class="prof-studio-slot-k"><span>${sl.k}</span></div>
+                        <div class="prof-studio-slot-v">${sl.v}</div>
+                        <div class="prof-studio-slot-sub">${sl.sub}</div>
+                      </div>`
+                    )
+                    .join("")}
+                </div>
+                <div class="prof-selector" role="listbox" aria-label="Switch Awakener">
+                  ${units
+                    .map(
+                      (u, idx) => `<button type="button" class="prof-sel-chip ${idx === sIdx ? "is-active" : ""}" style="--chip-accent: ${u.color}" data-spot-select="${idx}" role="option" aria-selected="${idx === sIdx}"><span class="prof-sel-dot" aria-hidden="true"></span><span>${u.name}</span></button>`
+                    )
+                    .join("")}
+                </div>
+              </div>`
+            : `<div class="eg-cards eg-cards--2">
+                <div class="eg-card" style="--eg-accent: var(--gold)">
+                  <div class="eg-card-k">D-Zone</div>
+                  <div class="eg-card-v tabular">Wave 5 · Alert IV</div>
+                  <div class="eg-card-bar"><i style="width: 100%"></i></div>
+                  <div class="eg-card-sub">Current cycle cleared</div>
+                </div>
+                <div class="eg-card" style="--eg-accent: #75a3cf">
+                  <div class="eg-card-k">Phantasmal Dive</div>
+                  <div class="eg-card-v tabular">42,800 pts</div>
+                  <div class="eg-card-bar"><i style="width: 88%"></i></div>
+                  <div class="eg-card-sub">Full cycle history archived</div>
+                </div>
+              </div>`
+        }
+      </div>`;
+    }
+
+    // Capture previous sub-tab underline position so switching sub-tabs glides cleanly
+    const prevInk = document.getElementById("prof-subtab-ink");
+    const prevInkState =
+      prevInk && prevInk.style.width
+        ? { width: prevInk.style.width, transform: prevInk.style.transform }
+        : null;
+
+    profilePanelEl.innerHTML = html;
     wireCopyUidButtons(profilePanelEl);
+    if (prevInkState && !prefersReducedMotion) {
+      const nextInk = document.getElementById("prof-subtab-ink");
+      if (nextInk) {
+        nextInk.style.transition = "none";
+        nextInk.style.width = prevInkState.width;
+        nextInk.style.transform = prevInkState.transform;
+        nextInk.getBoundingClientRect();
+        nextInk.style.transition = "";
+      }
+      positionSubTabInk(false);
+    } else {
+      positionSubTabInk(true);
+    }
+
+    // Wire gliding underline sub-tabs
+    profilePanelEl.querySelectorAll("[data-prof-subtab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextSub = btn.getAttribute("data-prof-subtab");
+        if (!nextSub || nextSub === activeSubTabs[g]) return;
+        activeSubTabs[g] = nextSub;
+        renderProfilePanel();
+        profilePanelEl.querySelector(`[data-prof-subtab="${nextSub}"]`)?.focus();
+      });
+    });
+
+    // Wire Live Character Spotlight & Build Studio selectors (hollow focus ring)
+    profilePanelEl.querySelectorAll("[data-spot-select]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextIdx = Number(btn.getAttribute("data-spot-select"));
+        if (Number.isNaN(nextIdx) || nextIdx === activeSpotIdx[g]) return;
+        activeSpotIdx[g] = nextIdx;
+        renderProfilePanel();
+        profilePanelEl.querySelector(`[data-spot-select="${nextIdx}"]`)?.focus();
+      });
+    });
+
+    // Wire "Open Build Studio" CTA from Live Spotlight / 9-Slot Lineup
+    profilePanelEl.querySelectorAll("[data-open-studio]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const targetTab = btn.getAttribute("data-open-studio") || "studio";
+        activeSubTabs[g] = targetTab;
+        renderProfilePanel();
+      });
+    });
+
+    // Wire game-specific toggles & Lightbox
+    document.getElementById("prof-hoyo-cycle-btn")?.addEventListener("click", () => {
+      hoyoCycleMode = hoyoCycleMode === "current" ? "previous" : "current";
+      renderProfilePanel();
+      document.getElementById("prof-hoyo-cycle-btn")?.focus();
+    });
+    document.getElementById("prof-nikke-mode-btn")?.addEventListener("click", () => {
+      nikkeSquadMode = nikkeSquadMode === "pinned" ? "top5" : "pinned";
+      activeSpotIdx.nikke = 0;
+      renderProfilePanel();
+      document.getElementById("prof-nikke-mode-btn")?.focus();
+    });
+    document.getElementById("prof-fgo-deck-btn")?.addEventListener("click", () => {
+      fgoDeckMode = fgoDeckMode === "normal" ? "event" : "normal";
+      renderProfilePanel();
+      document.getElementById("prof-fgo-deck-btn")?.focus();
+    });
+    if (lightboxPayload) {
+      document.getElementById("ak-lightbox-trigger")?.addEventListener("click", () => {
+        openProfileLightbox(lightboxPayload);
+      });
+    }
+    if (ledgerToWire) {
+      wireLedLedger(ledgerToWire);
+    }
   }
 
   profileTabs.forEach((btn) => {
     btn.addEventListener("click", () => {
-      const next = btn.getAttribute("data-profile-game") || "hoyolab";
+      const next = btn.getAttribute("data-profile-game") || "genshin";
       if (next === activeProfileGame) return;
       activeProfileGame = next;
       const seg = btn.closest(".seg-control");
@@ -2613,7 +4357,243 @@
       renderProfilePanel();
     });
   });
+  window.addEventListener("resize", () => positionSubTabInk(true), { passive: true });
   renderProfilePanel();
+
+  /* ========================================================================
+     8A-2. NATIVE MULTI-GAME UPDATER, VERIFY & REPAIR & PERSISTENT DOWNLOADS
+     ======================================================================== */
+  const featuresSectionEl = document.getElementById("features");
+  let featuresInView = true;
+  if ("IntersectionObserver" in window && featuresSectionEl) {
+    new IntersectionObserver(
+      (entries) => {
+        featuresInView = Boolean(entries[0]?.isIntersecting);
+      },
+      { threshold: 0.02 }
+    ).observe(featuresSectionEl);
+  }
+
+  const UPDATER_ENGINES = [
+    {
+      name: "Genshin · Star Rail · ZZZ",
+      icon: "./assets/icon-genshin.jpg",
+      engine: "Built-in updates · Pre-Download, voiceover packs & file repair",
+      state: "Pre-DL ready",
+      cls: "is-predl",
+    },
+    {
+      name: "Wuthering Waves",
+      icon: "./assets/icon-wuwa.jpg",
+      engine: "Built-in updates · Fast background downloads & file check",
+      state: "Up to date",
+      cls: "is-ready",
+    },
+    {
+      name: "Arknights: Endfield",
+      icon: "./assets/icon-endfield.jpg",
+      engine: "Built-in updates · Smart patches & file repair",
+      state: "Up to date",
+      cls: "is-ready",
+    },
+    {
+      name: "Morimens",
+      icon: "./assets/icon-morimens.jpg",
+      engine: "Steam integration · Direct launch & update check",
+      state: "Synced",
+      cls: "is-ready",
+    },
+  ];
+
+  const paneUpdaterEngines = document.getElementById("pane-updater-engines");
+  const paneUpdaterTray = document.getElementById("pane-updater-tray");
+  const updEngineListEl = document.getElementById("upd-engine-list");
+  const updPreDailySw = document.getElementById("upd-predaily-sw");
+  const updPreDailySub = document.getElementById("upd-predaily-sub");
+  const updVerifyBtn = document.getElementById("upd-verify-btn");
+  const updVerifyStatus = document.getElementById("upd-verify-status");
+  const updVerifyPctEl = document.getElementById("upd-verify-pct");
+  const updVerifyReel = createDigitReel(updVerifyPctEl, "100");
+
+  let preDailyUpdateOn = true;
+  let verifyTimer = null;
+  let verifyProgress = 100;
+
+  if (updEngineListEl) {
+    updEngineListEl.innerHTML = UPDATER_ENGINES.map(
+      (u) => `
+      <div class="upd-row">
+        <img src="${u.icon}" alt="" class="upd-icon" />
+        <div class="upd-mid">
+          <div class="upd-name">${u.name}</div>
+          <div class="upd-engine">${u.engine}</div>
+        </div>
+        <span class="upd-state ${u.cls}">${u.state}</span>
+      </div>
+    `
+    ).join("");
+  }
+
+  updPreDailySw?.addEventListener("click", () => {
+    preDailyUpdateOn = !preDailyUpdateOn;
+    updPreDailySw.setAttribute("aria-checked", String(preDailyUpdateOn));
+    if (updPreDailySub) {
+      updPreDailySub.textContent = preDailyUpdateOn
+        ? "Patches queued games before morning bots run"
+        : "Manual updates only (bots launch immediately)";
+    }
+    showToast(preDailyUpdateOn ? "Pre-Daily Auto-Update enabled." : "Pre-Daily Auto-Update paused.");
+  });
+
+  updVerifyBtn?.addEventListener("click", () => {
+    if (verifyTimer) return;
+    verifyProgress = 12;
+    updVerifyReel?.update("12", { instant: true });
+    updVerifyBtn.disabled = true;
+    updVerifyBtn.textContent = "Verifying...";
+    verifyTimer = window.setInterval(() => {
+      verifyProgress = Math.min(100, verifyProgress + 22);
+      updVerifyReel?.update(String(verifyProgress));
+      if (verifyProgress >= 100) {
+        window.clearInterval(verifyTimer);
+        verifyTimer = null;
+        updVerifyBtn.disabled = false;
+        updVerifyBtn.textContent = "Verify & Repair";
+        if (updVerifyStatus) {
+          updVerifyStatus.innerHTML = `Built-in file check &amp; repair · <span id="upd-verify-pct">100</span>% healthy`;
+          createDigitReel(document.getElementById("upd-verify-pct"), "100");
+        }
+        showToast("File check passed: all game files look healthy.");
+      }
+    }, prefersReducedMotion ? 80 : 280);
+  });
+
+  // Persistent Background Downloads & Timestamped Activity Log
+  const dlPctEl = document.getElementById("dl-pct-val");
+  const dlSpeedEl = document.getElementById("dl-speed-val");
+  const dlStateText = document.getElementById("dl-state-text");
+  const dlBarFill = document.getElementById("dl-bar-fill");
+  const dlMetaNote = document.getElementById("dl-meta-note");
+  const dlPauseBtn = document.getElementById("dl-pause-btn");
+  const dlCancelBtn = document.getElementById("dl-cancel-btn");
+  const actLogListEl = document.getElementById("act-log-list");
+
+  const dlPctReel = createDigitReel(dlPctEl, "68");
+  const dlSpeedReel = createDigitReel(dlSpeedEl, "48");
+
+  let dlPct = 68;
+  let dlPaused = false;
+  let dlCancelled = false;
+  const activityLogs = [
+    { time: "04:01:12", msg: "Pre-Daily Auto-Update checked all 4 games for patches" },
+    { time: "04:01:18", msg: "Genshin Pre-Download queued (EN & JP voice packs)" },
+    { time: "04:02:04", msg: "Game file verification passed · 0 repairs needed" },
+  ];
+
+  function renderActivityLog() {
+    if (!actLogListEl) return;
+    actLogListEl.innerHTML = activityLogs
+      .slice(0, 4)
+      .map(
+        (entry) => `
+      <div class="act-log-row">
+        <span class="act-log-msg">${entry.msg}</span>
+        <span class="act-log-time mono tabular">${entry.time}</span>
+      </div>
+    `
+      )
+      .join("");
+  }
+
+  function pushActivityLog(msg) {
+    const stamp = new Date().toTimeString().slice(0, 8);
+    activityLogs.unshift({ time: stamp, msg });
+    if (activityLogs.length > 4) activityLogs.pop();
+    renderActivityLog();
+  }
+
+  function syncDownloadUI() {
+    const isDone = dlPct >= 100;
+    dlPctReel?.update(String(dlPct));
+    const speed = dlCancelled || dlPaused || isDone ? 0 : 44 + ((dlPct * 7) % 14);
+    dlSpeedReel?.update(String(speed));
+
+    if (dlBarFill) {
+      dlBarFill.style.setProperty("--dl-ratio", (dlPct / 100).toFixed(2));
+      dlBarFill.classList.toggle("is-paused", dlPaused || dlCancelled);
+      dlBarFill.classList.toggle("is-done", isDone);
+    }
+    if (dlStateText) {
+      dlStateText.classList.toggle("is-paused", dlPaused || dlCancelled);
+      dlStateText.classList.toggle("is-done", isDone);
+    }
+    if (dlPauseBtn) {
+      dlPauseBtn.textContent = dlCancelled || isDone ? "Restart preview" : dlPaused ? "Resume" : "Pause";
+    }
+    if (dlCancelBtn) {
+      dlCancelBtn.hidden = dlCancelled || isDone;
+    }
+    if (dlMetaNote) {
+      dlMetaNote.textContent = dlCancelled
+        ? "Cancelled · Temporary files cleaned up automatically"
+        : isDone
+        ? "Pre-Download complete · Ready for patch day"
+        : dlPaused
+        ? "Paused · Resume anytime from the downloads tray"
+        : "Keeps downloading quietly while you browse";
+    }
+  }
+
+  dlPauseBtn?.addEventListener("click", () => {
+    if (dlCancelled || dlPct >= 100) {
+      dlCancelled = false;
+      dlPaused = false;
+      dlPct = 24;
+      pushActivityLog("Restarted Genshin patch Pre-Download");
+      syncDownloadUI();
+      return;
+    }
+    dlPaused = !dlPaused;
+    pushActivityLog(dlPaused ? "Paused Genshin Pre-Download at " + dlPct + "%" : "Resumed Genshin Pre-Download");
+    syncDownloadUI();
+  });
+
+  dlCancelBtn?.addEventListener("click", () => {
+    dlCancelled = true;
+    dlPaused = false;
+    dlPct = 0;
+    pushActivityLog("Cancelled download & cleaned up temporary files");
+    syncDownloadUI();
+    showToast("Download cancelled and temporary files cleaned up.");
+  });
+
+  renderActivityLog();
+  syncDownloadUI();
+
+  secondTickListeners.push(() => {
+    if (!featuresInView || !paneUpdaterTray || paneUpdaterTray.hidden) return;
+    if (dlPaused || dlCancelled || dlPct >= 100) return;
+    dlPct = Math.min(100, dlPct + 2);
+    if (dlPct === 100) {
+      pushActivityLog("Genshin Pre-Download finished and verified");
+    }
+    syncDownloadUI();
+  });
+
+  document.querySelectorAll("[data-updater-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.getAttribute("data-updater-tab");
+      const seg = btn.closest(".seg-control");
+      seg?.querySelectorAll("button").forEach((b) => {
+        const on = b === btn;
+        b.classList.toggle("is-on", on);
+        b.setAttribute("aria-selected", String(on));
+      });
+      positionSegThumb(seg, false);
+      if (paneUpdaterEngines) paneUpdaterEngines.hidden = tab !== "engines";
+      if (paneUpdaterTray) paneUpdaterTray.hidden = tab !== "tray";
+    });
+  });
 
   /* Pre-Launch Game Settings (Mirrors InGameSettingsTab per-game capabilities) */
   const GS_CONFIGS = {
@@ -2626,7 +4606,7 @@
       fps: ["30", "60", "120"],
       defaultFps: "120",
       argFlag: "-popupwindow",
-      foot: "4 audio sliders · JP / EN language · Collapse CustomArgs",
+      foot: "4 audio sliders · JP / EN language · Custom launch options",
       extraSelect: {
         label: "NVIDIA DLSS",
         options: ["Off", "Performance", "Balanced", "Quality"],
@@ -2674,7 +4654,7 @@
       fps: ["30", "60", "Unlimited"],
       defaultFps: "Unlimited",
       argFlag: "-popupwindow",
-      foot: "4 audio sliders · JP / EN language · Collapse CustomArgs",
+      foot: "4 audio sliders · JP / EN language · Custom launch options",
       extraSelect: {
         label: "Render scale",
         options: ["0.8", "1.0", "1.2", "1.4", "1.6"],
@@ -2724,7 +4704,7 @@
       fps: ["30", "60", "120"],
       defaultFps: "120",
       argFlag: "-popupwindow",
-      foot: "BGM / SFX / Voice sliders · Audio language · Unity CLI flags",
+      foot: "BGM / SFX / Voice sliders · Audio language · Launch options",
       extraSelect: {
         label: "Performance mode",
         options: ["Low", "Medium", "High"],
@@ -2741,13 +4721,13 @@
       icon: "./assets/icon-morimens.jpg",
       accent: "#8fb5b0",
       regPath: "z1_use.cfg & HKCU\\Software\\BIAV\\Morimens",
-      scope: "z1_use.cfg + 15 languages",
+      scope: "Config file + 15 languages",
       fps: null,
       defaultFps: null,
       argFlag: "-screen-fullscreen 0",
-      foot: "4 audio sliders · Mute when minimized · z1_use.cfg synced",
+      foot: "4 audio sliders · Mute when minimized · Config synced",
       extraSelect: {
-        label: "Graphics preset (z1_use.cfg)",
+        label: "Graphics preset",
         options: ["Low", "Medium", "High", "Very High", "Custom"],
         value: "Very High",
       },
@@ -2756,14 +4736,14 @@
         options: ["English", "日本語 (Japanese)", "简体中文", "한국어"],
         value: "English",
       },
-      note: "Synced directly with Morimens's z1_use.cfg alongside Unity display PlayerPrefs, priority boost, and custom CLI flags.",
+      note: "Synced directly with Morimens's config file alongside display settings, priority boost, and custom launch options.",
     },
     nikke: {
       name: "NIKKE",
       icon: "./assets/icon-nikke.jpg",
       accent: "#e07589",
-      regPath: "Unity CLI flags & Halcyon launcher profile",
-      scope: "Display & CLI flags",
+      regPath: "Launch options & Halcyon profile",
+      scope: "Display & launch options",
       fps: ["30", "60", "120"],
       defaultFps: "120",
       argFlag: "-popupwindow",
@@ -2772,14 +4752,14 @@
         { id: "vsync", label: "VSync", on: false },
         { id: "priority", label: "Boost game priority", on: true },
       ],
-      note: "NIKKE keeps in-game graphics and audio inside its own client config. Halcyon manages resolution, display mode, Unity CLI start-up flags, and process priority boost.",
+      note: "NIKKE keeps in-game graphics and audio inside its own client. Halcyon manages resolution, display mode, launch options, and game priority boost.",
     },
     wuwa: {
       name: "Wuthering Waves",
       icon: "./assets/icon-wuwa.jpg",
       accent: "#6db8ae",
-      regPath: "Unreal Engine CLI flags & Halcyon launcher profile",
-      scope: "Unreal CLI + Priority",
+      regPath: "Launch options & Halcyon profile",
+      scope: "DirectX & priority",
       fps: null,
       defaultFps: null,
       argFlag: "-dx11 -windowed",
@@ -2793,14 +4773,14 @@
         { id: "dx11", label: "Force DirectX 11 (-dx11)", on: true },
         { id: "priority", label: "Boost game priority", on: true },
       ],
-      note: "Wuthering Waves stores in-game graphics and audio presets inside its Unreal Engine config. Custom launch flags (like -dx11, -dx12, or -windowed) and process priority boost apply on launch.",
+      note: "Wuthering Waves stores graphics and audio presets inside the game. Custom launch options (like DirectX 11 or 12 and windowed mode) and priority boost apply automatically on launch.",
     },
     fgo: {
       name: "Fate/Grand Order",
       icon: "./assets/icon-fgo.jpg",
       accent: "#86a0d4",
       regPath: "Emulator / shortcut launch profile (Android)",
-      scope: "Emulator CLI + Priority",
+      scope: "Emulator & priority",
       displayManaged: false,
       fps: null,
       defaultFps: null,
@@ -2808,10 +4788,10 @@
       customArgsBuilder: () => "-v 0 -p com.aniplex.fategrandorder.en",
       foot: "Passed to your configured emulator or shortcut executable",
       checks: [
-        { id: "customArgs", label: "Pass emulator CLI args", on: true },
+        { id: "customArgs", label: "Pass custom emulator flags", on: true },
         { id: "priority", label: "Boost emulator priority", on: false },
       ],
-      note: "Fate/Grand Order runs on Android and emulators, so it has no Windows Registry graphics, audio, or language settings. Set your emulator executable in Games & Paths and optionally pass CLI flags or priority boost here.",
+      note: "Fate/Grand Order runs on Android emulators, so graphics and audio stay inside your emulator. Pick your emulator path in Halcyon and optionally add launch flags or priority boost here.",
     },
   };
 
@@ -3131,16 +5111,141 @@
   });
   gsExportBtn?.addEventListener("click", () => {
     const cfg = GS_CONFIGS[gsState.game] || GS_CONFIGS.hsr;
-    showToast(`Exported ${cfg.name} settings backup JSON.`);
+    showToast(`Exported ${cfg.name} settings backup.`);
   });
   loadGameSettingsProfile("hsr");
 
   const PLAYTIME_GAMES = [
-    { id: "hsr", name: "Honkai: Star Rail", icon: "./assets/icon-hsr.jpg", banner: "./assets/banner-hsr.jpg", pos: "50% 40%", accent: "#a696d6", hours: "142.4h", today: "42m", week: "6h 15m", ratio: 0.72, last: "Today" },
-    { id: "genshin", name: "Genshin Impact", icon: "./assets/icon-genshin.jpg", banner: "./assets/banner-genshin.jpg", pos: "50% 30%", accent: "#d6b46a", hours: "318.6h", today: "1h 10m", week: "5h 40m", ratio: 1.0, last: "Yesterday" },
-    { id: "zzz", name: "Zenless Zone Zero", icon: "./assets/icon-zzz.jpg", banner: "./assets/banner-zzz.jpg", pos: "55% 22%", accent: "#e08e52", hours: "86.2h", today: "25m", week: "4h 05m", ratio: 0.44, last: "2d ago" },
-    { id: "wuwa", name: "Wuthering Waves", icon: "./assets/icon-wuwa.jpg", banner: "./assets/banner-wuwa.jpg", pos: "50% 28%", accent: "#6db8ae", hours: "64.8h", today: "1h 05m", week: "4h 30m", ratio: 0.36, last: "Today" },
-    { id: "morimens", name: "Morimens", icon: "./assets/icon-morimens.jpg", banner: "./assets/banner-morimens.jpg", pos: "62% 28%", accent: "#8fb5b0", hours: "29.5h", today: "55m", week: "2h 42m", ratio: 0.24, last: "Today" },
+    {
+      id: "hsr",
+      name: "Honkai: Star Rail",
+      icon: "./assets/icon-hsr.jpg",
+      banner: "./assets/banner-hsr.jpg",
+      pos: "50% 40%",
+      accent: "#a696d6",
+      hours: "142.4h",
+      today: "42m",
+      week: "6h 15m",
+      ratio: 0.72,
+      last: "Today",
+      resetOffset: 8,
+      staminaLabel: "Trailblaze Power",
+      staminaVal: "214 / 300",
+      staminaPct: 71,
+      sub1K: "Reserved Power",
+      sub1V: "1,420 / 2,400",
+      sub2K: "Full recovery",
+      sub2V: "8h 36m",
+      checklist: [
+        { k: "Daily Training", v: "500 / 500", ok: true },
+        { k: "Assignments", v: "4 / 4 active", ok: true },
+        { k: "Divergent Universe", v: "14,000 / 14,000", ok: true },
+      ],
+    },
+    {
+      id: "genshin",
+      name: "Genshin Impact",
+      icon: "./assets/icon-genshin.jpg",
+      banner: "./assets/banner-genshin.jpg",
+      pos: "50% 30%",
+      accent: "#d6b46a",
+      hours: "318.6h",
+      today: "1h 10m",
+      week: "5h 40m",
+      ratio: 1.0,
+      last: "Yesterday",
+      resetOffset: 8,
+      staminaLabel: "Original Resin",
+      staminaVal: "148 / 200",
+      staminaPct: 74,
+      sub1K: "Realm Currency",
+      sub1V: "2,180 / 2,400",
+      sub2K: "Full recovery",
+      sub2V: "6h 56m",
+      checklist: [
+        { k: "Daily Commissions", v: "4 / 4 claimed", ok: true },
+        { k: "Expeditions", v: "5 / 5 dispatched", ok: true },
+        { k: "Parametric Transformer", v: "Ready", ok: true },
+      ],
+    },
+    {
+      id: "zzz",
+      name: "Zenless Zone Zero",
+      icon: "./assets/icon-zzz.jpg",
+      banner: "./assets/banner-zzz.jpg",
+      pos: "55% 22%",
+      accent: "#e08e52",
+      hours: "86.2h",
+      today: "25m",
+      week: "4h 05m",
+      ratio: 0.44,
+      last: "2d ago",
+      resetOffset: 8,
+      staminaLabel: "Battery Charge",
+      staminaVal: "182 / 240",
+      staminaPct: 76,
+      sub1K: "Backup Battery",
+      sub1V: "1,120 / 2,400",
+      sub2K: "Full recovery",
+      sub2V: "5h 48m",
+      checklist: [
+        { k: "Daily Engagement", v: "400 / 400", ok: true },
+        { k: "Random Play Video Store", v: "Open", ok: true },
+        { k: "Scratch Card & Coffee", v: "Claimed", ok: true },
+      ],
+    },
+    {
+      id: "wuwa",
+      name: "Wuthering Waves",
+      icon: "./assets/icon-wuwa.jpg",
+      banner: "./assets/banner-wuwa.jpg",
+      pos: "50% 28%",
+      accent: "#6db8ae",
+      hours: "64.8h",
+      today: "1h 05m",
+      week: "4h 30m",
+      ratio: 0.36,
+      last: "Today",
+      resetOffset: 8,
+      staminaLabel: "Waveplates",
+      staminaVal: "186 / 240",
+      staminaPct: 78,
+      sub1K: "Crystal Solvent",
+      sub1V: "+120 / 480",
+      sub2K: "Full recovery",
+      sub2V: "5h 24m",
+      checklist: [
+        { k: "Daily Activity", v: "100 / 100", ok: true },
+        { k: "Pioneer Podcast", v: "BP Lv. 58", ok: false },
+        { k: "Weekly Challenges", v: "3 / 3 cleared", ok: true },
+      ],
+    },
+    {
+      id: "morimens",
+      name: "Morimens",
+      icon: "./assets/icon-morimens.jpg",
+      banner: "./assets/banner-morimens.jpg",
+      pos: "62% 28%",
+      accent: "#8fb5b0",
+      hours: "29.5h",
+      today: "55m",
+      week: "2h 42m",
+      ratio: 0.24,
+      last: "Today",
+      resetOffset: 8,
+      staminaLabel: "D-Zone & Dive",
+      staminaVal: "Wave 5 · Alert IV",
+      staminaPct: 92,
+      sub1K: "Phantasmal Dive",
+      sub1V: "42,800 pts",
+      sub2K: "Profile source",
+      sub2V: "Eremora UID",
+      checklist: [
+        { k: "Keeper Dossier", v: "48 Awakeners", ok: false },
+        { k: "Launch Engine", v: "Steam + z1_use.cfg", ok: true },
+        { k: "Discord Rich Presence", v: "Active", ok: true },
+      ],
+    },
   ];
   const PLAYTIME_WEEK = [
     { day: "Mon", h: 42 },
@@ -3153,13 +5258,26 @@
   ];
   let runningPlaytimeId = "hsr";
   let focusedPlaytimeId = "hsr";
+  let playtimeSessionSec = 2538; // 00:42:18
+  let ptSessionReel = null;
   const ptHeroEl = document.getElementById("pt-hero");
+  const ptOverviewEl = document.getElementById("pt-overview-grid");
   const ptListEl = document.getElementById("pt-list");
   const ptBarsEl = document.getElementById("pt-bars");
+  const paneGameSettings = document.getElementById("pane-game-settings");
+  const panePlaytime = document.getElementById("pane-playtime");
+
+  function syncPtResetClock() {
+    const el = document.getElementById("pt-reset-clock");
+    if (!el) return;
+    const heroGame = PLAYTIME_GAMES.find((g) => g.id === focusedPlaytimeId) || PLAYTIME_GAMES[0];
+    el.textContent = getResetCountdown(heroGame.resetOffset ?? 8).str;
+  }
 
   function renderPlaytimePane() {
     const heroGame = PLAYTIME_GAMES.find((g) => g.id === focusedPlaytimeId) || PLAYTIME_GAMES[0];
     const heroRunning = runningPlaytimeId === heroGame.id;
+    ptSessionReel = null;
 
     if (ptHeroEl) {
       ptHeroEl.style.setProperty("--pt-accent", heroGame.accent);
@@ -3172,7 +5290,7 @@
             <img src="${heroGame.icon}" alt="" class="pt-hero-icon" />
             <div>
               <div class="pt-hero-title">${heroGame.name}</div>
-              <div class="pt-hero-sub" id="pt-live-sub">${heroRunning ? `Playing now · Live session timer active` : "Ready to launch · Local playtime tracker"}</div>
+              <div class="pt-hero-sub" id="pt-live-sub">${heroRunning ? `Playing now · <span class="mono tabular pt-session-clock" id="pt-session-clock"></span>` : "Ready to launch · Live Game Detail Overview"}</div>
             </div>
           </div>
           <button type="button" class="pt-hero-btn ${heroRunning ? "is-playing" : ""}" id="pt-hero-play-btn">
@@ -3184,14 +5302,22 @@
           <span>Today <strong>${heroGame.today}</strong></span>
           <span>7d <strong>${heroGame.week}</strong></span>
           <span>Last played <strong>${heroRunning ? "Now" : heroGame.last}</strong></span>
+          <span>Daily reset <strong class="mono pt-reset-val" id="pt-reset-clock">${getResetCountdown(heroGame.resetOffset ?? 8).str}</strong></span>
         </div>
       `;
+      if (heroRunning) {
+        const sessionClockEl = document.getElementById("pt-session-clock");
+        ptSessionReel = createDigitReel(sessionClockEl, formatDurationHms(playtimeSessionSec), {
+          ariaLabelFn: (s) => `Live session ${s}`,
+        });
+      }
       document.getElementById("pt-hero-play-btn")?.addEventListener("click", () => {
         if (runningPlaytimeId === heroGame.id) {
           runningPlaytimeId = null;
           showToast(`Session logged locally for ${heroGame.name}.`);
         } else {
           runningPlaytimeId = heroGame.id;
+          playtimeSessionSec = 0;
           showToast(`Launched ${heroGame.name} with pre-launch settings & live timer.`);
         }
         renderPlaytimePane();
@@ -3199,11 +5325,47 @@
       });
     }
 
+    if (ptOverviewEl) {
+      ptOverviewEl.style.setProperty("--pt-accent", heroGame.accent);
+      ptOverviewEl.innerHTML = `
+        <div class="pt-ov-left">
+          <div>
+            <div class="pt-ov-head">
+              <span class="pt-ov-label">${heroGame.staminaLabel}</span>
+              <span class="pt-ov-val tabular">${heroGame.staminaVal}</span>
+            </div>
+            <div class="pt-ov-bar" style="margin-top: 8px"><i style="width: ${heroGame.staminaPct}%"></i></div>
+          </div>
+          <div class="pt-ov-subgrid tabular">
+            <div class="pt-ov-subcell">
+              <div class="pt-ov-subk">${heroGame.sub1K}</div>
+              <div class="pt-ov-subv">${heroGame.sub1V}</div>
+            </div>
+            <div class="pt-ov-subcell">
+              <div class="pt-ov-subk">${heroGame.sub2K}</div>
+              <div class="pt-ov-subv">${heroGame.sub2V}</div>
+            </div>
+          </div>
+        </div>
+        <div class="pt-ov-right tabular">
+          ${heroGame.checklist
+            .map(
+              (item) => `<div class="pt-ov-row">
+                <span class="pt-ov-row-k">${item.k}</span>
+                <span class="pt-ov-row-v ${item.ok ? "is-sage" : ""}">${item.v}</span>
+              </div>`
+            )
+            .join("")}
+        </div>
+      `;
+    }
+
     if (ptListEl) {
       ptListEl.innerHTML = PLAYTIME_GAMES.map((g) => {
         const isRun = g.id === runningPlaytimeId;
+        const isFocused = g.id === focusedPlaytimeId;
         return `
-          <div class="pt-row ${isRun ? "is-running" : ""}">
+          <div class="pt-row ${isRun ? "is-running" : ""}" data-pt-focus="${g.id}" style="${isFocused ? "background: rgba(255, 248, 235, 0.035)" : ""}">
             <img src="${g.icon}" alt="" class="pt-icon" />
             <div class="pt-mid">
               <div class="pt-row-top">
@@ -3219,6 +5381,16 @@
         `;
       }).join("");
 
+      ptListEl.querySelectorAll("[data-pt-focus]").forEach((row) => {
+        row.addEventListener("click", (ev) => {
+          if (ev.target.closest("[data-pt-play]")) return;
+          const id = row.getAttribute("data-pt-focus");
+          if (!id || id === focusedPlaytimeId) return;
+          focusedPlaytimeId = id;
+          renderPlaytimePane();
+        });
+      });
+
       ptListEl.querySelectorAll("[data-pt-play]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const id = btn.getAttribute("data-pt-play");
@@ -3230,6 +5402,7 @@
             showToast(`Session logged locally for ${game.name}.`);
           } else {
             runningPlaytimeId = id;
+            playtimeSessionSec = 0;
             showToast(`Launched ${game.name} with pre-launch settings & live timer.`);
           }
           renderPlaytimePane();
@@ -3245,9 +5418,16 @@
     }
   }
   renderPlaytimePane();
-
-  const paneGameSettings = document.getElementById("pane-game-settings");
-  const panePlaytime = document.getElementById("pane-playtime");
+  secondTickListeners.push(() => {
+    if (featuresInView && panePlaytime && !panePlaytime.hidden) {
+      syncPtResetClock();
+    }
+    if (!runningPlaytimeId) return;
+    playtimeSessionSec += 1;
+    if (featuresInView && ptSessionReel && panePlaytime && !panePlaytime.hidden) {
+      ptSessionReel.update(formatDurationHms(playtimeSessionSec));
+    }
+  });
   const deskTabs = Array.from(document.querySelectorAll("[data-desk-tab]"));
   deskTabs.forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -3325,7 +5505,7 @@
     },
     wuwa: {
       banner: "Featured Resonator Convene",
-      sub: "Synced locally from your Client.log history",
+      sub: "Synced locally from your Convene history",
       pity: 58,
       max: 80,
       softAt: 66,
@@ -3354,8 +5534,7 @@
   });
 
   let activePityGame = "genshin";
-  let displayedPity = PITY_DEFAULTS.genshin.pity;
-  let pityCounterRaf = 0;
+  let pityReel = null;
   let pityGoldTimer = null;
   const pityPanelEl = document.getElementById("pity-panel");
   const pityStageEl = pityPanelEl?.closest(".chapter-stage") || null;
@@ -3419,6 +5598,8 @@
       egCells: Array.from(pityPanelEl.querySelectorAll(".eg-cell")),
     };
 
+    pityReel = createDigitReel(pityRefs.numVal, String(pityState[activePityGame].pity));
+
     pityRefs.pullBtn?.addEventListener("click", handleTenPull);
     pityRefs.resetBtn?.addEventListener("click", () => {
       const def = PITY_DEFAULTS[activePityGame];
@@ -3430,27 +5611,6 @@
       };
       updatePityPanel(true, false);
     });
-  }
-
-  function animatePityNumber(from, to) {
-    window.cancelAnimationFrame(pityCounterRaf);
-    if (!pityRefs?.numVal) return;
-    if (prefersReducedMotion || from === to) {
-      pityRefs.numVal.textContent = String(to);
-      displayedPity = to;
-      return;
-    }
-    const start = performance.now();
-    const dur = 260;
-    function step(now) {
-      const p = Math.min(1, (now - start) / dur);
-      const eased = 1 - Math.pow(1 - p, 3);
-      displayedPity = Math.round(from + (to - from) * eased);
-      pityRefs.numVal.textContent = String(displayedPity);
-      if (p < 1) pityCounterRaf = requestAnimationFrame(step);
-      else displayedPity = to;
-    }
-    pityCounterRaf = requestAnimationFrame(step);
   }
 
   function handleTenPull() {
@@ -3527,9 +5687,9 @@
       }, 620);
     }
 
-    if (animate) animatePityNumber(displayedPity, st.pity);
-    else {
-      displayedPity = st.pity;
+    if (pityReel) {
+      pityReel.update(String(st.pity), { instant: !animate });
+    } else if (pityRefs.numVal) {
       pityRefs.numVal.textContent = String(st.pity);
     }
 
@@ -3822,9 +5982,9 @@
 
   /* Discord vs Multi-Frame Phone Peek */
   const PEEK_FRAMES = [
-    { src: "./assets/banner-hsr.jpg", label: "Star Rail · Cavern run (2/6)", note: "Zero port forwarding over private WireGuard" },
-    { src: "./assets/banner-genshin.jpg", label: "Genshin · Faded Theater", note: "Frame captured over private tailnet" },
-    { src: "./assets/banner-zzz.jpg", label: "ZZZ · Random Play & HIA", note: "Monitor synced over Tailscale Serve" },
+    { src: "./assets/banner-hsr.jpg", label: "Star Rail · Cavern run (2/6)", note: "Optional private remote access · No open ports" },
+    { src: "./assets/banner-genshin.jpg", label: "Genshin · Faded Theater", note: "Live snapshot sent over your private link" },
+    { src: "./assets/banner-zzz.jpg", label: "ZZZ · Random Play & HIA", note: "Check progress or pause runs from your phone" },
   ];
   let peekIdx = 0;
   let peekFramesPreloaded = false;
@@ -3838,7 +5998,9 @@
   const peekImgBack = document.getElementById("peek-img-back");
   const peekImgFront = document.getElementById("peek-img-front");
   const peekScanline = document.getElementById("peek-scanline");
-  const peekStamp = document.getElementById("peek-stamp");
+  const peekStampLabel = document.getElementById("peek-stamp-label");
+  const peekStampTime = document.getElementById("peek-stamp-time");
+  const peekTimeReel = createDigitReel(peekStampTime, "04:08:19");
   const peekNote = document.getElementById("peek-note");
   const phoneStatus = document.getElementById("phone-status");
 
@@ -3919,9 +6081,10 @@
       }
     }
 
-    if (peekStamp) peekStamp.textContent = `${next.label} · ${now.toTimeString().slice(0, 8)}`;
+    if (peekStampLabel) peekStampLabel.textContent = next.label;
+    if (peekTimeReel) peekTimeReel.update(now.toTimeString().slice(0, 8));
     if (peekNote) peekNote.textContent = next.note;
-    if (phoneStatus) phoneStatus.textContent = `Tailscale Serve · ${peekIdx + 1}/${PEEK_FRAMES.length}`;
+    if (phoneStatus) phoneStatus.textContent = `Private link · ${peekIdx + 1}/${PEEK_FRAMES.length}`;
   }
 
   if (peekSnapBtn) peekSnapBtn.addEventListener("click", captureNextPeek);
@@ -3975,9 +6138,16 @@
       [176, 184, 208, 244],
       [236, 231, 223, 255],
     ];
+    const isLittleEndian = new Uint8Array(new Uint32Array([0x0a0b0c0d]).buffer)[0] === 0x0d;
+    const packRgba = (r, g, b, a) =>
+      isLittleEndian
+        ? ((a << 24) | (b << 16) | (g << 8) | r) >>> 0
+        : ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
+    const PALETTE32 = new Uint32Array(PALETTE.map(([r, g, b, a]) => packRgba(r, g, b, a)));
+    const SOLID_DARK32 = packRgba(14, 13, 17, 242);
     const PIXEL = 3;
     let width = 0, height = 0, gw = 1, gh = 1;
-    let imgData = null, data = null;
+    let imgData = null, data32 = null;
     let rafId = 0, inView = false, lastFrame = 0;
     let cachedRect = null;
     const mouse = { nx: 0, ny: 0, active: false, sx: 0, sy: 0 };
@@ -4003,12 +6173,12 @@
       buffer.width = gw;
       buffer.height = gh;
       imgData = bctx.createImageData(gw, gh);
-      data = imgData.data;
+      data32 = new Uint32Array(imgData.data.buffer);
       drawHorizon(performance.now(), true);
     }
 
     function drawHorizon(now, forceOnce = false) {
-      if (!imgData || !data || !ctx || !bctx) return;
+      if (!imgData || !data32 || !ctx || !bctx) return;
       if (!forceOnce && (!inView || document.hidden || prefersReducedMotion)) {
         rafId = 0;
         return;
@@ -4032,12 +6202,12 @@
       const invFlatten = 1 / (0.2 + mouse.sy * 0.01);
       const lLen = Math.hypot(-0.34, -0.84, 0.42);
       const lx0 = -0.34 / lLen, ly0 = -0.84 / lLen, lz0 = 0.42 / lLen;
-      const maxStop = PALETTE.length - 1;
+      const maxStop = PALETTE32.length - 1;
 
       let pIdx = 0;
       for (let gy = 0; gy < gh; gy++) {
         const dy = gy - cy, ny = gy / gh, bRow = (gy & 7) << 3;
-        for (let gx = 0; gx < gw; gx++, pIdx += 4) {
+        for (let gx = 0; gx < gw; gx++, pIdx++) {
           const dx = gx - cx;
           const bayer = (BAYER8[bRow + (gx & 7)] + 0.5) / 64;
           const dist = Math.hypot(dx, dy);
@@ -4106,13 +6276,8 @@
           const scaled = Math.max(0, Math.min(0.999, lum)) * maxStop;
           const lo = Math.floor(scaled);
           const idx = lo + (scaled - lo > bayer ? 1 : 0);
-          const col = PALETTE[idx];
 
-          if (solid && idx === 0) {
-            data[pIdx] = 14; data[pIdx + 1] = 13; data[pIdx + 2] = 17; data[pIdx + 3] = 242;
-          } else {
-            data[pIdx] = col[0]; data[pIdx + 1] = col[1]; data[pIdx + 2] = col[2]; data[pIdx + 3] = col[3];
-          }
+          data32[pIdx] = solid && idx === 0 ? SOLID_DARK32 : PALETTE32[idx];
         }
       }
 
@@ -4127,8 +6292,13 @@
     }
 
     function maybeStartHorizon() {
-      if (inView && !document.hidden && !prefersReducedMotion && !rafId) {
-        rafId = requestAnimationFrame((ts) => drawHorizon(ts, false));
+      if (inView && !document.hidden && !prefersReducedMotion) {
+        if (!rafId) {
+          rafId = requestAnimationFrame((ts) => drawHorizon(ts, false));
+        }
+      } else if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
       }
     }
 
