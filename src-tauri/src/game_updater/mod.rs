@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -99,6 +99,9 @@ pub struct GameUpdaterJobState {
 }
 
 pub const CANCELLED: &str = "Cancelled by user";
+/// Error marker when a server answers a ranged request with the full body: a resumed transfer
+/// cannot continue against it and must restart from byte 0.
+pub const RANGE_IGNORED: &str = "server ignored Range request";
 pub const DEFAULT_MAX_THREADS: usize = 16;
 
 pub fn game_display_name(game_id: &str) -> &'static str {
@@ -402,6 +405,11 @@ impl JobCtl {
         self.work_done.fetch_add(n, Ordering::Relaxed);
     }
 
+    /// Take back work credited for bytes that were later discarded (e.g. a stale resumed file).
+    pub fn sub_work(&self, n: u64) {
+        atomic_saturating_sub(&self.work_done, n);
+    }
+
     pub fn set_files_total(&self, n: usize) {
         self.files_total.store(n, Ordering::Relaxed);
         self.files_done.store(0, Ordering::Relaxed);
@@ -501,6 +509,16 @@ fn emit_progress(sink: &EventSink, state: &GameUpdaterJobState) {
 
 const REPORT_INTERVAL: Duration = Duration::from_millis(250);
 
+/// Sets a flag when dropped — including while a panic unwinds — so a scoped helper thread
+/// polling it always exits and `std::thread::scope` can return.
+struct SetOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for SetOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 /// Run `work` with a dedicated reporter thread emitting throttled progress frames.
 fn run_with_reporter<T>(
     ctl: &Arc<JobCtl>,
@@ -540,9 +558,9 @@ fn run_with_reporter<T>(
                 }
             }
         });
-        let out = work();
-        done.store(true, Ordering::Release);
-        out
+        // A panicking `work` must still stop the reporter, or the scope would join it forever.
+        let _stop_reporter = SetOnDrop(&done);
+        work()
     })
 }
 
@@ -560,8 +578,101 @@ fn verify_reports() -> &'static Mutex<HashMap<String, VerifyReport>> {
     REPORTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// RAII owner of a reserved job slot.
+///
+/// Every exit path — normal completion, an early error, a failed thread spawn, or a panic
+/// unwinding out of the job body — drops the guard, which marks a still-running job as finished
+/// so its `game_id` can never stay wedged as "already running". (Release builds use
+/// `panic = "abort"`, so there a panic ends the whole process instead of unwinding.)
+struct JobSlotGuard {
+    ctl: Arc<JobCtl>,
+    sink: Option<EventSink>,
+}
+
+impl JobSlotGuard {
+    fn ctl(&self) -> &Arc<JobCtl> {
+        &self.ctl
+    }
+}
+
+impl Drop for JobSlotGuard {
+    fn drop(&mut self) {
+        if !self.ctl.is_running() {
+            return;
+        }
+        let msg = if std::thread::panicking() {
+            "Updater stopped after an internal error — partial downloads were kept for the next attempt"
+        } else {
+            "Updater job ended unexpectedly"
+        };
+        self.ctl.set_error(Some(msg.to_string()));
+        self.ctl.set_stage("error", msg);
+        self.ctl.finish();
+        if let Some(s) = self.sink.as_ref() {
+            emit_progress(s, &self.ctl.snapshot());
+        }
+    }
+}
+
+/// Executable names whose process means `game_id` is running: the game tracker's defaults plus
+/// the configured game exe (the tracker's rule, minus WuWa's generic `launcher.exe`).
+fn game_process_names(game_id: &str) -> Vec<String> {
+    let mut names: Vec<String> = crate::game_tracker::TRACKED_GAMES
+        .iter()
+        .find(|(id, _, _)| *id == game_id)
+        .map(|(_, _, exes)| exes.iter().map(|e| e.to_ascii_lowercase()).collect())
+        .unwrap_or_default();
+    if provider_for(game_id).is_some() {
+        let configured = configured_game_exe(game_id)
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()));
+        if let Some(exe) = configured {
+            let generic_launcher = game_id == "WutheringWaves" && exe == "launcher.exe";
+            if exe.ends_with(".exe") && !generic_launcher && !names.contains(&exe) {
+                names.push(exe);
+            }
+        }
+    }
+    names
+}
+
+/// Refuse jobs that rewrite or read the live install while the game has it open. Pre-downloads
+/// only write Halcyon's own `.halcyon_predownload` cache, so they may run alongside the game.
+fn ensure_not_running_with(
+    game_id: &str,
+    action: &str,
+    process_names: &[String],
+    is_running: &dyn Fn(&str) -> bool,
+) -> Result<(), String> {
+    if action == "predownload" {
+        return Ok(());
+    }
+    if process_names.iter().any(|n| is_running(n)) {
+        return Err(format!(
+            "Close {} before updating or verifying files",
+            game_display_name(game_id)
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_game_not_running(game_id: &str, action: &str) -> Result<(), String> {
+    if action == "predownload" {
+        return Ok(());
+    }
+    ensure_not_running_with(
+        game_id,
+        action,
+        &game_process_names(game_id),
+        &crate::game_tracker::is_process_running,
+    )
+}
+
 /// Reserve a job slot for `game_id`, failing if another job for the same game is running.
-fn reserve_job(game_id: &str, action: &str) -> Result<Arc<JobCtl>, String> {
+fn reserve_job_slot(
+    game_id: &str,
+    action: &str,
+    sink: Option<EventSink>,
+) -> Result<JobSlotGuard, String> {
     let mut map = jobs().lock().map_err(|_| "Updater job registry poisoned")?;
     if let Some(existing) = map.get(game_id) {
         if existing.is_running() {
@@ -574,7 +685,17 @@ fn reserve_job(game_id: &str, action: &str) -> Result<Arc<JobCtl>, String> {
     }
     let ctl = Arc::new(JobCtl::new(game_id, action, current_settings()));
     map.insert(game_id.to_string(), Arc::clone(&ctl));
-    Ok(ctl)
+    Ok(JobSlotGuard { ctl, sink })
+}
+
+/// Refuse the job while the game is running (outside the registry lock), then reserve its slot.
+fn reserve_job(
+    game_id: &str,
+    action: &str,
+    sink: Option<EventSink>,
+) -> Result<JobSlotGuard, String> {
+    ensure_game_not_running(game_id, action)?;
+    reserve_job_slot(game_id, action, sink)
 }
 
 fn finalize_job(ctl: &Arc<JobCtl>, sink: Option<&EventSink>, result: &Result<String, String>) {
@@ -598,12 +719,14 @@ fn finalize_job(ctl: &Arc<JobCtl>, sink: Option<&EventSink>, result: &Result<Str
     }
 }
 
-/// Run a registered job on the current thread (with progress reporting) and finalize it.
+/// Run a reserved job on the current thread (with progress reporting) and finalize it.
+/// Consumes the slot guard, so the slot is released on every exit path, panics included.
 fn run_job_inline(
-    ctl: &Arc<JobCtl>,
-    sink: Option<&EventSink>,
+    slot: JobSlotGuard,
     work: impl FnOnce(&Arc<JobCtl>) -> Result<String, String>,
 ) -> Result<String, String> {
+    let ctl = slot.ctl();
+    let sink = slot.sink.as_ref();
     if let Some(s) = sink {
         emit_progress(s, &ctl.snapshot());
     }
@@ -618,17 +741,15 @@ fn spawn_job(
     sink: EventSink,
     work: impl FnOnce(&Arc<JobCtl>) -> Result<String, String> + Send + 'static,
 ) -> Result<GameUpdaterJobState, String> {
-    let ctl = reserve_job(game_id, action)?;
-    let ctl_thread = Arc::clone(&ctl);
+    let slot = reserve_job(game_id, action, Some(sink))?;
+    let ctl = Arc::clone(slot.ctl());
+    // On spawn failure the closure — and the slot guard inside it — is dropped, finishing the job.
     std::thread::Builder::new()
         .name(format!("halcyon-game-updater-{game_id}"))
         .spawn(move || {
-            let _ = run_job_inline(&ctl_thread, Some(&sink), work);
+            let _ = run_job_inline(slot, work);
         })
-        .map_err(|e| {
-            ctl.finish();
-            format!("Failed to start updater thread: {e}")
-        })?;
+        .map_err(|e| format!("Failed to start updater thread: {e}"))?;
     Ok(ctl.snapshot())
 }
 
@@ -959,6 +1080,12 @@ pub fn auto_update_before_daily_sync(
         log_line(sink, game_id, &msg, "stderr");
         return Ok(PreDailyOutcome::Skipped(msg));
     }
+    // Never patch an install the game has open; nothing has been touched yet, so this is a skip.
+    if let Err(reason) = ensure_game_not_running(game_id, "update") {
+        let msg = format!("[Updater] {name} has an update but is running — {reason}; continuing without updating");
+        log_line(sink, game_id, &msg, "stderr");
+        return Ok(PreDailyOutcome::Skipped(msg));
+    }
     if cancel_flag.load(Ordering::SeqCst) {
         return Err(CANCELLED.to_string());
     }
@@ -973,9 +1100,9 @@ pub fn auto_update_before_daily_sync(
         ),
         "stdout",
     );
-    let ctl = reserve_job(game_id, "update")?;
-    ctl.link_external_cancel(Arc::clone(cancel_flag));
-    let result = run_job_inline(&ctl, Some(sink), |ctl| run_update_body(ctl, game_id, "update", None));
+    let slot = reserve_job_slot(game_id, "update", Some(sink.clone()))?;
+    slot.ctl().link_external_cancel(Arc::clone(cancel_flag));
+    let result = run_job_inline(slot, |ctl| run_update_body(ctl, game_id, "update", None));
     match result {
         Ok(msg) => {
             let line = format!("[Updater] {name}: {msg}");
@@ -1140,7 +1267,7 @@ pub fn fetch_bytes_into(
                 ));
             }
             if range.is_some() && status != 206 {
-                return Err((false, "server ignored Range request".to_string()));
+                return Err((false, RANGE_IGNORED.to_string()));
             }
             let target_cap = expected_len.unwrap_or(1024 * 1024).min(256 * 1024 * 1024) as usize;
             if out.capacity() < target_cap {
@@ -1215,6 +1342,14 @@ pub fn stream_range_to_file_with_buf(
     end: u64,
     buf: &mut [u8],
 ) -> Result<(), String> {
+    // Validate before any request: `end` is inclusive, so `end + 1` must be representable for
+    // every offset/length computation below to stay in range.
+    if start > end || end == u64::MAX {
+        return Err(format!("Invalid byte range {start}-{end} for {}", redact_url(url)));
+    }
+    if buf.is_empty() {
+        return Err("Internal error: empty transfer buffer".to_string());
+    }
     let mut offset = start;
     let mut attempt = 0u32;
     while offset <= end {
@@ -1228,7 +1363,7 @@ pub fn stream_range_to_file_with_buf(
             let mut resp = req.call().map_err(|e| (true, format!("request failed: {e}")))?;
             let status = resp.status().as_u16();
             if status == 200 && offset != 0 {
-                return Err((false, "server ignored Range request".to_string()));
+                return Err((false, RANGE_IGNORED.to_string()));
             }
             if !(200..300).contains(&status) {
                 return Err((status == 408 || status == 429 || status >= 500, format!("HTTP {status}")));
@@ -1238,7 +1373,9 @@ pub fn stream_range_to_file_with_buf(
                 if ctl.is_cancelled() {
                     return Err((false, CANCELLED.to_string()));
                 }
-                let want = ((end - offset + 1) as usize).min(buf.len());
+                // offset <= end < u64::MAX, so `remaining` cannot overflow.
+                let remaining = end - offset + 1;
+                let want = usize::try_from(remaining).unwrap_or(usize::MAX).min(buf.len());
                 let n = reader
                     .read(&mut buf[..want])
                     .map_err(|e| (true, format!("read error: {e}")))?;
@@ -1299,6 +1436,17 @@ pub fn encode_path(rel: &str) -> String {
    PARALLEL WORK POOL
 =========================== */
 
+/// Raises the pool's abort flag if the owning worker unwinds from a panic.
+struct AbortOnPanic<'a>(&'a AtomicBool);
+
+impl Drop for AbortOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Run `f` over `items` on up to `threads` workers, giving each worker thread its own
 /// reusable scratch state constructed once by `init` and automatically dropped when the
 /// pool finishes. Stops early on the first error (returned) or on cancellation.
@@ -1319,6 +1467,8 @@ pub fn parallel_for_with_state<T: Sync, S>(
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
+                // A panicking worker stops its siblings instead of letting them drain the queue.
+                let _abort_on_panic = AbortOnPanic(&abort);
                 let mut state = init();
                 loop {
                     if abort.load(Ordering::Relaxed) {
@@ -1369,37 +1519,130 @@ pub fn parallel_for<T: Sync>(
    FILE HELPERS
 =========================== */
 
-/// Join a manifest-relative path onto `root`, rejecting traversal (`..`), absolute paths,
-/// drive prefixes and empty paths.
-pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, String> {
-    let trimmed = rel.trim();
-    if trimmed.is_empty() {
-        return Err("Empty manifest path".to_string());
-    }
-    let normalized = trimmed.replace('\\', "/");
-    if normalized.starts_with('/') || normalized.contains(':') {
-        return Err(format!("Rejected unsafe manifest path: {rel}"));
-    }
-    let mut out = root.to_path_buf();
-    for comp in Path::new(&normalized).components() {
-        match comp {
-            Component::Normal(part) => out.push(part),
-            Component::CurDir => {}
-            _ => return Err(format!("Rejected unsafe manifest path: {rel}")),
+/// Path containment lives in its own module so the private `SafeRelPath` field is not
+/// reachable from the provider modules (`sophon`, `kuro`, `gryphline`, `verifier`): the only
+/// way to obtain one anywhere else is through `safe_join` / `safe_join_leaf`.
+mod safe_path {
+    use std::path::{Path, PathBuf};
+
+    /// A filesystem path proven to stay inside a root directory.
+    ///
+    /// The only constructors are [`safe_join`] and [`safe_join_leaf`], so holding one means an
+    /// untrusted manifest, chunk, archive-entry or URL-derived string was validated before it
+    /// reached the disk. Derefs to [`Path`] for every read-only use.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SafeRelPath(PathBuf);
+
+    impl SafeRelPath {
+        pub fn as_path(&self) -> &Path {
+            &self.0
+        }
+
+        pub fn into_path_buf(self) -> PathBuf {
+            self.0
         }
     }
-    if out == root {
-        return Err(format!("Rejected unsafe manifest path: {rel}"));
+
+    impl std::ops::Deref for SafeRelPath {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.0
+        }
     }
-    Ok(out)
+
+    impl AsRef<Path> for SafeRelPath {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    /// DOS device names Windows resolves to devices in any directory, with or without an extension.
+    const WINDOWS_RESERVED_NAMES: &[&str] = &[
+        "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5",
+        "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4",
+        "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
+    ];
+
+    /// `true` when `part` (one path segment) names a Windows device such as `NUL`, `com1.bin` or
+    /// `Aux .txt` (the stem before the first `.`, trailing spaces/dots ignored, case-insensitive).
+    fn is_windows_reserved_name(part: &str) -> bool {
+        let stem = part.split('.').next().unwrap_or(part).trim_end_matches([' ', '.']);
+        WINDOWS_RESERVED_NAMES.iter().any(|r| r.eq_ignore_ascii_case(stem))
+    }
+
+    /// Validate a single path segment taken from an untrusted string.
+    fn validate_segment(part: &str) -> bool {
+        !(part.is_empty()
+            || part == "."
+            || part == ".."
+            // Win32 silently strips trailing dots and spaces (`".. "` → `".."`, `"a."` → `"a"`),
+            // so such segments alias other names or escape the root.
+            || part.ends_with('.')
+            || part.ends_with(' ')
+            || part
+                .chars()
+                .any(|c| (c as u32) < 0x20 || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+            || is_windows_reserved_name(part))
+    }
+
+    /// Join a manifest-relative path onto `root`, rejecting traversal (`..`, with `/` or `\`
+    /// separators), absolute and UNC paths, drive prefixes / alternate data streams, Windows device
+    /// names (`CON`, `NUL.txt`, `com1`…), trailing-dot/space aliases, invalid characters and empty
+    /// paths.
+    pub fn safe_join(root: &Path, rel: &str) -> Result<SafeRelPath, String> {
+        let trimmed = rel.trim();
+        if trimmed.is_empty() {
+            return Err("Empty manifest path".to_string());
+        }
+        let normalized = trimmed.replace('\\', "/");
+        if normalized.starts_with('/') {
+            return Err(format!("Rejected unsafe manifest path: {rel}"));
+        }
+        let mut out = root.to_path_buf();
+        let mut depth = 0usize;
+        for part in normalized.split('/') {
+            if part.is_empty() || part == "." {
+                continue;
+            }
+            if !validate_segment(part) {
+                return Err(format!("Rejected unsafe manifest path: {rel}"));
+            }
+            out.push(part);
+            depth += 1;
+        }
+        if depth == 0 {
+            return Err(format!("Rejected unsafe manifest path: {rel}"));
+        }
+        Ok(SafeRelPath(out))
+    }
+
+    /// Join a single untrusted file name (CDN chunk name, package part name) onto `root`.
+    /// Like [`safe_join`] but also rejects any `/` or `\` separator, so the result is always a
+    /// direct child of `root`.
+    pub fn safe_join_leaf(root: &Path, name: &str) -> Result<SafeRelPath, String> {
+        if name.contains(['/', '\\']) {
+            return Err(format!("Rejected unsafe file name: {name}"));
+        }
+        safe_join(root, name)
+    }
 }
+
+pub use safe_path::{safe_join, safe_join_leaf, SafeRelPath};
 
 pub fn md5_hex(bytes: &[u8]) -> String {
     format!("{:x}", md5::compute(bytes))
 }
 
-/// Streaming MD5 of a file reusing caller-provided `buf`, honoring pause/cancel and reporting work.
-pub fn md5_file_with_buf(path: &Path, ctl: Option<&JobCtl>, buf: &mut [u8]) -> Result<String, String> {
+fn md5_file_inner(
+    path: &Path,
+    ctl: Option<&JobCtl>,
+    report_work: bool,
+    buf: &mut [u8],
+) -> Result<String, String> {
+    if buf.is_empty() {
+        return Err("Internal error: empty hash buffer".to_string());
+    }
     let mut file = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
     let mut ctx = md5::Context::new();
     loop {
@@ -1413,11 +1656,22 @@ pub fn md5_file_with_buf(path: &Path, ctl: Option<&JobCtl>, buf: &mut [u8]) -> R
             break;
         }
         ctx.consume(&buf[..n]);
-        if let Some(c) = ctl {
+        if let (Some(c), true) = (ctl, report_work) {
             c.add_work(n as u64);
         }
     }
     Ok(format!("{:x}", ctx.compute()))
+}
+
+/// Streaming MD5 of a file reusing caller-provided `buf`, honoring pause/cancel and reporting work.
+pub fn md5_file_with_buf(path: &Path, ctl: Option<&JobCtl>, buf: &mut [u8]) -> Result<String, String> {
+    md5_file_inner(path, ctl, true, buf)
+}
+
+/// Streaming MD5 of a file that honors pause/cancel without crediting progress work — for
+/// integrity re-checks of bytes whose transfer was already counted.
+pub fn md5_file_checked(path: &Path, ctl: &JobCtl, buf: &mut [u8]) -> Result<String, String> {
+    md5_file_inner(path, Some(ctl), false, buf)
 }
 
 /// Streaming MD5 of a file with a 1 MiB buffer, honoring pause/cancel and reporting work.
@@ -1426,10 +1680,19 @@ pub fn md5_file(path: &Path, ctl: Option<&JobCtl>) -> Result<String, String> {
     md5_file_with_buf(path, ctl, &mut buf)
 }
 
+fn range_overflow(offset: u64, len: u64) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("byte range {offset}+{len} overflows"),
+    )
+}
+
 /// Read `len` bytes at `offset` into reusable `buf` and return their MD5 hex digest.
 pub fn md5_range_into(file: &File, offset: u64, len: u64, buf: &mut Vec<u8>) -> io::Result<String> {
+    offset.checked_add(len).ok_or_else(|| range_overflow(offset, len))?;
+    let len_usize = usize::try_from(len).map_err(|_| range_overflow(offset, len))?;
     buf.clear();
-    buf.resize(len as usize, 0);
+    buf.resize(len_usize, 0);
     read_exact_at(file, buf, offset)?;
     Ok(md5_hex(buf))
 }
@@ -1448,11 +1711,14 @@ pub fn md5_range_streaming_with_buf(
     len: u64,
     buf: &mut [u8],
 ) -> io::Result<String> {
+    let end = offset.checked_add(len).ok_or_else(|| range_overflow(offset, len))?;
+    if len > 0 && buf.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty hash buffer"));
+    }
     let mut ctx = md5::Context::new();
     let mut pos = offset;
-    let end = offset + len;
     while pos < end {
-        let n = ((end - pos) as usize).min(buf.len());
+        let n = usize::try_from(end - pos).unwrap_or(usize::MAX).min(buf.len());
         read_exact_at(file, &mut buf[..n], pos)?;
         ctx.consume(&buf[..n]);
         pos += n as u64;
@@ -1824,9 +2090,279 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// Loopback HTTP/1.1 server shared by the provider tests: serves one body for any path, honours
+/// `Range: bytes=a-b` with `206 Partial Content`, and records each request's start offset.
+#[cfg(test)]
+pub(crate) mod test_http {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    /// Scripted misbehaviour for the next requests, consumed in order before normal service.
+    #[derive(Debug, Clone, Copy)]
+    pub enum Fault {
+        /// Promise the full slice in `Content-Length`, send only this many bytes, then hang up.
+        Truncate(usize),
+        /// Answer with this HTTP status and an empty body.
+        Status(u16),
+        /// Ignore any `Range` header and answer `200 OK` with the full body.
+        IgnoreRange,
+    }
+
+    pub struct RangeServer {
+        pub base_url: String,
+        requests: Arc<Mutex<Vec<Option<u64>>>>,
+        stop: Arc<AtomicBool>,
+        addr: SocketAddr,
+    }
+
+    impl RangeServer {
+        pub fn start(body: Vec<u8>) -> Self {
+            Self::start_with_faults(body, Vec::new())
+        }
+
+        pub fn start_with_faults(body: Vec<u8>, faults: Vec<Fault>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+            let addr = listener.local_addr().expect("local addr");
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let (log, stop_flag) = (Arc::clone(&requests), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                let mut faults = std::collections::VecDeque::from(faults);
+                for stream in listener.incoming() {
+                    if stop_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if let Ok(stream) = stream {
+                        let fault = faults.pop_front();
+                        let _ = serve_one(stream, &body, &log, fault);
+                    }
+                }
+            });
+            Self { base_url: format!("http://{addr}/"), requests, stop, addr }
+        }
+
+        /// Start offset of every request so far (`None` = plain GET without `Range`).
+        pub fn requested_offsets(&self) -> Vec<Option<u64>> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for RangeServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            let _ = TcpStream::connect(self.addr);
+        }
+    }
+
+    fn serve_one(
+        mut stream: TcpStream,
+        body: &[u8],
+        log: &Mutex<Vec<Option<u64>>>,
+        fault: Option<Fault>,
+    ) -> std::io::Result<()> {
+        let mut reader = BufReader::new(stream.try_clone()?);
+        let mut range: Option<(u64, Option<u64>)> = None;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 {
+                break;
+            }
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(v) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                let (a, b) = v.split_once('-').unwrap_or((v, ""));
+                range = Some((a.trim().parse().unwrap_or(0), b.trim().parse().ok()));
+            }
+        }
+        log.lock().unwrap().push(range.map(|(a, _)| a));
+        if let Some(Fault::Status(code)) = fault {
+            write!(stream, "HTTP/1.1 {code} Fault\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+            return stream.flush();
+        }
+        let total = body.len() as u64;
+        if let Some(Fault::IgnoreRange) = fault {
+            range = None;
+        }
+        let (status, slice, extra) = match range {
+            Some((a, b)) if a < total => {
+                let end = b.unwrap_or(total - 1).min(total - 1);
+                (
+                    "206 Partial Content",
+                    &body[a as usize..=end as usize],
+                    format!("Content-Range: bytes {a}-{end}/{total}\r\n"),
+                )
+            }
+            Some(_) => ("416 Range Not Satisfiable", &body[..0], String::new()),
+            None => ("200 OK", body, String::new()),
+        };
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
+            slice.len()
+        )?;
+        let sent = match fault {
+            Some(Fault::Truncate(n)) => &slice[..n.min(slice.len())],
+            _ => slice,
+        };
+        stream.write_all(sent)?;
+        stream.flush()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safe_join_rejects_windows_device_names_and_aliases() {
+        let root = Path::new(r"C:\Games\X");
+        for bad in [
+            "CON", "con", "NUL.txt", "nul.tar.gz", "Data/AUX", "Data/aux.bin", "PRN.log", "COM1",
+            "com9.bin", "LPT1", "lpt9.dat", "COM¹.bin", "CONIN$", "Data/NUL /x", "NUL .txt",
+            // Backslash traversal and aliasing segments.
+            r"Data\..\..\evil.dll", r"..\evil.dll", r"Data\.. \evil.dll", "Data/... /x", "trailing.",
+            "Data/dir /file.txt", r"\\server\share\x", "Data/a:stream", "Data/what?.bin", "Data/a\u{1}b",
+        ] {
+            assert!(safe_join(root, bad).is_err(), "{bad:?} must be rejected");
+        }
+        // Names that merely contain a device word are fine.
+        for ok in ["console.log", "com10.bin", "auxiliary/x.bin", "Data/NULL.txt", "lpt.txt", "CONFIG.ini", r"Data\Sub\a.pck"] {
+            let p = safe_join(root, ok).unwrap_or_else(|e| panic!("{ok:?} rejected: {e}"));
+            assert!(p.starts_with(root), "{ok:?} escaped the root");
+        }
+        assert_eq!(
+            safe_join(root, r"Data\Sub\a.pck").unwrap().into_path_buf(),
+            root.join("Data").join("Sub").join("a.pck")
+        );
+    }
+
+    #[test]
+    fn safe_join_leaf_requires_a_single_component() {
+        let root = Path::new(r"C:\Games\X\.halcyon_download");
+        assert!(safe_join_leaf(root, "Beyond_Release.zip.001").is_ok());
+        for bad in ["..", ".", "", "a/b", r"a\b", r"a\..\..\evil", "LPT3"] {
+            assert!(safe_join_leaf(root, bad).is_err(), "{bad:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn running_game_blocks_update_verify_and_repair_but_not_predownload() {
+        let names = vec!["starrail.exe".to_string()];
+        let running = |n: &str| n == "starrail.exe";
+        let idle = |_: &str| false;
+        for action in ["update", "install", "verify", "repair"] {
+            let err = ensure_not_running_with("StarRail", action, &names, &running).unwrap_err();
+            assert_eq!(err, "Close Honkai: Star Rail before updating or verifying files");
+            assert!(ensure_not_running_with("StarRail", action, &names, &idle).is_ok());
+        }
+        assert!(ensure_not_running_with("StarRail", "predownload", &names, &running).is_ok());
+        // The real process probe (Win32 snapshot): this test binary is certainly running.
+        if cfg!(windows) {
+            let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_string();
+            let real = |n: &str| crate::game_tracker::is_process_running(n);
+            assert!(ensure_not_running_with("StarRail", "update", &[me], &real).is_err());
+            assert!(ensure_not_running_with("StarRail", "update", &["no-such-game-exe.exe".into()], &real).is_ok());
+        }
+        // Unknown ids have no process names, so the gate never blocks them (and never scans paths).
+        assert!(game_process_names("TestGameNoExe").is_empty());
+        assert!(game_process_names("GenshinImpact").iter().any(|n| n == "yuanshen.exe"));
+    }
+
+    fn wait_until_finished(game: &str) -> GameUpdaterJobState {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let st = find_job(game).expect("job registered").snapshot();
+            if !st.running {
+                return st;
+            }
+            assert!(Instant::now() < deadline, "job for {game} stayed wedged as running");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn panicking_job_releases_its_slot() {
+        // Spawned job: the panic unwinds the worker thread; the reporter must stop and the
+        // slot guard must mark the job finished so the game can be updated again.
+        let game = format!("TestPanicSpawn{}", std::process::id());
+        let sink = EventSink::new();
+        spawn_job(&game, "update", sink.clone(), |ctl| {
+            ctl.set_stage("downloading", "about to fail");
+            std::thread::sleep(Duration::from_millis(30));
+            panic!("simulated worker panic");
+        })
+        .unwrap();
+        let fin = wait_until_finished(&game);
+        assert_eq!(fin.stage, "error");
+        assert!(fin.error.as_deref().unwrap_or("").contains("internal error"), "{:?}", fin.error);
+        let again = spawn_job(&game, "verify", sink, |_| Ok("ok".to_string())).expect("slot was released");
+        assert!(again.running || again.stage == "done");
+        wait_until_finished(&game);
+
+        // Inline job (pre-daily path): the panic propagates to the caller, the slot still frees.
+        let inline = format!("TestPanicInline{}", std::process::id());
+        let slot = reserve_job_slot(&inline, "update", None).unwrap();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_job_inline(slot, |_| -> Result<String, String> { panic!("simulated inline panic") })
+        }));
+        assert!(unwound.is_err());
+        assert!(!find_job(&inline).unwrap().is_running());
+        assert!(reserve_job_slot(&inline, "update", None).is_ok());
+    }
+
+    #[test]
+    fn panicking_pool_worker_stops_its_siblings() {
+        let ctl = JobCtl::standalone("TestPool", "update", 4);
+        let items: Vec<usize> = (0..400).collect();
+        let processed = AtomicUsize::new(0);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            parallel_for(&items, 4, &ctl, |&i| {
+                if i == 0 {
+                    panic!("simulated chunk panic");
+                }
+                std::thread::sleep(Duration::from_millis(2));
+                processed.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            })
+        }));
+        assert!(unwound.is_err());
+        let n = processed.load(Ordering::Relaxed);
+        assert!(n < 100, "siblings kept draining the queue after a panic ({n} items)");
+    }
+
+    #[test]
+    fn range_arithmetic_rejects_overflow_and_inverted_ranges() {
+        let dir = std::env::temp_dir().join(format!("halcyon_range_overflow_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("f.bin");
+        fs::write(&path, b"0123456789").unwrap();
+        let file = fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let ctl = JobCtl::standalone("Test", "update", 2);
+        let mut buf = vec![0u8; 64];
+        // Rejected before any request is made (the URL is unreachable on purpose).
+        for (start, end) in [(0, u64::MAX), (u64::MAX - 1, u64::MAX), (7, 3)] {
+            let started = Instant::now();
+            let err = stream_range_to_file_with_buf(&ctl, "http://127.0.0.1:9/x", &file, start, end, &mut buf)
+                .expect_err("invalid range must be rejected");
+            assert!(err.contains("Invalid byte range"), "{err}");
+            assert!(started.elapsed() < Duration::from_millis(200), "must fail before any network retry");
+        }
+        let mut hbuf = [0u8; 16];
+        assert_eq!(
+            md5_range_streaming_with_buf(&file, u64::MAX, 2, &mut hbuf).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        let mut vbuf = Vec::new();
+        assert_eq!(md5_range_into(&file, u64::MAX - 1, 4, &mut vbuf).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        // In-range reads still work.
+        assert_eq!(md5_range_streaming_with_buf(&file, 2, 3, &mut hbuf).unwrap(), md5_hex(b"234"));
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn safe_join_rejects_traversal_and_absolute_paths() {

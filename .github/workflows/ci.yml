@@ -1,0 +1,175 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend (Build & Property Tests)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Run frontend tests
+        run: npm test
+
+  rust-backend:
+    name: Rust Backend (Check & Tests)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Ensure dist directory exists for Tauri context macro
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+      - name: Cargo check (including test targets)
+        run: cargo check --manifest-path src-tauri/Cargo.toml --tests
+
+      - name: Cargo test
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  security-guardrails:
+    name: Security Guardrails
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Disallow wildcard CORS in web_bridge.rs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = 'src-tauri/src/web_bridge.rs'
+          if (-not (Test-Path -LiteralPath $target)) {
+            Write-Error "Missing expected file: $target"
+            exit 1
+          }
+
+          $violations = @()
+          $lines = Get-Content -LiteralPath $target
+          for ($i = 0; $i -lt $lines.Count; $i++) {
+            $line = $lines[$i]
+            if ($line -match '^\s*#\[cfg\(.*\btest\b.*\)\]') {
+              break
+            }
+            if ($line -match '^\s*//') {
+              continue
+            }
+            if ($line -match 'Access-Control-Allow-Origin\s*:\s*\\?\*') {
+              $violations += "${target}:$($i + 1): $($line.Trim())"
+            }
+          }
+
+          if ($violations.Count -gt 0) {
+            Write-Host "::error::Wildcard Access-Control-Allow-Origin is forbidden in non-test web_bridge.rs code:"
+            $violations | ForEach-Object { Write-Host "  $_" }
+            exit 1
+          }
+
+          Write-Host "OK: No wildcard Access-Control-Allow-Origin in non-test $target"
+
+      - name: Disallow raw fs::write in persisted-state, credential, and config modules
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $modules = @(
+            'src-tauri/src/ui_state.rs',
+            'src-tauri/src/routines.rs',
+            'src-tauri/src/bot_config.rs',
+            'src-tauri/src/setup_manager.rs',
+            'src-tauri/src/hoyolab.rs',
+            'src-tauri/src/hoyo_profile.rs',
+            'src-tauri/src/nikke_api.rs',
+            'src-tauri/src/arknights_api.rs',
+            'src-tauri/src/endfield_api.rs',
+            'src-tauri/src/wuwa_api.rs',
+            'src-tauri/src/discord_webhook.rs',
+            'src-tauri/src/pity_tracker.rs'
+          )
+
+          # Narrow allowlist for intentional non-persisted-state writes:
+          # - bot_config.rs: ephemeral temp_dir XML/PS1 files immediately removed after schtasks/UAC
+          # - setup_manager.rs: one-time starter runner script and user-chosen Save-As backup export
+          $allowlist = @{
+            'src-tauri/src/bot_config.rs' = @(
+              'fs::write(&tmp_path, bytes)',
+              'fs::write(&tmp_path, ps1_file_bytes(script))'
+            )
+            'src-tauri/src/setup_manager.rs' = @(
+              'fs::write(&runner_path, STARTER_RUNNER_SCRIPT)',
+              'fs::write(&dest, json.as_bytes())'
+            )
+          }
+
+          $violations = @()
+          foreach ($file in $modules) {
+            if (-not (Test-Path -LiteralPath $file)) {
+              Write-Error "Missing expected module: $file"
+              exit 1
+            }
+
+            $allowed = @()
+            if ($allowlist.ContainsKey($file)) {
+              $allowed = $allowlist[$file]
+            }
+
+            $lines = Get-Content -LiteralPath $file
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+              $line = $lines[$i]
+              if ($line -match '^\s*#\[cfg\(.*\btest\b.*\)\]') {
+                break
+              }
+              if ($line -match '^\s*//') {
+                continue
+              }
+              if ($line -match '\bfs::write\s*\(') {
+                $trimmed = $line.Trim()
+                if ($allowed -contains $trimmed) {
+                  continue
+                }
+                $violations += "${file}:$($i + 1): $trimmed"
+              }
+            }
+          }
+
+          if ($violations.Count -gt 0) {
+            Write-Host "::error::Raw fs::write() is forbidden in persisted-state/credential/config modules. Use crate::http_client::atomic_write instead:"
+            $violations | ForEach-Object { Write-Host "  $_" }
+            exit 1
+          }
+
+          Write-Host "OK: No disallowed raw fs::write() calls across $($modules.Count) guarded modules"

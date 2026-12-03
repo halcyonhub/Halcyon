@@ -315,15 +315,40 @@ fn convene_cache_path() -> PathBuf {
     halcyon_dir().join("wuwa_convene.json")
 }
 
+/// Load the Kuro session with `auto_token`/`access_token` decrypted. Legacy plaintext
+/// tokens are re-saved sealed; tokens this Windows user cannot decrypt are blanked
+/// (the account then reads as disconnected).
 fn load_stored_config() -> StoredWuwaConfig {
-    fs::read_to_string(config_path())
+    let Some(mut cfg) = fs::read_to_string(config_path())
         .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .and_then(|s| serde_json::from_str::<StoredWuwaConfig>(&s).ok())
+    else {
+        return StoredWuwaConfig::default();
+    };
+    let mut migrate = false;
+    for (label, field) in [
+        ("auto token", &mut cfg.auto_token),
+        ("access token", &mut cfg.access_token),
+    ] {
+        match crate::security::unseal_secret(field) {
+            Ok(m) => migrate |= m,
+            Err(e) => eprintln!("[Wuthering Waves] Saved {label}: {e}"),
+        }
+    }
+    if migrate {
+        if let Err(e) = save_stored_config(&cfg) {
+            eprintln!("[Wuthering Waves] Could not migrate saved tokens to encrypted storage: {e}");
+        }
+    }
+    cfg
 }
 
+/// Persist the Kuro session with both tokens sealed via DPAPI.
 fn save_stored_config(cfg: &StoredWuwaConfig) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(cfg)
+    let mut sealed = cfg.clone();
+    sealed.auto_token = crate::security::seal_secret(&cfg.auto_token)?;
+    sealed.access_token = crate::security::seal_secret(&cfg.access_token)?;
+    let text = serde_json::to_string_pretty(&sealed)
         .map_err(|e| format!("Failed to serialize Wuthering Waves config: {e}"))?;
     atomic_write(&config_path(), text.as_bytes())
         .map_err(|e| format!("Failed to write Wuthering Waves config: {e}"))
@@ -1534,18 +1559,28 @@ pub fn parse_convene_url(raw: &str) -> Result<ConveneUrlParams, String> {
     if trimmed.is_empty() {
         return Err("Paste a valid Wuthering Waves Convene history URL.".to_string());
     }
-    let query = trimmed
-        .split_once('?')
-        .map(|(_, q)| q)
-        .ok_or_else(|| "Convene URL is missing query parameters.".to_string())?;
+    // The record parameters live in the SPA fragment (`index.html#/record?svr_id=…`), and the
+    // page URL itself may carry an unrelated query first (`index.html?v=2#/record?…`). Read
+    // the real query, then the fragment's, letting the fragment win on a repeated key.
+    let (page, fragment) = match trimmed.split_once('#') {
+        Some((page, frag)) => (page, Some(frag)),
+        None => (trimmed, None),
+    };
+    let page_query = page.split_once('?').map(|(_, q)| q);
+    let fragment_query = fragment.and_then(|f| f.split_once('?')).map(|(_, q)| q);
+    if page_query.is_none() && fragment_query.is_none() {
+        return Err("Convene URL is missing query parameters.".to_string());
+    }
 
     let mut params = HashMap::<String, String>::new();
-    for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            let key = percent_decode(k.trim());
-            let val = percent_decode(v.trim());
-            if !key.is_empty() && !val.is_empty() {
-                params.insert(key, val);
+    for query in [page_query, fragment_query].into_iter().flatten() {
+        for pair in query.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                let key = percent_decode(k.trim());
+                let val = percent_decode(v.trim());
+                if !key.is_empty() && !val.is_empty() {
+                    params.insert(key, val);
+                }
             }
         }
     }
@@ -1937,6 +1972,17 @@ mod tests {
 
         // Missing record_id errors cleanly
         assert!(parse_convene_url("https://example.com/#/record?player_id=1&svr_id=2").is_err());
+
+        // A real query before the fragment no longer swallows the first fragment parameter,
+        // and the fragment wins on a repeated key.
+        let with_page_query = "https://aki-gm-resources-oversea.aki-game.net/aki/gacha/index.html?v=2&lang=de#/record?svr_id=591d6af3a3090d8ea00d8f86cf6d7501&player_id=1&record_id=r&lang=ja";
+        let p = parse_convene_url(with_page_query).expect("query before fragment");
+        assert_eq!((p.server_id.as_str(), p.player_id.as_str(), p.record_id.as_str()), ("591d6af3a3090d8ea00d8f86cf6d7501", "1", "r"));
+        assert_eq!(p.lang, "ja");
+        // Parameters in a plain query (no fragment) still parse.
+        let plain = parse_convene_url("https://example.com/record?svr_id=x&player_id=2&record_id=q").expect("plain query");
+        assert_eq!((p.region.as_str(), plain.player_id.as_str()), ("America", "2"));
+        assert!(parse_convene_url("https://example.com/index.html#/record").is_err());
     }
 
     #[test]

@@ -6,10 +6,11 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::events::{ActivityProgressEvent, EventSink};
+use crate::routines::{ActiveRoutineRun, RoutineStateEvent};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -31,9 +32,11 @@ pub struct ActiveRun {
     pub started_at: String,
 }
 
+/// Shared automation controller: the single [`AutomationSlot`] that both daily runs and
+/// routines must hold, so the two can never overlap.
 #[derive(Clone, Default)]
 pub struct RunnerState {
-    pub active: Arc<Mutex<Option<ActiveRun>>>,
+    pub slot: Arc<AutomationSlot>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,6 +118,501 @@ pub fn hidden_cmd(program: &str) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+/* ===========================
+   POWERSHELL LITERAL QUOTING
+=========================== */
+
+/// PowerShell's tokenizer ends a single-quoted string at any of these, not only ASCII `'`:
+/// U+2018 ‘, U+2019 ’, U+201A ‚ and U+201B ‛ are all single-quote delimiters.
+fn is_ps_single_quote(c: char) -> bool {
+    matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}')
+}
+
+/// Escape `s` for the body of a PowerShell single-quoted string literal.
+///
+/// Mirrors PowerShell's own `CodeGeneration.EscapeSingleQuotedStringContent`: every
+/// single-quote-class character is doubled (a doubled quote of any of the five kinds is a
+/// literal quote). Control characters are dropped: no path, name or argument needs them,
+/// and a NUL or line break has no business inside an interpolated literal.
+pub fn escape_ps_single_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        if c.is_control() {
+            continue;
+        }
+        if is_ps_single_quote(c) {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// `s` as a complete PowerShell single-quoted literal (`'…'`), safe to splice into a script.
+pub fn ps_single_quoted(s: &str) -> String {
+    format!("'{}'", escape_ps_single_quoted(s))
+}
+
+/// Parse a 24-hour `HH:MM` time (`00:00`–`23:59`). Rejects `24:00`, `99:99`, `4:00`, etc.
+pub fn parse_hhmm(time: &str) -> Option<String> {
+    let (h, m) = time.trim().split_once(':')?;
+    let two_digits = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit());
+    if !two_digits(h) || !two_digits(m) {
+        return None;
+    }
+    let (hh, mm): (u8, u8) = (h.parse().ok()?, m.parse().ok()?);
+    (hh <= 23 && mm <= 59).then(|| format!("{hh:02}:{mm:02}"))
+}
+
+/// Forcefully end `pid` and its whole process tree (bot launchers spawn children).
+pub(crate) fn kill_process_tree(pid: u32) {
+    #[cfg(windows)]
+    if pid > 0 {
+        let _ = hidden_cmd("taskkill.exe")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .output();
+    }
+    #[cfg(not(windows))]
+    let _ = pid;
+}
+
+/* ===========================
+   UNIFIED AUTOMATION SLOT
+=========================== */
+
+/// Terminal state reported when a run's slot is released.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotOutcome {
+    pub exit_code: Option<i32>,
+    pub message: String,
+    pub had_failure: bool,
+}
+
+/// Result of a routine's sleep/shutdown countdown. Anything but a clean deadline or an
+/// explicit "run now" is [`PowerDecision::Cancelled`] (fail closed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerDecision {
+    Proceed,
+    Cancelled,
+}
+
+#[derive(Debug, Default)]
+struct PowerControl {
+    countdown_active: bool,
+    /// Latched for the rest of the run, so a cancel sent just before the countdown starts
+    /// still wins.
+    cancel: bool,
+    run_now: bool,
+}
+
+#[derive(Debug)]
+struct SlotEntry {
+    run_id: u64,
+    /// Label shown while no bot process is attached ("All", "Routine: Nightly", …).
+    label: String,
+    run: ActiveRun,
+    routine: Option<ActiveRoutineRun>,
+    cancel: Arc<AtomicBool>,
+    stop_requested: bool,
+    power: PowerControl,
+}
+
+/// The one active-automation slot shared by daily runs and routines.
+///
+/// A worker reserves it with [`AutomationSlot::acquire`] and owns the returned
+/// [`ActiveSlotGuard`] until its teardown is done. Stops only *signal* the owner (cancel
+/// flag, power cancel, process-tree kill); the slot is released exclusively by the
+/// owning guard, and only while it still holds the same `run_id`.
+pub struct AutomationSlot {
+    entry: Mutex<Option<SlotEntry>>,
+    /// Wakes power countdowns on stop / cancel / run-now.
+    signal: Condvar,
+    next_run_id: AtomicU64,
+    kill: fn(u32),
+}
+
+impl Default for AutomationSlot {
+    fn default() -> Self {
+        Self::with_killer(kill_process_tree)
+    }
+}
+
+impl AutomationSlot {
+    fn with_killer(kill: fn(u32)) -> Self {
+        Self {
+            entry: Mutex::new(None),
+            signal: Condvar::new(),
+            next_run_id: AtomicU64::new(0),
+            kill,
+        }
+    }
+
+    /// Lock for bookkeeping. A poisoned lock is recovered: the guard must still be able to
+    /// release the slot, or every future run would be refused.
+    fn lock(&self) -> MutexGuard<'_, Option<SlotEntry>> {
+        self.entry.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Reserve the slot for a new run. Fails while any daily run or routine holds it.
+    pub fn acquire(
+        self: &Arc<Self>,
+        run: ActiveRun,
+        routine: Option<ActiveRoutineRun>,
+        events: EventSink,
+    ) -> Result<ActiveSlotGuard, String> {
+        let mut slot = self.lock();
+        if let Some(cur) = slot.as_ref() {
+            return Err(match cur.routine.as_ref() {
+                Some(r) => format!("Routine '{}' is already running", r.routine_name),
+                None => format!("A run is already active ({})", cur.run.game),
+            });
+        }
+        let run_id = self.next_run_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let terminal = match routine.as_ref() {
+            Some(r) => SlotTerminal::Routine {
+                routine_id: r.routine_id.clone(),
+                routine_name: r.routine_name.clone(),
+                runner_label: run.game.clone(),
+            },
+            None => SlotTerminal::Dailies {
+                game: run.game.clone(),
+            },
+        };
+        *slot = Some(SlotEntry {
+            run_id,
+            label: run.game.clone(),
+            run,
+            routine,
+            cancel: Arc::clone(&cancel),
+            stop_requested: false,
+            power: PowerControl::default(),
+        });
+        Ok(ActiveSlotGuard {
+            slot: Arc::clone(self),
+            run_id,
+            cancel,
+            events,
+            terminal,
+            announced: false,
+            outcome: None,
+            fallback: None,
+        })
+    }
+
+    pub fn active_run(&self) -> Option<ActiveRun> {
+        self.lock().as_ref().map(|e| e.run.clone())
+    }
+
+    pub fn active_routine(&self) -> Option<ActiveRoutineRun> {
+        self.lock().as_ref().and_then(|e| e.routine.clone())
+    }
+
+    /// Ask whatever run holds the slot (daily run *or* routine) to stop: latch its cancel
+    /// flag and power cancel, wake any countdown, and kill the attached bot process tree.
+    /// The slot itself stays reserved until the worker's guard finishes teardown.
+    /// Returns `false` when nothing was running.
+    pub fn request_stop(&self) -> bool {
+        let pid = {
+            let mut slot = self.lock();
+            let Some(entry) = slot.as_mut() else {
+                return false;
+            };
+            entry.stop_requested = true;
+            entry.cancel.store(true, Ordering::SeqCst);
+            entry.power.cancel = true;
+            entry.run.pid
+        };
+        self.signal.notify_all();
+        if pid > 0 {
+            (self.kill)(pid);
+        }
+        true
+    }
+
+    /// Cancel the active run's sleep/shutdown action, including one whose countdown has
+    /// not started yet. Returns `false` when no run holds the slot.
+    pub fn cancel_power_action(&self) -> bool {
+        let found = match self.lock().as_mut() {
+            Some(entry) => {
+                entry.power.cancel = true;
+                true
+            }
+            None => false,
+        };
+        self.signal.notify_all();
+        found
+    }
+
+    /// Skip the remaining countdown. Only honoured while a countdown is on screen, so a
+    /// stale request can never shorten a later countdown.
+    pub fn run_power_action_now(&self) -> bool {
+        let honoured = match self.lock().as_mut() {
+            Some(entry) if entry.power.countdown_active => {
+                entry.power.run_now = true;
+                true
+            }
+            _ => false,
+        };
+        self.signal.notify_all();
+        honoured
+    }
+}
+
+/// Terminal events a guard emits when it releases the slot.
+#[derive(Debug, Clone)]
+enum SlotTerminal {
+    Dailies {
+        game: String,
+    },
+    Routine {
+        routine_id: String,
+        routine_name: String,
+        runner_label: String,
+    },
+}
+
+impl SlotTerminal {
+    fn stopped(&self) -> SlotOutcome {
+        match self {
+            SlotTerminal::Dailies { .. } => SlotOutcome {
+                exit_code: None,
+                message: "Run stopped by user".to_string(),
+                had_failure: false,
+            },
+            SlotTerminal::Routine { routine_name, .. } => SlotOutcome {
+                exit_code: Some(130),
+                message: format!("Stopped routine: {routine_name}"),
+                had_failure: false,
+            },
+        }
+    }
+
+    fn crashed(&self) -> SlotOutcome {
+        match self {
+            SlotTerminal::Dailies { game } => SlotOutcome {
+                exit_code: None,
+                message: format!("{game} dailies stopped unexpectedly"),
+                had_failure: true,
+            },
+            SlotTerminal::Routine { routine_name, .. } => SlotOutcome {
+                exit_code: Some(1),
+                message: format!("Routine '{routine_name}' stopped unexpectedly"),
+                had_failure: true,
+            },
+        }
+    }
+}
+
+/// Worker-owned RAII reservation of the [`AutomationSlot`].
+///
+/// Move it into the thread that does the work. When it is finished or dropped — normal
+/// completion, an early `return`, a failed spawn or an unwinding panic — it releases the
+/// slot only if the slot still holds this `run_id`, then (once `running: true` has been
+/// announced) emits exactly one `running: false`.
+pub struct ActiveSlotGuard {
+    slot: Arc<AutomationSlot>,
+    run_id: u64,
+    cancel: Arc<AtomicBool>,
+    events: EventSink,
+    terminal: SlotTerminal,
+    announced: bool,
+    outcome: Option<SlotOutcome>,
+    fallback: Option<SlotOutcome>,
+}
+
+impl ActiveSlotGuard {
+    pub fn run_id(&self) -> u64 {
+        self.run_id
+    }
+
+    pub fn cancel_flag(&self) -> &Arc<AtomicBool> {
+        &self.cancel
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    fn with_entry<R>(&self, f: impl FnOnce(&mut SlotEntry) -> R) -> Option<R> {
+        let mut slot = self.slot.lock();
+        slot.as_mut().filter(|e| e.run_id == self.run_id).map(f)
+    }
+
+    /// Record that `running: true` has been emitted, so release must emit `running: false`.
+    pub fn announce(&mut self) {
+        self.announced = true;
+    }
+
+    /// Outcome to report if the guard is dropped without [`finish`](Self::finish) — e.g.
+    /// when the worker thread that owns it fails to spawn.
+    pub fn set_fallback(&mut self, outcome: SlotOutcome) {
+        self.fallback = Some(outcome);
+    }
+
+    /// Publish the bot process this run is waiting on. Returns `false` when a stop was
+    /// requested before the pid became visible: the caller must kill its own child,
+    /// because the stop request had no pid to kill.
+    pub fn attach_process(&self, pid: u32, display: Option<&str>) -> bool {
+        self.with_entry(|e| {
+            if e.stop_requested || e.cancel.load(Ordering::SeqCst) {
+                return false;
+            }
+            e.run.pid = pid;
+            if let Some(name) = display {
+                e.run.game = name.to_string();
+            }
+            true
+        })
+        .unwrap_or(false)
+    }
+
+    /// Forget `pid` once it has exited, so a later stop can never kill a recycled pid.
+    pub fn detach_process(&self, pid: u32) {
+        self.with_entry(|e| {
+            if e.run.pid == pid {
+                e.run.pid = 0;
+                e.run.game = e.label.clone();
+            }
+        });
+    }
+
+    pub fn set_node_state(&self, node_id: &str, status: &str) {
+        self.with_entry(|e| {
+            if let Some(r) = e.routine.as_mut() {
+                r.node_states.insert(node_id.to_string(), status.to_string());
+            }
+        });
+    }
+
+    pub fn routine_snapshot(&self) -> Option<ActiveRoutineRun> {
+        self.with_entry(|e| e.routine.clone()).flatten()
+    }
+
+    /// Hold a sleep/shutdown countdown of `total` for this run.
+    ///
+    /// Fail closed: a stop, a power cancel (even one sent before the countdown began), a
+    /// vanished slot entry or a poisoned lock all yield [`PowerDecision::Cancelled`].
+    pub fn await_power_countdown(&self, total: Duration) -> PowerDecision {
+        let deadline = Instant::now() + total;
+        let Ok(mut slot) = self.slot.entry.lock() else {
+            return PowerDecision::Cancelled;
+        };
+        match slot.as_mut().filter(|e| e.run_id == self.run_id) {
+            Some(e) => {
+                e.power.countdown_active = true;
+                e.power.run_now = false;
+            }
+            None => return PowerDecision::Cancelled,
+        }
+        let decision = loop {
+            let Some(e) = slot.as_ref().filter(|e| e.run_id == self.run_id) else {
+                break PowerDecision::Cancelled;
+            };
+            if e.stop_requested || e.power.cancel || e.cancel.load(Ordering::SeqCst) {
+                break PowerDecision::Cancelled;
+            }
+            if e.power.run_now {
+                break PowerDecision::Proceed;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                break PowerDecision::Proceed;
+            }
+            slot = match self.slot.signal.wait_timeout(slot, deadline - now) {
+                Ok((guard, _)) => guard,
+                Err(poisoned) => {
+                    let mut guard = poisoned.into_inner().0;
+                    if let Some(e) = guard.as_mut().filter(|e| e.run_id == self.run_id) {
+                        e.power.countdown_active = false;
+                        e.power.run_now = false;
+                    }
+                    return PowerDecision::Cancelled;
+                }
+            };
+        };
+        if let Some(e) = slot.as_mut().filter(|e| e.run_id == self.run_id) {
+            e.power.countdown_active = false;
+            e.power.run_now = false;
+        }
+        decision
+    }
+
+    /// Final re-check right before a power action is executed.
+    /// Fails closed on a poisoned lock, matching [`Self::await_power_countdown`].
+    pub fn power_cancelled(&self) -> bool {
+        let Ok(slot) = self.slot.entry.lock() else {
+            return true;
+        };
+        slot.as_ref()
+            .filter(|e| e.run_id == self.run_id)
+            .map(|e| e.stop_requested || e.power.cancel || e.cancel.load(Ordering::SeqCst))
+            .unwrap_or(true)
+    }
+
+    /// Release the slot and report `outcome` (a requested stop still reports as stopped
+    /// only if the worker did not set its own outcome).
+    pub fn finish(mut self, outcome: SlotOutcome) {
+        self.outcome = Some(outcome);
+    }
+}
+
+impl Drop for ActiveSlotGuard {
+    fn drop(&mut self) {
+        let released = {
+            let mut slot = self.slot.lock();
+            if slot.as_ref().is_some_and(|e| e.run_id == self.run_id) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        self.slot.signal.notify_all();
+        let Some(entry) = released else {
+            return;
+        };
+        if !self.announced {
+            return;
+        }
+        let outcome = self
+            .outcome
+            .take()
+            .or_else(|| thread::panicking().then(|| self.terminal.crashed()))
+            .or_else(|| entry.stop_requested.then(|| self.terminal.stopped()))
+            .or_else(|| self.fallback.take())
+            .unwrap_or_else(|| self.terminal.crashed());
+        match &self.terminal {
+            SlotTerminal::Dailies { game } => {
+                self.events.emit_runner_state(RunnerStateEvent {
+                    running: false,
+                    game: Some(game.clone()),
+                    exit_code: outcome.exit_code,
+                    message: Some(outcome.message),
+                });
+            }
+            SlotTerminal::Routine {
+                routine_id,
+                routine_name,
+                runner_label,
+            } => {
+                self.events.emit_routine_state(RoutineStateEvent {
+                    running: false,
+                    routine_id: Some(routine_id.clone()),
+                    routine_name: Some(routine_name.clone()),
+                    had_failure: outcome.had_failure,
+                    message: Some(outcome.message.clone()),
+                });
+                self.events.emit_runner_state(RunnerStateEvent {
+                    running: false,
+                    game: Some(runner_label.clone()),
+                    exit_code: outcome.exit_code,
+                    message: Some(outcome.message),
+                });
+            }
+        }
+    }
 }
 
 /// Non-interactive, anonymous `git` subprocess for public repositories.
@@ -1135,14 +1633,15 @@ fn read_tail_lines(path: &Path, max_lines: usize) -> Result<String, String> {
 }
 
 pub fn read_run_log_sync(path: String) -> Result<LogFileContent, String> {
-    let target = PathBuf::from(&path);
-    if !target.exists() {
+    read_run_log_in(&crate::setup_manager::logs_dir(), path)
+}
+
+/// Read a run log confined to `logs_root` (canonical containment: `..`, sibling-prefix
+/// folders and links that escape the folder are refused). Returns the caller's `path`.
+fn read_run_log_in(logs_root: &Path, path: String) -> Result<LogFileContent, String> {
+    let target = crate::security::canonical_child_of(logs_root, Path::new(&path))?;
+    if !target.is_file() {
         return Err("Log file not found".to_string());
-    }
-    let normalized = path.to_lowercase();
-    let logs_root = crate::setup_manager::logs_dir().to_string_lossy().to_lowercase();
-    if !normalized.starts_with(&logs_root) {
-        return Err("Path outside logs directory".to_string());
     }
     let mut file = fs::File::open(&target).map_err(|e| format!("Failed to read log: {e}"))?;
     let file_len = file
@@ -1616,7 +2115,7 @@ impl Drop for ProgressRunGuard {
     }
 }
 
-fn scale_phase_ratio(done: u64, total: u64, start: u8, end: u8) -> u8 {
+pub fn scale_phase_ratio(done: u64, total: u64, start: u8, end: u8) -> u8 {
     if total == 0 || end <= start {
         return start.min(100);
     }
@@ -1756,10 +2255,47 @@ fn copy_dir_overlay_fallback(
         if path.is_dir() {
             copy_dir_overlay_fallback(&path, &target, skip_rel_prefixes, root)?;
         } else {
-            let _ = fs::copy(&path, &target);
+            copy_file_over(&path, &target)?;
         }
     }
     Ok(())
+}
+
+/// Windows refuses to rename or copy onto a read-only file, and bots ship some. Clearing
+/// the attribute on the file being replaced is what the old delete-first code relied on
+/// the delete to do; a failure here surfaces through the rename/copy that follows.
+fn make_target_writable(target: &Path) {
+    if let Ok(meta) = fs::symlink_metadata(target) {
+        let mut perms = meta.permissions();
+        if meta.is_file() && perms.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(target, perms);
+        }
+    }
+}
+
+/// Copy `src` over `dst`, reporting a locked target or full disk instead of skipping it.
+fn copy_file_over(src: &Path, dst: &Path) -> Result<(), String> {
+    make_target_writable(dst);
+    fs::copy(src, dst)
+        .map(|_| ())
+        .map_err(|e| format!("Failed to install {}: {e}", dst.display()))
+}
+
+/// Move one staged file onto `target`. `fs::rename` replaces an existing file in one step,
+/// so the old file is never deleted up front: if both the rename and the copy fallback
+/// fail (locked file, full disk), the installed file is left intact and the error returned.
+fn replace_file_from_staging(path: &Path, target: &Path) -> Result<(), String> {
+    if target.is_dir() {
+        fs::remove_dir_all(target)
+            .map_err(|e| format!("Failed to replace folder {}: {e}", target.display()))?;
+    }
+    make_target_writable(target);
+    if fs::rename(path, target).is_ok() {
+        return Ok(());
+    }
+    copy_file_over(path, target)
 }
 
 fn move_dir_overlay_progress<F>(
@@ -1819,16 +2355,7 @@ where
                 }
             }
         } else {
-            if target.exists() {
-                if target.is_dir() {
-                    let _ = fs::remove_dir_all(&target);
-                } else {
-                    let _ = fs::remove_file(&target);
-                }
-            }
-            if fs::rename(&path, &target).is_err() {
-                let _ = fs::copy(&path, &target);
-            }
+            replace_file_from_staging(&path, &target)?;
             *moved += 1;
             if *moved >= total || last_emit.elapsed() >= Duration::from_millis(160) {
                 *last_emit = Instant::now();
@@ -3022,12 +3549,10 @@ fn launch_bot_updater_gui_sync(game: String) -> Result<String, String> {
         return Err(format!("{label} not found at {}", exe.display()));
     }
 
-    let exe_str = exe.to_string_lossy();
-    let workdir_str = workdir.to_string_lossy();
     let ps = format!(
-        "Start-Process -FilePath '{}' -WorkingDirectory '{}' -Verb RunAs",
-        exe_str.replace('\'', "''"),
-        workdir_str.replace('\'', "''")
+        "Start-Process -FilePath {} -WorkingDirectory {} -Verb RunAs",
+        ps_single_quoted(&exe.to_string_lossy()),
+        ps_single_quoted(&workdir.to_string_lossy())
     );
     hidden_cmd("powershell.exe")
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
@@ -3948,7 +4473,7 @@ pub fn check_bot_updates_sync() -> Vec<BotUpdateInfo> {
 
 pub fn capture_desktop_screen_base64_sync() -> Result<String, String> {
     let tmp_guard = TempPathGuard::new_file("halcyon_peek", "jpg");
-    let escaped_out = tmp_guard.path().to_string_lossy().replace('\'', "''");
+    let out_literal = ps_single_quoted(&tmp_guard.path().to_string_lossy());
     let script = format!(
         r#"$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -3972,7 +4497,7 @@ try {{
     $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object {{ $_.MimeType -eq 'image/jpeg' }} | Select-Object -First 1
     $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
     $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]78)
-    $outBmp.Save('{escaped_out}', $codec, $encParams)
+    $outBmp.Save({out_literal}, $codec, $encParams)
     if ($outBmp -ne $bmp) {{ $outBmp.Dispose() }}
 }} finally {{
     $g.Dispose()
@@ -4001,17 +4526,16 @@ try {{
 }
 
 pub fn read_screenshot_base64_sync(path: String) -> Result<String, String> {
-    let target = PathBuf::from(&path);
-    if !target.exists() {
+    read_screenshot_base64_in(&crate::setup_manager::screenshots_dir(), &path)
+}
+
+/// Read a screenshot confined to `shots_root` (see [`read_run_log_in`]).
+fn read_screenshot_base64_in(shots_root: &Path, path: &str) -> Result<String, String> {
+    let target = crate::security::canonical_child_of(shots_root, Path::new(path))?;
+    if !target.is_file() {
         return Err("Screenshot file not found".to_string());
     }
-    let normalized = path.to_lowercase();
-    let shots_root = crate::setup_manager::screenshots_dir()
-        .to_string_lossy()
-        .to_lowercase();
-    if !normalized.starts_with(&shots_root) {
-        return Err("Path outside screenshots directory".to_string());
-    }
+    let normalized = target.to_string_lossy().to_lowercase();
     let mime = if normalized.ends_with(".jpg") || normalized.ends_with(".jpeg") {
         "image/jpeg"
     } else if normalized.ends_with(".png") {
@@ -4205,26 +4729,23 @@ pub fn launch_game_sync(game: String) -> Result<String, String> {
         }
         Err(e) if e.raw_os_error() == Some(740) => {
             // Game requires elevation (e.g. Genshin Impact) while Halcyon is running standard (such as tauri dev)
-            let exe_esc = exe_path.to_string_lossy().replace('\'', "''");
+            let exe_lit = ps_single_quoted(&exe_path.to_string_lossy());
             let wd_clause = exe_path
                 .parent()
-                .map(|d| {
-                    let wd_esc = d.to_string_lossy().replace('\'', "''");
-                    format!(" -WorkingDirectory '{wd_esc}'")
-                })
+                .map(|d| format!(" -WorkingDirectory {}", ps_single_quoted(&d.to_string_lossy())))
                 .unwrap_or_default();
             let args_clause = if args.is_empty() {
                 String::new()
             } else {
                 let quoted = args
                     .iter()
-                    .map(|a| format!("'{}'", a.replace('\'', "''")))
+                    .map(|a| ps_single_quoted(a))
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!(" -ArgumentList @({quoted})")
             };
             let ps = format!(
-                "$ErrorActionPreference = 'Stop'; Start-Process -FilePath '{exe_esc}'{wd_clause}{args_clause} -Verb RunAs"
+                "$ErrorActionPreference = 'Stop'; Start-Process -FilePath {exe_lit}{wd_clause}{args_clause} -Verb RunAs"
             );
             let out = hidden_cmd("powershell.exe")
                 .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
@@ -4250,33 +4771,12 @@ pub fn launch_game_sync(game: String) -> Result<String, String> {
 }
 
 pub fn get_runner_status_sync(state: &RunnerState) -> Option<ActiveRun> {
-    state.active.lock().ok().and_then(|guard| guard.clone())
-}
-
-struct ActiveRunRollbackGuard {
-    active: Arc<Mutex<Option<ActiveRun>>>,
-    armed: bool,
-}
-
-impl ActiveRunRollbackGuard {
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for ActiveRunRollbackGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            if let Ok(mut guard) = self.active.lock() {
-                *guard = None;
-            }
-        }
-    }
+    state.slot.active_run()
 }
 
 pub fn start_run_internal(
     events: EventSink,
-    active_arc: Arc<Mutex<Option<ActiveRun>>>,
+    runner: &RunnerState,
     game: String,
     hide_bot_windows: bool,
 ) -> Result<ActiveRun, String> {
@@ -4311,25 +4811,13 @@ pub fn start_run_internal(
         return Err(format!("Runner script not found at {}", script_path.display()));
     }
 
-    let started_at = now_iso_like();
-
-    // Atomically check & reserve the active slot under lock to eliminate double-click TOCTOU
-    {
-        let mut guard = active_arc.lock().map_err(|_| "State lock poisoned")?;
-        if let Some(current) = guard.as_ref() {
-            return Err(format!("A run is already active ({})", current.game));
-        }
-        *guard = Some(ActiveRun {
-            pid: 0,
-            game: game.clone(),
-            started_at: started_at.clone(),
-        });
-    }
-
-    let rollback = ActiveRunRollbackGuard {
-        active: Arc::clone(&active_arc),
-        armed: true,
+    let reserved = ActiveRun {
+        pid: 0,
+        game: game.clone(),
+        started_at: now_iso_like(),
     };
+    // Atomically reserve the shared automation slot (also refuses while a routine runs).
+    let guard = runner.slot.acquire(reserved.clone(), None, events.clone())?;
 
     // Optional pre-daily native game update: runs on a background worker while the reserved
     // slot (pid 0) shows the run as active, so Stop cancels the update or the bot cleanly.
@@ -4338,309 +4826,239 @@ pub fn start_run_internal(
     } else {
         Vec::new()
     };
-    if !pre_update_targets.is_empty() {
-        return start_run_after_pre_update(
-            events,
-            active_arc,
-            game,
-            hide_bot_windows,
-            started_at,
-            rollback,
-            script_path,
-            root_dir,
-            pre_update_targets,
-        );
-    }
-
-    spawn_reserved_run(
+    let launch = RunLaunch {
         events,
-        active_arc,
         game,
         hide_bot_windows,
-        started_at,
-        rollback,
+        started_at: reserved.started_at.clone(),
         script_path,
         root_dir,
-    )
+    };
+    if !pre_update_targets.is_empty() {
+        return start_run_after_pre_update(launch, guard, pre_update_targets, reserved);
+    }
+    launch.spawn(guard)
 }
 
-static PRE_RUN_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
-
-#[allow(clippy::too_many_arguments)]
-fn start_run_after_pre_update(
+/// Everything needed to start the runner script once the slot is reserved.
+struct RunLaunch {
     events: EventSink,
-    active_arc: Arc<Mutex<Option<ActiveRun>>>,
     game: String,
     hide_bot_windows: bool,
     started_at: String,
-    mut rollback: ActiveRunRollbackGuard,
     script_path: PathBuf,
     root_dir: PathBuf,
+}
+
+fn start_run_after_pre_update(
+    launch: RunLaunch,
+    mut guard: ActiveSlotGuard,
     targets: Vec<String>,
+    reserved: ActiveRun,
 ) -> Result<ActiveRun, String> {
-    let cancel = Arc::new(AtomicBool::new(false));
-    if let Ok(mut slot) = PRE_RUN_CANCEL.lock() {
-        *slot = Some(Arc::clone(&cancel));
-    }
-    let reserved = ActiveRun {
-        pid: 0,
-        game: game.clone(),
-        started_at: started_at.clone(),
-    };
-    events.emit_runner_state(RunnerStateEvent {
+    let game = launch.game.clone();
+    launch.events.emit_runner_state(RunnerStateEvent {
         running: true,
         game: Some(game.clone()),
         exit_code: None,
         message: Some(format!("Checking game updates before {game} dailies")),
     });
-    // Ownership of the reservation moves to the worker thread.
-    rollback.disarm();
-    let active_on_err = Arc::clone(&active_arc);
-    let worker = thread::Builder::new()
+    guard.announce();
+    guard.set_fallback(SlotOutcome {
+        exit_code: None,
+        message: format!("Failed to start the {game} pre-daily update worker"),
+        had_failure: true,
+    });
+    // The guard moves into the worker: whatever happens there (or if the thread never
+    // starts), its drop releases the slot and reports `running: false`.
+    thread::Builder::new()
         .name("halcyon-pre-daily-update".to_string())
         .spawn(move || {
+            let cancel = Arc::clone(guard.cancel_flag());
             let mut failure: Option<String> = None;
             for target in &targets {
                 if cancel.load(Ordering::SeqCst) {
                     break;
                 }
                 if let Err(e) =
-                    crate::game_updater::auto_update_before_daily_sync(target, &cancel, &events)
+                    crate::game_updater::auto_update_before_daily_sync(target, &cancel, &launch.events)
                 {
                     failure = Some(format!("{target}: {e}"));
                     break;
                 }
             }
-            if let Ok(mut slot) = PRE_RUN_CANCEL.lock() {
-                if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
-                    *slot = None;
-                }
-            }
-            let still_reserved = active_arc
-                .lock()
-                .map(|g| {
-                    g.as_ref()
-                        .is_some_and(|r| r.pid == 0 && r.started_at == started_at && r.game == game)
-                })
-                .unwrap_or(false);
-            if !still_reserved || cancel.load(Ordering::SeqCst) {
-                // Stopped by the user: stop_dailies_internal already released the slot and
-                // emitted the stop event.
+            if guard.is_cancelled() {
+                // Stopped by the user: the guard reports "Run stopped by user".
                 return;
             }
-            let guard = ActiveRunRollbackGuard {
-                active: Arc::clone(&active_arc),
-                armed: true,
-            };
             if let Some(err) = failure {
-                drop(guard);
-                events.emit_runner_state(RunnerStateEvent {
-                    running: false,
-                    game: Some(game.clone()),
+                guard.finish(SlotOutcome {
                     exit_code: None,
-                    message: Some(format!("Pre-daily game update failed — dailies not started ({err})")),
+                    message: format!("Pre-daily game update failed — dailies not started ({err})"),
+                    had_failure: true,
                 });
                 return;
             }
-            if let Err(e) = spawn_reserved_run(
-                events.clone(),
-                Arc::clone(&active_arc),
-                game.clone(),
-                hide_bot_windows,
-                started_at,
-                guard,
-                script_path,
-                root_dir,
-            ) {
-                events.emit_runner_state(RunnerStateEvent {
-                    running: false,
-                    game: Some(game),
-                    exit_code: None,
-                    message: Some(e),
-                });
-            }
-        });
-    if let Err(e) = worker {
-        if let Ok(mut g) = PRE_RUN_CANCEL.lock() {
-            *g = None;
-        }
-        if let Ok(mut g) = active_on_err.lock() {
-            *g = None;
-        }
-        return Err(format!("Failed to start pre-daily update worker: {e}"));
-    }
+            // On failure the guard (now inside `spawn`) has already reported the error.
+            let _ = launch.spawn(guard);
+        })
+        .map_err(|e| format!("Failed to start pre-daily update worker: {e}"))?;
     Ok(reserved)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn spawn_reserved_run(
-    events: EventSink,
-    active_arc: Arc<Mutex<Option<ActiveRun>>>,
-    game: String,
-    hide_bot_windows: bool,
-    started_at: String,
-    mut rollback: ActiveRunRollbackGuard,
-    script_path: PathBuf,
-    root_dir: PathBuf,
-) -> Result<ActiveRun, String> {
-    let pwsh = resolve_pwsh();
-    let mut args = vec![
-        "-NoProfile".to_string(),
-        "-ExecutionPolicy".to_string(),
-        "Bypass".to_string(),
-        "-File".to_string(),
-        script_path.to_string_lossy().to_string(),
-        "-Game".to_string(),
-        game.clone(),
-    ];
-    if runner_supports_hide_bot_windows() {
-        args.push("-HideBotWindows".to_string());
-        args.push(if hide_bot_windows {
-            "true".to_string()
-        } else {
-            "false".to_string()
-        });
-    }
-
-    let mut child = hidden_cmd(pwsh)
-        .args(&args)
-        .current_dir(&root_dir)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to launch runner: {e}"))?;
-
-    let pid = child.id();
-    let hider_guard = if hide_bot_windows {
-        Some(spawn_bot_window_hider(pid, &game))
-    } else {
-        None
-    };
-    let run_info = ActiveRun {
-        pid,
-        game: game.clone(),
-        started_at,
-    };
-
-    {
-        let mut guard = active_arc.lock().map_err(|_| "State lock poisoned")?;
-        if guard.is_none() {
-            // Cancelled mid-spawn via stop_dailies_internal
-            drop(guard);
-            drop(hider_guard);
-            rollback.disarm();
-            let _ = child.kill();
+impl RunLaunch {
+    /// Launch the runner script under an already-reserved slot and hand the guard to the
+    /// thread that waits for it.
+    fn spawn(self, mut guard: ActiveSlotGuard) -> Result<ActiveRun, String> {
+        let RunLaunch {
+            events,
+            game,
+            hide_bot_windows,
+            started_at,
+            script_path,
+            root_dir,
+        } = self;
+        if guard.is_cancelled() {
             return Err("Run stopped by user".to_string());
         }
-        *guard = Some(run_info.clone());
-    }
-    rollback.disarm();
-
-    events.emit_runner_state(RunnerStateEvent {
-        running: true,
-        game: Some(game.clone()),
-        exit_code: None,
-        message: Some(format!("Started {game} dailies")),
-    });
-
-    if let Some(stdout) = child.stdout.take() {
-        let events_out = events.clone();
-        let game_out = game.clone();
-        thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
-                events_out.emit_runner_log(RunnerLogEvent {
-                    line,
-                    stream: "stdout".to_string(),
-                    game: game_out.clone(),
-                });
-            }
-        });
-    }
-
-    if let Some(stderr) = child.stderr.take() {
-        let events_err = events.clone();
-        let game_err = game.clone();
-        thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines().map_while(Result::ok) {
-                events_err.emit_runner_log(RunnerLogEvent {
-                    line,
-                    stream: "stderr".to_string(),
-                    game: game_err.clone(),
-                });
-            }
-        });
-    }
-
-    let events_wait = events;
-    let game_wait = game.clone();
-    thread::spawn(move || {
-        let _hider_guard = hider_guard;
-        let exit_code = child.wait().ok().and_then(|s| s.code());
-        drop(_hider_guard);
-        let still_owned = if let Ok(mut guard) = active_arc.lock() {
-            if guard.as_ref().is_some_and(|r| r.pid == pid) {
-                *guard = None;
-                true
+        let pwsh = resolve_pwsh();
+        let mut args = vec![
+            "-NoProfile".to_string(),
+            "-ExecutionPolicy".to_string(),
+            "Bypass".to_string(),
+            "-File".to_string(),
+            script_path.to_string_lossy().to_string(),
+            "-Game".to_string(),
+            game.clone(),
+        ];
+        if runner_supports_hide_bot_windows() {
+            args.push("-HideBotWindows".to_string());
+            args.push(if hide_bot_windows {
+                "true".to_string()
             } else {
-                false
-            }
-        } else {
-            false
-        };
-        if !still_owned {
-            // User already stopped this run via stop_dailies_internal — avoid duplicate
-            // runner:state stop event and avoid firing a failure Discord webhook.
-            return;
+                "false".to_string()
+            });
         }
-        let finish_msg = match exit_code {
-            Some(0) => format!("{game_wait} dailies completed"),
-            Some(c) => format!("{game_wait} dailies exited with code {c}"),
-            None => format!("{game_wait} dailies stopped"),
-        };
-        invalidate_environment_scan_cache();
-        events_wait.emit_runner_state(RunnerStateEvent {
-            running: false,
-            game: Some(game_wait.clone()),
-            exit_code,
-            message: Some(finish_msg.clone()),
-        });
-        crate::discord_webhook::notify_run_finished_async(game_wait, exit_code, finish_msg);
-    });
 
-    Ok(run_info)
+        let mut child = match hidden_cmd(pwsh)
+            .args(&args)
+            .current_dir(&root_dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(e) => {
+                let msg = format!("Failed to launch runner: {e}");
+                guard.finish(SlotOutcome {
+                    exit_code: None,
+                    message: msg.clone(),
+                    had_failure: true,
+                });
+                return Err(msg);
+            }
+        };
+
+        let pid = child.id();
+        if !guard.attach_process(pid, None) {
+            // A stop landed before the pid was published; nobody else can kill this child.
+            kill_process_tree(pid);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Run stopped by user".to_string());
+        }
+        let hider_guard = if hide_bot_windows {
+            Some(spawn_bot_window_hider(pid, &game))
+        } else {
+            None
+        };
+        let run_info = ActiveRun {
+            pid,
+            game: game.clone(),
+            started_at,
+        };
+
+        events.emit_runner_state(RunnerStateEvent {
+            running: true,
+            game: Some(game.clone()),
+            exit_code: None,
+            message: Some(format!("Started {game} dailies")),
+        });
+        guard.announce();
+
+        if let Some(stdout) = child.stdout.take() {
+            let events_out = events.clone();
+            let game_out = game.clone();
+            thread::spawn(move || {
+                let reader = BufReader::new(stdout);
+                for line in reader.lines().map_while(Result::ok) {
+                    events_out.emit_runner_log(RunnerLogEvent {
+                        line,
+                        stream: "stdout".to_string(),
+                        game: game_out.clone(),
+                    });
+                }
+            });
+        }
+
+        if let Some(stderr) = child.stderr.take() {
+            let events_err = events.clone();
+            let game_err = game.clone();
+            thread::spawn(move || {
+                let reader = BufReader::new(stderr);
+                for line in reader.lines().map_while(Result::ok) {
+                    events_err.emit_runner_log(RunnerLogEvent {
+                        line,
+                        stream: "stderr".to_string(),
+                        game: game_err.clone(),
+                    });
+                }
+            });
+        }
+
+        guard.set_fallback(SlotOutcome {
+            exit_code: None,
+            message: format!("Lost track of the {game} dailies runner"),
+            had_failure: true,
+        });
+        let waiter = thread::Builder::new()
+            .name("halcyon-dailies-wait".to_string())
+            .spawn(move || {
+                let hider_guard = hider_guard;
+                let exit_code = child.wait().ok().and_then(|s| s.code());
+                drop(hider_guard);
+                guard.detach_process(pid);
+                invalidate_environment_scan_cache();
+                if guard.is_cancelled() {
+                    // Stopped by the user: report it as such and skip the failure webhook.
+                    return;
+                }
+                let finish_msg = match exit_code {
+                    Some(0) => format!("{game} dailies completed"),
+                    Some(c) => format!("{game} dailies exited with code {c}"),
+                    None => format!("{game} dailies stopped"),
+                };
+                guard.finish(SlotOutcome {
+                    exit_code,
+                    message: finish_msg.clone(),
+                    had_failure: exit_code != Some(0),
+                });
+                crate::discord_webhook::notify_run_finished_async(game, exit_code, finish_msg);
+            });
+        if let Err(e) = waiter {
+            // The waiter closure (and the guard in it) is gone; do not leave an orphaned bot.
+            kill_process_tree(pid);
+            return Err(format!("Failed to monitor runner: {e}"));
+        }
+
+        Ok(run_info)
+    }
 }
 
-pub fn stop_dailies_internal(
-    events: &EventSink,
-    active_arc: &Arc<Mutex<Option<ActiveRun>>>,
-) -> Result<(), String> {
-    // Cancel an in-flight pre-daily game update (if any) before releasing the slot.
-    if let Ok(slot) = PRE_RUN_CANCEL.lock() {
-        if let Some(flag) = slot.as_ref() {
-            flag.store(true, Ordering::SeqCst);
-        }
-    }
-    let active = {
-        let mut guard = active_arc.lock().map_err(|_| "State lock poisoned")?;
-        guard.take()
-    };
-
-    if let Some(run) = active {
-        #[cfg(windows)]
-        if run.pid > 0 {
-            let _ = hidden_cmd("taskkill.exe")
-                .args(["/PID", &run.pid.to_string(), "/T", "/F"])
-                .output();
-        }
-        events.emit_runner_state(RunnerStateEvent {
-            running: false,
-            game: Some(run.game),
-            exit_code: None,
-            message: Some("Run stopped by user".to_string()),
-        });
-    }
+/// Stop the active automation — a daily run *or* a routine — through the shared slot.
+/// The owning worker releases the slot (and emits `running: false`) after its teardown.
+pub fn stop_dailies_internal(runner: &RunnerState) -> Result<(), String> {
+    runner.slot.request_stop();
     Ok(())
 }
 
@@ -4696,15 +5114,10 @@ fn parse_schedule_from_xml(xml: &str) -> (String, String, String) {
                     if let Some(sb_end) = after.find("</StartBoundary>") {
                         let boundary = after[..sb_end].trim();
                         if let Some(t_pos) = boundary.find('T') {
-                            let t_part = &boundary[t_pos + 1..];
-                            if t_part.len() >= 5 {
-                                let candidate = &t_part[..5];
-                                if candidate.as_bytes()[2] == b':'
-                                    && candidate[0..2].chars().all(|c| c.is_ascii_digit())
-                                    && candidate[3..5].chars().all(|c| c.is_ascii_digit())
-                                {
-                                    time = candidate.to_string();
-                                }
+                            if let Some(parsed) =
+                                boundary[t_pos + 1..].get(..5).and_then(parse_hhmm)
+                            {
+                                time = parsed;
                             }
                         }
                     }
@@ -4844,15 +5257,15 @@ pub fn set_schedule_sync(mode: String, time: String) -> Result<ScheduleInfo, Str
         _ => return Err(format!("Invalid schedule mode: {mode}")),
     };
 
-    // Validate HH:MM
-    let clean_time = if time.len() == 5
-        && time.as_bytes()[2] == b':'
-        && time[0..2].chars().all(|c| c.is_ascii_digit())
-        && time[3..5].chars().all(|c| c.is_ascii_digit())
-    {
-        time
-    } else {
-        "04:00".to_string()
+    // A daily trigger needs a real 24-hour time; logon/manual ignore it.
+    let clean_time = match parse_hhmm(&time) {
+        Some(t) => t,
+        None if clean_mode == "daily" => {
+            return Err(format!(
+                "Invalid schedule time '{time}'. Use 24-hour HH:MM between 00:00 and 23:59."
+            ));
+        }
+        None => "04:00".to_string(),
     };
 
     // If user chose Manual only, check cheaply via schtasks.exe (~20ms) and avoid PowerShell/UAC when not needed
@@ -4944,13 +5357,15 @@ foreach ($name in @('{TASK_NAME}', '{LEGACY_TASK_NAME}')) {{
         _ => r#"$trigger = New-ScheduledTaskTrigger -AtLogOn"#.to_string(),
     };
 
-    let runner_script_str = runner_script_raw.replace('\'', "''");
-    let root_dir_str = root_dir_raw.replace('\'', "''");
+    let action_args = ps_single_quoted(&format!(
+        r#"-NoProfile -ExecutionPolicy Bypass -File "{runner_script_raw}" -Game All"#
+    ));
+    let root_dir_lit = ps_single_quoted(&root_dir_raw);
     let script = format!(
         r#"$ErrorActionPreference = 'Stop'
 $user = "$env:USERDOMAIN\$env:USERNAME"
 $pwsh = if (Get-Command pwsh.exe -ErrorAction SilentlyContinue) {{ 'pwsh.exe' }} else {{ 'powershell.exe' }}
-$action = New-ScheduledTaskAction -Execute $pwsh -Argument '-NoProfile -ExecutionPolicy Bypass -File "{runner_script_str}" -Game All' -WorkingDirectory '{root_dir_str}'
+$action = New-ScheduledTaskAction -Execute $pwsh -Argument {action_args} -WorkingDirectory {root_dir_lit}
 {trigger_block}
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4) -StartWhenAvailable
@@ -4995,25 +5410,103 @@ pub struct HalcyonUpdateInfo {
     pub error: Option<String>,
 }
 
-fn parse_semver_tuple(v: &str) -> (u64, u64, u64, u64) {
+/// Precedence key for a release tag. Compares the numeric core first, then puts a final
+/// release above every pre-release of the same core (`0.6.0-rc1 < 0.6.0`), so the derived
+/// `Ord` is a total preorder over any input string.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SemverKey {
+    /// `major.minor.patch.build`; missing or non-numeric parts are 0.
+    pub core: (u64, u64, u64, u64),
+    pub pre: SemverPre,
+}
+
+/// Variant order is precedence: any pre-release sorts below the release.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SemverPre {
+    /// Dot-separated identifiers, compared left to right; with equal leading identifiers the
+    /// longer list wins (`alpha < alpha.1`), as in SemVer 2.0 §11.4.
+    Pre(Vec<SemverIdent>),
+    Release,
+}
+
+/// A numeric identifier sorts below an alphanumeric one (SemVer §11.4.3). Alphanumeric
+/// identifiers compare in natural order (`rc2 < rc10`), not SemVer's plain ASCII order, so
+/// an unpadded release-candidate counter still sorts the way it reads.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SemverIdent {
+    Numeric(u64),
+    Alphanumeric(Vec<NaturalChunk>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NaturalChunk {
+    Number(u64),
+    Text(String),
+}
+
+/// Digits as a number, saturating instead of failing on overflow; "" is 0.
+fn saturating_digits(digits: &str) -> u64 {
+    digits
+        .bytes()
+        .fold(0u64, |n, d| n.saturating_mul(10).saturating_add(u64::from(d - b'0')))
+}
+
+fn semver_ident(raw: &str) -> SemverIdent {
+    if !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit()) {
+        return SemverIdent::Numeric(saturating_digits(raw));
+    }
+    let lower = raw.to_ascii_lowercase();
+    let mut chunks = Vec::new();
+    let mut rest = lower.as_str();
+    while let Some(first) = rest.chars().next() {
+        let is_digit = first.is_ascii_digit();
+        let end = rest
+            .find(|c: char| c.is_ascii_digit() != is_digit)
+            .unwrap_or(rest.len());
+        let (chunk, tail) = rest.split_at(end);
+        chunks.push(if is_digit {
+            NaturalChunk::Number(saturating_digits(chunk))
+        } else {
+            NaturalChunk::Text(chunk.to_string())
+        });
+        rest = tail;
+    }
+    SemverIdent::Alphanumeric(chunks)
+}
+
+/// Parse a version tag such as `v0.6.0`, `0.6.0-rc1`, `1.0.0-beta.2+build.7` or `1.2.3.4`.
+///
+/// Build metadata (`+…`) is ignored; the pre-release is everything after the first `-`, or
+/// a letter-led suffix glued to a core part (`1.0.0rc1`). Never fails: unparseable input
+/// yields a key with zero core parts.
+pub fn parse_semver_tuple(v: &str) -> SemverKey {
     let clean = v.trim().trim_start_matches(['v', 'V']);
-    let mut parts = clean.split('.');
-    let parse_part = |p: Option<&str>| {
-        p.and_then(|s| {
-            s.chars()
-                .take_while(|c| c.is_ascii_digit())
-                .collect::<String>()
-                .parse()
-                .ok()
-        })
-        .unwrap_or(0)
+    let clean = clean.split_once('+').map_or(clean, |(before, _)| before);
+    let (core_str, mut pre_str) = match clean.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (clean, None),
     };
-    (
-        parse_part(parts.next()),
-        parse_part(parts.next()),
-        parse_part(parts.next()),
-        parse_part(parts.next()),
-    )
+
+    let mut core = [0u64; 4];
+    let mut offset = 0usize;
+    for (slot, part) in core.iter_mut().zip(core_str.split('.')) {
+        let digits_end = part.find(|c: char| !c.is_ascii_digit()).unwrap_or(part.len());
+        *slot = saturating_digits(&part[..digits_end]);
+        if pre_str.is_none() && part[digits_end..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+            pre_str = Some(&core_str[offset + digits_end..]);
+            break;
+        }
+        offset += part.len() + 1;
+    }
+
+    let pre = match pre_str.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => SemverPre::Pre(p.split('.').map(semver_ident).collect()),
+        None => SemverPre::Release,
+    };
+    SemverKey {
+        core: (core[0], core[1], core[2], core[3]),
+        pre,
+    }
 }
 
 fn fetch_halcyon_release_json() -> Option<serde_json::Value> {
@@ -5116,7 +5609,306 @@ pub fn check_halcyon_update_sync() -> HalcyonUpdateInfo {
     }
 }
 
-pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String, String> {
+/// What a self-update attempt ended with. Only [`SelfUpdateOutcome::Launched`] means the
+/// installer is running and waiting for Halcyon to exit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelfUpdateOutcome {
+    Launched(String),
+    Cancelled(String),
+}
+
+impl SelfUpdateOutcome {
+    /// Whether Halcyon must now exit so the launched installer can replace `halcyon.exe`.
+    pub fn requires_exit(&self) -> bool {
+        matches!(self, SelfUpdateOutcome::Launched(_))
+    }
+
+    pub fn into_message(self) -> String {
+        match self {
+            SelfUpdateOutcome::Launched(msg) | SelfUpdateOutcome::Cancelled(msg) => msg,
+        }
+    }
+}
+
+/* ===========================
+   STREAMING SHA-256
+=========================== */
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+/// Incremental SHA-256 (FIPS 180-4) so multi-megabyte installers hash in fixed memory.
+struct Sha256 {
+    state: [u32; 8],
+    block: [u8; 64],
+    block_len: usize,
+    total_len: u64,
+}
+
+impl Sha256 {
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
+            ],
+            block: [0; 64],
+            block_len: 0,
+            total_len: 0,
+        }
+    }
+
+    fn compress(state: &mut [u32; 8], chunk: &[u8]) {
+        let mut w = [0u32; 64];
+        for (i, word) in chunk.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA256_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, v) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *slot = slot.wrapping_add(v);
+        }
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.block_len > 0 {
+            let take = (64 - self.block_len).min(data.len());
+            self.block[self.block_len..self.block_len + take].copy_from_slice(&data[..take]);
+            self.block_len += take;
+            data = &data[take..];
+            if self.block_len < 64 {
+                return;
+            }
+            let block = self.block;
+            Self::compress(&mut self.state, &block);
+            self.block_len = 0;
+        }
+        let mut chunks = data.chunks_exact(64);
+        for chunk in &mut chunks {
+            Self::compress(&mut self.state, chunk);
+        }
+        let rest = chunks.remainder();
+        self.block[..rest.len()].copy_from_slice(rest);
+        self.block_len = rest.len();
+    }
+
+    fn finalize(mut self) -> [u8; 32] {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.update(&[0x80]);
+        while self.block_len != 56 {
+            self.update(&[0]);
+        }
+        self.update(&bit_len.to_be_bytes());
+        let mut out = [0u8; 32];
+        for (i, word) in self.state.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+}
+
+fn sha256_file(path: &Path) -> Result<[u8; 32], String> {
+    let mut file =
+        fs::File::open(path).map_err(|e| format!("Failed to open {} for hashing: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Failed to hash {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize())
+}
+
+fn sha256_hex(digest: &[u8; 32]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn parse_sha256_hex(s: &str) -> Option<[u8; 32]> {
+    let s = s.trim();
+    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// A published SHA-256 for the installer, and where it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PublishedDigest {
+    sha256: [u8; 32],
+    source: String,
+}
+
+/// GitHub's own per-asset `digest` (`"sha256:<hex>"`). `Ok(None)` when absent/null or for a
+/// non-SHA-256 algorithm; `Err` when it claims SHA-256 but is malformed.
+fn asset_api_digest(asset: &serde_json::Value) -> Result<Option<PublishedDigest>, String> {
+    let Some(raw) = asset.get("digest").and_then(|v| v.as_str()) else {
+        return Ok(None);
+    };
+    let Some((algo, hex)) = raw.trim().split_once(':') else {
+        return Err(format!("Unrecognized release asset digest: {raw}"));
+    };
+    if !algo.eq_ignore_ascii_case("sha256") {
+        return Ok(None);
+    }
+    parse_sha256_hex(hex)
+        .map(|sha256| {
+            Some(PublishedDigest {
+                sha256,
+                source: "GitHub asset digest".to_string(),
+            })
+        })
+        .ok_or_else(|| format!("Malformed SHA-256 release asset digest: {raw}"))
+}
+
+/// SHA-256 for `file_name` in `sha256sum`-style text (`<hex>  [*]<name>` lines), the
+/// release notes, or a bare single-hash `.sha256` file (`allow_bare`).
+fn find_sha256_for_file(text: &str, file_name: &str, allow_bare: bool) -> Option<[u8; 32]> {
+    let wanted = file_name.to_ascii_lowercase();
+    let mut bare: Vec<[u8; 32]> = Vec::new();
+    for line in text.lines() {
+        let tokens: Vec<&str> = line
+            .split(|c: char| c.is_whitespace() || c == '|' || c == '`' || c == ':' || c == '=')
+            .filter(|t| !t.is_empty())
+            .collect();
+        let Some(hash) = tokens.iter().find_map(|t| parse_sha256_hex(t)) else {
+            continue;
+        };
+        let names_file = tokens.iter().any(|t| {
+            let t = t.trim_start_matches('*').trim_matches(['(', ')', '"', '\'', '[', ']']);
+            t.eq_ignore_ascii_case(&wanted)
+        });
+        if names_file {
+            return Some(hash);
+        }
+        if tokens.len() == 1 {
+            bare.push(hash);
+        }
+    }
+    (allow_bare && bare.len() == 1).then(|| bare[0])
+}
+
+/// Find the installer's published SHA-256: GitHub's asset `digest`, then a checksum in the
+/// release notes, then a `<installer>.sha256` / `SHA256SUMS` asset. `Ok(None)` only when
+/// the release publishes none of these.
+fn published_installer_digest(
+    release: &serde_json::Value,
+    asset: Option<&serde_json::Value>,
+    asset_name: &str,
+    headers: &[(&str, &str)],
+) -> Result<Option<PublishedDigest>, String> {
+    if let Some(asset) = asset {
+        if let Some(found) = asset_api_digest(asset)? {
+            return Ok(Some(found));
+        }
+    }
+    if let Some(body) = release.get("body").and_then(|v| v.as_str()) {
+        if let Some(sha256) = find_sha256_for_file(body, asset_name, false) {
+            return Ok(Some(PublishedDigest {
+                sha256,
+                source: "release notes".to_string(),
+            }));
+        }
+    }
+    let per_file = format!("{asset_name}.sha256").to_ascii_lowercase();
+    let checksum_asset = release
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .and_then(|assets| {
+            assets.iter().find_map(|a| {
+                let name = a.get("name")?.as_str()?.to_ascii_lowercase();
+                let per_file_match = name == per_file;
+                let sums = matches!(
+                    name.as_str(),
+                    "sha256sums" | "sha256sums.txt" | "checksums.txt" | "checksums.sha256"
+                );
+                (per_file_match || sums).then(|| {
+                    let url = a.get("browser_download_url")?.as_str()?.to_string();
+                    Some((name, url, per_file_match))
+                })?
+            })
+        });
+    let Some((name, url, per_file_match)) = checksum_asset else {
+        return Ok(None);
+    };
+    let resp = crate::http_client::get(&url, headers, 20)
+        .map_err(|e| format!("Could not download the published checksum {name}: {e}"))?;
+    if !(200..300).contains(&resp.status) {
+        return Err(format!(
+            "Could not download the published checksum {name} (HTTP {})",
+            resp.status
+        ));
+    }
+    find_sha256_for_file(&resp.text_lossy(), asset_name, per_file_match)
+        .map(|sha256| Some(PublishedDigest { sha256, source: name.clone() }))
+        .ok_or_else(|| format!("Published checksum {name} has no SHA-256 for {asset_name}"))
+}
+
+/// Check a downloaded installer against its published digest. `Ok(true)` when verified,
+/// `Ok(false)` when nothing was published, `Err` on mismatch.
+fn verify_installer_digest(path: &Path, expected: Option<&PublishedDigest>) -> Result<bool, String> {
+    let Some(expected) = expected else {
+        return Ok(false);
+    };
+    let actual = sha256_file(path)?;
+    if actual != expected.sha256 {
+        return Err(format!(
+            "Downloaded Halcyon installer failed its integrity check ({} expects SHA-256 {}, got {}). The file was discarded.",
+            expected.source,
+            sha256_hex(&expected.sha256),
+            sha256_hex(&actual)
+        ));
+    }
+    Ok(true)
+}
+
+pub fn install_halcyon_update_sync(
+    events: Option<&EventSink>,
+) -> Result<SelfUpdateOutcome, String> {
     const KEY: &str = "halcyon:self-update";
     const TITLE: &str = "Updating Halcyon";
     let _progress_guard = ProgressRunGuard::new(KEY);
@@ -5285,7 +6077,7 @@ pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String,
                 None,
                 0,
             );
-            return Ok("Update cancelled.".to_string());
+            return Ok(SelfUpdateOutcome::Cancelled("Update cancelled.".to_string()));
         }
         Err(public_err) => {
             // Private-repository fallback: try authenticated GitHub API asset download via `gh auth token`,
@@ -5332,7 +6124,7 @@ pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String,
                         None,
                         0,
                     );
-                    return Ok("Update cancelled.".to_string());
+                    return Ok(SelfUpdateOutcome::Cancelled("Update cancelled.".to_string()));
                 }
                 Err(_) => {
                     let _ = fs::create_dir_all(&installer_dir);
@@ -5380,12 +6172,29 @@ pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String,
         return Err("Downloaded Halcyon installer was incomplete or invalid. Please retry or download from GitHub.".to_string());
     }
 
+    // Integrity: every download path converges here, so the digest check covers the public,
+    // authenticated-API and `gh release download` routes alike.
+    let verified = published_installer_digest(&json, matched_asset, &asset_name, &headers)
+        .and_then(|digest| verify_installer_digest(&installer_path, digest.as_ref()));
+    let verified = match verified {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = fs::remove_file(&installer_path);
+            emit_progress(events, KEY, TITLE, "error", e.clone(), None, 0, None, 0);
+            return Err(e);
+        }
+    };
+
     emit_progress(
         events,
         KEY,
         TITLE,
         "installing",
-        format!("Launching Halcyon v{latest} installer..."),
+        if verified {
+            format!("Installer SHA-256 verified — launching Halcyon v{latest} installer...")
+        } else {
+            format!("Launching Halcyon v{latest} installer (no published checksum to verify)...")
+        },
         Some(95),
         bytes_written,
         Some(bytes_written),
@@ -5413,7 +6222,9 @@ pub fn install_halcyon_update_sync(events: Option<&EventSink>) -> Result<String,
         0,
     );
 
-    Ok(format!("Launching Halcyon v{latest} installer..."))
+    Ok(SelfUpdateOutcome::Launched(format!(
+        "Launching Halcyon v{latest} installer..."
+    )))
 }
 
 #[cfg(test)]
@@ -5504,5 +6315,842 @@ mod monotonic_progress_tests {
             "warm scan_environment_sync took {:?}, expected < 5ms",
             elapsed
         );
+    }
+}
+
+#[cfg(test)]
+mod automation_slot_tests {
+    use super::*;
+    use crate::events::{CoreEvent, EventSubscription};
+    use std::collections::HashMap;
+
+    static KILLED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+    fn record_kill(pid: u32) {
+        KILLED.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
+    }
+
+    fn killed(pid: u32) -> bool {
+        KILLED.lock().unwrap_or_else(|e| e.into_inner()).contains(&pid)
+    }
+
+    fn runner() -> RunnerState {
+        RunnerState {
+            slot: Arc::new(AutomationSlot::with_killer(record_kill)),
+        }
+    }
+
+    fn dailies(game: &str) -> ActiveRun {
+        ActiveRun {
+            pid: 0,
+            game: game.to_string(),
+            started_at: "t0".to_string(),
+        }
+    }
+
+    fn routine_run(name: &str) -> (ActiveRun, ActiveRoutineRun) {
+        (
+            ActiveRun {
+                pid: 0,
+                game: format!("Routine: {name}"),
+                started_at: "t0".to_string(),
+            },
+            ActiveRoutineRun {
+                routine_id: format!("id-{name}"),
+                routine_name: name.to_string(),
+                started_at: "t0".to_string(),
+                node_states: HashMap::new(),
+            },
+        )
+    }
+
+    fn drain(rx: &EventSubscription) -> Vec<CoreEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    fn runner_stops(events: &[CoreEvent]) -> Vec<RunnerStateEvent> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                CoreEvent::RunnerState(s) if !s.running => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dailies_and_routines_share_one_exclusive_slot() {
+        let state = runner();
+        let sink = EventSink::new();
+        let first = state
+            .slot
+            .acquire(dailies("All"), None, sink.clone())
+            .expect("slot free");
+
+        let (run, routine) = routine_run("Nightly");
+        let err = state
+            .slot
+            .acquire(run.clone(), Some(routine.clone()), sink.clone())
+            .err()
+            .expect("routine refused while dailies run");
+        assert!(err.contains("already active (All)"), "{err}");
+        assert!(state.slot.acquire(dailies("StarRail"), None, sink.clone()).is_err());
+
+        drop(first);
+        let second = state
+            .slot
+            .acquire(run, Some(routine), sink.clone())
+            .expect("slot free again after release");
+        let err = state
+            .slot
+            .acquire(dailies("All"), None, sink)
+            .err()
+            .expect("dailies refused while routine runs");
+        assert!(err.contains("Routine 'Nightly' is already running"), "{err}");
+        assert!(second.run_id() > 0);
+    }
+
+    #[test]
+    fn worker_panic_releases_slot_and_reports_stopped() {
+        let state = runner();
+        let sink = EventSink::new();
+        let rx = sink.subscribe();
+        let mut guard = state
+            .slot
+            .acquire(dailies("All"), None, sink.clone())
+            .expect("slot free");
+        guard.announce();
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _owned_by_worker = guard;
+            panic!("worker blew up");
+        }));
+        assert!(result.is_err());
+        assert!(state.slot.active_run().is_none(), "panic released the slot");
+        let stops = runner_stops(&drain(&rx));
+        assert_eq!(stops.len(), 1, "exactly one running:false");
+        assert_eq!(
+            stops[0].message.as_deref(),
+            Some("All dailies stopped unexpectedly")
+        );
+        assert!(state.slot.acquire(dailies("All"), None, sink).is_ok());
+    }
+
+    #[test]
+    fn dropped_worker_reports_its_fallback_and_silent_guard_emits_nothing() {
+        let state = runner();
+        let sink = EventSink::new();
+        let rx = sink.subscribe();
+
+        // Never announced (e.g. the runner failed to spawn before `running: true`): the
+        // caller's `Err` is the only signal, so no terminal event is emitted.
+        let silent = state.slot.acquire(dailies("All"), None, sink.clone()).unwrap();
+        drop(silent);
+        assert!(drain(&rx).is_empty());
+        assert!(state.slot.active_run().is_none());
+
+        // Announced, then the worker closure is dropped without running (thread spawn
+        // failure): the fallback outcome is reported.
+        let mut guard = state.slot.acquire(dailies("All"), None, sink).unwrap();
+        guard.announce();
+        guard.set_fallback(SlotOutcome {
+            exit_code: None,
+            message: "Failed to start worker".to_string(),
+            had_failure: true,
+        });
+        let worker = move || drop(guard);
+        drop(worker);
+        let stops = runner_stops(&drain(&rx));
+        assert_eq!(stops.len(), 1);
+        assert_eq!(stops[0].message.as_deref(), Some("Failed to start worker"));
+        assert!(state.slot.active_run().is_none());
+    }
+
+    #[test]
+    fn stop_dailies_cancels_an_active_routine_without_releasing_its_slot() {
+        let state = runner();
+        let sink = EventSink::new();
+        let rx = sink.subscribe();
+        let (run, routine) = routine_run("Nightly");
+        let mut guard = state.slot.acquire(run, Some(routine), sink.clone()).unwrap();
+        guard.announce();
+        assert!(guard.attach_process(4_100_001, Some("StarRail")));
+
+        stop_dailies_internal(&state).expect("stop ok");
+        assert!(guard.is_cancelled(), "routine cancel flag set");
+        assert!(guard.power_cancelled(), "pending power action cancelled");
+        assert!(killed(4_100_001), "running bot tree killed");
+        assert!(
+            state.slot.active_routine().is_some(),
+            "slot stays reserved until the worker finishes teardown"
+        );
+        assert!(state.slot.acquire(dailies("All"), None, sink.clone()).is_err());
+
+        // Worker tears down (restores overrides, waits on the bot) and drops its guard.
+        guard.detach_process(4_100_001);
+        drop(guard);
+        let events = drain(&rx);
+        let routine_end = events
+            .iter()
+            .find_map(|e| match e {
+                CoreEvent::RoutineState(s) if !s.running => Some(s.clone()),
+                _ => None,
+            })
+            .expect("routine running:false");
+        assert_eq!(routine_end.message.as_deref(), Some("Stopped routine: Nightly"));
+        let stops = runner_stops(&events);
+        assert_eq!(stops.len(), 1);
+        assert_eq!(stops[0].exit_code, Some(130));
+        assert!(state.slot.acquire(dailies("All"), None, sink).is_ok());
+    }
+
+    #[test]
+    fn stale_guard_never_clobbers_a_newer_run() {
+        let state = runner();
+        let sink = EventSink::new();
+        let rx = sink.subscribe();
+        let mut old = state.slot.acquire(dailies("All"), None, sink.clone()).unwrap();
+        old.announce();
+        // Simulate the old reservation being gone (e.g. an external reset) and a new run
+        // taking the slot before the old worker finishes.
+        state.slot.lock().take();
+        let new = state.slot.acquire(dailies("StarRail"), None, sink).unwrap();
+
+        old.finish(SlotOutcome {
+            exit_code: Some(0),
+            message: "All dailies completed".to_string(),
+            had_failure: false,
+        });
+        assert_eq!(
+            state.slot.active_run().map(|r| r.game),
+            Some("StarRail".to_string()),
+            "old guard left the newer run in place"
+        );
+        assert!(runner_stops(&drain(&rx)).is_empty(), "no stray running:false");
+        drop(new);
+    }
+
+    #[test]
+    fn stop_before_pid_is_published_is_not_lost() {
+        let state = runner();
+        let sink = EventSink::new();
+        let guard = state.slot.acquire(dailies("All"), None, sink).unwrap();
+        assert!(state.slot.request_stop());
+        // The worker spawned its child after the stop: it must kill it itself.
+        assert!(!guard.attach_process(4_100_002, None));
+        assert_eq!(state.slot.active_run().map(|r| r.pid), Some(0));
+        assert!(!killed(4_100_002), "stop had no pid to kill; the worker owns it");
+    }
+
+    #[test]
+    fn detached_pid_is_never_killed_by_a_later_stop() {
+        let state = runner();
+        let sink = EventSink::new();
+        let guard = state.slot.acquire(dailies("All"), None, sink).unwrap();
+        assert!(guard.attach_process(4_100_003, Some("GenshinImpact")));
+        assert_eq!(
+            state.slot.active_run().map(|r| (r.pid, r.game)),
+            Some((4_100_003, "GenshinImpact".to_string()))
+        );
+        guard.detach_process(4_100_003);
+        assert_eq!(
+            state.slot.active_run().map(|r| (r.pid, r.game)),
+            Some((0, "All".to_string()))
+        );
+        state.slot.request_stop();
+        assert!(!killed(4_100_003));
+    }
+
+    #[test]
+    fn power_cancel_sent_before_the_countdown_still_wins() {
+        let state = runner();
+        let (run, routine) = routine_run("Nightly");
+        let guard = state
+            .slot
+            .acquire(run, Some(routine), EventSink::new())
+            .unwrap();
+        assert!(state.slot.cancel_power_action());
+        let started = Instant::now();
+        assert_eq!(
+            guard.await_power_countdown(Duration::from_secs(30)),
+            PowerDecision::Cancelled
+        );
+        assert!(started.elapsed() < Duration::from_secs(5), "no wait when pre-cancelled");
+    }
+
+    #[test]
+    fn power_countdown_proceeds_only_after_deadline_or_live_run_now() {
+        let state = runner();
+        let (run, routine) = routine_run("Nightly");
+        let guard = state
+            .slot
+            .acquire(run, Some(routine), EventSink::new())
+            .unwrap();
+
+        // A stale "run now" sent while no countdown is visible is ignored…
+        assert!(!state.slot.run_power_action_now());
+        let started = Instant::now();
+        assert_eq!(
+            guard.await_power_countdown(Duration::from_millis(150)),
+            PowerDecision::Proceed
+        );
+        assert!(started.elapsed() >= Duration::from_millis(150), "full countdown waited");
+
+        // …while one sent during the countdown skips the remainder.
+        let slot = Arc::clone(&state.slot);
+        let waker = thread::spawn(move || {
+            for _ in 0..200 {
+                if slot.run_power_action_now() {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            false
+        });
+        let started = Instant::now();
+        assert_eq!(
+            guard.await_power_countdown(Duration::from_secs(30)),
+            PowerDecision::Proceed
+        );
+        assert!(waker.join().unwrap());
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn stop_during_countdown_cancels_it() {
+        let state = runner();
+        let (run, routine) = routine_run("Nightly");
+        let guard = state
+            .slot
+            .acquire(run, Some(routine), EventSink::new())
+            .unwrap();
+        let slot = Arc::clone(&state.slot);
+        let stopper = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            slot.request_stop()
+        });
+        assert_eq!(
+            guard.await_power_countdown(Duration::from_secs(30)),
+            PowerDecision::Cancelled
+        );
+        assert!(stopper.join().unwrap());
+    }
+
+    #[test]
+    fn poisoned_slot_lock_fails_the_countdown_closed() {
+        let state = runner();
+        let (run, routine) = routine_run("Nightly");
+        let guard = state
+            .slot
+            .acquire(run, Some(routine), EventSink::new())
+            .unwrap();
+        let slot = Arc::clone(&state.slot);
+        let _ = thread::spawn(move || {
+            let _held = slot.entry.lock().unwrap();
+            panic!("poison the slot lock");
+        })
+        .join();
+        assert!(state.slot.entry.is_poisoned());
+        assert_eq!(
+            guard.await_power_countdown(Duration::from_millis(10)),
+            PowerDecision::Cancelled
+        );
+        // Bookkeeping still recovers, so the poisoned slot is released, not stuck forever.
+        drop(guard);
+        assert!(state.slot.active_run().is_none());
+    }
+
+    #[test]
+    fn node_states_update_the_routine_view() {
+        let state = runner();
+        let (run, routine) = routine_run("Nightly");
+        let guard = state
+            .slot
+            .acquire(run, Some(routine), EventSink::new())
+            .unwrap();
+        guard.set_node_state("game-gi", "running");
+        let view = state.slot.active_routine().expect("routine visible");
+        assert_eq!(view.node_states.get("game-gi").map(String::as_str), Some("running"));
+        assert_eq!(guard.routine_snapshot().map(|r| r.routine_name), Some("Nightly".into()));
+    }
+}
+
+#[cfg(test)]
+mod self_update_tests {
+    use super::*;
+
+    fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(data);
+        h.finalize()
+    }
+
+    #[test]
+    fn only_a_launched_installer_requires_exit() {
+        let launched = SelfUpdateOutcome::Launched("Launching Halcyon v0.7.0 installer...".into());
+        let cancelled = SelfUpdateOutcome::Cancelled("Update cancelled.".into());
+        assert!(launched.requires_exit());
+        assert!(!cancelled.requires_exit());
+        assert_eq!(cancelled.into_message(), "Update cancelled.");
+        assert_eq!(launched.into_message(), "Launching Halcyon v0.7.0 installer...");
+    }
+
+    #[test]
+    fn sha256_matches_known_vectors() {
+        assert_eq!(
+            sha256_hex(&sha256_bytes(b"")),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(&sha256_bytes(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(&sha256_bytes(
+                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+            )),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+        assert_eq!(
+            sha256_hex(&sha256_bytes(&vec![b'a'; 1_000_000])),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+    }
+
+    #[test]
+    fn chunked_sha256_equals_one_shot() {
+        let data: Vec<u8> = (0..10_007u32).map(|i| (i * 31 % 251) as u8).collect();
+        let one_shot = sha256_bytes(&data);
+        for chunk in [1usize, 3, 63, 64, 65, 127, 4096] {
+            let mut h = Sha256::new();
+            for part in data.chunks(chunk) {
+                h.update(part);
+            }
+            assert_eq!(h.finalize(), one_shot, "chunk size {chunk}");
+        }
+    }
+
+    #[test]
+    fn github_asset_digest_is_parsed_strictly() {
+        let good = serde_json::json!({
+            "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+        });
+        let found = asset_api_digest(&good).unwrap().expect("digest present");
+        assert_eq!(found.sha256, sha256_bytes(b"abc"));
+
+        assert_eq!(asset_api_digest(&serde_json::json!({})).unwrap(), None);
+        assert_eq!(asset_api_digest(&serde_json::json!({ "digest": null })).unwrap(), None);
+        assert_eq!(
+            asset_api_digest(&serde_json::json!({ "digest": "sha512:abcd" })).unwrap(),
+            None
+        );
+        assert!(asset_api_digest(&serde_json::json!({ "digest": "sha256:xyz" })).is_err());
+    }
+
+    #[test]
+    fn checksum_text_matches_the_installer_name() {
+        let abc = sha256_hex(&sha256_bytes(b"abc"));
+        let other = sha256_hex(&sha256_bytes(b""));
+        let sums = format!("{other}  Halcyon_0.7.0_x64.msi\n{abc} *Halcyon_0.7.0_x64-setup.exe\n");
+        assert_eq!(
+            find_sha256_for_file(&sums, "Halcyon_0.7.0_x64-setup.exe", false),
+            Some(sha256_bytes(b"abc"))
+        );
+        let notes = format!("### SHA-256\n- `Halcyon_0.7.0_x64-setup.exe`: `{abc}`\n");
+        assert_eq!(
+            find_sha256_for_file(&notes, "Halcyon_0.7.0_x64-setup.exe", false),
+            Some(sha256_bytes(b"abc"))
+        );
+        // A lone hash only counts for a per-file `.sha256` asset.
+        assert_eq!(find_sha256_for_file(&format!("{abc}\n"), "x.exe", false), None);
+        assert_eq!(
+            find_sha256_for_file(&format!("{abc}\n"), "x.exe", true),
+            Some(sha256_bytes(b"abc"))
+        );
+    }
+
+    #[test]
+    fn installer_digest_mismatch_is_rejected() {
+        let dir = std::env::temp_dir().join(format!("halcyon_digest_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("setup.exe");
+        fs::write(&file, b"abc").unwrap();
+
+        let right = PublishedDigest {
+            sha256: sha256_bytes(b"abc"),
+            source: "GitHub asset digest".into(),
+        };
+        let wrong = PublishedDigest {
+            sha256: sha256_bytes(b"abd"),
+            source: "GitHub asset digest".into(),
+        };
+        assert_eq!(verify_installer_digest(&file, Some(&right)), Ok(true));
+        assert_eq!(verify_installer_digest(&file, None), Ok(false));
+        let err = verify_installer_digest(&file, Some(&wrong)).unwrap_err();
+        assert!(err.contains("integrity check"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod input_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn hhmm_requires_a_real_24_hour_time() {
+        assert_eq!(parse_hhmm("04:00").as_deref(), Some("04:00"));
+        assert_eq!(parse_hhmm("23:59").as_deref(), Some("23:59"));
+        assert_eq!(parse_hhmm("00:00").as_deref(), Some("00:00"));
+        for bad in ["99:99", "24:00", "25:70", "12:60", "4:00", "04:0", "aa:bb", "", "0400", "é:00"] {
+            assert_eq!(parse_hhmm(bad), None, "{bad:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn ps_literal_doubles_every_single_quote_kind_and_drops_controls() {
+        assert_eq!(ps_single_quoted("Cody’s Dailies"), "'Cody’’s Dailies'");
+        assert_eq!(
+            escape_ps_single_quoted("a'b‘c’d‚e‛f"),
+            "a''b‘‘c’’d‚‚e‛‛f"
+        );
+        assert_eq!(escape_ps_single_quoted("line\r\nbreak\0"), "linebreak");
+    }
+
+    #[test]
+    fn schedule_xml_time_is_validated() {
+        let xml = |t: &str| {
+            format!(
+                "<Triggers><CalendarTrigger><StartBoundary>2025-01-01T{t}</StartBoundary></CalendarTrigger></Triggers>"
+            )
+        };
+        assert_eq!(parse_schedule_from_xml(&xml("06:30:00")).1, "06:30");
+        assert_eq!(parse_schedule_from_xml(&xml("99:99:00")).1, "04:00");
+    }
+
+    /// Run `script` through Windows PowerShell 5.1 and return stdout.
+    #[cfg(windows)]
+    fn run_powershell(script: &str, via_file: bool) -> String {
+        let out = if via_file {
+            let path = std::env::temp_dir().join(format!(
+                "halcyon_ps_quote_{}_{}.ps1",
+                std::process::id(),
+                TEMP_PATH_SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::write(&path, crate::bot_config::ps1_file_bytes(script)).unwrap();
+            let out = hidden_cmd("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(&path)
+                .output();
+            let _ = fs::remove_file(&path);
+            out
+        } else {
+            hidden_cmd("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .output()
+        }
+        .expect("powershell.exe runs");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// The literal must survive PowerShell's real parser — through `-Command` (UTF-16 command
+    /// line) and through a `.ps1` file (the elevated path) — and come back code-point exact.
+    #[cfg(windows)]
+    #[test]
+    fn ps_literals_round_trip_through_real_powershell() {
+        let samples = [
+            "x’; Write-Output PWNED; #",
+            "x'; Write-Output PWNED; #",
+            "Cody’s Dailies",
+            "‘quoted‚ ‛name’",
+            "ёлка дневные 每日 ‘ё’",
+            "C:\\Users\\O’Brien\\AppData\\Local\\Temp\\x.ps1",
+        ];
+        for via_file in [false, true] {
+            for sample in samples {
+                let script = format!(
+                    "$s = {}; ($s.ToCharArray() | ForEach-Object {{ [int]$_ }}) -join ','",
+                    ps_single_quoted(sample)
+                );
+                let out = run_powershell(&script, via_file);
+                let expected = sample
+                    .chars()
+                    .map(|c| (c as u32).to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                assert!(!out.contains("PWNED"), "broke out via_file={via_file}: {sample:?} -> {out}");
+                assert_eq!(out, expected, "via_file={via_file} sample={sample:?}");
+            }
+        }
+    }
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "halcyon_confine_{tag}_{}_{}",
+            std::process::id(),
+            TEMP_PATH_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn run_log_reader_rejects_traversal() {
+        let base = temp_root("logs");
+        let logs = base.join("logs");
+        let sibling = base.join("logs_other");
+        fs::create_dir_all(&logs).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        fs::write(logs.join("run.log"), "ok line").unwrap();
+        fs::write(base.join("secret.txt"), "secret").unwrap();
+        fs::write(sibling.join("x.log"), "sibling").unwrap();
+
+        let inside = logs.join("run.log").to_string_lossy().to_string();
+        let read = read_run_log_in(&logs, inside.clone()).expect("log inside folder");
+        assert_eq!(read.content, "ok line");
+        assert_eq!(read.path, inside, "caller's path is echoed back");
+
+        for escape in [
+            logs.join("..").join("secret.txt"),
+            logs.join("..\\secret.txt"),
+            PathBuf::from("..\\secret.txt"),
+            sibling.join("x.log"),
+            logs.clone(),
+        ] {
+            assert!(
+                read_run_log_in(&logs, escape.to_string_lossy().to_string()).is_err(),
+                "{} must be refused",
+                escape.display()
+            );
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn screenshot_reader_rejects_traversal() {
+        let base = temp_root("shots");
+        let shots = base.join("screenshots");
+        fs::create_dir_all(&shots).unwrap();
+        fs::write(shots.join("a.png"), [0x89, b'P', b'N', b'G']).unwrap();
+        fs::write(base.join("outside.png"), [0x89, b'P', b'N', b'G']).unwrap();
+
+        let ok = read_screenshot_base64_in(&shots, &shots.join("a.png").to_string_lossy())
+            .expect("screenshot inside folder");
+        assert!(ok.starts_with("data:image/png;base64,"));
+        for escape in [
+            shots.join("..").join("outside.png"),
+            shots.join("..\\outside.png"),
+            PathBuf::from("..\\outside.png"),
+        ] {
+            assert!(
+                read_screenshot_base64_in(&shots, &escape.to_string_lossy()).is_err(),
+                "{} must be refused",
+                escape.display()
+            );
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn staged_file_replaces_target_and_failure_keeps_the_original() {
+        let base = temp_root("overlay");
+        let staged = base.join("staged.dll");
+        let target = base.join("installed.dll");
+        fs::write(&staged, "new").unwrap();
+        fs::write(&target, "old").unwrap();
+        replace_file_from_staging(&staged, &target).expect("replace succeeds");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+
+        // A staged file that cannot be read fails both rename and copy: the installed file
+        // must survive and the error must surface.
+        let missing = base.join("missing.dll");
+        assert!(replace_file_from_staging(&missing, &target).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// A target held open without delete/write sharing (a running bot's DLL) makes both the
+    /// rename and the copy fail; the original must survive and the error must surface.
+    #[cfg(windows)]
+    #[test]
+    fn locked_target_is_reported_not_deleted() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let base = temp_root("locked");
+        let staged = base.join("staged.dll");
+        let target = base.join("installed.dll");
+        fs::write(&staged, "new").unwrap();
+        fs::write(&target, "old").unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1) // FILE_SHARE_READ only
+            .open(&target)
+            .unwrap();
+        let err = replace_file_from_staging(&staged, &target).unwrap_err();
+        assert!(err.contains("installed.dll"), "{err}");
+        drop(lock);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Bots ship read-only files; an update must still replace them (rename and the copy
+    /// fallback both refuse a read-only target on Windows).
+    #[test]
+    fn read_only_target_is_replaced() {
+        let base = temp_root("readonly");
+        let staged = base.join("staged.dll");
+        let target = base.join("installed.dll");
+        fs::write(&staged, "new").unwrap();
+        fs::write(&target, "old").unwrap();
+        let mut perms = fs::metadata(&target).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&target, perms).unwrap();
+        replace_file_from_staging(&staged, &target).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+
+        // The directory-copy fallback overwrites read-only files the same way.
+        let src_dir = base.join("src");
+        let dst_dir = base.join("dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        fs::write(src_dir.join("a.txt"), "new").unwrap();
+        fs::write(dst_dir.join("a.txt"), "old").unwrap();
+        let mut perms = fs::metadata(dst_dir.join("a.txt")).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(dst_dir.join("a.txt"), perms).unwrap();
+        copy_dir_overlay_fallback(&src_dir, &dst_dir, &[], &src_dir).unwrap();
+        assert_eq!(fs::read_to_string(dst_dir.join("a.txt")).unwrap(), "new");
+
+        for p in [&target, &dst_dir.join("a.txt")] {
+            if let Ok(meta) = fs::metadata(p) {
+                let mut perms = meta.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(p, perms);
+            }
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod dailies_worker_tests {
+    use super::*;
+    use crate::events::CoreEvent;
+
+    fn process_alive(pid: u32) -> bool {
+        let out = hidden_cmd("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    }
+
+    /// End to end through the real worker: a running dailies script holds the slot, Stop
+    /// kills its process tree, and the waiter releases the slot with exactly one
+    /// "Run stopped by user" (no completion message, so no webhook/failure path).
+    #[test]
+    fn stopping_a_real_dailies_run_kills_it_and_releases_the_slot_once() {
+        let dir = std::env::temp_dir().join(format!("halcyon_dailies_stop_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("run.ps1");
+        fs::write(
+            &script,
+            crate::bot_config::ps1_file_bytes(
+                "param([string]$Game, [string]$HideBotWindows)\nWrite-Output \"started $Game\"\nStart-Sleep -Seconds 120\n",
+            ),
+        )
+        .unwrap();
+
+        let slot = Arc::new(AutomationSlot::default());
+        let sink = EventSink::new();
+        let rx = sink.subscribe();
+        let guard = slot
+            .acquire(
+                ActiveRun {
+                    pid: 0,
+                    game: "Test".to_string(),
+                    started_at: "t0".to_string(),
+                },
+                None,
+                sink.clone(),
+            )
+            .unwrap();
+        let run = RunLaunch {
+            events: sink.clone(),
+            game: "Test".to_string(),
+            hide_bot_windows: false,
+            started_at: "t0".to_string(),
+            script_path: script,
+            root_dir: dir.clone(),
+        }
+        .spawn(guard)
+        .unwrap();
+        assert_ne!(run.pid, 0);
+
+        // Wait until the script is really running (its first log line arrives).
+        let mut seen = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !seen.iter().any(|e| matches!(e, CoreEvent::RunnerLog(l) if l.line == "started Test")) {
+            assert!(Instant::now() < deadline, "runner script never started: {seen:?}");
+            if let Ok(ev) = rx.recv_timeout(Duration::from_millis(200)) {
+                seen.push(ev);
+            }
+        }
+        assert!(process_alive(run.pid));
+        assert_eq!(slot.active_run().map(|r| r.pid), Some(run.pid));
+        assert!(
+            slot.acquire(
+                ActiveRun {
+                    pid: 0,
+                    game: "Other".to_string(),
+                    started_at: "t1".to_string(),
+                },
+                None,
+                sink.clone(),
+            )
+            .is_err(),
+            "a second run is refused while one is active"
+        );
+
+        assert!(slot.request_stop());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while slot.active_run().is_some() {
+            assert!(Instant::now() < deadline, "slot was never released after Stop");
+            thread::sleep(Duration::from_millis(50));
+        }
+        thread::sleep(Duration::from_millis(200));
+        while let Ok(ev) = rx.try_recv() {
+            seen.push(ev);
+        }
+        let stops: Vec<_> = seen
+            .iter()
+            .filter_map(|e| match e {
+                CoreEvent::RunnerState(s) if !s.running => Some(s.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stops.len(), 1, "{stops:?}");
+        assert_eq!(stops[0].message.as_deref(), Some("Run stopped by user"));
+        assert!(!process_alive(run.pid), "the runner process tree was killed");
+
+        // The slot is reusable afterwards.
+        drop(
+            slot.acquire(
+                ActiveRun {
+                    pid: 0,
+                    game: "Next".to_string(),
+                    started_at: "t2".to_string(),
+                },
+                None,
+                sink,
+            )
+            .unwrap(),
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

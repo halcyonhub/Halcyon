@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[cfg(windows)]
@@ -236,7 +236,8 @@ fn save_bettergi_sync(settings_val: Value) -> Result<(), String> {
 
     let out = serde_json::to_string_pretty(&v)
         .map_err(|e| format!("Failed to serialize BetterGI config: {e}"))?;
-    fs::write(path, out).map_err(|e| format!("Failed to write BetterGI config: {e}"))?;
+    crate::http_client::atomic_write(path, out.as_bytes())
+        .map_err(|e| format!("Failed to write BetterGI config: {e}"))?;
     Ok(())
 }
 
@@ -244,20 +245,49 @@ fn save_bettergi_sync(settings_val: Value) -> Result<(), String> {
    LINE-PRESERVING YAML HELPERS
 =========================== */
 
+/// Split the text after `key:` into the scalar and its trailing `# comment` (with the `#`).
+///
+/// YAML rules: a quoted scalar (`'…'` with `''` escapes, `"…"` with `\` escapes) runs to its
+/// closing quote, so a `#` inside it is data; only a `#` after it, or in a plain scalar, that
+/// starts the text or follows whitespace opens a comment. A quote in the middle of a plain
+/// scalar (`Rock'n'roll # x`) is just a character.
 fn split_yaml_value_and_comment(rest: &str) -> (&str, &str) {
     let bytes = rest.as_bytes();
-    let mut in_single = false;
-    let mut in_double = false;
-    for i in 0..bytes.len() {
-        match bytes[i] {
-            b'\'' if !in_double => in_single = !in_single,
-            b'"' if !in_single => in_double = !in_double,
-            b'#' if !in_single && !in_double => {
-                if i == 0 || bytes[i - 1].is_ascii_whitespace() {
-                    return (rest[..i].trim(), &rest[i..]);
+    let start = rest.len() - rest.trim_start().len();
+    let mut i = start;
+    match bytes.get(start) {
+        Some(b'\'') => {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\'' {
+                    if bytes.get(i + 1) == Some(&b'\'') {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+        }
+        Some(b'"') => {
+            i += 1;
+            while i < bytes.len() {
+                match bytes[i] {
+                    b'\\' => i += 2,
+                    b'"' => {
+                        i += 1;
+                        break;
+                    }
+                    _ => i += 1,
                 }
             }
-            _ => {}
+        }
+        _ => {}
+    }
+    for j in i.min(bytes.len())..bytes.len() {
+        if bytes[j] == b'#' && (j == 0 || bytes[j - 1].is_ascii_whitespace()) {
+            return (rest[..j].trim(), &rest[j..]);
         }
     }
     (rest.trim(), "")
@@ -266,16 +296,41 @@ fn split_yaml_value_and_comment(rest: &str) -> (&str, &str) {
 fn unquote_yaml(s: &str) -> String {
     let trimmed = s.trim();
     if trimmed.len() >= 2 {
-        if (trimmed.starts_with('\'') && trimmed.ends_with('\''))
-            || (trimmed.starts_with('"') && trimmed.ends_with('"'))
-        {
+        if trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+            // `''` is the only escape inside a single-quoted scalar (see `format_yaml_scalar`).
+            return trimmed[1..trimmed.len() - 1].replace("''", "'");
+        }
+        if trimmed.starts_with('"') && trimmed.ends_with('"') {
             return trimmed[1..trimmed.len() - 1].to_string();
         }
     }
     trimmed.to_string()
 }
 
-fn parse_yaml_top_level<'a>(content: &'a str) -> HashMap<&'a str, String> {
+/// The scalar after `key:` with any trailing `# comment` dropped and quotes removed.
+fn yaml_scalar_value(rest: &str) -> String {
+    unquote_yaml(split_yaml_value_and_comment(rest).0)
+}
+
+/// `key: value` keeping the old line's trailing `# comment`, the way `yaml_set_keys` does.
+fn yaml_key_line(prefix: &str, key: &str, value: &str, old_rest: &str) -> String {
+    let (_, comment) = split_yaml_value_and_comment(old_rest);
+    if comment.is_empty() {
+        format!("{prefix}{key}: {value}")
+    } else {
+        format!("{prefix}{key}: {value} {comment}")
+    }
+}
+
+fn yaml_line_ending(content: &str) -> &'static str {
+    if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
+pub fn parse_yaml_top_level<'a>(content: &'a str) -> HashMap<&'a str, String> {
     let mut map = HashMap::new();
     for line in content.lines() {
         if line.is_empty()
@@ -289,8 +344,7 @@ fn parse_yaml_top_level<'a>(content: &'a str) -> HashMap<&'a str, String> {
         if let Some((key, rest)) = line.split_once(':') {
             let key = key.trim_end();
             if !key.is_empty() && !map.contains_key(key) {
-                let (val, _) = split_yaml_value_and_comment(rest);
-                map.insert(key, unquote_yaml(val));
+                map.insert(key, yaml_scalar_value(rest));
             }
         }
     }
@@ -311,19 +365,29 @@ fn yaml_map_str(map: &HashMap<&str, String>, key: &str, default: &str) -> String
         .unwrap_or_else(|| default.to_string())
 }
 
-pub(crate) fn format_yaml_scalar(val: &str, quote_if_needed: bool) -> String {
-    if !quote_if_needed {
+pub fn format_yaml_scalar(val: &str, quote_if_needed: bool) -> String {
+    // Even unquoted-by-default values are quoted when written plain they would read back
+    // differently: a `#` opening a comment, or a leading quote mistaken for quoting.
+    let misread_as_plain = val.starts_with(['#', '\'', '"'])
+        || val.contains(" #")
+        || val.contains("\t#");
+    if !quote_if_needed && !misread_as_plain {
         return val.to_string();
     }
-    if val.is_empty() || val.contains(':') || val.contains('#') || val.contains('\\') {
+    if misread_as_plain
+        || val.is_empty()
+        || val.contains(':')
+        || val.contains('#')
+        || val.contains('\\')
+    {
         format!("'{}'", val.replace('\'', "''"))
     } else {
         val.to_string()
     }
 }
 
-pub(crate) fn yaml_set_keys(content: &str, updates: &[(&str, String)]) -> String {
-    let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
+pub fn yaml_set_keys(content: &str, updates: &[(&str, String)]) -> String {
+    let line_ending = yaml_line_ending(content);
     let update_index: HashMap<&str, usize> = updates
         .iter()
         .enumerate()
@@ -423,15 +487,14 @@ fn yaml_get_nested_map_val(content: &str, parent: &str, child_key: &str) -> Opti
         }
         let trimmed = line.trim_start();
         if let Some(rest) = trimmed.strip_prefix(&child_prefix) {
-            let (val, _) = split_yaml_value_and_comment(rest);
-            return Some(unquote_yaml(val));
+            return Some(yaml_scalar_value(rest));
         }
     }
     None
 }
 
 pub(crate) fn yaml_set_nested_map_val(content: &str, parent: &str, child_key: &str, new_val: &str) -> String {
-    let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let line_ending = yaml_line_ending(content);
     let parent_prefix = format!("{parent}:");
     let child_prefix = format!("{child_key}:");
     let mut in_parent = false;
@@ -581,7 +644,7 @@ fn save_march7th_sync(settings_val: Value) -> Result<(), String> {
             &format_yaml_scalar(&s.instance_name, false),
         );
     }
-    fs::write(path, updated)
+    crate::http_client::atomic_write(path, updated.as_bytes())
         .map_err(|e| format!("Failed to write March7thAssistant config.yaml: {e}"))?;
     Ok(())
 }
@@ -612,7 +675,7 @@ pub struct OneDragonSettings {
     pub apps: Vec<OneDragonAppToggle>,
 }
 
-pub(crate) fn parse_onedragon_first_plan(content: &str) -> (String, String, String) {
+pub fn parse_onedragon_first_plan(content: &str) -> (String, String, String) {
     let mut in_plan_list = false;
     let mut in_first_item = false;
     let mut item_dash_indent: usize = 0;
@@ -644,11 +707,11 @@ pub(crate) fn parse_onedragon_first_plan(content: &str) -> (String, String, Stri
                 item_dash_indent = indent;
                 let rest = trimmed.trim_start_matches('-').trim();
                 if let Some(v) = rest.strip_prefix("category_name:") {
-                    category = unquote_yaml(v);
+                    category = yaml_scalar_value(v);
                 } else if let Some(v) = rest.strip_prefix("mission_type_name:") {
-                    mission_type = unquote_yaml(v);
+                    mission_type = yaml_scalar_value(v);
                 } else if let Some(v) = rest.strip_prefix("mission_name:") {
-                    mission_name = unquote_yaml(v);
+                    mission_name = yaml_scalar_value(v);
                 }
             }
             continue;
@@ -659,11 +722,11 @@ pub(crate) fn parse_onedragon_first_plan(content: &str) -> (String, String, Stri
         }
 
         if let Some(v) = trimmed.strip_prefix("category_name:") {
-            category = unquote_yaml(v);
+            category = yaml_scalar_value(v);
         } else if let Some(v) = trimmed.strip_prefix("mission_type_name:") {
-            mission_type = unquote_yaml(v);
+            mission_type = yaml_scalar_value(v);
         } else if let Some(v) = trimmed.strip_prefix("mission_name:") {
-            mission_name = unquote_yaml(v);
+            mission_name = yaml_scalar_value(v);
         }
     }
 
@@ -687,17 +750,20 @@ pub(crate) fn parse_onedragon_first_plan(content: &str) -> (String, String, Stri
     )
 }
 
-pub(crate) fn update_onedragon_first_plan(
+pub fn update_onedragon_first_plan(
     content: &str,
     category_name: &str,
     mission_type_name: &str,
     mission_name: &str,
 ) -> String {
+    // Keep the file's line endings: OneDragon's YAML may be CRLF on Windows.
+    let nl = yaml_line_ending(content);
     let fmt_opt = |val: &str| {
         if val.trim().is_empty() {
             "null".to_string()
         } else {
-            format_yaml_scalar(val, false)
+            // Quote values that would not survive as a plain scalar (`: `, ` #`, `\`).
+            format_yaml_scalar(val, true)
         }
     };
 
@@ -718,21 +784,30 @@ pub(crate) fn update_onedragon_first_plan(
     }
 
     let default_block = |cat: &str, mtype: &str, mname: &str| {
-        format!(
-            "plan_list:\n- tab_name: 训练\n  category_name: {}\n  mission_type_name: {}\n  mission_name: {}\n  level: 默认等级\n  auto_battle_config: 全配队通用\n  run_times: 0\n  plan_times: 1\n  card_num: 默认数量\n  predefined_team_idx: -1\n  notorious_hunt_buff_num: 1",
-            fmt_opt(cat),
-            fmt_opt(mtype),
-            fmt_opt(mname)
-        )
+        [
+            "plan_list:".to_string(),
+            "- tab_name: 训练".to_string(),
+            format!("  category_name: {}", fmt_opt(cat)),
+            format!("  mission_type_name: {}", fmt_opt(mtype)),
+            format!("  mission_name: {}", fmt_opt(mname)),
+            "  level: 默认等级".to_string(),
+            "  auto_battle_config: 全配队通用".to_string(),
+            "  run_times: 0".to_string(),
+            "  plan_times: 1".to_string(),
+            "  card_num: 默认数量".to_string(),
+            "  predefined_team_idx: -1".to_string(),
+            "  notorious_hunt_buff_num: 1".to_string(),
+        ]
+        .join(nl)
     };
 
     let Some(pl_idx) = plan_list_idx else {
         let mut out = content.trim_end().to_string();
         if !out.is_empty() {
-            out.push('\n');
+            out.push_str(nl);
         }
         out.push_str(&default_block(category_name, mission_type_name, mission_name));
-        out.push('\n');
+        out.push_str(nl);
         return out;
     };
 
@@ -779,7 +854,7 @@ pub(crate) fn update_onedragon_first_plan(
                 out_lines.push((*line).to_string());
             }
         }
-        return format!("{}\n", out_lines.join("\n"));
+        return format!("{}{nl}", out_lines.join(nl));
     };
 
     let key_indent = " ".repeat(item_dash_indent + 2);
@@ -794,45 +869,29 @@ pub(crate) fn update_onedragon_first_plan(
 
     for (offset, line) in lines[start..item_end].iter().enumerate() {
         let trimmed = line.trim();
-        if offset == 0 && trimmed.starts_with('-') {
-            let after_dash = trimmed.trim_start_matches('-').trim();
-            let dash_prefix = format!("{}- ", " ".repeat(item_dash_indent));
-            if after_dash.starts_with("category_name:") {
-                seen_cat = true;
-                out_lines.push(format!("{dash_prefix}category_name: {}", fmt_opt(category_name)));
-            } else if after_dash.starts_with("mission_type_name:") {
-                seen_type = true;
-                out_lines.push(format!(
-                    "{dash_prefix}mission_type_name: {}",
-                    fmt_opt(mission_type_name)
-                ));
-            } else if after_dash.starts_with("mission_name:") {
-                seen_name = true;
-                out_lines.push(format!("{dash_prefix}mission_name: {}", fmt_opt(mission_name)));
-            } else if after_dash.starts_with("tab_name:") {
-                out_lines.push(format!("{dash_prefix}tab_name: 训练"));
-            } else {
-                out_lines.push((*line).to_string());
-            }
-            continue;
-        }
-
-        if trimmed.starts_with("category_name:") {
+        let (prefix, body) = if offset == 0 && trimmed.starts_with('-') {
+            (
+                format!("{}- ", " ".repeat(item_dash_indent)),
+                trimmed.trim_start_matches('-').trim(),
+            )
+        } else {
+            (key_indent.clone(), trimmed)
+        };
+        // Rewritten keys keep the line's trailing `# comment`, as `yaml_set_keys` does.
+        if let Some(rest) = body.strip_prefix("category_name:") {
             seen_cat = true;
-            out_lines.push(format!("{key_indent}category_name: {}", fmt_opt(category_name)));
-        } else if trimmed.starts_with("mission_type_name:") {
+            out_lines.push(yaml_key_line(&prefix, "category_name", &fmt_opt(category_name), rest));
+        } else if let Some(rest) = body.strip_prefix("mission_type_name:") {
             seen_type = true;
-            out_lines.push(format!(
-                "{key_indent}mission_type_name: {}",
-                fmt_opt(mission_type_name)
-            ));
-        } else if trimmed.starts_with("mission_name:") {
+            out_lines.push(yaml_key_line(&prefix, "mission_type_name", &fmt_opt(mission_type_name), rest));
+        } else if let Some(rest) = body.strip_prefix("mission_name:") {
             seen_name = true;
-            out_lines.push(format!("{key_indent}mission_name: {}", fmt_opt(mission_name)));
-        } else if trimmed.starts_with("tab_name:") {
-            out_lines.push(format!("{key_indent}tab_name: 训练"));
-        } else if stage_changed && trimmed.starts_with("run_times:") {
-            out_lines.push(format!("{key_indent}run_times: 0"));
+            out_lines.push(yaml_key_line(&prefix, "mission_name", &fmt_opt(mission_name), rest));
+        } else if let Some(rest) = body.strip_prefix("tab_name:") {
+            out_lines.push(yaml_key_line(&prefix, "tab_name", "训练", rest));
+        } else if stage_changed && body.starts_with("run_times:") {
+            let rest = &body["run_times:".len()..];
+            out_lines.push(yaml_key_line(&prefix, "run_times", "0", rest));
         } else {
             out_lines.push((*line).to_string());
         }
@@ -855,7 +914,7 @@ pub(crate) fn update_onedragon_first_plan(
         out_lines.push((*line).to_string());
     }
 
-    format!("{}\n", out_lines.join("\n"))
+    format!("{}{nl}", out_lines.join(nl))
 }
 
 pub(crate) fn parse_onedragon_group_apps(content: &str) -> Vec<OneDragonAppToggle> {
@@ -870,10 +929,11 @@ pub(crate) fn parse_onedragon_group_apps(content: &str) -> Vec<OneDragonAppToggl
                     enabled: true,
                 });
             }
-            current_id = Some(unquote_yaml(rest));
+            current_id = Some(yaml_scalar_value(rest));
         } else if let Some(rest) = trimmed.strip_prefix("enabled:") {
             if let Some(id) = current_id.take() {
-                let enabled = rest.trim().eq_ignore_ascii_case("true");
+                // `enabled: true  # note` is still enabled.
+                let enabled = yaml_scalar_value(rest).eq_ignore_ascii_case("true");
                 apps.push(OneDragonAppToggle { app_id: id, enabled });
             }
         }
@@ -885,6 +945,19 @@ pub(crate) fn parse_onedragon_group_apps(content: &str) -> Vec<OneDragonAppToggl
         });
     }
     apps
+}
+
+/// `_group.yml`'s `app_list`, written with `nl` (the existing file's line ending).
+pub(crate) fn render_onedragon_group_apps(apps: &[OneDragonAppToggle], nl: &str) -> String {
+    let mut out = format!("app_list:{nl}");
+    for app in apps {
+        out.push_str(&format!(
+            "  - app_id: {}{nl}    enabled: {}{nl}",
+            format_yaml_scalar(&app.app_id, false),
+            if app.enabled { "true" } else { "false" }
+        ));
+    }
+    out
 }
 
 fn read_onedragon_sync() -> Result<Value, String> {
@@ -947,7 +1020,7 @@ fn save_onedragon_sync(settings_val: Value) -> Result<(), String> {
             ("game_path", format_yaml_scalar(&s.game_path, true)),
         ],
     );
-    fs::write(&game_path_file, game_updated)
+    crate::http_client::atomic_write(&game_path_file, game_updated.as_bytes())
         .map_err(|e| format!("Failed to write game.yml: {e}"))?;
 
     // 2. one_dragon/charge_plan.yml
@@ -972,24 +1045,18 @@ fn save_onedragon_sync(settings_val: Value) -> Result<(), String> {
                 &s.charge_mission_name,
             );
         }
-        fs::write(&charge_file, charge_updated)
+        crate::http_client::atomic_write(&charge_file, charge_updated.as_bytes())
             .map_err(|e| format!("Failed to write charge_plan.yml: {e}"))?;
     }
 
     // 3. one_dragon/_group.yml
     let group_file = cfg_dir.join("one_dragon").join("_group.yml");
-    let mut group_out = String::from("app_list:\n");
-    for app in &s.apps {
-        group_out.push_str(&format!(
-            "  - app_id: {}\n    enabled: {}\n",
-            app.app_id,
-            if app.enabled { "true" } else { "false" }
-        ));
-    }
+    let group_existing = fs::read_to_string(&group_file).unwrap_or_default();
+    let group_out = render_onedragon_group_apps(&s.apps, yaml_line_ending(&group_existing));
     if let Some(parent) = group_file.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    fs::write(&group_file, group_out)
+    crate::http_client::atomic_write(&group_file, group_out.as_bytes())
         .map_err(|e| format!("Failed to write _group.yml: {e}"))?;
 
     Ok(())
@@ -1073,7 +1140,8 @@ fn save_maaend_sync(settings_val: Value) -> Result<(), String> {
     }
     let out = serde_json::to_string_pretty(&s)
         .map_err(|e| format!("Failed to serialize MaaEnd config: {e}"))?;
-    fs::write(&path, out).map_err(|e| format!("Failed to write MaaEnd config: {e}"))
+    crate::http_client::atomic_write(&path, out.as_bytes())
+        .map_err(|e| format!("Failed to write MaaEnd config: {e}"))
 }
 
 /* ===========================
@@ -1153,7 +1221,8 @@ fn save_maa_sync(settings_val: Value) -> Result<(), String> {
     }
     let out = serde_json::to_string_pretty(&s)
         .map_err(|e| format!("Failed to serialize MAA config: {e}"))?;
-    fs::write(&path, out).map_err(|e| format!("Failed to write MAA config: {e}"))
+    crate::http_client::atomic_write(&path, out.as_bytes())
+        .map_err(|e| format!("Failed to write MAA config: {e}"))
 }
 
 /* ===========================
@@ -1231,7 +1300,8 @@ fn save_nkas_sync(settings_val: Value) -> Result<(), String> {
     }
     let out = serde_json::to_string_pretty(&s)
         .map_err(|e| format!("Failed to serialize NKAS config: {e}"))?;
-    fs::write(&path, out).map_err(|e| format!("Failed to write NKAS config: {e}"))
+    crate::http_client::atomic_write(&path, out.as_bytes())
+        .map_err(|e| format!("Failed to write NKAS config: {e}"))
 }
 
 /* ===========================
@@ -1557,7 +1627,8 @@ pub(crate) fn sync_mxu_maafgo_config(s: &MaaFgoSettings) -> Result<PathBuf, Stri
 
     let out = serde_json::to_string_pretty(&root)
         .map_err(|e| format!("Failed to serialize MXU config: {e}"))?;
-    fs::write(&mxu_path, out).map_err(|e| format!("Failed to write MXU config: {e}"))?;
+    crate::http_client::atomic_write(&mxu_path, out.as_bytes())
+        .map_err(|e| format!("Failed to write MXU config: {e}"))?;
     Ok(mxu_path)
 }
 
@@ -1588,7 +1659,8 @@ fn save_maafgo_sync(settings_val: Value) -> Result<(), String> {
     }
     let out = serde_json::to_string_pretty(&s)
         .map_err(|e| format!("Failed to serialize MaaFgo config: {e}"))?;
-    fs::write(&path, out).map_err(|e| format!("Failed to write MaaFgo config: {e}"))?;
+    crate::http_client::atomic_write(&path, out.as_bytes())
+        .map_err(|e| format!("Failed to write MaaFgo config: {e}"))?;
 
     // Also sync directly into MaaFgo's MXU instance config if MaaFgo folder exists
     if resolve_maafgo_root().exists() {
@@ -2236,7 +2308,7 @@ pub fn save_fgo_battle_plan_sync(plan: FgoBattlePlan) -> Result<FgoBattlePlanSum
     let path = dir.join(&safe_file);
     let out = serde_json::to_string_pretty(&doc)
         .map_err(|e| format!("Failed to serialize battle plan: {e}"))?;
-    fs::write(&path, out)
+    crate::http_client::atomic_write(&path, out.as_bytes())
         .map_err(|e| format!("Failed to write battle plan {safe_file}: {e}"))?;
 
     Ok(FgoBattlePlanSummary {
@@ -2527,6 +2599,33 @@ pub fn get_autostart_sync() -> AutostartStatus {
     }
 }
 
+/// Bytes for a `.ps1` file that Windows PowerShell 5.1 decodes as UTF-8.
+///
+/// Without a BOM, 5.1 reads scripts in the ANSI code page, where UTF-8 continuation
+/// bytes 0x91/0x92/0x82 decode as ‘ ’ ‚ — quote delimiters — so non-ASCII text inside a
+/// correctly escaped literal could still break out of it.
+/// The `-Command` text that runs the .ps1 at `script_path` elevated and returns its exit code.
+/// Start-Process joins -ArgumentList with spaces and no quoting, so the script path is
+/// wrapped in double quotes (a profile folder may contain spaces) inside a PowerShell
+/// literal (it may also contain quote characters such as ’).
+fn elevated_file_launch_command(script_path: &Path) -> String {
+    let file_arg =
+        crate::runner::ps_single_quoted(&format!("\"{}\"", script_path.to_string_lossy()));
+    format!(
+        r#"$ErrorActionPreference = 'Stop'
+$p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', {file_arg})
+exit $p.ExitCode
+"#
+    )
+}
+
+pub(crate) fn ps1_file_bytes(script: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(script.len() + 3);
+    bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    bytes.extend_from_slice(script.as_bytes());
+    bytes
+}
+
 pub fn run_elevated_powershell(
     script: &str,
     tmp_prefix: &str,
@@ -2555,16 +2654,10 @@ pub fn run_elevated_powershell(
 
     // 2. Not elevated -> go straight to temp script + one-time UAC elevation
     let tmp_path = std::env::temp_dir().join(format!("{tmp_prefix}_{}.ps1", std::process::id()));
-    fs::write(&tmp_path, script)
+    fs::write(&tmp_path, ps1_file_bytes(script))
         .map_err(|e| format!("Failed to prepare elevated script: {e}"))?;
 
-    let tmp_escaped = tmp_path.to_string_lossy().replace('\'', "''");
-    let elevate_cmd = format!(
-        r#"$ErrorActionPreference = 'Stop'
-$p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '{tmp_escaped}')
-exit $p.ExitCode
-"#
-    );
+    let elevate_cmd = elevated_file_launch_command(&tmp_path);
 
     let elev_out = hidden_cmd("powershell.exe")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &elevate_cmd])
@@ -2649,11 +2742,11 @@ if ($t) {{
             });
         }
         // Fallback to elevated PowerShell if XML import ever fails
-        let escaped = exe.replace('\'', "''");
+        let exe_lit = crate::runner::ps_single_quoted(&exe);
         let script = format!(
             r#"$ErrorActionPreference = 'Stop'
 $user = "$env:USERDOMAIN\$env:USERNAME"
-$action = New-ScheduledTaskAction -Execute '{escaped}'
+$action = New-ScheduledTaskAction -Execute {exe_lit}
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Days 0)
@@ -2688,4 +2781,116 @@ Register-ScheduledTask -TaskName '{AUTOSTART_TASK_NAME}' -Action $action -Trigge
         exe_path: exe,
         state: "Ready".to_string(),
     })
+}
+
+#[cfg(all(test, windows))]
+mod elevated_launch_tests {
+    use super::*;
+
+    /// Runs the production launch line with only `-Verb RunAs` removed (no UAC prompt in
+    /// tests) against a script in a folder whose name has a space and a smart quote, and
+    /// checks the script really ran from a BOM-prefixed file and its exit code came back.
+    #[test]
+    fn script_path_with_space_and_smart_quote_launches() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon elev \u{2019}q {}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let script_path = dir.join("task \u{2019}.ps1");
+        let marker = dir.join("marker \u{2019}.txt");
+        let script = format!(
+            "Set-Content -LiteralPath {} -Value 'ran \u{0451}' -Encoding UTF8\nexit 7\n",
+            crate::runner::ps_single_quoted(&marker.to_string_lossy())
+        );
+        fs::write(&script_path, ps1_file_bytes(&script)).unwrap();
+
+        let cmd = elevated_file_launch_command(&script_path);
+        assert!(cmd.contains(" -Verb RunAs "), "production line changed: {cmd}");
+        let cmd = cmd.replace(" -Verb RunAs", "");
+        let out = hidden_cmd("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &cmd])
+            .output()
+            .unwrap();
+
+        let written = fs::read_to_string(&marker).unwrap_or_default();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(
+            out.status.code(),
+            Some(7),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(written.trim_start_matches('\u{feff}').trim(), "ran \u{0451}");
+    }
+}
+
+#[cfg(test)]
+mod yaml_tests {
+    use super::*;
+
+    fn assert_pure_crlf(text: &str) {
+        assert_eq!(text.matches('\n').count(), text.matches("\r\n").count(), "mixed endings: {text:?}");
+        assert!(text.ends_with("\r\n"), "{text:?}");
+    }
+
+    #[test]
+    fn comment_split_respects_quoted_and_plain_scalars() {
+        assert_eq!(split_yaml_value_and_comment(" 实战模拟室 # weekly"), ("实战模拟室", "# weekly"));
+        assert_eq!(split_yaml_value_and_comment(" 'a # b' # c"), ("'a # b'", "# c"));
+        assert_eq!(split_yaml_value_and_comment(" \"a # \\\" b\" # c"), ("\"a # \\\" b\"", "# c"));
+        assert_eq!(split_yaml_value_and_comment(" 'it''s # x'"), ("'it''s # x'", ""));
+        // A quote inside a plain scalar does not hide the comment after it.
+        assert_eq!(split_yaml_value_and_comment(" Rock'n roll # x"), ("Rock'n roll", "# x"));
+        assert_eq!(split_yaml_value_and_comment(" a#b"), ("a#b", ""));
+        assert_eq!(yaml_scalar_value(" 'it''s: here' # c"), "it's: here");
+    }
+
+    #[test]
+    fn written_scalars_read_back_unchanged() {
+        for v in ["plain", "a # b", "#lead", "it's", "'quoted'", r"C:\Games\Zenless", "x: y", "it's: # all"] {
+            for quote in [false, true] {
+                let line = format!("k: {}", format_yaml_scalar(v, quote));
+                assert_eq!(parse_yaml_top_level(&line).get("k").map(String::as_str), Some(v), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn group_apps_ignore_inline_comments() {
+        let yml = "app_list:\n  - app_id: email # mail\n    enabled: true # on\n  - app_id: 'coffee'\n    enabled: false\n";
+        let apps = parse_onedragon_group_apps(yml);
+        assert_eq!(apps.len(), 2);
+        assert_eq!((apps[0].app_id.as_str(), apps[0].enabled), ("email", true));
+        assert_eq!((apps[1].app_id.as_str(), apps[1].enabled), ("coffee", false));
+        let crlf = render_onedragon_group_apps(&apps, "\r\n");
+        assert_pure_crlf(&crlf);
+        let back = parse_onedragon_group_apps(&crlf);
+        assert_eq!(back.iter().map(|a| (a.app_id.clone(), a.enabled)).collect::<Vec<_>>(),
+                   vec![("email".to_string(), true), ("coffee".to_string(), false)]);
+    }
+
+    #[test]
+    fn first_plan_update_preserves_crlf_on_every_exit() {
+        let main = "loop: true\r\nplan_list:\r\n- tab_name: 训练\r\n  category_name: 实战模拟室 # weekly\r\n  mission_type_name: 基础材料\r\n  run_times: 3\r\n- tab_name: 训练\r\n  mission_name: second\r\n";
+        let no_list = "loop: true\r\nrestore_charge: 不使用\r\n";
+        let empty_list = "loop: true\r\nplan_list: []\r\nhistory_list: []\r\n";
+        for doc in [main, no_list, empty_list] {
+            let out = update_onedragon_first_plan(doc, "定期清剿", "a: b", "x # y");
+            assert_pure_crlf(&out);
+            assert_eq!(
+                parse_onedragon_first_plan(&out),
+                ("定期清剿".to_string(), "a: b".to_string(), "x # y".to_string()),
+                "{out}"
+            );
+            assert_eq!(parse_yaml_top_level(&out).get("loop").map(String::as_str), Some("true"));
+        }
+        let out = update_onedragon_first_plan(main, "定期清剿", "", "");
+        assert!(out.contains("category_name: 定期清剿 # weekly\r\n"), "comment kept: {out}");
+        assert!(out.contains("  run_times: 0\r\n"), "stage change resets run_times: {out}");
+        assert!(out.contains("mission_name: second"), "second item kept: {out}");
+        // LF stays LF.
+        let lf = update_onedragon_first_plan(&main.replace("\r\n", "\n"), "定期清剿", "", "");
+        assert!(!lf.contains('\r'));
+    }
 }

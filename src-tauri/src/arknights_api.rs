@@ -220,16 +220,33 @@ fn config_path() -> PathBuf {
     PathBuf::from(base).join("Halcyon").join("arknights.json")
 }
 
+/// Load Arknights credentials with the token decrypted. A legacy plaintext token is
+/// re-saved sealed; a token this Windows user cannot decrypt is blanked (disconnected).
 fn load_stored() -> StoredArknights {
-    fs::read_to_string(config_path())
+    let Some(mut stored) = fs::read_to_string(config_path())
         .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .and_then(|s| serde_json::from_str::<StoredArknights>(&s).ok())
+    else {
+        return StoredArknights::default();
+    };
+    match crate::security::unseal_secret(&mut stored.token) {
+        Ok(true) => {
+            if let Err(e) = save_stored(&stored) {
+                eprintln!("[Arknights] Could not migrate saved token to encrypted storage: {e}");
+            }
+        }
+        Ok(false) => {}
+        Err(e) => eprintln!("[Arknights] {e}"),
+    }
+    stored
 }
 
+/// Persist Arknights credentials with the token sealed via DPAPI.
 fn save_stored(data: &StoredArknights) -> Result<(), String> {
     let path = config_path();
-    let text = serde_json::to_string_pretty(data)
+    let mut sealed = data.clone();
+    sealed.token = crate::security::seal_secret(&data.token)?;
+    let text = serde_json::to_string_pretty(&sealed)
         .map_err(|e| format!("Failed to serialize Arknights config: {e}"))?;
     crate::http_client::atomic_write(&path, text.as_bytes())
         .map_err(|e| format!("Failed to write Arknights config: {e}"))

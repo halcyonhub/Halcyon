@@ -362,23 +362,8 @@ pub struct HoyoCharacterDetailResponse {
    STORAGE & AUTH HELPERS
 =========================== */
 
-#[derive(Debug, Clone, Deserialize)]
-struct StoredHoyolabAccount {
-    game: String,
-    uid: String,
-    nickname: String,
-    region: String,
-    region_name: String,
-    level: i32,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct StoredHoyolab {
-    cookie: String,
-    accounts: Vec<StoredHoyolabAccount>,
-    #[serde(default)]
-    selected_uids: HashMap<String, String>,
-}
+type StoredHoyolabAccount = crate::hoyolab::HoyolabAccount;
+type StoredHoyolab = crate::hoyolab::StoredHoyolab;
 
 fn storage_path() -> PathBuf {
     let base = std::env::var("APPDATA")
@@ -387,9 +372,10 @@ fn storage_path() -> PathBuf {
     base.join("Halcyon").join("hoyolab.json")
 }
 
+/// HoYoLAB credentials (cookie decrypted) via the single owner of `hoyolab.json`, so the
+/// DPAPI unsealing and plaintext migration rules live in exactly one place.
 fn load_stored() -> Option<StoredHoyolab> {
-    let raw = fs::read_to_string(storage_path()).ok()?;
-    serde_json::from_str(&raw).ok()
+    crate::hoyolab::load_stored()
 }
 
 fn resolve_account<'a>(stored: &'a StoredHoyolab, game: &str) -> Option<&'a StoredHoyolabAccount> {

@@ -22,10 +22,11 @@ use std::sync::{Arc, Mutex};
 
 use super::verifier::{ManifestFile, RepairFn, VerifyTarget};
 use super::{
-    commit_staged, de_u64_lenient, fetch_bytes, fetch_bytes_into, format_bytes, md5_hex,
-    md5_range_into, parallel_for, parallel_for_with_state, read_ini, remove_dir_all_if_exists,
-    remove_file_if_exists, safe_join, staging_path, update_ini_key, version_cmp, write_all_at,
-    GameUpdateInfo, HashCache, JobCtl, CANCELLED,
+    commit_staged, de_u64_lenient, fetch_bytes, fetch_bytes_into, format_bytes, md5_file_checked,
+    md5_hex, md5_range_into, parallel_for, parallel_for_with_state, read_ini,
+    remove_dir_all_if_exists, remove_file_if_exists, safe_join, safe_join_leaf, staging_path,
+    update_ini_key, version_cmp, write_all_at, GameUpdateInfo, HashCache, JobCtl, SafeRelPath,
+    CANCELLED,
 };
 
 /* ===========================
@@ -624,6 +625,8 @@ struct FileTask {
     rel: String,
     dest: PathBuf,
     size: u64,
+    /// Whole-file MD5 from the manifest (may be empty).
+    md5: String,
     chunks: Vec<PlannedChunk>,
 }
 
@@ -635,7 +638,7 @@ fn build_old_index(root: &Path, old: &[&LoadedManifest]) -> (OldIndex, HashMap<S
     for lm in old {
         for a in &lm.proto.assets {
             by_name.insert(a.name.clone(), a.md5.to_ascii_lowercase());
-            let Ok(path) = safe_join(root, &a.name) else { continue };
+            let Ok(path) = safe_join(root, &a.name).map(SafeRelPath::into_path_buf) else { continue };
             for c in &a.chunks {
                 by_md5
                     .entry(c.decompressed_md5.to_ascii_lowercase())
@@ -652,7 +655,7 @@ fn make_task(
     asset: &SophonAsset,
     old_index: Option<&OldIndex>,
 ) -> Result<FileTask, String> {
-    let dest = safe_join(root, &asset.name)?;
+    let dest = safe_join(root, &asset.name)?.into_path_buf();
     let dest_exists = dest.exists();
     let chunks = asset
         .chunks
@@ -676,10 +679,14 @@ fn make_task(
             }
         })
         .collect();
+    if asset.size < 0 {
+        return Err(format!("{}: manifest lists a negative file size", asset.name));
+    }
     Ok(FileTask {
         rel: asset.name.clone(),
         dest,
-        size: asset.size.max(0) as u64,
+        size: asset.size as u64,
+        md5: asset.md5.to_ascii_lowercase(),
         chunks,
     })
 }
@@ -762,8 +769,65 @@ struct FileState {
     handle: Mutex<Option<Arc<File>>>,
     /// The staging file existed with the right length before this session (resume).
     resumable: AtomicBool,
+    /// Chunks tile `[0, size)` exactly, so per-chunk MD5s prove every byte of the file.
+    exact_layout: bool,
     remaining: AtomicUsize,
     failed: AtomicBool,
+}
+
+/// Check a file's chunk layout before any I/O: offsets and sizes must be non-negative and every
+/// chunk must lie inside `[0, size)`. Returns `true` when the chunks tile the file exactly (no
+/// gaps, no overlaps), i.e. when the per-chunk MD5s alone prove the assembled file.
+fn chunk_layout_is_exact(task: &FileTask) -> Result<bool, String> {
+    let mut spans: Vec<(u64, u64)> = Vec::with_capacity(task.chunks.len());
+    for pc in &task.chunks {
+        let c = &pc.chunk;
+        if c.offset < 0 || c.decompressed_size < 0 || c.compressed_size < 0 {
+            return Err(format!("{}: chunk {} has a negative offset or size", task.rel, c.name));
+        }
+        let start = c.offset as u64;
+        let end = start
+            .checked_add(c.decompressed_size as u64)
+            .filter(|&e| e <= task.size)
+            .ok_or_else(|| {
+                format!(
+                    "{}: chunk {} ({} + {} bytes) lies outside the {}-byte file",
+                    task.rel, c.name, c.offset, c.decompressed_size, task.size
+                )
+            })?;
+        spans.push((start, end));
+    }
+    spans.sort_unstable();
+    let mut cursor = 0u64;
+    for (start, end) in spans {
+        if start != cursor {
+            return Ok(false);
+        }
+        cursor = end;
+    }
+    Ok(cursor == task.size)
+}
+
+/// Final gate before a staged file replaces the live one: exact length, plus a whole-file MD5
+/// whenever the per-chunk MD5s do not already prove every byte (inexact layout, or a staging
+/// file resumed from an earlier session). A failing tmp is deleted so no later run resumes it.
+fn verify_assembled(ctl: &JobCtl, task: &FileTask, st: &FileState, buf: &mut [u8]) -> Result<(), String> {
+    let len = fs::metadata(&st.tmp)
+        .map(|m| m.len())
+        .map_err(|e| format!("stat {}: {e}", st.tmp.display()))?;
+    if len != task.size {
+        remove_file_if_exists(&st.tmp);
+        return Err(format!("{}: assembled size {len} != {} bytes", task.rel, task.size));
+    }
+    let needs_full_md5 = !st.exact_layout || st.resumable.load(Ordering::Relaxed);
+    if needs_full_md5 && !task.md5.is_empty() {
+        let h = md5_file_checked(&st.tmp, ctl, buf)?;
+        if !h.eq_ignore_ascii_case(&task.md5) {
+            remove_file_if_exists(&st.tmp);
+            return Err(format!("{}: file MD5 mismatch after assembly", task.rel));
+        }
+    }
+    Ok(())
 }
 
 impl FileState {
@@ -920,8 +984,8 @@ fn resolve_chunk_into(
             return Ok(());
         }
     }
-    if let Some(dir) = cache_dir {
-        if read_file_into(&dir.join(&c.name), &mut scratch.raw_buf).is_ok()
+    if let Some(cached) = cache_dir.and_then(|dir| safe_join_leaf(dir, &c.name).ok()) {
+        if read_file_into(&cached, &mut scratch.raw_buf).is_ok()
             && decompress_chunk_into(
                 &scratch.raw_buf,
                 c,
@@ -966,16 +1030,29 @@ fn resolve_chunk_into(
 }
 
 fn apply_tasks(ctl: &JobCtl, tasks: &[FileTask], cache_dir: Option<&Path>) -> Result<usize, String> {
-    let states: Vec<FileState> = tasks
-        .iter()
-        .map(|t| FileState {
+    // Validate every layout before touching the disk or network: out-of-file chunks would
+    // extend the staging file, and gaps could only be proven by a whole-file MD5.
+    let mut states: Vec<FileState> = Vec::with_capacity(tasks.len());
+    for t in tasks {
+        if t.chunks.is_empty() && t.size > 0 {
+            return Err(format!("{}: manifest lists no chunks for a {}-byte file", t.rel, t.size));
+        }
+        let exact_layout = chunk_layout_is_exact(t)?;
+        if !exact_layout && t.md5.is_empty() {
+            return Err(format!(
+                "{}: chunks do not cover the file exactly and the manifest has no file MD5",
+                t.rel
+            ));
+        }
+        states.push(FileState {
             tmp: staging_path(&t.dest),
             handle: Mutex::new(None),
             resumable: AtomicBool::new(false),
+            exact_layout,
             remaining: AtomicUsize::new(t.chunks.len()),
             failed: AtomicBool::new(false),
-        })
-        .collect();
+        });
+    }
     let total_compressed: u64 = tasks
         .iter()
         .flat_map(|t| t.chunks.iter())
@@ -1050,6 +1127,7 @@ fn apply_tasks(ctl: &JobCtl, tasks: &[FileTask], cache_dir: Option<&Path>) -> Re
         drop(file);
         if st.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
             st.close();
+            verify_assembled(ctl, task, st, &mut scratch.read_buf)?;
             commit_staged(&st.tmp, &task.dest)?;
             committed.fetch_add(1, Ordering::Relaxed);
             ctl.file_done();
@@ -1288,7 +1366,7 @@ fn predownload(
         format!("Pre-downloading {} chunk(s) ({}) for {}…", needed.len(), format_bytes(total), pre.tag),
     );
     let res = parallel_for_with_state(&needed, ctl.threads, ctl, ChunkScratch::new, |scratch, (c, url)| {
-        let path = dir.join(&c.name);
+        let path = safe_join_leaf(&dir, &c.name)?;
         let clen = c.compressed_size.max(0) as u64;
         let cached_ok = fs::metadata(&path).map(|m| m.len() == clen).unwrap_or(false)
             && read_file_into(&path, &mut scratch.raw_buf).is_ok()
@@ -1580,10 +1658,14 @@ mod tests {
             unverified_hash64: 0,
             compressed_md5: String::new(),
         };
+        let mut whole = part_a.clone();
+        whole.extend_from_slice(&part_b);
         let task = FileTask {
             rel: "sub/new.bin".into(),
             dest: dest.clone(),
             size: 24,
+            // Resumed staging file → the whole-file MD5 gate runs and must pass.
+            md5: md5_hex(&whole),
             chunks: vec![
                 PlannedChunk { chunk: chunk("a", &part_a, 0), url: "http://127.0.0.1:9/never".into(), candidates: vec![] },
                 PlannedChunk {
@@ -1631,6 +1713,7 @@ mod tests {
             rel: "sub/rebuilt.bin".into(),
             dest: dest.clone(),
             size: 36,
+            md5: String::new(),
             chunks: vec![
                 PlannedChunk {
                     chunk: SophonChunk {
@@ -1815,6 +1898,7 @@ mod tests {
             rel: "sub/partial.bin".into(),
             dest: dest.clone(),
             size: 64,
+            md5: String::new(),
             chunks: vec![PlannedChunk {
                 chunk: SophonChunk {
                     name: "chunk_cancel".into(),
@@ -1836,5 +1920,163 @@ mod tests {
         assert!(!tmp.exists(), "cancel must delete .halcyon_tmp staging files");
         assert!(!dest.exists(), "cancelled file must not be committed");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn plain_chunk(name: &str, data: &[u8], offset: i64) -> SophonChunk {
+        SophonChunk {
+            name: name.into(),
+            decompressed_md5: md5_hex(data),
+            offset,
+            compressed_size: 0,
+            decompressed_size: data.len() as i64,
+            unverified_hash64: 0,
+            compressed_md5: String::new(),
+        }
+    }
+
+    fn local_task(dest: &Path, size: u64, md5: String, chunks: Vec<(SophonChunk, Vec<(PathBuf, u64)>)>) -> FileTask {
+        FileTask {
+            rel: dest.file_name().unwrap().to_string_lossy().to_string(),
+            dest: dest.to_path_buf(),
+            size,
+            md5,
+            chunks: chunks
+                .into_iter()
+                .map(|(chunk, candidates)| PlannedChunk { chunk, url: "http://127.0.0.1:9/never".into(), candidates })
+                .collect(),
+        }
+    }
+
+    fn temp_case(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("halcyon_sophon_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn apply_rejects_bad_chunk_layouts_before_any_io() {
+        let dir = temp_case("layout");
+        let dest = dir.join("f.bin");
+        let a = [7u8; 16];
+        let ctl = JobCtl::standalone("Test", "update", 2);
+        let cases: Vec<(FileTask, &str)> = vec![
+            // Chunk runs past the end of the file.
+            (local_task(&dest, 24, String::new(), vec![(plain_chunk("oob", &a, 16), vec![])]), "outside"),
+            // Offset + size overflows / lands far outside the file.
+            (
+                local_task(&dest, 24, String::new(), vec![(SophonChunk { offset: i64::MAX, ..plain_chunk("huge", &a, 0) }, vec![])]),
+                "outside",
+            ),
+            (local_task(&dest, 24, String::new(), vec![(plain_chunk("neg", &a, -4), vec![])]), "negative"),
+            // Gap [16, 24) with no file MD5 to prove it.
+            (local_task(&dest, 24, String::new(), vec![(plain_chunk("gap", &a, 0), vec![])]), "do not cover"),
+            // A non-empty file with no chunks at all.
+            (local_task(&dest, 24, md5_hex(&[0u8; 24]), vec![]), "no chunks"),
+        ];
+        for (task, needle) in cases {
+            let err = apply_tasks(&ctl, &[task], None).expect_err("bad layout must be rejected");
+            assert!(err.contains(needle), "{err} should mention {needle}");
+            assert!(!staging_path(&dest).exists(), "rejected before any staging file is created");
+            assert!(!dest.exists());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_gap_layout_is_committed_only_when_whole_file_md5_matches() {
+        let dir = temp_case("gap");
+        let part_a = b"AAAAAAAAAAAAAAAA".to_vec();
+        fs::write(dir.join("old.bin"), &part_a).unwrap();
+        let dest = dir.join("gap.bin");
+        let ctl = JobCtl::standalone("Test", "update", 2);
+
+        // Wrong whole-file MD5: the chunk verifies, the gap does not → rejected, tmp discarded.
+        let bad = local_task(
+            &dest,
+            24,
+            md5_hex(b"not the file"),
+            vec![(plain_chunk("a", &part_a, 0), vec![(dir.join("old.bin"), 0)])],
+        );
+        let err = apply_tasks(&ctl, &[bad], None).expect_err("gap bytes are unproven");
+        assert!(err.contains("file MD5 mismatch"), "{err}");
+        assert!(!dest.exists(), "corrupt assembly must never be committed");
+        assert!(!staging_path(&dest).exists(), "failed tmp must not be resumable");
+
+        // Matching whole-file MD5 (gap legitimately zero) → committed.
+        let mut expected = part_a.clone();
+        expected.extend_from_slice(&[0u8; 8]);
+        let good = local_task(
+            &dest,
+            24,
+            md5_hex(&expected),
+            vec![(plain_chunk("a", &part_a, 0), vec![(dir.join("old.bin"), 0)])],
+        );
+        assert_eq!(apply_tasks(&ctl, &[good], None).expect("verified by file MD5"), 1);
+        assert_eq!(fs::read(&dest).unwrap(), expected);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_resumed_staging_file_is_rechecked_against_whole_file_md5() {
+        let dir = temp_case("resumed");
+        let part_a = b"AAAAAAAAAAAAAAAA".to_vec();
+        let dest = dir.join("resumed.bin");
+        // Full-length staging file from an earlier session already holding the chunk.
+        fs::write(staging_path(&dest), &part_a).unwrap();
+        let ctl = JobCtl::standalone("Test", "update", 2);
+        let task = local_task(&dest, 16, md5_hex(b"manifest says otherwise"), vec![(plain_chunk("a", &part_a, 0), vec![])]);
+        let err = apply_tasks(&ctl, &[task], None).expect_err("resumed file must pass the file MD5");
+        assert!(err.contains("file MD5 mismatch"), "{err}");
+        assert!(!dest.exists());
+        assert!(!staging_path(&dest).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Live (network, read-only): every asset name, chunk name and chunk layout in every
+    /// manifest of the current GI / HSR / ZZZ builds must pass the strict path and layout
+    /// validators, or real updates would be refused.
+    #[test]
+    #[ignore]
+    fn live_all_manifests_pass_path_and_layout_validation() {
+        let root = Path::new(r"C:\Games\Root");
+        for game in ["GenshinImpact", "StarRail", "ZenlessZoneZero"] {
+            let def = game_def(game).unwrap();
+            let main = fetch_branch_entry(Region::Global, def).unwrap().main.unwrap();
+            let build = fetch_build(Region::Global, &main, None).unwrap();
+            let ctl = JobCtl::standalone(game, "verify", 8);
+            let (mut assets, mut chunks, mut inexact) = (0usize, 0usize, 0usize);
+            for m in &build.manifests {
+                let lm = LoadedManifest { meta: m.clone(), proto: fetch_manifest(&ctl, m).unwrap() };
+                for a in &lm.proto.assets {
+                    assets += 1;
+                    chunks += a.chunks.len();
+                    safe_join(root, &a.name).unwrap_or_else(|e| panic!("{game}: {e}"));
+                    for c in &a.chunks {
+                        safe_join_leaf(root, &c.name).unwrap_or_else(|e| panic!("{game}: {e}"));
+                    }
+                    let task = make_task(root, &lm, a, None).unwrap_or_else(|e| panic!("{game}: {e}"));
+                    if !chunk_layout_is_exact(&task).unwrap_or_else(|e| panic!("{game}: {e}")) {
+                        inexact += 1;
+                        assert!(!task.md5.is_empty(), "{game}: {} inexact layout without MD5", a.name);
+                    }
+                }
+            }
+            eprintln!(
+                "{game} {}: {} manifests, {assets} assets, {chunks} chunks, {inexact} inexact layouts",
+                main.tag,
+                build.manifests.len()
+            );
+        }
+    }
+
+    #[test]
+    fn predownload_chunk_names_must_be_single_safe_components() {
+        let dir = Path::new(r"C:\Games\X\.halcyon_predownload\chunks");
+        assert!(safe_join_leaf(dir, "3d350ad3bbf70fb7_7215ee9c7d9dc229d2921a40e899ec5f").is_ok());
+        assert!(safe_join_leaf(dir, "../../GenshinImpact.exe").is_err());
+        assert!(safe_join_leaf(dir, r"..\..\evil.dll").is_err());
+        assert!(safe_join_leaf(dir, "sub/chunk").is_err());
+        assert!(safe_join_leaf(dir, "NUL").is_err());
     }
 }

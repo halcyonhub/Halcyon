@@ -609,8 +609,11 @@ pub fn compute_ap_state(saved_ap: i32, max_ap: i32, updated_at: i64, now: i64) -
         };
     }
 
-    let elapsed = (now - updated_at).max(0);
-    let gained = (elapsed / AP_REGEN_INTERVAL_SECS).min(i64::from(i32::MAX)) as i32;
+    // Saturating: a corrupt or extreme timestamp must clamp, not overflow (a panic in debug
+    // builds, a wrap to a negative elapsed time in release). A clock behind `updated_at`
+    // counts as no time elapsed.
+    let elapsed = now.saturating_sub(updated_at).max(0);
+    let gained = i32::try_from(elapsed / AP_REGEN_INTERVAL_SECS).unwrap_or(i32::MAX);
     let current_ap = saved_ap.saturating_add(gained).min(max_ap);
 
     if current_ap >= max_ap {
@@ -2921,7 +2924,7 @@ fn classify_events(
     let mut upcoming_map: HashMap<String, FgoEventItem> = HashMap::new();
 
     for ev in raw {
-        let duration = ev.ended_at - ev.started_at;
+        let duration = ev.ended_at.saturating_sub(ev.started_at);
         if duration <= 0 || duration >= ONE_YEAR {
             continue;
         }
@@ -2932,8 +2935,8 @@ fn classify_events(
             category: event_category_label(&ev.event_type).to_string(),
             started_at: ev.started_at,
             ended_at: ev.ended_at,
-            ends_in_secs: (ev.ended_at - now).max(0),
-            starts_in_secs: (ev.started_at - now).max(0),
+            ends_in_secs: ev.ended_at.saturating_sub(now).max(0),
+            starts_in_secs: ev.started_at.saturating_sub(now).max(0),
             atlas_url: format!("{ATLAS_DB_BASE}/{region}/event/{}", ev.id),
             banner_url: String::new(),
         };
@@ -2952,7 +2955,7 @@ fn classify_events(
                     })
                     .or_insert(item);
             }
-        } else if ev.started_at > now && (ev.started_at - now) <= FORTY_FIVE_DAYS {
+        } else if ev.started_at > now && ev.started_at.saturating_sub(now) <= FORTY_FIVE_DAYS {
             let key = ev.name.trim().to_ascii_lowercase();
             upcoming_map
                 .entry(key)
@@ -3200,8 +3203,8 @@ fn classify_missions(
         if grp.started_at > now || grp.ended_at < now || grp.missions.is_empty() {
             continue;
         }
-        let duration = grp.ended_at - grp.started_at;
-        let ends_in_secs = (grp.ended_at - now).max(0);
+        let duration = grp.ended_at.saturating_sub(grp.started_at);
+        let ends_in_secs = grp.ended_at.saturating_sub(now).max(0);
         let mentions_weekly = grp.missions.iter().any(|m| {
             let low = m.detail.to_ascii_lowercase();
             low.contains("week's master missions")
@@ -4435,22 +4438,22 @@ fn refresh_dynamic_fields(profile: &mut FgoProfile, stored: &StoredFgoConfig, no
     );
     profile.daily_gate = compute_daily_gate_at(&profile.account.region, now);
     for ev in &mut profile.active_events {
-        ev.ends_in_secs = (ev.ended_at - now).max(0);
+        ev.ends_in_secs = ev.ended_at.saturating_sub(now).max(0);
         ev.starts_in_secs = 0;
     }
     for ev in &mut profile.active_campaigns {
-        ev.ends_in_secs = (ev.ended_at - now).max(0);
+        ev.ends_in_secs = ev.ended_at.saturating_sub(now).max(0);
         ev.starts_in_secs = 0;
     }
     for ev in &mut profile.upcoming_events {
-        ev.starts_in_secs = (ev.started_at - now).max(0);
-        ev.ends_in_secs = (ev.ended_at - now).max(0);
+        ev.starts_in_secs = ev.started_at.saturating_sub(now).max(0);
+        ev.ends_in_secs = ev.ended_at.saturating_sub(now).max(0);
     }
     if let Some(ref mut w) = profile.weekly_missions {
-        w.ends_in_secs = (w.ended_at - now).max(0);
+        w.ends_in_secs = w.ended_at.saturating_sub(now).max(0);
     }
     for c in &mut profile.campaign_missions {
-        c.ends_in_secs = (c.ended_at - now).max(0);
+        c.ends_in_secs = c.ended_at.saturating_sub(now).max(0);
     }
 }
 

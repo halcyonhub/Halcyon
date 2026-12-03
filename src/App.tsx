@@ -609,6 +609,7 @@ import {
   getSchedule,
   getUiState,
   getWuwaStatus,
+  invalidateScreenshotCache,
   isTauriEnv,
   getWebhookConfig,
   handoffToInstalledHalcyon,
@@ -2257,7 +2258,53 @@ export default function App() {
   const [arknightsStatus, setArknightsStatus] = useState<ArknightsStatus | null>(null);
   const [arknightsNotes, setArknightsNotes] = useState<ArknightsNotesResponse | null>(null);
   const [arknightsSyncing, setArknightsSyncing] = useState(false);
+  const profileSyncMountedRef = useRef(true);
+  const hoyolabSyncReqIdRef = useRef(0);
+  const endfieldSyncReqIdRef = useRef(0);
+  const nikkeSyncReqIdRef = useRef(0);
+  const morimensSyncReqIdRef = useRef(0);
+  const arknightsSyncReqIdRef = useRef(0);
+  useEffect(() => {
+    profileSyncMountedRef.current = true;
+    return () => {
+      profileSyncMountedRef.current = false;
+      hoyolabSyncReqIdRef.current += 1;
+      endfieldSyncReqIdRef.current += 1;
+      nikkeSyncReqIdRef.current += 1;
+      morimensSyncReqIdRef.current += 1;
+      arknightsSyncReqIdRef.current += 1;
+    };
+  }, []);
   const uiStateHydratedRef = useRef(false);
+  const userMutatedUiStateRef = useRef<
+    Set<
+      | "widgets"
+      | "enabledGames"
+      | "prefs"
+      | "collapsedGroups"
+      | "shortcuts"
+      | "serverRegion"
+      | "quickNotes"
+    >
+  >(new Set());
+  const latestUiStateRef = useRef({
+    overviewWidgets,
+    enabledGames,
+    prefs,
+    collapsedGroups,
+    shortcuts,
+    serverRegion,
+    quickNotes,
+  });
+  latestUiStateRef.current = {
+    overviewWidgets,
+    enabledGames,
+    prefs,
+    collapsedGroups,
+    shortcuts,
+    serverRegion,
+    quickNotes,
+  };
   const lastSavedUiStateRef = useRef<string | null>(null);
   const [updates, setUpdates] = useState<BotUpdateInfo[] | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
@@ -2657,6 +2704,7 @@ export default function App() {
   }, [discordRpcPayloadKey]);
 
   const handleChangePrefs = useCallback((patch: Partial<AppPreferences>) => {
+    userMutatedUiStateRef.current.add("prefs");
     setPrefs((prev) => {
       const next = { ...prev, ...patch };
       localStorage.setItem(STORAGE_PREFS, JSON.stringify(next));
@@ -2687,6 +2735,7 @@ export default function App() {
 
   const handleChangeShortcut = useCallback(
     (id: ShortcutId, binding: ShortcutBinding) => {
+      userMutatedUiStateRef.current.add("shortcuts");
       setShortcuts((prev) => {
         const next = { ...prev, [id]: binding };
         saveShortcuts(next);
@@ -2697,6 +2746,7 @@ export default function App() {
   );
 
   const handleResetShortcuts = useCallback(() => {
+    userMutatedUiStateRef.current.add("shortcuts");
     const defs = getDefaultShortcuts();
     setShortcuts(defs);
     saveShortcuts(defs);
@@ -2707,6 +2757,7 @@ export default function App() {
   }, []);
 
   const toggleGroup = useCallback((key: string) => {
+    userMutatedUiStateRef.current.add("collapsedGroups");
     setCollapsedGroups((prev) => {
       const next = { ...prev, [key]: !prev[key] };
       localStorage.setItem(STORAGE_COLLAPSED, JSON.stringify(next));
@@ -2715,6 +2766,7 @@ export default function App() {
   }, []);
 
   const handleChangeWidgets = useCallback((next: OverviewWidgetInstance[]) => {
+    userMutatedUiStateRef.current.add("widgets");
     const clean = normalizeGridLayout(next, getWidgetLimits);
     setOverviewWidgets(clean);
     localStorage.setItem(STORAGE_WIDGETS, JSON.stringify(clean));
@@ -2724,6 +2776,7 @@ export default function App() {
     (presetId: string) => {
       const preset = OVERVIEW_LAYOUT_PRESETS.find((p) => p.id === presetId);
       if (!preset) return;
+      userMutatedUiStateRef.current.add("widgets");
       const clean = normalizeGridLayout(preset.widgets, getWidgetLimits);
       setOverviewWidgets(clean);
       localStorage.setItem(STORAGE_WIDGETS, JSON.stringify(clean));
@@ -2736,6 +2789,7 @@ export default function App() {
   );
 
   const handleServerRegionChange = useCallback((next: ServerRegionKey) => {
+    userMutatedUiStateRef.current.add("serverRegion");
     const normalized = normalizeServerRegion(next);
     setServerRegion(normalized);
     try {
@@ -2749,6 +2803,7 @@ export default function App() {
   }, []);
 
   const handleChangeQuickNotes = useCallback((next: QuickNoteItem[]) => {
+    userMutatedUiStateRef.current.add("quickNotes");
     setQuickNotes(next);
     try {
       localStorage.setItem(STORAGE_QUICK_NOTES, JSON.stringify(next));
@@ -2779,6 +2834,7 @@ export default function App() {
   }, []);
 
   const refreshHoyolabNotes = useCallback(async (silent = true) => {
+    const reqId = ++hoyolabSyncReqIdRef.current;
     setHoyolabSyncing(true);
     try {
       const [res, ci, eg] = await Promise.all([
@@ -2786,6 +2842,7 @@ export default function App() {
         getHoyolabCheckinStatus().catch(() => null),
         fetchHoyolabEndgame().catch(() => null),
       ]);
+      if (!profileSyncMountedRef.current || reqId !== hoyolabSyncReqIdRef.current) return;
       setHoyolabNotes(res);
       if (ci) setHoyolabCheckin(ci);
       if (eg) setEndgameSummary(eg);
@@ -2801,6 +2858,7 @@ export default function App() {
         });
       }
     } catch (err) {
+      if (!profileSyncMountedRef.current || reqId !== hoyolabSyncReqIdRef.current) return;
       if (!silent) {
         halcyonToast.error("Could not sync HoYoLAB notes", {
           category: "Profiles",
@@ -2811,14 +2869,18 @@ export default function App() {
         });
       }
     } finally {
-      setHoyolabSyncing(false);
+      if (profileSyncMountedRef.current && reqId === hoyolabSyncReqIdRef.current) {
+        setHoyolabSyncing(false);
+      }
     }
   }, []);
 
   const refreshEndfieldNotes = useCallback(async (silent = true) => {
+    const reqId = ++endfieldSyncReqIdRef.current;
     setEndfieldSyncing(true);
     try {
       const res = await fetchEndfieldNotes();
+      if (!profileSyncMountedRef.current || reqId !== endfieldSyncReqIdRef.current) return;
       setEndfieldNotes(res);
       if (res.error && !silent) {
         halcyonToast.error("Endfield sync failed", {
@@ -2832,6 +2894,7 @@ export default function App() {
         });
       }
     } catch (err) {
+      if (!profileSyncMountedRef.current || reqId !== endfieldSyncReqIdRef.current) return;
       if (!silent) {
         halcyonToast.error("Could not sync Endfield notes", {
           category: "Profiles",
@@ -2842,14 +2905,18 @@ export default function App() {
         });
       }
     } finally {
-      setEndfieldSyncing(false);
+      if (profileSyncMountedRef.current && reqId === endfieldSyncReqIdRef.current) {
+        setEndfieldSyncing(false);
+      }
     }
   }, []);
 
   const refreshNikkeNotes = useCallback(async (silent = true) => {
+    const reqId = ++nikkeSyncReqIdRef.current;
     setNikkeSyncing(true);
     try {
       const res = await fetchNikkeNotes();
+      if (!profileSyncMountedRef.current || reqId !== nikkeSyncReqIdRef.current) return;
       setNikkeNotes(res);
       if (res.error && !silent) {
         halcyonToast.error("BlaBlaLink sync failed", {
@@ -2863,6 +2930,7 @@ export default function App() {
         });
       }
     } catch (err) {
+      if (!profileSyncMountedRef.current || reqId !== nikkeSyncReqIdRef.current) return;
       if (!silent) {
         halcyonToast.error("Could not sync BlaBlaLink notes", {
           category: "Profiles",
@@ -2873,17 +2941,21 @@ export default function App() {
         });
       }
     } finally {
-      setNikkeSyncing(false);
+      if (profileSyncMountedRef.current && reqId === nikkeSyncReqIdRef.current) {
+        setNikkeSyncing(false);
+      }
     }
   }, []);
 
   const refreshMorimensProfile = useCallback(async (silent = true) => {
+    const reqId = ++morimensSyncReqIdRef.current;
     setMorimensSyncing(true);
     try {
       const [res, latestStatus] = await Promise.all([
         fetchMorimensProfile(),
         getMorimensStatus().catch(() => null),
       ]);
+      if (!profileSyncMountedRef.current || reqId !== morimensSyncReqIdRef.current) return;
       setMorimensProfile(res);
       if (latestStatus) {
         setMorimensStatus(latestStatus);
@@ -2900,6 +2972,7 @@ export default function App() {
         });
       }
     } catch (err) {
+      if (!profileSyncMountedRef.current || reqId !== morimensSyncReqIdRef.current) return;
       if (!silent) {
         halcyonToast.error("Could not sync Morimens profile", {
           category: "Profiles",
@@ -2912,7 +2985,9 @@ export default function App() {
         });
       }
     } finally {
-      setMorimensSyncing(false);
+      if (profileSyncMountedRef.current && reqId === morimensSyncReqIdRef.current) {
+        setMorimensSyncing(false);
+      }
     }
   }, []);
 
@@ -3109,9 +3184,11 @@ export default function App() {
   }, []);
 
   const refreshArknightsNotes = useCallback(async (silent = true) => {
+    const reqId = ++arknightsSyncReqIdRef.current;
     setArknightsSyncing(true);
     try {
       const res = await fetchArknightsNotes();
+      if (!profileSyncMountedRef.current || reqId !== arknightsSyncReqIdRef.current) return;
       setArknightsNotes(res);
       if (res.error && !silent) {
         halcyonToast.error("Arknights sync failed", {
@@ -3125,6 +3202,7 @@ export default function App() {
         });
       }
     } catch (err) {
+      if (!profileSyncMountedRef.current || reqId !== arknightsSyncReqIdRef.current) return;
       if (!silent) {
         halcyonToast.error("Could not sync Arknights notes", {
           category: "Profiles",
@@ -3135,7 +3213,9 @@ export default function App() {
         });
       }
     } finally {
-      setArknightsSyncing(false);
+      if (profileSyncMountedRef.current && reqId === arknightsSyncReqIdRef.current) {
+        setArknightsSyncing(false);
+      }
     }
   }, []);
 
@@ -3145,22 +3225,32 @@ export default function App() {
     getUiState()
       .then((saved) => {
         if (!active) return;
-        let hydratedWidgets = overviewWidgets;
-        let hydratedGames = enabledGames;
-        let hydratedPrefs = prefs;
-        let hydratedCollapsed = collapsedGroups;
-        let hydratedShortcuts = shortcuts;
-        let hydratedRegion = serverRegion;
-        let hydratedNotes = quickNotes;
+        const mutated = userMutatedUiStateRef.current;
+        const current = latestUiStateRef.current;
+        let hydratedWidgets = current.overviewWidgets;
+        let hydratedGames = current.enabledGames;
+        let hydratedPrefs = current.prefs;
+        let hydratedCollapsed = current.collapsedGroups;
+        let hydratedShortcuts = current.shortcuts;
+        let hydratedRegion = current.serverRegion;
+        let hydratedNotes = current.quickNotes;
 
         if (saved && typeof saved === "object") {
-          if (Array.isArray(saved.widgets) && saved.widgets.length > 0) {
+          if (
+            !mutated.has("widgets") &&
+            Array.isArray(saved.widgets) &&
+            saved.widgets.length > 0
+          ) {
             const norm = normalizeGridWidgets(saved.widgets);
             hydratedWidgets = norm;
             setOverviewWidgets(norm);
             localStorage.setItem(STORAGE_WIDGETS, JSON.stringify(norm));
           }
-          if (Array.isArray(saved.enabledGames) && saved.enabledGames.length > 0) {
+          if (
+            !mutated.has("enabledGames") &&
+            Array.isArray(saved.enabledGames) &&
+            saved.enabledGames.length > 0
+          ) {
             const g = [...(saved.enabledGames as GameId[])];
             if (!localStorage.getItem(STORAGE_MORIMENS_UI_MIGRATED)) {
               localStorage.setItem(STORAGE_MORIMENS_UI_MIGRATED, "1");
@@ -3184,7 +3274,11 @@ export default function App() {
             setEnabledGames(g);
             localStorage.setItem(STORAGE_GAMES, JSON.stringify(g));
           }
-          if (saved.prefs && typeof saved.prefs === "object") {
+          if (
+            !mutated.has("prefs") &&
+            saved.prefs &&
+            typeof saved.prefs === "object"
+          ) {
             const merged = {
               ...DEFAULT_APP_PREFERENCES,
               ...(saved.prefs as Partial<AppPreferences>),
@@ -3193,13 +3287,21 @@ export default function App() {
             setPrefs(merged);
             localStorage.setItem(STORAGE_PREFS, JSON.stringify(merged));
           }
-          if (saved.collapsedGroups && typeof saved.collapsedGroups === "object") {
+          if (
+            !mutated.has("collapsedGroups") &&
+            saved.collapsedGroups &&
+            typeof saved.collapsedGroups === "object"
+          ) {
             const cg = saved.collapsedGroups as Record<string, boolean>;
             hydratedCollapsed = cg;
             setCollapsedGroups(cg);
             localStorage.setItem(STORAGE_COLLAPSED, JSON.stringify(cg));
           }
-          if (saved.shortcuts && typeof saved.shortcuts === "object") {
+          if (
+            !mutated.has("shortcuts") &&
+            saved.shortcuts &&
+            typeof saved.shortcuts === "object"
+          ) {
             const sc = {
               ...getDefaultShortcuts(),
               ...(saved.shortcuts as Partial<ShortcutMap>),
@@ -3210,93 +3312,143 @@ export default function App() {
           }
 
           // Hydrate & migrate serverRegion from ui_state.json
-          const rawSavedRegion =
-            saved.serverRegion ?? saved.server_region ?? undefined;
-          const localRegion = loadLocalServerRegion();
-          const regionMigrated =
-            localStorage.getItem(STORAGE_REGION_UI_MIGRATED) === "1";
-          if (typeof rawSavedRegion === "string" && rawSavedRegion.trim()) {
-            const remoteRegion = normalizeServerRegion(rawSavedRegion);
-            if (!regionMigrated && remoteRegion === "Asia" && localRegion && localRegion !== "Asia") {
+          if (!mutated.has("serverRegion")) {
+            const rawSavedRegion =
+              saved.serverRegion ?? saved.server_region ?? undefined;
+            const localRegion = loadLocalServerRegion();
+            const regionMigrated =
+              localStorage.getItem(STORAGE_REGION_UI_MIGRATED) === "1";
+            if (typeof rawSavedRegion === "string" && rawSavedRegion.trim()) {
+              const remoteRegion = normalizeServerRegion(rawSavedRegion);
+              if (!regionMigrated && remoteRegion === "Asia" && localRegion && localRegion !== "Asia") {
+                localStorage.setItem(STORAGE_REGION_UI_MIGRATED, "1");
+                hydratedRegion = localRegion;
+                setServerRegion(localRegion);
+                saveUiState({ serverRegion: localRegion }).catch(() => {});
+              } else {
+                if (!regionMigrated) {
+                  localStorage.setItem(STORAGE_REGION_UI_MIGRATED, "1");
+                }
+                hydratedRegion = remoteRegion;
+                setServerRegion(remoteRegion);
+                try {
+                  localStorage.setItem(
+                    STORAGE_SERVER_REGION,
+                    serverRegionStorageAlias(remoteRegion)
+                  );
+                } catch {
+                  // ignore
+                }
+              }
+            } else if (localRegion) {
               localStorage.setItem(STORAGE_REGION_UI_MIGRATED, "1");
               hydratedRegion = localRegion;
               setServerRegion(localRegion);
               saveUiState({ serverRegion: localRegion }).catch(() => {});
-            } else {
-              if (!regionMigrated) {
-                localStorage.setItem(STORAGE_REGION_UI_MIGRATED, "1");
-              }
-              hydratedRegion = remoteRegion;
-              setServerRegion(remoteRegion);
-              try {
-                localStorage.setItem(
-                  STORAGE_SERVER_REGION,
-                  serverRegionStorageAlias(remoteRegion)
-                );
-              } catch {
-                // ignore
-              }
             }
-          } else if (localRegion) {
-            localStorage.setItem(STORAGE_REGION_UI_MIGRATED, "1");
-            hydratedRegion = localRegion;
-            setServerRegion(localRegion);
-            saveUiState({ serverRegion: localRegion }).catch(() => {});
           }
 
           // Hydrate & migrate quickNotes from ui_state.json (preserving local game/weekly metadata)
-          const rawSavedNotes =
-            saved.quickNotes ?? saved.quick_notes ?? undefined;
-          const localNotes = loadLocalQuickNotes();
-          const localMetaById = new Map<string, QuickNoteItem>();
-          if (localNotes) {
-            for (const ln of localNotes) {
-              localMetaById.set(ln.id, ln);
-            }
-          }
-          const notesMigrated =
-            localStorage.getItem(STORAGE_NOTES_UI_MIGRATED) === "1";
-
-          const applyMondayWeeklyReset = (
-            list: QuickNoteItem[]
-          ): { next: QuickNoteItem[]; changed: boolean } => {
-            try {
-              const now = new Date();
-              const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-              const day = d.getDay();
-              d.setDate(d.getDate() + (day === 0 ? -6 : 1 - day));
-              const currentKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-              const weekStorageKey = "halcyon.widget.checklist.weekKey";
-              const prevKey = localStorage.getItem(weekStorageKey);
-              localStorage.setItem(weekStorageKey, currentKey);
-              if (prevKey && prevKey !== currentKey && list.some((it) => it.weekly && it.done)) {
-                return {
-                  next: list.map((it) => (it.weekly && it.done ? { ...it, done: false } : it)),
-                  changed: true,
-                };
+          if (!mutated.has("quickNotes")) {
+            const rawSavedNotes =
+              saved.quickNotes ?? saved.quick_notes ?? undefined;
+            const localNotes = loadLocalQuickNotes();
+            const localMetaById = new Map<string, QuickNoteItem>();
+            if (localNotes) {
+              for (const ln of localNotes) {
+                localMetaById.set(ln.id, ln);
               }
-            } catch {
-              // ignore storage errors
             }
-            return { next: list, changed: false };
-          };
+            const notesMigrated =
+              localStorage.getItem(STORAGE_NOTES_UI_MIGRATED) === "1";
 
-          if (Array.isArray(rawSavedNotes)) {
-            const sanitizedRemote = sanitizeQuickNotes(rawSavedNotes);
-            const isRustDefaultSeed =
-              sanitizedRemote.length === 2 &&
-              sanitizedRemote[0].id === "1" &&
-              sanitizedRemote[1].id === "2" &&
-              !sanitizedRemote[0].done &&
-              !sanitizedRemote[1].done &&
-              sanitizedRemote[0].text === "Check weekly bosses before Monday reset";
+            const applyMondayWeeklyReset = (
+              list: QuickNoteItem[]
+            ): { next: QuickNoteItem[]; changed: boolean } => {
+              try {
+                const now = new Date();
+                const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+                const day = d.getDay();
+                d.setDate(d.getDate() + (day === 0 ? -6 : 1 - day));
+                const currentKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+                const weekStorageKey = "halcyon.widget.checklist.weekKey";
+                const prevKey = localStorage.getItem(weekStorageKey);
+                localStorage.setItem(weekStorageKey, currentKey);
+                if (prevKey && prevKey !== currentKey && list.some((it) => it.weekly && it.done)) {
+                  return {
+                    next: list.map((it) => (it.weekly && it.done ? { ...it, done: false } : it)),
+                    changed: true,
+                  };
+                }
+              } catch {
+                // ignore storage errors
+              }
+              return { next: list, changed: false };
+            };
 
-            if (
-              !notesMigrated &&
-              localNotes &&
-              localNotes.length > 0 &&
-              (sanitizedRemote.length === 0 || isRustDefaultSeed)
-            ) {
+            if (Array.isArray(rawSavedNotes)) {
+              const sanitizedRemote = sanitizeQuickNotes(rawSavedNotes);
+              const isRustDefaultSeed =
+                sanitizedRemote.length === 2 &&
+                sanitizedRemote[0].id === "1" &&
+                sanitizedRemote[1].id === "2" &&
+                !sanitizedRemote[0].done &&
+                !sanitizedRemote[1].done &&
+                sanitizedRemote[0].text === "Check weekly bosses before Monday reset";
+
+              if (
+                !notesMigrated &&
+                localNotes &&
+                localNotes.length > 0 &&
+                (sanitizedRemote.length === 0 || isRustDefaultSeed)
+              ) {
+                localStorage.setItem(STORAGE_NOTES_UI_MIGRATED, "1");
+                const { next: finalNotes } = applyMondayWeeklyReset(localNotes);
+                hydratedNotes = finalNotes;
+                setQuickNotes(finalNotes);
+                saveUiState({
+                  quickNotes: serializeQuickNotesForSync(finalNotes),
+                }).catch(() => {});
+              } else {
+                if (!notesMigrated) {
+                  localStorage.setItem(STORAGE_NOTES_UI_MIGRATED, "1");
+                }
+                const mergedNotes = sanitizedRemote.map((item) => {
+                  const localMeta = localMetaById.get(item.id);
+                  const merged: QuickNoteItem = { ...item };
+                  if (localMeta?.game && !merged.game) {
+                    merged.game = localMeta.game;
+                  }
+                  if (typeof localMeta?.weekly === "boolean" && merged.weekly === undefined) {
+                    merged.weekly = localMeta.weekly;
+                  } else if (
+                    merged.weekly === undefined &&
+                    merged.id === "1" &&
+                    merged.text === "Check weekly bosses before Monday reset"
+                  ) {
+                    merged.weekly = true;
+                  }
+                  return merged;
+                });
+                const { next: finalNotes, changed: weeklyChanged } =
+                  applyMondayWeeklyReset(mergedNotes);
+                hydratedNotes = finalNotes;
+                setQuickNotes(finalNotes);
+                try {
+                  localStorage.setItem(
+                    STORAGE_QUICK_NOTES,
+                    JSON.stringify(finalNotes)
+                  );
+                } catch {
+                  // ignore
+                }
+                if (weeklyChanged) {
+                  saveUiState({
+                    quickNotes: serializeQuickNotesForSync(finalNotes),
+                  }).catch(() => {});
+                }
+              }
+            } else if (!notesMigrated && localNotes && localNotes.length > 0) {
               localStorage.setItem(STORAGE_NOTES_UI_MIGRATED, "1");
               const { next: finalNotes } = applyMondayWeeklyReset(localNotes);
               hydratedNotes = finalNotes;
@@ -3304,56 +3456,10 @@ export default function App() {
               saveUiState({
                 quickNotes: serializeQuickNotesForSync(finalNotes),
               }).catch(() => {});
-            } else {
-              if (!notesMigrated) {
-                localStorage.setItem(STORAGE_NOTES_UI_MIGRATED, "1");
-              }
-              const mergedNotes = sanitizedRemote.map((item) => {
-                const localMeta = localMetaById.get(item.id);
-                const merged: QuickNoteItem = { ...item };
-                if (localMeta?.game && !merged.game) {
-                  merged.game = localMeta.game;
-                }
-                if (typeof localMeta?.weekly === "boolean" && merged.weekly === undefined) {
-                  merged.weekly = localMeta.weekly;
-                } else if (
-                  merged.weekly === undefined &&
-                  merged.id === "1" &&
-                  merged.text === "Check weekly bosses before Monday reset"
-                ) {
-                  merged.weekly = true;
-                }
-                return merged;
-              });
-              const { next: finalNotes, changed: weeklyChanged } =
-                applyMondayWeeklyReset(mergedNotes);
-              hydratedNotes = finalNotes;
-              setQuickNotes(finalNotes);
-              try {
-                localStorage.setItem(
-                  STORAGE_QUICK_NOTES,
-                  JSON.stringify(finalNotes)
-                );
-              } catch {
-                // ignore
-              }
-              if (weeklyChanged) {
-                saveUiState({
-                  quickNotes: serializeQuickNotesForSync(finalNotes),
-                }).catch(() => {});
-              }
             }
-          } else if (!notesMigrated && localNotes && localNotes.length > 0) {
-            localStorage.setItem(STORAGE_NOTES_UI_MIGRATED, "1");
-            const { next: finalNotes } = applyMondayWeeklyReset(localNotes);
-            hydratedNotes = finalNotes;
-            setQuickNotes(finalNotes);
-            saveUiState({
-              quickNotes: serializeQuickNotesForSync(finalNotes),
-            }).catch(() => {});
           }
         }
-        lastSavedUiStateRef.current = JSON.stringify({
+        const finalPayload = {
           widgets: hydratedWidgets,
           enabledGames: hydratedGames,
           theme: "dark",
@@ -3362,11 +3468,31 @@ export default function App() {
           shortcuts: hydratedShortcuts,
           serverRegion: hydratedRegion,
           quickNotes: serializeQuickNotesForSync(hydratedNotes),
-        });
+        };
+        lastSavedUiStateRef.current = JSON.stringify(finalPayload);
         uiStateHydratedRef.current = true;
+        if (mutated.size > 0) {
+          saveUiState(finalPayload).catch(() => {});
+        }
       })
       .catch(() => {
+        if (!active) return;
         uiStateHydratedRef.current = true;
+        if (userMutatedUiStateRef.current.size > 0) {
+          const current = latestUiStateRef.current;
+          const payload = {
+            widgets: current.overviewWidgets,
+            enabledGames: current.enabledGames,
+            theme: "dark",
+            prefs: current.prefs,
+            collapsedGroups: current.collapsedGroups,
+            shortcuts: current.shortcuts,
+            serverRegion: current.serverRegion,
+            quickNotes: serializeQuickNotesForSync(current.quickNotes),
+          };
+          lastSavedUiStateRef.current = JSON.stringify(payload);
+          saveUiState(payload).catch(() => {});
+        }
       });
     return () => {
       active = false;
@@ -3521,6 +3647,7 @@ export default function App() {
   const handleConnectHoyolab = async (cookie: string) => {
     try {
       const st = await saveHoyolabCookie(cookie);
+      if (!profileSyncMountedRef.current) return;
       setHoyolabStatus(st);
       halcyonToast.success("Connected HoYoLAB", {
         category: "Profiles",
@@ -3542,6 +3669,7 @@ export default function App() {
   const handleSelectHoyolabAccount = async (game: GameId, uid: string) => {
     try {
       const st = await setHoyolabAccount(game, uid);
+      if (!profileSyncMountedRef.current) return;
       setHoyolabStatus(st);
       halcyonToast.success(`Switched ${GAMES[game].shortName} account`, {
         category: "Profiles",
@@ -3638,9 +3766,12 @@ export default function App() {
   const handleDisconnectHoyolab = async () => {
     try {
       await disconnectHoyolab();
+      if (!profileSyncMountedRef.current) return;
+      hoyolabSyncReqIdRef.current += 1;
       setHoyolabStatus({ connected: false, accounts: [], selected_uids: {} });
       setHoyolabNotes(null);
       setHoyolabCheckin(null);
+      setHoyolabSyncing(false);
       halcyonToast.info("Disconnected HoYoLAB", {
         category: "Profiles",
         description: "Cleared saved HoYoLAB credentials and cached notes.",
@@ -3659,6 +3790,7 @@ export default function App() {
   const handleConnectEndfield = async (token: string) => {
     try {
       const st = await saveEndfieldToken(token);
+      if (!profileSyncMountedRef.current) return;
       setEndfieldStatus(st);
       halcyonToast.success("Connected SKPort", {
         category: "Profiles",
@@ -3680,6 +3812,7 @@ export default function App() {
   const handleSelectEndfieldAccount = async (roleId: string) => {
     try {
       const st = await setEndfieldAccount(roleId);
+      if (!profileSyncMountedRef.current) return;
       setEndfieldStatus(st);
       halcyonToast.success("Switched Endfield role", {
         category: "Profiles",
@@ -3700,8 +3833,11 @@ export default function App() {
   const handleDisconnectEndfield = async () => {
     try {
       await disconnectEndfield();
+      if (!profileSyncMountedRef.current) return;
+      endfieldSyncReqIdRef.current += 1;
       setEndfieldStatus({ connected: false, accounts: [], selected_role_id: null });
       setEndfieldNotes(null);
+      setEndfieldSyncing(false);
       halcyonToast.info("Disconnected SKPort", {
         category: "Profiles",
         description: "Cleared saved SKPort token and Endfield notes.",
@@ -4285,6 +4421,7 @@ export default function App() {
   const handleConnectNikke = async (cookie: string) => {
     try {
       const st = await saveNikkeCookie(cookie);
+      if (!profileSyncMountedRef.current) return;
       setNikkeStatus(st);
       halcyonToast.success("Connected BlaBlaLink", {
         category: "Profiles",
@@ -4308,8 +4445,11 @@ export default function App() {
   const handleDisconnectNikke = async () => {
     try {
       await disconnectNikke();
+      if (!profileSyncMountedRef.current) return;
+      nikkeSyncReqIdRef.current += 1;
       setNikkeStatus({ connected: false, account: null });
       setNikkeNotes(null);
+      setNikkeSyncing(false);
       halcyonToast.info("Disconnected BlaBlaLink", {
         category: "Profiles",
         description: "Cleared saved BlaBlaLink session and cached notes.",
@@ -4328,6 +4468,7 @@ export default function App() {
   const handleConnectMorimens = async (uid: string) => {
     try {
       const st = await saveMorimensUid(uid);
+      if (!profileSyncMountedRef.current) return;
       setMorimensStatus(st);
       halcyonToast.success("Linked Morimens profile", {
         category: "Profiles",
@@ -4353,8 +4494,11 @@ export default function App() {
   const handleDisconnectMorimens = async () => {
     try {
       await disconnectMorimens();
+      if (!profileSyncMountedRef.current) return;
+      morimensSyncReqIdRef.current += 1;
       setMorimensStatus({ connected: false, account: null });
       setMorimensProfile(null);
+      setMorimensSyncing(false);
       halcyonToast.info("Disconnected Morimens profile", {
         category: "Profiles",
         description: "Removed your saved Morimens UID from Halcyon.",
@@ -4395,6 +4539,7 @@ export default function App() {
   ) => {
     try {
       const st = await verifyArknightsEmailCode(email, code, server);
+      if (!profileSyncMountedRef.current) return;
       setArknightsStatus(st);
       halcyonToast.success("Connected Arknights", {
         category: "Profiles",
@@ -4419,6 +4564,7 @@ export default function App() {
   ) => {
     try {
       const st = await saveArknightsToken(channelUid, token, server);
+      if (!profileSyncMountedRef.current) return;
       setArknightsStatus(st);
       halcyonToast.success("Connected Arknights", {
         category: "Profiles",
@@ -4439,8 +4585,11 @@ export default function App() {
   const handleDisconnectArknights = async () => {
     try {
       await disconnectArknights();
+      if (!profileSyncMountedRef.current) return;
+      arknightsSyncReqIdRef.current += 1;
       setArknightsStatus({ connected: false, account: null });
       setArknightsNotes(null);
+      setArknightsSyncing(false);
       halcyonToast.info("Disconnected Arknights", {
         category: "Profiles",
         description: "Cleared saved Yostar credentials and Sanity cache.",
@@ -4611,6 +4760,7 @@ export default function App() {
             ev.exit_code === 0 ? "success" : "warning"
           );
         }
+        invalidateScreenshotCache();
         getRunHistory().then(setHistory).catch(() => {});
         listScreenshots().then(setScreenshots).catch(() => {});
         scanEnvironment().then(setScan).catch(() => {});
@@ -4658,6 +4808,7 @@ export default function App() {
               : undefined
           );
         }
+        invalidateScreenshotCache();
         getRunHistory().then(setHistory).catch(() => {});
         listScreenshots().then(setScreenshots).catch(() => {});
         scanEnvironment().then(setScan).catch(() => {});
@@ -4830,6 +4981,8 @@ export default function App() {
       setInitialLoading(false);
       deferRefreshAfterOnboardingRef.current = true;
 
+      userMutatedUiStateRef.current.add("enabledGames");
+      userMutatedUiStateRef.current.add("widgets");
       setEnabledGames(selected);
       setOverviewWidgets(seededWidgets);
       setOnboarded(true);
@@ -4900,6 +5053,7 @@ export default function App() {
           return prev;
         }
         localStorage.setItem(STORAGE_GAMES, JSON.stringify(next));
+        userMutatedUiStateRef.current.add("enabledGames");
         if (page === id && !next.includes(id)) {
           setPage("overview");
         }

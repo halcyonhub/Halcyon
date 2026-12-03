@@ -30,12 +30,14 @@ pub struct HoyolabAccount {
     pub level: i32,
 }
 
+/// `%APPDATA%\Halcyon\hoyolab.json`. `cookie` is DPAPI-sealed on disk (see
+/// [`crate::security`]); in memory it is always plaintext. Shared with `hoyo_profile`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredHoyolab {
-    cookie: String,
-    accounts: Vec<HoyolabAccount>,
+pub(crate) struct StoredHoyolab {
+    pub(crate) cookie: String,
+    pub(crate) accounts: Vec<HoyolabAccount>,
     #[serde(default)]
-    selected_uids: HashMap<String, String>,
+    pub(crate) selected_uids: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,9 +213,33 @@ fn hoyo_get(url: &str, cookie: &str) -> Result<Value, String> {
     hoyo_get_with_code(url, cookie).map_err(|(_, msg)| msg)
 }
 
-fn load_stored() -> Option<StoredHoyolab> {
+/// Load HoYoLAB credentials with the cookie decrypted. A legacy plaintext cookie is
+/// re-saved sealed; a cookie this Windows user cannot decrypt reads as "not connected".
+pub(crate) fn load_stored() -> Option<StoredHoyolab> {
     let raw = fs::read_to_string(storage_path()).ok()?;
-    serde_json::from_str(&raw).ok()
+    let mut stored: StoredHoyolab = serde_json::from_str(&raw).ok()?;
+    match crate::security::unseal_secret(&mut stored.cookie) {
+        Ok(true) => {
+            if let Err(e) = save_stored(&stored) {
+                eprintln!("[HoYoLAB] Could not migrate saved cookie to encrypted storage: {e}");
+            }
+        }
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!("[HoYoLAB] {e}");
+            return None;
+        }
+    }
+    Some(stored)
+}
+
+/// Persist HoYoLAB credentials with the cookie sealed via DPAPI.
+fn save_stored(stored: &StoredHoyolab) -> Result<(), String> {
+    let mut sealed = stored.clone();
+    sealed.cookie = crate::security::seal_secret(&stored.cookie)?;
+    let json_str = serde_json::to_string_pretty(&sealed)
+        .map_err(|e| format!("Failed to serialize HoYoLAB config: {e}"))?;
+    crate::http_client::atomic_write(&storage_path(), json_str.as_bytes())
 }
 
 fn fetch_roles(cookie: &str) -> Result<Vec<HoyolabAccount>, String> {
@@ -400,11 +426,7 @@ pub fn save_hoyolab_cookie_sync(cookie: String) -> Result<HoyolabStatus, String>
         accounts: accounts.clone(),
         selected_uids: selected_uids.clone(),
     };
-    let path = storage_path();
-    let json_str = serde_json::to_string_pretty(&stored)
-        .map_err(|e| format!("Failed to serialize HoYoLAB config: {e}"))?;
-    crate::http_client::atomic_write(&path, json_str.as_bytes())
-        .map_err(|e| format!("Failed to save HoYoLAB credentials: {e}"))?;
+    save_stored(&stored).map_err(|e| format!("Failed to save HoYoLAB credentials: {e}"))?;
 
     Ok(HoyolabStatus {
         connected: true,
@@ -429,11 +451,7 @@ pub fn set_hoyolab_account_sync(game: String, uid: String) -> Result<HoyolabStat
     selected.insert(game, uid);
     stored.selected_uids = selected.clone();
 
-    let path = storage_path();
-    let json_str = serde_json::to_string_pretty(&stored)
-        .map_err(|e| format!("Failed to serialize HoYoLAB config: {e}"))?;
-    crate::http_client::atomic_write(&path, json_str.as_bytes())
-        .map_err(|e| format!("Failed to save selected account: {e}"))?;
+    save_stored(&stored).map_err(|e| format!("Failed to save selected account: {e}"))?;
 
     Ok(HoyolabStatus {
         connected: true,

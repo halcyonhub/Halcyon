@@ -6,7 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::events::{ActivityProgressEvent, EventSink};
-use crate::runner::{hidden_cmd, HALCYON_DISPLAY_VERSION};
+use crate::runner::{hidden_cmd, ps_single_quoted, HALCYON_DISPLAY_VERSION};
 use crate::setup_manager::{
     self, ensure_workspace_scaffold, load_paths_config_sync, normalize_dir_str,
     DEFAULT_WORKSPACE_ROOT, LEGACY_WORKSPACE_ROOT,
@@ -92,12 +92,217 @@ fn legacy_nsis_app_dir() -> Option<PathBuf> {
     }
 }
 
+/* ===========================
+   POWERSHELL SCRIPT BUILDERS
+   Every path or value spliced into a script goes through `ps_single_quoted`, which doubles
+   all five single-quote characters PowerShell recognises (' ‘ ’ ‚ ‛) — a profile folder
+   such as `C:\Users\O’Brien` would otherwise close a hand-escaped `'…'` literal early.
+   Composite values (`"<exe>" --uninstall`, `<exe>,0`) are built first and quoted once.
+   These scripts run through `-Command` (a UTF-16 command line), so no `.ps1` / BOM is needed.
+=========================== */
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn registry_install_info_script() -> String {
+    let reg = ps_single_quoted(UNINSTALL_REG_PATH);
+    format!(
+        r#"$p = {reg}; if (Test-Path -LiteralPath $p) {{ $k = Get-ItemProperty -LiteralPath $p -ErrorAction SilentlyContinue; Write-Output ($k.InstallLocation + '|' + $k.DisplayVersion) }}"#
+    )
+}
+
+/// Script creating the Start Menu and/or Desktop shortcut, or `None` when neither is wanted.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn shortcuts_script(target_exe: &Path, start_menu: bool, desktop: bool) -> Option<String> {
+    if !start_menu && !desktop {
+        return None;
+    }
+    let exe = target_exe.to_string_lossy();
+    let dir = target_exe
+        .parent()
+        .unwrap_or(Path::new(DEFAULT_WORKSPACE_ROOT))
+        .to_string_lossy();
+    let exe_lit = ps_single_quoted(&exe);
+    let dir_lit = ps_single_quoted(&dir);
+    let icon_lit = ps_single_quoted(&format!("{exe},0"));
+
+    let mut lines = vec![
+        "$ErrorActionPreference = 'Stop'".to_string(),
+        "$ws = New-Object -ComObject WScript.Shell".to_string(),
+    ];
+    let mut push_shortcut = |lnk_path_expr: &str| {
+        lines.push(format!(
+            r#"$lnk = {lnk_path_expr}
+$sc = $ws.CreateShortcut($lnk)
+$sc.TargetPath = {exe_lit}
+$sc.WorkingDirectory = {dir_lit}
+$sc.IconLocation = {icon_lit}
+$sc.Description = 'Halcyon — Gacha Daily Automation Hub'
+$sc.Save()"#
+        ));
+    };
+    if start_menu {
+        push_shortcut(r"Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Halcyon.lnk'");
+    }
+    if desktop {
+        push_shortcut(r"Join-Path ([Environment]::GetFolderPath('Desktop')) 'Halcyon.lnk'");
+    }
+    Some(lines.join("\n"))
+}
+
+/// Script writing the HKCU "Installed Apps" (Uninstall) registry entry.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn uninstall_entry_script(target_exe: &Path, install_dir: &Path, version: &str, size_kb: u32) -> String {
+    let exe = target_exe.to_string_lossy();
+    let reg = ps_single_quoted(UNINSTALL_REG_PATH);
+    let ver = ps_single_quoted(version);
+    let dir = ps_single_quoted(&install_dir.to_string_lossy());
+    let icon = ps_single_quoted(&format!("{exe},0"));
+    let uninstall = ps_single_quoted(&format!("\"{exe}\" --uninstall"));
+    let quiet_uninstall = ps_single_quoted(&format!("\"{exe}\" --uninstall --quiet"));
+    format!(
+        r#"$ErrorActionPreference = 'Stop'
+$regPath = {reg}
+New-Item -Path $regPath -Force | Out-Null
+Set-ItemProperty -LiteralPath $regPath -Name 'DisplayName' -Value 'Halcyon' -Type String
+Set-ItemProperty -LiteralPath $regPath -Name 'DisplayVersion' -Value {ver} -Type String
+Set-ItemProperty -LiteralPath $regPath -Name 'Publisher' -Value 'Halcyon' -Type String
+Set-ItemProperty -LiteralPath $regPath -Name 'InstallLocation' -Value {dir} -Type String
+Set-ItemProperty -LiteralPath $regPath -Name 'DisplayIcon' -Value {icon} -Type String
+Set-ItemProperty -LiteralPath $regPath -Name 'UninstallString' -Value {uninstall} -Type String
+Set-ItemProperty -LiteralPath $regPath -Name 'QuietUninstallString' -Value {quiet_uninstall} -Type String
+Set-ItemProperty -LiteralPath $regPath -Name 'URLInfoAbout' -Value 'https://github.com/halcyonhub/Halcyon' -Type String
+Set-ItemProperty -LiteralPath $regPath -Name 'NoModify' -Value 1 -Type DWord
+Set-ItemProperty -LiteralPath $regPath -Name 'NoRepair' -Value 1 -Type DWord
+Set-ItemProperty -LiteralPath $regPath -Name 'EstimatedSize' -Value {size_kb} -Type DWord
+"#
+    )
+}
+
+/// Script re-pointing Halcyon's existing scheduled tasks at `installed_exe` / `workspace_dir`;
+/// prints the name of every task it updated, one per line.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn scheduled_tasks_update_script(installed_exe: &Path, workspace_dir: &Path) -> String {
+    let exe = ps_single_quoted(&installed_exe.to_string_lossy());
+    let root = ps_single_quoted(&normalize_dir_str(&workspace_dir.to_string_lossy()));
+    let runner = workspace_dir.join("run_gacha_dailies.ps1");
+    let daily_args = ps_single_quoted(&format!(
+        "-NoProfile -ExecutionPolicy Bypass -File \"{}\" -Game All",
+        runner.to_string_lossy()
+    ));
+    format!(
+        r#"$ErrorActionPreference = 'SilentlyContinue'
+$updated = @()
+$tAuto = Get-ScheduledTask -TaskName 'HalcyonAutostart' -ErrorAction SilentlyContinue
+if ($tAuto) {{
+    $act = New-ScheduledTaskAction -Execute {exe}
+    Set-ScheduledTask -TaskName 'HalcyonAutostart' -Action $act | Out-Null
+    if ($?) {{ $updated += 'HalcyonAutostart' }}
+}}
+$tDaily = Get-ScheduledTask -TaskName 'HalcyonGachaDailies' -ErrorAction SilentlyContinue
+if ($tDaily) {{
+    $pwsh = if (Get-Command pwsh.exe -ErrorAction SilentlyContinue) {{ 'pwsh.exe' }} else {{ 'powershell.exe' }}
+    $act = New-ScheduledTaskAction -Execute $pwsh -Argument {daily_args} -WorkingDirectory {root}
+    Set-ScheduledTask -TaskName 'HalcyonGachaDailies' -Action $act | Out-Null
+    if ($?) {{ $updated += 'HalcyonGachaDailies' }}
+}}
+Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {{ $_.TaskName -like 'HalcyonRoutine_*' }} | ForEach-Object {{
+    $args = $_.Actions[0].Arguments
+    if ($args) {{
+        $act = New-ScheduledTaskAction -Execute {exe} -Argument $args
+        Set-ScheduledTask -TaskName $_.TaskName -Action $act | Out-Null
+        if ($?) {{ $updated += $_.TaskName }}
+    }}
+}}
+$updated -join "`n"
+"#
+    )
+}
+
+/// Script removing Halcyon's scheduled tasks, shortcuts, Run key and Uninstall entry.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn uninstall_registrations_script() -> String {
+    let reg = ps_single_quoted(UNINSTALL_REG_PATH);
+    format!(
+        r#"$ErrorActionPreference = 'SilentlyContinue'
+foreach ($t in @('HalcyonAutostart', 'HalcyonGachaDailies', 'HermesGachaDailies')) {{
+    Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue
+}}
+Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {{ $_.TaskName -like 'HalcyonRoutine_*' }} | ForEach-Object {{
+    Unregister-ScheduledTask -TaskName $_.TaskName -Confirm:$false -ErrorAction SilentlyContinue
+}}
+Remove-Item -LiteralPath (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Halcyon.lnk') -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Halcyon.lnk') -Force -ErrorAction SilentlyContinue
+Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Halcyon' -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath {reg} -Recurse -Force -ErrorAction SilentlyContinue
+"#
+    )
+}
+
+/// Inputs of the detached post-exit cleanup run by the uninstaller.
+#[cfg_attr(not(windows), allow(dead_code))]
+struct DeferredCleanup<'a> {
+    wait_pid: u32,
+    target_exe: &'a Path,
+    install_dir: &'a Path,
+    current_exe: Option<&'a Path>,
+    legacy_dir: Option<&'a Path>,
+    remove_workspace_data: bool,
+    remove_app_data: bool,
+}
+
+/// Script that waits for `wait_pid` to exit, then deletes the app files (and, if asked, the
+/// workspace and app data). Each path is bound once to a variable; an empty value skips its step.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn deferred_cleanup_script(c: &DeferredCleanup<'_>) -> String {
+    let lit = |p: Option<&Path>| ps_single_quoted(&p.map(|p| p.to_string_lossy()).unwrap_or_default());
+    let exe = lit(Some(c.target_exe));
+    let cur = lit(c.current_exe);
+    let legacy = lit(c.legacy_dir);
+    let dir = lit(Some(c.install_dir));
+    let pid = c.wait_pid;
+    let remove_ws = if c.remove_workspace_data { "$true" } else { "$false" };
+    let remove_app = if c.remove_app_data { "$true" } else { "$false" };
+    format!(
+        r#"$ErrorActionPreference = 'SilentlyContinue'
+$exe = {exe}
+$cur = {cur}
+$legacy = {legacy}
+$dir = {dir}
+for ($i = 0; $i -lt 30; $i++) {{
+    if (-not (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ break }}
+    Start-Sleep -Milliseconds 200
+}}
+Start-Sleep -Milliseconds 350
+if ($exe -and (Test-Path -LiteralPath $exe)) {{ Remove-Item -LiteralPath $exe -Force }}
+if ($cur -and $cur -ne $exe -and (Test-Path -LiteralPath $cur)) {{ Remove-Item -LiteralPath $cur -Force }}
+if ($legacy -and (Test-Path -LiteralPath $legacy)) {{ Remove-Item -LiteralPath $legacy -Recurse -Force }}
+if ({remove_ws} -and $dir -and (Test-Path -LiteralPath $dir)) {{
+    Remove-Item -LiteralPath $dir -Recurse -Force
+}} elseif ($dir -and (Test-Path -LiteralPath $dir)) {{
+    $rem = Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+    if (-not $rem -or $rem.Count -eq 0) {{ Remove-Item -LiteralPath $dir -Force }}
+}}
+if ({remove_app}) {{
+    $wv = Join-Path $env:LOCALAPPDATA 'com.halcyon.app'
+    if (Test-Path -LiteralPath $wv) {{ Remove-Item -LiteralPath $wv -Recurse -Force }}
+    $ad = Join-Path $env:APPDATA 'Halcyon'
+    if (Test-Path -LiteralPath $ad) {{ Remove-Item -LiteralPath $ad -Recurse -Force }}
+}}
+"#
+    )
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn elevated_relaunch_script(exe: &Path) -> String {
+    format!(
+        "Start-Process -FilePath {} -Verb RunAs",
+        ps_single_quoted(&exe.to_string_lossy())
+    )
+}
+
 fn read_registry_install_info() -> (Option<String>, Option<String>) {
     #[cfg(windows)]
     {
-        let ps = format!(
-            r#"$p = '{UNINSTALL_REG_PATH}'; if (Test-Path -LiteralPath $p) {{ $k = Get-ItemProperty -LiteralPath $p -ErrorAction SilentlyContinue; Write-Output ($k.InstallLocation + '|' + $k.DisplayVersion) }}"#
-        );
+        let ps = registry_install_info_script();
         if let Ok(out) = hidden_cmd("powershell.exe")
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
             .output()
@@ -365,43 +570,7 @@ fn copy_file_with_retries(src: &Path, dst: &Path) -> Result<(), String> {
 fn create_shortcuts(target_exe: &Path, start_menu: bool, desktop: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let exe_esc = target_exe.to_string_lossy().replace('\'', "''");
-        let dir_esc = target_exe
-            .parent()
-            .unwrap_or(Path::new(DEFAULT_WORKSPACE_ROOT))
-            .to_string_lossy()
-            .replace('\'', "''");
-
-        let mut lines = vec![
-            "$ErrorActionPreference = 'Stop'".to_string(),
-            "$ws = New-Object -ComObject WScript.Shell".to_string(),
-        ];
-
-        if start_menu {
-            lines.push(format!(
-                r#"$sm = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Halcyon.lnk'
-$sc = $ws.CreateShortcut($sm)
-$sc.TargetPath = '{exe_esc}'
-$sc.WorkingDirectory = '{dir_esc}'
-$sc.IconLocation = '{exe_esc},0'
-$sc.Description = 'Halcyon — Gacha Daily Automation Hub'
-$sc.Save()"#
-            ));
-        }
-        if desktop {
-            lines.push(format!(
-                r#"$dt = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Halcyon.lnk'
-$sc = $ws.CreateShortcut($dt)
-$sc.TargetPath = '{exe_esc}'
-$sc.WorkingDirectory = '{dir_esc}'
-$sc.IconLocation = '{exe_esc},0'
-$sc.Description = 'Halcyon — Gacha Daily Automation Hub'
-$sc.Save()"#
-            ));
-        }
-
-        if lines.len() > 2 {
-            let ps = lines.join("\n");
+        if let Some(ps) = shortcuts_script(target_exe, start_menu, desktop) {
             let out = hidden_cmd("powershell.exe")
                 .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
                 .output()
@@ -425,27 +594,7 @@ fn register_uninstall_entry(target_exe: &Path, install_dir: &Path) -> Result<(),
         let size_kb = fs::metadata(target_exe)
             .map(|m| ((m.len() / 1024).max(1)) as u32)
             .unwrap_or(5120);
-        let exe_esc = target_exe.to_string_lossy().replace('\'', "''");
-        let dir_esc = install_dir.to_string_lossy().replace('\'', "''");
-        let ver_esc = HALCYON_DISPLAY_VERSION.replace('\'', "''");
-
-        let ps = format!(
-            r#"$ErrorActionPreference = 'Stop'
-$regPath = '{UNINSTALL_REG_PATH}'
-New-Item -Path $regPath -Force | Out-Null
-Set-ItemProperty -LiteralPath $regPath -Name 'DisplayName' -Value 'Halcyon' -Type String
-Set-ItemProperty -LiteralPath $regPath -Name 'DisplayVersion' -Value '{ver_esc}' -Type String
-Set-ItemProperty -LiteralPath $regPath -Name 'Publisher' -Value 'Halcyon' -Type String
-Set-ItemProperty -LiteralPath $regPath -Name 'InstallLocation' -Value '{dir_esc}' -Type String
-Set-ItemProperty -LiteralPath $regPath -Name 'DisplayIcon' -Value '{exe_esc},0' -Type String
-Set-ItemProperty -LiteralPath $regPath -Name 'UninstallString' -Value '"{exe_esc}" --uninstall' -Type String
-Set-ItemProperty -LiteralPath $regPath -Name 'QuietUninstallString' -Value '"{exe_esc}" --uninstall --quiet' -Type String
-Set-ItemProperty -LiteralPath $regPath -Name 'URLInfoAbout' -Value 'https://github.com/halcyonhub/Halcyon' -Type String
-Set-ItemProperty -LiteralPath $regPath -Name 'NoModify' -Value 1 -Type DWord
-Set-ItemProperty -LiteralPath $regPath -Name 'NoRepair' -Value 1 -Type DWord
-Set-ItemProperty -LiteralPath $regPath -Name 'EstimatedSize' -Value {size_kb} -Type DWord
-"#
-        );
+        let ps = uninstall_entry_script(target_exe, install_dir, HALCYON_DISPLAY_VERSION, size_kb);
         let out = hidden_cmd("powershell.exe")
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
             .output()
@@ -580,40 +729,7 @@ fn update_existing_scheduled_tasks(installed_exe: &Path, workspace_dir: &Path) -
     let mut updated = Vec::new();
     #[cfg(windows)]
     {
-        let exe_esc = installed_exe.to_string_lossy().replace('\'', "''");
-        let root_esc = normalize_dir_str(&workspace_dir.to_string_lossy()).replace('\'', "''");
-        let runner_esc = workspace_dir
-            .join("run_gacha_dailies.ps1")
-            .to_string_lossy()
-            .replace('\'', "''");
-
-        let ps = format!(
-            r#"$ErrorActionPreference = 'SilentlyContinue'
-$updated = @()
-$tAuto = Get-ScheduledTask -TaskName 'HalcyonAutostart' -ErrorAction SilentlyContinue
-if ($tAuto) {{
-    $act = New-ScheduledTaskAction -Execute '{exe_esc}'
-    Set-ScheduledTask -TaskName 'HalcyonAutostart' -Action $act | Out-Null
-    if ($?) {{ $updated += 'HalcyonAutostart' }}
-}}
-$tDaily = Get-ScheduledTask -TaskName 'HalcyonGachaDailies' -ErrorAction SilentlyContinue
-if ($tDaily) {{
-    $pwsh = if (Get-Command pwsh.exe -ErrorAction SilentlyContinue) {{ 'pwsh.exe' }} else {{ 'powershell.exe' }}
-    $act = New-ScheduledTaskAction -Execute $pwsh -Argument '-NoProfile -ExecutionPolicy Bypass -File "{runner_esc}" -Game All' -WorkingDirectory '{root_esc}'
-    Set-ScheduledTask -TaskName 'HalcyonGachaDailies' -Action $act | Out-Null
-    if ($?) {{ $updated += 'HalcyonGachaDailies' }}
-}}
-Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {{ $_.TaskName -like 'HalcyonRoutine_*' }} | ForEach-Object {{
-    $args = $_.Actions[0].Arguments
-    if ($args) {{
-        $act = New-ScheduledTaskAction -Execute '{exe_esc}' -Argument $args
-        Set-ScheduledTask -TaskName $_.TaskName -Action $act | Out-Null
-        if ($?) {{ $updated += $_.TaskName }}
-    }}
-}}
-$updated -join "`n"
-"#
-        );
+        let ps = scheduled_tasks_update_script(installed_exe, workspace_dir);
         if let Ok(out) = hidden_cmd("powershell.exe")
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
             .output()
@@ -968,20 +1084,7 @@ pub fn uninstall_halcyon_sync(
     );
     #[cfg(windows)]
     {
-        let ps = format!(
-            r#"$ErrorActionPreference = 'SilentlyContinue'
-foreach ($t in @('HalcyonAutostart', 'HalcyonGachaDailies', 'HermesGachaDailies')) {{
-    Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue
-}}
-Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {{ $_.TaskName -like 'HalcyonRoutine_*' }} | ForEach-Object {{
-    Unregister-ScheduledTask -TaskName $_.TaskName -Confirm:$false -ErrorAction SilentlyContinue
-}}
-Remove-Item -LiteralPath (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Halcyon.lnk') -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Halcyon.lnk') -Force -ErrorAction SilentlyContinue
-Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Halcyon' -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath '{UNINSTALL_REG_PATH}' -Recurse -Force -ErrorAction SilentlyContinue
-"#
-        );
+        let ps = uninstall_registrations_script();
         let _ = hidden_cmd("powershell.exe")
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
             .output();
@@ -1005,44 +1108,15 @@ Remove-Item -LiteralPath '{UNINSTALL_REG_PATH}' -Recurse -Force -ErrorAction Sil
     );
     #[cfg(windows)]
     {
-        let my_pid = std::process::id();
-        let exe_esc = target_exe.to_string_lossy().replace('\'', "''");
-        let dir_esc = install_dir.to_string_lossy().replace('\'', "''");
-        let cur_esc = current_exe
-            .as_ref()
-            .map(|p| p.to_string_lossy().replace('\'', "''"))
-            .unwrap_or_default();
-        let legacy_esc = legacy_dir
-            .as_ref()
-            .map(|p| p.to_string_lossy().replace('\'', "''"))
-            .unwrap_or_default();
-        let remove_ws = if req.remove_workspace_data { "$true" } else { "$false" };
-        let remove_app = if req.remove_app_data { "$true" } else { "$false" };
-
-        let cleanup_ps = format!(
-            r#"$ErrorActionPreference = 'SilentlyContinue'
-for ($i = 0; $i -lt 30; $i++) {{
-    if (-not (Get-Process -Id {my_pid} -ErrorAction SilentlyContinue)) {{ break }}
-    Start-Sleep -Milliseconds 200
-}}
-Start-Sleep -Milliseconds 350
-if ('{exe_esc}' -and (Test-Path -LiteralPath '{exe_esc}')) {{ Remove-Item -LiteralPath '{exe_esc}' -Force }}
-if ('{cur_esc}' -and '{cur_esc}' -ne '{exe_esc}' -and (Test-Path -LiteralPath '{cur_esc}')) {{ Remove-Item -LiteralPath '{cur_esc}' -Force }}
-if ('{legacy_esc}' -and (Test-Path -LiteralPath '{legacy_esc}')) {{ Remove-Item -LiteralPath '{legacy_esc}' -Recurse -Force }}
-if ({remove_ws} -and '{dir_esc}' -and (Test-Path -LiteralPath '{dir_esc}')) {{
-    Remove-Item -LiteralPath '{dir_esc}' -Recurse -Force
-}} elseif ('{dir_esc}' -and (Test-Path -LiteralPath '{dir_esc}')) {{
-    $rem = Get-ChildItem -LiteralPath '{dir_esc}' -Force -ErrorAction SilentlyContinue
-    if (-not $rem -or $rem.Count -eq 0) {{ Remove-Item -LiteralPath '{dir_esc}' -Force }}
-}}
-if ({remove_app}) {{
-    $wv = Join-Path $env:LOCALAPPDATA 'com.halcyon.app'
-    if (Test-Path -LiteralPath $wv) {{ Remove-Item -LiteralPath $wv -Recurse -Force }}
-    $ad = Join-Path $env:APPDATA 'Halcyon'
-    if (Test-Path -LiteralPath $ad) {{ Remove-Item -LiteralPath $ad -Recurse -Force }}
-}}
-"#
-        );
+        let cleanup_ps = deferred_cleanup_script(&DeferredCleanup {
+            wait_pid: std::process::id(),
+            target_exe: &target_exe,
+            install_dir: &install_dir,
+            current_exe: current_exe.as_deref(),
+            legacy_dir: legacy_dir.as_deref(),
+            remove_workspace_data: req.remove_workspace_data,
+            remove_app_data: req.remove_app_data,
+        });
 
         let _ = hidden_cmd("powershell.exe")
             .args([
@@ -1223,8 +1297,7 @@ pub fn relaunch_as_admin_sync() -> Result<(), String> {
     {
         let exe = std::env::current_exe()
             .map_err(|e| format!("Failed to resolve current executable: {e}"))?;
-        let exe_esc = exe.to_string_lossy().replace('\'', "''");
-        let ps = format!("Start-Process -FilePath '{exe_esc}' -Verb RunAs");
+        let ps = elevated_relaunch_script(&exe);
         let out = hidden_cmd("powershell.exe")
             .args([
                 "-NoProfile",
@@ -1251,4 +1324,281 @@ pub fn relaunch_as_admin_sync() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The five characters PowerShell's tokenizer treats as single-quote delimiters.
+    fn is_ps_quote(c: char) -> bool {
+        matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}')
+    }
+
+    /// Independent reference for PowerShell's `ScanStringLiteral`: read the single-quoted
+    /// literal at the start of `s` (any quote kind opens/closes it; two quote characters in a
+    /// row are one literal quote). Returns the decoded value and the text after the closing
+    /// quote, or `None` if `s` does not start with a terminated literal.
+    fn read_literal(s: &str) -> Option<(String, &str)> {
+        let mut chars = s.char_indices();
+        let (_, open) = chars.next()?;
+        if !is_ps_quote(open) {
+            return None;
+        }
+        let mut chars = chars.peekable();
+        let mut value = String::new();
+        while let Some((i, c)) = chars.next() {
+            if !is_ps_quote(c) {
+                value.push(c);
+                continue;
+            }
+            match chars.peek() {
+                Some(&(_, next)) if is_ps_quote(next) => {
+                    value.push(next);
+                    chars.next();
+                }
+                _ => return Some((value, &s[i + c.len_utf8()..])),
+            }
+        }
+        None
+    }
+
+    /// `script` with every single-quoted literal collapsed to `<lit>`. A value that broke out
+    /// of its literal changes the skeleton; an unterminated literal yields `None`.
+    fn skeleton(script: &str) -> Option<String> {
+        let mut out = String::with_capacity(script.len());
+        let mut rest = script;
+        while let Some(c) = rest.chars().next() {
+            if is_ps_quote(c) {
+                rest = read_literal(rest)?.1;
+                out.push_str("<lit>");
+            } else {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+        Some(out)
+    }
+
+    /// Decoded values of the literals that directly follow each occurrence of `prefix`.
+    fn literals_after(script: &str, prefix: &str) -> Vec<String> {
+        script
+            .match_indices(prefix)
+            .filter_map(|(i, _)| read_literal(&script[i + prefix.len()..]).map(|(v, _)| v))
+            .collect()
+    }
+
+    const BENIGN_EXE: &str = r"C:\Apps\Halcyon\Halcyon.exe";
+    /// Spaces, every quote kind PowerShell honours, and literal-breakout payloads.
+    const HOSTILE_EXES: &[&str] = &[
+        r"C:\Users\O’Brien\My Apps\Halcyon\Halcyon.exe",
+        r"C:\Users\Zoë ‘Q’ ‚x‛\Hal'cyon\Halcyon.exe",
+        r"C:\Users\x’; Remove-Item C:\ -Recurse; #\Halcyon.exe",
+        r"D:\Spiele $(calc) `whoami` ;\Halcyon.exe",
+    ];
+
+    struct Built {
+        name: &'static str,
+        script: String,
+        /// (prefix, expected decoded literal values after it, in order)
+        expect: Vec<(&'static str, Vec<String>)>,
+    }
+
+    fn build_all(exe: &str) -> Vec<Built> {
+        let exe_path = Path::new(exe);
+        let dir = exe_path.parent().unwrap();
+        let dir_s = dir.to_string_lossy().to_string();
+        let root_s = normalize_dir_str(&dir_s);
+        let runner_s = dir.join("run_gacha_dailies.ps1").to_string_lossy().to_string();
+        let legacy = dir.join("legacy’app");
+        let icon = format!("{exe},0");
+        vec![
+            Built {
+                name: "shortcuts",
+                script: shortcuts_script(exe_path, true, true).unwrap(),
+                expect: vec![
+                    ("$sc.TargetPath = ", vec![exe.to_string(), exe.to_string()]),
+                    ("$sc.WorkingDirectory = ", vec![dir_s.clone(), dir_s.clone()]),
+                    ("$sc.IconLocation = ", vec![icon.clone(), icon.clone()]),
+                ],
+            },
+            Built {
+                name: "uninstall_entry",
+                script: uninstall_entry_script(exe_path, dir, "0.6.0’beta", 42),
+                expect: vec![
+                    ("$regPath = ", vec![UNINSTALL_REG_PATH.to_string()]),
+                    ("'DisplayVersion' -Value ", vec!["0.6.0’beta".to_string()]),
+                    ("'InstallLocation' -Value ", vec![dir_s.clone()]),
+                    ("'DisplayIcon' -Value ", vec![icon.clone()]),
+                    ("'UninstallString' -Value ", vec![format!("\"{exe}\" --uninstall")]),
+                    ("'QuietUninstallString' -Value ", vec![format!("\"{exe}\" --uninstall --quiet")]),
+                ],
+            },
+            Built {
+                name: "scheduled_tasks",
+                script: scheduled_tasks_update_script(exe_path, dir),
+                expect: vec![
+                    ("-Execute ", vec![exe.to_string(), exe.to_string()]),
+                    (
+                        "-Argument ",
+                        vec![format!("-NoProfile -ExecutionPolicy Bypass -File \"{runner_s}\" -Game All")],
+                    ),
+                    ("-WorkingDirectory ", vec![root_s.clone()]),
+                ],
+            },
+            Built {
+                name: "deferred_cleanup",
+                script: deferred_cleanup_script(&DeferredCleanup {
+                    wait_pid: 4242,
+                    target_exe: exe_path,
+                    install_dir: dir,
+                    current_exe: Some(exe_path),
+                    legacy_dir: Some(&legacy),
+                    remove_workspace_data: true,
+                    remove_app_data: false,
+                }),
+                expect: vec![
+                    ("$exe = ", vec![exe.to_string()]),
+                    ("$cur = ", vec![exe.to_string()]),
+                    ("$legacy = ", vec![legacy.to_string_lossy().to_string()]),
+                    ("$dir = ", vec![dir_s.clone()]),
+                ],
+            },
+            Built {
+                name: "deferred_cleanup_without_optional_paths",
+                script: deferred_cleanup_script(&DeferredCleanup {
+                    wait_pid: 1,
+                    target_exe: exe_path,
+                    install_dir: dir,
+                    current_exe: None,
+                    legacy_dir: None,
+                    remove_workspace_data: false,
+                    remove_app_data: true,
+                }),
+                expect: vec![("$cur = ", vec![String::new()]), ("$legacy = ", vec![String::new()])],
+            },
+            Built {
+                name: "elevated_relaunch",
+                script: elevated_relaunch_script(exe_path),
+                expect: vec![("-FilePath ", vec![exe.to_string()])],
+            },
+            Built {
+                name: "registry_install_info",
+                script: registry_install_info_script(),
+                expect: vec![("$p = ", vec![UNINSTALL_REG_PATH.to_string()])],
+            },
+            Built {
+                name: "uninstall_registrations",
+                script: uninstall_registrations_script(),
+                expect: vec![("Remove-Item -LiteralPath ", vec![UNINSTALL_REG_PATH.to_string()])],
+            },
+        ]
+    }
+
+    #[test]
+    fn shortcuts_script_is_skipped_when_nothing_is_requested() {
+        assert!(shortcuts_script(Path::new(BENIGN_EXE), false, false).is_none());
+        let only_desktop = shortcuts_script(Path::new(BENIGN_EXE), false, true).unwrap();
+        assert!(only_desktop.contains("GetFolderPath('Desktop')"));
+        assert!(!only_desktop.contains("Start Menu"));
+    }
+
+    #[test]
+    fn paths_with_spaces_and_smart_quotes_stay_inside_their_literals() {
+        let benign = build_all(BENIGN_EXE);
+        for &hostile in HOSTILE_EXES {
+            for (b, h) in benign.iter().zip(build_all(hostile)) {
+                let shape = skeleton(&h.script)
+                    .unwrap_or_else(|| panic!("{}: unterminated literal for {hostile:?}", h.name));
+                assert_eq!(
+                    Some(shape),
+                    skeleton(&b.script),
+                    "{}: {hostile:?} changed the script structure (literal breakout)",
+                    h.name
+                );
+                for (prefix, want) in &h.expect {
+                    assert_eq!(
+                        &literals_after(&h.script, prefix),
+                        want,
+                        "{}: literal after {prefix:?} for {hostile:?}",
+                        h.name
+                    );
+                }
+            }
+        }
+        // The smart quote is doubled, never left bare inside the literal.
+        let s = elevated_relaunch_script(Path::new(HOSTILE_EXES[0]));
+        assert_eq!(s, "Start-Process -FilePath 'C:\\Users\\O’’Brien\\My Apps\\Halcyon\\Halcyon.exe' -Verb RunAs");
+    }
+
+    /// Cross-check against PowerShell 5.1's own parser (`ParseFile`, never executed): every
+    /// script parses without errors and yields each expected value as a single-quoted constant.
+    #[cfg(windows)]
+    #[test]
+    fn scripts_parse_cleanly_in_real_powershell() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let tmp = |tag: &str| {
+            std::env::temp_dir().join(format!(
+                "halcyon_installer_ps_{}_{}_{tag}.ps1",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ))
+        };
+        let driver = r#"$ErrorActionPreference = 'Stop'
+foreach ($f in $args) {
+    $tokens = $null; $errs = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$tokens, [ref]$errs)
+    'FILE ' + $errs.Count
+    $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $n.StringConstantType -eq 'SingleQuoted' }, $true) |
+        ForEach-Object { 'LIT ' + (($_.Value.ToCharArray() | ForEach-Object { [int]$_ }) -join ',') }
+}
+"#;
+        let mut files = Vec::new();
+        let mut expected: Vec<(String, Vec<String>)> = Vec::new();
+        for &exe in HOSTILE_EXES {
+            for b in build_all(exe) {
+                let path = tmp(b.name);
+                fs::write(&path, crate::bot_config::ps1_file_bytes(&b.script)).unwrap();
+                files.push(path);
+                let values = b.expect.into_iter().flat_map(|(_, v)| v).collect();
+                expected.push((format!("{} / {exe}", b.name), values));
+            }
+        }
+        let driver_path = tmp("driver");
+        fs::write(&driver_path, crate::bot_config::ps1_file_bytes(driver)).unwrap();
+        let out = hidden_cmd("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&driver_path)
+            .args(&files)
+            .output()
+            .expect("powershell.exe runs");
+        for p in files.iter().chain([&driver_path]) {
+            let _ = fs::remove_file(p);
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "parser driver failed: {}", String::from_utf8_lossy(&out.stderr));
+
+        let decode = |line: &str| -> String {
+            line.split(',')
+                .filter(|s| !s.is_empty())
+                .map(|n| char::from_u32(n.trim().parse().unwrap()).unwrap())
+                .collect()
+        };
+        let mut per_file: Vec<(usize, Vec<String>)> = Vec::new();
+        for line in stdout.lines() {
+            if let Some(errs) = line.strip_prefix("FILE ") {
+                per_file.push((errs.trim().parse().unwrap(), Vec::new()));
+            } else if let Some(cps) = line.strip_prefix("LIT") {
+                per_file.last_mut().unwrap().1.push(decode(cps.trim()));
+            }
+        }
+        assert_eq!(per_file.len(), expected.len(), "one FILE record per script:\n{stdout}");
+        for ((errors, literals), (label, want)) in per_file.iter().zip(&expected) {
+            assert_eq!(*errors, 0, "{label}: PowerShell reported parse errors");
+            for v in want {
+                assert!(literals.contains(v), "{label}: parser did not see literal {v:?} in {literals:?}");
+            }
+        }
+    }
 }

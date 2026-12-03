@@ -24,8 +24,10 @@ import { useVisualPrefs } from "../lib/preferences";
 import {
   DISCORD_RPC_APPS,
   DISCORD_RPC_GAME_ASSETS,
+  getBridgePairingUrl,
   getRemoteAccessStatus,
   getWebhookConfig,
+  isTauriEnv,
   saveWebhookConfig,
   setTailscaleServe,
   testDiscordWebhook,
@@ -2552,10 +2554,12 @@ export function DiscordRpcPreview({
 
 export function RemoteAccessCard() {
   const { showDitherTextures, enableAnimations } = useVisualPrefs();
+  const isDesktop = isTauriEnv();
   const [status, setStatus] = useState<RemoteAccessStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [toggling, setToggling] = useState(false);
-  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copyingPairingKey, setCopyingPairingKey] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const reqIdRef = useRef(0);
   const copyTimerRef = useRef<number | null>(null);
@@ -2625,27 +2629,72 @@ export function RemoteAccessCard() {
     }
   };
 
-  const handleCopy = (url: string) => {
-    navigator.clipboard?.writeText(url).catch(() => {});
-    setCopiedUrl(url);
-    halcyonToast.success("Remote URL copied", {
-      category: "Integrations",
-      description: `Copied ${url} to your clipboard.`,
-    });
+  const markCopied = (key: string) => {
+    setCopiedKey(key);
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
     }
     copyTimerRef.current = window.setTimeout(() => {
       copyTimerRef.current = null;
-      if (mountedRef.current) setCopiedUrl(null);
+      if (mountedRef.current) setCopiedKey(null);
     }, 1800);
   };
 
-  const tailscaleUrlPanel =
-    Boolean(status?.https_url) && status?.https_url ? (
-      <div className="border-t border-white/[0.07] px-5 py-3.5 space-y-2 bg-[var(--bg-canvas)]/25">
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-[var(--bg-elevated)]/80 px-3 py-2">
-          <div className="min-w-0">
+  const handleCopy = async (url: string, key: string) => {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Clipboard access is unavailable.");
+      }
+      await navigator.clipboard.writeText(url);
+      if (!mountedRef.current) return;
+      markCopied(key);
+      halcyonToast.success("Remote URL copied", {
+        category: "Integrations",
+        description: `Copied ${url} to your clipboard.`,
+      });
+    } catch (err) {
+      halcyonToast.error("Could not copy remote URL", {
+        category: "Integrations",
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleCopyPairingLink = async (baseUrl: string, key: string) => {
+    if (!isDesktop || copyingPairingKey !== null) return;
+    setCopyingPairingKey(key);
+    try {
+      const pairingUrl = await getBridgePairingUrl(baseUrl);
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Clipboard access is unavailable.");
+      }
+      await navigator.clipboard.writeText(pairingUrl);
+      if (!mountedRef.current) return;
+      markCopied(key);
+      halcyonToast.success("Pairing link copied", {
+        category: "Integrations",
+        description:
+          "Open this link once on your phone or browser to pair it with Halcyon. Keep it private — it contains your local access token.",
+      });
+    } catch (err) {
+      halcyonToast.error("Could not copy pairing link", {
+        category: "Integrations",
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (mountedRef.current) setCopyingPairingKey(null);
+    }
+  };
+
+  const showTailscalePanel =
+    Boolean(status?.https_url) ||
+    Boolean(status?.tailscale_serve_active && status?.http_ip_url);
+
+  const tailscaleUrlPanel = showTailscalePanel ? (
+    <div className="border-t border-white/[0.07] px-5 py-3.5 space-y-2 bg-[var(--bg-canvas)]/25">
+      {status?.https_url && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-[var(--bg-elevated)]/80 px-3 py-2">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-subtle)]">
               <ShieldCheck className="h-3 w-3 text-[#82be90]" />
               <span>Private Tailscale HTTPS URL</span>
@@ -2654,40 +2703,98 @@ export function RemoteAccessCard() {
               {status.https_url}
             </div>
           </div>
-          <motion.button
-            type="button"
-            whileTap={enableAnimations ? { scale: 0.96 } : undefined}
-            onClick={() => handleCopy(status.https_url!)}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
-          >
-            {copiedUrl === status.https_url ? (
-              <Check className="h-3 w-3 text-[#82be90]" />
-            ) : (
-              <Copy className="h-3 w-3" />
+          <div className="flex shrink-0 items-center gap-1.5">
+            {isDesktop && (
+              <motion.button
+                type="button"
+                whileTap={enableAnimations ? { scale: 0.96 } : undefined}
+                disabled={copyingPairingKey !== null}
+                onClick={() =>
+                  void handleCopyPairingLink(status.https_url!, "pairing-https")
+                }
+                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[#7E97B8]/30 bg-[#7E97B8]/12 px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[#7E97B8]/45 hover:bg-[#7E97B8]/20 disabled:opacity-50"
+              >
+                {copyingPairingKey === "pairing-https" ? (
+                  <PixelLoader variant="verifying" size={12} />
+                ) : copiedKey === "pairing-https" ? (
+                  <Check className="h-3 w-3 text-[#82be90]" />
+                ) : (
+                  <Link2 className="h-3 w-3 text-[#7E97B8]" />
+                )}
+                <span>
+                  {copiedKey === "pairing-https"
+                    ? "Copied link"
+                    : "Copy pairing link"}
+                </span>
+              </motion.button>
             )}
-            <span>{copiedUrl === status.https_url ? "Copied" : "Copy"}</span>
-          </motion.button>
+            <motion.button
+              type="button"
+              whileTap={enableAnimations ? { scale: 0.96 } : undefined}
+              onClick={() => void handleCopy(status.https_url!, "plain-https")}
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
+            >
+              {copiedKey === "plain-https" ? (
+                <Check className="h-3 w-3 text-[#82be90]" />
+              ) : (
+                <Copy className="h-3 w-3" />
+              )}
+              <span>{copiedKey === "plain-https" ? "Copied" : "Copy"}</span>
+            </motion.button>
+          </div>
         </div>
+      )}
 
-        {status.http_ip_url && (
-          <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)] px-1">
-            <span>
-              Direct IP fallback:{" "}
-              <span className="font-mono-tech text-[var(--text-secondary)]">
-                {status.http_ip_url}
-              </span>
+      {status?.http_ip_url && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)] px-1">
+          <span className="min-w-0 truncate">
+            Direct IP fallback:{" "}
+            <span className="font-mono-tech text-[var(--text-secondary)]">
+              {status.http_ip_url}
             </span>
+          </span>
+          <div className="flex shrink-0 items-center gap-2.5">
+            {isDesktop && (
+              <button
+                type="button"
+                disabled={copyingPairingKey !== null}
+                onClick={() =>
+                  void handleCopyPairingLink(status.http_ip_url!, "pairing-ip")
+                }
+                className="btn-press inline-flex items-center gap-1 text-[11px] font-medium text-[#7E97B8] transition-colors hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                {copyingPairingKey === "pairing-ip" ? (
+                  <PixelLoader variant="verifying" size={11} />
+                ) : copiedKey === "pairing-ip" ? (
+                  <Check className="h-3 w-3 text-[#82be90]" />
+                ) : (
+                  <Link2 className="h-3 w-3" />
+                )}
+                <span>
+                  {copiedKey === "pairing-ip"
+                    ? "Copied link"
+                    : "Copy IP pairing link"}
+                </span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => handleCopy(status.http_ip_url!)}
+              onClick={() => void handleCopy(status.http_ip_url!, "plain-ip")}
               className="btn-press text-[11px] text-[var(--text-subtle)] hover:text-[var(--text-primary)]"
             >
-              {copiedUrl === status.http_ip_url ? "Copied" : "Copy IP"}
+              {copiedKey === "plain-ip" ? "Copied" : "Copy IP"}
             </button>
           </div>
-        )}
-      </div>
-    ) : null;
+        </div>
+      )}
+
+      {isDesktop && (
+        <p className="px-1 pt-0.5 text-[11px] text-[var(--text-subtle)]">
+          New devices need the pairing link once to authenticate with Halcyon's local bridge; already-paired browsers can use the plain URL.
+        </p>
+      )}
+    </div>
+  ) : null;
 
   return (
     <section className="surface-card rounded-xl border border-white/[0.07] overflow-hidden">

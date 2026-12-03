@@ -480,18 +480,88 @@ pub fn write_ui_state_atomic(path: &Path, state: &UiState) -> Result<(), String>
     ))
 }
 
-fn load_ui_state_from_disk(path: &Path) -> (UiState, bool) {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return (UiState::default(), false);
+/// What is on disk at the `ui_state.json` path.
+enum DiskState {
+    /// No file, or an empty one (first run).
+    Absent,
+    /// The file exists but could not be read right now (locked, permissions).
+    Unreadable,
+    /// The file exists but is not valid UTF-8 JSON for `UiState`.
+    Corrupt,
+    Parsed(UiState),
+}
+
+fn read_ui_state_file(path: &Path) -> DiskState {
+    let raw = match fs::read(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return DiskState::Absent,
+        Err(_) => return DiskState::Unreadable,
     };
-    let trimmed = raw.trim_start_matches('\u{feff}').trim();
+    let Ok(text) = std::str::from_utf8(&raw) else {
+        return DiskState::Corrupt;
+    };
+    let trimmed = text.trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
-        return (UiState::default(), false);
+        return DiskState::Absent;
     }
     match serde_json::from_str::<UiState>(trimmed) {
-        Ok(state) => (state, true),
-        Err(_) => (UiState::default(), false),
+        Ok(state) => DiskState::Parsed(state),
+        Err(_) => DiskState::Corrupt,
     }
+}
+
+/// Move an unparseable `ui_state.json` aside to `ui_state.json.corrupt.<unix_ts>` (copying when
+/// the rename is refused) so the user's data survives the fallback to defaults, and repeated
+/// launches do not pile up copies of the same file.
+fn preserve_corrupt_ui_state(path: &Path) -> Option<PathBuf> {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let base = {
+        let mut os = path.as_os_str().to_os_string();
+        os.push(format!(".corrupt.{ts}"));
+        PathBuf::from(os)
+    };
+    let backup = std::iter::once(base.clone())
+        .chain((1..100).map(|n| {
+            let mut os = base.as_os_str().to_os_string();
+            os.push(format!("-{n}"));
+            PathBuf::from(os)
+        }))
+        .find(|p| !p.exists())?;
+    let saved = fs::rename(path, &backup).is_ok() || fs::copy(path, &backup).is_ok();
+    if saved {
+        eprintln!(
+            "[ui_state] {} was unreadable; preserved it as {} and started from defaults",
+            path.display(),
+            backup.display()
+        );
+        Some(backup)
+    } else {
+        eprintln!("[ui_state] {} was unreadable and could not be backed up", path.display());
+        None
+    }
+}
+
+fn load_ui_state_from_disk(path: &Path) -> (UiState, bool) {
+    match read_ui_state_file(path) {
+        DiskState::Parsed(state) => (state, true),
+        DiskState::Corrupt => {
+            preserve_corrupt_ui_state(path);
+            (UiState::default(), false)
+        }
+        DiskState::Absent | DiskState::Unreadable => (UiState::default(), false),
+    }
+}
+
+const FLUSH_RETRY_BASE: Duration = Duration::from_millis(500);
+const FLUSH_RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// Delay before retrying after `failures` consecutive failed writes: 500 ms, 1 s, 2 s, … ≤ 30 s.
+pub fn flush_retry_delay(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(16);
+    FLUSH_RETRY_BASE.saturating_mul(1u32 << doublings).min(FLUSH_RETRY_MAX)
 }
 
 struct SharedStoreState {
@@ -502,6 +572,22 @@ struct SharedStoreState {
     revision: u64,
     written_revision: u64,
     shutdown: bool,
+    /// Consecutive failed writes (disk full, antivirus lock…); drives the retry backoff.
+    flush_failures: u32,
+    /// The background writer does not retry before this instant after a failed write.
+    retry_at: Option<Instant>,
+}
+
+impl SharedStoreState {
+    /// Record a new in-memory mutation: schedule a debounced save and reset any write backoff.
+    fn mark_mutated(&mut self) {
+        self.persisted_on_disk = true;
+        self.dirty = true;
+        self.revision = self.revision.saturating_add(1);
+        self.last_mutation = Some(Instant::now());
+        self.flush_failures = 0;
+        self.retry_at = None;
+    }
 }
 
 struct SharedChannel {
@@ -542,18 +628,32 @@ impl SharedChannel {
             (guard.current.clone(), guard.revision)
         };
 
-        write_ui_state_atomic(&self.path, &latest_state)?;
+        self.persist_locked(&latest_state, latest_rev)
+    }
 
+    /// Write `snapshot` (revision `rev`) to disk and record the outcome. The caller must hold
+    /// `write_lock` and must not hold `state`. A failure schedules an exponential-backoff retry
+    /// so a full disk or a locked file never makes the writer spin.
+    fn persist_locked(&self, snapshot: &UiState, rev: u64) -> Result<(), String> {
+        let result = write_ui_state_atomic(&self.path, snapshot);
         if let Ok(mut guard) = self.state.lock() {
-            guard.persisted_on_disk = true;
-            if guard.revision == latest_rev {
-                guard.dirty = false;
-                guard.written_revision = latest_rev;
-            } else {
-                guard.written_revision = latest_rev;
+            match &result {
+                Ok(()) => {
+                    guard.persisted_on_disk = true;
+                    guard.written_revision = guard.written_revision.max(rev);
+                    if guard.revision == rev {
+                        guard.dirty = false;
+                    }
+                    guard.flush_failures = 0;
+                    guard.retry_at = None;
+                }
+                Err(_) => {
+                    guard.flush_failures = guard.flush_failures.saturating_add(1);
+                    guard.retry_at = Some(Instant::now() + flush_retry_delay(guard.flush_failures));
+                }
             }
         }
-        Ok(())
+        result
     }
 }
 
@@ -604,6 +704,8 @@ impl UiStateStore {
                 revision: 0,
                 written_revision: 0,
                 shutdown: false,
+                flush_failures: 0,
+                retry_at: None,
             }),
             cv: Condvar::new(),
             write_lock: Mutex::new(()),
@@ -633,6 +735,18 @@ impl UiStateStore {
                             let _ = worker_channel.flush_if_dirty();
                         }
                         break;
+                    }
+
+                    // After a failed write, wait out the backoff instead of retrying in a hot
+                    // loop. Shutdown or a new mutation (which clears `retry_at`) wakes us early.
+                    if let Some(at) = guard.retry_at {
+                        let now = Instant::now();
+                        if at > now {
+                            if worker_channel.cv.wait_timeout(guard, at - now).is_err() {
+                                return;
+                            }
+                            continue;
+                        }
                     }
 
                     // Trailing-edge debounce: wait until `debounce` has elapsed since last_mutation.
@@ -714,10 +828,7 @@ impl UiStateStore {
                 return UiState::default();
             };
             f(&mut guard.current);
-            guard.persisted_on_disk = true;
-            guard.dirty = true;
-            guard.revision = guard.revision.saturating_add(1);
-            guard.last_mutation = Some(Instant::now());
+            guard.mark_mutated();
             guard.current.clone()
         };
         self.guard.channel.cv.notify_all();
@@ -730,10 +841,7 @@ impl UiStateStore {
         if let Ok(mut guard) = self.guard.channel.state.lock() {
             if !guard.persisted_on_disk || guard.current != next {
                 guard.current = next;
-                guard.persisted_on_disk = true;
-                guard.dirty = true;
-                guard.revision = guard.revision.saturating_add(1);
-                guard.last_mutation = Some(Instant::now());
+                guard.mark_mutated();
                 changed = true;
             }
         }
@@ -773,10 +881,7 @@ impl UiStateStore {
                 (next, false)
             } else {
                 guard.current = next.clone();
-                guard.persisted_on_disk = true;
-                guard.dirty = true;
-                guard.revision = guard.revision.saturating_add(1);
-                guard.last_mutation = Some(Instant::now());
+                guard.mark_mutated();
                 (next, true)
             }
         };
@@ -789,6 +894,71 @@ impl UiStateStore {
     /// Immediately flush any pending debounced write atomically to disk.
     pub fn flush(&self) -> Result<(), String> {
         self.guard.channel.flush_if_dirty()
+    }
+
+    /// Re-read `ui_state.json` and adopt it as the in-memory state (e.g. after another writer
+    /// replaced the file). Any pending unsaved in-memory change is superseded by the file.
+    ///
+    /// When the file is missing, unreadable or corrupt, the in-memory state is kept unchanged.
+    /// A corrupt file is first preserved as `ui_state.json.corrupt.<unix_ts>` and the in-memory
+    /// state is then scheduled for writing so a valid `ui_state.json` reappears. Returns the
+    /// resulting in-memory state.
+    pub fn reload_from_disk(&self) -> UiState {
+        let channel = &self.guard.channel;
+        // Hold the write lock so an in-flight flush cannot overwrite the file we adopt.
+        let _write_guard = channel.write_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let disk = read_ui_state_file(&channel.path);
+        let corrupt = matches!(disk, DiskState::Corrupt);
+        if corrupt {
+            preserve_corrupt_ui_state(&channel.path);
+        }
+        let Ok(mut guard) = channel.state.lock() else {
+            return UiState::default();
+        };
+        match disk {
+            DiskState::Parsed(state) => {
+                guard.current = state;
+                guard.persisted_on_disk = true;
+                guard.revision = guard.revision.saturating_add(1);
+                guard.written_revision = guard.revision;
+                guard.dirty = false;
+                guard.flush_failures = 0;
+                guard.retry_at = None;
+            }
+            // Memory is now the only good copy: queue it for the background writer.
+            DiskState::Corrupt => guard.mark_mutated(),
+            DiskState::Absent | DiskState::Unreadable => {}
+        }
+        let current = guard.current.clone();
+        drop(guard);
+        if corrupt {
+            channel.cv.notify_all();
+        }
+        current
+    }
+
+    /// Replace the entire state and write it through to disk synchronously, so memory and
+    /// `ui_state.json` agree when this returns `Ok` (used by backup import). On a write error the
+    /// new state stays in memory and the background writer keeps retrying with backoff.
+    pub fn replace_state(&self, next: UiState) -> Result<UiState, String> {
+        let channel = &self.guard.channel;
+        let _write_guard = channel
+            .write_lock
+            .lock()
+            .map_err(|_| "UiStateStore write lock poisoned".to_string())?;
+        let rev = {
+            let mut guard = channel
+                .state
+                .lock()
+                .map_err(|_| "UiStateStore lock poisoned".to_string())?;
+            guard.current = next.clone();
+            guard.mark_mutated();
+            guard.revision
+        };
+        let result = channel.persist_locked(&next, rev);
+        // Wake the writer: after a failure it must schedule the backoff retry.
+        channel.cv.notify_all();
+        result.map(|()| next)
     }
 }
 
@@ -1108,5 +1278,153 @@ mod tests {
         if let Some(parent) = path.parent() {
             let _ = fs::remove_dir_all(parent);
         }
+    }
+
+    fn corrupt_backups(path: &Path) -> Vec<PathBuf> {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let mut v: Vec<PathBuf> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().starts_with(&format!("{name}.corrupt.")))
+                    .unwrap_or(false)
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn corrupt_ui_state_is_preserved_before_falling_back_to_defaults() {
+        let path = temp_state_path("corrupt_backup");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let garbage = b"{\"theme\": \"light\", \"enabledGames\": [truncated";
+        fs::write(&path, garbage).unwrap();
+
+        let store = UiStateStore::open_with_debounce(path.clone(), Duration::from_millis(20));
+        assert_eq!(store.get(), UiState::default());
+        assert_eq!(store.get_json_value().unwrap(), Value::Null, "treated as first run");
+        let backups = corrupt_backups(&path);
+        assert_eq!(backups.len(), 1, "exactly one backup: {backups:?}");
+        assert_eq!(fs::read(&backups[0]).unwrap(), garbage, "original bytes preserved");
+        assert!(!path.exists(), "corrupt file moved aside, not re-backed-up on every launch");
+        drop(store);
+
+        // Invalid UTF-8 is corrupt too; an empty file is just a first run (no backup).
+        fs::write(&path, [0xFFu8, 0xFE, 0x00, 0x7B]).unwrap();
+        drop(UiStateStore::open_with_debounce(path.clone(), Duration::from_millis(20)));
+        assert_eq!(corrupt_backups(&path).len(), 2);
+        fs::write(&path, b"  \n").unwrap();
+        drop(UiStateStore::open_with_debounce(path.clone(), Duration::from_millis(20)));
+        assert_eq!(corrupt_backups(&path).len(), 2);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn reload_from_disk_adopts_external_writes_and_keeps_memory_otherwise() {
+        let path = temp_state_path("reload");
+        let store = UiStateStore::open_with_debounce(path.clone(), Duration::from_millis(20));
+        store.update(|s| s.onboarded = true);
+        store.flush().unwrap();
+
+        // Another writer (e.g. a backup import) replaces the file.
+        let mut external = store.get();
+        external.theme = ThemePreference::Light;
+        external.redeemed_codes = vec!["RESTORED".to_string()];
+        write_ui_state_atomic(&path, &external).unwrap();
+        let reloaded = store.reload_from_disk();
+        assert_eq!(reloaded, external);
+        assert_eq!(store.get(), external);
+        assert!(!store.guard.channel.state.lock().unwrap().dirty, "memory now matches disk");
+
+        // A later debounced save must not resurrect the pre-reload state.
+        store.update(|s| s.sidebar_open = false);
+        store.flush().unwrap();
+        let on_disk: UiState = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(on_disk.theme, ThemePreference::Light);
+        assert!(!on_disk.sidebar_open);
+
+        // Corrupt file: preserved aside, memory kept and written back as a valid file.
+        let before = store.get();
+        fs::write(&path, b"not json").unwrap();
+        assert_eq!(store.reload_from_disk(), before);
+        assert_eq!(corrupt_backups(&path).len(), 1);
+        store.flush().unwrap();
+        let rewritten: UiState = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(rewritten, before, "a valid ui_state.json reappears after a corrupt reload");
+        // Missing file: memory kept.
+        fs::remove_file(&path).unwrap();
+        assert_eq!(store.reload_from_disk(), before);
+        drop(store);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn replace_state_writes_through_synchronously() {
+        let path = temp_state_path("replace");
+        // Long debounce: only the synchronous write-through can have produced the file.
+        let store = UiStateStore::open_with_debounce(path.clone(), Duration::from_secs(30));
+        let mut next = UiState::default();
+        next.onboarded = true;
+        next.theme = ThemePreference::Light;
+        next.redeemed_codes = vec!["FROMBACKUP".to_string()];
+        let applied = store.replace_state(next.clone()).expect("write-through succeeds");
+        assert_eq!(applied, next);
+        assert_eq!(store.get(), next);
+        let on_disk: UiState = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(on_disk, next);
+        let guard = store.guard.channel.state.lock().unwrap();
+        assert!(!guard.dirty);
+        assert_eq!(guard.written_revision, guard.revision);
+        drop(guard);
+        drop(store);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn failed_writes_back_off_instead_of_spinning_and_recover() {
+        assert_eq!(flush_retry_delay(1), Duration::from_millis(500));
+        assert_eq!(flush_retry_delay(2), Duration::from_secs(1));
+        assert_eq!(flush_retry_delay(3), Duration::from_secs(2));
+        assert_eq!(flush_retry_delay(7), Duration::from_secs(30));
+        assert_eq!(flush_retry_delay(u32::MAX), Duration::from_secs(30));
+
+        // A regular file where the parent directory should be makes every write fail fast.
+        let root = temp_state_path("backoff").parent().unwrap().to_path_buf();
+        fs::create_dir_all(&root).unwrap();
+        let blocker = root.join("blocked");
+        fs::write(&blocker, b"file, not a directory").unwrap();
+        let path = blocker.join("ui_state.json");
+        let store = UiStateStore::open_with_debounce(path.clone(), Duration::from_millis(10));
+        store.update(|s| s.onboarded = true);
+        thread::sleep(Duration::from_millis(1300));
+        let failures = store.guard.channel.state.lock().unwrap().flush_failures;
+        // Without backoff this loop retried thousands of times per second.
+        assert!((1..=3).contains(&failures), "failures after 1.3 s: {failures}");
+        assert!(store.guard.channel.state.lock().unwrap().retry_at.is_some());
+
+        // A new mutation resets the backoff.
+        store.update(|s| s.sidebar_open = false);
+        {
+            let g = store.guard.channel.state.lock().unwrap();
+            assert!(g.flush_failures <= 1, "mutation resets backoff: {}", g.flush_failures);
+        }
+
+        // Once the disk problem clears, the pending state is written on the next retry.
+        fs::remove_file(&blocker).unwrap();
+        fs::create_dir_all(&blocker).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while !path.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(path.exists(), "state written after recovery");
+        let on_disk: UiState = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(on_disk.onboarded && !on_disk.sidebar_open);
+        let g = store.guard.channel.state.lock().unwrap();
+        assert_eq!((g.flush_failures, g.dirty), (0, false));
+        drop(g);
+        drop(store);
+        let _ = fs::remove_dir_all(&root);
     }
 }

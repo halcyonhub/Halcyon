@@ -287,14 +287,41 @@ pub struct EndfieldAttendanceResult {
     pub awards: Vec<String>,
 }
 
+/// Load SKPort credentials with `account_token`, `cred` and `salt` decrypted. Legacy
+/// plaintext values are re-saved sealed. An undecryptable `account_token` reads as "not
+/// connected"; an undecryptable `cred`/`salt` is blanked so it is re-granted from the token.
 fn load_stored() -> Option<StoredSkport> {
     let raw = fs::read_to_string(storage_path()).ok()?;
-    serde_json::from_str(&raw).ok()
+    let mut stored: StoredSkport = serde_json::from_str(&raw).ok()?;
+    let mut migrate = match crate::security::unseal_secret(&mut stored.account_token) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("[SKPort] {e}");
+            return None;
+        }
+    };
+    for (label, field) in [("cred", &mut stored.cred), ("salt", &mut stored.salt)] {
+        match crate::security::unseal_secret(field) {
+            Ok(m) => migrate |= m,
+            Err(e) => eprintln!("[SKPort] Session {label}: {e}"),
+        }
+    }
+    if migrate {
+        if let Err(e) = save_stored(&stored) {
+            eprintln!("[SKPort] Could not migrate saved credentials to encrypted storage: {e}");
+        }
+    }
+    Some(stored)
 }
 
+/// Persist SKPort credentials with `account_token`, `cred` and `salt` sealed via DPAPI.
 fn save_stored(stored: &StoredSkport) -> Result<(), String> {
     let path = storage_path();
-    let json_str = serde_json::to_string_pretty(stored)
+    let mut sealed = stored.clone();
+    sealed.account_token = crate::security::seal_secret(&stored.account_token)?;
+    sealed.cred = crate::security::seal_secret(&stored.cred)?;
+    sealed.salt = crate::security::seal_secret(&stored.salt)?;
+    let json_str = serde_json::to_string_pretty(&sealed)
         .map_err(|e| format!("Failed to serialize SKPort config: {e}"))?;
     crate::http_client::atomic_write(&path, json_str.as_bytes())
         .map_err(|e| format!("Failed to save SKPort credentials: {e}"))

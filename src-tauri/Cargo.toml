@@ -25,6 +25,12 @@ ureq = { version = "3", features = ["rustls", "gzip"] }
 zstd = "0.13"
 prost = { version = "0.13", default-features = false, features = ["std", "derive"] }
 
+# Test-only: property suites and exhaustive model checks in `tests/`. Never linked into the
+# app binary (dev-dependencies are excluded from `cargo build` / release).
+[dev-dependencies]
+proptest = "1"
+stateright = "0.31"
+
 [profile.release]
 codegen-units = 1
 lto = true

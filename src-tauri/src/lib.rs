@@ -19,6 +19,7 @@ pub mod nikke_api;
 pub mod pity_tracker;
 pub mod routines;
 pub mod runner;
+pub mod security;
 pub mod setup_manager;
 pub mod skport_nikke_profile;
 pub mod startup;
@@ -249,7 +250,9 @@ pub fn run() {
                 }
             });
 
-            // Start the local loopback HTTP/SSE bridge sharing the exact same CoreServices
+            // The loopback HTTP/SSE bridge (same CoreServices) only exists for remote access,
+            // so the desktop app opens it when Tailscale Serve is already proxying to it.
+            // Turning Serve on later must call `web_bridge::ensure_desktop_bridge_running()`.
             let asset_handle = app.handle().clone();
             let asset_resolver: AssetResolverFn = Arc::new(move |lookup: &str| {
                 asset_handle
@@ -257,7 +260,12 @@ pub fn run() {
                     .get(lookup.to_string())
                     .map(|asset| (asset.bytes.to_vec(), asset.mime_type.to_string()))
             });
-            web_bridge::spawn_for_app(core.clone(), Some(asset_resolver));
+            web_bridge::register_desktop_bridge(core.clone(), Some(asset_resolver));
+            std::thread::spawn(|| {
+                if crate::ui_state::query_remote_access_sync().tailscale_serve_active {
+                    web_bridge::ensure_desktop_bridge_running();
+                }
+            });
 
             // If launched via Task Scheduler (`halcyon.exe --run-routine <id>`), start it automatically
             if let Some(routine_id) = cli_routine_id {
@@ -266,7 +274,6 @@ pub fn run() {
                     std::thread::sleep(std::time::Duration::from_millis(800));
                     let _ = start_routine_internal(
                         core_cli.events.clone(),
-                        &core_cli.routines,
                         &core_cli.runner,
                         core_cli.ui_state.clone(),
                         routine_id,
@@ -299,7 +306,7 @@ pub fn run() {
                         std::thread::spawn(move || {
                             let _ = start_run_internal(
                                 core.events.clone(),
-                                Arc::clone(&core.runner.active),
+                                &core.runner,
                                 "All".to_string(),
                                 hide_bot_windows,
                             );
@@ -481,6 +488,7 @@ pub fn run() {
             save_ui_state,
             get_remote_access_status,
             set_tailscale_serve,
+            get_bridge_pairing_url,
             list_routines,
             dry_run_routine,
             save_routine,

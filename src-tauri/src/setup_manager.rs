@@ -323,7 +323,8 @@ fn save_paths_config_sync(cfg: &PathsConfig) -> Result<(), String> {
     }
     let text = serde_json::to_string_pretty(cfg)
         .map_err(|e| format!("Failed to serialize paths config: {e}"))?;
-    fs::write(path, text).map_err(|e| format!("Failed to write paths.json: {e}"))?;
+    crate::http_client::atomic_write(&path, text.as_bytes())
+        .map_err(|e| format!("Failed to write paths.json: {e}"))?;
     let normalized = normalize_paths_config(cfg.clone());
     if let Ok(mut guard) = paths_cache().write() {
         *guard = Some(normalized);
@@ -2293,7 +2294,39 @@ pub fn export_halcyon_backup_to_file_sync(
     }
 }
 
+/// Import a `halcyon-backup-v1` JSON bundle (the file's text, as sent by the frontend).
+///
+/// Writes `ui_state.json` straight to disk. A running app should call
+/// [`import_halcyon_backup_with_store`] instead, or its live `UiStateStore` will overwrite the
+/// restored preferences with its stale in-memory copy on the next save.
 pub fn import_halcyon_backup_sync(json_str: String) -> Result<String, String> {
+    import_halcyon_backup_inner(&json_str, None)
+}
+
+/// Import a `halcyon-backup-v1` JSON bundle, applying the preferences section through the live
+/// `UiStateStore` (synchronous write-through) so memory and `ui_state.json` stay coherent.
+pub fn import_halcyon_backup_with_store(
+    json_str: String,
+    ui_state: &crate::ui_state::UiStateStore,
+) -> Result<String, String> {
+    import_halcyon_backup_inner(&json_str, Some(ui_state))
+}
+
+fn halcyon_appdata_dir() -> PathBuf {
+    std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"))
+        .join("Halcyon")
+}
+
+/// Sections of a backup bundle, fully parsed and validated before anything is written.
+struct BackupSections {
+    paths: Option<PathsConfig>,
+    ui: Option<crate::ui_state::UiState>,
+    routines: Option<(Vec<u8>, usize)>,
+}
+
+fn parse_backup_sections(json_str: &str) -> Result<BackupSections, String> {
     let parsed: serde_json::Value = serde_json::from_str(json_str.trim())
         .map_err(|e| format!("Invalid backup JSON: {e}"))?;
     let obj = parsed
@@ -2302,44 +2335,159 @@ pub fn import_halcyon_backup_sync(json_str: String) -> Result<String, String> {
     if obj.get("schema").and_then(|v| v.as_str()) != Some("halcyon-backup-v1") {
         return Err("Unrecognized backup file format (expected halcyon-backup-v1).".to_string());
     }
-
-    let base = std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"))
-        .join("Halcyon");
-    fs::create_dir_all(&base)
-        .map_err(|e| format!("Could not prepare Halcyon config folder: {e}"))?;
-
-    let mut restored: Vec<String> = Vec::new();
-
-    if let Some(pc) = obj.get("paths_config") {
-        if let Ok(cfg) = serde_json::from_value::<PathsConfig>(pc.clone()) {
-            save_paths_config_sync(&cfg)?;
-            restored.push("paths".to_string());
-        }
-    }
-    if let Some(ui) = obj.get("ui_state") {
-        if ui.is_object() {
-            let text = serde_json::to_string_pretty(ui)
-                .map_err(|e| format!("Failed to serialize UI state: {e}"))?;
-            fs::write(base.join("ui_state.json"), text)
-                .map_err(|e| format!("Failed to write ui_state.json: {e}"))?;
-            restored.push("preferences & layout".to_string());
-        }
-    }
-    if let Some(rt) = obj.get("routines") {
-        if let Some(arr) = rt.as_array() {
-            let text = serde_json::to_string_pretty(rt)
-                .map_err(|e| format!("Failed to serialize routines: {e}"))?;
-            fs::write(base.join("routines.json"), text)
-                .map_err(|e| format!("Failed to write routines.json: {e}"))?;
-            restored.push(format!("{} routine{}", arr.len(), if arr.len() == 1 { "" } else { "s" }));
-        }
-    }
-
-    if restored.is_empty() {
+    let paths = obj
+        .get("paths_config")
+        .and_then(|pc| serde_json::from_value::<PathsConfig>(pc.clone()).ok());
+    let ui = match obj.get("ui_state") {
+        Some(ui) if ui.is_object() => Some(
+            serde_json::from_value::<crate::ui_state::UiState>(ui.clone())
+                .map_err(|e| format!("Backup preferences section is invalid: {e}"))?,
+        ),
+        _ => None,
+    };
+    let routines = match obj.get("routines") {
+        Some(rt) => match rt.as_array() {
+            Some(arr) => Some((
+                serde_json::to_vec_pretty(rt)
+                    .map_err(|e| format!("Failed to serialize routines: {e}"))?,
+                arr.len(),
+            )),
+            None => None,
+        },
+        None => None,
+    };
+    if paths.is_none() && ui.is_none() && routines.is_none() {
         return Err("Backup file did not contain any restorable sections.".to_string());
     }
+    Ok(BackupSections { paths, ui, routines })
+}
 
+/// Write validated preferences and routines under `base`, the preferences either through the
+/// live store or atomically to `ui_state_file`. Returns the restored-section labels.
+fn apply_backup_sections(
+    sections: BackupSections,
+    base: &Path,
+    ui_state_file: &Path,
+    store: Option<&crate::ui_state::UiStateStore>,
+) -> Result<Vec<String>, String> {
+    let mut restored: Vec<String> = Vec::new();
+    if let Some(cfg) = sections.paths {
+        save_paths_config_sync(&cfg)?;
+        restored.push("paths".to_string());
+    }
+    if let Some(ui) = sections.ui {
+        match store {
+            Some(store) => {
+                store
+                    .replace_state(ui)
+                    .map_err(|e| format!("Failed to write ui_state.json: {e}"))?;
+            }
+            None => {
+                let text = serde_json::to_vec_pretty(&ui)
+                    .map_err(|e| format!("Failed to serialize UI state: {e}"))?;
+                crate::http_client::atomic_write(ui_state_file, &text)
+                    .map_err(|e| format!("Failed to write ui_state.json: {e}"))?;
+            }
+        }
+        restored.push("preferences & layout".to_string());
+    }
+    if let Some((text, count)) = sections.routines {
+        crate::http_client::atomic_write(&base.join("routines.json"), &text)
+            .map_err(|e| format!("Failed to write routines.json: {e}"))?;
+        restored.push(format!("{count} routine{}", if count == 1 { "" } else { "s" }));
+    }
+    Ok(restored)
+}
+
+fn import_halcyon_backup_inner(
+    json_str: &str,
+    store: Option<&crate::ui_state::UiStateStore>,
+) -> Result<String, String> {
+    // Validate every section first so a bad section never leaves a half-restored config.
+    let sections = parse_backup_sections(json_str)?;
+    let base = halcyon_appdata_dir();
+    fs::create_dir_all(&base)
+        .map_err(|e| format!("Could not prepare Halcyon config folder: {e}"))?;
+    let ui_state_file = store
+        .map(|s| s.path().to_path_buf())
+        .unwrap_or_else(crate::ui_state::ui_state_path);
+    let restored = apply_backup_sections(sections, &base, &ui_state_file, store)?;
     Ok(format!("Restored {}.", restored.join(", ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_state::{ThemePreference, UiState, UiStateStore};
+
+    // Bundles here never carry `paths_config`, so nothing touches the real %APPDATA%.
+    fn temp_base(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("halcyon_backup_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn backup_sections_are_validated_before_anything_is_written() {
+        assert!(parse_backup_sections("not json").is_err());
+        assert!(parse_backup_sections(r#"{"schema":"other"}"#).is_err());
+        assert!(parse_backup_sections(r#"{"schema":"halcyon-backup-v1"}"#)
+            .err()
+            .unwrap()
+            .contains("restorable"));
+        // A malformed preferences section fails the whole import instead of being written raw.
+        let bad = r#"{"schema":"halcyon-backup-v1","ui_state":{"theme":42},"routines":[]}"#;
+        assert!(parse_backup_sections(bad).err().unwrap().contains("preferences"));
+        let ok = r#"{"schema":"halcyon-backup-v1","ui_state":{"theme":"light","onboarded":true},"routines":[{"id":"a"},{"id":"b"}]}"#;
+        let s = parse_backup_sections(ok).unwrap();
+        assert!(s.paths.is_none());
+        assert_eq!(s.ui.as_ref().unwrap().theme, ThemePreference::Light);
+        assert_eq!(s.routines.as_ref().unwrap().1, 2);
+    }
+
+    #[test]
+    fn backup_import_with_store_keeps_memory_and_disk_coherent() {
+        let base = temp_base("store");
+        let ui_path = base.join("ui_state.json");
+        // Long debounce: a stale pending save would only land after the import if not superseded.
+        let store = UiStateStore::open_with_debounce(ui_path.clone(), Duration::from_millis(150));
+        store.update(|s| s.sidebar_open = false); // pending, unsaved in-memory change
+
+        let bundle = r#"{"schema":"halcyon-backup-v1","ui_state":{"theme":"light","onboarded":true,"redeemedCodes":["X1"]},"routines":[{"id":"r1"}]}"#;
+        let restored =
+            apply_backup_sections(parse_backup_sections(bundle).unwrap(), &base, &ui_path, Some(&store)).unwrap();
+        assert_eq!(restored, vec!["preferences & layout".to_string(), "1 routine".to_string()]);
+
+        let mem = store.get();
+        assert_eq!(mem.theme, ThemePreference::Light);
+        assert_eq!(mem.redeemed_codes, vec!["X1".to_string()]);
+        std::thread::sleep(Duration::from_millis(400)); // let any debounced save fire
+        let disk: UiState = serde_json::from_slice(&fs::read(&ui_path).unwrap()).unwrap();
+        assert_eq!(disk, store.get(), "restored file is not overwritten by the stale in-memory copy");
+        assert!(disk.sidebar_open, "imported state replaced the pending pre-import change");
+        let routines: serde_json::Value = serde_json::from_slice(&fs::read(base.join("routines.json")).unwrap()).unwrap();
+        assert_eq!(routines[0]["id"], "r1");
+        drop(store);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn backup_import_without_store_writes_atomically() {
+        let base = temp_base("nostore");
+        let ui_path = base.join("ui_state.json");
+        let bundle = r#"{"schema":"halcyon-backup-v1","ui_state":{"onboarded":true},"routines":[]}"#;
+        let restored = apply_backup_sections(parse_backup_sections(bundle).unwrap(), &base, &ui_path, None).unwrap();
+        assert_eq!(restored, vec!["preferences & layout".to_string(), "0 routines".to_string()]);
+        let disk: UiState = serde_json::from_slice(&fs::read(&ui_path).unwrap()).unwrap();
+        assert!(disk.onboarded);
+        let leftovers: Vec<_> = fs::read_dir(&base)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n != "ui_state.json" && n != "routines.json")
+            .collect();
+        assert!(leftovers.is_empty(), "no temp files left behind: {leftovers:?}");
+        let _ = fs::remove_dir_all(&base);
+    }
 }

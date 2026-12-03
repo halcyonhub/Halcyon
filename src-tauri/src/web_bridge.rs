@@ -3,12 +3,14 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
+
+use crate::security;
 
 use crate::arknights_api::{
     disconnect_arknights_sync, fetch_arknights_notes_sync, fetch_arknights_profile_sync,
@@ -70,11 +72,11 @@ use crate::runner::{
     cleanup_processes_sync, get_run_history_sync, get_runner_status_sync, get_schedule_sync,
     launch_bot_updater_sync, launch_game_sync, list_screenshots_sync, open_automation_folder_sync,
     read_bot_log_sync, read_run_log_sync, read_screenshot_base64_sync, scan_environment_sync,
-    set_schedule_sync, start_run_internal, stop_dailies_internal,
+    set_schedule_sync, start_run_internal, stop_dailies_internal, SelfUpdateOutcome,
 };
 use crate::setup_manager::{
     auto_detect_paths_sync, check_system_dependencies_sync, export_halcyon_backup_sync,
-    export_halcyon_backup_to_file_sync, import_halcyon_backup_sync, install_dependency_sync,
+    export_halcyon_backup_to_file_sync, import_halcyon_backup_with_store, install_dependency_sync,
     load_paths_config_sync, pick_folder_sync, save_and_reload_paths_config_sync,
     set_workspace_root_sync,
 };
@@ -87,13 +89,87 @@ use crate::wuwa_api::{
 };
 
 pub const BRIDGE_ADDR: &str = "127.0.0.1:1422";
+const BRIDGE_PORT: u16 = 1422;
+/// `npm run dev` serves the UI on :1420 and proxies `/api` here with `changeOrigin: false`,
+/// so loopback `Host`/`Origin` values carry the Vite port. Only trusted in debug builds.
+#[cfg(debug_assertions)]
+const DEV_PROXY_PORT: Option<u16> = Some(1420);
+#[cfg(not(debug_assertions))]
+const DEV_PROXY_PORT: Option<u16> = None;
+const SSE_PATH: &str = "/api/events";
 const MAX_BODY_BYTES: usize = 8 * 1024 * 1024; // 8 MiB
 const INITIAL_BODY_PREALLOC_CAP: usize = 64 * 1024; // 64 KiB
 const MAX_HTTP_WORKERS: usize = 64;
 const MAX_SSE_CLIENTS: usize = 16;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Request headers that must appear at most once; duplicates are a smuggling/confusion vector.
+const SINGLETON_HEADERS: &[&str] = &[
+    "host",
+    "origin",
+    "authorization",
+    "x-halcyon-token",
+    "content-type",
+    "content-length",
+];
 
 static WEB_DIST_DIR_CACHE: OnceLock<Option<PathBuf>> = OnceLock::new();
+static BRIDGE_TOKEN: OnceLock<Arc<str>> = OnceLock::new();
+static DESKTOP_BRIDGE: OnceLock<DesktopBridge> = OnceLock::new();
+
+/// The bridge's bearer token, loaded (or created) once per process.
+fn bridge_token() -> Arc<str> {
+    BRIDGE_TOKEN
+        .get_or_init(|| Arc::from(security::load_or_create_bridge_token()))
+        .clone()
+}
+
+/// Pairing link for a browser client: `<base>/#token=<token>`. The token rides in the URL
+/// fragment, which browsers never send to the server or in `Referer`.
+/// Returns `None` if no usable token exists (the API is then locked).
+pub fn pairing_url(base_url: &str) -> Option<String> {
+    let token = bridge_token();
+    if token.is_empty() {
+        return None;
+    }
+    Some(format!("{}/#token={token}", base_url.trim_end_matches('/')))
+}
+
+/// Validate a caller-chosen base for [`pairing_url`]: `http(s)://<host>[:port][/path]` with no
+/// whitespace, control characters, query or `#` fragment. The host must be one this bridge
+/// itself serves (loopback on the bridge port over `http`, or a Tailscale `*.ts.net` name /
+/// `100.64.0.0/10` address), so a token-carrying link can never point at a foreign origin.
+pub fn validate_pairing_base_url(raw: &str) -> Result<String, String> {
+    let base = raw.trim();
+    if base.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Pairing base URL must not contain spaces or control characters.".to_string());
+    }
+    if base.contains('#') {
+        return Err("Pairing base URL must not contain a '#' fragment.".to_string());
+    }
+    let (scheme, rest) = base
+        .split_once("://")
+        .ok_or_else(|| "Pairing base URL must start with http:// or https://.".to_string())?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return Err("Pairing base URL must start with http:// or https://.".to_string());
+    }
+    let (authority, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    if path.contains('?') {
+        return Err("Pairing base URL must not contain a query string.".to_string());
+    }
+    let auth = parse_authority(authority)
+        .ok_or_else(|| "Pairing base URL has an invalid host.".to_string())?;
+    match classify_authority(&auth) {
+        Some(HostKind::Loopback) if scheme != "http" => {
+            Err("The local bridge only serves http:// on loopback.".to_string())
+        }
+        Some(_) => Ok(base.to_string()),
+        None => Err(
+            "Pairing links can only point at this PC's Halcyon bridge (loopback or its Tailscale address)."
+                .to_string(),
+        ),
+    }
+}
 
 struct SlotGuard {
     counter: Arc<AtomicUsize>,
@@ -136,15 +212,39 @@ struct BridgeContext {
     core: CoreServices,
     asset_resolver: Option<AssetResolverFn>,
     desktop_embedded: bool,
+    token: Arc<str>,
     active_workers: Arc<AtomicUsize>,
     active_sse: Arc<AtomicUsize>,
+}
+
+impl BridgeContext {
+    fn new(core: CoreServices, asset_resolver: Option<AssetResolverFn>, desktop_embedded: bool) -> Self {
+        Self {
+            core,
+            asset_resolver,
+            desktop_embedded,
+            token: bridge_token(),
+            active_workers: Arc::new(AtomicUsize::new(0)),
+            active_sse: Arc::new(AtomicUsize::new(0)),
+        }
+    }
 }
 
 #[derive(Debug)]
 struct HttpRequest {
     method: String,
     path: String,
+    /// Raw query string (without `?`); only `/api/events` reads it, for the SSE token.
+    query: String,
+    /// Lower-cased header names.
+    headers: HashMap<String, String>,
     body: Vec<u8>,
+}
+
+impl HttpRequest {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).map(String::as_str)
+    }
 }
 
 fn parse_http_request<R: Read>(reader: &mut BufReader<R>) -> Result<HttpRequest, String> {
@@ -165,11 +265,10 @@ fn parse_http_request<R: Read>(reader: &mut BufReader<R>) -> Result<HttpRequest,
     }
     let method = parts[0].to_uppercase();
     let raw_target = parts[1];
-    let path = raw_target
-        .split('?')
-        .next()
-        .unwrap_or(raw_target)
-        .to_string();
+    let (path, query) = match raw_target.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (raw_target.to_string(), String::new()),
+    };
 
     let mut headers: HashMap<String, String> = HashMap::new();
     let mut header_bytes = 0usize;
@@ -190,7 +289,11 @@ fn parse_http_request<R: Read>(reader: &mut BufReader<R>) -> Result<HttpRequest,
             break;
         }
         if let Some((k, v)) = trimmed.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            let name = k.trim().to_ascii_lowercase();
+            let previous = headers.insert(name.clone(), v.trim().to_string());
+            if previous.is_some() && SINGLETON_HEADERS.contains(&name.as_str()) {
+                return Err(format!("Duplicate {name} header"));
+            }
         }
     }
 
@@ -214,9 +317,328 @@ fn parse_http_request<R: Read>(reader: &mut BufReader<R>) -> Result<HttpRequest,
         }
     }
 
-    Ok(HttpRequest { method, path, body })
+    Ok(HttpRequest {
+        method,
+        path,
+        query,
+        headers,
+        body,
+    })
 }
 
+/* ===========================
+   REQUEST GATE (Host / Origin / auth / Content-Type)
+=========================== */
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostKind {
+    /// `127.0.0.1`, `localhost`, `[::1]` on the bridge port (or the Vite dev port in debug).
+    Loopback,
+    /// A Tailscale Serve front end: `*.ts.net`, or a Tailscale CGNAT IPv4 literal
+    /// (`100.64.0.0/10`, the `http_ip_url` the Remote Access card advertises).
+    Tailnet,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Authority {
+    /// Lower-cased host; IPv6 literals keep their brackets.
+    host: String,
+    port: Option<u16>,
+}
+
+/// Parse a strict `host[:port]` authority. Rejects userinfo, paths and any character
+/// outside the hostname/IP-literal alphabet, so a validated value is safe to reflect
+/// into a response header.
+fn parse_authority(raw: &str) -> Option<Authority> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let (host, port_str) = if let Some(rest) = raw.strip_prefix('[') {
+        let (inner, after) = rest.split_once(']')?;
+        if inner.is_empty() || !inner.bytes().all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.') {
+            return None;
+        }
+        let port = match after {
+            "" => None,
+            p => Some(p.strip_prefix(':')?),
+        };
+        (format!("[{}]", inner.to_ascii_lowercase()), port)
+    } else {
+        let (h, p) = match raw.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (raw, None),
+        };
+        let h = h.strip_suffix('.').unwrap_or(h);
+        if h.is_empty() || !h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.') {
+            return None;
+        }
+        (h.to_ascii_lowercase(), p)
+    };
+    let port = match port_str {
+        None => None,
+        Some(p) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => Some(p.parse::<u16>().ok()?),
+        Some(_) => return None,
+    };
+    Some(Authority { host, port })
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+}
+
+fn is_bridge_port(port: Option<u16>) -> bool {
+    port == Some(BRIDGE_PORT) || (port.is_some() && port == DEV_PROXY_PORT)
+}
+
+fn is_ts_net_host(host: &str) -> bool {
+    let Some(labels) = host.strip_suffix(".ts.net") else {
+        return false;
+    };
+    !labels.is_empty()
+        && labels.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+fn is_tailscale_cgnat_ipv4(host: &str) -> bool {
+    host.parse::<Ipv4Addr>()
+        .map(|ip| {
+            let o = ip.octets();
+            o[0] == 100 && (o[1] & 0b1100_0000) == 0b0100_0000
+        })
+        .unwrap_or(false)
+}
+
+fn classify_authority(auth: &Authority) -> Option<HostKind> {
+    if is_loopback_host(&auth.host) {
+        return is_bridge_port(auth.port).then_some(HostKind::Loopback);
+    }
+    if is_ts_net_host(&auth.host) || is_tailscale_cgnat_ipv4(&auth.host) {
+        return Some(HostKind::Tailnet);
+    }
+    None
+}
+
+/// Validate the `Host` header (DNS-rebinding defence): only loopback on the bridge port
+/// or a Tailscale Serve name/IP may address the bridge.
+fn trusted_host(raw: &str) -> Option<(Authority, HostKind)> {
+    let auth = parse_authority(raw)?;
+    let kind = classify_authority(&auth)?;
+    Some((auth, kind))
+}
+
+/// Validate an `Origin` header and return the exact value to reflect, if trusted.
+///
+/// Allowed: `http://{127.0.0.1,localhost,[::1]}:1422`, `http(s)://*.ts.net[:port]`, and
+/// `http(s)://<tailscale-ip>[:port]`. When the request itself arrived on a tailnet
+/// name/IP (Tailscale Serve preserved `Host`), the Origin host must also match it, so
+/// another tailnet's `*.ts.net` page cannot drive this bridge.
+fn trusted_origin(raw: &str, request_host: &(Authority, HostKind)) -> Option<String> {
+    let origin = raw.trim();
+    let (scheme, rest) = origin.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let auth = parse_authority(rest)?;
+    let kind = classify_authority(&auth)?;
+    let scheme_ok = match kind {
+        HostKind::Loopback => scheme == "http",
+        HostKind::Tailnet => scheme == "http" || scheme == "https",
+    };
+    if !scheme_ok {
+        return None;
+    }
+    let (req_auth, req_kind) = request_host;
+    if *req_kind == HostKind::Tailnet && auth.host != req_auth.host {
+        return None;
+    }
+    let port = auth.port.map(|p| format!(":{p}")).unwrap_or_default();
+    Some(format!("{scheme}://{}{port}", auth.host))
+}
+
+fn is_api_path(path: &str) -> bool {
+    path == "/api" || path.starts_with("/api/")
+}
+
+fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v)
+}
+
+/// The token a client presented: `Authorization: Bearer`, `X-Halcyon-Token`, or (only for
+/// the SSE stream, since `EventSource` cannot set headers) `?token=`.
+fn presented_token(req: &HttpRequest) -> Option<&str> {
+    if let Some(value) = req.header("authorization") {
+        if let Some((scheme, token)) = value.trim().split_once(' ') {
+            if scheme.eq_ignore_ascii_case("bearer") {
+                return Some(token.trim());
+            }
+        }
+    }
+    if let Some(value) = req.header("x-halcyon-token") {
+        return Some(value.trim());
+    }
+    if req.method == "GET" && req.path == SSE_PATH {
+        return query_param(&req.query, "token");
+    }
+    None
+}
+
+fn is_authorized(req: &HttpRequest, expected_token: &str) -> bool {
+    // An empty expected token (CSPRNG failure) must deny everything:
+    // constant_time_eq("", "") would otherwise succeed.
+    if expected_token.is_empty() {
+        return false;
+    }
+    presented_token(req)
+        .is_some_and(|t| security::constant_time_eq(t.as_bytes(), expected_token.as_bytes()))
+}
+
+fn is_json_content_type(value: Option<&str>) -> bool {
+    value
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GateDecision {
+    /// CORS preflight from a trusted (or absent) Origin.
+    Preflight,
+    /// Non-API route (static UI shell/assets); served without a token.
+    Public,
+    /// Authenticated `/api/*` request.
+    Api,
+    Reject {
+        status: &'static str,
+        error: &'static str,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Gate {
+    decision: GateDecision,
+    /// Exact trusted Origin to reflect in `Access-Control-Allow-Origin` (never `*`).
+    allow_origin: Option<String>,
+}
+
+const STATUS_UNAUTHORIZED: &str = "401 Unauthorized";
+
+/// Decide how to treat a request. Order: Host → Origin → OPTIONS → public routes →
+/// token auth → JSON Content-Type on `POST /api/*` (a `text/plain` cross-site "simple"
+/// request can never reach a command).
+fn gate_request(req: &HttpRequest, expected_token: &str) -> Gate {
+    let reject = |status, error, allow_origin| Gate {
+        decision: GateDecision::Reject { status, error },
+        allow_origin,
+    };
+
+    let Some(host) = req.header("host").and_then(trusted_host) else {
+        return reject("403 Forbidden", "Untrusted Host header", None);
+    };
+
+    let allow_origin = match req.header("origin") {
+        None => None,
+        Some(raw) => match trusted_origin(raw, &host) {
+            Some(origin) => Some(origin),
+            None => return reject("403 Forbidden", "Cross-origin request blocked", None),
+        },
+    };
+
+    if req.method == "OPTIONS" {
+        return Gate {
+            decision: GateDecision::Preflight,
+            allow_origin,
+        };
+    }
+
+    if !is_api_path(&req.path) {
+        return Gate {
+            decision: GateDecision::Public,
+            allow_origin,
+        };
+    }
+
+    if !is_authorized(req, expected_token) {
+        return reject(
+            STATUS_UNAUTHORIZED,
+            "Unauthorized: open Halcyon's pairing link or send the bridge token as `Authorization: Bearer <token>`.",
+            allow_origin,
+        );
+    }
+
+    if req.method == "POST" && !is_json_content_type(req.header("content-type")) {
+        return reject(
+            "415 Unsupported Media Type",
+            "Content-Type must be application/json",
+            allow_origin,
+        );
+    }
+
+    Gate {
+        decision: GateDecision::Api,
+        allow_origin,
+    }
+}
+
+/* ===========================
+   RESPONSE WRITERS
+=========================== */
+
+/// Build a response head. CORS is only ever an exact reflected origin; `Vary: Origin`
+/// keeps caches from replaying one origin's headers to another.
+fn response_head(
+    status: &str,
+    content_type: Option<&str>,
+    content_length: Option<usize>,
+    cache_control: &str,
+    allow_origin: Option<&str>,
+    extra: &[(&str, &str)],
+) -> String {
+    let mut head = format!("HTTP/1.1 {status}\r\n");
+    if let Some(ct) = content_type {
+        head.push_str(&format!("Content-Type: {ct}\r\n"));
+    }
+    if let Some(len) = content_length {
+        head.push_str(&format!("Content-Length: {len}\r\n"));
+    }
+    head.push_str(&format!("Cache-Control: {cache_control}\r\n"));
+    head.push_str("X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nVary: Origin\r\n");
+    if let Some(origin) = allow_origin {
+        head.push_str(&format!("Access-Control-Allow-Origin: {origin}\r\n"));
+    }
+    for (name, value) in extra {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head
+}
+
+fn preflight_head(allow_origin: Option<&str>) -> String {
+    let mut head = response_head(
+        "204 No Content",
+        None,
+        Some(0),
+        "no-store",
+        allow_origin,
+        &[
+            ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
+            (
+                "Access-Control-Allow-Headers",
+                "Content-Type, Authorization, X-Halcyon-Token",
+            ),
+            ("Access-Control-Max-Age", "600"),
+        ],
+    );
+    head.push_str("Connection: close\r\n\r\n");
+    head
+}
+
+#[allow(clippy::too_many_arguments)]
 fn write_bytes_response(
     stream: &mut TcpStream,
     status: &str,
@@ -224,16 +646,18 @@ fn write_bytes_response(
     cache_control: &str,
     body: &[u8],
     head_only: bool,
+    allow_origin: Option<&str>,
+    extra: &[(&str, &str)],
 ) {
-    let header = format!(
-        "HTTP/1.1 {status}\r\n\
-         Content-Type: {content_type}\r\n\
-         Content-Length: {}\r\n\
-         Cache-Control: {cache_control}\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Connection: close\r\n\r\n",
-        body.len()
+    let mut header = response_head(
+        status,
+        Some(content_type),
+        Some(body.len()),
+        cache_control,
+        allow_origin,
+        extra,
     );
+    header.push_str("Connection: close\r\n\r\n");
     let _ = stream.write_all(header.as_bytes());
     if !head_only && !body.is_empty() {
         let _ = stream.write_all(body);
@@ -242,7 +666,22 @@ fn write_bytes_response(
     let _ = stream.shutdown(Shutdown::Write);
 }
 
-fn write_json_response(stream: &mut TcpStream, status: &str, payload: &Value) {
+fn write_json_response(
+    stream: &mut TcpStream,
+    status: &str,
+    payload: &Value,
+    allow_origin: Option<&str>,
+) {
+    write_json_response_with(stream, status, payload, allow_origin, &[]);
+}
+
+fn write_json_response_with(
+    stream: &mut TcpStream,
+    status: &str,
+    payload: &Value,
+    allow_origin: Option<&str>,
+    extra: &[(&str, &str)],
+) {
     let body = payload.to_string();
     write_bytes_response(
         stream,
@@ -251,6 +690,8 @@ fn write_json_response(stream: &mut TcpStream, status: &str, payload: &Value) {
         "no-store",
         body.as_bytes(),
         false,
+        allow_origin,
+        extra,
     );
 }
 
@@ -319,6 +760,7 @@ fn serve_static_asset(
     req_path: &str,
     head_only: bool,
     asset_resolver: Option<&AssetResolverFn>,
+    allow_origin: Option<&str>,
 ) -> bool {
     let rel = req_path.trim_start_matches('/');
     if rel.contains("..") || rel.contains('\\') || rel.contains('\0') {
@@ -326,6 +768,7 @@ fn serve_static_asset(
             stream,
             "400 Bad Request",
             &json!({ "ok": false, "error": "Invalid path" }),
+            allow_origin,
         );
         return true;
     }
@@ -357,7 +800,16 @@ fn serve_static_asset(
                 if canon.starts_with(dist_root) {
                     if let Ok(bytes) = fs::read(&canon) {
                         let mime = mime_for_path(&canon);
-                        write_bytes_response(stream, "200 OK", mime, cache, &bytes, head_only);
+                        write_bytes_response(
+                            stream,
+                            "200 OK",
+                            mime,
+                            cache,
+                            &bytes,
+                            head_only,
+                            allow_origin,
+                            &[],
+                        );
                         return true;
                     }
                 }
@@ -385,7 +837,16 @@ fn serve_static_asset(
             } else {
                 mime_type.as_str()
             };
-            write_bytes_response(stream, "200 OK", mime, cache, &bytes, head_only);
+            write_bytes_response(
+                stream,
+                "200 OK",
+                mime,
+                cache,
+                &bytes,
+                head_only,
+                allow_origin,
+                &[],
+            );
             return true;
         }
     }
@@ -393,14 +854,17 @@ fn serve_static_asset(
     false
 }
 
-fn handle_sse_stream(mut stream: TcpStream, rx: EventSubscription) {
+fn handle_sse_stream(mut stream: TcpStream, rx: EventSubscription, allow_origin: Option<&str>) {
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-    let headers = "HTTP/1.1 200 OK\r\n\
-        Content-Type: text/event-stream; charset=utf-8\r\n\
-        Cache-Control: no-cache, no-transform\r\n\
-        Connection: keep-alive\r\n\
-        X-Accel-Buffering: no\r\n\r\n\
-        : connected\n\n";
+    let mut headers = response_head(
+        "200 OK",
+        Some("text/event-stream; charset=utf-8"),
+        None,
+        "no-cache, no-transform",
+        allow_origin,
+        &[("X-Accel-Buffering", "no")],
+    );
+    headers.push_str("Connection: keep-alive\r\n\r\n: connected\n\n");
 
     if stream.write_all(headers.as_bytes()).is_err() || stream.flush().is_err() {
         return;
@@ -511,22 +975,21 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         }
         "check_bot_updates" => val_json(check_bot_updates_sync()),
         "check_halcyon_update" => val_json(check_halcyon_update_sync()),
-        "install_halcyon_update" => to_json(install_halcyon_update_sync(Some(&ctx.core.events))),
+        "install_halcyon_update" => to_json(
+            install_halcyon_update_sync(Some(&ctx.core.events)).map(SelfUpdateOutcome::into_message),
+        ),
         "get_runner_status" => val_json(get_runner_status_sync(&ctx.core.runner)),
         "run_dailies" => {
             let game = req_str(&args, &["game"])?;
             let hide_bot_windows = ctx.core.ui_state.get().prefs.hide_bot_windows;
             to_json(start_run_internal(
                 ctx.core.events.clone(),
-                Arc::clone(&ctx.core.runner.active),
+                &ctx.core.runner,
                 game,
                 hide_bot_windows,
             ))
         }
-        "stop_dailies" => to_json(stop_dailies_internal(
-            &ctx.core.events,
-            &ctx.core.runner.active,
-        )),
+        "stop_dailies" => to_json(stop_dailies_internal(&ctx.core.runner)),
         "cleanup_processes" => to_json(cleanup_processes_sync()),
         "get_schedule" => val_json(get_schedule_sync()),
         "set_schedule" => {
@@ -781,6 +1244,16 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         "open_wuwa_geetest" => Err(
             "Kuro GeeTest verification requires the Halcyon desktop window.".to_string(),
         ),
+        "open_account_login" | "cancel_account_login" => Err(
+            "Account sign-in windows require the Halcyon desktop window.".to_string(),
+        ),
+        "handoff_to_installed_halcyon" => Err(
+            "Handing off to an installed copy requires the Halcyon desktop window.".to_string(),
+        ),
+        "uninstall_halcyon" => Err(
+            "Uninstalling Halcyon requires the Halcyon desktop window.".to_string(),
+        ),
+        "quit_app" => Err("Quitting Halcyon requires the Halcyon desktop window.".to_string()),
         "fetch_wuwa_profile" => {
             let force_refresh = args
                 .get("forceRefresh")
@@ -1021,7 +1494,7 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         }
         "import_halcyon_backup" => {
             let json_str = req_str(&args, &["jsonStr", "json_str"])?;
-            to_json(import_halcyon_backup_sync(json_str))
+            to_json(import_halcyon_backup_with_store(json_str, &ctx.core.ui_state))
         }
         "get_ui_state" => ctx.core.ui_state.get_json_value(),
         "save_ui_state" => {
@@ -1034,6 +1507,11 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
             let enabled = req_bool(&args, &["enabled"])?;
             to_json(set_tailscale_serve_sync(enabled))
         }
+        // Desktop-only: the pairing link embeds the bridge token, so the HTTP bridge must
+        // never hand it out, not even to an already-authenticated client.
+        "get_bridge_pairing_url" => Err(
+            "Copying the bridge pairing link requires the Halcyon desktop window.".to_string(),
+        ),
         "list_routines" => to_json(load_routines_sync()),
         "save_routine" => {
             let raw = args
@@ -1060,19 +1538,18 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
             let routine_id = req_str(&args, &["routineId", "routine_id"])?;
             to_json(start_routine_internal(
                 ctx.core.events.clone(),
-                &ctx.core.routines,
                 &ctx.core.runner,
                 ctx.core.ui_state.clone(),
                 routine_id,
             ))
         }
-        "stop_routine" => to_json(stop_routine_internal(&ctx.core.routines, &ctx.core.runner)),
-        "get_active_routine" => val_json(get_active_routine_sync(&ctx.core.routines)),
+        "stop_routine" => to_json(stop_routine_internal(&ctx.core.runner)),
+        "get_active_routine" => val_json(get_active_routine_sync(&ctx.core.runner)),
         "recover_interrupted_overrides" => {
             to_json(recover_interrupted_overrides_sync(&ctx.core.routines))
         }
-        "cancel_power_action" => to_json(cancel_power_action_internal(&ctx.core.routines)),
-        "execute_power_action_now" => to_json(execute_power_action_now_internal(&ctx.core.routines)),
+        "cancel_power_action" => to_json(cancel_power_action_internal(&ctx.core.runner)),
+        "execute_power_action_now" => to_json(execute_power_action_now_internal(&ctx.core.runner)),
         "set_discord_rpc" => {
             let enabled = req_bool(&args, &["enabled"])?;
             let client_id = opt_str(&args, &["clientId", "client_id"]);
@@ -1128,85 +1605,101 @@ fn handle_client(stream: TcpStream, ctx: BridgeContext) {
 
     let mut stream = stream;
 
-    if req.method == "OPTIONS" {
-        let resp = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let _ = stream.write_all(resp.as_bytes());
-        return;
-    }
+    let gate = gate_request(&req, &ctx.token);
+    let cors = gate.allow_origin.as_deref();
 
-    if req.method == "GET" && req.path == "/api/health" {
-        write_json_response(
-            &mut stream,
-            "200 OK",
-            &json!({
-                "ok": true,
-                "mode": if ctx.desktop_embedded { "desktop-embedded" } else { "headless-bridge" }
-            }),
-        );
-        return;
-    }
-
-    if req.method == "GET" && req.path == "/api/events" {
-        let Some(_sse_guard) = try_acquire_slot(&ctx.active_sse, MAX_SSE_CLIENTS) else {
-            write_json_response(
+    match gate.decision {
+        GateDecision::Reject { status, error } => {
+            let extra: &[(&str, &str)] = if status == STATUS_UNAUTHORIZED {
+                &[("WWW-Authenticate", "Bearer realm=\"Halcyon\"")]
+            } else {
+                &[]
+            };
+            write_json_response_with(
                 &mut stream,
-                "503 Service Unavailable",
-                &json!({ "ok": false, "error": "Too many concurrent SSE connections" }),
+                status,
+                &json!({ "ok": false, "error": error }),
+                cors,
+                extra,
             );
             return;
-        };
-        let rx = ctx.core.events.subscribe();
-        handle_sse_stream(stream, rx);
-        return;
-    }
-
-    if (req.method == "GET" || req.method == "HEAD") && !req.path.starts_with("/api/") {
-        if serve_static_asset(
-            &mut stream,
-            &req.path,
-            req.method == "HEAD",
-            ctx.asset_resolver.as_ref(),
-        ) {
+        }
+        GateDecision::Preflight => {
+            let _ = stream.write_all(preflight_head(cors).as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(Shutdown::Write);
             return;
         }
-    }
+        GateDecision::Public => {
+            if (req.method == "GET" || req.method == "HEAD")
+                && serve_static_asset(
+                    &mut stream,
+                    &req.path,
+                    req.method == "HEAD",
+                    ctx.asset_resolver.as_ref(),
+                    cors,
+                )
+            {
+                return;
+            }
+        }
+        GateDecision::Api => {
+            if req.method == "GET" && req.path == "/api/health" {
+                write_json_response(
+                    &mut stream,
+                    "200 OK",
+                    &json!({
+                        "ok": true,
+                        "mode": if ctx.desktop_embedded { "desktop-embedded" } else { "headless-bridge" }
+                    }),
+                    cors,
+                );
+                return;
+            }
 
-    if req.method == "POST" {
-        if let Some(cmd) = req.path.strip_prefix("/api/") {
-            let cmd = cmd.trim_matches('/');
-            let args: Value = if req.body.is_empty() {
-                json!({})
-            } else {
-                match serde_json::from_slice(&req.body) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        write_json_response(
-                            &mut stream,
-                            "400 Bad Request",
-                            &json!({ "ok": false, "error": format!("Invalid JSON body: {e}") }),
-                        );
-                        return;
-                    }
-                }
-            };
-
-            match dispatch_command(cmd, args, &ctx) {
-                Ok(data) => {
+            if req.method == "GET" && req.path == SSE_PATH {
+                let Some(_sse_guard) = try_acquire_slot(&ctx.active_sse, MAX_SSE_CLIENTS) else {
                     write_json_response(
                         &mut stream,
-                        "200 OK",
-                        &json!({ "ok": true, "data": data }),
+                        "503 Service Unavailable",
+                        &json!({ "ok": false, "error": "Too many concurrent SSE connections" }),
+                        cors,
                     );
-                }
-                Err(err) => {
-                    write_json_response(
-                        &mut stream,
-                        "200 OK",
-                        &json!({ "ok": false, "error": err }),
-                    );
+                    return;
+                };
+                let rx = ctx.core.events.subscribe();
+                handle_sse_stream(stream, rx, cors);
+                return;
+            }
+
+            if req.method == "POST" {
+                if let Some(cmd) = req.path.strip_prefix("/api/") {
+                    let cmd = cmd.trim_matches('/');
+                    let args: Value = if req.body.is_empty() {
+                        json!({})
+                    } else {
+                        match serde_json::from_slice(&req.body) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                write_json_response(
+                                    &mut stream,
+                                    "400 Bad Request",
+                                    &json!({ "ok": false, "error": format!("Invalid JSON body: {e}") }),
+                                    cors,
+                                );
+                                return;
+                            }
+                        }
+                    };
+
+                    let payload = match dispatch_command(cmd, args, &ctx) {
+                        Ok(data) => json!({ "ok": true, "data": data }),
+                        Err(err) => json!({ "ok": false, "error": err }),
+                    };
+                    write_json_response(&mut stream, "200 OK", &payload, cors);
+                    return;
                 }
             }
-            return;
         }
     }
 
@@ -1214,6 +1707,7 @@ fn handle_client(stream: TcpStream, ctx: BridgeContext) {
         &mut stream,
         "404 Not Found",
         &json!({ "ok": false, "error": format!("Not found: {} {}", req.method, req.path) }),
+        cors,
     );
 }
 
@@ -1228,6 +1722,7 @@ fn serve_loop(listener: TcpListener, ctx: BridgeContext) {
                 &mut stream,
                 "503 Service Unavailable",
                 &json!({ "ok": false, "error": "Halcyon bridge busy — try again shortly" }),
+                None,
             );
             continue;
         };
@@ -1239,22 +1734,47 @@ fn serve_loop(listener: TcpListener, ctx: BridgeContext) {
     }
 }
 
-/// Spawn the local loopback HTTP/SSE bridge alongside a desktop GUI app (Tauri or GPUI).
-/// If port 1422 is already bound (e.g. headless bridge already running), this is a silent no-op.
-pub fn spawn_for_app(core: CoreServices, asset_resolver: Option<AssetResolverFn>) {
-    thread::spawn(move || {
-        let Ok(listener) = TcpListener::bind(BRIDGE_ADDR) else {
-            return;
-        };
-        let ctx = BridgeContext {
-            core,
-            asset_resolver,
-            desktop_embedded: true,
-            active_workers: Arc::new(AtomicUsize::new(0)),
-            active_sse: Arc::new(AtomicUsize::new(0)),
-        };
-        serve_loop(listener, ctx);
+/// Desktop-shell context kept until remote access needs the bridge.
+struct DesktopBridge {
+    core: CoreServices,
+    asset_resolver: Option<AssetResolverFn>,
+    running: Mutex<bool>,
+}
+
+/// Register the desktop GUI's services so the embedded bridge can be started on demand.
+/// Does not open a socket; see [`ensure_desktop_bridge_running`].
+pub fn register_desktop_bridge(core: CoreServices, asset_resolver: Option<AssetResolverFn>) {
+    let _ = DESKTOP_BRIDGE.set(DesktopBridge {
+        core,
+        asset_resolver,
+        running: Mutex::new(false),
     });
+}
+
+/// Idempotently start the desktop-embedded loopback bridge (used when Tailscale remote
+/// access is, or becomes, enabled). Returns `true` once this process is serving
+/// [`BRIDGE_ADDR`]. Returns `false` if the desktop context was never registered or the
+/// port is held by another process (e.g. a `--headless-bridge` instance, which then keeps
+/// serving remote clients itself).
+pub fn ensure_desktop_bridge_running() -> bool {
+    let Some(bridge) = DESKTOP_BRIDGE.get() else {
+        return false;
+    };
+    let mut running = bridge.running.lock().unwrap_or_else(|e| e.into_inner());
+    if *running {
+        return true;
+    }
+    let listener = match TcpListener::bind(BRIDGE_ADDR) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("[Halcyon Bridge] Desktop bridge could not bind {BRIDGE_ADDR}: {e}");
+            return false;
+        }
+    };
+    let ctx = BridgeContext::new(bridge.core.clone(), bridge.asset_resolver.clone(), true);
+    thread::spawn(move || serve_loop(listener, ctx));
+    *running = true;
+    true
 }
 
 /// Run the standalone headless HTTP/SSE bridge without initializing any GUI.
@@ -1269,13 +1789,19 @@ pub fn run_headless_server(core: CoreServices) {
     };
 
     println!("[Halcyon Bridge] Listening on http://{BRIDGE_ADDR} (loopback-only)");
-    let ctx = BridgeContext {
-        core,
-        asset_resolver: None,
-        desktop_embedded: false,
-        active_workers: Arc::new(AtomicUsize::new(0)),
-        active_sse: Arc::new(AtomicUsize::new(0)),
-    };
+    match pairing_url(&format!("http://{BRIDGE_ADDR}")) {
+        Some(url) => {
+            println!("[Halcyon Bridge] Pair a browser with: {url}");
+            println!(
+                "[Halcyon Bridge] API clients: send `Authorization: Bearer <token>` (token file: {})",
+                security::bridge_token_path().display()
+            );
+        }
+        None => eprintln!(
+            "[Halcyon Bridge] No bridge token is available; every /api request will be refused."
+        ),
+    }
+    let ctx = BridgeContext::new(core, None, false);
     serve_loop(listener, ctx);
 }
 
@@ -1291,12 +1817,355 @@ mod tests {
         let req = parse_http_request(&mut reader).expect("valid HTTP request");
         assert_eq!(req.method, "POST");
         assert_eq!(req.path, "/api/run_dailies");
+        assert_eq!(req.query, "x=1");
+        assert_eq!(req.header("host"), Some("127.0.0.1:1422"));
         assert_eq!(req.body, br#"{"game":"All"}"#);
+    }
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn parse(raw: &str) -> HttpRequest {
+        let mut reader = BufReader::new(Cursor::new(raw.as_bytes().to_vec()));
+        parse_http_request(&mut reader).expect("valid HTTP request")
+    }
+
+    fn post(path: &str, extra_headers: &str) -> HttpRequest {
+        let body = "{}";
+        parse(&format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:1422\r\n{extra_headers}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        ))
+    }
+
+    fn get(target: &str, host: &str, extra_headers: &str) -> HttpRequest {
+        parse(&format!("GET {target} HTTP/1.1\r\nHost: {host}\r\n{extra_headers}\r\n"))
+    }
+
+    fn status_of(gate: &Gate) -> Option<&'static str> {
+        match gate.decision {
+            GateDecision::Reject { status, .. } => Some(status),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn api_without_token_is_401() {
+        let req = post("/api/get_runner_status", "Content-Type: application/json\r\n");
+        assert_eq!(status_of(&gate_request(&req, TOKEN)), Some("401 Unauthorized"));
+
+        let wrong = post(
+            "/api/get_runner_status",
+            &format!("Content-Type: application/json\r\nAuthorization: Bearer {}\r\n", &TOKEN[1..]),
+        );
+        assert_eq!(status_of(&gate_request(&wrong, TOKEN)), Some("401 Unauthorized"));
+
+        let health = get("/api/health", "127.0.0.1:1422", "");
+        assert_eq!(status_of(&gate_request(&health, TOKEN)), Some("401 Unauthorized"));
+    }
+
+    #[test]
+    fn api_with_bearer_or_header_token_is_allowed() {
+        let bearer = post(
+            "/api/get_runner_status",
+            &format!("Content-Type: application/json; charset=utf-8\r\nAuthorization: Bearer {TOKEN}\r\n"),
+        );
+        assert_eq!(gate_request(&bearer, TOKEN).decision, GateDecision::Api);
+
+        let custom = post(
+            "/api/get_runner_status",
+            &format!("Content-Type: Application/JSON\r\nX-Halcyon-Token: {TOKEN}\r\n"),
+        );
+        assert_eq!(gate_request(&custom, TOKEN).decision, GateDecision::Api);
+    }
+
+    #[test]
+    fn query_token_only_unlocks_the_sse_stream() {
+        let sse = get(&format!("/api/events?token={TOKEN}"), "127.0.0.1:1422", "");
+        assert_eq!(gate_request(&sse, TOKEN).decision, GateDecision::Api);
+
+        let post_with_query = post(
+            &format!("/api/stop_dailies?token={TOKEN}"),
+            "Content-Type: application/json\r\n",
+        );
+        assert_eq!(
+            status_of(&gate_request(&post_with_query, TOKEN)),
+            Some("401 Unauthorized")
+        );
+    }
+
+    #[test]
+    fn empty_expected_token_denies_everything() {
+        let req = post("/api/get_runner_status", "Content-Type: application/json\r\nAuthorization: Bearer \r\n");
+        assert_eq!(status_of(&gate_request(&req, "")), Some("401 Unauthorized"));
+        let req = get("/api/events?token=", "127.0.0.1:1422", "");
+        assert_eq!(status_of(&gate_request(&req, "")), Some("401 Unauthorized"));
+    }
+
+    #[test]
+    fn non_json_content_type_is_415() {
+        let auth = format!("Authorization: Bearer {TOKEN}\r\n");
+        for ct in ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", "application/jsonp"] {
+            let req = post("/api/stop_dailies", &format!("{auth}Content-Type: {ct}\r\n"));
+            assert_eq!(
+                status_of(&gate_request(&req, TOKEN)),
+                Some("415 Unsupported Media Type"),
+                "content type {ct}"
+            );
+        }
+        let missing = post("/api/stop_dailies", &auth);
+        assert_eq!(status_of(&gate_request(&missing, TOKEN)), Some("415 Unsupported Media Type"));
+    }
+
+    #[test]
+    fn untrusted_origin_is_403() {
+        let auth = format!("Authorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\n");
+        for origin in [
+            "https://evil.example",
+            "null",
+            "http://127.0.0.1:1423",
+            "https://127.0.0.1:1422",
+            "http://localhost.evil.example:1422",
+            "https://evil-ts.net",
+            "https://ts.net",
+            "https://machine.ts.net.evil.example",
+            "http://127.0.0.1:1422/path",
+        ] {
+            let req = post("/api/get_runner_status", &format!("{auth}Origin: {origin}\r\n"));
+            assert_eq!(
+                status_of(&gate_request(&req, TOKEN)),
+                Some("403 Forbidden"),
+                "origin {origin}"
+            );
+        }
+        // Untrusted Origin is refused even for the public UI shell.
+        let page = get("/", "127.0.0.1:1422", "Origin: https://evil.example\r\n");
+        assert_eq!(status_of(&gate_request(&page, TOKEN)), Some("403 Forbidden"));
+    }
+
+    #[test]
+    fn untrusted_host_is_403_dns_rebinding_defence() {
+        for host in [
+            "evil.example:1422",
+            "127.0.0.1:8080",
+            "localhost",
+            "machine.ts.net.evil.example",
+            "100.128.0.1",
+            "10.0.0.5:1422",
+        ] {
+            let req = get("/", host, "");
+            assert_eq!(status_of(&gate_request(&req, TOKEN)), Some("403 Forbidden"), "host {host}");
+        }
+        let missing = parse("GET / HTTP/1.1\r\n\r\n");
+        assert_eq!(status_of(&gate_request(&missing, TOKEN)), Some("403 Forbidden"));
+    }
+
+    #[test]
+    fn duplicate_security_headers_are_rejected() {
+        let mut reader = BufReader::new(Cursor::new(
+            b"GET / HTTP/1.1\r\nHost: 127.0.0.1:1422\r\nHost: evil.example\r\n\r\n".to_vec(),
+        ));
+        assert!(parse_http_request(&mut reader).is_err());
+    }
+
+    #[test]
+    fn trusted_hosts_and_origins_are_reflected_exactly() {
+        let auth = format!("Authorization: Bearer {TOKEN}\r\n");
+        for host in ["127.0.0.1:1422", "localhost:1422", "[::1]:1422", "alighieri.tail392a31.ts.net", "100.101.102.103"] {
+            let req = get("/api/events", host, &auth);
+            assert_eq!(gate_request(&req, TOKEN).decision, GateDecision::Api, "host {host}");
+        }
+
+        let local = get("/", "127.0.0.1:1422", "Origin: http://127.0.0.1:1422\r\n");
+        let gate = gate_request(&local, TOKEN);
+        assert_eq!(gate.decision, GateDecision::Public);
+        assert_eq!(gate.allow_origin.as_deref(), Some("http://127.0.0.1:1422"));
+
+        let remote = get(
+            "/api/events",
+            "alighieri.tail392a31.ts.net",
+            &format!("{auth}Origin: https://alighieri.tail392a31.ts.net\r\n"),
+        );
+        let gate = gate_request(&remote, TOKEN);
+        assert_eq!(gate.decision, GateDecision::Api);
+        assert_eq!(gate.allow_origin.as_deref(), Some("https://alighieri.tail392a31.ts.net"));
+
+        // Tailscale Serve that rewrites Host to loopback still accepts the tailnet Origin.
+        let proxied = get(
+            "/api/events",
+            "127.0.0.1:1422",
+            &format!("{auth}Origin: https://alighieri.tail392a31.ts.net\r\n"),
+        );
+        assert_eq!(gate_request(&proxied, TOKEN).decision, GateDecision::Api);
+
+        // Another tailnet's *.ts.net page cannot drive this bridge through its own name.
+        let foreign = get(
+            "/api/events",
+            "alighieri.tail392a31.ts.net",
+            &format!("{auth}Origin: https://attacker.tail999.ts.net\r\n"),
+        );
+        assert_eq!(status_of(&gate_request(&foreign, TOKEN)), Some("403 Forbidden"));
+    }
+
+    #[test]
+    fn preflight_reflects_only_trusted_origin_and_lists_auth_headers() {
+        let req = parse(
+            "OPTIONS /api/run_dailies HTTP/1.1\r\nHost: 127.0.0.1:1422\r\nOrigin: http://localhost:1422\r\n\r\n",
+        );
+        let gate = gate_request(&req, TOKEN);
+        assert_eq!(gate.decision, GateDecision::Preflight);
+        let head = preflight_head(gate.allow_origin.as_deref());
+        assert!(head.contains("Access-Control-Allow-Origin: http://localhost:1422\r\n"));
+        assert!(head.contains("Access-Control-Allow-Headers: Content-Type, Authorization, X-Halcyon-Token\r\n"));
+        assert!(head.contains("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"));
+        assert!(head.starts_with("HTTP/1.1 204 No Content\r\n"));
+
+        let evil = parse(
+            "OPTIONS /api/run_dailies HTTP/1.1\r\nHost: 127.0.0.1:1422\r\nOrigin: https://evil.example\r\n\r\n",
+        );
+        assert_eq!(status_of(&gate_request(&evil, TOKEN)), Some("403 Forbidden"));
+    }
+
+    #[test]
+    fn no_response_ever_uses_wildcard_cors() {
+        let heads = [
+            response_head("200 OK", Some("application/json"), Some(2), "no-store", None, &[]),
+            response_head("200 OK", Some("text/html"), Some(2), "no-cache", Some("http://127.0.0.1:1422"), &[]),
+            preflight_head(None),
+            preflight_head(Some("https://machine.ts.net")),
+        ];
+        for head in heads {
+            assert!(!head.contains("Access-Control-Allow-Origin: *"), "{head}");
+            assert!(head.contains("Vary: Origin\r\n"));
+        }
+        assert!(!preflight_head(None).contains("Access-Control-Allow-Origin"));
+    }
+
+    #[test]
+    fn static_ui_needs_no_token() {
+        let req = get("/assets/index-abc.js", "127.0.0.1:1422", "");
+        assert_eq!(gate_request(&req, TOKEN).decision, GateDecision::Public);
+    }
+
+    #[test]
+    fn bridge_addr_matches_bridge_port() {
+        assert!(BRIDGE_ADDR.ends_with(&format!(":{BRIDGE_PORT}")));
     }
 
     #[test]
     fn formats_sse_frame_correctly() {
         let frame = format_sse_frame("runner:log", r#"{"line":"ok"}"#);
         assert_eq!(frame, "event: runner:log\ndata: {\"line\":\"ok\"}\n\n");
+    }
+
+    /// In-memory services, a throwaway ui-state file and the test `TOKEN` — never
+    /// `CoreServices::init()` (crash recovery) or the real token under `%APPDATA%`.
+    fn test_context(tag: &str) -> (BridgeContext, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("halcyon_bridge_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let core = CoreServices {
+            runner: Arc::new(crate::runner::RunnerState::default()),
+            routines: Arc::new(crate::routines::RoutineState::default()),
+            discord_rpc: Arc::new(crate::discord_rpc::DiscordRpcState::default()),
+            game_tracker: Arc::new(crate::game_tracker::GameTrackerState::default()),
+            events: crate::events::EventSink::new(),
+            ui_state: crate::ui_state::UiStateStore::open(dir.join("ui_state.json")),
+        };
+        let ctx = BridgeContext {
+            core,
+            asset_resolver: None,
+            desktop_embedded: true,
+            token: Arc::from(TOKEN),
+            active_workers: Arc::new(AtomicUsize::new(0)),
+            active_sse: Arc::new(AtomicUsize::new(0)),
+        };
+        (ctx, dir)
+    }
+
+    /// One real HTTP exchange through `handle_client` on an ephemeral loopback socket;
+    /// returns the parsed JSON body.
+    fn http_roundtrip(ctx: BridgeContext, request: &str) -> (String, Value) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle_client(stream, ctx);
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        client.write_all(request.as_bytes()).unwrap();
+        let mut raw = String::new();
+        client.read_to_string(&mut raw).unwrap();
+        server.join().unwrap();
+        let body = raw.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+        let json = serde_json::from_str(body).unwrap_or_else(|e| panic!("non-JSON body ({e}): {raw}"));
+        (raw, json)
+    }
+
+    #[test]
+    fn bridge_never_hands_out_the_pairing_link_even_to_an_authenticated_client() {
+        let (ctx, dir) = test_context("pairing");
+        let post_api = |cmd: &str| {
+            format!(
+                "POST /api/{cmd} HTTP/1.1\r\nHost: 127.0.0.1:1422\r\nAuthorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+            )
+        };
+
+        // Control: the same request with the same bearer token reaches a harmless command.
+        let (_, ok) = http_roundtrip(ctx.clone(), &post_api("set_minimize_to_tray"));
+        assert_eq!(ok["ok"], json!(true), "{ok}");
+
+        let (raw, resp) = http_roundtrip(ctx.clone(), &post_api("get_bridge_pairing_url"));
+        assert!(raw.starts_with("HTTP/1.1 200 OK\r\n"), "{raw}");
+        assert_eq!(resp["ok"], json!(false), "{resp}");
+        assert!(resp.get("data").is_none(), "{resp}");
+        assert!(resp["error"].as_str().is_some_and(|e| e.contains("desktop window")), "{resp}");
+        assert!(!raw.contains("#token="), "{raw}");
+        assert!(!raw.contains(TOKEN), "{raw}");
+
+        // Also with arguments, and straight through the dispatcher.
+        let with_base = json!({ "baseUrl": "http://127.0.0.1:1422" });
+        assert!(dispatch_command("get_bridge_pairing_url", with_base, &ctx).is_err());
+
+        drop(ctx);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pairing_base_url_accepts_only_this_bridges_own_addresses() {
+        for ok in [
+            "http://127.0.0.1:1422",
+            "http://localhost:1422/",
+            "  http://[::1]:1422  ",
+            "https://alighieri.tail392a31.ts.net",
+            "HTTPS://alighieri.tail392a31.ts.net/",
+            "http://100.101.102.103",
+            "http://100.101.102.103:1422/halcyon",
+        ] {
+            assert_eq!(validate_pairing_base_url(ok).as_deref(), Ok(ok.trim()), "{ok:?}");
+        }
+        for bad in [
+            "",
+            "127.0.0.1:1422",
+            "ftp://127.0.0.1:1422",
+            "javascript://127.0.0.1:1422",
+            "https://127.0.0.1:1422",
+            "http://127.0.0.1:8080",
+            "http://127.0.0.1",
+            "https://evil.example",
+            "https://alighieri.tail392a31.ts.net.evil.example",
+            "https://user@alighieri.tail392a31.ts.net",
+            "http://100.128.0.1",
+            "http://10.0.0.5:1422",
+            "http://127.0.0.1:1422/#token=x",
+            "http://127.0.0.1:1422#x",
+            "http://127.0.0.1:1422/?next=https://evil.example",
+            "http://127.0.0.1:1422/a b",
+            "http://127.0.0.1:1422/\u{0}",
+            "http://127.0.0.1:1422/a\nb",
+            "http://",
+        ] {
+            assert!(validate_pairing_base_url(bad).is_err(), "accepted {bad:?}");
+        }
     }
 }

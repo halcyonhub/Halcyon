@@ -288,21 +288,29 @@ fn now_unix_secs() -> u64 {
 }
 
 /// Accept either a raw UID ("101498467") or an Eremora profile URL ("https://eremora.com/u/101498467").
+/// Accepted Morimens UID length, for raw digits and `/u/<uid>` profile links alike.
+const MORIMENS_UID_LEN: std::ops::RangeInclusive<usize> = 5..=16;
+
 pub fn extract_morimens_uid(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("Enter your Morimens UID or paste an eremora.com/u/<uid> link.".to_string());
     }
-    // Check for /u/<digits> first
+    // A profile link: the UID is exactly the digit run after `/u/`. Never fall back to
+    // gathering digits from the rest of the URL (host, query), which would stitch a bogus UID.
     if let Some(pos) = trimmed.find("/u/") {
         let after = &trimmed[pos + 3..];
         let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if digits.len() >= 5 {
-            return Ok(digits);
+        if !MORIMENS_UID_LEN.contains(&digits.len()) {
+            return Err(
+                "Invalid Morimens profile link: the UID after /u/ must be 5–16 digits (e.g. eremora.com/u/101498467)."
+                    .to_string(),
+            );
         }
+        return Ok(digits);
     }
     let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() < 5 || digits.len() > 16 {
+    if !MORIMENS_UID_LEN.contains(&digits.len()) {
         return Err(
             "Invalid Morimens UID. Enter your numeric in-game UID (e.g. 101498467) or an eremora.com profile URL."
                 .to_string(),
@@ -1154,6 +1162,14 @@ mod tests {
             "101498467"
         );
         assert!(extract_morimens_uid("abc").is_err());
+        // The `/u/` branch has the same 5..=16 bound and never stitches digits from
+        // elsewhere in the link.
+        assert!(extract_morimens_uid(&format!("https://eremora.com/u/{}", "1".repeat(17))).is_err());
+        assert!(extract_morimens_uid("https://eremora.com/u/12?ref=345678").is_err());
+        assert_eq!(
+            extract_morimens_uid(&format!("eremora.com/u/{}", "9".repeat(16))).unwrap(),
+            "9".repeat(16)
+        );
     }
 
     #[test]

@@ -144,10 +144,10 @@ pub fn get_runner_status(core: State<'_, CoreServices>) -> Option<ActiveRun> {
 #[tauri::command]
 pub async fn run_dailies(core: State<'_, CoreServices>, game: String) -> Result<ActiveRun, String> {
     let events = core.events.clone();
-    let active = Arc::clone(&core.runner.active);
+    let runner_state = Arc::clone(&core.runner);
     let hide_bot_windows = core.ui_state.get().prefs.hide_bot_windows;
     tauri::async_runtime::spawn_blocking(move || {
-        runner::start_run_internal(events, active, game, hide_bot_windows)
+        runner::start_run_internal(events, &runner_state, game, hide_bot_windows)
     })
     .await
     .map_err(|e| format!("Task failed: {e}"))?
@@ -155,9 +155,8 @@ pub async fn run_dailies(core: State<'_, CoreServices>, game: String) -> Result<
 
 #[tauri::command]
 pub async fn stop_dailies(core: State<'_, CoreServices>) -> Result<(), String> {
-    let events = core.events.clone();
-    let active = Arc::clone(&core.runner.active);
-    tauri::async_runtime::spawn_blocking(move || runner::stop_dailies_internal(&events, &active))
+    let runner_state = Arc::clone(&core.runner);
+    tauri::async_runtime::spawn_blocking(move || runner::stop_dailies_internal(&runner_state))
         .await
         .map_err(|e| format!("Task failed: {e}"))?
 }
@@ -204,20 +203,25 @@ pub async fn install_halcyon_update(
     core: State<'_, CoreServices>,
 ) -> Result<String, String> {
     let sink = core.events.clone();
-    let msg = tauri::async_runtime::spawn_blocking(move || {
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
         runner::install_halcyon_update_sync(Some(&sink))
     })
     .await
     .map_err(|e| format!("Task failed: {e}"))??;
 
-    // Allow the IPC response and toast to settle before exiting so NSIS can cleanly replace halcyon.exe.
-    let app_handle = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(750));
-        app_handle.exit(0);
-    });
+    // Only a launched installer is waiting on this process; a cancelled update keeps
+    // Halcyon running.
+    if outcome.requires_exit() {
+        // Allow the IPC response and toast to settle before exiting so NSIS can cleanly
+        // replace halcyon.exe.
+        let app_handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(750));
+            app_handle.exit(0);
+        });
+    }
 
-    Ok(msg)
+    Ok(outcome.into_message())
 }
 
 /* ===========================
@@ -733,9 +737,15 @@ pub async fn export_halcyon_backup_to_file(
 }
 
 #[tauri::command]
-pub async fn import_halcyon_backup(json_str: String) -> Result<String, String> {
+pub async fn import_halcyon_backup(
+    core: State<'_, CoreServices>,
+    json_str: String,
+) -> Result<String, String> {
+    // Import through the live store so the in-memory UI state is replaced too; otherwise
+    // the next flush (or app exit) would write the pre-import state back over the backup.
+    let store = core.ui_state.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        setup_manager::import_halcyon_backup_sync(json_str)
+        setup_manager::import_halcyon_backup_with_store(json_str, &store)
     })
     .await
     .map_err(|e| format!("Task failed: {e}"))?
@@ -783,9 +793,46 @@ pub async fn get_remote_access_status() -> RemoteAccessStatus {
 
 #[tauri::command]
 pub async fn set_tailscale_serve(enabled: bool) -> Result<RemoteAccessStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || ui_state::set_tailscale_serve_sync(enabled))
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        // Serve proxies to the loopback bridge, which the desktop shell only opens on
+        // demand: start it first so remote clients work immediately and the returned
+        // status reports it as running.
+        if enabled {
+            crate::web_bridge::ensure_desktop_bridge_running();
+        }
+        ui_state::set_tailscale_serve_sync(enabled)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+/// The browser pairing link (`<base>/#token=<bridge token>`). Desktop-window only: the
+/// HTTP bridge refuses this command so the token is never served over the network.
+///
+/// `base_url`, when given, must be one of this bridge's own addresses (see
+/// [`crate::web_bridge::validate_pairing_base_url`]); otherwise the best remote address is
+/// used: Tailscale HTTPS, then the Tailscale IP, then the loopback bridge.
+#[tauri::command]
+pub async fn get_bridge_pairing_url(base_url: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = match base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(custom) => crate::web_bridge::validate_pairing_base_url(custom)?,
+            None => {
+                let status = ui_state::query_remote_access_sync();
+                status
+                    .https_url
+                    .or(status.http_ip_url)
+                    .unwrap_or(status.bridge_url)
+            }
+        };
+        // The desktop shell opens the loopback bridge on demand; make sure a copied link
+        // has something listening behind it.
+        crate::web_bridge::ensure_desktop_bridge_running();
+        crate::web_bridge::pairing_url(&base)
+            .ok_or_else(|| "Bridge pairing token is unavailable.".to_string())
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 /* ===========================
@@ -840,17 +887,10 @@ pub async fn run_routine(
     routine_id: String,
 ) -> Result<ActiveRoutineRun, String> {
     let events = core.events.clone();
-    let routines_state = Arc::clone(&core.routines);
     let runner_state = Arc::clone(&core.runner);
     let ui_state = core.ui_state.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        routines::start_routine_internal(
-            events,
-            &routines_state,
-            &runner_state,
-            ui_state,
-            routine_id,
-        )
+        routines::start_routine_internal(events, &runner_state, ui_state, routine_id)
     })
     .await
     .map_err(|e| format!("Task failed: {e}"))?
@@ -858,18 +898,15 @@ pub async fn run_routine(
 
 #[tauri::command]
 pub async fn stop_routine(core: State<'_, CoreServices>) -> Result<(), String> {
-    let routines_state = Arc::clone(&core.routines);
     let runner_state = Arc::clone(&core.runner);
-    tauri::async_runtime::spawn_blocking(move || {
-        routines::stop_routine_internal(&routines_state, &runner_state)
-    })
+    tauri::async_runtime::spawn_blocking(move || routines::stop_routine_internal(&runner_state))
     .await
     .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]
 pub fn get_active_routine(core: State<'_, CoreServices>) -> Option<ActiveRoutineRun> {
-    routines::get_active_routine_sync(&core.routines)
+    routines::get_active_routine_sync(&core.runner)
 }
 
 #[tauri::command]
@@ -886,12 +923,12 @@ pub async fn recover_interrupted_overrides(
 
 #[tauri::command]
 pub fn cancel_power_action(core: State<'_, CoreServices>) -> Result<(), String> {
-    routines::cancel_power_action_internal(&core.routines)
+    routines::cancel_power_action_internal(&core.runner)
 }
 
 #[tauri::command]
 pub fn execute_power_action_now(core: State<'_, CoreServices>) -> Result<(), String> {
-    routines::execute_power_action_now_internal(&core.routines)
+    routines::execute_power_action_now_internal(&core.runner)
 }
 
 /* ===========================

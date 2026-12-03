@@ -145,6 +145,18 @@ impl LoginProvider {
 })();"#,
             Self::Skport => r#"(function(){
   var storageTimer = null;
+  // Only SKPort / Gryphline pages may exchange the account token with each other.
+  var TRUSTED_TOKEN_ORIGIN = /^https:\/\/([a-z0-9-]+\.)*(skport|gryphline)\.com$/i;
+  function trustedTopOrigins() {
+    try {
+      var ancestors = window.location.ancestorOrigins;
+      if (ancestors && ancestors.length) {
+        var topOrigin = ancestors[ancestors.length - 1];
+        return TRUSTED_TOKEN_ORIGIN.test(topOrigin) ? [topOrigin] : [];
+      }
+    } catch (_) {}
+    return ['https://www.skport.com', 'https://skport.com'];
+  }
   function toHex(str) {
     var out = '';
     for (var i = 0; i < str.length; i++) {
@@ -167,11 +179,13 @@ impl LoginProvider {
     try {
       document.cookie = '__halcyon_skport_token=' + hex + '; path=/; max-age=300; SameSite=Lax';
     } catch (_) {}
-    try {
-      if (window.top && window.top !== window) {
-        window.top.postMessage({ __halcyonSkportToken: tok }, '*');
+    if (window.top && window.top !== window) {
+      // Explicit targetOrigin: the browser drops the message unless the top page is SKPort.
+      var targets = trustedTopOrigins();
+      for (var t = 0; t < targets.length; t++) {
+        try { window.top.postMessage({ __halcyonSkportToken: tok }, targets[t]); } catch (_) {}
       }
-    } catch (_) {}
+    }
   }
   function isAuthTokenUrl(url) {
     return typeof url === 'string'
@@ -205,7 +219,8 @@ impl LoginProvider {
   // Receive token forwarded from any Gryphline auth iframe
   if (window === window.top) {
     window.addEventListener('message', function(ev) {
-      if (ev && ev.data && typeof ev.data.__halcyonSkportToken === 'string') {
+      if (!ev || typeof ev.origin !== 'string' || !TRUSTED_TOKEN_ORIGIN.test(ev.origin)) return;
+      if (ev.data && typeof ev.data.__halcyonSkportToken === 'string') {
         publishToken(ev.data.__halcyonSkportToken);
       }
     });
@@ -358,8 +373,10 @@ fn extract_skport_bridge_token(cookies: &BTreeMap<String, String>) -> Option<Str
 /// Extract a clean `k=v; k2=v2` cookie string from almost anything a user might paste:
 /// - raw cookie string (`ltuid_v2=...; ltoken_v2=...`)
 /// - `Cookie: ...` header line
-/// - full DevTools "Request Headers" multi-line block
-/// - `Copy as cURL` (`-H 'cookie: ...'`, `-b '...'`, `--cookie '...'`)
+/// - full DevTools "Request Headers" multi-line block, raw (`cookie: ...`) or the default
+///   view's two-line form (`cookie` on one line, its value on the next)
+/// - `Copy as cURL` (bash) and `Copy as cURL (cmd)` (`-H 'cookie: ...'`, `-b '...'`,
+///   `--cookie '...'`; `^"…^"` caret quoting and `^` continuations on Windows)
 /// - `Copy as fetch` (`"cookie": "..."`)
 pub fn extract_cookie_header(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -376,8 +393,8 @@ pub fn extract_cookie_header(raw: &str) -> String {
 
     // 2. Check for multi-line Request Headers or JSON/fetch snippet
     if trimmed.contains('\n') || trimmed.contains('\r') {
-        for line in trimmed.lines() {
-            let l = line.trim();
+        let lines: Vec<&str> = trimmed.lines().map(str::trim).collect();
+        for (i, l) in lines.iter().enumerate() {
             if let Some(rest) = strip_cookie_header_prefix(l) {
                 let cleaned = clean_cookie_value(rest);
                 if !cleaned.is_empty() {
@@ -389,6 +406,15 @@ pub fn extract_cookie_header(raw: &str) -> String {
                 let cleaned = clean_cookie_value(&rest);
                 if !cleaned.is_empty() {
                     return cleaned;
+                }
+            }
+            // DevTools' default (non-raw) header view copies the name and value on
+            // consecutive lines: `cookie` / `ltuid_v2=1; ltoken_v2=2`.
+            if is_bare_cookie_name(l) {
+                if let Some(value) = lines[i + 1..].iter().find(|v| !v.is_empty()) {
+                    if looks_like_cookie_pairs(value) {
+                        return clean_cookie_value(value);
+                    }
                 }
             }
         }
@@ -424,89 +450,289 @@ fn extract_json_cookie_line(line: &str) -> Option<String> {
     }
 }
 
+/// A bare `cookie` / `cookie:` line: the name half of DevTools' two-line header copy.
+fn is_bare_cookie_name(line: &str) -> bool {
+    let name = line.strip_suffix(':').unwrap_or(line).trim_end();
+    name.eq_ignore_ascii_case("cookie")
+}
+
+/// `k=v[; k2=v2]`: contains `=`, and no `name:` header prefix comes before it.
+fn looks_like_cookie_pairs(value: &str) -> bool {
+    match (value.find('='), value.find(':')) {
+        (Some(eq), Some(colon)) => eq < colon,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
 fn extract_from_curl(input: &str) -> Option<String> {
-    // Collapse bash/cmd line continuations (`\` + newline or `^` + newline)
-    let normalized = input
-        .replace("\\\r\n", " ")
-        .replace("\\\n", " ")
-        .replace("^\r\n", " ")
-        .replace("^\n", " ");
+    let words = if is_cmd_style_curl(input) {
+        split_crt_words(&decode_cmd_carets(input))
+    } else {
+        split_posix_words(input)
+    };
 
-    // Scan quoted segments after -H / --header / -b / --cookie
-    let chars: Vec<char> = normalized.chars().collect();
-    let mut i = 0;
-    let mut expect_cookie_arg = false;
-    let mut expect_header_arg = false;
-
-    while i < chars.len() {
-        while i < chars.len() && chars[i].is_whitespace() {
-            i += 1;
-        }
-        if i >= chars.len() {
-            break;
-        }
-
-        let token = if chars[i] == '\'' || chars[i] == '"' {
-            let quote = chars[i];
-            i += 1;
-            let mut buf = String::new();
-            while i < chars.len() {
-                if chars[i] == '^' && quote == '"' && i + 1 < chars.len() {
-                    // Windows CMD cURL escaping (`^"` / `^%`)
-                    i += 1;
-                    buf.push(chars[i]);
-                    i += 1;
-                    continue;
-                }
-                if chars[i] == '\\' && quote == '"' && i + 1 < chars.len() {
-                    i += 1;
-                    buf.push(chars[i]);
-                    i += 1;
-                    continue;
-                }
-                if chars[i] == quote {
-                    i += 1;
-                    break;
-                }
-                buf.push(chars[i]);
-                i += 1;
-            }
-            buf
-        } else {
-            let start = i;
-            while i < chars.len() && !chars[i].is_whitespace() {
-                i += 1;
-            }
-            chars[start..i].iter().collect()
+    let mut it = words.iter();
+    while let Some(word) = it.next() {
+        let (flag, inline) = match word.split_once('=') {
+            Some((f @ ("--cookie" | "--header"), v)) => (f, Some(v.to_string())),
+            _ => (word.as_str(), None),
         };
-
-        if expect_cookie_arg {
-            return Some(token);
-        }
-        if expect_header_arg {
-            expect_header_arg = false;
-            if let Some(rest) = strip_cookie_header_prefix(token.trim()) {
-                return Some(rest.to_string());
+        match flag {
+            "-b" | "--cookie" => {
+                let Some(arg) = inline.or_else(|| it.next().cloned()) else { break };
+                // An argument without `=` is a cookie-jar file name, not cookie data.
+                if arg.contains('=') {
+                    return Some(arg);
+                }
             }
-            continue;
-        }
-
-        match token.as_str() {
-            "-b" | "--cookie" => expect_cookie_arg = true,
-            "-H" | "--header" => expect_header_arg = true,
+            "-H" | "--header" => {
+                let Some(arg) = inline.or_else(|| it.next().cloned()) else { break };
+                if let Some(rest) = strip_cookie_header_prefix(arg.trim()) {
+                    return Some(rest.to_string());
+                }
+            }
             _ => {}
         }
     }
     None
 }
 
+/// Chrome's "Copy as cURL (cmd)" wraps every argument as `^"…^"` and joins them with
+/// ` ^` + newline; the bash flavour never does either.
+fn is_cmd_style_curl(cmd: &str) -> bool {
+    let first_arg = cmd
+        .split_once(char::is_whitespace)
+        .map_or("", |(_, rest)| rest)
+        .trim_start();
+    first_arg.starts_with("^\"") || cmd.contains("^\n") || cmd.contains("^\r\n")
+}
+
+/// Undo cmd.exe's own layer: outside a `"…"` region `^x` is a literal `x` and `^` before a
+/// line break is a continuation. Inside one, `^` is literal (older DevTools quoted with
+/// plain `"`). The result is a command line for the MS C runtime's argument splitter.
+fn decode_cmd_carets(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_quotes = false;
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                in_quotes = !in_quotes;
+                out.push(c);
+            }
+            '^' if !in_quotes => match chars.next() {
+                Some('\r') => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    out.push(' ');
+                }
+                Some('\n') => out.push(' '),
+                Some(escaped) => out.push(escaped),
+                None => {}
+            },
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Split a command line the way the MS C runtime builds `argv`: whitespace separates words
+/// outside `"…"`, and `2n` / `2n+1` backslashes before a `"` mean `n` backslashes plus a
+/// quote toggle / a literal `"`. Other backslashes are literal.
+fn split_crt_words(input: &str) -> Vec<String> {
+    let chars: Vec<char> = input.chars().collect();
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut in_word = false;
+    let mut in_quotes = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' {
+            let run = chars[i..].iter().take_while(|&&ch| ch == '\\').count();
+            in_word = true;
+            if chars.get(i + run) == Some(&'"') {
+                cur.push_str(&"\\".repeat(run / 2));
+                if run % 2 == 1 {
+                    cur.push('"');
+                    i += run + 1;
+                } else {
+                    // The quote itself toggles on the next iteration.
+                    i += run;
+                }
+            } else {
+                cur.push_str(&"\\".repeat(run));
+                i += run;
+            }
+            continue;
+        }
+        if c == '"' {
+            in_quotes = !in_quotes;
+            in_word = true;
+        } else if c.is_whitespace() && !in_quotes {
+            if in_word {
+                words.push(std::mem::take(&mut cur));
+                in_word = false;
+            }
+        } else {
+            cur.push(c);
+            in_word = true;
+        }
+        i += 1;
+    }
+    if in_word {
+        words.push(cur);
+    }
+    words
+}
+
+/// Split a POSIX-shell (bash) command line into words: `'…'`, `"…"`, `$'…'` (ANSI-C quoting,
+/// which DevTools uses for values containing `'`, `!` or control characters), backslash
+/// escapes and `\` + newline continuations. Adjacent quoted segments join into one word.
+fn split_posix_words(input: &str) -> Vec<String> {
+    let chars: Vec<char> = input.chars().collect();
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut in_word = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\\' => {
+                match (chars.get(i + 1), chars.get(i + 2)) {
+                    (Some('\n'), _) => i += 2,
+                    (Some('\r'), Some('\n')) => i += 3,
+                    (Some(&next), _) => {
+                        cur.push(next);
+                        in_word = true;
+                        i += 2;
+                    }
+                    (None, _) => i += 1,
+                }
+                continue;
+            }
+            '\'' => {
+                in_word = true;
+                i += 1;
+                while i < chars.len() && chars[i] != '\'' {
+                    cur.push(chars[i]);
+                    i += 1;
+                }
+            }
+            '$' if chars.get(i + 1) == Some(&'\'') => {
+                in_word = true;
+                i = read_ansi_c_quoted(&chars, i + 2, &mut cur);
+                continue;
+            }
+            '"' => {
+                in_word = true;
+                i += 1;
+                while i < chars.len() && chars[i] != '"' {
+                    if chars[i] == '\\' {
+                        match (chars.get(i + 1), chars.get(i + 2)) {
+                            (Some(&n @ ('\\' | '"' | '$' | '`')), _) => {
+                                cur.push(n);
+                                i += 2;
+                                continue;
+                            }
+                            (Some('\n'), _) => {
+                                i += 2;
+                                continue;
+                            }
+                            (Some('\r'), Some('\n')) => {
+                                i += 3;
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                    cur.push(chars[i]);
+                    i += 1;
+                }
+            }
+            c if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut cur));
+                    in_word = false;
+                }
+            }
+            _ => {
+                cur.push(c);
+                in_word = true;
+            }
+        }
+        // Step past the current character (or a closing quote).
+        i += 1;
+    }
+    if in_word {
+        words.push(cur);
+    }
+    words
+}
+
+/// Read the body of a `$'…'` word starting at `i` (just past the opening quote) into `out`;
+/// returns the index after the closing quote.
+fn read_ansi_c_quoted(chars: &[char], mut i: usize, out: &mut String) -> usize {
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\'' {
+            return i + 1;
+        }
+        if c != '\\' || i + 1 >= chars.len() {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let esc = chars[i + 1];
+        i += 2;
+        match esc {
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'x' | 'u' | 'U' => {
+                let max = match esc {
+                    'x' => 2,
+                    'u' => 4,
+                    _ => 8,
+                };
+                let hex: String = chars[i..]
+                    .iter()
+                    .take(max)
+                    .take_while(|ch| ch.is_ascii_hexdigit())
+                    .collect();
+                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    Some(ch) => {
+                        out.push(ch);
+                        i += hex.len();
+                    }
+                    None => {
+                        out.push('\\');
+                        out.push(esc);
+                    }
+                }
+            }
+            '\\' | '\'' | '"' | '?' => out.push(esc),
+            other => {
+                out.push('\\');
+                out.push(other);
+            }
+        }
+    }
+    i
+}
+
 fn clean_cookie_value(raw: &str) -> String {
-    raw.trim()
-        .trim_matches('"')
-        .trim_matches('\'')
-        .replace(['\r', '\n'], "")
-        .trim()
-        .to_string()
+    let mut v = raw.trim();
+    // Peel matching outer quote pairs only, so a quoted last cookie (`d="q"`) keeps its quotes.
+    while let (Some(first @ ('"' | '\'')), Some(last)) = (v.chars().next(), v.chars().last()) {
+        if v.len() < 2 || first != last {
+            break;
+        }
+        v = v[1..v.len() - 1].trim();
+    }
+    v.replace(['\r', '\n'], "").trim().to_string()
 }
 
 pub fn cancel_account_login_impl(app: &AppHandle) {
@@ -795,6 +1021,17 @@ fn build_wuwa_geetest_html(captcha_id: &str, lang: &str) -> String {
     )
 }
 
+/// Largest GeeTest callback request accepted (headers + JSON body); real results are < 2 KiB.
+const MAX_GEETEST_REQUEST_BYTES: usize = 128 * 1024;
+
+/// End offset of the request body, or `None` when `Content-Length` would overflow or push
+/// the request past [`MAX_GEETEST_REQUEST_BYTES`].
+fn geetest_body_end(header_end: usize, content_length: usize) -> Option<usize> {
+    header_end
+        .checked_add(content_length)
+        .filter(|&end| end <= MAX_GEETEST_REQUEST_BYTES)
+}
+
 fn handle_geetest_http_conn(
     mut stream: TcpStream,
     html: &str,
@@ -806,7 +1043,7 @@ fn handle_geetest_http_conn(
     let mut raw = Vec::with_capacity(4096);
     let mut chunk = [0u8; 2048];
     let mut header_end: Option<usize> = None;
-    let mut content_length: usize = 0;
+    let mut body_end: Option<usize> = None;
 
     loop {
         match stream.read(&mut chunk) {
@@ -818,6 +1055,7 @@ fn handle_geetest_http_conn(
                         let hend = pos + 4;
                         header_end = Some(hend);
                         let headers_str = String::from_utf8_lossy(&raw[..pos]);
+                        let mut content_length: usize = 0;
                         for line in headers_str.lines().skip(1) {
                             if let Some((k, v)) = line.split_once(':') {
                                 if k.trim().eq_ignore_ascii_case("content-length") {
@@ -825,14 +1063,24 @@ fn handle_geetest_http_conn(
                                 }
                             }
                         }
+                        let Some(end) = geetest_body_end(hend, content_length) else {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 413 Payload Too Large
+Content-Length: 0
+Connection: close
+
+",
+                            );
+                            let _ = stream.flush();
+                            return false;
+                        };
+                        body_end = Some(end);
                     }
                 }
-                if let Some(hend) = header_end {
-                    if raw.len() >= hend + content_length {
-                        break;
-                    }
+                if body_end.is_some_and(|end| raw.len() >= end) {
+                    break;
                 }
-                if raw.len() > 128 * 1024 {
+                if raw.len() > MAX_GEETEST_REQUEST_BYTES {
                     break;
                 }
             }
@@ -840,7 +1088,7 @@ fn handle_geetest_http_conn(
         }
     }
 
-    let Some(hend) = header_end else {
+    let (Some(hend), Some(body_end)) = (header_end, body_end) else {
         return false;
     };
     let head = String::from_utf8_lossy(&raw[..hend]);
@@ -850,8 +1098,8 @@ fn handle_geetest_http_conn(
     let path = parts.next().unwrap_or("/");
 
     if method == "POST" && path == "/result" {
-        let body_end = (hend + content_length).min(raw.len());
-        let body = &raw[hend..body_end];
+        // hend <= body_end (checked above) and hend <= raw.len() (headers were found in raw).
+        let body = &raw[hend..body_end.min(raw.len())];
         if let Ok(res) = serde_json::from_slice::<WuwaGeetestResult>(body) {
             if !res.lot_number.trim().is_empty()
                 && !res.captcha_output.trim().is_empty()
@@ -1007,6 +1255,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn geetest_body_end_rejects_overflow_and_oversize() {
+        assert_eq!(geetest_body_end(120, 0), Some(120));
+        assert_eq!(geetest_body_end(120, 300), Some(420));
+        assert_eq!(geetest_body_end(120, usize::MAX), None);
+        assert_eq!(geetest_body_end(usize::MAX, 1), None);
+        assert_eq!(geetest_body_end(120, MAX_GEETEST_REQUEST_BYTES), None);
+        assert_eq!(
+            geetest_body_end(0, MAX_GEETEST_REQUEST_BYTES),
+            Some(MAX_GEETEST_REQUEST_BYTES)
+        );
+    }
+
+    #[test]
+    fn skport_token_relay_checks_message_origins() {
+        let script = LoginProvider::Skport.auto_open_login_script();
+        assert!(!script.contains("postMessage({ __halcyonSkportToken: tok }, '*')"));
+        assert!(script.contains("TRUSTED_TOKEN_ORIGIN.test(ev.origin)"));
+        assert!(script.contains(r"/^https:\/\/([a-z0-9-]+\.)*(skport|gryphline)\.com$/i"));
+    }
+
+    #[test]
     fn extracts_raw_and_prefixed_cookie() {
         assert_eq!(
             extract_cookie_header("Cookie: ltuid_v2=123; ltoken_v2=abc"),
@@ -1037,6 +1306,46 @@ mod tests {
 
         let curl_b = "curl 'https://www.hoyolab.com/' -b 'ltuid_v2=1; ltoken_v2=2'";
         assert_eq!(extract_cookie_header(curl_b), "ltuid_v2=1; ltoken_v2=2");
+
+        // A literal `^` inside bash quotes is data, not a cmd escape.
+        let caret = "curl 'https://x.example/' -H 'cookie: a=b^c; d=e'";
+        assert_eq!(extract_cookie_header(caret), "a=b^c; d=e");
+
+        // `$'…'` ANSI-C quoting (DevTools' bash output for values with `'` or `!`).
+        let ansi = "curl 'https://x.example/' \\\n  -H $'cookie: a=it\\'s; b=hi\\u0021' \\\n  --compressed";
+        assert_eq!(extract_cookie_header(ansi), "a=it's; b=hi!");
+
+        // `-b cookies.txt` names a cookie jar, so keep looking for a real cookie header.
+        let jar = "curl 'https://x.example/' -b jar.txt -H 'Cookie: a=1'";
+        assert_eq!(extract_cookie_header(jar), "a=1");
+        let inline = "curl 'https://x.example/' --cookie='a=1; b=2'";
+        assert_eq!(extract_cookie_header(inline), "a=1; b=2");
+    }
+
+    #[test]
+    fn extracts_from_curl_cmd_caret_quoting() {
+        // Chrome "Copy as cURL (cmd)": `^"…^"` arguments, `^` continuations, caret escapes,
+        // `%^` before an env-var-like character and `^\^"` for a literal quote.
+        for nl in ["\n", "\r\n"] {
+            let cmd = format!(
+                "curl ^\"https://www.hoyolab.com/^\" ^{nl}  -H ^\"accept: */*^\" ^{nl}  -H ^\"cookie: a=1^&2; b=^%^2F; c=x^^y; d=^\\^\"q^\\^\"^\" ^{nl}  --compressed"
+            );
+            assert_eq!(extract_cookie_header(&cmd), "a=1&2; b=%2F; c=x^y; d=\"q\"", "{cmd:?}");
+        }
+        // Older DevTools cmd output: plain `"` quoting, `"%"` to break env-var expansion.
+        let old = "curl \"https://www.hoyolab.com/\" ^\n -H \"Cookie: a=1\"%\"2F; b=2\" --compressed";
+        assert_eq!(extract_cookie_header(old), "a=1%2F; b=2");
+    }
+
+    #[test]
+    fn extracts_from_two_line_devtools_header_copy() {
+        let block = ":authority\nbbs-api-os.hoyolab.com\naccept\n*/*\ncookie\nltuid_v2=1; ltoken_v2=2\nuser-agent\nMozilla/5.0";
+        assert_eq!(extract_cookie_header(block), "ltuid_v2=1; ltoken_v2=2");
+        let crlf = "Accept\r\n*/*\r\nCookie:\r\nltuid_v2=1; ltoken_v2=2\r\n";
+        assert_eq!(extract_cookie_header(crlf), "ltuid_v2=1; ltoken_v2=2");
+        // A bare `cookie` followed by another header's `name: value` line is not a value.
+        let not_value = "cookie\nuser-agent: x=y\nltuid_v2=1";
+        assert_ne!(extract_cookie_header(not_value), "user-agent: x=y");
     }
 
     #[test]

@@ -287,17 +287,33 @@ fn resolve_ingame_icon_url(icon_id: i64) -> Option<String> {
     Some(blablalink_ingame_resource_url(&rel))
 }
 
+/// Load BlaBlaLink credentials with the cookie decrypted. A legacy plaintext cookie is
+/// re-saved sealed; a cookie this Windows user cannot decrypt is blanked (disconnected).
 fn load_stored() -> StoredNikke {
-    let path = config_path();
-    fs::read_to_string(path)
+    let Some(mut stored) = fs::read_to_string(config_path())
         .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .and_then(|s| serde_json::from_str::<StoredNikke>(&s).ok())
+    else {
+        return StoredNikke::default();
+    };
+    match crate::security::unseal_secret(&mut stored.cookie) {
+        Ok(true) => {
+            if let Err(e) = save_stored(&stored) {
+                eprintln!("[NIKKE] Could not migrate saved cookie to encrypted storage: {e}");
+            }
+        }
+        Ok(false) => {}
+        Err(e) => eprintln!("[NIKKE] {e}"),
+    }
+    stored
 }
 
+/// Persist BlaBlaLink credentials with the cookie sealed via DPAPI.
 fn save_stored(data: &StoredNikke) -> Result<(), String> {
     let path = config_path();
-    let text = serde_json::to_string_pretty(data)
+    let mut sealed = data.clone();
+    sealed.cookie = crate::security::seal_secret(&data.cookie)?;
+    let text = serde_json::to_string_pretty(&sealed)
         .map_err(|e| format!("Failed to serialize BlaBlaLink config: {e}"))?;
     crate::http_client::atomic_write(&path, text.as_bytes())
         .map_err(|e| format!("Failed to write BlaBlaLink config: {e}"))

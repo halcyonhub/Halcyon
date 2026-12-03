@@ -104,34 +104,118 @@ fn config_path() -> PathBuf {
     PathBuf::from(base).join("Halcyon").join("webhook.json")
 }
 
+/// Load the webhook config with its URL decrypted. The URL embeds the webhook's bearer
+/// token, so it is DPAPI-sealed at rest; a legacy plaintext URL is re-saved sealed and an
+/// undecryptable one is blanked (webhooks then stay silent until it is re-entered).
 pub fn load_config_sync() -> WebhookConfig {
-    fs::read_to_string(config_path())
+    let Some(mut cfg) = fs::read_to_string(config_path())
         .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .and_then(|s| serde_json::from_str::<WebhookConfig>(&s).ok())
+    else {
+        return WebhookConfig::default();
+    };
+    match crate::security::unseal_secret(&mut cfg.url) {
+        Ok(true) => {
+            if let Err(e) = save_config_sync(&cfg) {
+                eprintln!("[Discord webhook] Could not migrate saved URL to encrypted storage: {e}");
+            }
+        }
+        Ok(false) => {}
+        Err(e) => eprintln!("[Discord webhook] Saved webhook URL: {e}"),
+    }
+    cfg
 }
 
+/// Persist the webhook config with its URL sealed via DPAPI.
 fn save_config_sync(cfg: &WebhookConfig) -> Result<(), String> {
     let path = config_path();
-    let text = serde_json::to_string_pretty(cfg)
+    let mut sealed = cfg.clone();
+    sealed.url = crate::security::seal_secret(&cfg.url)?;
+    let text = serde_json::to_string_pretty(&sealed)
         .map_err(|e| format!("Failed to serialize webhook config: {e}"))?;
     crate::http_client::atomic_write(&path, text.as_bytes())
         .map_err(|e| format!("Failed to write webhook config: {e}"))
 }
 
-fn validate_discord_webhook_url(raw: &str) -> Result<String, String> {
+const DISCORD_WEBHOOK_HOSTS: &[&str] = &[
+    "discord.com",
+    "discordapp.com",
+    "canary.discord.com",
+    "ptb.discord.com",
+];
+const WEBHOOK_URL_SHAPE_ERROR: &str =
+    "Webhook URL must look like https://discord.com/api/webhooks/<id>/<token>";
+
+fn is_snowflake(s: &str) -> bool {
+    (1..=25).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_webhook_token(s: &str) -> bool {
+    (1..=128).contains(&s.len())
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Only Discord's documented execute-webhook query parameters, with typed values.
+fn is_allowed_webhook_query(query: &str) -> bool {
+    query.split('&').all(|pair| match pair.split_once('=') {
+        Some(("thread_id", v)) => is_snowflake(v),
+        Some(("wait" | "with_components", v)) => v == "true" || v == "false",
+        _ => false,
+    })
+}
+
+/// Validate and normalize a Discord webhook URL to
+/// `https://<discord host>/api/webhooks/<digits>/<token>[?thread_id=…&wait=…]`.
+/// Rejects whitespace/control characters, `..`, userinfo, ports, fragments, extra path
+/// segments, and any query parameter Discord does not define for executing webhooks.
+pub fn validate_discord_webhook_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("Enter a Discord webhook URL.".to_string());
     }
-    let valid_prefix = trimmed.starts_with("https://discord.com/api/webhooks/")
-        || trimmed.starts_with("https://discordapp.com/api/webhooks/")
-        || trimmed.starts_with("https://canary.discord.com/api/webhooks/")
-        || trimmed.starts_with("https://ptb.discord.com/api/webhooks/");
-    if !valid_prefix {
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) || trimmed.contains("..") {
+        return Err(WEBHOOK_URL_SHAPE_ERROR.to_string());
+    }
+    let rest = trimmed
+        .strip_prefix("https://")
+        .ok_or_else(|| WEBHOOK_URL_SHAPE_ERROR.to_string())?;
+    let (authority, path_and_query) = rest
+        .split_once('/')
+        .ok_or_else(|| WEBHOOK_URL_SHAPE_ERROR.to_string())?;
+    let host = authority.to_ascii_lowercase();
+    if !DISCORD_WEBHOOK_HOSTS.contains(&host.as_str()) {
         return Err("Webhook URL must start with https://discord.com/api/webhooks/".to_string());
     }
-    Ok(trimmed.to_string())
+    let (path, query) = match path_and_query.split_once('?') {
+        Some((p, q)) => (p, q),
+        None => (path_and_query, ""),
+    };
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let mut segments = path.split('/');
+    let (Some("api"), Some("webhooks"), Some(id), Some(token), None) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) else {
+        return Err(WEBHOOK_URL_SHAPE_ERROR.to_string());
+    };
+    if !is_snowflake(id) || !is_webhook_token(token) {
+        return Err(WEBHOOK_URL_SHAPE_ERROR.to_string());
+    }
+    if !query.is_empty() && !is_allowed_webhook_query(query) {
+        return Err(
+            "Webhook URL may only add thread_id, wait or with_components query parameters."
+                .to_string(),
+        );
+    }
+    let mut normalized = format!("https://{host}/api/webhooks/{id}/{token}");
+    if !query.is_empty() {
+        normalized.push('?');
+        normalized.push_str(query);
+    }
+    Ok(normalized)
 }
 
 /* ===========================
@@ -208,15 +292,21 @@ fn local_minutes_since_midnight() -> Option<u32> {
     None
 }
 
-fn parse_hhmm(s: &str) -> Option<u32> {
-    let mut parts = s.trim().split(':');
-    let h: u32 = parts.next()?.parse().ok()?;
-    let m: u32 = parts.next()?.parse().ok()?;
-    if h < 24 && m < 60 {
-        Some(h * 60 + m)
-    } else {
-        None
+/// Parse a strict `H:MM`/`HH:MM` clock time into minutes since midnight.
+pub fn parse_hhmm(s: &str) -> Option<u32> {
+    fn component(part: &str) -> Option<u32> {
+        if part.is_empty() || part.len() > 2 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        part.parse().ok()
     }
+    let mut parts = s.trim().split(':');
+    let h = component(parts.next()?)?;
+    let m = component(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    (h < 24 && m < 60).then_some(h * 60 + m)
 }
 
 fn is_in_quiet_hours(cfg: &WebhookConfig) -> bool {
@@ -230,6 +320,12 @@ fn is_in_quiet_hours(cfg: &WebhookConfig) -> bool {
     ) else {
         return false;
     };
+    quiet_window_contains(start, end, now)
+}
+
+/// Whether minute-of-day `now` falls in the quiet window `[start, end)`, which wraps past
+/// midnight when `start > end`. An empty window (`start == end`) never matches.
+pub fn quiet_window_contains(start: u32, end: u32, now: u32) -> bool {
     if start == end {
         return false;
     }
@@ -240,7 +336,7 @@ fn is_in_quiet_hours(cfg: &WebhookConfig) -> bool {
     }
 }
 
-fn canonical_game_key(raw: &str) -> &'static str {
+pub fn canonical_game_key(raw: &str) -> &'static str {
     let lower = raw.trim().to_lowercase();
     if lower.contains("genshin") {
         "genshinimpact"
@@ -280,7 +376,7 @@ fn short_game_name(raw: &str) -> String {
     }
 }
 
-fn is_game_muted(cfg: &WebhookConfig, game: &str) -> bool {
+pub fn is_game_muted(cfg: &WebhookConfig, game: &str) -> bool {
     if cfg.muted_games.is_empty() {
         return false;
     }
@@ -1188,4 +1284,65 @@ pub fn send_endgame_alert_sync(
     let payload = build_endgame_payload(&cfg, &game, &mode_name, &progress_label, hours_left);
     post_webhook_payload(&cfg.url, &payload, None)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "123456789012345678";
+    const TOKEN: &str = "AbC-def_123456789";
+
+    #[test]
+    fn webhook_url_accepts_and_normalizes_discord_urls() {
+        let canonical = format!("https://discord.com/api/webhooks/{ID}/{TOKEN}");
+        assert_eq!(validate_discord_webhook_url(&canonical).unwrap(), canonical);
+        assert_eq!(
+            validate_discord_webhook_url(&format!("  {canonical}/  ")).unwrap(),
+            canonical
+        );
+        for host in ["discordapp.com", "canary.discord.com", "ptb.discord.com", "Discord.com"] {
+            let url = format!("https://{host}/api/webhooks/{ID}/{TOKEN}");
+            assert!(validate_discord_webhook_url(&url).is_ok(), "{url}");
+        }
+        let threaded = format!("{canonical}?thread_id=987654321098765432&wait=true");
+        assert_eq!(validate_discord_webhook_url(&threaded).unwrap(), threaded);
+    }
+
+    #[test]
+    fn webhook_url_rejects_malformed_or_smuggled_urls() {
+        for bad in [
+            String::new(),
+            format!("http://discord.com/api/webhooks/{ID}/{TOKEN}"),
+            format!("https://discord.com/api/webhooks/{ID}/../../users/@me"),
+            format!("https://discord.com/api/webhooks/{ID}/{TOKEN}/.."),
+            format!("https://discord.com/api/webhooks/{ID}/{TOKEN}/slack"),
+            format!("https://discord.com/api/webhooks/{ID}/{TOKEN} extra"),
+            format!("https://discord.com/api/webhooks/{ID}/{TOKEN}\r\nX: y"),
+            format!("https://discord.com/api/webhooks/{ID}/tok\ten"),
+            format!("https://discord.com/api/webhooks/notdigits/{TOKEN}"),
+            format!("https://discord.com/api/webhooks/{ID}/"),
+            format!("https://discord.com/api/webhooks/{ID}/{TOKEN}#frag"),
+            format!("https://discord.com:8443/api/webhooks/{ID}/{TOKEN}"),
+            format!("https://user@discord.com/api/webhooks/{ID}/{TOKEN}"),
+            format!("https://discord.com.evil.example/api/webhooks/{ID}/{TOKEN}"),
+            format!("https://evil.example/api/webhooks/{ID}/{TOKEN}"),
+            format!("https://discord.com/api/v10/webhooks/{ID}/{TOKEN}"),
+            format!("https://discord.com/api/webhooks/{ID}/{TOKEN}?thread_id=abc"),
+            format!("https://discord.com/api/webhooks/{ID}/{TOKEN}?redirect=https://evil.example"),
+            format!("https://discord.com/api/webhooks/{ID}/tok%2e%2e"),
+        ] {
+            assert!(validate_discord_webhook_url(&bad).is_err(), "should reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn parse_hhmm_is_strict() {
+        assert_eq!(parse_hhmm("00:00"), Some(0));
+        assert_eq!(parse_hhmm("7:05"), Some(425));
+        assert_eq!(parse_hhmm(" 23:59 "), Some(1439));
+        for bad in ["24:00", "12:60", "12:30:00", "12", "12:", ":30", "+1:30", "1:2:3", "a1:00", "123:00", "12:345"] {
+            assert_eq!(parse_hhmm(bad), None, "{bad}");
+        }
+    }
 }

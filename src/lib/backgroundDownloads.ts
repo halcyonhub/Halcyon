@@ -87,8 +87,14 @@ interface InternalGameJobRecord {
   startedAtMs: number;
 }
 
+interface LiveGameJobState {
+  terminal: boolean;
+  updatedAtMs: number;
+}
+
 const activityRecords = new Map<string, InternalActivityRecord>();
 const gameJobRecords = new Map<string, InternalGameJobRecord>();
+const liveGameJobStates = new Map<string, LiveGameJobState>();
 const updatingBotKeySet = new Set<string>();
 const pausedActivityKeys = new Set<string>();
 const listeners = new Set<() => void>();
@@ -305,7 +311,12 @@ function notify() {
 }
 
 function upsertGameJob(job: GameUpdaterJobState) {
-  if (!job.running || isTerminalStage(job.stage)) {
+  const terminal = !job.running || isTerminalStage(job.stage);
+  liveGameJobStates.set(job.game_id, {
+    terminal,
+    updatedAtMs: Date.now(),
+  });
+  if (terminal) {
     if (gameJobRecords.delete(job.game_id)) {
       notify();
     }
@@ -427,22 +438,29 @@ function ensureInitialized() {
   if (initialized || typeof window === "undefined") return;
   initialized = true;
 
+  const initStartedAtMs = Date.now();
   void onActivityProgress(handleActivityProgressEvent).catch(() => {});
-  void onGameUpdaterProgress(upsertGameJob).catch(() => {});
-  void getGameUpdaterJobs()
-    .then((jobs) => {
-      let changed = false;
-      for (const job of jobs) {
-        if (job.running && !isTerminalStage(job.stage)) {
+  void onGameUpdaterProgress(upsertGameJob)
+    .catch(() => {})
+    .then(() =>
+      getGameUpdaterJobs().then((jobs) => {
+        let changed = false;
+        for (const job of jobs) {
+          if (!job.running || isTerminalStage(job.stage)) continue;
+          const live = liveGameJobStates.get(job.game_id);
+          if (live && (live.terminal || live.updatedAtMs >= initStartedAtMs)) {
+            continue;
+          }
+          if (gameJobRecords.has(job.game_id)) continue;
           gameJobRecords.set(job.game_id, {
             job,
             startedAtMs: Date.now(),
           });
           changed = true;
         }
-      }
-      if (changed) notify();
-    })
+        if (changed) notify();
+      })
+    )
     .catch(() => {});
 }
 

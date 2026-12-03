@@ -146,33 +146,40 @@ pub fn parse_library_folders(text: &str) -> Vec<PathBuf> {
 /// Locate `appmanifest_<appid>.acf`: first from the game exe (`…/steamapps/common/<dir>/…`),
 /// then from Steam's library folders.
 pub fn find_app_manifest(appid: &str, exe: Option<&Path>) -> Option<PathBuf> {
+    let steam_roots = [
+        PathBuf::from(r"C:\Program Files (x86)\Steam"),
+        PathBuf::from(r"C:\Program Files\Steam"),
+    ];
+    find_app_manifest_in(appid, exe, &steam_roots)
+}
+
+fn find_app_manifest_in(appid: &str, exe: Option<&Path>, steam_roots: &[PathBuf]) -> Option<PathBuf> {
     let file = format!("appmanifest_{appid}.acf");
+    // Joined as a single validated leaf, so an `appid` carrying separators or `..` can never
+    // resolve outside the `steamapps` folder being searched.
+    let manifest_in = |steamapps: &Path| -> Option<PathBuf> {
+        let cand = super::safe_join_leaf(steamapps, &file).ok()?.into_path_buf();
+        cand.exists().then_some(cand)
+    };
     if let Some(exe) = exe {
         let mut cur = exe.parent();
         while let Some(dir) = cur {
             if dir.file_name().map(|n| n.eq_ignore_ascii_case("steamapps")).unwrap_or(false) {
-                let cand = dir.join(&file);
-                if cand.exists() {
+                if let Some(cand) = manifest_in(dir) {
                     return Some(cand);
                 }
             }
             cur = dir.parent();
         }
     }
-    let steam_roots = [
-        PathBuf::from(r"C:\Program Files (x86)\Steam"),
-        PathBuf::from(r"C:\Program Files\Steam"),
-    ];
     for root in steam_roots {
         let steamapps = root.join("steamapps");
-        let cand = steamapps.join(&file);
-        if cand.exists() {
+        if let Some(cand) = manifest_in(&steamapps) {
             return Some(cand);
         }
         if let Ok(text) = fs::read_to_string(steamapps.join("libraryfolders.vdf")) {
             for lib in parse_library_folders(&text) {
-                let cand = lib.join("steamapps").join(&file);
-                if cand.exists() {
+                if let Some(cand) = manifest_in(&lib.join("steamapps")) {
                     return Some(cand);
                 }
             }
@@ -460,6 +467,33 @@ mod tests {
         let exe = ak.join("Arknights.exe");
         assert_eq!(find_yostar_launcher(Some(&exe)), Some(launcher_dir.join("Arknights_EN_Gamelauncher.exe")));
         assert_eq!(yostar_version(Some(&exe)).as_deref(), Some("042.0.0"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_manifest_lookup_cannot_escape_steamapps() {
+        let dir = std::env::temp_dir().join(format!("halcyon_steam_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let root = dir.join("Steam");
+        let steamapps = root.join("steamapps");
+        let game_dir = steamapps.join("common").join("Morimens");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::write(steamapps.join("appmanifest_3052450.acf"), "\"AppState\" {}").unwrap();
+        // A file that `steamapps\appmanifest_x\..\..\evil.acf` resolves to lexically.
+        fs::write(root.join("evil.acf"), "planted").unwrap();
+        let exe = game_dir.join("Morimens.exe");
+
+        assert_eq!(
+            find_app_manifest_in("3052450", Some(&exe), &[root.clone()]),
+            Some(steamapps.join("appmanifest_3052450.acf"))
+        );
+        for hostile in [r"x\..\..\evil", "x/../../evil", r"..\..\evil"] {
+            assert_eq!(
+                find_app_manifest_in(hostile, Some(&exe), &[root.clone()]),
+                None,
+                "appid {hostile:?} must not resolve outside steamapps"
+            );
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

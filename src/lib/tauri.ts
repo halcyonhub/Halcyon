@@ -1077,6 +1077,90 @@ export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+const BRIDGE_TOKEN_STORAGE_KEY = "halcyon_bridge_token";
+let bridgeTokenInitialized = false;
+let cachedBridgeToken: string | null = null;
+
+function initBridgeTokenFromLocation(): void {
+  if (bridgeTokenInitialized) return;
+  bridgeTokenInitialized = true;
+  if (typeof window === "undefined" || isTauriEnv()) return;
+
+  try {
+    const rawHash = window.location.hash || "";
+    if (rawHash.length > 1) {
+      const params = new URLSearchParams(rawHash.slice(1));
+      const hashToken = params.get("token")?.trim();
+      if (hashToken) {
+        cachedBridgeToken = hashToken;
+        try {
+          window.localStorage.setItem(BRIDGE_TOKEN_STORAGE_KEY, hashToken);
+        } catch {
+          // ignore storage errors
+        }
+        params.delete("token");
+        const remaining = params.toString();
+        const cleanUrl = `${window.location.pathname}${window.location.search}${
+          remaining ? `#${remaining}` : ""
+        }`;
+        try {
+          window.history.replaceState(window.history.state, "", cleanUrl);
+        } catch {
+          // ignore history errors
+        }
+        return;
+      }
+    }
+  } catch {
+    // ignore hash parse errors
+  }
+
+  try {
+    const stored = window.localStorage.getItem(BRIDGE_TOKEN_STORAGE_KEY)?.trim();
+    cachedBridgeToken = stored || null;
+  } catch {
+    cachedBridgeToken = null;
+  }
+}
+
+initBridgeTokenFromLocation();
+
+export function getBridgeToken(): string | null {
+  if (typeof window === "undefined" || isTauriEnv()) return null;
+  initBridgeTokenFromLocation();
+  if (cachedBridgeToken) return cachedBridgeToken;
+  try {
+    const stored = window.localStorage.getItem(BRIDGE_TOKEN_STORAGE_KEY)?.trim();
+    cachedBridgeToken = stored || null;
+  } catch {
+    // ignore storage errors
+  }
+  return cachedBridgeToken;
+}
+
+export function setBridgeToken(token: string): void {
+  if (typeof window === "undefined" || isTauriEnv()) return;
+  bridgeTokenInitialized = true;
+  const trimmed = token.trim();
+  const prev = cachedBridgeToken;
+  cachedBridgeToken = trimmed || null;
+  try {
+    if (trimmed) {
+      window.localStorage.setItem(BRIDGE_TOKEN_STORAGE_KEY, trimmed);
+    } else {
+      window.localStorage.removeItem(BRIDGE_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  if (prev !== cachedBridgeToken && sharedEventSource) {
+    closeBridgeEventSource();
+    if (bridgeListeners.size > 0) {
+      ensureBridgeEventSource();
+    }
+  }
+}
+
 interface BridgeEnvelope<T> {
   ok: boolean;
   data?: T;
@@ -1123,9 +1207,16 @@ async function callBackend<T>(
     typeof AbortSignal.timeout === "function"
       ? AbortSignal.timeout(timeoutMs)
       : undefined;
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  const bridgeToken = getBridgeToken();
+  if (bridgeToken) {
+    headers["Authorization"] = `Bearer ${bridgeToken}`;
+  }
   const resp = await fetch(`/api/${cmd}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(args ?? {}),
     signal,
   });
@@ -1189,7 +1280,11 @@ function ensureBridgeEventSource(): EventSource | null {
     closeBridgeEventSource();
   }
   if (!sharedEventSource) {
-    sharedEventSource = new EventSource("/api/events");
+    const bridgeToken = getBridgeToken();
+    const eventsUrl = bridgeToken
+      ? `/api/events?token=${encodeURIComponent(bridgeToken)}`
+      : "/api/events";
+    sharedEventSource = new EventSource(eventsUrl);
     for (const [eventName, set] of bridgeListeners) {
       if (set.size > 0) {
         attachBridgeEventHandler(sharedEventSource, eventName);
@@ -1291,6 +1386,47 @@ const SCREENSHOT_CACHE_MAX_BYTES = 32 * 1024 * 1024;
 const screenshotCache = new Map<string, string>();
 let screenshotCacheBytes = 0;
 const screenshotInFlight = new Map<string, Promise<string>>();
+let screenshotCacheGlobalEpoch = 0;
+const screenshotCacheEpochs = new Map<string, number>();
+
+export function invalidateScreenshotCache(pathOrPrefix?: string): void {
+  if (!pathOrPrefix) {
+    screenshotCacheGlobalEpoch += 1;
+    screenshotCache.clear();
+    screenshotCacheBytes = 0;
+    screenshotInFlight.clear();
+    screenshotCacheEpochs.clear();
+    return;
+  }
+
+  const normalizedTarget = pathOrPrefix.replace(/\\/g, "/").toLowerCase();
+  const matches = (key: string) => {
+    if (key === pathOrPrefix || key.startsWith(pathOrPrefix)) return true;
+    const normKey = key.replace(/\\/g, "/").toLowerCase();
+    return normKey === normalizedTarget || normKey.startsWith(normalizedTarget);
+  };
+
+  const matchedKeys = new Set<string>([pathOrPrefix]);
+  for (const k of screenshotCache.keys()) {
+    if (matches(k)) matchedKeys.add(k);
+  }
+  for (const k of screenshotInFlight.keys()) {
+    if (matches(k)) matchedKeys.add(k);
+  }
+  for (const k of screenshotCacheEpochs.keys()) {
+    if (matches(k)) matchedKeys.add(k);
+  }
+
+  for (const k of matchedKeys) {
+    screenshotCacheEpochs.set(k, (screenshotCacheEpochs.get(k) ?? 0) + 1);
+    const existing = screenshotCache.get(k);
+    if (existing !== undefined) {
+      screenshotCacheBytes = Math.max(0, screenshotCacheBytes - existing.length * 2);
+      screenshotCache.delete(k);
+    }
+    screenshotInFlight.delete(k);
+  }
+}
 
 export async function readScreenshotBase64(path: string): Promise<string> {
   const cached = screenshotCache.get(path);
@@ -1304,13 +1440,25 @@ export async function readScreenshotBase64(path: string): Promise<string> {
   const inflight = screenshotInFlight.get(path);
   if (inflight) return inflight;
 
+  const startGlobal = screenshotCacheGlobalEpoch;
+  const startKeyEpoch = screenshotCacheEpochs.get(path) ?? 0;
+
   const req = callBackend<string>("read_screenshot_base64", { path })
     .then((dataUrl) => {
+      if (
+        screenshotCacheGlobalEpoch !== startGlobal ||
+        (screenshotCacheEpochs.get(path) ?? 0) !== startKeyEpoch
+      ) {
+        return dataUrl;
+      }
       const entryBytes = dataUrl.length * 2;
       if (entryBytes <= SCREENSHOT_CACHE_MAX_BYTES) {
         const existing = screenshotCache.get(path);
         if (existing !== undefined) {
-          screenshotCacheBytes -= existing.length * 2;
+          screenshotCacheBytes = Math.max(
+            0,
+            screenshotCacheBytes - existing.length * 2
+          );
           screenshotCache.delete(path);
         }
         while (
@@ -1322,7 +1470,10 @@ export async function readScreenshotBase64(path: string): Promise<string> {
           const oldestVal = screenshotCache.get(oldestKey);
           screenshotCache.delete(oldestKey);
           if (oldestVal !== undefined) {
-            screenshotCacheBytes -= oldestVal.length * 2;
+            screenshotCacheBytes = Math.max(
+              0,
+              screenshotCacheBytes - oldestVal.length * 2
+            );
           }
         }
         screenshotCache.set(path, dataUrl);
@@ -1331,7 +1482,9 @@ export async function readScreenshotBase64(path: string): Promise<string> {
       return dataUrl;
     })
     .finally(() => {
-      screenshotInFlight.delete(path);
+      if (screenshotInFlight.get(path) === req) {
+        screenshotInFlight.delete(path);
+      }
     });
 
   screenshotInFlight.set(path, req);
@@ -2142,6 +2295,13 @@ export async function setTailscaleServe(
   enabled: boolean
 ): Promise<RemoteAccessStatus> {
   return callBackend<RemoteAccessStatus>("set_tailscale_serve", { enabled });
+}
+
+export async function getBridgePairingUrl(baseUrl?: string): Promise<string> {
+  return callBackend<string>(
+    "get_bridge_pairing_url",
+    baseUrl ? { baseUrl } : {}
+  );
 }
 
 export async function onRunnerLog(

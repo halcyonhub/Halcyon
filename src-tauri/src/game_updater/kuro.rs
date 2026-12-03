@@ -23,7 +23,7 @@ use super::{
     md5_range_streaming_with_buf, parallel_for_with_state, read_version_marker,
     remove_dir_all_if_exists, remove_file_if_exists, safe_join, staging_path,
     stream_range_to_file_with_buf, version_cmp, write_version_marker, GameUpdateInfo, HashCache,
-    JobCtl, CANCELLED,
+    JobCtl, CANCELLED, RANGE_IGNORED,
 };
 
 pub const GLOBAL_INDEX_URL: &str = "https://prod-alicdn-gamestarter.kurogame.com/launcher/game/G153/50004_obOHXFrFanqsaIEOmuKroCcbZkQRBC7c/index.json";
@@ -367,9 +367,19 @@ fn sync_file_once(
     }
 
     let chunks = r.chunk_infos.as_deref().filter(|c| !c.is_empty());
+    // Validate every chunk range against the file before any disk or network I/O.
+    let spans: Option<Vec<(&KuroChunk, u64)>> = match chunks {
+        Some(list) => Some(
+            list.iter()
+                .map(|c| chunk_len(c, r.size).map(|len| (c, len)))
+                .collect::<Result<_, _>>()
+                .map_err(|e| format!("{}: {e}", r.dest))?,
+        ),
+        None => None,
+    };
     // 2. Seed the staging file: reuse a partial tmp (resume) or copy the old file for chunk reuse.
     let tmp_len = fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
-    if chunks.is_some() && tmp_len != r.size && dest.exists() {
+    if spans.is_some() && tmp_len != r.size && dest.exists() {
         fs::copy(&dest, &tmp).map_err(|e| format!("stage {}: {e}", dest.display()))?;
     }
     let file = OpenOptions::new()
@@ -379,19 +389,44 @@ fn sync_file_once(
         .truncate(false)
         .open(&tmp)
         .map_err(|e| format!("open {}: {e}", tmp.display()))?;
-    let staged_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+
+    // Whole-file transfers write sequentially and never pre-allocate, so a shorter staged file
+    // holds exactly the bytes already received and is resumed. A full-length one is either a
+    // finished-but-uncommitted transfer or an older pre-allocating build's zero-padded file —
+    // only its MD5 can tell — and anything longer is stale. Untrusted tmps restart from byte 0.
+    // Resumed bytes credited to progress up front (returned if a mirror forces a restart).
+    let credited = std::cell::Cell::new(0u64);
+    if spans.is_none() {
+        let staged_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let trusted = staged_len < r.size
+            || (staged_len == r.size
+                && md5_range_streaming_with_buf(&file, 0, r.size, &mut bufs.hash_buf)
+                    .map(|h| h.eq_ignore_ascii_case(&r.md5))
+                    .unwrap_or(false));
+        let resumed = if trusted {
+            staged_len
+        } else {
+            file.set_len(0).map_err(|e| format!("reset {}: {e}", tmp.display()))?;
+            0
+        };
+        if resumed > 0 {
+            ctl.sub_total_bytes(resumed);
+            ctl.add_work(resumed);
+            credited.set(resumed);
+        }
+    }
 
     let mut last_err = String::new();
     let mut ok = false;
     for mirror in mirrors {
         let url = join(mirror, base_url, &r.dest);
         let attempt = (|| -> Result<(), String> {
-            match chunks {
+            match spans.as_deref() {
                 Some(list) => {
+                    // Chunks land at arbitrary offsets and each is MD5-checked, so a sized file is fine.
                     file.set_len(r.size).map_err(|e| format!("resize {}: {e}", tmp.display()))?;
-                    for c in list {
+                    for &(c, len) in list {
                         ctl.checkpoint()?;
-                        let len = c.end.saturating_sub(c.start) + 1;
                         let intact = md5_range_streaming_with_buf(&file, c.start, len, &mut bufs.hash_buf)
                             .map(|h| h.eq_ignore_ascii_case(&c.md5))
                             .unwrap_or(false);
@@ -410,14 +445,29 @@ fn sync_file_once(
                     Ok(())
                 }
                 None => {
-                    let resume_from = if staged_len < r.size { staged_len } else { 0 };
-                    if resume_from > 0 {
-                        ctl.sub_total_bytes(resume_from);
-                        ctl.add_work(resume_from);
-                    }
-                    file.set_len(r.size).map_err(|e| format!("resize {}: {e}", tmp.display()))?;
-                    if r.size > 0 {
-                        stream_range_to_file_with_buf(ctl, &url, &file, resume_from, r.size - 1, &mut bufs.stream_buf)?;
+                    // Re-read per mirror: a failed mirror may already have appended bytes.
+                    let resume_from = file
+                        .metadata()
+                        .map(|m| m.len())
+                        .map_err(|e| format!("stat {}: {e}", tmp.display()))?;
+                    if resume_from < r.size {
+                        match stream_range_to_file_with_buf(ctl, &url, &file, resume_from, r.size - 1, &mut bufs.stream_buf) {
+                            Err(e) if resume_from > 0 && e.contains(RANGE_IGNORED) => {
+                                // This mirror cannot resume: restart the file from byte 0 on it,
+                                // returning the progress credited for the discarded prefix. The
+                                // length also covers bytes streamed before an internal retry hit
+                                // the 200 (writes are sequential, so length = bytes received).
+                                let reached = file.metadata().map(|m| m.len()).unwrap_or(resume_from).max(resume_from);
+                                file.set_len(0).map_err(|e| format!("reset {}: {e}", tmp.display()))?;
+                                let credit = credited.replace(0);
+                                ctl.add_total_bytes(credit);
+                                ctl.sub_work(reached);
+                                // Only bytes streamed this session (not the credit) entered progress.
+                                ctl.sub_processed_bytes(reached.saturating_sub(credit));
+                                stream_range_to_file_with_buf(ctl, &url, &file, 0, r.size - 1, &mut bufs.stream_buf)?;
+                            }
+                            other => other?,
+                        }
                     }
                     Ok(())
                 }
@@ -444,12 +494,31 @@ fn sync_file_once(
     if !ok {
         return Err(format!("{}: all mirrors failed ({last_err})", r.dest));
     }
+    let written = fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+    if written != r.size {
+        remove_file_if_exists(&tmp);
+        // Same suffix as a hash failure so `sync_file` discards the tmp and retries fresh once.
+        return Err(format!("{}: size {written} != {}; MD5 mismatch after download", r.dest, r.size));
+    }
     let h = md5_file_with_buf(&tmp, None, &mut bufs.hash_buf)?;
     if !h.eq_ignore_ascii_case(&r.md5) {
-        let _ = fs::remove_file(&tmp);
+        remove_file_if_exists(&tmp);
         return Err(format!("{}: MD5 mismatch after download", r.dest));
     }
     commit_staged(&tmp, &dest)
+}
+
+/// Byte length of an inclusive chunk range, rejecting inverted, overflowing or out-of-file ranges.
+pub fn chunk_len(c: &KuroChunk, file_size: u64) -> Result<u64, String> {
+    if c.start > c.end {
+        return Err(format!("invalid chunk range {}-{} (start after end)", c.start, c.end));
+    }
+    let end_excl = c
+        .end
+        .checked_add(1)
+        .filter(|&e| e <= file_size)
+        .ok_or_else(|| format!("chunk range {}-{} exceeds the {file_size}-byte file", c.start, c.end))?;
+    Ok(end_excl - c.start)
 }
 
 fn sync_files(
@@ -709,6 +778,17 @@ mod tests {
         let res = fetch_resources(&idx.default).unwrap();
         assert!(res.len() > 100);
         assert!(res.iter().any(|r| r.dest == "Wuthering Waves.exe"));
+        // Every real path and chunk range must pass the strict validators.
+        let root = Path::new(r"C:\Games\Wuthering Waves Game");
+        let mut chunked = 0;
+        for r in &res {
+            safe_join(root, &r.dest).unwrap_or_else(|e| panic!("{e}"));
+            for c in r.chunk_infos.iter().flatten() {
+                chunk_len(c, r.size).unwrap_or_else(|e| panic!("{}: {e}", r.dest));
+                chunked += 1;
+            }
+        }
+        eprintln!("kuro {}: {} files, {chunked} chunk ranges validated", idx.default.target_version(), res.len());
     }
 
     #[test]
@@ -735,6 +815,128 @@ mod tests {
             .expect_err("must fail with CANCELLED");
         assert_eq!(err, CANCELLED);
         assert!(!tmp.exists(), "cancel must delete Kuro .halcyon_tmp staging files");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    use crate::game_updater::md5_hex;
+    use crate::game_updater::test_http::RangeServer;
+
+    fn body(len: u32) -> Vec<u8> {
+        (0..len).map(|i| (i.wrapping_mul(31) % 251) as u8).collect()
+    }
+
+    fn case_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("halcyon_kuro_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Client")).unwrap();
+        dir
+    }
+
+    fn whole_file(rel: &str, data: &[u8]) -> KuroResource {
+        KuroResource { dest: rel.to_string(), md5: md5_hex(data), size: data.len() as u64, chunk_infos: None }
+    }
+
+    #[test]
+    fn interrupted_download_resumes_from_bytes_received() {
+        use crate::game_updater::test_http::Fault;
+        let data = body(300_000);
+        // Session 1: the connection drops after 70 KB, then the CDN errors out (non-retryable).
+        let server = RangeServer::start_with_faults(data.clone(), vec![Fault::Truncate(70_000), Fault::Status(404)]);
+        let dir = case_dir("resume");
+        let dest = dir.join("Client/big.pak");
+        let files = [whole_file("Client/big.pak", &data)];
+        let first = JobCtl::standalone("WutheringWaves", "update", 2);
+        assert!(sync_files(&first, &dir, &files, &[server.base_url.clone()], "", None).is_err());
+        assert_eq!(
+            fs::metadata(staging_path(&dest)).unwrap().len(),
+            70_000,
+            "staged length must equal bytes received (no pre-allocation)"
+        );
+
+        // Session 2 picks up exactly where session 1 stopped.
+        let ctl = JobCtl::standalone("WutheringWaves", "update", 2);
+        sync_files(&ctl, &dir, &files, &[server.base_url.clone()], "", None).expect("resumed download completes");
+        assert_eq!(server.requested_offsets(), vec![Some(0), Some(70_000), Some(70_000)], "must resume, not restart");
+        assert_eq!(fs::read(&dest).unwrap(), data);
+        assert!(!staging_path(&dest).exists());
+        assert_eq!(ctl.downloaded(), 230_000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resume_against_a_server_that_ignores_range_restarts_from_zero() {
+        use crate::game_updater::test_http::Fault;
+        let data = body(200_000);
+        let cases = [
+            // The CDN answers the ranged resume with a full 200 body.
+            (vec![Fault::IgnoreRange], vec![Some(60_000), Some(0)], 200_000),
+            // It honours the first range, drops mid-body, then ignores the retry's range.
+            (vec![Fault::Truncate(30_000), Fault::IgnoreRange], vec![Some(60_000), Some(90_000), Some(0)], 230_000),
+        ];
+        for (i, (faults, offsets, downloaded)) in cases.into_iter().enumerate() {
+            let server = RangeServer::start_with_faults(data.clone(), faults);
+            let dir = case_dir(&format!("range-ignored-{i}"));
+            let dest = dir.join("Client/big.pak");
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            fs::write(staging_path(&dest), &data[..60_000]).unwrap();
+
+            let ctl = JobCtl::standalone("WutheringWaves", "update", 2);
+            sync_files(&ctl, &dir, &[whole_file("Client/big.pak", &data)], &[server.base_url.clone()], "", None)
+                .expect("restarts from byte 0 instead of appending the full body");
+            assert_eq!(server.requested_offsets(), offsets, "case {i}");
+            assert_eq!(fs::read(&dest).unwrap(), data);
+            assert_eq!(ctl.downloaded(), downloaded, "case {i}: every byte received is reported");
+            let snap = ctl.snapshot();
+            assert_eq!(snap.total_bytes, data.len() as u64, "case {i}: discarded resume credit is returned");
+            assert_eq!(snap.percent, 100.0, "case {i}");
+            let work = ctl.work_done.load(std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(work, data.len() as u64, "case {i}: discarded bytes leave the work counter");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn sync_file_never_commits_a_preallocated_zero_filled_tmp() {
+        let data = body(120_000);
+        let server = RangeServer::start(data.clone());
+        let dir = case_dir("prealloc");
+        let dest = dir.join("Client/old.pak");
+        // Older builds pre-allocated the full size, then were interrupted after 40 KB.
+        let mut legacy = data[..40_000].to_vec();
+        legacy.resize(data.len(), 0);
+        fs::write(staging_path(&dest), &legacy).unwrap();
+
+        let ctl = JobCtl::standalone("WutheringWaves", "update", 2);
+        sync_files(&ctl, &dir, &[whole_file("Client/old.pak", &data)], &[server.base_url.clone()], "", None)
+            .expect("stale tmp is discarded and the file re-downloaded");
+        assert_eq!(server.requested_offsets(), vec![Some(0)]);
+        assert_eq!(fs::read(&dest).unwrap(), data);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_file_rejects_inverted_and_overflowing_chunk_ranges() {
+        let dir = case_dir("chunks");
+        let dest = dir.join("Client/c.pak");
+        for (start, end, needle) in [
+            (10, 5, "start after end"),
+            (0, u64::MAX, "exceeds"),
+            (u64::MAX, u64::MAX, "exceeds"),
+            (0, 128, "exceeds"),
+        ] {
+            let files = vec![KuroResource {
+                dest: "Client/c.pak".to_string(),
+                md5: "00".repeat(16),
+                size: 128,
+                chunk_infos: Some(vec![KuroChunk { start, end, md5: "00".repeat(16) }]),
+            }];
+            let ctl = JobCtl::standalone("WutheringWaves", "update", 2);
+            let err = sync_files(&ctl, &dir, &files, &["http://127.0.0.1:9/".into()], "", None)
+                .expect_err("bad chunk range must be rejected");
+            assert!(err.contains(needle), "{start}-{end}: {err}");
+            assert!(!staging_path(&dest).exists(), "rejected before the staging file is opened");
+        }
+        assert_eq!(chunk_len(&KuroChunk { start: 0, end: 127, md5: String::new() }, 128), Ok(128));
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -131,6 +131,20 @@ function resolveLimits(
   )[id];
 }
 
+function finiteOr(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function sanitizeGridRect(item: GridWidgetItem): GridWidgetItem {
+  const w = Math.max(1, Math.min(GRID_COLS, Math.round(finiteOr(item.w, 1))));
+  const h = Math.max(1, Math.round(finiteOr(item.h, 1)));
+  const x = Math.max(0, Math.min(GRID_COLS - w, Math.round(finiteOr(item.x, 0))));
+  const y = Math.max(0, Math.round(finiteOr(item.y, 0)));
+  return item.config !== undefined
+    ? { id: item.id, x, y, w, h, config: { ...item.config } }
+    : { id: item.id, x, y, w, h };
+}
+
 export function rectsOverlap(a: GridWidgetItem, b: GridWidgetItem): boolean {
   return (
     a.x < b.x + b.w &&
@@ -145,14 +159,21 @@ export function clampWidget(
   limits?: GridLimitsInput
 ): GridWidgetItem {
   const lim = resolveLimits(item.id, limits);
-  const minW = lim?.minW ?? 2;
-  const maxW = Math.min(GRID_COLS, lim?.maxW ?? GRID_COLS);
-  const minH = lim?.minH ?? 1;
-  const maxH = lim?.maxH ?? 3;
-  const w = Math.max(minW, Math.min(maxW, Math.round(item.w)));
-  const h = Math.max(minH, Math.min(maxH, Math.round(item.h)));
-  const x = Math.max(0, Math.min(GRID_COLS - w, Math.round(item.x)));
-  const y = Math.max(0, Math.round(item.y));
+  const minW = Math.max(1, Math.min(GRID_COLS, Math.round(finiteOr(lim?.minW, 2))));
+  const maxW = Math.max(
+    minW,
+    Math.min(GRID_COLS, Math.round(finiteOr(lim?.maxW, GRID_COLS)))
+  );
+  const minH = Math.max(1, Math.round(finiteOr(lim?.minH, 1)));
+  const maxH = Math.max(minH, Math.round(finiteOr(lim?.maxH, 3)));
+  const rawW = finiteOr(item.w, finiteOr(lim?.defaultW, minW));
+  const rawH = finiteOr(item.h, finiteOr(lim?.defaultH, minH));
+  const rawX = finiteOr(item.x, 0);
+  const rawY = finiteOr(item.y, 0);
+  const w = Math.max(minW, Math.min(maxW, Math.round(rawW)));
+  const h = Math.max(minH, Math.min(maxH, Math.round(rawH)));
+  const x = Math.max(0, Math.min(GRID_COLS - w, Math.round(rawX)));
+  const y = Math.max(0, Math.round(rawY));
   return item.config !== undefined
     ? { id: item.id, x, y, w, h, config: { ...item.config } }
     : { id: item.id, x, y, w, h };
@@ -177,7 +198,7 @@ export function resolveGridCollisions(
   items: GridWidgetItem[],
   pinnedId?: OverviewWidgetId
 ): GridWidgetItem[] {
-  const list = dedupeGridWidgets(items);
+  const list = dedupeGridWidgets(items).map(sanitizeGridRect);
   const sorted = [...list].sort((a, b) => {
     if (a.id === pinnedId) return -1;
     if (b.id === pinnedId) return 1;
@@ -188,17 +209,20 @@ export function resolveGridCollisions(
   const placed: GridWidgetItem[] = [];
   for (const item of sorted) {
     const cur = cloneWidget(item);
-    let guard = 0;
-    while (placed.some((p) => rectsOverlap(cur, p)) && guard < 100) {
-      // Jump directly below the lowest overlapping item
-      let nextY = cur.y + 1;
+    // Each iteration jumps strictly past at least one overlapping placed item
+    // (nextY >= p.y + p.h > cur.y), so this provably terminates in <= placed.length + 1
+    // iterations with zero overlaps.
+    while (true) {
+      let nextY = cur.y;
+      let overlapped = false;
       for (const p of placed) {
         if (rectsOverlap(cur, p)) {
+          overlapped = true;
           nextY = Math.max(nextY, p.y + p.h);
         }
       }
+      if (!overlapped) break;
       cur.y = nextY;
-      guard++;
     }
     placed.push(cur);
   }
@@ -213,17 +237,27 @@ export const resolveCollisions = resolveGridCollisions;
  * Compact widgets upward to close empty vertical gaps without creating overlaps.
  */
 export function packGrid(items: GridWidgetItem[]): GridWidgetItem[] {
-  const sorted = dedupeGridWidgets(items).sort((a, b) =>
-    a.y !== b.y ? a.y - b.y : a.x - b.x
-  );
+  const sorted = dedupeGridWidgets(items)
+    .map(sanitizeGridRect)
+    .sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x));
   const placed: GridWidgetItem[] = [];
   for (const item of sorted) {
-    const cur = cloneWidget(item);
-    let y = 0;
-    while (placed.some((p) => rectsOverlap({ ...cur, y }, p)) && y < 200) {
-      y += 1;
+    const cur = { ...cloneWidget(item), y: 0 };
+    // Jump directly past the lowest overlapping placed widget; no valid y exists
+    // in [cur.y, p.y + p.h), so this finds the exact minimum non-overlapping row
+    // in <= placed.length + 1 steps for any number of widgets.
+    while (true) {
+      let nextY = cur.y;
+      let overlapped = false;
+      for (const p of placed) {
+        if (rectsOverlap(cur, p)) {
+          overlapped = true;
+          nextY = Math.max(nextY, p.y + p.h);
+        }
+      }
+      if (!overlapped) break;
+      cur.y = nextY;
     }
-    cur.y = y;
     placed.push(cur);
   }
   return placed.sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x));
@@ -258,12 +292,15 @@ export function moveGridWidget(
   targetX: number,
   targetY: number
 ): GridWidgetItem[] {
-  const clean = dedupeGridWidgets(items);
+  const clean = dedupeGridWidgets(items).map(sanitizeGridRect);
   const current = clean.find((it) => it.id === movedId);
   if (!current) return clean;
 
-  const clampedX = Math.max(0, Math.min(GRID_COLS - current.w, Math.round(targetX)));
-  const clampedY = Math.max(0, Math.round(targetY));
+  const clampedX = Math.max(
+    0,
+    Math.min(GRID_COLS - current.w, Math.round(finiteOr(targetX, current.x)))
+  );
+  const clampedY = Math.max(0, Math.round(finiteOr(targetY, current.y)));
   if (clampedX === current.x && clampedY === current.y) return clean;
 
   const candidate: GridWidgetItem = {
@@ -441,9 +478,9 @@ export function findNextFreeSlot(
   w: number,
   h: number
 ): { x: number; y: number } {
-  const clean = dedupeGridWidgets(items);
-  const safeW = Math.max(1, Math.min(GRID_COLS, w));
-  const safeH = Math.max(1, h);
+  const clean = dedupeGridWidgets(items).map(sanitizeGridRect);
+  const safeW = Math.max(1, Math.min(GRID_COLS, Math.round(finiteOr(w, 1))));
+  const safeH = Math.max(1, Math.round(finiteOr(h, 1)));
   const maxRow = clean.reduce((m, it) => Math.max(m, it.y + it.h), 0);
 
   for (let y = 0; y <= maxRow + 1; y++) {
@@ -464,6 +501,10 @@ export function findNextFreeSlot(
 }
 
 export function getGridRowCount(items: GridWidgetItem[], extraRows = 0): number {
-  const maxRow = items.reduce((m, it) => Math.max(m, it.y + it.h), 0);
-  return Math.max(2, maxRow + extraRows);
+  const safeExtra = Math.round(finiteOr(extraRows, 0));
+  const maxRow = items.reduce((m, it) => {
+    const bottom = finiteOr(it.y, 0) + Math.max(1, finiteOr(it.h, 1));
+    return Math.max(m, bottom);
+  }, 0);
+  return Math.max(2, Math.round(maxRow) + safeExtra);
 }

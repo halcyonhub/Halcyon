@@ -6,10 +6,9 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use crate::events::EventSink;
 
 use crate::bot_config::{
@@ -19,9 +18,10 @@ use crate::bot_config::{
 };
 use crate::hoyolab::fetch_stamina_for_game_sync;
 use crate::runner::{
-    cleanup_processes_sync, hidden_cmd, now_iso_like, resolve_pwsh,
-    runner_supports_hide_bot_windows, scan_environment_sync, spawn_bot_window_hider, ActiveRun,
-    RunnerLogEvent, RunnerState, RunnerStateEvent,
+    cleanup_processes_sync, escape_ps_single_quoted, hidden_cmd, kill_process_tree, now_iso_like,
+    parse_hhmm, ps_single_quoted, resolve_pwsh, runner_supports_hide_bot_windows,
+    scan_environment_sync, spawn_bot_window_hider, ActiveRun, ActiveSlotGuard, PowerDecision,
+    RunnerLogEvent, RunnerState, RunnerStateEvent, SlotOutcome,
 };
 use crate::setup_manager::{automation_root_dir, runner_script_path};
 use crate::ui_state::UiStateStore;
@@ -156,21 +156,21 @@ pub struct RoutineDryRunResult {
     pub summary: String,
 }
 
-#[derive(Debug, Default)]
-pub struct PowerSignal {
-    pub active: bool,
-    pub cancel: bool,
-    pub run_now: bool,
-}
-
+/// Routine-module state. Run exclusivity, cancellation, the attached bot pid and the
+/// power countdown live in the shared [`crate::runner::AutomationSlot`] (`RunnerState`).
 #[derive(Clone, Default)]
 pub struct RoutineState {
-    pub active: Arc<Mutex<Option<ActiveRoutineRun>>>,
-    pub cancel_flag: Arc<AtomicBool>,
-    pub child_pid: Arc<Mutex<Option<u32>>>,
-    pub power_signal: Arc<Mutex<PowerSignal>>,
-    pub power_cv: Arc<Condvar>,
     pub startup_recovery: Arc<Mutex<Option<OverrideRecoveryReport>>>,
+}
+
+/// Length of the cancellable sleep/shutdown countdown shown to the user.
+const POWER_COUNTDOWN: Duration = Duration::from_secs(30);
+
+/// Serializes every read-modify-write of `routines.json` within this process.
+static ROUTINES_FILE_LOCK: Mutex<()> = Mutex::new(());
+
+fn routines_file_lock() -> std::sync::MutexGuard<'static, ()> {
+    ROUTINES_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /* ===========================
@@ -406,7 +406,8 @@ fn write_routines_disk(routines: &[RoutineDocument]) -> Result<(), String> {
     }
     let json_str = serde_json::to_string_pretty(routines)
         .map_err(|e| format!("Failed to serialize routines: {e}"))?;
-    fs::write(&path, json_str).map_err(|e| format!("Failed to save routines.json: {e}"))
+    crate::http_client::atomic_write(&path, json_str.as_bytes())
+        .map_err(|e| format!("Failed to save routines.json: {e}"))
 }
 
 fn upgrade_legacy_seeded_layout(routines: &mut [RoutineDocument]) -> bool {
@@ -451,6 +452,12 @@ fn upgrade_legacy_seeded_layout(routines: &mut [RoutineDocument]) -> bool {
 }
 
 pub fn load_routines_sync() -> Result<Vec<RoutineDocument>, String> {
+    let _lock = routines_file_lock();
+    load_routines_locked()
+}
+
+/// Load (seeding/upgrading on disk as needed). Caller holds [`routines_file_lock`].
+fn load_routines_locked() -> Result<Vec<RoutineDocument>, String> {
     let path = routines_file_path();
     if !path.exists() {
         let seeded = seeded_templates();
@@ -546,7 +553,16 @@ pub fn dry_run_routine_sync(routine: RoutineDocument) -> Result<RoutineDryRunRes
                 });
                 break;
             }
-            _ => break,
+            // Same pass-through as the live walk, so the dry run neither hides the node nor
+            // stops short of games the real run would still reach.
+            _ => {
+                results.push(DryRunNodeResult {
+                    node_id: node.id.clone(),
+                    status: "success".to_string(),
+                    detail: pass_through_detail(node),
+                });
+                current_id = find_next_node_id(&routine.edges, &node.id, PASS_THROUGH_HANDLES, true);
+            }
         }
     }
 
@@ -586,7 +602,8 @@ pub fn save_routine_sync(mut routine: RoutineDocument) -> Result<RoutineDocument
     }
     routine.updated_at = now_iso_like();
 
-    let mut list = load_routines_sync()?;
+    let _lock = routines_file_lock();
+    let mut list = load_routines_locked()?;
     if routine.is_default {
         for r in &mut list {
             if r.id != routine.id {
@@ -604,7 +621,8 @@ pub fn save_routine_sync(mut routine: RoutineDocument) -> Result<RoutineDocument
 }
 
 pub fn delete_routine_sync(id: String) -> Result<(), String> {
-    let mut list = load_routines_sync()?;
+    let _lock = routines_file_lock();
+    let mut list = load_routines_locked()?;
     let before = list.len();
     list.retain(|r| r.id != id);
     if list.len() == before {
@@ -689,10 +707,7 @@ pub(crate) fn restore_game_overrides_sync() -> Result<OverrideRecoveryReport, St
             let bytes = STANDARD
                 .decode(&f.content_b64)
                 .map_err(|e| format!("Failed to decode backup for {}: {e}", f.path))?;
-            if let Some(parent) = p.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            fs::write(&p, bytes)
+            crate::http_client::atomic_write(&p, &bytes)
                 .map_err(|e| format!("Failed to restore {}: {e}", f.path))?;
         } else if p.exists() {
             let _ = fs::remove_file(&p);
@@ -756,14 +771,9 @@ impl OverrideGuard {
             files: backed_up,
         };
 
-        let bp = override_backup_path();
-        if let Some(parent) = bp.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create backup directory: {e}"))?;
-        }
         let backup_json = serde_json::to_string_pretty(&backup)
             .map_err(|e| format!("Failed to serialize override backup: {e}"))?;
-        fs::write(&bp, backup_json)
+        crate::http_client::atomic_write(&override_backup_path(), backup_json.as_bytes())
             .map_err(|e| format!("Failed to write override backup: {e}"))?;
 
         let guard = Self { active: true };
@@ -866,7 +876,8 @@ fn mutate_bot_config_with_overrides(
 
             let out = serde_json::to_string_pretty(&v)
                 .map_err(|e| format!("Failed to serialize BetterGI config: {e}"))?;
-            fs::write(path, out).map_err(|e| format!("Failed to write BetterGI config: {e}"))?;
+            crate::http_client::atomic_write(path, out.as_bytes())
+                .map_err(|e| format!("Failed to write BetterGI config: {e}"))?;
             Ok(())
         }
         "StarRail" => {
@@ -950,7 +961,7 @@ fn mutate_bot_config_with_overrides(
                 }
             }
 
-            fs::write(path, updated)
+            crate::http_client::atomic_write(path, updated.as_bytes())
                 .map_err(|e| format!("Failed to write March7thAssistant config.yaml: {e}"))?;
             Ok(())
         }
@@ -1008,7 +1019,7 @@ fn mutate_bot_config_with_overrides(
                             next_name,
                         );
                     }
-                    fs::write(&charge_file, charge_updated)
+                    crate::http_client::atomic_write(&charge_file, charge_updated.as_bytes())
                         .map_err(|e| format!("Failed to write charge_plan.yml: {e}"))?;
                 }
             }
@@ -1069,7 +1080,7 @@ fn mutate_bot_config_with_overrides(
                 if let Some(parent) = group_file.parent() {
                     let _ = fs::create_dir_all(parent);
                 }
-                fs::write(&group_file, group_out)
+                crate::http_client::atomic_write(&group_file, group_out.as_bytes())
                     .map_err(|e| format!("Failed to write _group.yml: {e}"))?;
             }
 
@@ -1100,7 +1111,7 @@ fn mutate_bot_config_with_overrides(
             }
             let out = serde_json::to_string_pretty(&val)
                 .map_err(|e| format!("Failed to serialize {game} overrides: {e}"))?;
-            fs::write(&path, out)
+            crate::http_client::atomic_write(&path, out.as_bytes())
                 .map_err(|e| format!("Failed to write {game} overrides: {e}"))?;
             Ok(())
         }
@@ -1168,16 +1179,14 @@ fn weekday_num_to_ps(d: u64) -> Option<&'static str> {
     }
 }
 
-fn validate_hhmm(time: &str) -> String {
-    if time.len() == 5
-        && time.as_bytes()[2] == b':'
-        && time[0..2].chars().all(|c| c.is_ascii_digit())
-        && time[3..5].chars().all(|c| c.is_ascii_digit())
-    {
-        time.to_string()
-    } else {
-        "04:00".to_string()
-    }
+/// Routine IDs are machine-generated (`routine-<base36>`, seeded slugs). Only IDs from
+/// this alphabet are interpolated into scheduled-task scripts and command lines.
+fn is_schedulable_routine_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 fn query_routine_schedule_sync(routine_id: &str, mode_hint: &str) -> RoutineScheduleStatus {
@@ -1261,11 +1270,18 @@ pub fn sync_routine_schedule_sync(routine_id: String) -> Result<RoutineScheduleS
     let mode = trigger
         .and_then(|n| n.data.get("mode").and_then(|v| v.as_str()))
         .unwrap_or("manual");
-    let time = validate_hhmm(
-        trigger
-            .and_then(|n| n.data.get("time").and_then(|v| v.as_str()))
-            .unwrap_or("04:00"),
-    );
+    let raw_time = trigger
+        .and_then(|n| n.data.get("time").and_then(|v| v.as_str()))
+        .unwrap_or("04:00");
+    let time = match parse_hhmm(raw_time) {
+        Some(t) => t,
+        None if mode == "daily" => {
+            return Err(format!(
+                "Invalid trigger time '{raw_time}'. Use 24-hour HH:MM between 00:00 and 23:59."
+            ));
+        }
+        None => "04:00".to_string(),
+    };
     let weekdays: Vec<u64> = trigger
         .and_then(|n| n.data.get("weekdays").and_then(|v| v.as_array()))
         .map(|arr| arr.iter().filter_map(|x| x.as_u64()).collect())
@@ -1290,12 +1306,19 @@ if ($t) {{
         return Ok(query_routine_schedule_sync(&routine.id, "manual"));
     }
 
+    if !is_schedulable_routine_id(&routine.id) {
+        return Err(format!(
+            "Routine ID '{}' contains characters that cannot be scheduled. Duplicate the routine to give it a new ID.",
+            escape_ps_single_quoted(&routine.id)
+        ));
+    }
     let exe = crate::installer::preferred_halcyon_exe()
         .to_string_lossy()
         .to_string();
-    let escaped_exe = exe.replace('\'', "''");
-    let escaped_id = routine.id.replace('\'', "''").replace('"', "");
-    let escaped_name = routine.name.replace('\'', "''");
+    let exe_lit = ps_single_quoted(&exe);
+    // The ID is allowlisted, so wrapping it in double quotes for the CLI is safe.
+    let argument_lit = ps_single_quoted(&format!("--run-routine \"{}\"", routine.id));
+    let description_lit = ps_single_quoted(&format!("Runs Halcyon routine: {}", routine.name));
 
     let trigger_line = match mode {
         "logon" => "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user".to_string(),
@@ -1323,11 +1346,11 @@ if ($t) {{
     let script = format!(
         r#"$ErrorActionPreference = 'Stop'
 $user = "$env:USERDOMAIN\$env:USERNAME"
-$action = New-ScheduledTaskAction -Execute '{escaped_exe}' -Argument '--run-routine "{escaped_id}"'
+$action = New-ScheduledTaskAction -Execute {exe_lit} -Argument {argument_lit}
 {trigger_line}
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4) -StartWhenAvailable
-Register-ScheduledTask -TaskName '{task_name}' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -Description 'Runs Halcyon routine: {escaped_name}' | Out-Null
+Register-ScheduledTask -TaskName '{task_name}' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -Description {description_lit} | Out-Null
 "#
     );
 
@@ -1364,24 +1387,31 @@ fn emit_log(events: &EventSink, game: &str, line: impl Into<String>, stream: &st
 
 fn emit_node_state(
     events: &EventSink,
-    active_arc: &Arc<Mutex<Option<ActiveRoutineRun>>>,
+    guard: &ActiveSlotGuard,
     routine_id: &str,
     node_id: &str,
     status: &str,
     detail: Option<String>,
 ) {
-    if let Ok(mut guard) = active_arc.lock() {
-        if let Some(run) = guard.as_mut() {
-            run.node_states
-                .insert(node_id.to_string(), status.to_string());
-        }
-    }
+    guard.set_node_state(node_id, status);
     events.emit_routine_node_state(NodeStateEvent {
         routine_id: routine_id.to_string(),
         node_id: node_id.to_string(),
         status: status.to_string(),
         detail,
     });
+}
+
+/// Outgoing handles a node of any other type (an extra `trigger`, or a type this build does
+/// not know) is followed through, in both the live run and the dry run.
+const PASS_THROUGH_HANDLES: &[&str] = &["out", "success"];
+
+fn pass_through_detail(node: &RoutineNode) -> String {
+    match node.node_type.as_str() {
+        "trigger" => "Extra trigger — passed through".to_string(),
+        "" => "Untyped node — passed through".to_string(),
+        other => format!("Unsupported node type '{other}' — passed through"),
+    }
 }
 
 fn find_next_node_id(
@@ -1510,11 +1540,30 @@ fn evaluate_condition(node: &RoutineNode) -> (bool, String) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+/// Waits for a step's log readers to drain its pipes so every line lands before the next
+/// step. A process that outlived the step (one `taskkill /T` could not reach) can hold a
+/// pipe open indefinitely, so once the run is stopped this stops waiting rather than keep
+/// the automation slot busy; a dropped handle detaches its reader, which ends by itself
+/// when the pipe finally closes.
+fn join_log_readers(
+    handles: impl IntoIterator<Item = thread::JoinHandle<()>>,
+    guard: &ActiveSlotGuard,
+) {
+    for handle in handles {
+        while !handle.is_finished() {
+            if guard.is_cancelled() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let _ = handle.join();
+    }
+}
+
 fn run_single_game_step(
     events: &EventSink,
-    runner_active: &Arc<Mutex<Option<ActiveRun>>>,
-    child_pid_arc: &Arc<Mutex<Option<u32>>>,
-    cancel_flag: &Arc<AtomicBool>,
+    guard: &ActiveSlotGuard,
     routine_id: &str,
     game_id: &str,
     overrides: &Map<String, Value>,
@@ -1532,24 +1581,28 @@ fn run_single_game_step(
     // Pre-daily native game update (before config overrides and before the bot starts).
     if auto_update {
         on_status(format!("Checking {game_id} for game updates..."));
-        match crate::game_updater::auto_update_before_daily_sync(game_id, cancel_flag, events) {
+        match crate::game_updater::auto_update_before_daily_sync(
+            game_id,
+            guard.cancel_flag(),
+            events,
+        ) {
             Ok(crate::game_updater::PreDailyOutcome::Updated(_)) => {
                 on_status(format!("{game_id} updated — starting dailies..."));
             }
             Ok(_) => on_status(format!("Running {game_id}...")),
             Err(e) => {
-                if cancel_flag.load(Ordering::SeqCst) || e == crate::game_updater::CANCELLED {
-                    return Err("Stopped by user".to_string());
+                if guard.is_cancelled() || e == crate::game_updater::CANCELLED {
+                    return Err(STOPPED_BY_USER.to_string());
                 }
                 return Err(format!("Pre-daily game update failed: {e}"));
             }
         }
-        if cancel_flag.load(Ordering::SeqCst) {
-            return Err("Stopped by user".to_string());
-        }
+    }
+    if guard.is_cancelled() {
+        return Err(STOPPED_BY_USER.to_string());
     }
 
-    let _guard = if !overrides.is_empty() {
+    let override_guard = if !overrides.is_empty() {
         emit_log(
             events,
             game_id,
@@ -1609,22 +1662,19 @@ fn run_single_game_step(
         .map_err(|e| format!("Failed to spawn runner for {game_id}: {e}"))?;
 
     let pid = child.id();
-    let _bot_hider_guard = if hide_bot_windows {
+    if !guard.attach_process(pid, Some(game_id)) {
+        // Stop arrived before the pid was published: nobody else can kill this child.
+        kill_process_tree(pid);
+        let _ = child.kill();
+        let _ = child.wait();
+        drop(override_guard);
+        return Err(STOPPED_BY_USER.to_string());
+    }
+    let bot_hider_guard = if hide_bot_windows {
         Some(spawn_bot_window_hider(pid, game_id))
     } else {
         None
     };
-    let started_at = now_iso_like();
-    if let Ok(mut g) = child_pid_arc.lock() {
-        *g = Some(pid);
-    }
-    if let Ok(mut g) = runner_active.lock() {
-        *g = Some(ActiveRun {
-            pid,
-            game: game_id.to_string(),
-            started_at,
-        });
-    }
 
     events.emit_runner_state(RunnerStateEvent {
         running: true,
@@ -1664,20 +1714,13 @@ fn run_single_game_step(
     });
 
     let status = child.wait();
-    if let Some(h) = out_handle {
-        let _ = h.join();
-    }
-    if let Some(h) = err_handle {
-        let _ = h.join();
-    }
+    join_log_readers(out_handle.into_iter().chain(err_handle), guard);
+    drop(bot_hider_guard);
+    guard.detach_process(pid);
 
-    if let Ok(mut g) = child_pid_arc.lock() {
-        *g = None;
-    }
-
-    // Explicitly restore overrides right after step finishes
-    if let Some(guard) = _guard {
-        if let Err(e) = guard.restore_now() {
+    // Explicitly restore overrides right after the step finishes (before any next step).
+    if let Some(og) = override_guard {
+        if let Err(e) = og.restore_now() {
             emit_log(
                 events,
                 game_id,
@@ -1694,8 +1737,8 @@ fn run_single_game_step(
         }
     }
 
-    if cancel_flag.load(Ordering::SeqCst) {
-        return Err("Stopped by user".to_string());
+    if guard.is_cancelled() {
+        return Err(STOPPED_BY_USER.to_string());
     }
 
     match status {
@@ -1708,118 +1751,86 @@ fn run_single_game_step(
     }
 }
 
+const STOPPED_BY_USER: &str = "Stopped by user";
+
+/// Outcome of a routine power step (`sleep` / `shutdown`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PowerStepOutcome {
+    Executed(String),
+    Cancelled(String),
+}
+
 fn execute_power_action_with_countdown(
     events: &EventSink,
-    power_signal: &Arc<Mutex<PowerSignal>>,
-    power_cv: &Arc<Condvar>,
-    cancel_flag: &Arc<AtomicBool>,
+    guard: &ActiveSlotGuard,
     action: &str,
     routine_name: &str,
-) -> Result<String, String> {
-    if let Ok(mut sig) = power_signal.lock() {
-        sig.active = true;
-        sig.cancel = false;
-        sig.run_now = false;
-    }
-
+) -> Result<PowerStepOutcome, String> {
     events.emit_power_countdown(PowerCountdownEvent {
         active: true,
         action: action.to_string(),
-        seconds_total: 30,
+        seconds_total: POWER_COUNTDOWN.as_secs() as u32,
         routine_name: routine_name.to_string(),
     });
 
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut cancelled = false;
-    if let Ok(mut sig) = power_signal.lock() {
-        loop {
-            if cancel_flag.load(Ordering::SeqCst) || sig.cancel {
-                cancelled = true;
-                break;
-            }
-            if sig.run_now {
-                break;
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                break;
-            }
-            let remaining = deadline.saturating_duration_since(now);
-            let (next_sig, wait_res) = match power_cv.wait_timeout(sig, remaining) {
-                Ok(pair) => pair,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            sig = next_sig;
-            if wait_res.timed_out() {
-                if cancel_flag.load(Ordering::SeqCst) || sig.cancel {
-                    cancelled = true;
-                }
-                break;
-            }
-        }
-        sig.active = false;
-        sig.cancel = false;
-        sig.run_now = false;
+    let mut decision = guard.await_power_countdown(POWER_COUNTDOWN);
+    // Last re-check immediately before acting: a cancel or stop racing the deadline wins.
+    if decision == PowerDecision::Proceed && guard.power_cancelled() {
+        decision = PowerDecision::Cancelled;
     }
 
     events.emit_power_countdown(PowerCountdownEvent {
         active: false,
         action: action.to_string(),
-        seconds_total: 30,
+        seconds_total: POWER_COUNTDOWN.as_secs() as u32,
         routine_name: routine_name.to_string(),
     });
 
-    if cancelled {
-        return Ok("Power action cancelled by user".to_string());
+    if decision == PowerDecision::Cancelled {
+        return Ok(PowerStepOutcome::Cancelled(
+            "Power action cancelled".to_string(),
+        ));
     }
 
     match action {
         "sleep" => {
-            let _ = hidden_cmd("rundll32.exe")
+            hidden_cmd("rundll32.exe")
                 .args(["powrprof.dll,SetSuspendState", "0,1,0"])
                 .spawn()
                 .map_err(|e| format!("Failed to put PC to sleep: {e}"))?;
-            Ok("Putting PC to sleep".to_string())
+            Ok(PowerStepOutcome::Executed("Putting PC to sleep".to_string()))
         }
         "shutdown" => {
-            let _ = hidden_cmd("shutdown.exe")
+            hidden_cmd("shutdown.exe")
                 .args(["/s", "/t", "0"])
                 .spawn()
                 .map_err(|e| format!("Failed to shut down PC: {e}"))?;
-            Ok("Shutting down PC".to_string())
+            Ok(PowerStepOutcome::Executed("Shutting down PC".to_string()))
         }
-        _ => Ok("Completed".to_string()),
+        other => Err(format!("Unknown power action: {other}")),
     }
 }
 
-struct RoutineSlotRollbackGuard {
-    routine_active: Arc<Mutex<Option<ActiveRoutineRun>>>,
-    runner_active: Arc<Mutex<Option<ActiveRun>>>,
-    armed: bool,
-}
-
-impl RoutineSlotRollbackGuard {
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for RoutineSlotRollbackGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            if let Ok(mut g) = self.routine_active.lock() {
-                *g = None;
-            }
-            if let Ok(mut g) = self.runner_active.lock() {
-                *g = None;
-            }
-        }
+/// Why a terminal routine action must not run, if it must not.
+fn terminal_action_block_reason(
+    action_label: &str,
+    had_failure: bool,
+    skip_on_failure: bool,
+    cancelled: bool,
+) -> Option<String> {
+    if cancelled {
+        Some(format!("Skipped {action_label} because the routine was stopped"))
+    } else if had_failure && skip_on_failure {
+        Some(format!(
+            "Skipped {action_label} because a previous game step failed"
+        ))
+    } else {
+        None
     }
 }
 
 pub fn start_routine_internal(
     events: EventSink,
-    routine_state: &RoutineState,
     runner_state: &RunnerState,
     ui_state: UiStateStore,
     routine_id: String,
@@ -1849,284 +1860,316 @@ pub fn start_routine_internal(
         started_at: started_at.clone(),
         node_states: initial_states,
     };
+    let runner_label = format!("Routine: {}", routine.name);
 
-    // Atomically verify & reserve both active slots under a consistent lock order
-    // (`routine_state.active` -> `runner_state.active`) to prevent double-click races.
-    {
-        let mut r_guard = routine_state
-            .active
-            .lock()
-            .map_err(|_| "Routine state lock poisoned")?;
-        if let Some(cur) = r_guard.as_ref() {
-            return Err(format!("Routine '{}' is already running", cur.routine_name));
-        }
-        let mut g = runner_state
-            .active
-            .lock()
-            .map_err(|_| "Runner state lock poisoned")?;
-        if let Some(cur) = g.as_ref() {
-            return Err(format!("A run is already active ({})", cur.game));
-        }
-        routine_state.cancel_flag.store(false, Ordering::SeqCst);
-        *r_guard = Some(active_info.clone());
-        *g = Some(ActiveRun {
+    // One reservation covers both the routine view and the runner status, so a daily run
+    // and a routine can never overlap.
+    let mut guard = runner_state.slot.acquire(
+        ActiveRun {
             pid: 0,
-            game: format!("Routine: {}", routine.name),
+            game: runner_label.clone(),
             started_at,
-        });
-    }
+        },
+        Some(active_info.clone()),
+        events.clone(),
+    )?;
 
-    let mut rollback = RoutineSlotRollbackGuard {
-        routine_active: Arc::clone(&routine_state.active),
-        runner_active: Arc::clone(&runner_state.active),
-        armed: true,
-    };
-
-    let active_arc = Arc::clone(&routine_state.active);
-    let cancel_flag = Arc::clone(&routine_state.cancel_flag);
-    let child_pid_arc = Arc::clone(&routine_state.child_pid);
-    let power_signal = Arc::clone(&routine_state.power_signal);
-    let power_cv = Arc::clone(&routine_state.power_cv);
-    let runner_active_arc = Arc::clone(&runner_state.active);
-
-    let events_for_thread = events;
+    events.emit_routine_state(RoutineStateEvent {
+        running: true,
+        routine_id: Some(routine.id.clone()),
+        routine_name: Some(routine.name.clone()),
+        had_failure: false,
+        message: Some(format!("Started routine: {}", routine.name)),
+    });
+    events.emit_runner_state(RunnerStateEvent {
+        running: true,
+        game: Some(runner_label),
+        exit_code: None,
+        message: Some(format!("Started routine: {}", routine.name)),
+    });
+    guard.announce();
+    guard.set_fallback(SlotOutcome {
+        exit_code: Some(1),
+        message: format!("Routine '{}' could not start its worker", routine.name),
+        had_failure: true,
+    });
 
     thread::Builder::new()
         .name(format!("halcyon-routine-{}", sanitize_task_id(&routine.id)))
-        .spawn(move || {
-        let events_ref = &events_for_thread;
-        events_ref.emit_routine_state(RoutineStateEvent {
-            running: true,
-            routine_id: Some(routine.id.clone()),
-            routine_name: Some(routine.name.clone()),
-            had_failure: false,
-            message: Some(format!("Started routine: {}", routine.name)),
-        });
-        events_ref.emit_runner_state(RunnerStateEvent {
-            running: true,
-            game: Some(format!("Routine: {}", routine.name)),
-            exit_code: None,
-            message: Some(format!("Started routine: {}", routine.name)),
-        });
-        let mut had_failure = false;
-        let mut visited: HashSet<String> = HashSet::new();
+        .spawn(move || run_routine_graph(events, guard, routine, trigger_node, ui_state))
+        .map_err(|e| format!("Failed to spawn routine worker thread: {e}"))?;
 
-        // Mark all nodes pending initially
-        for n in &routine.nodes {
-            emit_node_state(events_ref, &active_arc, &routine.id, &n.id, "pending", None);
+    Ok(active_info)
+}
+
+/// Routine worker body. Owns the slot guard: it is released (and `running: false` emitted)
+/// only after the last step's overrides are restored and its bot process has exited.
+fn run_routine_graph(
+    events: EventSink,
+    guard: ActiveSlotGuard,
+    routine: RoutineDocument,
+    trigger_node: RoutineNode,
+    ui_state: UiStateStore,
+) {
+    let events_ref = &events;
+    let guard_ref = &guard;
+    let mut had_failure = false;
+    let mut visited: HashSet<String> = HashSet::new();
+
+    // Mark all nodes pending initially
+    for n in &routine.nodes {
+        emit_node_state(events_ref, guard_ref, &routine.id, &n.id, "pending", None);
+    }
+
+    // Trigger node succeeds immediately
+    emit_node_state(
+        events_ref,
+        guard_ref,
+        &routine.id,
+        &trigger_node.id,
+        "success",
+        Some("Triggered".to_string()),
+    );
+    visited.insert(trigger_node.id.clone());
+
+    let has_leave_last_action = routine.nodes.iter().any(|n| {
+        n.node_type == "action"
+            && n.data.get("actionType").and_then(|v| v.as_str()) == Some("leave_last_open")
+    });
+
+    let mut current_id = find_next_node_id(&routine.edges, &trigger_node.id, &["out"], true);
+
+    let mut hops = 0usize;
+    while let Some(nid) = current_id {
+        if guard.is_cancelled() {
+            break;
         }
+        if hops >= 64 || visited.contains(&nid) {
+            emit_log(
+                events_ref,
+                &routine.name,
+                "[Routine] Cycle or hop limit reached — halting graph traversal.",
+                "stderr",
+            );
+            break;
+        }
+        hops += 1;
+        visited.insert(nid.clone());
 
-        // Trigger node succeeds immediately
-        emit_node_state(
-            events_ref,
-            &active_arc,
-            &routine.id,
-            &trigger_node.id,
-            "success",
-            Some("Triggered".to_string()),
-        );
-        visited.insert(trigger_node.id.clone());
+        let Some(node) = routine.nodes.iter().find(|n| n.id == nid) else {
+            break;
+        };
 
-        let has_leave_last_action = routine.nodes.iter().any(|n| {
-            n.node_type == "action"
-                && n.data.get("actionType").and_then(|v| v.as_str()) == Some("leave_last_open")
-        });
-
-        let mut current_id =
-            find_next_node_id(&routine.edges, &trigger_node.id, &["out"], true);
-
-        let mut hops = 0usize;
-        while let Some(nid) = current_id {
-            if cancel_flag.load(Ordering::SeqCst) {
-                break;
-            }
-            if hops >= 64 || visited.contains(&nid) {
+        match node.node_type.as_str() {
+            "condition" => {
+                emit_node_state(
+                    events_ref,
+                    guard_ref,
+                    &routine.id,
+                    &node.id,
+                    "running",
+                    Some("Evaluating condition...".to_string()),
+                );
+                let (passed, detail) = evaluate_condition(node);
                 emit_log(
                     events_ref,
                     &routine.name,
-                    "[Routine] Cycle or hop limit reached — halting graph traversal.",
-                    "stderr",
+                    format!("[Condition] {detail}"),
+                    "stdout",
                 );
-                break;
+                emit_node_state(
+                    events_ref,
+                    guard_ref,
+                    &routine.id,
+                    &node.id,
+                    "success",
+                    Some(detail),
+                );
+                current_id = if passed {
+                    find_next_node_id(&routine.edges, &node.id, &["true"], false)
+                } else {
+                    find_next_node_id(&routine.edges, &node.id, &["false"], false)
+                };
             }
-            hops += 1;
-            visited.insert(nid.clone());
+            "game" => {
+                let game_id = node
+                    .data
+                    .get("gameId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("GenshinImpact");
+                let overrides = node
+                    .data
+                    .get("overrides")
+                    .and_then(|v| v.as_object())
+                    .cloned()
+                    .unwrap_or_default();
+                let step_cleanup = node
+                    .data
+                    .get("cleanup")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("close");
 
-            let Some(node) = routine.nodes.iter().find(|n| n.id == nid) else {
-                break;
-            };
+                // Check if the next node is an Action node (making this the final game)
+                let next_success_id =
+                    find_next_node_id(&routine.edges, &node.id, &["success", "out"], true);
+                let next_is_terminal_action = next_success_id
+                    .as_ref()
+                    .and_then(|tid| routine.nodes.iter().find(|n| &n.id == tid))
+                    .map(|n| n.node_type == "action")
+                    .unwrap_or(true);
+                let skip_cleanup = step_cleanup == "leave_open"
+                    || (has_leave_last_action && next_is_terminal_action);
 
-            match node.node_type.as_str() {
-                "condition" => {
+                emit_node_state(
+                    events_ref,
+                    guard_ref,
+                    &routine.id,
+                    &node.id,
+                    "running",
+                    Some(if overrides.is_empty() {
+                        format!("Running {game_id}...")
+                    } else {
+                        format!(
+                            "Running {game_id} ({} override{})...",
+                            overrides.len(),
+                            if overrides.len() == 1 { "" } else { "s" }
+                        )
+                    }),
+                );
+
+                let step_prefs = ui_state.get().prefs;
+                let hide_bot_windows = step_prefs.hide_bot_windows;
+                let auto_update = crate::game_updater::resolve_auto_update_flag(
+                    node.data.get("autoUpdate"),
+                    step_prefs.auto_update_games_before_dailies,
+                );
+                let on_status = |detail: String| {
                     emit_node_state(
                         events_ref,
-                        &active_arc,
+                        guard_ref,
                         &routine.id,
                         &node.id,
                         "running",
-                        Some("Evaluating condition...".to_string()),
+                        Some(detail),
                     );
-                    let (passed, detail) = evaluate_condition(node);
+                };
+                let res = run_single_game_step(
+                    events_ref,
+                    guard_ref,
+                    &routine.id,
+                    game_id,
+                    &overrides,
+                    skip_cleanup,
+                    hide_bot_windows,
+                    auto_update,
+                    &on_status,
+                );
+
+                match res {
+                    Ok(()) => {
+                        emit_node_state(
+                            events_ref,
+                            guard_ref,
+                            &routine.id,
+                            &node.id,
+                            "success",
+                            Some("Completed".to_string()),
+                        );
+                        current_id = next_success_id;
+                    }
+                    Err(_) if guard.is_cancelled() => {
+                        // A user stop is not a failed step: never follow the failure branch
+                        // or advance to the next game / power action.
+                        emit_node_state(
+                            events_ref,
+                            guard_ref,
+                            &routine.id,
+                            &node.id,
+                            "skipped",
+                            Some(STOPPED_BY_USER.to_string()),
+                        );
+                        break;
+                    }
+                    Err(err) => {
+                        had_failure = true;
+                        emit_log(
+                            events_ref,
+                            game_id,
+                            format!("[Routine] Step failed: {err}"),
+                            "stderr",
+                        );
+                        emit_node_state(
+                            events_ref,
+                            guard_ref,
+                            &routine.id,
+                            &node.id,
+                            "failed",
+                            Some(err),
+                        );
+                        // Follow explicit On Failure branch if wired; otherwise continue to next
+                        let fail_next =
+                            find_next_node_id(&routine.edges, &node.id, &["failure"], false);
+                        current_id = fail_next.or(next_success_id);
+                    }
+                }
+            }
+            "action" => {
+                let action_type = node
+                    .data
+                    .get("actionType")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("close_all");
+                let skip_on_failure = node
+                    .data
+                    .get("skipOnFailure")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+
+                emit_node_state(
+                    events_ref,
+                    guard_ref,
+                    &routine.id,
+                    &node.id,
+                    "running",
+                    Some(format!("Executing {action_type}...")),
+                );
+
+                let guarded_label = match action_type {
+                    "lock_pc" => Some("Lock PC"),
+                    "sleep" => Some("Sleep PC"),
+                    "shutdown" => Some("Shut down PC"),
+                    _ => None,
+                };
+                let blocked = guarded_label.and_then(|label| {
+                    terminal_action_block_reason(
+                        label,
+                        had_failure,
+                        skip_on_failure,
+                        guard.is_cancelled(),
+                    )
+                });
+
+                if let Some(msg) = blocked {
                     emit_log(
                         events_ref,
                         &routine.name,
-                        format!("[Condition] {detail}"),
+                        format!("[Safety] {msg}"),
                         "stdout",
                     );
                     emit_node_state(
                         events_ref,
-                        &active_arc,
+                        guard_ref,
                         &routine.id,
                         &node.id,
-                        "success",
-                        Some(detail),
+                        "skipped",
+                        Some(msg),
                     );
-                    current_id = if passed {
-                        find_next_node_id(&routine.edges, &node.id, &["true"], false)
-                    } else {
-                        find_next_node_id(&routine.edges, &node.id, &["false"], false)
-                    };
-                }
-                "game" => {
-                    let game_id = node
-                        .data
-                        .get("gameId")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("GenshinImpact");
-                    let overrides = node
-                        .data
-                        .get("overrides")
-                        .and_then(|v| v.as_object())
-                        .cloned()
-                        .unwrap_or_default();
-                    let step_cleanup = node
-                        .data
-                        .get("cleanup")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("close");
-
-                    // Check if the next node is an Action node (making this the final game)
-                    let next_success_id =
-                        find_next_node_id(&routine.edges, &node.id, &["success", "out"], true);
-                    let next_is_terminal_action = next_success_id
-                        .as_ref()
-                        .and_then(|tid| routine.nodes.iter().find(|n| &n.id == tid))
-                        .map(|n| n.node_type == "action")
-                        .unwrap_or(true);
-                    let skip_cleanup = step_cleanup == "leave_open"
-                        || (has_leave_last_action && next_is_terminal_action);
-
-                    emit_node_state(
-                        events_ref,
-                        &active_arc,
-                        &routine.id,
-                        &node.id,
-                        "running",
-                        Some(if overrides.is_empty() {
-                            format!("Running {game_id}...")
-                        } else {
-                            format!(
-                                "Running {game_id} ({} override{})...",
-                                overrides.len(),
-                                if overrides.len() == 1 { "" } else { "s" }
-                            )
-                        }),
-                    );
-
-                    let step_prefs = ui_state.get().prefs;
-                    let hide_bot_windows = step_prefs.hide_bot_windows;
-                    let auto_update = crate::game_updater::resolve_auto_update_flag(
-                        node.data.get("autoUpdate"),
-                        step_prefs.auto_update_games_before_dailies,
-                    );
-                    let on_status = |detail: String| {
-                        emit_node_state(
-                            events_ref,
-                            &active_arc,
-                            &routine.id,
-                            &node.id,
-                            "running",
-                            Some(detail),
-                        );
-                    };
-                    let res = run_single_game_step(
-                        events_ref,
-                        &runner_active_arc,
-                        &child_pid_arc,
-                        &cancel_flag,
-                        &routine.id,
-                        game_id,
-                        &overrides,
-                        skip_cleanup,
-                        hide_bot_windows,
-                        auto_update,
-                        &on_status,
-                    );
-
-                    match res {
-                        Ok(()) => {
-                            emit_node_state(
-                                events_ref,
-                                &active_arc,
-                                &routine.id,
-                                &node.id,
-                                "success",
-                                Some("Completed".to_string()),
-                            );
-                            current_id = next_success_id;
-                        }
-                        Err(err) => {
-                            had_failure = true;
-                            emit_log(
-                                events_ref,
-                                game_id,
-                                format!("[Routine] Step failed: {err}"),
-                                "stderr",
-                            );
-                            emit_node_state(
-                                events_ref,
-                                &active_arc,
-                                &routine.id,
-                                &node.id,
-                                "failed",
-                                Some(err),
-                            );
-                            if cancel_flag.load(Ordering::SeqCst) {
-                                break;
-                            }
-                            // Follow explicit On Failure branch if wired; otherwise continue to next
-                            let fail_next =
-                                find_next_node_id(&routine.edges, &node.id, &["failure"], false);
-                            current_id = fail_next.or(next_success_id);
-                        }
-                    }
-                }
-                "action" => {
-                    let action_type = node
-                        .data
-                        .get("actionType")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("close_all");
-                    let skip_on_failure = node
-                        .data
-                        .get("skipOnFailure")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true);
-
-                    emit_node_state(
-                        events_ref,
-                        &active_arc,
-                        &routine.id,
-                        &node.id,
-                        "running",
-                        Some(format!("Executing {action_type}...")),
-                    );
-
+                } else {
                     match action_type {
                         "close_all" => match cleanup_processes_sync() {
                             Ok(_) => emit_node_state(
                                 events_ref,
-                                &active_arc,
+                                guard_ref,
                                 &routine.id,
                                 &node.id,
                                 "success",
@@ -2134,7 +2177,7 @@ pub fn start_routine_internal(
                             ),
                             Err(e) => emit_node_state(
                                 events_ref,
-                                &active_arc,
+                                guard_ref,
                                 &routine.id,
                                 &node.id,
                                 "failed",
@@ -2144,7 +2187,7 @@ pub fn start_routine_internal(
                         "leave_last_open" => {
                             emit_node_state(
                                 events_ref,
-                                &active_arc,
+                                guard_ref,
                                 &routine.id,
                                 &node.id,
                                 "success",
@@ -2158,7 +2201,7 @@ pub fn start_routine_internal(
                             match res {
                                 Ok(_) => emit_node_state(
                                     events_ref,
-                                    &active_arc,
+                                    guard_ref,
                                     &routine.id,
                                     &node.id,
                                     "success",
@@ -2166,7 +2209,7 @@ pub fn start_routine_internal(
                                 ),
                                 Err(e) => emit_node_state(
                                     events_ref,
-                                    &active_arc,
+                                    guard_ref,
                                     &routine.id,
                                     &node.id,
                                     "failed",
@@ -2175,65 +2218,42 @@ pub fn start_routine_internal(
                             }
                         }
                         "sleep" | "shutdown" => {
-                            if had_failure && skip_on_failure {
-                                let msg = format!(
-                                    "Skipped {} because a previous game step failed",
-                                    if action_type == "sleep" {
-                                        "Sleep PC"
-                                    } else {
-                                        "Shut down PC"
-                                    }
-                                );
-                                emit_log(
+                            match execute_power_action_with_countdown(
+                                events_ref,
+                                guard_ref,
+                                action_type,
+                                &routine.name,
+                            ) {
+                                Ok(PowerStepOutcome::Executed(detail)) => emit_node_state(
                                     events_ref,
-                                    &routine.name,
-                                    format!("[Safety] {msg}"),
-                                    "stdout",
-                                );
-                                emit_node_state(
+                                    guard_ref,
+                                    &routine.id,
+                                    &node.id,
+                                    "success",
+                                    Some(detail),
+                                ),
+                                Ok(PowerStepOutcome::Cancelled(detail)) => emit_node_state(
                                     events_ref,
-                                    &active_arc,
+                                    guard_ref,
                                     &routine.id,
                                     &node.id,
                                     "skipped",
-                                    Some(msg),
-                                );
-                            } else {
-                                match execute_power_action_with_countdown(
+                                    Some(detail),
+                                ),
+                                Err(e) => emit_node_state(
                                     events_ref,
-                                    &power_signal,
-                                    &power_cv,
-                                    &cancel_flag,
-                                    action_type,
-                                    &routine.name,
-                                ) {
-                                    Ok(detail) => emit_node_state(
-                                        events_ref,
-                                        &active_arc,
-                                        &routine.id,
-                                        &node.id,
-                                        if detail.contains("cancelled") {
-                                            "skipped"
-                                        } else {
-                                            "success"
-                                        },
-                                        Some(detail),
-                                    ),
-                                    Err(e) => emit_node_state(
-                                        events_ref,
-                                        &active_arc,
-                                        &routine.id,
-                                        &node.id,
-                                        "failed",
-                                        Some(e),
-                                    ),
-                                }
+                                    guard_ref,
+                                    &routine.id,
+                                    &node.id,
+                                    "failed",
+                                    Some(e),
+                                ),
                             }
                         }
                         _ => {
                             emit_node_state(
                                 events_ref,
-                                &active_arc,
+                                guard_ref,
                                 &routine.id,
                                 &node.id,
                                 "success",
@@ -2241,164 +2261,209 @@ pub fn start_routine_internal(
                             );
                         }
                     }
+                }
 
-                    current_id = None;
-                }
-                _ => {
-                    current_id =
-                        find_next_node_id(&routine.edges, &node.id, &["out", "success"], true);
-                }
+                current_id = None;
             }
-        }
-
-        // Mark unvisited nodes as skipped
-        for n in &routine.nodes {
-            if !visited.contains(&n.id) {
+            _ => {
+                // Report the pass-through so the node does not sit at "pending" forever.
                 emit_node_state(
                     events_ref,
-                    &active_arc,
+                    guard_ref,
                     &routine.id,
-                    &n.id,
-                    "skipped",
-                    Some(if cancel_flag.load(Ordering::SeqCst) {
-                        "Cancelled".to_string()
-                    } else {
-                        "Not reached".to_string()
-                    }),
+                    &node.id,
+                    "success",
+                    Some(pass_through_detail(node)),
                 );
+                current_id = find_next_node_id(&routine.edges, &node.id, PASS_THROUGH_HANDLES, true);
             }
         }
+    }
 
-        let was_cancelled = cancel_flag.load(Ordering::SeqCst);
-        let final_msg = if was_cancelled {
-            format!("Stopped routine: {}", routine.name)
+    let was_cancelled = guard.is_cancelled();
+
+    // Mark unvisited nodes as skipped
+    for n in &routine.nodes {
+        if !visited.contains(&n.id) {
+            emit_node_state(
+                events_ref,
+                guard_ref,
+                &routine.id,
+                &n.id,
+                "skipped",
+                Some(if was_cancelled {
+                    "Cancelled".to_string()
+                } else {
+                    "Not reached".to_string()
+                }),
+            );
+        }
+    }
+
+    let final_msg = if was_cancelled {
+        format!("Stopped routine: {}", routine.name)
+    } else if had_failure {
+        format!("Routine '{}' finished with warnings", routine.name)
+    } else {
+        format!("Routine '{}' completed", routine.name)
+    };
+
+    let step_summaries: Vec<(String, String)> = guard
+        .routine_snapshot()
+        .map(|run| {
+            routine
+                .nodes
+                .iter()
+                .filter(|n| n.node_type == "game")
+                .map(|n| {
+                    let g = n
+                        .data
+                        .get("gameId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Game")
+                        .to_string();
+                    let st = run
+                        .node_states
+                        .get(&n.id)
+                        .cloned()
+                        .unwrap_or_else(|| "skipped".to_string());
+                    (g, st)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Releases the slot (only if it is still this run's) and emits routine/runner
+    // `running: false`.
+    guard.finish(SlotOutcome {
+        exit_code: Some(if was_cancelled {
+            130
         } else if had_failure {
-            format!("Routine '{}' finished with warnings", routine.name)
+            1
         } else {
-            format!("Routine '{}' completed", routine.name)
-        };
+            0
+        }),
+        message: final_msg.clone(),
+        had_failure,
+    });
+    crate::discord_webhook::notify_routine_finished_async(
+        routine.name.clone(),
+        had_failure,
+        was_cancelled,
+        final_msg,
+        step_summaries,
+    );
+}
 
-        let step_summaries: Vec<(String, String)> = active_arc
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(|r| r.node_states.clone()))
-            .map(|states| {
-                routine
-                    .nodes
-                    .iter()
-                    .filter(|n| n.node_type == "game")
-                    .map(|n| {
-                        let g = n
-                            .data
-                            .get("gameId")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("Game")
-                            .to_string();
-                        let st = states
-                            .get(&n.id)
-                            .cloned()
-                            .unwrap_or_else(|| "skipped".to_string());
-                        (g, st)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+/// Stop the active automation (routine or daily run). The cancel flag, power cancel and
+/// process-tree kill are signalled immediately; the slot stays reserved until the worker
+/// has restored overrides and torn down, so a new run cannot overlap the old bot.
+pub fn stop_routine_internal(runner_state: &RunnerState) -> Result<(), String> {
+    runner_state.slot.request_stop();
+    Ok(())
+}
 
-        if let Ok(mut g) = active_arc.lock() {
-            *g = None;
-        }
-        if let Ok(mut g) = runner_active_arc.lock() {
-            *g = None;
-        }
+pub fn get_active_routine_sync(runner_state: &RunnerState) -> Option<ActiveRoutineRun> {
+    runner_state.slot.active_routine()
+}
 
-        events_ref.emit_routine_state(RoutineStateEvent {
-            running: false,
-            routine_id: Some(routine.id.clone()),
-            routine_name: Some(routine.name.clone()),
-            had_failure,
-            message: Some(final_msg.clone()),
+/// Cancel the active routine's sleep/shutdown action — also when sent just before its
+/// countdown begins.
+pub fn cancel_power_action_internal(runner_state: &RunnerState) -> Result<(), String> {
+    runner_state.slot.cancel_power_action();
+    Ok(())
+}
+
+pub fn execute_power_action_now_internal(runner_state: &RunnerState) -> Result<(), String> {
+    runner_state.slot.run_power_action_now();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reader stuck on a pipe some surviving process still holds must not keep a stopped
+    /// routine (and so the automation slot) waiting forever.
+    #[test]
+    fn stop_releases_a_step_blocked_on_its_log_readers() {
+        use crate::runner::{ActiveRun, AutomationSlot};
+        use std::sync::mpsc;
+        use std::time::Instant;
+
+        let slot = Arc::new(AutomationSlot::default());
+        let guard = slot
+            .acquire(
+                ActiveRun {
+                    pid: 0,
+                    game: "Routine: r".to_string(),
+                    started_at: "t0".to_string(),
+                },
+                Some(ActiveRoutineRun {
+                    routine_id: "r".to_string(),
+                    routine_name: "r".to_string(),
+                    started_at: "t0".to_string(),
+                    node_states: HashMap::new(),
+                }),
+                EventSink::new(),
+            )
+            .unwrap();
+
+        let (hold_pipe, pipe) = mpsc::channel::<()>();
+        let reader = thread::spawn(move || {
+            let _ = pipe.recv(); // stands in for a read on a pipe that never closes
         });
-        events_ref.emit_runner_state(RunnerStateEvent {
-            running: false,
-            game: Some(format!("Routine: {}", routine.name)),
-            exit_code: Some(if was_cancelled {
-                130
-            } else if had_failure {
-                1
-            } else {
-                0
-            }),
-            message: Some(final_msg.clone()),
+        let (done_tx, done) = mpsc::channel();
+        let joiner = thread::spawn(move || {
+            join_log_readers([reader], &guard);
+            done_tx.send(Instant::now()).unwrap();
+            guard
         });
-        crate::discord_webhook::notify_routine_finished_async(
-            routine.name.clone(),
-            had_failure,
-            was_cancelled,
-            final_msg,
-            step_summaries,
+
+        assert!(
+            done.recv_timeout(Duration::from_millis(300)).is_err(),
+            "readers are still drained while the run is live"
         );
-    })
-    .map_err(|e| format!("Failed to spawn routine worker thread: {e}"))?;
-
-    rollback.disarm();
-
-    Ok(active_info)
-}
-
-pub fn stop_routine_internal(
-    routine_state: &RoutineState,
-    runner_state: &RunnerState,
-) -> Result<(), String> {
-    routine_state.cancel_flag.store(true, Ordering::SeqCst);
-
-    if let Ok(mut sig) = routine_state.power_signal.lock() {
-        sig.cancel = true;
+        let stopped_at = Instant::now();
+        assert!(slot.request_stop());
+        let returned_at = done
+            .recv_timeout(Duration::from_secs(2))
+            .expect("a stopped routine stops waiting on a wedged reader");
+        assert!(returned_at.duration_since(stopped_at) < Duration::from_secs(1));
+        drop(joiner.join().unwrap());
+        assert!(slot.active_run().is_none(), "the slot is released");
+        drop(hold_pipe);
     }
-    routine_state.power_cv.notify_all();
 
-    // Collect & deduplicate PIDs under locks, then release all locks BEFORE invoking taskkill.exe
-    let mut pids: Vec<u32> = Vec::with_capacity(2);
-    if let Ok(mut g) = routine_state.child_pid.lock() {
-        if let Some(pid) = g.take() {
-            if pid > 0 {
-                pids.push(pid);
-            }
+    #[test]
+    fn only_machine_generated_routine_ids_are_schedulable() {
+        for ok in ["fast-dailies", "routine-lz3k9a", "weekly_v2", "a.b-c_d"] {
+            assert!(is_schedulable_routine_id(ok), "{ok}");
         }
-    }
-    if let Ok(mut g) = runner_state.active.lock() {
-        if let Some(run) = g.take() {
-            if run.pid > 0 && !pids.contains(&run.pid) {
-                pids.push(run.pid);
-            }
+        let too_long = "a".repeat(129);
+        for bad in [
+            "",
+            "x’; calc.exe; #",
+            "x'; calc.exe; #",
+            "id\" --evil \"",
+            "trailing\\",
+            "Cody’s Dailies",
+            "space id",
+            too_long.as_str(),
+        ] {
+            assert!(!is_schedulable_routine_id(bad), "{bad:?}");
         }
     }
 
-    #[cfg(windows)]
-    for pid in pids {
-        let _ = hidden_cmd("taskkill.exe")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .output();
+    #[test]
+    fn lock_pc_sleep_and_shutdown_share_the_safety_guards() {
+        for label in ["Lock PC", "Sleep PC", "Shut down PC"] {
+            assert_eq!(terminal_action_block_reason(label, false, true, false), None);
+            assert!(terminal_action_block_reason(label, true, true, false)
+                .is_some_and(|m| m.contains("previous game step failed")));
+            assert_eq!(terminal_action_block_reason(label, true, false, false), None);
+            assert!(terminal_action_block_reason(label, false, false, true)
+                .is_some_and(|m| m.contains("stopped")));
+        }
     }
-
-    Ok(())
-}
-
-pub fn get_active_routine_sync(state: &RoutineState) -> Option<ActiveRoutineRun> {
-    state.active.lock().ok().and_then(|g| g.clone())
-}
-
-pub fn cancel_power_action_internal(state: &RoutineState) -> Result<(), String> {
-    if let Ok(mut sig) = state.power_signal.lock() {
-        sig.cancel = true;
-    }
-    state.power_cv.notify_all();
-    Ok(())
-}
-
-pub fn execute_power_action_now_internal(state: &RoutineState) -> Result<(), String> {
-    if let Ok(mut sig) = state.power_signal.lock() {
-        sig.run_now = true;
-    }
-    state.power_cv.notify_all();
-    Ok(())
 }
