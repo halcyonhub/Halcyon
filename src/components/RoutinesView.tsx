@@ -13,20 +13,28 @@ import {
   ReactFlow,
   ReactFlowProvider,
   Background,
-  Controls,
+  BaseEdge,
+  EdgeLabelRenderer,
   Handle,
   Position,
   addEdge,
+  getBezierPath,
+  useConnection,
+  useInternalNode,
   useNodesState,
   useEdgesState,
   useReactFlow,
+  useViewport,
   BackgroundVariant,
   ConnectionLineType,
   MarkerType,
   type Connection,
   type Edge,
+  type EdgeProps,
+  type EdgeTypes,
   type Node,
   type NodeProps,
+  type OnBeforeDelete,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import {
@@ -54,15 +62,21 @@ import {
   RefreshCw,
   ChevronDown,
   Camera,
+  Crosshair,
   Maximize2,
   Minimize2,
   FlaskConical,
+  ZoomIn,
+  ZoomOut,
 } from "./icons";
-import { toast } from "sonner";
+import { AnimatePresence, motion } from "motion/react";
+import { halcyonToast } from "../lib/halcyonToast";
 import { DomainPickerField, HalcyonSelect } from "./HalcyonSelect";
+import { PixelLoader } from "./PixelLoader";
 import { SegmentedControl } from "./SegmentedControl";
 import { ScheduleView } from "./SystemViews";
-import { ThinkingOrb } from "./ThinkingOrb";
+import { gentleEase, instantTransition, snappySpring } from "../lib/motion";
+import { useVisualPrefs } from "../lib/preferences";
 import {
   RoutineAppearancePicker,
   getRoutineColor,
@@ -140,13 +154,32 @@ const EMPTY_BOT_CONFIGS: LoadedBotConfigs = {
   FateGrandOrder: null,
 };
 
+interface AppendMenuAnchor {
+  nodeId: string;
+  handleId?: string;
+}
+
 interface RoutineRuntimeContextValue {
   liveNodeStates: Record<string, NodeStateEvent>;
   dryRunStates: Record<string, { status: RoutineNodeStatus; detail: string }> | null;
   isThisRoutineRunning: boolean;
   selectedRoutineId: string | null;
   botConfigs: LoadedBotConfigs;
+  connectedSources: Set<string>;
+  openAppendMenu: AppendMenuAnchor | null;
+  setOpenAppendMenu: (next: AppendMenuAnchor | null) => void;
+  onQuickAppend: (
+    sourceId: string,
+    sourceHandle: string | undefined,
+    nextType: "game" | "condition" | "action"
+  ) => void;
+  onDeleteEdge: (edgeId: string) => void;
+  nextSuggestedGame: GameId;
+  enableAnimations: boolean;
 }
+
+const EMPTY_CONNECTED_SOURCES = new Set<string>();
+const NOOP = () => {};
 
 const RoutineRuntimeContext = createContext<RoutineRuntimeContextValue>({
   liveNodeStates: {},
@@ -154,6 +187,13 @@ const RoutineRuntimeContext = createContext<RoutineRuntimeContextValue>({
   isThisRoutineRunning: false,
   selectedRoutineId: null,
   botConfigs: EMPTY_BOT_CONFIGS,
+  connectedSources: EMPTY_CONNECTED_SOURCES,
+  openAppendMenu: null,
+  setOpenAppendMenu: NOOP,
+  onQuickAppend: NOOP,
+  onDeleteEdge: NOOP,
+  nextSuggestedGame: "GenshinImpact",
+  enableAnimations: true,
 });
 
 function useRoutineNodeRuntime(nodeId: string): {
@@ -176,12 +216,254 @@ function useRoutineNodeRuntime(nodeId: string): {
 const EMPTY_OVERRIDES: Record<string, unknown> = {};
 
 const FLOW_DEFAULT_EDGE_OPTIONS = {
-  type: "smoothstep",
-  markerEnd: { type: MarkerType.ArrowClosed, width: 15, height: 15 },
+  type: "routine",
+  markerEnd: {
+    type: MarkerType.ArrowClosed,
+    width: 14,
+    height: 14,
+    color: "rgba(236, 231, 223, 0.36)",
+  },
 };
-const FLOW_FIT_VIEW_OPTIONS = { padding: 0.14, maxZoom: 1.05 } as const;
 const FLOW_PRO_OPTIONS = { hideAttribution: true } as const;
-const FLOW_DELETE_KEY_CODE = ["Delete", "Backspace"];
+
+/* ===========================
+   LAYOUT GEOMETRY HELPERS
+=========================== */
+
+function estNodeDimensions(n: Node): { width: number; height: number } {
+  const measured = (
+    n as Node & { measured?: { width?: number; height?: number } }
+  ).measured;
+  const width =
+    typeof measured?.width === "number" && measured.width > 80
+      ? measured.width
+      : n.type === "game"
+      ? 258
+      : n.type === "condition"
+      ? 232
+      : n.type === "action"
+      ? 218
+      : 216;
+  const height =
+    typeof measured?.height === "number" && measured.height > 40
+      ? measured.height
+      : n.type === "game"
+      ? 152
+      : n.type === "condition"
+      ? 138
+      : n.type === "action"
+      ? 116
+      : 112;
+  return { width, height };
+}
+
+function computeViewportAwareLayout(
+  nodes: Node[],
+  edges: Edge[],
+  canvasWidth: number
+): Map<string, { x: number; y: number }> {
+  const positions = new Map<string, { x: number; y: number }>();
+  const trigger = nodes.find((n) => n.type === "trigger") ?? nodes[0];
+  if (!trigger) return positions;
+
+  // Build adjacency maps
+  const outgoing = new Map<string, string[]>();
+  const incoming = new Map<string, string[]>();
+  for (const n of nodes) {
+    outgoing.set(n.id, []);
+    incoming.set(n.id, []);
+  }
+  for (const e of edges) {
+    outgoing.get(e.source)?.push(e.target);
+    incoming.get(e.target)?.push(e.source);
+  }
+
+  // Longest-path DAG layering from trigger (cycle-safe) so every edge flows forward cleanly
+  const layerOf = new Map<string, number>();
+  const order: string[] = [];
+  const seenOrder = new Set<string>();
+  const dfs = (id: string, depth: number, stack: Set<string>) => {
+    if (stack.has(id) || depth > 32) return;
+    const prev = layerOf.get(id);
+    if (prev !== undefined && prev >= depth) return;
+    layerOf.set(id, depth);
+    if (!seenOrder.has(id)) {
+      seenOrder.add(id);
+      order.push(id);
+    }
+    stack.add(id);
+    for (const nxt of outgoing.get(id) ?? []) {
+      dfs(nxt, depth + 1, stack);
+    }
+    stack.delete(id);
+  };
+  dfs(trigger.id, 0, new Set<string>());
+
+  // Append any disconnected nodes to a tidy trailing column
+  let maxLayer = 0;
+  for (const v of layerOf.values()) maxLayer = Math.max(maxLayer, v);
+  for (const n of nodes) {
+    if (!layerOf.has(n.id)) {
+      layerOf.set(n.id, maxLayer + 1);
+      order.push(n.id);
+    }
+  }
+
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const byLayer = new Map<number, Node[]>();
+  for (const n of nodes) {
+    const l = layerOf.get(n.id) ?? 0;
+    const arr = byLayer.get(l) ?? [];
+    arr.push(n);
+    byLayer.set(l, arr);
+  }
+
+  const isLinearChain = Array.from(byLayer.values()).every(
+    (arr) => arr.length === 1
+  );
+
+  if (isLinearChain) {
+    const orderedNodes = order
+      .map((id) => nodeById.get(id))
+      .filter((n): n is Node => Boolean(n));
+    const dims = orderedNodes.map(estNodeDimensions);
+    const hGap = 54;
+    const rowChannelGap = 86;
+    const availableW = Math.max(440, canvasWidth - 88);
+
+    const maxRowWidthFor = (cols: number) => {
+      const colMaxW = new Array<number>(cols).fill(0);
+      dims.forEach((d, idx) => {
+        const c = idx % cols;
+        if (d.width > colMaxW[c]) colMaxW[c] = d.width;
+      });
+      return (
+        colMaxW.reduce((sum, w) => sum + w, 0) + Math.max(0, cols - 1) * hGap
+      );
+    };
+
+    // Prefer a single crisp row if it fits comfortably at >= 0.88x zoom;
+    // otherwise choose the cleanest multi-row column count for the visible canvas width.
+    let colsPerRow = orderedNodes.length;
+    if (orderedNodes.length > 1) {
+      const singleRowW = maxRowWidthFor(orderedNodes.length);
+      if (singleRowW <= availableW / 0.88) {
+        colsPerRow = orderedNodes.length;
+      } else {
+        const maxCandidate = Math.min(orderedNodes.length - 1, 4);
+        let chosen = 2;
+        for (let cols = maxCandidate; cols >= 2; cols -= 1) {
+          // Avoid lopsided 3+1 when 2+2 is cleaner
+          if (orderedNodes.length === 4 && cols === 3) continue;
+          if (maxRowWidthFor(cols) <= availableW / 0.84) {
+            chosen = cols;
+            break;
+          }
+        }
+        if (availableW < 490) {
+          chosen = 1;
+        }
+        colsPerRow = chosen;
+      }
+    }
+
+    // Align columns cleanly across rows using each column's max width
+    const colWidths = new Array<number>(colsPerRow).fill(0);
+    dims.forEach((d, idx) => {
+      const c = idx % colsPerRow;
+      if (d.width > colWidths[c]) colWidths[c] = d.width;
+    });
+    const colX: number[] = [];
+    let cursorX = 48;
+    for (let c = 0; c < colsPerRow; c += 1) {
+      colX.push(cursorX);
+      cursorX += colWidths[c] + hGap;
+    }
+
+    // Group into rows, horizontally center shorter trailing rows so the graph looks
+    // balanced instead of lopsided, vertically center shorter cards inside each row,
+    // and reserve a generous inter-row channel for graceful rounded wrap-around curves.
+    const fullRowWidth =
+      colWidths.reduce((sum, w) => sum + w, 0) +
+      Math.max(0, colsPerRow - 1) * hGap;
+    const rowCount = Math.ceil(orderedNodes.length / colsPerRow);
+    let cursorY = 56;
+    for (let r = 0; r < rowCount; r += 1) {
+      const start = r * colsPerRow;
+      const end = Math.min(orderedNodes.length, start + colsPerRow);
+      const countInRow = end - start;
+      let rowMaxH = 0;
+      let rowWidth = 0;
+      for (let i = start; i < end; i += 1) {
+        rowMaxH = Math.max(rowMaxH, dims[i].height);
+        rowWidth += dims[i].width;
+      }
+      rowWidth += Math.max(0, countInRow - 1) * hGap;
+
+      const isPartialRow = countInRow < colsPerRow;
+      let partialX = 48 + Math.round(Math.max(0, (fullRowWidth - rowWidth) / 2));
+
+      for (let i = start; i < end; i += 1) {
+        const c = i - start;
+        const node = orderedNodes[i];
+        const d = dims[i];
+        const x = isPartialRow ? partialX : colX[c];
+        if (isPartialRow) {
+          partialX += d.width + hGap;
+        }
+        positions.set(node.id, {
+          x,
+          y: Math.round(cursorY + (rowMaxH - d.height) / 2),
+        });
+      }
+      cursorY += rowMaxH + rowChannelGap;
+    }
+    return positions;
+  }
+
+  // Branching DAG: barycenter sibling ordering + per-layer dynamic width + height-aware vertical centering
+  const sortedLayers = Array.from(byLayer.keys()).sort((a, b) => a - b);
+  const hGap = 68;
+  const vGap = 44;
+  const centerY = 240;
+
+  let cursorX = 48;
+  for (const layer of sortedLayers) {
+    const siblings = [...(byLayer.get(layer) ?? [])];
+    if (layer > 0 && siblings.length > 1) {
+      siblings.sort((a, b) => {
+        const avgParentY = (node: Node) => {
+          const parents = incoming.get(node.id) ?? [];
+          const ys = parents
+            .map((pid) => positions.get(pid)?.y)
+            .filter((y): y is number => typeof y === "number");
+          if (ys.length === 0) return 0;
+          return ys.reduce((acc, y) => acc + y, 0) / ys.length;
+        };
+        return avgParentY(a) - avgParentY(b);
+      });
+    }
+
+    const layerDims = siblings.map(estNodeDimensions);
+    const layerMaxW = Math.max(216, ...layerDims.map((d) => d.width));
+    const totalH =
+      layerDims.reduce((sum, d) => sum + d.height, 0) +
+      Math.max(0, siblings.length - 1) * vGap;
+    let cursorY = Math.round(centerY - totalH / 2);
+
+    siblings.forEach((node, i) => {
+      positions.set(node.id, {
+        x: cursorX,
+        y: cursorY,
+      });
+      cursorY += layerDims[i].height + vGap;
+    });
+
+    cursorX += layerMaxW + hGap;
+  }
+
+  return positions;
+}
 
 interface EffectiveStepTask {
   label: string;
@@ -682,31 +964,31 @@ function StatusBadge({
   if (!status || status === "pending") return null;
   if (status === "running") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-[#7E97B8]/40 bg-[#7E97B8]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#7E97B8]">
-        <ThinkingOrb variant="braille" color={accent ?? "#7E97B8"} />
+      <span className="inline-flex shrink-0 items-center gap-1.5 text-[10.5px] font-medium text-[#7E97B8]">
+        <PixelLoader variant="configuring" size={10} color={accent ?? "#7E97B8"} />
         <span>Running</span>
       </span>
     );
   }
   if (status === "success") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-[#82be90]/35 bg-[#82be90]/12 px-1.5 py-0.5 text-[10px] font-medium text-[#82be90]">
-        <CheckCircle2 className="h-2.5 w-2.5" />
+      <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-[#82be90]">
+        <CheckCircle2 className="h-3 w-3" />
         <span>Done</span>
       </span>
     );
   }
   if (status === "failed") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-[#eba5ad]/35 bg-[#eba5ad]/12 px-1.5 py-0.5 text-[10px] font-medium text-[#eba5ad]">
-        <XCircle className="h-2.5 w-2.5" />
+      <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-[#eba5ad]">
+        <XCircle className="h-3 w-3" />
         <span>Failed</span>
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-subtle)]">
-      <SkipForward className="h-2.5 w-2.5" />
+    <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] text-[var(--text-subtle)]">
+      <SkipForward className="h-3 w-3" />
       <span>Skipped</span>
     </span>
   );
@@ -726,9 +1008,462 @@ function nodeRingClass(selected: boolean, status?: RoutineNodeStatus): string {
     return "border-[var(--border-hairline)] opacity-60";
   }
   return selected
-    ? "border-[var(--text-primary)]/75 ring-1 ring-[var(--text-primary)]/20"
+    ? "border-[var(--text-primary)]/70 ring-1 ring-[var(--text-primary)]/18"
     : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]";
 }
+
+/* ===========================
+   GRACEFUL CUSTOM EDGE PATH
+=========================== */
+
+function buildWrapAroundPath(
+  sourceX: number,
+  sourceY: number,
+  targetX: number,
+  targetY: number,
+  srcTop: number,
+  srcBottom: number,
+  tgtTop: number,
+  tgtBottom: number
+): { path: string; labelX: number; labelY: number } {
+  // Choose a collision-free inter-row corridor: exact midpoint of open vertical space
+  // between rows when clear, or cleanly routed below overlapping nodes.
+  let midY: number;
+  if (tgtTop >= srcBottom + 24) {
+    midY = Math.round((srcBottom + tgtTop) / 2);
+  } else if (srcTop >= tgtBottom + 24) {
+    midY = Math.round((tgtBottom + srcTop) / 2);
+  } else {
+    midY = Math.round(Math.max(srcBottom, tgtBottom) + 38);
+  }
+
+  const leadOut = 28;
+  const leadIn = 28;
+  const x1 = sourceX + leadOut;
+  const x2 = targetX - leadIn;
+  const spanX = Math.max(8, x1 - x2);
+
+  const dy1 = midY - sourceY;
+  const dy2 = targetY - midY;
+  const sign1 = dy1 >= 0 ? 1 : -1;
+  const sign2 = dy2 >= 0 ? 1 : -1;
+
+  // Smooth 16px rounded corners clamped safely to segment extents
+  const r1 = Math.max(2, Math.min(16, leadOut * 0.75, Math.abs(dy1) / 2));
+  const r2 = Math.max(2, Math.min(16, Math.abs(dy1) / 2, spanX / 2));
+  const r3 = Math.max(2, Math.min(16, Math.abs(dy2) / 2, spanX / 2));
+  const r4 = Math.max(2, Math.min(16, leadIn * 0.75, Math.abs(dy2) / 2));
+
+  const path = [
+    `M ${sourceX} ${sourceY}`,
+    `L ${x1 - r1} ${sourceY}`,
+    `Q ${x1} ${sourceY} ${x1} ${sourceY + sign1 * r1}`,
+    `L ${x1} ${midY - sign1 * r2}`,
+    `Q ${x1} ${midY} ${x1 - r2} ${midY}`,
+    `L ${x2 + r3} ${midY}`,
+    `Q ${x2} ${midY} ${x2} ${midY + sign2 * r3}`,
+    `L ${x2} ${targetY - sign2 * r4}`,
+    `Q ${x2} ${targetY} ${x2 + r4} ${targetY}`,
+    `L ${targetX} ${targetY}`,
+  ].join(" ");
+
+  return {
+    path,
+    labelX: (x1 + x2) / 2,
+    labelY: midY,
+  };
+}
+
+const RoutineEdgePath = memo(function RoutineEdgePath({
+  id,
+  source,
+  target,
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+  sourcePosition,
+  targetPosition,
+  style,
+  markerEnd,
+  selected,
+}: EdgeProps) {
+  const [hovered, setHovered] = useState(false);
+  const srcNode = useInternalNode(source);
+  const tgtNode = useInternalNode(target);
+  const { onDeleteEdge } = useContext(RoutineRuntimeContext);
+
+  const isWrapAround = targetX <= sourceX + 24;
+
+  let edgePath: string;
+  let labelX: number;
+  let labelY: number;
+
+  if (isWrapAround) {
+    const srcTop = srcNode?.internals.positionAbsolute.y ?? sourceY - 60;
+    const srcH = srcNode?.measured.height ?? 156;
+    const tgtTop = tgtNode?.internals.positionAbsolute.y ?? targetY - 60;
+    const tgtH = tgtNode?.measured.height ?? 156;
+    const wrapped = buildWrapAroundPath(
+      sourceX,
+      sourceY,
+      targetX,
+      targetY,
+      srcTop,
+      srcTop + srcH,
+      tgtTop,
+      tgtTop + tgtH
+    );
+    edgePath = wrapped.path;
+    labelX = wrapped.labelX;
+    labelY = wrapped.labelY;
+  } else {
+    const [bezierPath, bx, by] = getBezierPath({
+      sourceX,
+      sourceY,
+      sourcePosition,
+      targetX,
+      targetY,
+      targetPosition,
+      curvature: 0.36,
+    });
+    edgePath = bezierPath;
+    labelX = bx;
+    labelY = by;
+  }
+
+  const baseStroke =
+    typeof style?.stroke === "string"
+      ? style.stroke
+      : "rgba(236, 231, 223, 0.34)";
+  const baseWidth =
+    typeof style?.strokeWidth === "number" ? style.strokeWidth : 1.75;
+  const computedStroke = selected
+    ? "var(--text-primary)"
+    : hovered
+    ? "rgba(236, 231, 223, 0.72)"
+    : baseStroke;
+  const computedOpacity = selected || hovered ? 1 : isWrapAround ? 0.78 : 0.92;
+
+  return (
+    <g
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      className="cursor-pointer"
+    >
+      {/* Subtle hover/selection glow under-stroke */}
+      {(hovered || selected) && (
+        <path
+          d={edgePath}
+          fill="none"
+          stroke={computedStroke}
+          strokeWidth={baseWidth + 4}
+          strokeOpacity={0.14}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="pointer-events-none"
+        />
+      )}
+
+      <BaseEdge
+        id={id}
+        path={edgePath}
+        markerEnd={markerEnd}
+        interactionWidth={18}
+        style={{
+          ...style,
+          stroke: computedStroke,
+          strokeWidth: selected
+            ? Math.max(baseWidth, 2.2)
+            : hovered
+            ? Math.max(baseWidth, 2)
+            : baseWidth,
+          strokeOpacity: computedOpacity,
+          strokeLinecap: "round",
+          strokeLinejoin: "round",
+          transition: "stroke 140ms ease, stroke-opacity 140ms ease, stroke-width 140ms ease",
+        }}
+      />
+
+      {selected && (
+        <EdgeLabelRenderer>
+          <div
+            style={{
+              position: "absolute",
+              transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
+              pointerEvents: "all",
+            }}
+            className="nodrag nopan z-20"
+          >
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDeleteEdge(id);
+              }}
+              title="Disconnect wire (Delete)"
+              aria-label="Disconnect wire"
+              className="btn-press inline-flex h-5 w-5 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-muted)] shadow-[0_6px_14px_rgba(0,0,0,0.55)] transition-colors hover:border-[var(--danger-border)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger-text)]"
+            >
+              <X className="h-2.5 w-2.5" />
+            </button>
+          </div>
+        </EdgeLabelRenderer>
+      )}
+    </g>
+  );
+});
+
+const EDGE_TYPES: EdgeTypes = {
+  routine: RoutineEdgePath,
+};
+
+/* ===========================
+   FORGIVING PORT HANDLES
+=========================== */
+
+const RoutineHandle = memo(function RoutineHandle({
+  nodeId,
+  type,
+  position,
+  id,
+  color,
+  top,
+  title,
+}: {
+  nodeId: string;
+  type: "source" | "target";
+  position: Position;
+  id?: string;
+  color: string;
+  top?: string;
+  title?: string;
+}) {
+  const connection = useConnection();
+  const isCompatibleTarget =
+    connection.inProgress &&
+    connection.fromNode?.id !== nodeId &&
+    ((type === "target" && connection.fromHandle?.type === "source") ||
+      (type === "source" && connection.fromHandle?.type === "target"));
+
+  const isSource = position === Position.Right;
+
+  return (
+    <Handle
+      type={type}
+      position={position}
+      id={id}
+      title={title}
+      style={{
+        width: 24,
+        height: 24,
+        background: "transparent",
+        border: "none",
+        top: top ?? "50%",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+      className={cn(
+        "group/port !rounded-full",
+        isSource
+          ? "[&:hover]:![transform:translate(50%,-50%)]"
+          : "[&:hover]:![transform:translate(-50%,-50%)]"
+      )}
+    >
+      <span
+        aria-hidden="true"
+        style={{
+          backgroundColor: color,
+          boxShadow: isCompatibleTarget
+            ? `0 0 0 4px ${color}33`
+            : undefined,
+        }}
+        className={cn(
+          "pointer-events-none block h-[10px] w-[10px] rounded-full border-2 border-[var(--bg-surface)] transition-transform duration-150",
+          "group-hover/port:scale-[1.35] group-hover/port:ring-4 group-hover/port:ring-[var(--text-primary)]/15",
+          isCompatibleTarget && "scale-[1.35]"
+        )}
+      />
+    </Handle>
+  );
+});
+
+/* ===========================
+   QUICK-APPEND (+) AFFORDANCE
+=========================== */
+
+const QuickAppendAffordance = memo(function QuickAppendAffordance({
+  nodeId,
+  handleId,
+  top,
+  selected,
+  isConnected,
+}: {
+  nodeId: string;
+  handleId?: string;
+  top: string;
+  selected: boolean;
+  isConnected: boolean;
+}) {
+  const {
+    openAppendMenu,
+    setOpenAppendMenu,
+    onQuickAppend,
+    nextSuggestedGame,
+  } = useContext(RoutineRuntimeContext);
+  const isOpen =
+    openAppendMenu?.nodeId === nodeId && openAppendMenu?.handleId === handleId;
+  const suggestedMeta = GAMES[nextSuggestedGame] ?? GAMES.GenshinImpact;
+
+  // When already connected, dock slightly above the port so it stays clear of the outgoing wire
+  const anchorTop = isConnected ? "14px" : top;
+
+  return (
+    <div
+      style={{ top: anchorTop }}
+      className={cn(
+        "nodrag nopan absolute -right-[30px] z-30 -translate-y-1/2 transition-opacity duration-150",
+        isOpen || selected
+          ? "opacity-100"
+          : isConnected
+          ? "opacity-0 group-hover/node:opacity-100"
+          : "opacity-45 group-hover/node:opacity-100"
+      )}
+    >
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpenAppendMenu(isOpen ? null : { nodeId, handleId });
+        }}
+        title="Append & connect next step"
+        aria-label="Append next step"
+        className={cn(
+          "btn-press inline-flex h-[20px] w-[20px] items-center justify-center rounded-full border bg-[var(--bg-elevated)] text-[var(--text-muted)] shadow-[0_4px_12px_rgba(0,0,0,0.45)] transition-colors",
+          isOpen
+            ? "border-[var(--text-primary)]/45 bg-[var(--bg-hover)] text-[var(--text-primary)]"
+            : "border-[var(--border-strong)] hover:border-[var(--text-primary)]/40 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        )}
+      >
+        <Plus className="h-3 w-3" />
+      </button>
+
+      {isOpen && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="surface-card absolute left-[26px] top-1/2 z-50 w-[184px] -translate-y-1/2 rounded-xl border-[var(--border-strong)] p-1.5 shadow-[0_18px_42px_rgba(0,0,0,0.65)]"
+        >
+          <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--text-subtle)]">
+            Append next step
+          </div>
+          <button
+            type="button"
+            onClick={() => onQuickAppend(nodeId, handleId, "game")}
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+          >
+            <Gamepad2 className="h-3.5 w-3.5 shrink-0 text-[#d6b46a]" />
+            <div className="min-w-0">
+              <div className="text-[11.5px] font-medium text-[var(--text-primary)]">
+                Game step
+              </div>
+              <div className="truncate text-[10px] text-[var(--text-subtle)]">
+                {suggestedMeta.shortName}
+              </div>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onQuickAppend(nodeId, handleId, "condition")}
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+          >
+            <GitBranch className="h-3.5 w-3.5 shrink-0 text-[#82be90]" />
+            <div className="min-w-0">
+              <div className="text-[11.5px] font-medium text-[var(--text-primary)]">
+                Condition
+              </div>
+              <div className="truncate text-[10px] text-[var(--text-subtle)]">
+                Day, stamina, or bot check
+              </div>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onQuickAppend(nodeId, handleId, "action")}
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+          >
+            <Flag className="h-3.5 w-3.5 shrink-0 text-[#a696d6]" />
+            <div className="min-w-0">
+              <div className="text-[11.5px] font-medium text-[var(--text-primary)]">
+                End action
+              </div>
+              <div className="truncate text-[10px] text-[var(--text-subtle)]">
+                Close games, lock, or sleep
+              </div>
+            </div>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
+
+/* ===========================
+   MATTE COZY DARK ZOOM CONTROLS
+=========================== */
+
+const RoutineZoomControls = memo(function RoutineZoomControls({
+  onFitView,
+  enableAnimations,
+}: {
+  onFitView: () => void;
+  enableAnimations: boolean;
+}) {
+  const { zoomIn, zoomOut, zoomTo } = useReactFlow();
+  const { zoom } = useViewport();
+  const dur = enableAnimations ? 180 : 0;
+
+  return (
+    <div className="pointer-events-auto absolute bottom-3.5 left-3.5 z-10 surface-card flex items-center gap-0.5 rounded-xl border-white/[0.08] p-1 shadow-[0_12px_28px_rgba(0,0,0,0.45)]">
+      <button
+        type="button"
+        onClick={() => void zoomOut({ duration: dur })}
+        title="Zoom out"
+        aria-label="Zoom out"
+        className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+      >
+        <ZoomOut className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => void zoomTo(1, { duration: dur })}
+        title="Reset zoom to 100%"
+        className="btn-press tabular-nums-ui inline-flex h-7 min-w-[42px] items-center justify-center rounded-lg px-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+      >
+        {Math.round(zoom * 100)}%
+      </button>
+      <button
+        type="button"
+        onClick={() => void zoomIn({ duration: dur })}
+        title="Zoom in"
+        aria-label="Zoom in"
+        className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+      >
+        <ZoomIn className="h-3.5 w-3.5" />
+      </button>
+      <span className="mx-0.5 h-4 w-px bg-[var(--border-hairline)]" />
+      <button
+        type="button"
+        onClick={onFitView}
+        title="Fit all nodes in view (F)"
+        aria-label="Fit all nodes in view"
+        className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+      >
+        <Crosshair className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+});
 
 /* ===========================
    CUSTOM REACT FLOW NODES
@@ -739,6 +1474,9 @@ const TriggerNodeCard = memo(function TriggerNodeCard({ id, data, selected }: No
   const time = (data.time as string) || "04:00";
   const weekdays = (data.weekdays as number[]) || [1, 2, 3, 4, 5, 6];
   const { liveStatus, liveDetail } = useRoutineNodeRuntime(id);
+  const { connectedSources } = useContext(RoutineRuntimeContext);
+  const isOutConnected =
+    connectedSources.has(`${id}:out`) || connectedSources.has(`${id}:default`);
 
   const scheduleSummary =
     mode === "manual"
@@ -752,7 +1490,7 @@ const TriggerNodeCard = memo(function TriggerNodeCard({ id, data, selected }: No
   return (
     <div
       className={cn(
-        "surface-card w-[214px] rounded-xl shadow-[0_12px_28px_-14px_rgba(0,0,0,0.6)] transition-all duration-150",
+        "group/node relative surface-card w-[216px] rounded-xl shadow-[0_12px_28px_-14px_rgba(0,0,0,0.6)] transition-all duration-150",
         nodeRingClass(selected, liveStatus)
       )}
     >
@@ -775,16 +1513,25 @@ const TriggerNodeCard = memo(function TriggerNodeCard({ id, data, selected }: No
             ? "At Windows sign-in"
             : "Scheduled task"}
         </div>
-        <div className="font-mono-tech mt-0.5 text-[10.5px] text-[var(--text-muted)] truncate">
+        <div className="tabular-nums-ui mt-0.5 text-[11px] text-[var(--text-muted)] truncate">
           {liveDetail || scheduleSummary}
         </div>
       </div>
 
-      <Handle
+      <RoutineHandle
+        nodeId={id}
         type="source"
         position={Position.Right}
         id="out"
-        style={{ background: "#7E97B8" }}
+        color="#7E97B8"
+        title="Start flow"
+      />
+      <QuickAppendAffordance
+        nodeId={id}
+        handleId="out"
+        top="50%"
+        selected={selected}
+        isConnected={isOutConnected}
       />
     </div>
   );
@@ -797,6 +1544,13 @@ const ConditionNodeCard = memo(function ConditionNodeCard({ id, data, selected }
   const operator = (data.operator as string) || "gte";
   const threshold = Number(data.threshold ?? 160);
   const { liveStatus, liveDetail } = useRoutineNodeRuntime(id);
+  const { connectedSources } = useContext(RoutineRuntimeContext);
+  const isTrueConnected = connectedSources.has(`${id}:true`);
+  const isFalseConnected = connectedSources.has(`${id}:false`);
+  const appendHandle = isTrueConnected && !isFalseConnected ? "false" : "true";
+  const appendTop = appendHandle === "false" ? "74%" : "36%";
+  const appendConnected =
+    appendHandle === "false" ? isFalseConnected : isTrueConnected;
 
   const opSym =
     operator === "gt" ? ">" : operator === "lte" ? "≤" : operator === "lt" ? "<" : "≥";
@@ -811,7 +1565,7 @@ const ConditionNodeCard = memo(function ConditionNodeCard({ id, data, selected }
 
   const summary =
     condType === "day_of_week"
-      ? `Day in [${weekdays.map((d) => WEEKDAY_LABELS[d]).join(", ") || "None"}]`
+      ? `Day: ${weekdays.map((d) => WEEKDAY_LABELS[d]).join(", ") || "None"}`
       : condType === "stamina"
       ? `${GAMES[gameId]?.shortName ?? gameId} ${staminaName} ${opSym} ${threshold}`
       : `${GAMES[gameId]?.shortName ?? gameId} bot ready`;
@@ -819,14 +1573,16 @@ const ConditionNodeCard = memo(function ConditionNodeCard({ id, data, selected }
   return (
     <div
       className={cn(
-        "surface-card w-[228px] rounded-xl shadow-[0_12px_28px_-14px_rgba(0,0,0,0.6)] transition-all duration-150",
+        "group/node relative surface-card w-[232px] rounded-xl shadow-[0_12px_28px_-14px_rgba(0,0,0,0.6)] transition-all duration-150",
         nodeRingClass(selected, liveStatus)
       )}
     >
-      <Handle
+      <RoutineHandle
+        nodeId={id}
         type="target"
         position={Position.Left}
-        style={{ background: "var(--text-muted)" }}
+        color="var(--text-muted)"
+        title="Input"
       />
 
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 py-2">
@@ -849,26 +1605,39 @@ const ConditionNodeCard = memo(function ConditionNodeCard({ id, data, selected }
             ? "Stamina / Sanity"
             : "Bot installed"}
         </div>
-        <div className="font-mono-tech text-[10.5px] text-[var(--text-muted)] truncate">
+        <div className="tabular-nums-ui text-[11px] text-[var(--text-muted)] truncate">
           {liveDetail || summary}
         </div>
-        <div className="flex items-center justify-end gap-2 pt-1 text-[9.5px] font-medium">
+        <div className="flex items-center justify-end gap-2.5 pt-0.5 text-[10px] font-medium">
           <span className="text-[#82be90]">True ▸</span>
           <span className="text-[#d6b46a]">False ▸</span>
         </div>
       </div>
 
-      <Handle
+      <RoutineHandle
+        nodeId={id}
         type="source"
         position={Position.Right}
         id="true"
-        style={{ top: "36%", background: "#82be90" }}
+        top="36%"
+        color="#82be90"
+        title="When condition is true"
       />
-      <Handle
+      <RoutineHandle
+        nodeId={id}
         type="source"
         position={Position.Right}
         id="false"
-        style={{ top: "74%", background: "#d6b46a" }}
+        top="74%"
+        color="#d6b46a"
+        title="When condition is false"
+      />
+      <QuickAppendAffordance
+        nodeId={id}
+        handleId={appendHandle}
+        top={appendTop}
+        selected={selected}
+        isConnected={appendConnected}
       />
     </div>
   );
@@ -881,31 +1650,37 @@ const GameNodeCard = memo(function GameNodeCard({ id, data, selected }: NodeProp
   const overrideCount = countLogicalOverrides(gameId, overrides);
   const cleanup = (data.cleanup as string) || "close";
   const { liveStatus, liveDetail } = useRoutineNodeRuntime(id);
-  const { botConfigs } = useContext(RoutineRuntimeContext);
+  const { botConfigs, connectedSources } = useContext(RoutineRuntimeContext);
+  const isSuccessConnected =
+    connectedSources.has(`${id}:success`) ||
+    connectedSources.has(`${id}:default`);
   const summary = useMemo(
     () => computeEffectiveGameSummary(gameId, overrides, botConfigs),
     [gameId, overrides, botConfigs]
   );
 
-  const visibleTasks = useMemo(
-    () => [
-      ...summary.tasks.filter((t) => t.overridden),
-      ...summary.tasks.filter((t) => !t.overridden).slice(0, 3),
-    ],
+  const overriddenTasks = useMemo(
+    () => summary.tasks.filter((t) => t.overridden),
+    [summary]
+  );
+  const inheritedTasks = useMemo(
+    () => summary.tasks.filter((t) => !t.overridden).slice(0, 3),
     [summary]
   );
 
   return (
     <div
       className={cn(
-        "surface-card w-[258px] rounded-xl shadow-[0_12px_28px_-14px_rgba(0,0,0,0.6)] transition-all duration-150",
+        "group/node relative surface-card w-[258px] rounded-xl shadow-[0_12px_28px_-14px_rgba(0,0,0,0.6)] transition-all duration-150",
         nodeRingClass(selected, liveStatus)
       )}
     >
-      <Handle
+      <RoutineHandle
+        nodeId={id}
         type="target"
         position={Position.Left}
-        style={{ background: "var(--text-muted)" }}
+        color="var(--text-muted)"
+        title="Previous step"
       />
 
       {/* Header */}
@@ -926,26 +1701,27 @@ const GameNodeCard = memo(function GameNodeCard({ id, data, selected }: NodeProp
           <StatusBadge status={liveStatus} accent={meta.accent} />
         ) : overrideCount > 0 ? (
           <span
-            className="shrink-0 rounded-full border px-1.5 py-0.5 text-[9.5px] font-medium"
-            style={{
-              borderColor: `${meta.accent}55`,
-              backgroundColor: `${meta.accent}18`,
-              color: meta.accent,
-            }}
+            className="tabular-nums-ui inline-flex shrink-0 items-center gap-1.5 text-[10.5px] font-medium"
+            style={{ color: meta.accent }}
           >
-            {overrideCount} override{overrideCount === 1 ? "" : "s"}
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 rounded-full"
+              style={{ backgroundColor: meta.accent }}
+            />
+            <span>{overrideCount} custom</span>
           </span>
         ) : (
-          <span className="shrink-0 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-subtle)]">
+          <span className="shrink-0 text-[10.5px] text-[var(--text-subtle)] transition-colors group-hover/node:text-[var(--text-secondary)]">
             Config
           </span>
         )}
       </div>
 
-      {/* Body: What & where it farms */}
+      {/* Body: What & where it farms (borderless editorial Cozy Dark summary) */}
       <div className="px-3 py-2.5 space-y-2">
         {liveDetail ? (
-          <div className="font-mono-tech text-[10.5px] text-[#7E97B8] truncate">
+          <div className="tabular-nums-ui text-[11px] text-[#7E97B8] truncate">
             {liveDetail}
           </div>
         ) : (
@@ -955,17 +1731,13 @@ const GameNodeCard = memo(function GameNodeCard({ id, data, selected }: NodeProp
                 <div className="flex items-center gap-1.5 min-w-0">
                   {summary.targetOverridden && (
                     <span
-                      className="shrink-0 rounded px-1 py-0.5 text-[8.5px] font-medium leading-none"
-                      style={{
-                        backgroundColor: `${meta.accent}22`,
-                        color: meta.accent,
-                      }}
-                    >
-                      Override
-                    </span>
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: meta.accent }}
+                    />
                   )}
                   <div
-                    className="text-[11px] font-medium truncate"
+                    className="text-[11.5px] font-medium truncate"
                     style={{
                       color: summary.targetOverridden
                         ? meta.accent
@@ -977,40 +1749,45 @@ const GameNodeCard = memo(function GameNodeCard({ id, data, selected }: NodeProp
                   </div>
                 </div>
                 {summary.primarySublabel && (
-                  <div className="text-[10px] text-[var(--text-subtle)] truncate">
+                  <div className="text-[10.5px] text-[var(--text-subtle)] truncate">
                     {summary.primarySublabel}
                   </div>
                 )}
               </div>
 
-              {visibleTasks.length > 0 && (
-                <div className="flex flex-wrap gap-1">
-                  {visibleTasks.map((t) => {
-                    const isOffOverride = t.overridden && t.tone === "off";
-                    return (
-                      <span
-                        key={t.label}
-                        style={
-                          t.overridden && !isOffOverride
-                            ? {
-                                borderColor: `${meta.accent}50`,
-                                backgroundColor: `${meta.accent}18`,
-                                color: meta.accent,
-                              }
-                            : undefined
-                        }
-                        className={cn(
-                          "rounded border px-1.5 py-0.5 text-[9.5px] leading-none",
-                          isOffOverride &&
-                            "border-[#eba5ad]/30 bg-[#eba5ad]/10 text-[#eba5ad]",
-                          !t.overridden &&
-                            "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-muted)]"
-                        )}
-                      >
-                        {t.label}
-                      </span>
-                    );
-                  })}
+              {(overriddenTasks.length > 0 || inheritedTasks.length > 0) && (
+                <div className="space-y-1">
+                  {overriddenTasks.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {overriddenTasks.map((t) => {
+                        const isOff = t.tone === "off";
+                        return (
+                          <span
+                            key={t.label}
+                            style={
+                              !isOff
+                                ? {
+                                    backgroundColor: `${meta.accent}18`,
+                                    color: meta.accent,
+                                  }
+                                : undefined
+                            }
+                            className={cn(
+                              "rounded-md px-1.5 py-0.5 text-[10px] font-medium leading-tight",
+                              isOff && "bg-[#eba5ad]/12 text-[#eba5ad]"
+                            )}
+                          >
+                            {t.label}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {inheritedTasks.length > 0 && (
+                    <div className="text-[10.5px] leading-snug text-[var(--text-muted)] truncate">
+                      {inheritedTasks.map((t) => t.label).join(" · ")}
+                    </div>
+                  )}
                 </div>
               )}
             </>
@@ -1018,7 +1795,7 @@ const GameNodeCard = memo(function GameNodeCard({ id, data, selected }: NodeProp
         )}
 
         {/* Footer: Auto-screenshot + Cleanup */}
-        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-1.5 text-[9.5px] text-[var(--text-subtle)]">
+        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-1.5 text-[10px] text-[var(--text-subtle)]">
           <span className="inline-flex items-center gap-1">
             <Camera className="h-2.5 w-2.5 text-[#82be90]/80" />
             <span>Auto-capture &amp; logs</span>
@@ -1027,19 +1804,30 @@ const GameNodeCard = memo(function GameNodeCard({ id, data, selected }: NodeProp
         </div>
       </div>
 
-      <Handle
+      <RoutineHandle
+        nodeId={id}
         type="source"
         position={Position.Right}
         id="success"
+        top="38%"
+        color={meta.accent}
         title="Next / On Success"
-        style={{ top: "38%", background: meta.accent }}
       />
-      <Handle
+      <RoutineHandle
+        nodeId={id}
         type="source"
         position={Position.Right}
         id="failure"
+        top="74%"
+        color="#eba5ad"
         title="On Failure (optional)"
-        style={{ top: "74%", background: "#eba5ad" }}
+      />
+      <QuickAppendAffordance
+        nodeId={id}
+        handleId="success"
+        top="38%"
+        selected={selected}
+        isConnected={isSuccessConnected}
       />
     </div>
   );
@@ -1064,14 +1852,16 @@ const ActionNodeCard = memo(function ActionNodeCard({ id, data, selected }: Node
   return (
     <div
       className={cn(
-        "surface-card w-[218px] rounded-xl shadow-[0_12px_28px_-14px_rgba(0,0,0,0.6)] transition-all duration-150",
+        "group/node relative surface-card w-[218px] rounded-xl shadow-[0_12px_28px_-14px_rgba(0,0,0,0.6)] transition-all duration-150",
         nodeRingClass(selected, liveStatus)
       )}
     >
-      <Handle
+      <RoutineHandle
+        nodeId={id}
         type="target"
         position={Position.Left}
-        style={{ background: "var(--text-muted)" }}
+        color="var(--text-muted)"
+        title="Input"
       />
 
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 py-2">
@@ -1090,11 +1880,11 @@ const ActionNodeCard = memo(function ActionNodeCard({ id, data, selected }: Node
         <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">
           {info.short}
         </div>
-        <div className="font-mono-tech text-[10px] text-[var(--text-muted)] truncate">
+        <div className="text-[11px] text-[var(--text-muted)] truncate">
           {liveDetail || info.label}
         </div>
         {isPower && skipOnFailure && (
-          <div className="inline-flex items-center gap-1 text-[10px] text-[#82be90]">
+          <div className="inline-flex items-center gap-1 text-[10.5px] text-[#82be90]">
             <ShieldCheck className="h-3 w-3" />
             <span>Safe: skips on failure</span>
           </div>
@@ -1141,11 +1931,8 @@ function CustomBadgeRow({
         </span>
         {isCustom && (
           <span
-            className="shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium leading-none"
-            style={{
-              backgroundColor: `${accent}1c`,
-              color: accent,
-            }}
+            className="shrink-0 text-[10px] font-medium leading-none"
+            style={{ color: accent }}
           >
             Custom
           </span>
@@ -1195,11 +1982,8 @@ function DirectToggleRow({
           </span>
           {isCustom && (
             <span
-              className="shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium leading-none"
-              style={{
-                backgroundColor: `${accent}1c`,
-                color: accent,
-              }}
+              className="shrink-0 text-[10px] font-medium leading-none"
+              style={{ color: accent }}
             >
               Custom
             </span>
@@ -1277,13 +2061,21 @@ function RoutinesEditorInner({
 }: RoutinesViewProps) {
   const storeLiveNodeStates = useLiveNodeStates();
   const liveNodeStates = liveNodeStatesProp ?? storeLiveNodeStates;
-  const { fitView, setCenter, getZoom } = useReactFlow();
+  const { showDitherTextures, enableAnimations } = useVisualPrefs();
+  const { setViewport, setCenter, getZoom } = useReactFlow();
   const [activeSubTab, setActiveSubTab] = useState<"builder" | "schedule">("builder");
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const appearanceRef = useRef<HTMLDivElement | null>(null);
+  const [openAppendMenu, setOpenAppendMenu] = useState<AppendMenuAnchor | null>(null);
   const viewActionTimerRef = useRef<number | null>(null);
+  const builderRowRef = useRef<HTMLDivElement | null>(null);
+  const canvasWrapRef = useRef<HTMLDivElement | null>(null);
+  const canvasSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
+  const [builderRowWidth, setBuilderRowWidth] = useState(1120);
+  const [compactCanvasDock, setCompactCanvasDock] = useState(false);
+  const lastFittedRoutineIdRef = useRef<string | null>(null);
   const [botConfigs, setBotConfigs] = useState<LoadedBotConfigs>(EMPTY_BOT_CONFIGS);
 
   useEffect(() => {
@@ -1304,6 +2096,11 @@ function RoutinesEditorInner({
   );
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const nodesRef = useRef<Node[]>(nodes);
+  nodesRef.current = nodes;
+  const edgesRef = useRef<Edge[]>(edges);
+  edgesRef.current = edges;
+
   const [routineName, setRoutineName] = useState("");
   const [routineDesc, setRoutineDesc] = useState("");
   const [routineIcon, setRoutineIcon] = useState<RoutineIconId>("workflow");
@@ -1315,6 +2112,97 @@ function RoutinesEditorInner({
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [schedStatus, setSchedStatus] = useState<RoutineScheduleStatus | null>(null);
   const [syncingSched, setSyncingSched] = useState(false);
+
+  // Fit 100% of nodes comfortably inside the live visible canvas viewport (never clipped!)
+  const fitGraphToViewport = useCallback(
+    (targetNodes?: Node[], durationMs = 240) => {
+      const list = targetNodes ?? nodesRef.current;
+      if (list.length === 0) return;
+
+      const rect = canvasWrapRef.current?.getBoundingClientRect();
+      const cw = canvasSizeRef.current.width || rect?.width || 0;
+      const ch = canvasSizeRef.current.height || rect?.height || 0;
+      if (cw < 120 || ch < 120) return;
+
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const n of list) {
+        const { width, height } = estNodeDimensions(n);
+        minX = Math.min(minX, n.position.x);
+        minY = Math.min(minY, n.position.y);
+        maxX = Math.max(maxX, n.position.x + width);
+        maxY = Math.max(maxY, n.position.y + height);
+      }
+
+      const graphW = Math.max(1, maxX - minX);
+      const graphH = Math.max(1, maxY - minY);
+      const marginX = 44;
+      const marginTop = 44;
+      const marginBottom = 86;
+      const availW = Math.max(200, cw - marginX * 2);
+      const availH = Math.max(180, ch - marginTop - marginBottom);
+
+      const zoom = Math.max(
+        0.55,
+        Math.min(1.0, availW / graphW, availH / graphH)
+      );
+      const x = Math.round((cw - graphW * zoom) / 2 - minX * zoom);
+      const y = Math.round(
+        marginTop + (availH - graphH * zoom) / 2 - minY * zoom
+      );
+
+      void setViewport(
+        { x, y, zoom },
+        { duration: enableAnimations ? durationMs : 0 }
+      );
+    },
+    [setViewport, enableAnimations]
+  );
+
+  // Measure live canvas & outer builder row with ResizeObserver
+  useEffect(() => {
+    if (activeSubTab !== "builder") return;
+    const canvasEl = canvasWrapRef.current;
+    const rowEl = builderRowRef.current;
+    if (!canvasEl && !rowEl) return;
+
+    const ro = new ResizeObserver(() => {
+      if (canvasEl) {
+        const rect = canvasEl.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const prevW = canvasSizeRef.current.width;
+          canvasSizeRef.current = { width: rect.width, height: rect.height };
+          // Offset the floating bottom dock only when the canvas is too narrow for a
+          // centered dock (~432px) to clear the bottom-left zoom controls (right edge ~163px).
+          const needsDockOffset = rect.width < 784;
+          setCompactCanvasDock((prev) =>
+            prev === needsDockOffset ? prev : needsDockOffset
+          );
+          // First valid measurement after mount: frame the loaded routine immediately
+          if (
+            prevW === 0 &&
+            nodesRef.current.length > 0 &&
+            lastFittedRoutineIdRef.current !== selectedRoutineId
+          ) {
+            lastFittedRoutineIdRef.current = selectedRoutineId;
+            fitGraphToViewport(nodesRef.current, 0);
+          }
+        }
+      }
+      if (rowEl) {
+        const r = rowEl.getBoundingClientRect();
+        if (r.width > 0) {
+          setBuilderRowWidth(Math.round(r.width));
+        }
+      }
+    });
+
+    if (canvasEl) ro.observe(canvasEl);
+    if (rowEl) ro.observe(rowEl);
+    return () => ro.disconnect();
+  }, [activeSubTab, selectedRoutineId, fitGraphToViewport]);
 
   // Load saved bot configs so Game nodes display actual farming domain & enabled tasks
   useEffect(() => {
@@ -1344,7 +2232,7 @@ function RoutinesEditorInner({
     };
   }, []);
 
-  // Close routine switcher / appearance picker on outside click or Escape
+  // Close routine switcher / appearance picker on outside click
   useEffect(() => {
     if (!switcherOpen && !appearanceOpen) return;
     const onDown = (e: MouseEvent) => {
@@ -1364,17 +2252,9 @@ function RoutinesEditorInner({
         setAppearanceOpen(false);
       }
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setSwitcherOpen(false);
-        setAppearanceOpen(false);
-      }
-    };
     document.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
     };
   }, [switcherOpen, appearanceOpen]);
 
@@ -1394,28 +2274,33 @@ function RoutinesEditorInner({
     setRoutineIcon((selectedRoutine.icon as RoutineIconId) || "workflow");
     setRoutineColor(getRoutineColor(selectedRoutine.color));
     setIsDefault(Boolean(selectedRoutine.isDefault));
-    setNodes(
-      selectedRoutine.nodes.map((n) => ({
-        id: n.id,
-        type: n.type,
-        position: n.position,
-        data: { ...n.data },
-      }))
-    );
-    setEdges(
-      selectedRoutine.edges.map((e) => ({
-        id: e.id,
-        source: e.source,
-        target: e.target,
-        sourceHandle: e.sourceHandle ?? undefined,
-        targetHandle: e.targetHandle ?? undefined,
-        label: e.label ?? undefined,
-        type: "smoothstep",
-        markerEnd: { type: MarkerType.ArrowClosed, width: 15, height: 15 },
-      }))
-    );
+    const loadedNodes: Node[] = selectedRoutine.nodes.map((n) => ({
+      id: n.id,
+      type: n.type,
+      position: n.position,
+      data: { ...n.data },
+    }));
+    const loadedEdges: Edge[] = selectedRoutine.edges.map((e) => ({
+      id: e.id,
+      source: e.source,
+      target: e.target,
+      sourceHandle: e.sourceHandle ?? undefined,
+      targetHandle: e.targetHandle ?? undefined,
+      label: e.label ?? undefined,
+      type: "routine",
+      markerEnd: {
+        type: MarkerType.ArrowClosed,
+        width: 14,
+        height: 14,
+        color: "rgba(236, 231, 223, 0.36)",
+      },
+    }));
+    setNodes(loadedNodes);
+    setEdges(loadedEdges);
     setSelectedNodeId(null);
+    setOpenAppendMenu(null);
     setDirty(false);
+    lastFittedRoutineIdRef.current = null;
     let cancelled = false;
     getRoutineSchedule(selectedRoutine.id)
       .then((st) => {
@@ -1426,9 +2311,10 @@ function RoutinesEditorInner({
       });
     const fitTimer = window.setTimeout(() => {
       if (!cancelled) {
-        fitView({ padding: 0.14, maxZoom: 1.05, duration: 220 });
+        lastFittedRoutineIdRef.current = selectedRoutine.id;
+        fitGraphToViewport(loadedNodes, 180);
       }
-    }, 60);
+    }, 50);
     return () => {
       cancelled = true;
       window.clearTimeout(fitTimer);
@@ -1436,12 +2322,17 @@ function RoutinesEditorInner({
   }, [selectedRoutine?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Re-fit smoothly when expanding/collapsing main sidebar for full-canvas focus
+  const didMountSidebarRef = useRef(false);
   useEffect(() => {
+    if (!didMountSidebarRef.current) {
+      didMountSidebarRef.current = true;
+      return;
+    }
     const t = window.setTimeout(() => {
-      fitView({ padding: 0.14, maxZoom: 1.05, duration: 240 });
+      fitGraphToViewport(nodesRef.current, 240);
     }, 260);
     return () => window.clearTimeout(t);
-  }, [sidebarOpen, fitView]);
+  }, [sidebarOpen, fitGraphToViewport]);
 
   const isThisRoutineRunning =
     activeRoutineId !== null && activeRoutineId === selectedRoutine?.id;
@@ -1455,6 +2346,152 @@ function RoutinesEditorInner({
     setDryRunStates(null);
   }, [selectedRoutine?.id, isThisRoutineRunning]);
 
+  // Suggest the next game not yet present in this routine when appending a Game step
+  const nextSuggestedGame = useMemo<GameId>(() => {
+    const used = new Set(
+      nodes
+        .filter((n) => n.type === "game")
+        .map((n) => String(n.data.gameId ?? ""))
+    );
+    const next = AUTOMATED_GAME_LIST.find((g) => !used.has(g.id));
+    return (next?.id ?? "GenshinImpact") as GameId;
+  }, [nodes]);
+
+  const connectedSources = useMemo(() => {
+    const set = new Set<string>();
+    for (const e of edges) {
+      set.add(`${e.source}:${e.sourceHandle ?? "default"}`);
+    }
+    return set;
+  }, [edges]);
+
+  const markDirty = useCallback(() => {
+    setDirty(true);
+  }, []);
+
+  const handleNodeClick = useCallback((_: ReactMouseEvent, node: Node) => {
+    setOpenAppendMenu(null);
+    setSelectedNodeId(node.id);
+  }, []);
+
+  const handlePaneClick = useCallback(() => {
+    setSelectedNodeId(null);
+    setOpenAppendMenu(null);
+  }, []);
+
+  const handleDeleteEdge = useCallback(
+    (edgeId: string) => {
+      setEdges((eds) => eds.filter((e) => e.id !== edgeId));
+      setDirty(true);
+    },
+    [setEdges]
+  );
+
+  const handleQuickAppend = useCallback(
+    (
+      sourceId: string,
+      sourceHandle: string | undefined,
+      nextType: "game" | "condition" | "action"
+    ) => {
+      setOpenAppendMenu(null);
+      const currentNodes = nodesRef.current;
+      const sourceNode = currentNodes.find((n) => n.id === sourceId);
+      if (!sourceNode) return;
+
+      const srcDim = estNodeDimensions(sourceNode);
+      const hGap = 54;
+      const newEstW =
+        nextType === "game" ? 258 : nextType === "condition" ? 232 : 218;
+      const newEstH =
+        nextType === "game" ? 152 : nextType === "condition" ? 138 : 116;
+
+      // Place cleanly to the right, or wrap to the next row if past the visible canvas width
+      const canvasW = canvasSizeRef.current.width || 960;
+      const minX = currentNodes.reduce(
+        (m, n) => Math.min(m, n.position.x),
+        sourceNode.position.x
+      );
+      let posX = Math.round(sourceNode.position.x + srcDim.width + hGap);
+      let posY = Math.round(sourceNode.position.y + (srcDim.height - newEstH) / 2);
+
+      if (sourceHandle === "false" || sourceHandle === "failure") {
+        posY += 112;
+      } else if (posX + newEstW - minX > Math.max(640, canvasW - 88)) {
+        // Wrap cleanly underneath the current row with generous channel spacing
+        const rowBottom = currentNodes.reduce((maxB, n) => {
+          const d = estNodeDimensions(n);
+          return Math.max(maxB, n.position.y + d.height);
+        }, sourceNode.position.y + srcDim.height);
+        posX = Math.round(minX);
+        posY = Math.round(rowBottom + 86);
+      }
+
+      // Avoid colliding with any existing node
+      let guard = 0;
+      while (
+        guard < 8 &&
+        currentNodes.some(
+          (n) =>
+            Math.abs(n.position.x - posX) < 110 &&
+            Math.abs(n.position.y - posY) < 84
+        )
+      ) {
+        posY += 108;
+        guard += 1;
+      }
+
+      const id = `${nextType}-${Date.now().toString(36).slice(-4)}`;
+      const data =
+        nextType === "game"
+          ? { gameId: nextSuggestedGame, cleanup: "close", overrides: {} }
+          : nextType === "condition"
+          ? {
+              conditionType: "day_of_week",
+              weekdays: [0],
+              gameId: nextSuggestedGame,
+              operator: "gte",
+              threshold: 160,
+            }
+          : { actionType: "close_all", skipOnFailure: true };
+
+      const newNode: Node = {
+        id,
+        type: nextType,
+        position: { x: posX, y: posY },
+        data,
+      };
+
+      const newEdge: Edge = {
+        id: `e-${sourceId}-${id}-${Date.now().toString(36).slice(-3)}`,
+        source: sourceId,
+        target: id,
+        sourceHandle,
+        type: "routine",
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          width: 14,
+          height: 14,
+          color: "rgba(236, 231, 223, 0.36)",
+        },
+      };
+
+      const nextNodes = [...currentNodes, newNode];
+      setNodes(nextNodes);
+      setEdges((eds) => addEdge(newEdge, eds));
+      setSelectedNodeId(id);
+      setDirty(true);
+
+      if (viewActionTimerRef.current !== null) {
+        window.clearTimeout(viewActionTimerRef.current);
+      }
+      viewActionTimerRef.current = window.setTimeout(() => {
+        viewActionTimerRef.current = null;
+        fitGraphToViewport(nextNodes, 240);
+      }, 45);
+    },
+    [nextSuggestedGame, setNodes, setEdges, fitGraphToViewport]
+  );
+
   const runtimeContextValue = useMemo<RoutineRuntimeContextValue>(
     () => ({
       liveNodeStates,
@@ -1462,21 +2499,35 @@ function RoutinesEditorInner({
       isThisRoutineRunning,
       selectedRoutineId: selectedRoutine?.id ?? null,
       botConfigs,
+      connectedSources,
+      openAppendMenu,
+      setOpenAppendMenu,
+      onQuickAppend: handleQuickAppend,
+      onDeleteEdge: handleDeleteEdge,
+      nextSuggestedGame,
+      enableAnimations,
     }),
-    [liveNodeStates, dryRunStates, isThisRoutineRunning, selectedRoutine?.id, botConfigs]
+    [
+      liveNodeStates,
+      dryRunStates,
+      isThisRoutineRunning,
+      selectedRoutine?.id,
+      botConfigs,
+      connectedSources,
+      openAppendMenu,
+      handleQuickAppend,
+      handleDeleteEdge,
+      nextSuggestedGame,
+      enableAnimations,
+    ]
   );
 
-  const markDirty = useCallback(() => {
-    setDirty(true);
-  }, []);
-
-  const handleNodeClick = useCallback((_: ReactMouseEvent, node: Node) => {
-    setSelectedNodeId(node.id);
-  }, []);
-
-  const handlePaneClick = useCallback(() => {
-    setSelectedNodeId(null);
-  }, []);
+  const displayNodes = useMemo(() => {
+    if (!openAppendMenu) return nodes;
+    return nodes.map((n) =>
+      n.id === openAppendMenu.nodeId ? { ...n, zIndex: 60 } : n
+    );
+  }, [nodes, openAppendMenu]);
 
   const displayEdges = useMemo(() => {
     return edges.map((e) => {
@@ -1484,8 +2535,10 @@ function RoutinesEditorInner({
         selectedRoutine && liveNodeStates[`${selectedRoutine.id}:${e.source}`];
       const tgtLive =
         selectedRoutine && liveNodeStates[`${selectedRoutine.id}:${e.target}`];
-      const srcPrev = !isThisRoutineRunning && dryRunStates ? dryRunStates[e.source] : undefined;
-      const tgtPrev = !isThisRoutineRunning && dryRunStates ? dryRunStates[e.target] : undefined;
+      const srcPrev =
+        !isThisRoutineRunning && dryRunStates ? dryRunStates[e.source] : undefined;
+      const tgtPrev =
+        !isThisRoutineRunning && dryRunStates ? dryRunStates[e.target] : undefined;
       const activeEdge =
         (isThisRoutineRunning &&
           (srcLive?.status === "running" ||
@@ -1500,24 +2553,40 @@ function RoutinesEditorInner({
       const isTrueWire = e.sourceHandle === "true";
       const isFalseWire = e.sourceHandle === "false";
 
+      const strokeColor = activeEdge
+        ? "#7E97B8"
+        : isFailureWire
+        ? "#eba5ad"
+        : isTrueWire
+        ? "#82be90"
+        : isFalseWire
+        ? "#d6b46a"
+        : "rgba(236, 231, 223, 0.34)";
+
       return {
         ...e,
-        animated: activeEdge,
+        type: "routine",
+        animated: activeEdge && enableAnimations,
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          width: 14,
+          height: 14,
+          color: e.selected ? "#ece7df" : strokeColor,
+        },
         style: {
-          stroke: activeEdge
-            ? "#7E97B8"
-            : isFailureWire
-            ? "#eba5ad"
-            : isTrueWire
-            ? "#82be90"
-            : isFalseWire
-            ? "#d6b46a"
-            : "var(--border-strong)",
-          strokeWidth: activeEdge ? 2.4 : 1.75,
+          stroke: strokeColor,
+          strokeWidth: activeEdge ? 2.25 : 1.75,
         },
       };
     });
-  }, [edges, isThisRoutineRunning, liveNodeStates, dryRunStates, selectedRoutine]);
+  }, [
+    edges,
+    isThisRoutineRunning,
+    liveNodeStates,
+    dryRunStates,
+    selectedRoutine,
+    enableAnimations,
+  ]);
 
   const onConnect = useCallback(
     (conn: Connection) => {
@@ -1525,8 +2594,13 @@ function RoutinesEditorInner({
         addEdge(
           {
             ...conn,
-            type: "smoothstep",
-            markerEnd: { type: MarkerType.ArrowClosed, width: 15, height: 15 },
+            type: "routine",
+            markerEnd: {
+              type: MarkerType.ArrowClosed,
+              width: 14,
+              height: 14,
+              color: "rgba(236, 231, 223, 0.36)",
+            },
           },
           eds
         )
@@ -1534,6 +2608,17 @@ function RoutinesEditorInner({
       setDirty(true);
     },
     [setEdges]
+  );
+
+  const handleBeforeDelete = useCallback<OnBeforeDelete>(
+    async ({ nodes: delNodes, edges: delEdges }) => {
+      const deletableNodes = delNodes.filter((n) => n.type !== "trigger");
+      if (deletableNodes.length === 0 && delEdges.length === 0) {
+        return false;
+      }
+      return { nodes: deletableNodes, edges: delEdges };
+    },
+    []
   );
 
   const selectedNode = useMemo(
@@ -1614,15 +2699,24 @@ function RoutinesEditorInner({
         };
       }
       setDryRunStates(map);
-      toast.message(res.summary);
+      halcyonToast.info("Routine path preview ready", {
+        category: "Routines",
+        description: res.summary,
+      });
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "Could not test routine path");
+      halcyonToast.error("Could not test routine path", {
+        category: "Routines",
+        description:
+          typeof err === "string" && err.trim()
+            ? err
+            : "Verify every node is connected from the trigger before testing.",
+      });
     } finally {
       setTestingPath(false);
     }
   };
 
-  const handleSave = async (): Promise<RoutineDocument | null> => {
+  const handleSave = useCallback(async (): Promise<RoutineDocument | null> => {
     const doc = buildDocument();
     if (!doc) return null;
     setSaving(true);
@@ -1634,15 +2728,24 @@ function RoutinesEditorInner({
       });
       onRoutinesChanged(nextList);
       setDirty(false);
-      toast.success(`Saved routine "${saved.name}"`);
+      halcyonToast.success("Routine saved", {
+        category: "Routines",
+        description: `Saved changes to "${saved.name}".`,
+      });
       return saved;
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "Could not save routine");
+      halcyonToast.error("Could not save routine", {
+        category: "Routines",
+        description:
+          typeof err === "string" && err.trim()
+            ? err
+            : "Failed to write routine changes to Halcyon app data.",
+      });
       return null;
     } finally {
       setSaving(false);
     }
-  };
+  }, [buildDocument, routines, onRoutinesChanged]);
 
   const handleRunClick = async () => {
     if (!selectedRoutine) return;
@@ -1663,15 +2766,23 @@ function RoutinesEditorInner({
     try {
       const st = await syncRoutineSchedule(selectedRoutine.id);
       setSchedStatus(st);
-      toast.success(
-        st.registered
-          ? `Synced Windows Task Scheduler (${st.task_name})`
-          : "Removed routine schedule from Windows Task Scheduler"
+      halcyonToast.success(
+        st.registered ? "Routine schedule synced" : "Routine schedule cleared",
+        {
+          category: "Routines",
+          description: st.registered
+            ? `"${selectedRoutine.name}" is now armed in Windows Task Scheduler.`
+            : `Removed the automatic schedule for "${selectedRoutine.name}".`,
+        }
       );
     } catch (err) {
-      toast.error(
-        typeof err === "string" ? err : "Could not sync routine schedule"
-      );
+      halcyonToast.error("Could not sync routine schedule", {
+        category: "Routines",
+        description:
+          typeof err === "string" && err.trim()
+            ? err
+            : "Windows denied schedule updates — try running Halcyon as administrator.",
+      });
     } finally {
       setSyncingSched(false);
     }
@@ -1692,11 +2803,11 @@ function RoutinesEditorInner({
         isDefault: false,
         updatedAt: now,
         nodes: [
-          { id: "trigger-1", type: "trigger", position: { x: 40, y: 60 }, data: { mode: "daily", time: "04:00", weekdays: [0] } },
-          { id: "game-gi", type: "game", position: { x: 350, y: 96 }, data: { gameId: "GenshinImpact", cleanup: "close", overrides: {} } },
-          { id: "game-hsr", type: "game", position: { x: 660, y: 132 }, data: { gameId: "StarRail", cleanup: "close", overrides: { weekly_divergent_enable: true, echo_of_war_enable: true } } },
-          { id: "game-zzz", type: "game", position: { x: 160, y: 270 }, data: { gameId: "ZenlessZoneZero", cleanup: "close", overrides: { hollow_zero: true, ridu_weekly: true } } },
-          { id: "action-1", type: "action", position: { x: 470, y: 306 }, data: { actionType: "close_all", skipOnFailure: true } },
+          { id: "trigger-1", type: "trigger", position: { x: 48, y: 76 }, data: { mode: "daily", time: "04:00", weekdays: [0] } },
+          { id: "game-gi", type: "game", position: { x: 318, y: 56 }, data: { gameId: "GenshinImpact", cleanup: "close", overrides: {} } },
+          { id: "game-hsr", type: "game", position: { x: 630, y: 56 }, data: { gameId: "StarRail", cleanup: "close", overrides: { weekly_divergent_enable: true, echo_of_war_enable: true } } },
+          { id: "game-zzz", type: "game", position: { x: 48, y: 294 }, data: { gameId: "ZenlessZoneZero", cleanup: "close", overrides: { hollow_zero: true, ridu_weekly: true } } },
+          { id: "action-1", type: "action", position: { x: 318, y: 312 }, data: { actionType: "close_all", skipOnFailure: true } },
         ],
         edges: [
           { id: "e1", source: "trigger-1", target: "game-gi", sourceHandle: "out" },
@@ -1715,11 +2826,11 @@ function RoutinesEditorInner({
         isDefault: false,
         updatedAt: now,
         nodes: [
-          { id: "trigger-1", type: "trigger", position: { x: 40, y: 60 }, data: { mode: "manual", time: "04:00", weekdays: [1, 2, 3, 4, 5, 6] } },
-          { id: "game-gi", type: "game", position: { x: 350, y: 96 }, data: { gameId: "GenshinImpact", cleanup: "close", overrides: {} } },
-          { id: "game-hsr", type: "game", position: { x: 660, y: 132 }, data: { gameId: "StarRail", cleanup: "close", overrides: {} } },
-          { id: "game-zzz", type: "game", position: { x: 160, y: 270 }, data: { gameId: "ZenlessZoneZero", cleanup: "close", overrides: {} } },
-          { id: "action-1", type: "action", position: { x: 470, y: 306 }, data: { actionType: "close_all", skipOnFailure: true } },
+          { id: "trigger-1", type: "trigger", position: { x: 48, y: 76 }, data: { mode: "manual", time: "04:00", weekdays: [1, 2, 3, 4, 5, 6] } },
+          { id: "game-gi", type: "game", position: { x: 318, y: 56 }, data: { gameId: "GenshinImpact", cleanup: "close", overrides: {} } },
+          { id: "game-hsr", type: "game", position: { x: 630, y: 56 }, data: { gameId: "StarRail", cleanup: "close", overrides: {} } },
+          { id: "game-zzz", type: "game", position: { x: 48, y: 294 }, data: { gameId: "ZenlessZoneZero", cleanup: "close", overrides: {} } },
+          { id: "action-1", type: "action", position: { x: 318, y: 312 }, data: { actionType: "close_all", skipOnFailure: true } },
         ],
         edges: [
           { id: "e1", source: "trigger-1", target: "game-gi", sourceHandle: "out" },
@@ -1738,9 +2849,9 @@ function RoutinesEditorInner({
         isDefault: routines.length === 0,
         updatedAt: now,
         nodes: [
-          { id: "trigger-1", type: "trigger", position: { x: 60, y: 150 }, data: { mode: "manual", time: "04:00", weekdays: [1, 2, 3, 4, 5, 6] } },
-          { id: "game-1", type: "game", position: { x: 330, y: 150 }, data: { gameId: "GenshinImpact", cleanup: "close", overrides: {} } },
-          { id: "action-1", type: "action", position: { x: 640, y: 150 }, data: { actionType: "close_all", skipOnFailure: true } },
+          { id: "trigger-1", type: "trigger", position: { x: 48, y: 76 }, data: { mode: "manual", time: "04:00", weekdays: [1, 2, 3, 4, 5, 6] } },
+          { id: "game-1", type: "game", position: { x: 318, y: 56 }, data: { gameId: "GenshinImpact", cleanup: "close", overrides: {} } },
+          { id: "action-1", type: "action", position: { x: 630, y: 74 }, data: { actionType: "close_all", skipOnFailure: true } },
         ],
         edges: [
           { id: "e1", source: "trigger-1", target: "game-1", sourceHandle: "out" },
@@ -1753,9 +2864,18 @@ function RoutinesEditorInner({
       const saved = await saveRoutine(doc);
       onRoutinesChanged([...routines, saved]);
       setSelectedRoutineId(saved.id);
-      toast.success(`Created "${saved.name}"`);
+      halcyonToast.success("Routine created", {
+        category: "Routines",
+        description: `Created "${saved.name}" and opened it in the editor.`,
+      });
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "Could not create routine");
+      halcyonToast.error("Could not create routine", {
+        category: "Routines",
+        description:
+          typeof err === "string" && err.trim()
+            ? err
+            : "Failed to save the new routine to disk.",
+      });
     }
   };
 
@@ -1772,15 +2892,27 @@ function RoutinesEditorInner({
       onRoutinesChanged([...routines, saved]);
       setSelectedRoutineId(saved.id);
       setSwitcherOpen(false);
-      toast.success(`Duplicated "${r.name}"`);
+      halcyonToast.success("Routine duplicated", {
+        category: "Routines",
+        description: `Created "${saved.name}" as an editable copy of "${r.name}".`,
+      });
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "Could not duplicate routine");
+      halcyonToast.error("Could not duplicate routine", {
+        category: "Routines",
+        description:
+          typeof err === "string" && err.trim()
+            ? err
+            : "Failed to save the duplicated routine.",
+      });
     }
   };
 
   const handleDeleteRoutine = async (r: RoutineDocument) => {
     if (routines.length <= 1) {
-      toast.message("Keep at least one routine");
+      halcyonToast.info("At least one routine required", {
+        category: "Routines",
+        description: "Keep at least one routine in Halcyon before deleting this one.",
+      });
       return;
     }
     if (deletingId) return;
@@ -1796,11 +2928,20 @@ function RoutinesEditorInner({
 
     try {
       await deleteRoutine(r.id);
-      toast.success(`Deleted "${r.name}"`);
+      halcyonToast.success("Routine deleted", {
+        category: "Routines",
+        description: `Removed "${r.name}" from your saved routines.`,
+      });
     } catch (err) {
       // Roll back if backend failed
       onRoutinesChanged(previous);
-      toast.error(typeof err === "string" ? err : "Could not delete routine");
+      halcyonToast.error("Could not delete routine", {
+        category: "Routines",
+        description:
+          typeof err === "string" && err.trim()
+            ? err
+            : "Failed to remove the routine file; your previous list was restored.",
+      });
     } finally {
       setDeletingId(null);
     }
@@ -1815,30 +2956,31 @@ function RoutinesEditorInner({
       null
     );
     const anchor = selectedAnchor ?? rightmost;
-    let posX = anchor ? anchor.position.x + 310 : 320;
-    let posY = anchor ? anchor.position.y : 150;
+    const anchorDim = anchor ? estNodeDimensions(anchor) : { width: 216, height: 112 };
+    let posX = anchor ? Math.round(anchor.position.x + anchorDim.width + 54) : 318;
+    let posY = anchor ? Math.round(anchor.position.y) : 120;
 
     // Nudge downward slightly if another node already occupies the exact spot
     let guard = 0;
     while (
       guard < 8 &&
       nodes.some(
-        (n) => Math.abs(n.position.x - posX) < 90 && Math.abs(n.position.y - posY) < 70
+        (n) => Math.abs(n.position.x - posX) < 100 && Math.abs(n.position.y - posY) < 76
       )
     ) {
-      posY += 92;
+      posY += 100;
       guard += 1;
     }
 
     const id = `${type}-${Date.now().toString(36).slice(-4)}`;
     const data =
       type === "game"
-        ? { gameId: "GenshinImpact", cleanup: "close", overrides: {} }
+        ? { gameId: nextSuggestedGame, cleanup: "close", overrides: {} }
         : type === "condition"
         ? {
             conditionType: "day_of_week",
             weekdays: [0],
-            gameId: "GenshinImpact",
+            gameId: nextSuggestedGame,
             operator: "gte",
             threshold: 160,
           }
@@ -1858,162 +3000,142 @@ function RoutinesEditorInner({
     }
     viewActionTimerRef.current = window.setTimeout(() => {
       viewActionTimerRef.current = null;
-      const targetZoom = Math.min(1.15, Math.max(getZoom(), 0.92));
-      setCenter(posX + 130, posY + 75, { zoom: targetZoom, duration: 300 });
+      const targetZoom = Math.min(1.0, Math.max(getZoom(), 0.88));
+      void setCenter(posX + 128, posY + 72, {
+        zoom: targetZoom,
+        duration: enableAnimations ? 260 : 0,
+      });
     }, 45);
   };
 
-  const handleAutoLayout = () => {
-    const trigger = nodes.find((n) => n.type === "trigger") ?? nodes[0];
-    if (!trigger) return;
+  const handleAutoLayout = useCallback(() => {
+    const currentNodes = nodesRef.current;
+    const currentEdges = edgesRef.current;
+    if (currentNodes.length === 0) return;
 
-    // Build adjacency maps
-    const outgoing = new Map<string, string[]>();
-    const incoming = new Map<string, string[]>();
-    for (const n of nodes) {
-      outgoing.set(n.id, []);
-      incoming.set(n.id, []);
-    }
-    for (const e of edges) {
-      outgoing.get(e.source)?.push(e.target);
-      incoming.get(e.target)?.push(e.source);
-    }
-
-    // Longest-path DAG layering from trigger (cycle-safe) so every edge flows forward cleanly
-    const layerOf = new Map<string, number>();
-    const order: string[] = [];
-    const seenOrder = new Set<string>();
-    const dfs = (id: string, depth: number, stack: Set<string>) => {
-      if (stack.has(id) || depth > 32) return;
-      const prev = layerOf.get(id);
-      if (prev !== undefined && prev >= depth) return;
-      layerOf.set(id, depth);
-      if (!seenOrder.has(id)) {
-        seenOrder.add(id);
-        order.push(id);
-      }
-      stack.add(id);
-      for (const nxt of outgoing.get(id) ?? []) {
-        dfs(nxt, depth + 1, stack);
-      }
-      stack.delete(id);
-    };
-    dfs(trigger.id, 0, new Set<string>());
-
-    // Append any disconnected nodes to a tidy trailing column
-    let maxLayer = 0;
-    for (const v of layerOf.values()) maxLayer = Math.max(maxLayer, v);
-    for (const n of nodes) {
-      if (!layerOf.has(n.id)) {
-        layerOf.set(n.id, maxLayer + 1);
-        order.push(n.id);
-      }
-    }
-
-    const byLayer = new Map<number, Node[]>();
-    for (const n of nodes) {
-      const l = layerOf.get(n.id) ?? 0;
-      const arr = byLayer.get(l) ?? [];
-      arr.push(n);
-      byLayer.set(l, arr);
-    }
-
-    const isLinearChain = Array.from(byLayer.values()).every(
-      (arr) => arr.length === 1
+    const liveWidth =
+      canvasSizeRef.current.width ||
+      canvasWrapRef.current?.getBoundingClientRect().width ||
+      960;
+    const positions = computeViewportAwareLayout(
+      currentNodes,
+      currentEdges,
+      liveWidth
     );
 
-    const estHeight = (n: Node) => {
-      const measured = (n as Node & { measured?: { height?: number } }).measured?.height;
-      if (typeof measured === "number" && measured > 40) return measured;
-      if (n.type === "game") return 172;
-      if (n.type === "condition") return 142;
-      if (n.type === "action") return 126;
-      return 120;
-    };
-
-    const positions = new Map<string, { x: number; y: number }>();
-
-    if (isLinearChain) {
-      // Short chains (<= 4): crisp single horizontal row
-      // Longer chains (5+): clean aligned grid rows (zero crooked stagger, generous channel between rows)
-      const colsPerRow = order.length <= 4 ? order.length : order.length <= 6 ? 3 : 4;
-      const colGap = 328;
-      const rowGap = 248;
-      const startX = 48;
-      const startY = order.length <= 4 ? 150 : 64;
-
-      order.forEach((id, idx) => {
-        const col = idx % colsPerRow;
-        const row = Math.floor(idx / colsPerRow);
-        positions.set(id, {
-          x: startX + col * colGap,
-          y: startY + row * rowGap,
-        });
-      });
-    } else {
-      // Branching graph: barycenter sibling ordering + height-aware vertical centering
-      const sortedLayers = Array.from(byLayer.keys()).sort((a, b) => a - b);
-      const colGap = 344;
-      const vGap = 52;
-      const centerY = 250;
-
-      for (const layer of sortedLayers) {
-        const siblings = [...(byLayer.get(layer) ?? [])];
-        if (layer > 0 && siblings.length > 1) {
-          // Order siblings by average parent Y to eliminate edge crossings
-          siblings.sort((a, b) => {
-            const avgParentY = (node: Node) => {
-              const parents = incoming.get(node.id) ?? [];
-              const ys = parents
-                .map((pid) => positions.get(pid)?.y)
-                .filter((y): y is number => typeof y === "number");
-              if (ys.length === 0) return 0;
-              return ys.reduce((acc, y) => acc + y, 0) / ys.length;
-            };
-            return avgParentY(a) - avgParentY(b);
-          });
-        }
-
-        const heights = siblings.map(estHeight);
-        const totalH =
-          heights.reduce((sum, h) => sum + h, 0) +
-          Math.max(0, siblings.length - 1) * vGap;
-        let cursorY = Math.round(centerY - totalH / 2);
-
-        siblings.forEach((node, i) => {
-          positions.set(node.id, {
-            x: 48 + layer * colGap,
-            y: cursorY,
-          });
-          cursorY += heights[i] + vGap;
-        });
-      }
-    }
-
-    const laidOut = nodes.map((n) => ({
+    const laidOut = currentNodes.map((n) => ({
       ...n,
       position: positions.get(n.id) ?? n.position,
     }));
 
     setNodes(laidOut);
+    setOpenAppendMenu(null);
     setDirty(true);
     if (viewActionTimerRef.current !== null) {
       window.clearTimeout(viewActionTimerRef.current);
     }
     viewActionTimerRef.current = window.setTimeout(() => {
       viewActionTimerRef.current = null;
-      fitView({ padding: 0.14, maxZoom: 1.05, duration: 280 });
-    }, 40);
-  };
+      fitGraphToViewport(laidOut, 260);
+    }, 35);
+  }, [setNodes, fitGraphToViewport]);
 
-  const handleDeleteSelectedNode = () => {
+  const handleDeleteSelectedNode = useCallback(() => {
     if (!selectedNode || selectedNode.type === "trigger") return;
     const id = selectedNode.id;
     setNodes((nds) => nds.filter((n) => n.id !== id));
     setEdges((eds) => eds.filter((e) => e.source !== id && e.target !== id));
     setSelectedNodeId(null);
     setDirty(true);
-  };
+  }, [selectedNode, setNodes, setEdges]);
+
+  // Keyboard ergonomics: Ctrl+S save, F fit view, Escape close/deselect, Delete/Backspace delete selection
+  useEffect(() => {
+    if (activeSubTab !== "builder") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        if (dirty && !saving) {
+          void handleSave();
+        }
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        Boolean(target) &&
+        (target?.tagName === "INPUT" ||
+          target?.tagName === "TEXTAREA" ||
+          target?.tagName === "SELECT" ||
+          target?.isContentEditable);
+
+      if (e.key === "Escape") {
+        setSwitcherOpen(false);
+        setAppearanceOpen(false);
+        setOpenAppendMenu(null);
+        setSelectedNodeId(null);
+        setEdges((eds) =>
+          eds.some((ed) => ed.selected)
+            ? eds.map((ed) => (ed.selected ? { ...ed, selected: false } : ed))
+            : eds
+        );
+        if (isEditable && target) {
+          target.blur();
+        }
+        return;
+      }
+
+      if (isEditable) return;
+
+      if (
+        (e.key === "f" || e.key === "F") &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        fitGraphToViewport(nodesRef.current, 240);
+        return;
+      }
+
+      if (e.key === "Delete" || e.key === "Backspace") {
+        const selectedEdges = edgesRef.current.filter((ed) => ed.selected);
+        const selNode = selectedNodeId
+          ? nodesRef.current.find((n) => n.id === selectedNodeId)
+          : undefined;
+        const canDeleteNode = Boolean(selNode && selNode.type !== "trigger");
+
+        if (canDeleteNode || selectedEdges.length > 0) {
+          e.preventDefault();
+          if (canDeleteNode && selNode) {
+            const delId = selNode.id;
+            setNodes((nds) => nds.filter((n) => n.id !== delId));
+            setEdges((eds) =>
+              eds.filter(
+                (ed) =>
+                  ed.source !== delId && ed.target !== delId && !ed.selected
+              )
+            );
+            setSelectedNodeId(null);
+          } else if (selectedEdges.length > 0) {
+            setEdges((eds) => eds.filter((ed) => !ed.selected));
+          }
+          setDirty(true);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    activeSubTab,
+    dirty,
+    saving,
+    selectedNodeId,
+    handleSave,
+    fitGraphToViewport,
+    setNodes,
+    setEdges,
+  ]);
 
   const setOverrideKey = (nodeId: string, key: string, value: unknown | undefined) => {
     const node = nodes.find((n) => n.id === nodeId);
@@ -2027,11 +3149,20 @@ function RoutinesEditorInner({
     updateNodeData(nodeId, { overrides: current });
   };
 
+  const overlayInspector = builderRowWidth > 0 && builderRowWidth < 980;
+  const tapTransition = enableAnimations ? snappySpring : instantTransition;
+  const popoverTransition = enableAnimations
+    ? { duration: 0.16, ease: gentleEase }
+    : instantTransition;
+  const drawerTransition = enableAnimations
+    ? { duration: 0.18, ease: gentleEase }
+    : instantTransition;
+
   return (
     <div className="relative flex flex-1 min-h-0 flex-col overflow-hidden bg-[var(--bg-canvas)] animate-panel-enter">
-      {/* Unified Compact Top Header Bar (No cramped side rail — maximizes canvas space!) */}
-      <div className="z-20 flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-2.5">
-        <div className="flex items-center gap-2.5 min-w-0">
+      {/* Unified Compact Top Header Bar (responsive at 1100–1366px with sidebar open) */}
+      <div className="z-20 flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 lg:gap-3 lg:px-4">
+        <div className="flex items-center gap-2 min-w-0 lg:gap-2.5">
           {/* Builder | Schedule Mode Switcher */}
           <SegmentedControl
             size="sm"
@@ -2040,6 +3171,7 @@ function RoutinesEditorInner({
               setActiveSubTab(next);
               setSwitcherOpen(false);
               setAppearanceOpen(false);
+              setOpenAppendMenu(null);
             }}
             options={[
               { id: "builder", label: "Builder" },
@@ -2048,269 +3180,280 @@ function RoutinesEditorInner({
           />
 
           {activeSubTab === "builder" && (
-            <>
-          {/* Single Unified Routine Pill: [Icon/Color Picker] [Inline Name] [Switcher v] */}
-          <div
-            ref={switcherRef}
-            className="relative flex items-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5 shadow-sm focus-within:border-[var(--border-strong)]"
-          >
-            {/* Clickable Icon & Color Badge */}
-            <div ref={appearanceRef} className="relative">
-              {(() => {
-                const ActiveIcon = getRoutineIconComponent(routineIcon);
-                const activeColor = getRoutineColor(routineColor);
-                return (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSwitcherOpen(false);
-                      setAppearanceOpen((o) => !o);
-                    }}
-                    title="Customize routine icon & color"
-                    style={{
-                      borderColor: `${activeColor}55`,
-                      backgroundColor: `${activeColor}1c`,
-                      color: activeColor,
-                    }}
-                    className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-transform hover:scale-[1.03]"
-                  >
-                    <ActiveIcon className="h-3.5 w-3.5" />
-                  </button>
-                );
-              })()}
-
-              {appearanceOpen && (
-                <div className="animate-modal-enter absolute left-0 top-[calc(100%+8px)] z-50 w-[264px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 shadow-2xl">
-                  <div className="mb-2.5 flex items-center justify-between">
-                    <span className="text-[11px] font-medium text-[var(--text-primary)]">
-                      Routine Icon &amp; Color
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setAppearanceOpen(false)}
-                      aria-label="Close appearance picker"
-                      className="btn-press inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
-                  <RoutineAppearancePicker
-                    icon={routineIcon}
-                    color={routineColor}
-                    onChangeIcon={(next) => {
-                      setRoutineIcon(next);
-                      setDirty(true);
-                    }}
-                    onChangeColor={(next) => {
-                      setRoutineColor(next);
-                      setDirty(true);
-                    }}
-                  />
-                </div>
-              )}
-            </div>
-
-            {/* Single Editable Routine Name */}
-            <input
-              type="text"
-              value={routineName}
-              onChange={(e) => {
-                setRoutineName(e.target.value);
-                setDirty(true);
-              }}
-              aria-label="Routine name"
-              placeholder="Routine name"
-              className="w-[155px] bg-transparent px-2 py-1 text-[13px] font-medium text-[var(--text-primary)] outline-none placeholder:text-[var(--text-subtle)]"
-            />
-
-            <span className="h-4 w-px bg-[var(--border-hairline)]" />
-
-            {/* Switcher Trigger */}
-            <button
-              type="button"
-              onClick={() => {
-                setAppearanceOpen(false);
-                setSwitcherOpen((o) => !o);
-              }}
-              title="Switch or create routine"
-              className={cn(
-                "btn-press inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11px] font-medium transition-colors",
-                switcherOpen
-                  ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                  : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-              )}
+            <div
+              ref={switcherRef}
+              className="relative flex min-w-0 items-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5 shadow-sm focus-within:border-[var(--border-strong)]"
             >
-              <span className="font-mono-tech text-[10.5px]">
-                {routines.length}
-              </span>
-              <ChevronDown
-                className={cn(
-                  "h-3.5 w-3.5 transition-transform duration-150",
-                  switcherOpen ? "rotate-180" : ""
-                )}
-              />
-            </button>
-
-            {/* Anchored left-0 on the outer pill so it opens into the canvas and never clips under the sidebar */}
-            {switcherOpen && (
-              <div className="animate-modal-enter surface-card absolute left-0 top-[calc(100%+8px)] z-50 w-[300px] overflow-hidden rounded-xl p-2 shadow-[0_22px_54px_rgba(0,0,0,0.6)]">
-                  <div className="flex items-center justify-between px-2 py-1">
-                    <span className="text-[11px] font-medium text-[var(--text-subtle)]">
-                      Saved routines
-                    </span>
+              {/* Clickable Icon & Color Badge */}
+              <div ref={appearanceRef} className="relative shrink-0">
+                {(() => {
+                  const ActiveIcon = getRoutineIconComponent(routineIcon);
+                  const activeColor = getRoutineColor(routineColor);
+                  return (
                     <button
                       type="button"
-                      onClick={() => handleCreateRoutine("blank")}
-                      className="btn-press inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                      onClick={() => {
+                        setSwitcherOpen(false);
+                        setAppearanceOpen((o) => !o);
+                      }}
+                      title="Customize routine icon & color"
+                      style={{
+                        borderColor: `${activeColor}55`,
+                        backgroundColor: `${activeColor}1c`,
+                        color: activeColor,
+                      }}
+                      className="btn-press inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-transform hover:scale-[1.03]"
                     >
-                      <Plus className="h-3 w-3" />
-                      <span>New</span>
+                      <ActiveIcon className="h-3.5 w-3.5" />
                     </button>
-                  </div>
+                  );
+                })()}
 
-                  <div className="mt-1 max-h-[220px] overflow-y-auto space-y-1">
-                    {routines.map((r) => {
-                      const active = r.id === selectedRoutine?.id;
-                      const running = r.id === activeRoutineId;
-                      const trig = r.nodes.find((n) => n.type === "trigger");
-                      const tMode = (trig?.data?.mode as string) || "manual";
-                      const tTime = (trig?.data?.time as string) || "04:00";
-                      const RIcon = getRoutineIconComponent(r.icon);
-                      const rColor = getRoutineColor(r.color);
-
-                      return (
-                        <div
-                          key={r.id}
-                          onClick={() => {
-                            setSelectedRoutineId(r.id);
-                            setSwitcherOpen(false);
-                          }}
-                          className={cn(
-                            "group flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 transition-colors",
-                            active
-                              ? "border-[var(--border-strong)] bg-[var(--bg-hover)]"
-                              : "border-transparent hover:bg-[var(--bg-elevated)]"
-                          )}
+                <AnimatePresence>
+                  {appearanceOpen && (
+                    <motion.div
+                      key="appearance-popover"
+                      initial={{ opacity: 0, y: -4, scale: 0.97 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -4, scale: 0.97 }}
+                      transition={popoverTransition}
+                      style={{ transformOrigin: "left top" }}
+                      className="absolute left-0 top-[calc(100%+8px)] z-50 w-[264px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 shadow-2xl"
+                    >
+                      <div className="mb-2.5 flex items-center justify-between">
+                        <span className="text-[11px] font-medium text-[var(--text-primary)]">
+                          Routine Icon &amp; Color
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setAppearanceOpen(false)}
+                          aria-label="Close appearance picker"
+                          className="btn-press inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span
-                              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border"
-                              style={{
-                                borderColor: `${rColor}44`,
-                                backgroundColor: `${rColor}18`,
-                                color: rColor,
-                              }}
-                            >
-                              {running ? (
-                                <ThinkingOrb variant="braille" color={rColor} />
-                              ) : (
-                                <RIcon className="h-3.5 w-3.5" />
-                              )}
-                            </span>
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
-                                  {r.name}
-                                </span>
-                                {r.isDefault && (
-                                  <Star className="h-3 w-3 shrink-0 text-[#d6b46a] fill-[#d6b46a]" />
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                      <RoutineAppearancePicker
+                        icon={routineIcon}
+                        color={routineColor}
+                        onChangeIcon={(next) => {
+                          setRoutineIcon(next);
+                          setDirty(true);
+                        }}
+                        onChangeColor={(next) => {
+                          setRoutineColor(next);
+                          setDirty(true);
+                        }}
+                      />
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+
+              {/* Single Editable Routine Name */}
+              <input
+                type="text"
+                value={routineName}
+                onChange={(e) => {
+                  setRoutineName(e.target.value);
+                  setDirty(true);
+                }}
+                aria-label="Routine name"
+                placeholder="Routine name"
+                className="w-[126px] min-w-[96px] bg-transparent px-2 py-1 text-[13px] font-medium text-[var(--text-primary)] outline-none placeholder:text-[var(--text-subtle)] lg:w-[152px]"
+              />
+
+              <span className="h-4 w-px shrink-0 bg-[var(--border-hairline)]" />
+
+              {/* Switcher Trigger */}
+              <button
+                type="button"
+                onClick={() => {
+                  setAppearanceOpen(false);
+                  setSwitcherOpen((o) => !o);
+                }}
+                title="Switch or create routine"
+                className={cn(
+                  "btn-press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[11px] font-medium transition-colors",
+                  switcherOpen
+                    ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                )}
+              >
+                <span className="tabular-nums-ui text-[11px]">
+                  {routines.length}
+                </span>
+                <ChevronDown
+                  className={cn(
+                    "h-3.5 w-3.5 transition-transform duration-150",
+                    switcherOpen ? "rotate-180" : ""
+                  )}
+                />
+              </button>
+
+              {/* Anchored left-0 on the outer pill so it opens into the canvas and never clips under the sidebar */}
+              <AnimatePresence>
+                {switcherOpen && (
+                  <motion.div
+                    key="routine-switcher-popover"
+                    initial={{ opacity: 0, y: -4, scale: 0.97 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -4, scale: 0.97 }}
+                    transition={popoverTransition}
+                    style={{ transformOrigin: "left top" }}
+                    className="surface-card absolute left-0 top-[calc(100%+8px)] z-50 w-[300px] overflow-hidden rounded-xl border-white/[0.08] p-2 shadow-[0_22px_54px_rgba(0,0,0,0.6)]"
+                  >
+                    <div className="flex items-center justify-between px-2 py-1">
+                      <span className="text-[11px] font-medium text-[var(--text-subtle)]">
+                        Saved routines
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCreateRoutine("blank")}
+                        className="btn-press inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>New</span>
+                      </button>
+                    </div>
+
+                    <div className="mt-1 max-h-[220px] overflow-y-auto space-y-1">
+                      {routines.map((r) => {
+                        const active = r.id === selectedRoutine?.id;
+                        const running = r.id === activeRoutineId;
+                        const trig = r.nodes.find((n) => n.type === "trigger");
+                        const tMode = (trig?.data?.mode as string) || "manual";
+                        const tTime = (trig?.data?.time as string) || "04:00";
+                        const RIcon = getRoutineIconComponent(r.icon);
+                        const rColor = getRoutineColor(r.color);
+
+                        return (
+                          <div
+                            key={r.id}
+                            onClick={() => {
+                              setSelectedRoutineId(r.id);
+                              setSwitcherOpen(false);
+                            }}
+                            className={cn(
+                              "group flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 transition-colors",
+                              active
+                                ? "border-[var(--border-strong)] bg-[var(--bg-hover)]"
+                                : "border-transparent hover:bg-[var(--bg-elevated)]"
+                            )}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border"
+                                style={{
+                                  borderColor: `${rColor}44`,
+                                  backgroundColor: `${rColor}18`,
+                                  color: rColor,
+                                }}
+                              >
+                                {running ? (
+                                  <PixelLoader variant="configuring" size={13} color={rColor} />
+                                ) : (
+                                  <RIcon className="h-3.5 w-3.5" />
                                 )}
-                              </div>
-                              <div className="font-mono-tech mt-0.5 text-[10px] text-[var(--text-subtle)]">
-                                {tMode === "manual"
-                                  ? "Manual"
-                                  : tMode === "logon"
-                                  ? "At sign-in"
-                                  : `Sched ${tTime}`}{" "}
-                                · {r.nodes.length} nodes
+                              </span>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                                    {r.name}
+                                  </span>
+                                  {r.isDefault && (
+                                    <Star className="h-3 w-3 shrink-0 text-[#d6b46a] fill-[#d6b46a]" />
+                                  )}
+                                </div>
+                                <div className="tabular-nums-ui mt-0.5 text-[10.5px] text-[var(--text-subtle)]">
+                                  {tMode === "manual"
+                                    ? "Manual"
+                                    : tMode === "logon"
+                                    ? "At sign-in"
+                                    : `Scheduled ${tTime}`}{" "}
+                                  · {r.nodes.length} nodes
+                                </div>
                               </div>
                             </div>
+
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDuplicateRoutine(r);
+                                }}
+                                title="Duplicate"
+                                className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                              >
+                                <Copy className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingId === r.id}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDeleteRoutine(r);
+                                }}
+                                title="Delete"
+                                className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger-text)] disabled:opacity-40"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
                           </div>
-
-                          <div className="flex items-center gap-0.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDuplicateRoutine(r);
-                              }}
-                              title="Duplicate"
-                              className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-                            >
-                              <Copy className="h-3 w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={deletingId === r.id}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDeleteRoutine(r);
-                              }}
-                              title="Delete"
-                              className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger-text)] disabled:opacity-40"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <div className="mt-2 border-t border-[var(--border-hairline)] pt-2">
-                    <div className="px-2 pb-1 text-[11px] font-medium text-[var(--text-subtle)]">
-                      Quick templates
+                        );
+                      })}
                     </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleCreateRoutine("fast")}
-                        className="btn-press flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-1.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                      >
-                        <Zap className="h-3 w-3 text-[#7E97B8]" />
-                        <span>Fast Dailies</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleCreateRoutine("sunday")}
-                        className="btn-press flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-1.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                      >
-                        <CalendarClock className="h-3 w-3 text-[#d6b46a]" />
-                        <span>Weeklies</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-          </div>
 
-          {dirty && (
-            <span className="rounded-full border border-[#d6b46a]/35 bg-[#d6b46a]/10 px-2 py-0.5 text-[10.5px] font-medium text-[#d6b46a]">
-              Unsaved
-            </span>
-          )}
-            </>
+                    <div className="mt-2 border-t border-[var(--border-hairline)] pt-2">
+                      <div className="px-2 pb-1 text-[11px] font-medium text-[var(--text-subtle)]">
+                        Quick templates
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleCreateRoutine("fast")}
+                          className="btn-press flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-1.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                        >
+                          <Zap className="h-3 w-3 text-[#7E97B8]" />
+                          <span>Fast Dailies</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCreateRoutine("sunday")}
+                          className="btn-press flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-1.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                        >
+                          <CalendarClock className="h-3 w-3 text-[#d6b46a]" />
+                          <span>Weeklies</span>
+                        </button>
+                      </div>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 lg:gap-2">
           {activeSubTab === "builder" && (
             <>
               <button
                 type="button"
                 onClick={onToggleSidebar}
-                title={sidebarOpen ? "Expand canvas (collapse sidebar)" : "Restore sidebar"}
-                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                title={sidebarOpen ? "Focus canvas (collapse sidebar)" : "Show sidebar"}
+                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] xl:px-2.5"
               >
                 {sidebarOpen ? (
                   <>
-                    <Maximize2 className="h-3 w-3" />
-                    <span className="hidden sm:inline">Focus canvas</span>
+                    <Maximize2 className="h-3.5 w-3.5" />
+                    <span className="hidden xl:inline">Focus canvas</span>
                   </>
                 ) : (
                   <>
-                    <Minimize2 className="h-3 w-3" />
-                    <span className="hidden sm:inline">Show sidebar</span>
+                    <Minimize2 className="h-3.5 w-3.5" />
+                    <span className="hidden xl:inline">Show sidebar</span>
                   </>
                 )}
               </button>
@@ -2320,7 +3463,7 @@ function RoutinesEditorInner({
                   type="button"
                   onClick={() => setDryRunStates(null)}
                   title="Clear dry-run preview highlights"
-                  className="btn-press inline-flex h-8 items-center gap-1 rounded-lg border border-[#d6b46a]/35 bg-[#d6b46a]/12 px-2.5 text-[11.5px] font-medium text-[#d6b46a] hover:bg-[#d6b46a]/18"
+                  className="btn-press inline-flex h-8 items-center gap-1 rounded-lg bg-[#d6b46a]/12 px-2.5 text-[11.5px] font-medium text-[#d6b46a] transition-colors hover:bg-[#d6b46a]/18"
                 >
                   <span>Dry run</span>
                   <X className="h-3 w-3" />
@@ -2332,43 +3475,79 @@ function RoutinesEditorInner({
                 onClick={() => void handleDryRun()}
                 disabled={testingPath || isAnyRunActive || !selectedRoutine}
                 title="Evaluate conditions live and preview which games would run without launching anything"
-                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40 lg:px-2.5"
               >
-                <FlaskConical className="h-3 w-3 text-[#82be90]" />
-                <span>{testingPath ? "Testing..." : "Test path"}</span>
+                {testingPath ? (
+                  <PixelLoader variant="verifying" size={12} color="#82be90" />
+                ) : (
+                  <FlaskConical className="h-3.5 w-3.5 text-[#82be90]" />
+                )}
+                <span className="hidden lg:inline">
+                  {testingPath ? "Testing…" : "Test path"}
+                </span>
               </button>
 
-              <button
+              <motion.button
                 type="button"
-                onClick={handleSave}
+                onClick={() => void handleSave()}
                 disabled={saving || !dirty}
-                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                whileTap={
+                  !enableAnimations || saving || !dirty
+                    ? undefined
+                    : { scale: 0.97 }
+                }
+                transition={tapTransition}
+                title={dirty ? "Save unsaved changes (Ctrl+S)" : "All changes saved"}
+                className={cn(
+                  "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] transition-colors disabled:opacity-40 lg:px-3",
+                  dirty && !saving
+                    ? "border-[#d6b46a]/30 bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)] hover:border-[#d6b46a]/45 hover:bg-[var(--bg-hover)]"
+                    : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                )}
               >
-                <Save className="h-3.5 w-3.5" />
-                <span>{saving ? "Saving..." : "Save"}</span>
-              </button>
+                {saving ? (
+                  <PixelLoader variant="configuring" size={12} color="currentColor" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
+                <span>{saving ? "Saving…" : "Save"}</span>
+                {dirty && !saving && (
+                  <span
+                    aria-label="Unsaved changes"
+                    className="h-1.5 w-1.5 rounded-full bg-[#d6b46a]"
+                  />
+                )}
+              </motion.button>
             </>
           )}
 
           {isAnyRunActive ? (
-            <button
+            <motion.button
               type="button"
+              whileTap={enableAnimations ? { scale: 0.97 } : undefined}
+              transition={tapTransition}
               onClick={onStopRun}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3.5 text-[12px] font-medium text-[var(--danger-text)] hover:bg-[var(--danger-hover)]"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 text-[12px] font-medium text-[var(--danger-text)] transition-colors hover:bg-[var(--danger-hover)] lg:px-3.5"
             >
               <Square className="h-3 w-3 fill-current" />
               <span>Stop</span>
-            </button>
+            </motion.button>
           ) : (
-            <button
+            <motion.button
               type="button"
+              whileTap={
+                !enableAnimations || !selectedRoutine
+                  ? undefined
+                  : { scale: 0.97 }
+              }
+              transition={tapTransition}
               onClick={handleRunClick}
               disabled={!selectedRoutine}
-              className="btn-press btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] pl-3 pr-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+              className="btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] pl-2.5 pr-3 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-40 lg:pl-3 lg:pr-3.5"
             >
               <Play className="h-3 w-3 translate-x-[0.5px] fill-current" />
               <span>Run routine</span>
-            </button>
+            </motion.button>
           )}
         </div>
       </div>
@@ -2379,98 +3558,172 @@ function RoutinesEditorInner({
           onScheduleUpdated={onScheduleUpdated}
         />
       ) : (
-      /* Graph Canvas + Cleanly Docked Side Inspector (toolbar stays centered in remaining canvas!) */
-      <div className="flex flex-1 min-h-0 overflow-hidden">
-        <div className="relative flex-1 min-w-0 min-h-0 halcyon-flow">
+      /* Graph Canvas + Responsive Docked/Overlay Side Inspector */
+      <div
+        ref={builderRowRef}
+        className="relative flex flex-1 min-h-0 overflow-hidden"
+      >
+        <div
+          ref={canvasWrapRef}
+          className="relative flex-1 min-w-0 min-h-0 halcyon-flow"
+        >
           <RoutineRuntimeContext.Provider value={runtimeContextValue}>
             <ReactFlow
-              nodes={nodes}
+              nodes={displayNodes}
               edges={displayEdges}
               nodeTypes={NODE_TYPES}
+              edgeTypes={EDGE_TYPES}
               defaultEdgeOptions={FLOW_DEFAULT_EDGE_OPTIONS}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
+              onBeforeDelete={handleBeforeDelete}
               onNodeDragStop={markDirty}
               onNodesDelete={markDirty}
               onEdgesDelete={markDirty}
               onConnect={onConnect}
               onNodeClick={handleNodeClick}
               onPaneClick={handlePaneClick}
-              connectionLineType={ConnectionLineType.SmoothStep}
-              fitView
-              fitViewOptions={FLOW_FIT_VIEW_OPTIONS}
+              connectionLineType={ConnectionLineType.Bezier}
+              zoomOnScroll
+              panOnScroll={false}
+              minZoom={0.45}
+              maxZoom={1.5}
               proOptions={FLOW_PRO_OPTIONS}
-              deleteKeyCode={FLOW_DELETE_KEY_CODE}
+              deleteKeyCode={null}
             >
-              <Background
-                variant={BackgroundVariant.Dots}
-                gap={20}
-                size={1.2}
-                color="var(--border-strong)"
-              />
-              <Controls showInteractive={false} position="bottom-left" />
+              {showDitherTextures && (
+                <Background
+                  variant={BackgroundVariant.Dots}
+                  gap={20}
+                  size={1.2}
+                  color="var(--border-strong)"
+                />
+              )}
             </ReactFlow>
           </RoutineRuntimeContext.Provider>
 
-          {/* Bottom Floating Toolbar — centered in canvas, never collides with the docked inspector */}
-          <div className="pointer-events-none absolute inset-x-0 bottom-3.5 z-10 flex justify-center pl-14 pr-4">
-            <div className="pointer-events-auto surface-card flex items-center gap-1 rounded-xl p-1.5 shadow-[0_14px_34px_rgba(0,0,0,0.48)]">
-              <button
+          {/* Bottom-left Matte Cozy Dark Pan/Zoom & Fit Controls */}
+          <RoutineZoomControls
+            onFitView={() => fitGraphToViewport(nodesRef.current, 240)}
+            enableAnimations={enableAnimations}
+          />
+
+          {/* Bottom Floating Toolbar — true canvas center when clear of zoom controls, safe left offset on narrow canvases */}
+          <div
+            className={cn(
+              "pointer-events-none absolute inset-x-0 bottom-3.5 z-10 flex justify-center",
+              compactCanvasDock ? "pl-[172px] pr-4" : "px-4"
+            )}
+          >
+            <div className="pointer-events-auto surface-card flex items-center gap-0.5 rounded-xl border-white/[0.08] p-1 shadow-[0_14px_34px_rgba(0,0,0,0.48)] sm:gap-1 sm:p-1.5">
+              <motion.button
                 type="button"
+                whileTap={enableAnimations ? { scale: 0.96 } : undefined}
+                transition={tapTransition}
                 onClick={() => handleAddNode("game")}
-                className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap"
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap sm:px-2.5"
               >
                 <Gamepad2 className="h-3.5 w-3.5 text-[#d6b46a]" />
                 <span>+ Game</span>
-              </button>
-              <button
+              </motion.button>
+              <motion.button
                 type="button"
+                whileTap={enableAnimations ? { scale: 0.96 } : undefined}
+                transition={tapTransition}
                 onClick={() => handleAddNode("condition")}
-                className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap"
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap sm:px-2.5"
               >
                 <GitBranch className="h-3.5 w-3.5 text-[#82be90]" />
                 <span>+ Condition</span>
-              </button>
-              <button
+              </motion.button>
+              <motion.button
                 type="button"
+                whileTap={enableAnimations ? { scale: 0.96 } : undefined}
+                transition={tapTransition}
                 onClick={() => handleAddNode("action")}
-                className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap"
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap sm:px-2.5"
               >
                 <Flag className="h-3.5 w-3.5 text-[#a696d6]" />
                 <span>+ Action</span>
-              </button>
-              <div className="mx-1 h-4 w-px bg-[var(--border-hairline)]" />
-              <button
+              </motion.button>
+              <div className="mx-0.5 h-4 w-px bg-[var(--border-hairline)] sm:mx-1" />
+              <motion.button
                 type="button"
+                whileTap={enableAnimations ? { scale: 0.96 } : undefined}
+                transition={tapTransition}
                 onClick={handleAutoLayout}
-                title="Auto-arrange nodes left to right"
-                className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap"
+                title="Arrange nodes cleanly for the current viewport and fit to view"
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11.5px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap sm:px-2.5"
               >
                 <LayoutTemplate className="h-3.5 w-3.5" />
                 <span>Auto-layout</span>
-              </button>
+              </motion.button>
             </div>
           </div>
         </div>
 
-        {/* Cleanly Docked Node Inspector */}
-        {selectedNode && (
-          <aside className="animate-panel-enter flex w-[328px] shrink-0 flex-col overflow-hidden border-l border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
-            <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-3">
-              <span className="text-[12.5px] font-medium text-[var(--text-primary)] capitalize">
-                {selectedNode.type} Inspector
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedNodeId(null)}
-                aria-label="Close inspector"
-                className="btn-press inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        {/* Responsive Node Inspector (docks cleanly on wide viewports, overlays without squishing canvas on compact widths) */}
+        <AnimatePresence>
+          {selectedNode && (
+            <motion.aside
+              key="routine-node-inspector"
+              initial={{ opacity: 0, x: 18 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: 18 }}
+              transition={drawerTransition}
+              className={cn(
+                "flex shrink-0 flex-col overflow-hidden border-l border-white/[0.06] bg-[var(--bg-sidebar)]",
+                overlayInspector
+                  ? "absolute inset-y-0 right-0 z-20 w-[308px] shadow-[-16px_0_38px_-12px_rgba(0,0,0,0.68)]"
+                  : "w-[316px] xl:w-[328px]"
+              )}
+            >
+              <div
+                className={cn(
+                  "flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-3",
+                  showDitherTextures && "surface-dot-grid"
+                )}
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
+                <div className="relative z-10 flex items-center gap-2 min-w-0">
+                  <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/[0.06] bg-[var(--bg-glyph-well)]">
+                    {selectedNode.type === "trigger" ? (
+                      <Zap className="h-3 w-3 text-[#7E97B8]" />
+                    ) : selectedNode.type === "condition" ? (
+                      <GitBranch className="h-3 w-3 text-[#82be90]" />
+                    ) : selectedNode.type === "action" ? (
+                      <Flag className="h-3 w-3 text-[#a696d6]" />
+                    ) : (
+                      <Gamepad2 className="h-3 w-3 text-[#d6b46a]" />
+                    )}
+                  </span>
+                  <span className="text-[12.5px] font-medium text-[var(--text-primary)] capitalize truncate">
+                    {selectedNode.type} Inspector
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedNodeId(null)}
+                  aria-label="Close inspector"
+                  className="btn-press relative z-10 inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
 
-            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              <div className="flex-1 overflow-y-auto p-4">
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.div
+                    key={selectedNode.id}
+                    initial={{ opacity: 0, y: 5 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -3 }}
+                    transition={
+                      enableAnimations
+                        ? { duration: 0.14, ease: gentleEase }
+                        : instantTransition
+                    }
+                    className="space-y-4"
+                  >
               {/* TRIGGER INSPECTOR */}
               {selectedNode.type === "trigger" && (() => {
                 const mode = ((selectedNode.data.mode as string) || "manual") as
@@ -2565,7 +3818,7 @@ function RoutinesEditorInner({
                             onChange={(e) =>
                               updateNodeData(selectedNode.id, { time: e.target.value })
                             }
-                            className="font-mono-tech rounded border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[12px] text-[var(--text-primary)] outline-none"
+                            className="tabular-nums-ui rounded border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[12px] text-[var(--text-primary)] outline-none"
                           />
                         </div>
 
@@ -2597,46 +3850,63 @@ function RoutinesEditorInner({
                       </>
                     )}
 
-                    {/* Windows Task Scheduler Sync */}
+                    {/* Automatic Background Schedule */}
                     <div className="surface-card rounded-xl p-3 space-y-2.5">
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-2">
                         <span className="text-[11.5px] font-medium text-[var(--text-primary)]">
-                          Windows Task Scheduler
+                          Automatic schedule
                         </span>
                         <span
                           className={cn(
-                            "rounded-full border px-2 py-0.5 text-[10px]",
+                            "inline-flex items-center gap-1.5 text-[10.5px] font-medium",
                             schedStatus?.registered
-                              ? "border-[#82be90]/30 bg-[#82be90]/10 text-[#82be90]"
-                              : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-subtle)]"
+                              ? "text-[#82be90]"
+                              : "text-[var(--text-subtle)]"
                           )}
                         >
-                          {schedStatus?.registered ? schedStatus.state : "Not synced"}
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "h-1.5 w-1.5 rounded-full",
+                              schedStatus?.registered
+                                ? "bg-[#82be90]"
+                                : "bg-[var(--text-subtle)]/60"
+                            )}
+                          />
+                          <span>
+                            {schedStatus?.registered
+                              ? schedStatus.state || "Active"
+                              : "Not synced"}
+                          </span>
                         </span>
                       </div>
-                      <p className="font-mono-tech text-[10px] text-[var(--text-subtle)] truncate">
-                        {schedStatus?.task_name ?? `HalcyonRoutine_${selectedRoutine?.id}`}
-                      </p>
                       {mode === "manual" && !schedStatus?.registered ? (
                         <p className="text-[11px] leading-relaxed text-[var(--text-subtle)]">
-                          No Windows task is registered. Switch to Schedule or Sign-in to sync automatically.
+                          Manual routines only run when you start them. Switch to Schedule or Sign-in to arm automatic runs.
                         </p>
                       ) : (
-                        <button
-                          type="button"
-                          disabled={syncingSched}
-                          onClick={handleSyncSchedule}
-                          className="btn-press flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                        >
-                          <RefreshCw className={cn("h-3 w-3", syncingSched ? "animate-spin" : "")} />
-                          <span>
-                            {syncingSched
-                              ? "Syncing..."
-                              : mode === "manual"
-                              ? "Remove scheduled task"
-                              : "Sync schedule to Windows"}
-                          </span>
-                        </button>
+                        <>
+                          <p className="text-[11px] leading-relaxed text-[var(--text-subtle)]">
+                            {mode === "manual"
+                              ? "This routine still has a background schedule armed in Windows. Remove it to stay manual-only."
+                              : "Sync saves your routine and registers it with Windows so it launches even when Halcyon is closed."}
+                          </p>
+                          <button
+                            type="button"
+                            disabled={syncingSched}
+                            onClick={handleSyncSchedule}
+                            className="btn-press flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                          >
+                            <RefreshCw className={cn("h-3 w-3", syncingSched ? "animate-spin" : "")} />
+                            <span>
+                              {syncingSched
+                                ? "Syncing..."
+                                : mode === "manual"
+                                ? "Remove scheduled run"
+                                : "Sync schedule to Windows"}
+                            </span>
+                          </button>
+                        </>
                       )}
                     </div>
                   </>
@@ -2779,7 +4049,7 @@ function RoutinesEditorInner({
                                 threshold: Number(e.target.value) || 0,
                               })
                             }
-                            className="font-mono-tech h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                            className="tabular-nums-ui h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
                           />
                         </div>
                       </div>
@@ -2796,6 +4066,8 @@ function RoutinesEditorInner({
                 const cleanup = ((selectedNode.data.cleanup as string) || "close") as
                   | "close"
                   | "leave_open";
+                const autoUpdate = ((selectedNode.data.autoUpdate as string) ||
+                  "inherit") as "inherit" | "always" | "never";
                 const overrides =
                   (selectedNode.data.overrides as Record<string, unknown>) || {};
 
@@ -2862,6 +4134,26 @@ function RoutinesEditorInner({
                         options={[
                           { id: "close", label: "Close game" },
                           { id: "leave_open", label: "Leave open" },
+                        ]}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-[11.5px] font-medium text-[var(--text-muted)]">
+                        Auto-update game before step
+                      </label>
+                      <HalcyonSelect
+                        className="sm:w-full"
+                        value={autoUpdate}
+                        onChange={(v) =>
+                          updateNodeData(selectedNode.id, {
+                            autoUpdate: v as "inherit" | "always" | "never",
+                          })
+                        }
+                        options={[
+                          { value: "inherit", label: "Use global setting" },
+                          { value: "always", label: "Always check & update" },
+                          { value: "never", label: "Skip" },
                         ]}
                       />
                     </div>
@@ -3959,22 +5251,27 @@ function RoutinesEditorInner({
                   </>
                 );
               })()}
-            </div>
-
-            {selectedNode.type !== "trigger" && (
-              <div className="border-t border-[var(--border-hairline)] px-4 py-3">
-                <button
-                  type="button"
-                  onClick={handleDeleteSelectedNode}
-                  className="btn-press flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] text-[12px] font-medium text-[var(--danger-text)] hover:bg-[var(--danger-hover)]"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>Delete node</span>
-                </button>
+                  </motion.div>
+                </AnimatePresence>
               </div>
-            )}
-          </aside>
-        )}
+
+              {selectedNode.type !== "trigger" && (
+                <div className="border-t border-[var(--border-hairline)] px-4 py-3">
+                  <motion.button
+                    type="button"
+                    whileTap={enableAnimations ? { scale: 0.97 } : undefined}
+                    transition={tapTransition}
+                    onClick={handleDeleteSelectedNode}
+                    className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] text-[12px] font-medium text-[var(--danger-text)] transition-colors hover:bg-[var(--danger-hover)]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Delete node</span>
+                  </motion.button>
+                </div>
+              )}
+            </motion.aside>
+          )}
+        </AnimatePresence>
       </div>
       )}
     </div>

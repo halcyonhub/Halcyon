@@ -210,7 +210,7 @@ fn seeded_templates() -> Vec<RoutineDocument> {
                 RoutineNode {
                     id: "trigger-1".to_string(),
                     node_type: "trigger".to_string(),
-                    position: RoutinePosition { x: 40.0, y: 60.0 },
+                    position: RoutinePosition { x: 48.0, y: 76.0 },
                     data: json!({
                         "mode": "manual",
                         "time": "04:00",
@@ -220,7 +220,7 @@ fn seeded_templates() -> Vec<RoutineDocument> {
                 RoutineNode {
                     id: "game-gi".to_string(),
                     node_type: "game".to_string(),
-                    position: RoutinePosition { x: 350.0, y: 96.0 },
+                    position: RoutinePosition { x: 360.0, y: 56.0 },
                     data: json!({
                         "gameId": "GenshinImpact",
                         "cleanup": "close",
@@ -230,7 +230,7 @@ fn seeded_templates() -> Vec<RoutineDocument> {
                 RoutineNode {
                     id: "game-hsr".to_string(),
                     node_type: "game".to_string(),
-                    position: RoutinePosition { x: 660.0, y: 132.0 },
+                    position: RoutinePosition { x: 672.0, y: 56.0 },
                     data: json!({
                         "gameId": "StarRail",
                         "cleanup": "close",
@@ -240,7 +240,7 @@ fn seeded_templates() -> Vec<RoutineDocument> {
                 RoutineNode {
                     id: "game-zzz".to_string(),
                     node_type: "game".to_string(),
-                    position: RoutinePosition { x: 160.0, y: 270.0 },
+                    position: RoutinePosition { x: 224.0, y: 294.0 },
                     data: json!({
                         "gameId": "ZenlessZoneZero",
                         "cleanup": "close",
@@ -250,7 +250,7 @@ fn seeded_templates() -> Vec<RoutineDocument> {
                 RoutineNode {
                     id: "action-1".to_string(),
                     node_type: "action".to_string(),
-                    position: RoutinePosition { x: 470.0, y: 306.0 },
+                    position: RoutinePosition { x: 536.0, y: 312.0 },
                     data: json!({
                         "actionType": "close_all",
                         "skipOnFailure": true
@@ -307,7 +307,7 @@ fn seeded_templates() -> Vec<RoutineDocument> {
                 RoutineNode {
                     id: "trigger-1".to_string(),
                     node_type: "trigger".to_string(),
-                    position: RoutinePosition { x: 40.0, y: 60.0 },
+                    position: RoutinePosition { x: 48.0, y: 76.0 },
                     data: json!({
                         "mode": "daily",
                         "time": "04:00",
@@ -317,7 +317,7 @@ fn seeded_templates() -> Vec<RoutineDocument> {
                 RoutineNode {
                     id: "game-gi".to_string(),
                     node_type: "game".to_string(),
-                    position: RoutinePosition { x: 350.0, y: 96.0 },
+                    position: RoutinePosition { x: 360.0, y: 56.0 },
                     data: json!({
                         "gameId": "GenshinImpact",
                         "cleanup": "close",
@@ -327,7 +327,7 @@ fn seeded_templates() -> Vec<RoutineDocument> {
                 RoutineNode {
                     id: "game-hsr".to_string(),
                     node_type: "game".to_string(),
-                    position: RoutinePosition { x: 660.0, y: 132.0 },
+                    position: RoutinePosition { x: 672.0, y: 56.0 },
                     data: json!({
                         "gameId": "StarRail",
                         "cleanup": "close",
@@ -340,7 +340,7 @@ fn seeded_templates() -> Vec<RoutineDocument> {
                 RoutineNode {
                     id: "game-zzz".to_string(),
                     node_type: "game".to_string(),
-                    position: RoutinePosition { x: 160.0, y: 270.0 },
+                    position: RoutinePosition { x: 224.0, y: 294.0 },
                     data: json!({
                         "gameId": "ZenlessZoneZero",
                         "cleanup": "close",
@@ -353,7 +353,7 @@ fn seeded_templates() -> Vec<RoutineDocument> {
                 RoutineNode {
                     id: "action-1".to_string(),
                     node_type: "action".to_string(),
-                    position: RoutinePosition { x: 470.0, y: 306.0 },
+                    position: RoutinePosition { x: 536.0, y: 312.0 },
                     data: json!({
                         "actionType": "close_all",
                         "skipOnFailure": true
@@ -409,6 +409,47 @@ fn write_routines_disk(routines: &[RoutineDocument]) -> Result<(), String> {
     fs::write(&path, json_str).map_err(|e| format!("Failed to save routines.json: {e}"))
 }
 
+fn upgrade_legacy_seeded_layout(routines: &mut [RoutineDocument]) -> bool {
+    const LEGACY_POSITIONS: [(&str, f64, f64); 5] = [
+        ("trigger-1", 40.0, 60.0),
+        ("game-gi", 350.0, 96.0),
+        ("game-hsr", 660.0, 132.0),
+        ("game-zzz", 160.0, 270.0),
+        ("action-1", 470.0, 306.0),
+    ];
+    const CLEAN_POSITIONS: [(&str, f64, f64); 5] = [
+        ("trigger-1", 48.0, 76.0),
+        ("game-gi", 360.0, 56.0),
+        ("game-hsr", 672.0, 56.0),
+        ("game-zzz", 224.0, 294.0),
+        ("action-1", 536.0, 312.0),
+    ];
+
+    let mut changed = false;
+    for routine in routines.iter_mut() {
+        if routine.nodes.len() != LEGACY_POSITIONS.len() {
+            continue;
+        }
+        let matches_legacy = LEGACY_POSITIONS.iter().all(|(id, lx, ly)| {
+            routine.nodes.iter().any(|n| {
+                n.id == *id
+                    && (n.position.x - lx).abs() < 0.5
+                    && (n.position.y - ly).abs() < 0.5
+            })
+        });
+        if matches_legacy {
+            for (id, nx, ny) in CLEAN_POSITIONS {
+                if let Some(node) = routine.nodes.iter_mut().find(|n| n.id == id) {
+                    node.position.x = nx;
+                    node.position.y = ny;
+                }
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub fn load_routines_sync() -> Result<Vec<RoutineDocument>, String> {
     let path = routines_file_path();
     if !path.exists() {
@@ -423,8 +464,12 @@ pub fn load_routines_sync() -> Result<Vec<RoutineDocument>, String> {
         let _ = write_routines_disk(&seeded);
         return Ok(seeded);
     }
-    serde_json::from_str::<Vec<RoutineDocument>>(trimmed)
-        .map_err(|e| format!("Failed to parse routines.json: {e}"))
+    let mut routines = serde_json::from_str::<Vec<RoutineDocument>>(trimmed)
+        .map_err(|e| format!("Failed to parse routines.json: {e}"))?;
+    if upgrade_legacy_seeded_layout(&mut routines) {
+        let _ = write_routines_disk(&routines);
+    }
+    Ok(routines)
 }
 
 pub fn dry_run_routine_sync(routine: RoutineDocument) -> Result<RoutineDryRunResult, String> {
@@ -624,16 +669,17 @@ fn backup_files_for_game(game: &str) -> Result<Vec<PathBuf>, String> {
 
 pub(crate) fn restore_game_overrides_sync() -> Result<OverrideRecoveryReport, String> {
     let backup_path = override_backup_path();
-    if !backup_path.exists() {
-        return Ok(OverrideRecoveryReport {
-            recovered: false,
-            games: Vec::new(),
-            message: None,
-        });
-    }
-
-    let raw = fs::read_to_string(&backup_path)
-        .map_err(|e| format!("Failed to read active override backup: {e}"))?;
+    let raw = match fs::read_to_string(&backup_path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(OverrideRecoveryReport {
+                recovered: false,
+                games: Vec::new(),
+                message: None,
+            });
+        }
+        Err(e) => return Err(format!("Failed to read active override backup: {e}")),
+    };
     let backup: ActiveOverrideBackup = serde_json::from_str(&raw)
         .map_err(|e| format!("Failed to parse active override backup: {e}"))?;
 
@@ -1474,11 +1520,33 @@ fn run_single_game_step(
     overrides: &Map<String, Value>,
     skip_cleanup: bool,
     hide_bot_windows: bool,
+    auto_update: bool,
+    on_status: &dyn Fn(String),
 ) -> Result<(), String> {
     let script_path = runner_script_path();
     let root_dir = automation_root_dir();
     if !script_path.exists() {
         return Err(format!("Runner script not found at {}", script_path.display()));
+    }
+
+    // Pre-daily native game update (before config overrides and before the bot starts).
+    if auto_update {
+        on_status(format!("Checking {game_id} for game updates..."));
+        match crate::game_updater::auto_update_before_daily_sync(game_id, cancel_flag, events) {
+            Ok(crate::game_updater::PreDailyOutcome::Updated(_)) => {
+                on_status(format!("{game_id} updated — starting dailies..."));
+            }
+            Ok(_) => on_status(format!("Running {game_id}...")),
+            Err(e) => {
+                if cancel_flag.load(Ordering::SeqCst) || e == crate::game_updater::CANCELLED {
+                    return Err("Stopped by user".to_string());
+                }
+                return Err(format!("Pre-daily game update failed: {e}"));
+            }
+        }
+        if cancel_flag.load(Ordering::SeqCst) {
+            return Err("Stopped by user".to_string());
+        }
     }
 
     let _guard = if !overrides.is_empty() {
@@ -1965,7 +2033,22 @@ pub fn start_routine_internal(
                         }),
                     );
 
-                    let hide_bot_windows = ui_state.get().prefs.hide_bot_windows;
+                    let step_prefs = ui_state.get().prefs;
+                    let hide_bot_windows = step_prefs.hide_bot_windows;
+                    let auto_update = crate::game_updater::resolve_auto_update_flag(
+                        node.data.get("autoUpdate"),
+                        step_prefs.auto_update_games_before_dailies,
+                    );
+                    let on_status = |detail: String| {
+                        emit_node_state(
+                            events_ref,
+                            &active_arc,
+                            &routine.id,
+                            &node.id,
+                            "running",
+                            Some(detail),
+                        );
+                    };
                     let res = run_single_game_step(
                         events_ref,
                         &runner_active_arc,
@@ -1976,6 +2059,8 @@ pub fn start_routine_internal(
                         &overrides,
                         skip_cleanup,
                         hide_bot_windows,
+                        auto_update,
+                        &on_status,
                     );
 
                     match res {
