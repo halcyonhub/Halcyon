@@ -22,6 +22,8 @@ base64 = "0.22"
 md5 = "0.7"
 open = "5"
 ureq = { version = "3", features = ["rustls", "gzip"] }
+zstd = "0.13"
+prost = { version = "0.13", default-features = false, features = ["std", "derive"] }
 
 [profile.release]
 codegen-units = 1

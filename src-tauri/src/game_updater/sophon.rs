@@ -1,0 +1,1840 @@
+//! Native HoYoPlay **Sophon** engine for Genshin Impact, Honkai: Star Rail and Zenless Zone Zero
+//! (Global + CN). Works on both HoYoPlay and Collapse Launcher install directories.
+//!
+//! Protocol (verified live 2026-12-03 against HSR 4.7.0, GI 7.2.0 and ZZZ 3.4.0 / 3.3.0):
+//! - `getGameBranches` → `main` / `pre_download` branch (`package_id`, `password`, `tag`, categories).
+//! - `getBuild[&tag=<old>]` → per-category manifests (`manifest_download` / `chunk_download`
+//!   URL prefixes). Passing `tag=` returns the manifests of an older (installed) build, which is
+//!   what makes exact manifest-diff updates possible.
+//! - Manifest = zstd-compressed protobuf; MD5 of the *decompressed* bytes == `manifest.checksum`.
+//! - Chunk = zstd frame at `<chunk url_prefix>/<chunk name>`; field 7 is the MD5 of the
+//!   compressed bytes, field 2 the MD5 of the decompressed bytes (both checked against a live
+//!   14-byte chunk).
+
+use prost::Message;
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use super::verifier::{ManifestFile, RepairFn, VerifyTarget};
+use super::{
+    commit_staged, de_u64_lenient, fetch_bytes, fetch_bytes_into, format_bytes, md5_hex,
+    md5_range_into, parallel_for, parallel_for_with_state, read_ini, remove_dir_all_if_exists,
+    remove_file_if_exists, safe_join, staging_path, update_ini_key, version_cmp, write_all_at,
+    GameUpdateInfo, HashCache, JobCtl, CANCELLED,
+};
+
+/* ===========================
+   PROTOBUF MANIFEST (wire tags verified against live manifests)
+=========================== */
+
+/// `SophonManifestProto { repeated SophonAsset assets = 1; }`
+#[derive(Clone, PartialEq, Message)]
+pub struct SophonManifestProto {
+    #[prost(message, repeated, tag = "1")]
+    pub assets: Vec<SophonAsset>,
+}
+
+/// Observed tags: 1 name, 2 chunks, 4 size, 5 md5. (No tag 3 appeared in any GI/HSR/ZZZ manifest.)
+#[derive(Clone, PartialEq, Message)]
+pub struct SophonAsset {
+    #[prost(string, tag = "1")]
+    pub name: String,
+    #[prost(message, repeated, tag = "2")]
+    pub chunks: Vec<SophonChunk>,
+    #[prost(int64, tag = "4")]
+    pub size: i64,
+    #[prost(string, tag = "5")]
+    pub md5: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct SophonChunk {
+    /// Chunk object name on the CDN (`<16 hex>_<decompressed md5>`).
+    #[prost(string, tag = "1")]
+    pub name: String,
+    /// MD5 of the decompressed chunk bytes.
+    #[prost(string, tag = "2")]
+    pub decompressed_md5: String,
+    /// Byte offset of the decompressed chunk within the target file.
+    #[prost(int64, tag = "3")]
+    pub offset: i64,
+    /// Size of the compressed (zstd) chunk on the CDN.
+    #[prost(int64, tag = "4")]
+    pub compressed_size: i64,
+    /// Size of the decompressed chunk written to the file.
+    #[prost(int64, tag = "5")]
+    pub decompressed_size: i64,
+    /// 64-bit hash varint of unconfirmed meaning (likely xxh64 of the compressed bytes).
+    /// Decoded for completeness, never relied upon.
+    #[prost(uint64, tag = "6")]
+    pub unverified_hash64: u64,
+    /// MD5 of the compressed chunk bytes.
+    #[prost(string, tag = "7")]
+    pub compressed_md5: String,
+}
+
+/// Decode a (optionally zstd-compressed) manifest, checking the decompressed MD5 when given.
+pub fn decode_manifest(
+    raw: &[u8],
+    compressed: bool,
+    checksum: &str,
+) -> Result<SophonManifestProto, String> {
+    let data = if compressed {
+        zstd::stream::decode_all(raw).map_err(|e| format!("Manifest zstd decode failed: {e}"))?
+    } else {
+        raw.to_vec()
+    };
+    if !checksum.trim().is_empty() && !md5_hex(&data).eq_ignore_ascii_case(checksum.trim()) {
+        return Err("Manifest checksum mismatch".to_string());
+    }
+    SophonManifestProto::decode(&data[..]).map_err(|e| format!("Manifest protobuf decode failed: {e}"))
+}
+
+/* ===========================
+   HOYOPLAY API TYPES
+=========================== */
+
+#[derive(Debug, Clone, Deserialize)]
+struct ApiEnvelope<T> {
+    retcode: i64,
+    #[serde(default)]
+    message: String,
+    data: Option<T>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BranchesData {
+    #[serde(default)]
+    pub game_branches: Vec<GameBranchEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GameRef {
+    pub id: String,
+    #[serde(default)]
+    pub biz: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GameBranchEntry {
+    pub game: GameRef,
+    pub main: Option<BranchInfo>,
+    #[serde(default)]
+    pub pre_download: Option<BranchInfo>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BranchInfo {
+    pub package_id: String,
+    pub branch: String,
+    pub password: String,
+    pub tag: String,
+    #[serde(default)]
+    pub diff_tags: Vec<String>,
+    #[serde(default)]
+    pub categories: Vec<BranchCategory>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BranchCategory {
+    pub category_id: String,
+    pub matching_field: String,
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub scenarios: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BuildData {
+    #[serde(default)]
+    pub build_id: String,
+    pub tag: String,
+    #[serde(default)]
+    pub manifests: Vec<BuildManifest>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BuildManifest {
+    pub category_id: String,
+    pub matching_field: String,
+    pub manifest: ManifestRef,
+    pub chunk_download: DownloadInfo,
+    pub manifest_download: DownloadInfo,
+    #[serde(default)]
+    pub stats: Option<BuildStats>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ManifestRef {
+    pub id: String,
+    #[serde(default)]
+    pub checksum: String,
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub compressed_size: u64,
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub uncompressed_size: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DownloadInfo {
+    #[serde(default)]
+    pub encryption: i64,
+    #[serde(default)]
+    pub compression: i64,
+    pub url_prefix: String,
+    #[serde(default)]
+    pub url_suffix: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BuildStats {
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub compressed_size: u64,
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub uncompressed_size: u64,
+}
+
+/* ===========================
+   GAME DEFINITIONS + LOCAL DETECTION
+=========================== */
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Region {
+    Global,
+    Cn,
+}
+
+impl Region {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Region::Global => "global",
+            Region::Cn => "cn",
+        }
+    }
+}
+
+pub struct SophonGameDef {
+    pub game_id: &'static str,
+    pub global_id: &'static str,
+    pub cn_id: &'static str,
+    /// Data dir names (global, cn) used to find voice-pack markers.
+    pub data_dirs: (&'static str, &'static str),
+    /// Marker file (relative to the data dir) listing installed voice languages, one per line.
+    pub voice_marker: &'static str,
+}
+
+pub const GAMES: &[SophonGameDef] = &[
+    SophonGameDef {
+        game_id: "GenshinImpact",
+        global_id: "gopR6Cufr3",
+        cn_id: "1Z8W5NHUQb",
+        data_dirs: ("GenshinImpact_Data", "YuanShen_Data"),
+        voice_marker: "Persistent/audio_lang_14",
+    },
+    SophonGameDef {
+        game_id: "StarRail",
+        global_id: "4ziysqXOQ8",
+        cn_id: "64kMb5iAWu",
+        data_dirs: ("StarRail_Data", "StarRail_Data"),
+        voice_marker: "Persistent/AudioLaucherRecord.txt",
+    },
+    SophonGameDef {
+        game_id: "ZenlessZoneZero",
+        global_id: "U5hbdsT9W7",
+        cn_id: "x6znKlJ0xK",
+        data_dirs: ("ZenlessZoneZero_Data", "ZenlessZoneZero_Data"),
+        voice_marker: "Persistent/audio_lang_launcher",
+    },
+];
+
+pub fn game_def(game_id: &str) -> Result<&'static SophonGameDef, String> {
+    GAMES
+        .iter()
+        .find(|g| g.game_id == game_id)
+        .ok_or_else(|| format!("{game_id} is not a Sophon game"))
+}
+
+fn branches_url(region: Region, game_id: &str) -> String {
+    match region {
+        Region::Global => format!(
+            "https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api/getGameBranches?launcher_id=VYTpXlbWo8&game_ids[]={game_id}"
+        ),
+        Region::Cn => format!(
+            "https://hyp-api.mihoyo.com/hyp/hyp-connect/api/getGameBranches?launcher_id=jGHBHlcOq1&game_ids[]={game_id}"
+        ),
+    }
+}
+
+fn build_url(region: Region, branch: &BranchInfo, tag: Option<&str>) -> String {
+    let (host, plat) = match region {
+        Region::Global => ("https://sg-downloader-api.hoyoverse.com", "ddxf6vlr1reo"),
+        Region::Cn => ("https://downloader-api.mihoyo.com", "ddxf5qt290cg"),
+    };
+    let mut url = format!(
+        "{host}/downloader/sophon_chunk/api/getBuild?branch={}&package_id={}&password={}&plat_app={plat}",
+        branch.branch, branch.package_id, branch.password
+    );
+    if let Some(t) = tag {
+        url.push_str("&tag=");
+        url.push_str(t);
+    }
+    url
+}
+
+/// Detect region from exe name, `config.ini` (`game_biz`, `cps`) — Global by default.
+pub fn detect_region(root: &Path, ini: &HashMap<String, String>) -> Region {
+    if root.join("YuanShen.exe").exists() {
+        return Region::Cn;
+    }
+    if root.join("GenshinImpact.exe").exists() {
+        return Region::Global;
+    }
+    if let Some(biz) = ini.get("game_biz") {
+        if biz.to_ascii_lowercase().ends_with("_cn") {
+            return Region::Cn;
+        }
+        if biz.to_ascii_lowercase().ends_with("_global") {
+            return Region::Global;
+        }
+    }
+    if let Some(cps) = ini.get("cps") {
+        let c = cps.to_ascii_lowercase();
+        if c.contains("mihoyo") || c == "pcgw" || c.contains("bilibili") {
+            return Region::Cn;
+        }
+    }
+    Region::Global
+}
+
+/// Map a launcher voice-language label (`English(US)`, `Japanese`, `En`, `jp`, …) to a Sophon
+/// matching field (`en-us`, `ja-jp`, `zh-cn`, `ko-kr`).
+pub fn voice_code(label: &str) -> Option<&'static str> {
+    let l = label.trim().trim_matches('"').to_ascii_lowercase();
+    match l.as_str() {
+        "english(us)" | "english" | "en" | "en-us" => Some("en-us"),
+        "japanese" | "jp" | "ja" | "ja-jp" => Some("ja-jp"),
+        "chinese" | "chinese(prc)" | "cn" | "zh" | "zh-cn" => Some("zh-cn"),
+        "korean" | "kr" | "ko" | "ko-kr" => Some("ko-kr"),
+        _ => None,
+    }
+}
+
+/// Installed voice packs from launcher marker files (not folders: GI keeps stale `Chinese/`
+/// directories even when only English/Japanese are installed).
+pub fn detect_voice_packs(def: &SophonGameDef, root: &Path) -> Vec<String> {
+    fn push(found: &mut Vec<String>, code: &str) {
+        if !found.iter().any(|c| c == code) {
+            found.push(code.to_string());
+        }
+    }
+    let mut found: Vec<String> = Vec::new();
+    for data in [def.data_dirs.0, def.data_dirs.1] {
+        let marker = root.join(data).join(def.voice_marker);
+        if let Ok(text) = fs::read_to_string(&marker) {
+            for line in text.lines() {
+                if let Some(code) = voice_code(line) {
+                    push(&mut found, code);
+                }
+            }
+        }
+    }
+    if found.is_empty() {
+        // Fallback: root-level `Audio_<Language>_pkg_version` files.
+        if let Ok(rd) = fs::read_dir(root) {
+            for entry in rd.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if let Some(rest) = name.strip_prefix("Audio_") {
+                    if let Some(lang) = rest.strip_suffix("_pkg_version") {
+                        if let Some(code) = voice_code(lang) {
+                            push(&mut found, code);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Split an audio matching field (`ja-jp` / `ja-jp-10101`) into (lang, resource suffix).
+fn split_audio_field(field: &str) -> Option<(&str, &str)> {
+    let b = field.as_bytes();
+    if b.len() >= 5
+        && b[2] == b'-'
+        && b[..2].iter().all(|c| c.is_ascii_lowercase())
+        && b[3..5].iter().all(|c| c.is_ascii_lowercase())
+        && (b.len() == 5 || b[5] == b'-')
+    {
+        let suffix = if b.len() > 6 { &field[6..] } else { "" };
+        Some((&field[..5], suffix))
+    } else {
+        None
+    }
+}
+
+/* ===========================
+   API CALLS
+=========================== */
+
+fn fetch_branch_entry(region: Region, def: &SophonGameDef) -> Result<GameBranchEntry, String> {
+    let gid = match region {
+        Region::Global => def.global_id,
+        Region::Cn => def.cn_id,
+    };
+    let body = super::api_get_text(&branches_url(region, gid))?;
+    parse_branches(&body, gid)
+}
+
+pub fn parse_branches(body: &str, game_api_id: &str) -> Result<GameBranchEntry, String> {
+    let env: ApiEnvelope<BranchesData> =
+        serde_json::from_str(body).map_err(|e| format!("Invalid getGameBranches response: {e}"))?;
+    if env.retcode != 0 {
+        return Err(format!("getGameBranches error {}: {}", env.retcode, env.message));
+    }
+    env.data
+        .and_then(|d| d.game_branches.into_iter().find(|g| g.game.id == game_api_id))
+        .ok_or_else(|| "Game branch not found in getGameBranches response".to_string())
+}
+
+fn fetch_build(region: Region, branch: &BranchInfo, tag: Option<&str>) -> Result<BuildData, String> {
+    let body = super::api_get_text(&build_url(region, branch, tag))?;
+    let env: ApiEnvelope<BuildData> =
+        serde_json::from_str(&body).map_err(|e| format!("Invalid getBuild response: {e}"))?;
+    if env.retcode != 0 {
+        return Err(format!("getBuild error {}: {}", env.retcode, env.message));
+    }
+    env.data.ok_or_else(|| "getBuild returned no data".to_string())
+}
+
+fn join_url(prefix: &str, name: &str, suffix: &str) -> String {
+    format!("{}/{}{}", prefix.trim_end_matches('/'), name, suffix)
+}
+
+fn fetch_manifest(ctl: &JobCtl, m: &BuildManifest) -> Result<SophonManifestProto, String> {
+    if m.manifest_download.encryption != 0 {
+        return Err("Encrypted Sophon manifests are not supported".to_string());
+    }
+    let url = join_url(&m.manifest_download.url_prefix, &m.manifest.id, &m.manifest_download.url_suffix);
+    let expected = (m.manifest.compressed_size > 0).then_some(m.manifest.compressed_size);
+    let raw = fetch_bytes(ctl, &url, None, expected)?;
+    decode_manifest(&raw, m.manifest_download.compression != 0, &m.manifest.checksum)
+}
+
+/* ===========================
+   CATEGORY SELECTION
+=========================== */
+
+#[derive(Clone)]
+pub struct LoadedManifest {
+    pub meta: BuildManifest,
+    pub proto: SophonManifestProto,
+}
+
+/// Fetch manifests for every category that could be selected (skipping audio for
+/// languages that are not wanted), in parallel.
+fn load_manifests(ctl: &JobCtl, build: &BuildData, langs: &[String]) -> Result<Vec<LoadedManifest>, String> {
+    let wanted: Vec<&BuildManifest> = build
+        .manifests
+        .iter()
+        .filter(|m| match split_audio_field(&m.matching_field) {
+            Some((lang, _)) => langs.iter().any(|l| l == lang),
+            None => true,
+        })
+        .collect();
+    let out: Mutex<Vec<LoadedManifest>> = Mutex::new(Vec::with_capacity(wanted.len()));
+    parallel_for(&wanted, ctl.threads.min(12), ctl, |m| {
+        let proto = fetch_manifest(ctl, m)
+            .map_err(|e| format!("Manifest {} ({}): {e}", m.matching_field, m.category_id))?;
+        out.lock().unwrap_or_else(|p| p.into_inner()).push(LoadedManifest {
+            meta: (*m).clone(),
+            proto,
+        });
+        Ok(())
+    })?;
+    let mut v = out.into_inner().unwrap_or_else(|p| p.into_inner());
+    v.sort_by(|a, b| a.meta.category_id.cmp(&b.meta.category_id));
+    Ok(v)
+}
+
+/// Category selection rule (validated read-only on a real ZZZ 3.3.0 Collapse install: 13,209
+/// selected files, 0 missing):
+/// - resource `game` always;
+/// - other resource categories when they have the BASE scenario or any of their files exist;
+/// - audio `<lang>[-<resource>]` when `<lang>` is wanted and its resource suffix is selected.
+pub fn select_fields(
+    loaded: &[LoadedManifest],
+    categories: &[BranchCategory],
+    root: &Path,
+    langs: &[String],
+) -> HashSet<String> {
+    let base: HashSet<&str> = categories
+        .iter()
+        .filter(|c| c.scenarios.iter().any(|s| s == "CATEGORY_SCENARIO_BASE"))
+        .map(|c| c.matching_field.as_str())
+        .collect();
+    let mut fields: HashSet<String> = HashSet::new();
+    for lm in loaded {
+        let f = lm.meta.matching_field.as_str();
+        if split_audio_field(f).is_some() {
+            continue;
+        }
+        let include = f == "game"
+            || base.contains(f)
+            || lm
+                .proto
+                .assets
+                .iter()
+                .any(|a| safe_join(root, &a.name).map(|p| p.exists()).unwrap_or(false));
+        if include {
+            fields.insert(f.to_string());
+        }
+    }
+    for lm in loaded {
+        if let Some((lang, suffix)) = split_audio_field(&lm.meta.matching_field) {
+            if langs.iter().any(|l| l == lang) && (suffix.is_empty() || fields.contains(suffix)) {
+                fields.insert(lm.meta.matching_field.clone());
+            }
+        }
+    }
+    fields
+}
+
+/* ===========================
+   CHECK
+=========================== */
+
+struct LocalInstall {
+    root: PathBuf,
+    ini: HashMap<String, String>,
+    installed: Option<String>,
+    region: Region,
+    voices: Vec<String>,
+}
+
+fn local_install(def: &SophonGameDef, exe: Option<&Path>) -> Option<LocalInstall> {
+    let root = exe?.parent()?.to_path_buf();
+    if !root.is_dir() {
+        return None;
+    }
+    let ini = read_ini(&root.join("config.ini"));
+    let installed = ini
+        .get("game_version")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let region = detect_region(&root, &ini);
+    let voices = detect_voice_packs(def, &root);
+    Some(LocalInstall { root, ini, installed, region, voices })
+}
+
+fn predownload_marker(root: &Path) -> PathBuf {
+    root.join(".halcyon_predownload").join("tag.json")
+}
+
+fn predownload_complete_tag(root: &Path) -> Option<String> {
+    let raw = fs::read(predownload_marker(root)).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    if v.get("complete").and_then(|c| c.as_bool()) == Some(true) {
+        v.get("tag").and_then(|t| t.as_str()).map(|s| s.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn check(game_id: &str, exe: Option<&Path>) -> Result<GameUpdateInfo, String> {
+    let def = game_def(game_id)?;
+    let local = local_install(def, exe);
+    let region = local.as_ref().map(|l| l.region).unwrap_or(Region::Global);
+    let entry = fetch_branch_entry(region, def)?;
+    let main = entry.main.as_ref().ok_or("No main branch published")?;
+
+    let mut info = GameUpdateInfo {
+        game_id: game_id.to_string(),
+        provider: "sophon".to_string(),
+        region: region.as_str().to_string(),
+        latest_version: Some(main.tag.clone()),
+        supports_predownload: true,
+        ..Default::default()
+    };
+    let mut langs: Vec<String> = main
+        .categories
+        .iter()
+        .filter(|c| c.kind == "CATEGORY_TYPE_AUDIO")
+        .filter_map(|c| split_audio_field(&c.matching_field).map(|(l, _)| l.to_string()))
+        .collect();
+    langs.sort();
+    langs.dedup();
+    info.available_voice_packs = langs;
+
+    let Some(local) = local else {
+        info.status_note = Some("Game install folder not found — set it in Settings → Paths".to_string());
+        return Ok(info);
+    };
+    info.install_dir = Some(local.root.to_string_lossy().to_string());
+    info.installed_voice_packs = local.voices.clone();
+    info.installed_version = local.installed.clone();
+    let _ = &local.ini;
+
+    match local.installed.as_deref() {
+        Some(installed) => {
+            info.update_available = version_cmp(installed, &main.tag) == std::cmp::Ordering::Less;
+            info.supports_native_update = true;
+            info.supports_verify = true;
+            if info.update_available {
+                info.status_note = Some(format!(
+                    "{installed} → {} (only changed chunks are downloaded; exact size is computed when the update starts)",
+                    main.tag
+                ));
+            }
+        }
+        None => {
+            info.status_note = Some(
+                "config.ini has no game_version — run a repair/install to adopt this folder".to_string(),
+            );
+        }
+    }
+    if let Some(pre) = entry.pre_download.as_ref() {
+        info.predownload_version = Some(pre.tag.clone());
+        let already = predownload_complete_tag(&local.root).as_deref() == Some(pre.tag.as_str());
+        info.predownload_available = local.installed.as_deref() != Some(pre.tag.as_str()) && !already;
+    }
+    Ok(info)
+}
+
+/* ===========================
+   PLANNING
+=========================== */
+
+#[derive(Clone)]
+struct PlannedChunk {
+    chunk: SophonChunk,
+    url: String,
+    /// Local (file, offset) locations that may already hold this chunk's decompressed bytes.
+    candidates: Vec<(PathBuf, u64)>,
+}
+
+#[derive(Clone)]
+struct FileTask {
+    rel: String,
+    dest: PathBuf,
+    size: u64,
+    chunks: Vec<PlannedChunk>,
+}
+
+type OldIndex = HashMap<String, (PathBuf, u64)>;
+
+fn build_old_index(root: &Path, old: &[&LoadedManifest]) -> (OldIndex, HashMap<String, String>) {
+    let mut by_md5: OldIndex = HashMap::new();
+    let mut by_name: HashMap<String, String> = HashMap::new();
+    for lm in old {
+        for a in &lm.proto.assets {
+            by_name.insert(a.name.clone(), a.md5.to_ascii_lowercase());
+            let Ok(path) = safe_join(root, &a.name) else { continue };
+            for c in &a.chunks {
+                by_md5
+                    .entry(c.decompressed_md5.to_ascii_lowercase())
+                    .or_insert_with(|| (path.clone(), c.offset.max(0) as u64));
+            }
+        }
+    }
+    (by_md5, by_name)
+}
+
+fn make_task(
+    root: &Path,
+    lm: &LoadedManifest,
+    asset: &SophonAsset,
+    old_index: Option<&OldIndex>,
+) -> Result<FileTask, String> {
+    let dest = safe_join(root, &asset.name)?;
+    let dest_exists = dest.exists();
+    let chunks = asset
+        .chunks
+        .iter()
+        .map(|c| {
+            let mut candidates = Vec::new();
+            if dest_exists {
+                candidates.push((dest.clone(), c.offset.max(0) as u64));
+            }
+            if let Some(idx) = old_index {
+                if let Some((p, off)) = idx.get(&c.decompressed_md5.to_ascii_lowercase()) {
+                    if !candidates.iter().any(|(cp, co)| cp == p && co == off) {
+                        candidates.push((p.clone(), *off));
+                    }
+                }
+            }
+            PlannedChunk {
+                url: join_url(&lm.meta.chunk_download.url_prefix, &c.name, &lm.meta.chunk_download.url_suffix),
+                chunk: c.clone(),
+                candidates,
+            }
+        })
+        .collect();
+    Ok(FileTask {
+        rel: asset.name.clone(),
+        dest,
+        size: asset.size.max(0) as u64,
+        chunks,
+    })
+}
+
+/// Plan the file tasks required to bring `root` to `new` manifests.
+///
+/// With the installed build's manifests (`old`) available, files whose MD5 is unchanged and
+/// present with the right size are skipped without reading them, and changed files reuse
+/// chunks from any local file by decompressed MD5. Without `old`, every file is size+MD5
+/// checked (hash-cached) and only mismatching files are rebuilt.
+fn plan_tasks(
+    ctl: &JobCtl,
+    root: &Path,
+    new: &[&LoadedManifest],
+    old: Option<&[&LoadedManifest]>,
+    cache: &HashCache,
+) -> Result<Vec<FileTask>, String> {
+    let (old_index, old_names) = match old {
+        Some(o) => {
+            let (i, n) = build_old_index(root, o);
+            (Some(i), Some(n))
+        }
+        None => (None, None),
+    };
+    // The same path may appear in more than one selected category: plan it once (first wins),
+    // otherwise two tasks would race on one staging file.
+    let mut seen: HashSet<&str> = HashSet::new();
+    let pairs: Vec<(&LoadedManifest, &SophonAsset)> = new
+        .iter()
+        .flat_map(|lm| lm.proto.assets.iter().map(move |a| (*lm, a)))
+        .filter(|(_, a)| seen.insert(a.name.as_str()))
+        .collect();
+    ctl.set_files_total(pairs.len());
+    ctl.set_work_total(0);
+    let tasks: Mutex<Vec<FileTask>> = Mutex::new(Vec::new());
+    parallel_for_with_state(
+        &pairs,
+        ctl.threads.clamp(2, 8),
+        ctl,
+        || vec![0u8; 1024 * 1024],
+        |hash_buf, (lm, asset)| {
+            let dest = safe_join(root, &asset.name)?;
+            let size = asset.size.max(0) as u64;
+            let local_len = fs::metadata(&dest).ok().filter(|m| m.is_file()).map(|m| m.len());
+            let unchanged = match (&old_names, local_len) {
+                (Some(names), Some(len)) => {
+                    len == size
+                        && names
+                            .get(&asset.name)
+                            .is_some_and(|m| m.eq_ignore_ascii_case(&asset.md5))
+                }
+                (None, Some(len)) => {
+                    len == size
+                        && cache
+                            .md5_of_with_buf(root, &asset.name, None, hash_buf)
+                            .map(|h| h.eq_ignore_ascii_case(&asset.md5))
+                            .unwrap_or(false)
+                }
+                (_, None) => false,
+            };
+            if !unchanged {
+                let task = make_task(root, lm, asset, old_index.as_ref())?;
+                tasks.lock().unwrap_or_else(|p| p.into_inner()).push(task);
+            }
+            ctl.file_done();
+            Ok(())
+        },
+    )?;
+    let mut v = tasks.into_inner().unwrap_or_else(|p| p.into_inner());
+    v.sort_by(|a, b| a.rel.cmp(&b.rel));
+    Ok(v)
+}
+
+/* ===========================
+   APPLY (chunk-level, parallel, staged + atomic replace)
+=========================== */
+
+struct FileState {
+    tmp: PathBuf,
+    handle: Mutex<Option<Arc<File>>>,
+    /// The staging file existed with the right length before this session (resume).
+    resumable: AtomicBool,
+    remaining: AtomicUsize,
+    failed: AtomicBool,
+}
+
+impl FileState {
+    fn open(&self, size: u64) -> Result<Arc<File>, String> {
+        let mut guard = self.handle.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(f) = guard.as_ref() {
+            return Ok(Arc::clone(f));
+        }
+        if let Some(parent) = self.tmp.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
+        let existing_len = fs::metadata(&self.tmp).ok().map(|m| m.len());
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&self.tmp)
+            .map_err(|e| format!("open {}: {e}", self.tmp.display()))?;
+        if existing_len == Some(size) {
+            self.resumable.store(true, Ordering::Relaxed);
+        } else {
+            file.set_len(size)
+                .map_err(|e| format!("pre-allocate {}: {e}", self.tmp.display()))?;
+        }
+        let f = Arc::new(file);
+        *guard = Some(Arc::clone(&f));
+        Ok(f)
+    }
+
+    fn close(&self) {
+        let mut guard = self.handle.lock().unwrap_or_else(|p| p.into_inner());
+        *guard = None;
+    }
+}
+
+const MAX_RETAINED_CHUNK_BUF: usize = 16 * 1024 * 1024;
+
+/// Per-worker reusable scratch buffers and zstd decompression context.
+/// Eliminates per-chunk heap allocations across 10,000+ chunk updates.
+struct ChunkScratch {
+    read_buf: Vec<u8>,
+    raw_buf: Vec<u8>,
+    dec_buf: Vec<u8>,
+    decompressor: Option<zstd::bulk::Decompressor<'static>>,
+}
+
+impl ChunkScratch {
+    fn new() -> Self {
+        Self {
+            read_buf: vec![0u8; 128 * 1024],
+            raw_buf: Vec::new(),
+            dec_buf: Vec::new(),
+            decompressor: zstd::bulk::Decompressor::new().ok(),
+        }
+    }
+
+    fn trim_outliers(&mut self) {
+        if self.raw_buf.capacity() > MAX_RETAINED_CHUNK_BUF {
+            self.raw_buf.clear();
+            self.raw_buf.shrink_to(4 * 1024 * 1024);
+        }
+        if self.dec_buf.capacity() > MAX_RETAINED_CHUNK_BUF {
+            self.dec_buf.clear();
+            self.dec_buf.shrink_to(4 * 1024 * 1024);
+        }
+    }
+}
+
+fn read_file_into(path: &Path, buf: &mut Vec<u8>) -> std::io::Result<()> {
+    buf.clear();
+    let mut f = File::open(path)?;
+    if let Ok(meta) = f.metadata() {
+        let len = meta.len() as usize;
+        if buf.capacity() < len {
+            buf.reserve(len);
+        }
+    }
+    f.read_to_end(buf)?;
+    Ok(())
+}
+
+fn read_candidate_into(path: &Path, offset: u64, len: u64, want_md5: &str, out: &mut Vec<u8>) -> bool {
+    let Ok(f) = File::open(path) else { return false };
+    let Ok(meta) = f.metadata() else { return false };
+    let Some(end) = offset.checked_add(len) else { return false };
+    if end > meta.len() {
+        return false;
+    }
+    match md5_range_into(&f, offset, len, out) {
+        Ok(h) => h.eq_ignore_ascii_case(want_md5),
+        Err(_) => false,
+    }
+}
+
+fn decompress_chunk_into(
+    compressed: &[u8],
+    c: &SophonChunk,
+    decompressor: &mut Option<zstd::bulk::Decompressor<'static>>,
+    out: &mut Vec<u8>,
+) -> Result<(), String> {
+    if !c.compressed_md5.is_empty() && !md5_hex(compressed).eq_ignore_ascii_case(&c.compressed_md5) {
+        return Err(format!("chunk {} compressed MD5 mismatch", c.name));
+    }
+    let expected = c.decompressed_size.max(0) as usize;
+    let mut decoded_fast = false;
+    if let Some(dec) = decompressor.as_mut() {
+        out.clear();
+        out.resize(expected, 0);
+        if let Ok(n) = dec.decompress_to_buffer(compressed, out.as_mut_slice()) {
+            if n == expected {
+                decoded_fast = true;
+            }
+        }
+    }
+    if !decoded_fast {
+        out.clear();
+        if out.capacity() < expected {
+            out.reserve(expected);
+        }
+        zstd::stream::copy_decode(compressed, &mut *out)
+            .map_err(|e| format!("chunk {} zstd decode failed: {e}", c.name))?;
+    }
+    if out.len() as i64 != c.decompressed_size {
+        return Err(format!("chunk {} decompressed size mismatch", c.name));
+    }
+    if !md5_hex(out).eq_ignore_ascii_case(&c.decompressed_md5) {
+        return Err(format!("chunk {} decompressed MD5 mismatch", c.name));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn decompress_chunk(compressed: &[u8], c: &SophonChunk) -> Result<Vec<u8>, String> {
+    let mut decompressor = zstd::bulk::Decompressor::new().ok();
+    let mut out = Vec::new();
+    decompress_chunk_into(compressed, c, &mut decompressor, &mut out)?;
+    Ok(out)
+}
+
+/// Resolve chunk bytes into `scratch.dec_buf` from local candidates → pre-download cache → CDN.
+fn resolve_chunk_into(
+    ctl: &JobCtl,
+    pc: &PlannedChunk,
+    cache_dir: Option<&Path>,
+    scratch: &mut ChunkScratch,
+) -> Result<(), String> {
+    let c = &pc.chunk;
+    let dlen = c.decompressed_size.max(0) as u64;
+    let clen = c.compressed_size.max(0) as u64;
+    for (path, off) in &pc.candidates {
+        if read_candidate_into(path, *off, dlen, &c.decompressed_md5, &mut scratch.dec_buf) {
+            ctl.add_processed_bytes(clen);
+            return Ok(());
+        }
+    }
+    if let Some(dir) = cache_dir {
+        if read_file_into(&dir.join(&c.name), &mut scratch.raw_buf).is_ok()
+            && decompress_chunk_into(
+                &scratch.raw_buf,
+                c,
+                &mut scratch.decompressor,
+                &mut scratch.dec_buf,
+            )
+            .is_ok()
+        {
+            ctl.add_processed_bytes(clen);
+            return Ok(());
+        }
+    }
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        fetch_bytes_into(
+            ctl,
+            &pc.url,
+            None,
+            (clen > 0).then_some(clen),
+            &mut scratch.read_buf,
+            &mut scratch.raw_buf,
+        )?;
+        match decompress_chunk_into(
+            &scratch.raw_buf,
+            c,
+            &mut scratch.decompressor,
+            &mut scratch.dec_buf,
+        ) {
+            Ok(()) => return Ok(()),
+            Err(e) if attempts < 3 => {
+                ctl.sub_processed_bytes(scratch.raw_buf.len() as u64);
+                let _ = e;
+                continue;
+            }
+            Err(e) => {
+                ctl.sub_processed_bytes(scratch.raw_buf.len() as u64);
+                return Err(e);
+            }
+        }
+    }
+}
+
+fn apply_tasks(ctl: &JobCtl, tasks: &[FileTask], cache_dir: Option<&Path>) -> Result<usize, String> {
+    let states: Vec<FileState> = tasks
+        .iter()
+        .map(|t| FileState {
+            tmp: staging_path(&t.dest),
+            handle: Mutex::new(None),
+            resumable: AtomicBool::new(false),
+            remaining: AtomicUsize::new(t.chunks.len()),
+            failed: AtomicBool::new(false),
+        })
+        .collect();
+    let total_compressed: u64 = tasks
+        .iter()
+        .flat_map(|t| t.chunks.iter())
+        .map(|c| c.chunk.compressed_size.max(0) as u64)
+        .sum();
+    ctl.set_files_total(tasks.len());
+    ctl.set_total_bytes(total_compressed);
+    if total_compressed > 0 {
+        ctl.set_work_total(0);
+    } else {
+        ctl.set_work_total(tasks.iter().map(|t| t.size).sum::<u64>().max(1));
+    }
+
+    // Chunkless (empty) files are materialized directly.
+    for (t, st) in tasks.iter().zip(&states) {
+        if t.chunks.is_empty() {
+            if let Err(e) = ctl.checkpoint() {
+                if e == CANCELLED || ctl.is_cancelled() {
+                    for s in &states {
+                        s.close();
+                        remove_file_if_exists(&s.tmp);
+                    }
+                    return Err(CANCELLED.to_string());
+                }
+                return Err(e);
+            }
+            if let Some(parent) = st.tmp.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+            }
+            File::create(&st.tmp).map_err(|e| format!("create {}: {e}", st.tmp.display()))?;
+            commit_staged(&st.tmp, &t.dest)?;
+            ctl.file_done();
+        }
+    }
+
+    let items: Vec<(usize, usize)> = tasks
+        .iter()
+        .enumerate()
+        .flat_map(|(fi, t)| (0..t.chunks.len()).map(move |ci| (fi, ci)))
+        .collect();
+    let committed = AtomicUsize::new(0);
+    let res = parallel_for_with_state(&items, ctl.threads, ctl, ChunkScratch::new, |scratch, &(fi, ci)| {
+        let task = &tasks[fi];
+        let st = &states[fi];
+        if st.failed.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let pc = &task.chunks[ci];
+        let c = &pc.chunk;
+        let file = st.open(task.size)?;
+        let offset = c.offset.max(0) as u64;
+        let dlen = c.decompressed_size.max(0) as u64;
+        let already = st.resumable.load(Ordering::Relaxed)
+            && md5_range_into(&file, offset, dlen, &mut scratch.dec_buf)
+                .map(|h| h.eq_ignore_ascii_case(&c.decompressed_md5))
+                .unwrap_or(false);
+        if already {
+            ctl.add_processed_bytes(c.compressed_size.max(0) as u64);
+        } else {
+            if let Err(e) = resolve_chunk_into(ctl, pc, cache_dir, scratch) {
+                st.failed.store(true, Ordering::Relaxed);
+                if e == CANCELLED || ctl.is_cancelled() {
+                    return Err(CANCELLED.to_string());
+                }
+                return Err(format!("{}: {e}", task.rel));
+            }
+            write_all_at(&file, &scratch.dec_buf, offset)
+                .map_err(|e| format!("write {}: {e}", st.tmp.display()))?;
+        }
+        scratch.trim_outliers();
+        ctl.add_work(dlen);
+        drop(file);
+        if st.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+            st.close();
+            commit_staged(&st.tmp, &task.dest)?;
+            committed.fetch_add(1, Ordering::Relaxed);
+            ctl.file_done();
+        }
+        Ok(())
+    });
+    if let Err(e) = res {
+        // All worker threads inside `parallel_for`'s `std::thread::scope` have exited.
+        // Close every remaining FileState handle before touching temp files (required on Windows).
+        for st in &states {
+            st.close();
+        }
+        if e == CANCELLED || ctl.is_cancelled() {
+            for st in &states {
+                remove_file_if_exists(&st.tmp);
+            }
+            return Err(CANCELLED.to_string());
+        }
+        return Err(e);
+    }
+    Ok(committed.load(Ordering::Relaxed) + tasks.iter().filter(|t| t.chunks.is_empty()).count())
+}
+
+/* ===========================
+   UPDATE / PREDOWNLOAD / INSTALL
+=========================== */
+
+fn wanted_langs(local_voices: &[String], requested: Option<Vec<String>>) -> Vec<String> {
+    let mut langs: Vec<String> = match requested {
+        Some(v) if !v.is_empty() => v
+            .iter()
+            .filter_map(|s| voice_code(s).map(|c| c.to_string()).or_else(|| {
+                split_audio_field(s).map(|(l, _)| l.to_string())
+            }))
+            .collect(),
+        _ => local_voices.to_vec(),
+    };
+    langs.sort();
+    langs.dedup();
+    langs
+}
+
+fn require_root(def: &SophonGameDef, exe: Option<&Path>, mode: &str) -> Result<PathBuf, String> {
+    let root = exe
+        .and_then(|e| e.parent())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| format!("{} install folder is not configured (Settings → Paths)", def.game_id))?;
+    if mode == "install" {
+        fs::create_dir_all(&root).map_err(|e| format!("create {}: {e}", root.display()))?;
+    } else if !root.is_dir() {
+        return Err(format!("Install folder not found: {}", root.display()));
+    }
+    Ok(root)
+}
+
+pub fn run_update(
+    ctl: &JobCtl,
+    game_id: &str,
+    exe: Option<&Path>,
+    mode: &str,
+    voice_packs: Option<Vec<String>>,
+) -> Result<String, String> {
+    let def = game_def(game_id)?;
+    let root = require_root(def, exe, mode)?;
+    let ini_path = root.join("config.ini");
+    let ini = read_ini(&ini_path);
+    let installed = ini.get("game_version").cloned().filter(|s| !s.trim().is_empty());
+    let region = detect_region(&root, &ini);
+    let langs = wanted_langs(&detect_voice_packs(def, &root), voice_packs);
+
+    ctl.set_stage("checking", "Checking HoYoPlay branches…");
+    let entry = fetch_branch_entry(region, def)?;
+    let main = entry.main.clone().ok_or("No main branch published")?;
+
+    if mode == "predownload" {
+        let pre = entry
+            .pre_download
+            .clone()
+            .ok_or("No pre-download is currently available")?;
+        let installed = installed.ok_or("Installed version unknown — cannot plan a pre-download")?;
+        return predownload(ctl, region, &root, &main, &pre, &installed, &langs);
+    }
+
+    if mode == "update" {
+        let Some(inst) = installed.as_deref() else {
+            return Err("Installed version unknown (config.ini has no game_version) — use repair/install".to_string());
+        };
+        if version_cmp(inst, &main.tag) != std::cmp::Ordering::Less {
+            return Ok(format!("Already up to date ({inst})"));
+        }
+    }
+
+    ctl.set_stage("checking", format!("Fetching {} build manifests…", main.tag));
+    let new_build = fetch_build(region, &main, None)?;
+    let new_loaded = load_manifests(ctl, &new_build, &langs)?;
+    let old_loaded = match installed.as_deref() {
+        Some(inst) if mode == "update" && inst != main.tag => {
+            ctl.set_stage("checking", format!("Fetching installed {inst} manifests…"));
+            match fetch_build(region, &main, Some(inst)).and_then(|b| load_manifests(ctl, &b, &langs)) {
+                Ok(v) => Some(v),
+                Err(e) if e == CANCELLED => return Err(e),
+                Err(_) => None,
+            }
+        }
+        _ => None,
+    };
+
+    let mut fields = select_fields(&new_loaded, &main.categories, &root, &langs);
+    if let Some(old) = old_loaded.as_ref() {
+        fields.extend(select_fields(old, &main.categories, &root, &langs));
+    }
+    let new_sel: Vec<&LoadedManifest> = new_loaded.iter().filter(|m| fields.contains(&m.meta.matching_field)).collect();
+    let old_sel: Option<Vec<&LoadedManifest>> = old_loaded
+        .as_ref()
+        .map(|o| o.iter().filter(|m| fields.contains(&m.meta.matching_field)).collect());
+
+    ctl.set_stage("checking", "Comparing local files with the new manifest…");
+    let cache = HashCache::open(&root);
+    let tasks = plan_tasks(ctl, &root, &new_sel, old_sel.as_deref(), &cache);
+    cache.flush();
+    let tasks = tasks?;
+
+    let cache_dir = root.join(".halcyon_predownload").join("chunks");
+    let cache_dir_opt = cache_dir.is_dir().then_some(cache_dir.as_path());
+    let total_dl: u64 = tasks
+        .iter()
+        .flat_map(|t| t.chunks.iter())
+        .map(|c| c.chunk.compressed_size.max(0) as u64)
+        .sum();
+    ctl.set_stage(
+        "downloading",
+        format!(
+            "Patching {} file(s) to {} (≤ {} before chunk reuse)…",
+            tasks.len(),
+            main.tag,
+            format_bytes(total_dl)
+        ),
+    );
+    let written = apply_tasks(ctl, &tasks, cache_dir_opt)?;
+
+    // Remove files that disappeared between builds (only with a trustworthy old manifest).
+    if let Some(old) = old_sel.as_ref() {
+        ctl.set_stage("installing", "Removing obsolete files…");
+        let new_names: HashSet<&str> = new_sel
+            .iter()
+            .flat_map(|m| m.proto.assets.iter().map(|a| a.name.as_str()))
+            .collect();
+        for lm in old {
+            for a in &lm.proto.assets {
+                if !new_names.contains(a.name.as_str()) {
+                    if let Ok(p) = safe_join(&root, &a.name) {
+                        let _ = fs::remove_file(p);
+                    }
+                }
+            }
+        }
+    }
+
+    ctl.set_stage("installing", "Writing config.ini…");
+    update_ini_key(&ini_path, "game_version", &main.tag)?;
+    // Drop the pre-download cache once it has been consumed (its tag is not newer than main).
+    let cached_tag = fs::read(predownload_marker(&root))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("tag").and_then(|t| t.as_str()).map(str::to_string));
+    if let Some(t) = cached_tag {
+        if version_cmp(&t, &main.tag) != std::cmp::Ordering::Greater {
+            let _ = fs::remove_dir_all(root.join(".halcyon_predownload"));
+        }
+    }
+    Ok(format!(
+        "{} is now {} — {} file(s) patched, {} downloaded",
+        def.game_id,
+        main.tag,
+        written,
+        format_bytes(ctl.downloaded())
+    ))
+}
+
+fn predownload(
+    ctl: &JobCtl,
+    region: Region,
+    root: &Path,
+    main: &BranchInfo,
+    pre: &BranchInfo,
+    installed: &str,
+    langs: &[String],
+) -> Result<String, String> {
+    ctl.set_stage("checking", format!("Fetching pre-download {} manifests…", pre.tag));
+    let new_build = fetch_build(region, pre, None)?;
+    let new_loaded = load_manifests(ctl, &new_build, langs)?;
+    let old_build = if installed == main.tag {
+        fetch_build(region, main, None)?
+    } else {
+        fetch_build(region, main, Some(installed))?
+    };
+    let old_loaded = load_manifests(ctl, &old_build, langs)?;
+    let mut fields = select_fields(&old_loaded, &main.categories, root, langs);
+    fields.extend(select_fields(&new_loaded, &pre.categories, root, langs));
+
+    let mut have: HashSet<String> = HashSet::new();
+    for lm in old_loaded.iter().filter(|m| fields.contains(&m.meta.matching_field)) {
+        for a in &lm.proto.assets {
+            for c in &a.chunks {
+                have.insert(c.decompressed_md5.to_ascii_lowercase());
+            }
+        }
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut needed: Vec<(SophonChunk, String)> = Vec::new();
+    for lm in new_loaded.iter().filter(|m| fields.contains(&m.meta.matching_field)) {
+        for a in &lm.proto.assets {
+            for c in &a.chunks {
+                if !have.contains(&c.decompressed_md5.to_ascii_lowercase()) && seen.insert(c.name.clone()) {
+                    let url = join_url(&lm.meta.chunk_download.url_prefix, &c.name, &lm.meta.chunk_download.url_suffix);
+                    needed.push((c.clone(), url));
+                }
+            }
+        }
+    }
+
+    let predl_root = root.join(".halcyon_predownload");
+    let dir = predl_root.join("chunks");
+    fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let marker = predownload_marker(root);
+    let _ = crate::http_client::atomic_write(
+        &marker,
+        serde_json::json!({ "tag": pre.tag, "complete": false }).to_string().as_bytes(),
+    );
+    let total: u64 = needed.iter().map(|(c, _)| c.compressed_size.max(0) as u64).sum();
+    ctl.set_total_bytes(total);
+    ctl.set_work_total(if total > 0 { 0 } else { 1 });
+    ctl.set_files_total(needed.len());
+    ctl.set_stage(
+        "downloading",
+        format!("Pre-downloading {} chunk(s) ({}) for {}…", needed.len(), format_bytes(total), pre.tag),
+    );
+    let res = parallel_for_with_state(&needed, ctl.threads, ctl, ChunkScratch::new, |scratch, (c, url)| {
+        let path = dir.join(&c.name);
+        let clen = c.compressed_size.max(0) as u64;
+        let cached_ok = fs::metadata(&path).map(|m| m.len() == clen).unwrap_or(false)
+            && read_file_into(&path, &mut scratch.raw_buf).is_ok()
+            && md5_hex(&scratch.raw_buf).eq_ignore_ascii_case(&c.compressed_md5);
+        if cached_ok {
+            ctl.add_processed_bytes(clen);
+        } else {
+            fetch_bytes_into(
+                ctl,
+                url,
+                None,
+                (clen > 0).then_some(clen),
+                &mut scratch.read_buf,
+                &mut scratch.raw_buf,
+            )?;
+            if !md5_hex(&scratch.raw_buf).eq_ignore_ascii_case(&c.compressed_md5) {
+                return Err(format!("chunk {} MD5 mismatch", c.name));
+            }
+            crate::http_client::atomic_write(&path, &scratch.raw_buf)?;
+        }
+        scratch.trim_outliers();
+        ctl.add_work(clen);
+        ctl.file_done();
+        Ok(())
+    });
+    if let Err(e) = res {
+        if e == CANCELLED || ctl.is_cancelled() {
+            // All worker threads have exited; remove the entire pre-download cache.
+            remove_dir_all_if_exists(&predl_root);
+            return Err(CANCELLED.to_string());
+        }
+        return Err(e);
+    }
+    if ctl.is_cancelled() {
+        remove_dir_all_if_exists(&predl_root);
+        return Err(CANCELLED.to_string());
+    }
+    crate::http_client::atomic_write(
+        &marker,
+        serde_json::json!({ "tag": pre.tag, "complete": true }).to_string().as_bytes(),
+    )?;
+    Ok(format!(
+        "Pre-download of {} complete ({} chunk(s), {} downloaded)",
+        pre.tag,
+        needed.len(),
+        format_bytes(ctl.downloaded())
+    ))
+}
+
+/* ===========================
+   VERIFY / REPAIR
+=========================== */
+
+pub fn verify_target(
+    ctl: &JobCtl,
+    game_id: &str,
+    exe: Option<&Path>,
+    voice_packs: Option<Vec<String>>,
+) -> Result<VerifyTarget, String> {
+    let def = game_def(game_id)?;
+    let root = require_root(def, exe, "verify")?;
+    let ini = read_ini(&root.join("config.ini"));
+    let installed = ini
+        .get("game_version")
+        .cloned()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("Installed version unknown (config.ini has no game_version)")?;
+    let region = detect_region(&root, &ini);
+    let langs = wanted_langs(&detect_voice_packs(def, &root), voice_packs);
+    let entry = fetch_branch_entry(region, def)?;
+    let main = entry.main.ok_or("No main branch published")?;
+    let tag = (installed != main.tag).then_some(installed.as_str());
+    ctl.set_stage("checking", format!("Fetching {installed} manifests…"));
+    let build = fetch_build(region, &main, tag)?;
+    let loaded = load_manifests(ctl, &build, &langs)?;
+    let fields = select_fields(&loaded, &main.categories, &root, &langs);
+    let selected: Vec<LoadedManifest> = loaded
+        .into_iter()
+        .filter(|m| fields.contains(&m.meta.matching_field))
+        .collect();
+    let files: Vec<ManifestFile> = selected
+        .iter()
+        .flat_map(|m| m.proto.assets.iter())
+        .map(|a| ManifestFile {
+            path: a.name.clone(),
+            size: a.size.max(0) as u64,
+            md5: a.md5.to_ascii_lowercase(),
+        })
+        .collect();
+    let selected = Arc::new(selected);
+    let repair_root = root.clone();
+    let repair: RepairFn = Box::new(move |ctl, paths| repair_assets(ctl, &repair_root, &selected, paths));
+    Ok(VerifyTarget { root, files, repair })
+}
+
+/// Rebuild only `paths` from `selected` manifests, reusing intact chunks of the damaged files.
+fn repair_assets(ctl: &JobCtl, root: &Path, selected: &[LoadedManifest], paths: &[String]) -> Result<(), String> {
+    let mut wanted: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let mut tasks = Vec::new();
+    for lm in selected {
+        for a in &lm.proto.assets {
+            // `remove` plans each path once even if two categories list it.
+            if wanted.remove(a.name.as_str()) {
+                tasks.push(make_task(root, lm, a, None)?);
+            }
+        }
+    }
+    apply_tasks(ctl, &tasks, None).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Real top-level `assets` record (field 1) copied byte-for-byte from the live HSR 4.7.0
+    /// `zh-cn` manifest (`manifest_d661cb6b87d9177d_538657f961efa5766813f93b24963fb4`).
+    const LIVE_ASSET_RECORD_HEX: &str = "0a93020a70537461725261696c5f446174612f50657273697374656e742f417564696f2f417564696f5061636b6167652f57696e646f77732f4368696e65736528505243292f45787465726e616c305f37366566353332656566646566623630326364343534383635656461303136372e68617368127b0a31336433353061643362626637306662375f373231356565396337643964633232396432393231613430653839396563356612203732313565653963376439646332323964323932316134306538393965633566200e28013a20386336336132396636353532313835636339613462303435633131313165306520012a203732313565653963376439646332323964323932316134306538393965633566";
+
+    /// The live 14-byte CDN chunk `3d350ad3bbf70fb7_7215ee9c7d9dc229d2921a40e899ec5f`.
+    const LIVE_CHUNK_HEX: &str = "28b52ffd0400090000208d6368b6";
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn decodes_live_manifest_record_with_verified_field_numbers() {
+        let raw = unhex(LIVE_ASSET_RECORD_HEX);
+        let m = decode_manifest(&raw, false, "").expect("decodes");
+        assert_eq!(m.assets.len(), 1);
+        let a = &m.assets[0];
+        assert_eq!(
+            a.name,
+            "StarRail_Data/Persistent/Audio/AudioPackage/Windows/Chinese(PRC)/External0_76ef532eefdefb602cd454865eda0167.hash"
+        );
+        assert_eq!(a.size, 1);
+        assert_eq!(a.md5, "7215ee9c7d9dc229d2921a40e899ec5f");
+        assert_eq!(a.chunks.len(), 1);
+        let c = &a.chunks[0];
+        assert_eq!(c.name, "3d350ad3bbf70fb7_7215ee9c7d9dc229d2921a40e899ec5f");
+        assert_eq!(c.decompressed_md5, "7215ee9c7d9dc229d2921a40e899ec5f");
+        assert_eq!(c.offset, 0);
+        assert_eq!(c.compressed_size, 14);
+        assert_eq!(c.decompressed_size, 1);
+        assert_eq!(c.compressed_md5, "8c63a29f6552185cc9a4b045c1111e0e");
+    }
+
+    #[test]
+    fn live_chunk_matches_manifest_hashes_and_decompresses() {
+        let m = decode_manifest(&unhex(LIVE_ASSET_RECORD_HEX), false, "").unwrap();
+        let c = &m.assets[0].chunks[0];
+        let raw = unhex(LIVE_CHUNK_HEX);
+        assert_eq!(raw.len() as i64, c.compressed_size);
+        assert_eq!(md5_hex(&raw), c.compressed_md5);
+        let out = decompress_chunk(&raw, c).expect("verified decompress");
+        assert_eq!(out.len(), 1);
+        assert_eq!(md5_hex(&out), c.decompressed_md5);
+        // Tampered bytes are rejected by the compressed MD5 check.
+        let mut bad = raw.clone();
+        bad[13] ^= 0xff;
+        assert!(decompress_chunk(&bad, c).is_err());
+    }
+
+    #[test]
+    fn zstd_manifest_roundtrip_enforces_checksum() {
+        let raw = unhex(LIVE_ASSET_RECORD_HEX);
+        let compressed = zstd::stream::encode_all(&raw[..], 3).unwrap();
+        let checksum = md5_hex(&raw);
+        let m = decode_manifest(&compressed, true, &checksum).expect("checksum ok");
+        assert_eq!(m.assets.len(), 1);
+        assert!(decode_manifest(&compressed, true, "00000000000000000000000000000000").is_err());
+    }
+
+    #[test]
+    fn region_and_voice_detection() {
+        let dir = std::env::temp_dir().join(format!("halcyon_sophon_detect_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("GenshinImpact_Data/Persistent")).unwrap();
+        fs::create_dir_all(dir.join("GenshinImpact_Data/StreamingAssets/AudioAssets/Chinese")).unwrap();
+        fs::write(dir.join("GenshinImpact.exe"), b"").unwrap();
+        fs::write(dir.join("GenshinImpact_Data/Persistent/audio_lang_14"), "Japanese\r\nEnglish(US)\r\n").unwrap();
+        let mut ini = HashMap::new();
+        ini.insert("cps".to_string(), "hoyoverse".to_string());
+        assert_eq!(detect_region(&dir, &ini), Region::Global);
+        let def = game_def("GenshinImpact").unwrap();
+        // Stale Chinese/ folder must not count as installed.
+        assert_eq!(detect_voice_packs(def, &dir), vec!["en-us".to_string(), "ja-jp".to_string()]);
+
+        let mut cn = HashMap::new();
+        cn.insert("cps".to_string(), "hyp_mihoyo".to_string());
+        let empty = dir.join("none");
+        fs::create_dir_all(&empty).unwrap();
+        assert_eq!(detect_region(&empty, &cn), Region::Cn);
+        fs::write(empty.join("YuanShen.exe"), b"").unwrap();
+        assert_eq!(detect_region(&empty, &HashMap::new()), Region::Cn);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audio_field_split_and_branch_parsing() {
+        assert_eq!(split_audio_field("ja-jp"), Some(("ja-jp", "")));
+        assert_eq!(split_audio_field("ja-jp-10101"), Some(("ja-jp", "10101")));
+        assert_eq!(split_audio_field("game"), None);
+        assert_eq!(split_audio_field("10101"), None);
+        assert_eq!(split_audio_field("30102002"), None);
+
+        let body = r#"{"retcode":0,"message":"OK","data":{"game_branches":[{"game":{"id":"4ziysqXOQ8","biz":"hkrpg_global"},"main":{"package_id":"PePf9OoV54","branch":"main","password":"E6RCs6eKqXNC","tag":"4.7.0","diff_tags":["4.6.0"],"categories":[{"category_id":"10049","matching_field":"game","type":"CATEGORY_TYPE_RESOURCE","scenarios":["CATEGORY_SCENARIO_FULL"]},{"category_id":"10051","matching_field":"en-us","type":"CATEGORY_TYPE_AUDIO","scenarios":["CATEGORY_SCENARIO_FULL"]}],"required_client_version":"1.16.1.364"},"pre_download":null,"enable_base_pkg_predownload":false}]}}"#;
+        let entry = parse_branches(body, "4ziysqXOQ8").unwrap();
+        let main = entry.main.unwrap();
+        assert_eq!(main.tag, "4.7.0");
+        assert_eq!(main.diff_tags, vec!["4.6.0".to_string()]);
+        assert_eq!(main.categories.len(), 2);
+        assert!(entry.pre_download.is_none());
+        assert!(build_url(Region::Global, &main, Some("4.6.0")).ends_with("plat_app=ddxf6vlr1reo&tag=4.6.0"));
+    }
+
+    fn loaded(field: &str, names: &[&str]) -> LoadedManifest {
+        LoadedManifest {
+            meta: BuildManifest {
+                category_id: field.to_string(),
+                matching_field: field.to_string(),
+                manifest: ManifestRef { id: String::new(), checksum: String::new(), compressed_size: 0, uncompressed_size: 0 },
+                chunk_download: DownloadInfo { encryption: 0, compression: 1, url_prefix: "https://x".into(), url_suffix: String::new() },
+                manifest_download: DownloadInfo { encryption: 0, compression: 1, url_prefix: "https://x".into(), url_suffix: String::new() },
+                stats: None,
+            },
+            proto: SophonManifestProto {
+                assets: names
+                    .iter()
+                    .map(|n| SophonAsset { name: n.to_string(), chunks: vec![], size: 0, md5: String::new() })
+                    .collect(),
+            },
+        }
+    }
+
+    #[test]
+    fn selection_rule_matches_zzz_layout() {
+        let dir = std::env::temp_dir().join(format!("halcyon_sophon_select_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Data")).unwrap();
+        fs::write(dir.join("Data/present.blk"), b"x").unwrap();
+        let cats = vec![
+            BranchCategory { category_id: "1".into(), matching_field: "game".into(), kind: "CATEGORY_TYPE_RESOURCE".into(), scenarios: vec![] },
+            BranchCategory { category_id: "2".into(), matching_field: "10100".into(), kind: "CATEGORY_TYPE_RESOURCE".into(), scenarios: vec!["CATEGORY_SCENARIO_BASE".into()] },
+        ];
+        let set = vec![
+            loaded("game", &["Game.exe"]),
+            loaded("10100", &["Data/base_missing.blk"]),  // BASE → included
+            loaded("10200", &["Data/present.blk"]),       // files present → included
+            loaded("10300", &["Data/absent.blk"]),        // optional + absent → excluded
+            loaded("ja-jp", &["Audio/ja.pck"]),
+            loaded("ja-jp-10200", &["Audio/ja_10200.pck"]),
+            loaded("ja-jp-10300", &["Audio/ja_10300.pck"]),
+            loaded("ko-kr", &["Audio/ko.pck"]),
+        ];
+        let fields = select_fields(&set, &cats, &dir, &["ja-jp".to_string()]);
+        let mut v: Vec<_> = fields.into_iter().collect();
+        v.sort();
+        assert_eq!(v, vec!["10100", "10200", "game", "ja-jp", "ja-jp-10200"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// End-to-end staged apply on a temp dir: one chunk reused from an old local file, one
+    /// resumed from a partial staging file — no network involved.
+    #[test]
+    fn apply_reuses_local_chunks_and_commits_atomically() {
+        let dir = std::env::temp_dir().join(format!("halcyon_sophon_apply_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let part_a = b"AAAAAAAAAAAAAAAA".to_vec();
+        let part_b = b"BBBBBBBB".to_vec();
+        // Old file holds part_b at offset 4 of a different file.
+        let mut old = b"zzzz".to_vec();
+        old.extend_from_slice(&part_b);
+        fs::write(dir.join("old.bin"), &old).unwrap();
+        // Staging file from an interrupted session already holds part_a.
+        let dest = dir.join("sub/new.bin");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        let mut staged = part_a.clone();
+        staged.extend_from_slice(&[0u8; 8]);
+        fs::write(staging_path(&dest), &staged).unwrap();
+
+        let chunk = |name: &str, data: &[u8], off: i64| SophonChunk {
+            name: name.into(),
+            decompressed_md5: md5_hex(data),
+            offset: off,
+            compressed_size: 0,
+            decompressed_size: data.len() as i64,
+            unverified_hash64: 0,
+            compressed_md5: String::new(),
+        };
+        let task = FileTask {
+            rel: "sub/new.bin".into(),
+            dest: dest.clone(),
+            size: 24,
+            chunks: vec![
+                PlannedChunk { chunk: chunk("a", &part_a, 0), url: "http://127.0.0.1:9/never".into(), candidates: vec![] },
+                PlannedChunk {
+                    chunk: chunk("b", &part_b, 16),
+                    url: "http://127.0.0.1:9/never".into(),
+                    candidates: vec![(dir.join("old.bin"), 4)],
+                },
+            ],
+        };
+        let ctl = JobCtl::standalone("Test", "update", 4);
+        let n = apply_tasks(&ctl, &[task], None).expect("applies without network");
+        assert_eq!(n, 1);
+        let mut expected = part_a.clone();
+        expected.extend_from_slice(&part_b);
+        assert_eq!(fs::read(&dest).unwrap(), expected);
+        assert!(!staging_path(&dest).exists());
+        assert_eq!(ctl.downloaded(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_reused_chunks_keep_total_bytes_stable_and_percent_consistent() {
+        let dir = std::env::temp_dir().join(format!("halcyon_sophon_progress_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cache_dir = dir.join("cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let part_a = b"AAAAAAAAAAAAAAAA".to_vec();
+        let part_b = b"BBBBBBBB".to_vec();
+        let part_c = b"CCCCCCCCCCCC".to_vec();
+
+        // part_b in an old local file.
+        fs::write(dir.join("old.bin"), &part_b).unwrap();
+        // part_c compressed in pre-download cache.
+        let part_c_zstd = zstd::stream::encode_all(&part_c[..], 3).unwrap();
+        fs::write(cache_dir.join("chunk_c"), &part_c_zstd).unwrap();
+
+        // part_a already in staging file (resume).
+        let dest = dir.join("sub/rebuilt.bin");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        let mut staged = part_a.clone();
+        staged.extend_from_slice(&[0u8; 20]);
+        fs::write(staging_path(&dest), &staged).unwrap();
+
+        let task = FileTask {
+            rel: "sub/rebuilt.bin".into(),
+            dest: dest.clone(),
+            size: 36,
+            chunks: vec![
+                PlannedChunk {
+                    chunk: SophonChunk {
+                        name: "chunk_a".into(),
+                        decompressed_md5: md5_hex(&part_a),
+                        offset: 0,
+                        compressed_size: 100,
+                        decompressed_size: part_a.len() as i64,
+                        unverified_hash64: 0,
+                        compressed_md5: String::new(),
+                    },
+                    url: "http://127.0.0.1:9/never".into(),
+                    candidates: vec![],
+                },
+                PlannedChunk {
+                    chunk: SophonChunk {
+                        name: "chunk_b".into(),
+                        decompressed_md5: md5_hex(&part_b),
+                        offset: 16,
+                        compressed_size: 200,
+                        decompressed_size: part_b.len() as i64,
+                        unverified_hash64: 0,
+                        compressed_md5: String::new(),
+                    },
+                    url: "http://127.0.0.1:9/never".into(),
+                    candidates: vec![(dir.join("old.bin"), 0)],
+                },
+                PlannedChunk {
+                    chunk: SophonChunk {
+                        name: "chunk_c".into(),
+                        decompressed_md5: md5_hex(&part_c),
+                        offset: 24,
+                        compressed_size: part_c_zstd.len() as i64,
+                        decompressed_size: part_c.len() as i64,
+                        unverified_hash64: 0,
+                        compressed_md5: md5_hex(&part_c_zstd),
+                    },
+                    url: "http://127.0.0.1:9/never".into(),
+                    candidates: vec![],
+                },
+            ],
+        };
+        let expected_total = 100 + 200 + part_c_zstd.len() as u64;
+        let ctl = JobCtl::standalone("ZenlessZoneZero", "update", 4);
+        let n = apply_tasks(&ctl, &[task], Some(&cache_dir)).expect("applies from local + cache");
+        assert_eq!(n, 1);
+        let snap = ctl.snapshot();
+        assert_eq!(snap.total_bytes, expected_total, "total_bytes must never shrink");
+        assert_eq!(snap.downloaded_bytes, expected_total, "reused chunks credit progress");
+        assert_eq!(snap.percent, 100.0);
+        assert_eq!(ctl.downloaded(), 0, "reused chunks must not count as network traffic");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Live check (network): decode the real HSR `zh-cn` manifest end to end.
+    /// Run with `cargo test game_updater -- --ignored`.
+    #[test]
+    #[ignore]
+    fn live_hsr_audio_manifest_decodes() {
+        let def = game_def("StarRail").unwrap();
+        let entry = fetch_branch_entry(Region::Global, def).unwrap();
+        let main = entry.main.unwrap();
+        let build = fetch_build(Region::Global, &main, None).unwrap();
+        let m = build.manifests.iter().find(|m| m.matching_field == "zh-cn").unwrap();
+        let ctl = JobCtl::standalone("StarRail", "verify", 4);
+        let proto = fetch_manifest(&ctl, m).unwrap();
+        assert!(proto.assets.len() > 100);
+        assert!(proto.assets.iter().all(|a| a.chunks.iter().all(|c| !c.compressed_md5.is_empty())));
+    }
+
+    /// Live, read-only dry run: plan the real installed-ZZZ → latest delta without applying.
+    /// Set `HALCYON_ZZZ_ROOT` to the install folder.
+    #[test]
+    #[ignore]
+    fn live_zzz_delta_plan_dry_run() {
+        let Ok(root) = std::env::var("HALCYON_ZZZ_ROOT") else { return };
+        let root = PathBuf::from(root);
+        let def = game_def("ZenlessZoneZero").unwrap();
+        let ini = read_ini(&root.join("config.ini"));
+        let installed = ini.get("game_version").cloned().unwrap();
+        let langs = detect_voice_packs(def, &root);
+        let entry = fetch_branch_entry(detect_region(&root, &ini), def).unwrap();
+        let main = entry.main.unwrap();
+        let ctl = JobCtl::standalone("ZenlessZoneZero", "update", 16);
+        let new_loaded = load_manifests(&ctl, &fetch_build(Region::Global, &main, None).unwrap(), &langs).unwrap();
+        let old_loaded = load_manifests(&ctl, &fetch_build(Region::Global, &main, Some(&installed)).unwrap(), &langs).unwrap();
+        let mut fields = select_fields(&new_loaded, &main.categories, &root, &langs);
+        fields.extend(select_fields(&old_loaded, &main.categories, &root, &langs));
+        let new_sel: Vec<&LoadedManifest> = new_loaded.iter().filter(|m| fields.contains(&m.meta.matching_field)).collect();
+        let old_sel: Vec<&LoadedManifest> = old_loaded.iter().filter(|m| fields.contains(&m.meta.matching_field)).collect();
+        let tasks = plan_tasks(&ctl, &root, &new_sel, Some(&old_sel), &HashCache::disabled()).unwrap();
+        let mut names: HashSet<&str> = HashSet::new();
+        let dupes = new_sel
+            .iter()
+            .flat_map(|m| m.proto.assets.iter())
+            .filter(|a| !names.insert(a.name.as_str()))
+            .count();
+        eprintln!("duplicate asset paths across selected categories: {dupes}");
+        let (old_index, _) = build_old_index(&root, &old_sel);
+        let mut reusable = 0u64;
+        let mut fresh = 0u64;
+        for t in &tasks {
+            for c in &t.chunks {
+                if old_index.contains_key(&c.chunk.decompressed_md5.to_ascii_lowercase()) {
+                    reusable += c.chunk.decompressed_size as u64;
+                } else {
+                    fresh += c.chunk.compressed_size as u64;
+                }
+            }
+        }
+        let full: u64 = new_sel.iter().flat_map(|m| m.proto.assets.iter()).map(|a| a.size as u64).sum();
+        eprintln!(
+            "{installed} -> {}: {} selected categories, {} files to patch; ~{} to download, {} reusable locally; full install {}",
+            main.tag,
+            fields.len(),
+            tasks.len(),
+            format_bytes(fresh),
+            format_bytes(reusable),
+            format_bytes(full)
+        );
+        assert!(tasks.len() < new_sel.iter().map(|m| m.proto.assets.len()).sum::<usize>());
+    }
+
+    /// Live end-to-end (network, temp dir only): repair three small real HSR files from the CDN
+    /// through the chunk pipeline, then verify them with the shared verifier.
+    #[test]
+    #[ignore]
+    fn live_repair_three_small_files_into_temp_dir() {
+        let def = game_def("StarRail").unwrap();
+        let entry = fetch_branch_entry(Region::Global, def).unwrap();
+        let main = entry.main.unwrap();
+        let build = fetch_build(Region::Global, &main, None).unwrap();
+        let ctl = JobCtl::standalone("StarRail", "repair", 8);
+        let loaded = load_manifests(&ctl, &build, &["zh-cn".to_string()]).unwrap();
+        let lm = loaded.into_iter().find(|m| m.meta.matching_field == "zh-cn").unwrap();
+        let mut small: Vec<&SophonAsset> = lm.proto.assets.iter().filter(|a| a.size > 0 && a.size < 64 * 1024).collect();
+        small.sort_by_key(|a| a.size);
+        let mut picked: Vec<String> = small.iter().rev().take(3).map(|a| a.name.clone()).collect();
+        assert_eq!(picked.len(), 3);
+        // Plus the smallest multi-chunk asset: proves chunk offsets (field 3) and assembly.
+        let multi = lm
+            .proto
+            .assets
+            .iter()
+            .filter(|a| a.chunks.len() >= 2)
+            .min_by_key(|a| a.size)
+            .expect("a multi-chunk asset");
+        assert!(multi.chunks.iter().any(|c| c.offset > 0));
+        eprintln!("multi-chunk asset: {} ({} bytes, {} chunks)", multi.name, multi.size, multi.chunks.len());
+        picked.push(multi.name.clone());
+        let dir = std::env::temp_dir().join(format!("halcyon_live_repair_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        repair_assets(&ctl, &dir, std::slice::from_ref(&lm), &picked).unwrap();
+        let files: Vec<ManifestFile> = lm
+            .proto
+            .assets
+            .iter()
+            .filter(|a| picked.contains(&a.name))
+            .map(|a| ManifestFile { path: a.name.clone(), size: a.size as u64, md5: a.md5.clone() })
+            .collect();
+        let issues = super::super::verifier::scan_files(&dir, &files, &ctl, &HashCache::disabled()).unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(ctl.downloaded() > 0);
+        eprintln!("repaired {picked:?}, downloaded {} bytes", ctl.downloaded());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_tasks_cancel_cleans_up_staging_files() {
+        let dir = std::env::temp_dir().join(format!("halcyon_sophon_cancel_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+
+        let dest = dir.join("sub/partial.bin");
+        let tmp = staging_path(&dest);
+        // Simulate an in-progress .halcyon_tmp file on disk before cancel.
+        fs::write(&tmp, vec![0xAAu8; 64]).unwrap();
+        assert!(tmp.exists());
+
+        let task = FileTask {
+            rel: "sub/partial.bin".into(),
+            dest: dest.clone(),
+            size: 64,
+            chunks: vec![PlannedChunk {
+                chunk: SophonChunk {
+                    name: "chunk_cancel".into(),
+                    decompressed_md5: md5_hex(&[0xBBu8; 64]),
+                    offset: 0,
+                    compressed_size: 32,
+                    decompressed_size: 64,
+                    unverified_hash64: 0,
+                    compressed_md5: String::new(),
+                },
+                url: "http://127.0.0.1:9/never".into(),
+                candidates: vec![],
+            }],
+        };
+        let ctl = JobCtl::standalone("StarRail", "update", 2);
+        ctl.cancel();
+        let err = apply_tasks(&ctl, &[task], None).expect_err("must fail with CANCELLED");
+        assert_eq!(err, CANCELLED);
+        assert!(!tmp.exists(), "cancel must delete .halcyon_tmp staging files");
+        assert!(!dest.exists(), "cancelled file must not be committed");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

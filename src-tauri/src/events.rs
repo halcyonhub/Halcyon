@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 use crate::game_tracker::GameRuntimeSnapshot;
+use crate::game_updater::{GameUpdaterJobState, VerifyReport};
 use crate::routines::{NodeStateEvent, PowerCountdownEvent, RoutineStateEvent};
 use crate::runner::{RunnerLogEvent, RunnerStateEvent};
 
@@ -35,6 +36,8 @@ pub enum CoreEvent {
     PowerCountdown(PowerCountdownEvent),
     GameRuntime(GameRuntimeSnapshot),
     ActivityProgress(ActivityProgressEvent),
+    GameUpdaterProgress(GameUpdaterJobState),
+    GameVerifyDone(VerifyReport),
 }
 
 impl CoreEvent {
@@ -48,6 +51,8 @@ impl CoreEvent {
             CoreEvent::PowerCountdown(_) => "routine:power_countdown",
             CoreEvent::GameRuntime(_) => "game:runtime",
             CoreEvent::ActivityProgress(_) => "activity:progress",
+            CoreEvent::GameUpdaterProgress(_) => "game_updater:progress",
+            CoreEvent::GameVerifyDone(_) => "game_updater:verify_done",
         }
     }
 
@@ -61,6 +66,8 @@ impl CoreEvent {
             CoreEvent::PowerCountdown(ev) => serde_json::to_string(ev),
             CoreEvent::GameRuntime(ev) => serde_json::to_string(ev),
             CoreEvent::ActivityProgress(ev) => serde_json::to_string(ev),
+            CoreEvent::GameUpdaterProgress(ev) => serde_json::to_string(ev),
+            CoreEvent::GameVerifyDone(ev) => serde_json::to_string(ev),
         }
     }
 
@@ -74,6 +81,8 @@ impl CoreEvent {
             CoreEvent::PowerCountdown(ev) => serde_json::to_value(ev),
             CoreEvent::GameRuntime(ev) => serde_json::to_value(ev),
             CoreEvent::ActivityProgress(ev) => serde_json::to_value(ev),
+            CoreEvent::GameUpdaterProgress(ev) => serde_json::to_value(ev),
+            CoreEvent::GameVerifyDone(ev) => serde_json::to_value(ev),
         }
     }
 }
@@ -196,6 +205,14 @@ impl EventSink {
 
     pub fn emit_activity_progress(&self, ev: ActivityProgressEvent) {
         self.emit(CoreEvent::ActivityProgress(ev));
+    }
+
+    pub fn emit_game_updater_progress(&self, ev: GameUpdaterJobState) {
+        self.emit(CoreEvent::GameUpdaterProgress(ev));
+    }
+
+    pub fn emit_game_verify_done(&self, ev: VerifyReport) {
+        self.emit(CoreEvent::GameVerifyDone(ev));
     }
 
     /// Number of registered subscribers (including any not yet pruned).

@@ -1,0 +1,2052 @@
+//! Built-in multi-game updater, Collapse-style verifier/repairer and pre-daily auto-updater.
+//!
+//! Providers:
+//! - `sophon`    — HoYoPlay Sophon chunk CDN (Genshin Impact, Star Rail, Zenless Zone Zero)
+//! - `kuro`      — Kuro Games public file CDN (Wuthering Waves)
+//! - `gryphline` — Gryphline / Hypergryph launcher API (Arknights: Endfield, check + full package)
+//! - `platform`  — Steam / official-launcher / emulator assisted titles
+//!
+//! All work runs on plain `std::thread` workers with blocking `ureq` I/O. Every job is
+//! registered in a global registry with cooperative cancel / pause flags, a shared token-bucket
+//! bandwidth limiter and a single throttled progress reporter thread (≥250 ms between frames so
+//! bounded SSE subscriber queues are never flooded).
+
+pub mod gryphline;
+pub mod kuro;
+pub mod platform;
+pub mod sophon;
+pub mod verifier;
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::events::{ActivityProgressEvent, CoreEvent, EventSink};
+use crate::runner::RunnerLogEvent;
+use crate::ui_state::UiStateStore;
+
+/* ===========================
+   PUBLIC TYPES
+=========================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct GameUpdateInfo {
+    pub game_id: String,
+    /// `"sophon" | "kuro" | "gryphline" | "steam" | "launcher" | "emulator"`
+    pub provider: String,
+    /// `"global" | "cn"`
+    pub region: String,
+    pub install_dir: Option<String>,
+    pub installed_version: Option<String>,
+    pub latest_version: Option<String>,
+    pub predownload_version: Option<String>,
+    pub update_available: bool,
+    pub predownload_available: bool,
+    pub download_bytes: u64,
+    pub unpacked_bytes: u64,
+    pub supports_native_update: bool,
+    pub supports_verify: bool,
+    pub supports_predownload: bool,
+    pub available_voice_packs: Vec<String>,
+    pub installed_voice_packs: Vec<String>,
+    pub status_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VerifyFileIssue {
+    pub path: String,
+    /// `"missing" | "size_mismatch" | "hash_mismatch"`
+    pub kind: String,
+    pub expected_size: u64,
+    pub actual_size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct VerifyReport {
+    pub game_id: String,
+    pub total_files: usize,
+    pub verified_files: usize,
+    pub missing_files: usize,
+    pub corrupted_files: usize,
+    pub repair_bytes: u64,
+    pub issues: Vec<VerifyFileIssue>,
+    pub repaired_files: usize,
+    pub duration_ms: u64,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct GameUpdaterJobState {
+    pub game_id: String,
+    /// `"update" | "predownload" | "install" | "verify" | "repair"`
+    pub action: String,
+    pub stage: String,
+    pub message: String,
+    pub percent: f64,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_bps: u64,
+    pub files_done: usize,
+    pub files_total: usize,
+    pub paused: bool,
+    pub running: bool,
+    pub error: Option<String>,
+}
+
+pub const CANCELLED: &str = "Cancelled by user";
+pub const DEFAULT_MAX_THREADS: usize = 16;
+
+pub fn game_display_name(game_id: &str) -> &'static str {
+    match game_id {
+        "GenshinImpact" => "Genshin Impact",
+        "StarRail" => "Honkai: Star Rail",
+        "ZenlessZoneZero" => "Zenless Zone Zero",
+        "WutheringWaves" => "Wuthering Waves",
+        "Endfield" => "Arknights: Endfield",
+        "Arknights" => "Arknights",
+        "Nikke" => "NIKKE",
+        "Morimens" => "Morimens",
+        "FateGrandOrder" => "Fate/Grand Order",
+        _ => "Game",
+    }
+}
+
+pub const ALL_GAMES: &[&str] = &[
+    "GenshinImpact",
+    "StarRail",
+    "ZenlessZoneZero",
+    "WutheringWaves",
+    "Endfield",
+    "Arknights",
+    "Nikke",
+    "Morimens",
+    "FateGrandOrder",
+];
+
+/* ===========================
+   SETTINGS (live from UiStateStore)
+=========================== */
+
+static UI_STATE: OnceLock<UiStateStore> = OnceLock::new();
+
+/// Register the shared `UiStateStore` so updater settings always reflect live preferences.
+pub fn register_ui_state(store: UiStateStore) {
+    let _ = UI_STATE.set(store);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpdaterSettings {
+    pub auto_update_before_dailies: bool,
+    pub max_threads: usize,
+    pub speed_limit_mbps: u32,
+}
+
+pub fn clamp_threads(raw: usize) -> usize {
+    if raw == 0 {
+        DEFAULT_MAX_THREADS
+    } else {
+        raw.clamp(4, 32)
+    }
+}
+
+pub fn current_settings() -> UpdaterSettings {
+    let prefs = match UI_STATE.get() {
+        Some(store) => store.get().prefs,
+        None => crate::ui_state::AppPreferences::default(),
+    };
+    UpdaterSettings {
+        auto_update_before_dailies: prefs.auto_update_games_before_dailies,
+        max_threads: clamp_threads(prefs.game_updater_max_threads as usize),
+        speed_limit_mbps: prefs.game_updater_speed_limit_mbps,
+    }
+}
+
+/* ===========================
+   TOKEN-BUCKET BANDWIDTH LIMITER
+=========================== */
+
+pub struct RateLimiter {
+    bytes_per_sec: AtomicU64,
+    state: Mutex<(f64, Instant)>,
+}
+
+impl RateLimiter {
+    pub fn new(speed_limit_mbps: u32) -> Self {
+        let limiter = Self {
+            bytes_per_sec: AtomicU64::new(0),
+            state: Mutex::new((0.0, Instant::now())),
+        };
+        limiter.set_limit_mbps(speed_limit_mbps);
+        limiter
+    }
+
+    /// `mbps` is megabits per second; 0 = unlimited.
+    pub fn set_limit_mbps(&self, mbps: u32) {
+        let bps = (mbps as u64) * 1_000_000 / 8;
+        self.bytes_per_sec.store(bps, Ordering::Relaxed);
+    }
+
+    pub fn limit_bytes_per_sec(&self) -> u64 {
+        self.bytes_per_sec.load(Ordering::Relaxed)
+    }
+
+    /// Debit `n` bytes and return how long the caller must wait before continuing.
+    pub fn debit(&self, n: u64) -> Duration {
+        let rate = self.bytes_per_sec.load(Ordering::Relaxed);
+        if rate == 0 {
+            return Duration::ZERO;
+        }
+        let rate_f = rate as f64;
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let elapsed = now.duration_since(guard.1).as_secs_f64();
+        // Refill, capping burst at one second worth of tokens.
+        guard.0 = (guard.0 + elapsed * rate_f).min(rate_f);
+        guard.1 = now;
+        guard.0 -= n as f64;
+        if guard.0 >= 0.0 {
+            Duration::ZERO
+        } else {
+            Duration::from_secs_f64((-guard.0) / rate_f)
+        }
+    }
+}
+
+/* ===========================
+   JOB CONTROL
+=========================== */
+
+fn atomic_saturating_sub(a: &AtomicU64, n: u64) {
+    let mut cur = a.load(Ordering::Relaxed);
+    loop {
+        let next = cur.saturating_sub(n);
+        match a.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return,
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
+pub struct JobCtl {
+    pub game_id: String,
+    pub action: String,
+    cancel: AtomicBool,
+    paused: AtomicBool,
+    running: AtomicBool,
+    pub limiter: RateLimiter,
+    pub threads: usize,
+    /// Actual network bytes received (drives `speed_bps` and final download summaries).
+    downloaded: AtomicU64,
+    /// Total bytes completed in the current transfer phase (network + locally reused/cached).
+    progress_bytes: AtomicU64,
+    total_bytes: AtomicU64,
+    work_done: AtomicU64,
+    work_total: AtomicU64,
+    files_done: AtomicUsize,
+    files_total: AtomicUsize,
+    speed_bps: AtomicU64,
+    stage: Mutex<(String, String)>,
+    error: Mutex<Option<String>>,
+    external_cancel: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl JobCtl {
+    pub fn new(game_id: &str, action: &str, settings: UpdaterSettings) -> Self {
+        Self {
+            game_id: game_id.to_string(),
+            action: action.to_string(),
+            cancel: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            running: AtomicBool::new(true),
+            limiter: RateLimiter::new(settings.speed_limit_mbps),
+            threads: clamp_threads(settings.max_threads),
+            downloaded: AtomicU64::new(0),
+            progress_bytes: AtomicU64::new(0),
+            total_bytes: AtomicU64::new(0),
+            work_done: AtomicU64::new(0),
+            work_total: AtomicU64::new(0),
+            files_done: AtomicUsize::new(0),
+            files_total: AtomicUsize::new(0),
+            speed_bps: AtomicU64::new(0),
+            stage: Mutex::new(("checking".to_string(), "Preparing…".to_string())),
+            error: Mutex::new(None),
+            external_cancel: Mutex::new(None),
+        }
+    }
+
+    /// Detached control block for tests and synchronous helpers.
+    pub fn standalone(game_id: &str, action: &str, threads: usize) -> Self {
+        Self::new(
+            game_id,
+            action,
+            UpdaterSettings {
+                auto_update_before_dailies: false,
+                max_threads: threads,
+                speed_limit_mbps: 0,
+            },
+        )
+    }
+
+    pub fn link_external_cancel(&self, flag: Arc<AtomicBool>) {
+        if let Ok(mut slot) = self.external_cancel.lock() {
+            *slot = Some(flag);
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        if self.cancel.load(Ordering::Relaxed) {
+            return true;
+        }
+        let external = self
+            .external_cancel
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|f| f.load(Ordering::Relaxed)))
+            .unwrap_or(false);
+        if external {
+            self.cancel.store(true, Ordering::Relaxed);
+        }
+        external
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.paused.store(false, Ordering::Relaxed);
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Relaxed)
+    }
+
+    /// Cooperative checkpoint: blocks while paused, errors with `CANCELLED` once cancelled.
+    pub fn checkpoint(&self) -> Result<(), String> {
+        loop {
+            if self.is_cancelled() {
+                return Err(CANCELLED.to_string());
+            }
+            if !self.is_paused() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+
+    /// Apply the bandwidth limit for `n` freshly received bytes.
+    pub fn throttle(&self, n: u64) -> Result<(), String> {
+        let mut wait = self.limiter.debit(n);
+        while !wait.is_zero() {
+            self.checkpoint()?;
+            let slice = wait.min(Duration::from_millis(100));
+            std::thread::sleep(slice);
+            wait = wait.saturating_sub(slice);
+        }
+        Ok(())
+    }
+
+    pub fn add_downloaded(&self, n: u64) {
+        self.downloaded.fetch_add(n, Ordering::Relaxed);
+        self.progress_bytes.fetch_add(n, Ordering::Relaxed);
+    }
+
+    pub fn sub_downloaded(&self, n: u64) {
+        atomic_saturating_sub(&self.downloaded, n);
+        atomic_saturating_sub(&self.progress_bytes, n);
+    }
+
+    /// Credit locally reused or cached bytes toward transfer progress without
+    /// counting them toward network `speed_bps` or `downloaded()`.
+    pub fn add_processed_bytes(&self, n: u64) {
+        self.progress_bytes.fetch_add(n, Ordering::Relaxed);
+    }
+
+    pub fn sub_processed_bytes(&self, n: u64) {
+        atomic_saturating_sub(&self.progress_bytes, n);
+    }
+
+    pub fn downloaded(&self) -> u64 {
+        self.downloaded.load(Ordering::Relaxed)
+    }
+
+    pub fn set_total_bytes(&self, n: u64) {
+        self.total_bytes.store(n, Ordering::Relaxed);
+        self.progress_bytes.store(0, Ordering::Relaxed);
+    }
+
+    pub fn add_total_bytes(&self, n: u64) {
+        self.total_bytes.fetch_add(n, Ordering::Relaxed);
+    }
+
+    pub fn sub_total_bytes(&self, n: u64) {
+        atomic_saturating_sub(&self.total_bytes, n);
+    }
+
+    pub fn set_work_total(&self, n: u64) {
+        self.work_total.store(n, Ordering::Relaxed);
+        self.work_done.store(0, Ordering::Relaxed);
+    }
+
+    pub fn add_work(&self, n: u64) {
+        self.work_done.fetch_add(n, Ordering::Relaxed);
+    }
+
+    pub fn set_files_total(&self, n: usize) {
+        self.files_total.store(n, Ordering::Relaxed);
+        self.files_done.store(0, Ordering::Relaxed);
+    }
+
+    pub fn file_done(&self) {
+        self.files_done.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn set_stage(&self, stage: &str, message: impl Into<String>) {
+        if let Ok(mut g) = self.stage.lock() {
+            *g = (stage.to_string(), message.into());
+        }
+    }
+
+    pub fn set_error(&self, err: Option<String>) {
+        if let Ok(mut g) = self.error.lock() {
+            *g = err;
+        }
+    }
+
+    fn finish(&self) {
+        self.running.store(false, Ordering::Relaxed);
+        self.paused.store(false, Ordering::Relaxed);
+        self.speed_bps.store(0, Ordering::Relaxed);
+    }
+
+    pub fn snapshot(&self) -> GameUpdaterJobState {
+        let (stage, message) = self
+            .stage
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let progress = self.progress_bytes.load(Ordering::Relaxed);
+        let total = self.total_bytes.load(Ordering::Relaxed);
+        let work_done = self.work_done.load(Ordering::Relaxed);
+        let work_total = self.work_total.load(Ordering::Relaxed);
+        let files_done = self.files_done.load(Ordering::Relaxed);
+        let files_total = self.files_total.load(Ordering::Relaxed);
+        let percent = if stage == "done" {
+            100.0
+        } else if work_total > 0 {
+            work_done as f64 * 100.0 / work_total as f64
+        } else if total > 0 {
+            progress as f64 * 100.0 / total as f64
+        } else if files_total > 0 {
+            files_done as f64 * 100.0 / files_total as f64
+        } else {
+            0.0
+        };
+        GameUpdaterJobState {
+            game_id: self.game_id.clone(),
+            action: self.action.clone(),
+            stage,
+            message,
+            percent: (percent.clamp(0.0, 100.0) * 10.0).round() / 10.0,
+            downloaded_bytes: progress,
+            total_bytes: total.max(progress),
+            speed_bps: self.speed_bps.load(Ordering::Relaxed),
+            files_done,
+            files_total,
+            paused: self.is_paused(),
+            running: self.is_running(),
+            error: self.error.lock().ok().and_then(|g| g.clone()),
+        }
+    }
+}
+
+/* ===========================
+   PROGRESS REPORTING
+=========================== */
+
+fn emit_progress(sink: &EventSink, state: &GameUpdaterJobState) {
+    sink.emit(CoreEvent::GameUpdaterProgress(state.clone()));
+    let title = match state.action.as_str() {
+        "verify" => format!("Verifying {}", game_display_name(&state.game_id)),
+        "repair" => format!("Repairing {}", game_display_name(&state.game_id)),
+        "predownload" => format!("Pre-downloading {}", game_display_name(&state.game_id)),
+        "install" => format!("Installing {}", game_display_name(&state.game_id)),
+        _ => format!("Updating {}", game_display_name(&state.game_id)),
+    };
+    sink.emit_activity_progress(ActivityProgressEvent {
+        key: format!("game_update:{}", state.game_id),
+        title,
+        stage: state.stage.clone(),
+        message: state.message.clone(),
+        percent: Some(state.percent.round().clamp(0.0, 100.0) as u8),
+        downloaded_bytes: state.downloaded_bytes,
+        total_bytes: if state.total_bytes > 0 {
+            Some(state.total_bytes)
+        } else {
+            None
+        },
+        speed_bps: state.speed_bps,
+    });
+}
+
+const REPORT_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Run `work` with a dedicated reporter thread emitting throttled progress frames.
+fn run_with_reporter<T>(
+    ctl: &Arc<JobCtl>,
+    sink: Option<&EventSink>,
+    work: impl FnOnce() -> T,
+) -> T {
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let done_ref = &done;
+        let ctl_ref = Arc::clone(ctl);
+        let sink_ref = sink.cloned();
+        scope.spawn(move || {
+            let mut last_bytes = ctl_ref.downloaded();
+            let mut last_t = Instant::now();
+            let mut smoothed = 0.0f64;
+            while !done_ref.load(Ordering::Acquire) {
+                std::thread::sleep(REPORT_INTERVAL);
+                let now = Instant::now();
+                let bytes = ctl_ref.downloaded();
+                let dt = now.duration_since(last_t).as_secs_f64().max(0.05);
+                let inst = bytes.saturating_sub(last_bytes) as f64 / dt;
+                smoothed = if smoothed <= 1.0 {
+                    inst
+                } else {
+                    smoothed * 0.7 + inst * 0.3
+                };
+                if ctl_ref.is_paused() {
+                    smoothed = 0.0;
+                }
+                ctl_ref
+                    .speed_bps
+                    .store(smoothed.round() as u64, Ordering::Relaxed);
+                last_bytes = bytes;
+                last_t = now;
+                if let Some(s) = sink_ref.as_ref() {
+                    emit_progress(s, &ctl_ref.snapshot());
+                }
+            }
+        });
+        let out = work();
+        done.store(true, Ordering::Release);
+        out
+    })
+}
+
+/* ===========================
+   JOB REGISTRY
+=========================== */
+
+fn jobs() -> &'static Mutex<HashMap<String, Arc<JobCtl>>> {
+    static JOBS: OnceLock<Mutex<HashMap<String, Arc<JobCtl>>>> = OnceLock::new();
+    JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn verify_reports() -> &'static Mutex<HashMap<String, VerifyReport>> {
+    static REPORTS: OnceLock<Mutex<HashMap<String, VerifyReport>>> = OnceLock::new();
+    REPORTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Reserve a job slot for `game_id`, failing if another job for the same game is running.
+fn reserve_job(game_id: &str, action: &str) -> Result<Arc<JobCtl>, String> {
+    let mut map = jobs().lock().map_err(|_| "Updater job registry poisoned")?;
+    if let Some(existing) = map.get(game_id) {
+        if existing.is_running() {
+            return Err(format!(
+                "A {} job is already running for {}",
+                existing.action,
+                game_display_name(game_id)
+            ));
+        }
+    }
+    let ctl = Arc::new(JobCtl::new(game_id, action, current_settings()));
+    map.insert(game_id.to_string(), Arc::clone(&ctl));
+    Ok(ctl)
+}
+
+fn finalize_job(ctl: &Arc<JobCtl>, sink: Option<&EventSink>, result: &Result<String, String>) {
+    match result {
+        Ok(msg) => {
+            ctl.set_error(None);
+            ctl.set_stage("done", msg.clone());
+        }
+        Err(e) if e == CANCELLED => {
+            ctl.set_error(Some(e.clone()));
+            ctl.set_stage("cancelled", "Cancelled — temporary download files cleaned up");
+        }
+        Err(e) => {
+            ctl.set_error(Some(e.clone()));
+            ctl.set_stage("error", e.clone());
+        }
+    }
+    ctl.finish();
+    if let Some(s) = sink {
+        emit_progress(s, &ctl.snapshot());
+    }
+}
+
+/// Run a registered job on the current thread (with progress reporting) and finalize it.
+fn run_job_inline(
+    ctl: &Arc<JobCtl>,
+    sink: Option<&EventSink>,
+    work: impl FnOnce(&Arc<JobCtl>) -> Result<String, String>,
+) -> Result<String, String> {
+    if let Some(s) = sink {
+        emit_progress(s, &ctl.snapshot());
+    }
+    let result = run_with_reporter(ctl, sink, || work(ctl));
+    finalize_job(ctl, sink, &result);
+    result
+}
+
+fn spawn_job(
+    game_id: &str,
+    action: &str,
+    sink: EventSink,
+    work: impl FnOnce(&Arc<JobCtl>) -> Result<String, String> + Send + 'static,
+) -> Result<GameUpdaterJobState, String> {
+    let ctl = reserve_job(game_id, action)?;
+    let ctl_thread = Arc::clone(&ctl);
+    std::thread::Builder::new()
+        .name(format!("halcyon-game-updater-{game_id}"))
+        .spawn(move || {
+            let _ = run_job_inline(&ctl_thread, Some(&sink), work);
+        })
+        .map_err(|e| {
+            ctl.finish();
+            format!("Failed to start updater thread: {e}")
+        })?;
+    Ok(ctl.snapshot())
+}
+
+fn find_job(game_id: &str) -> Option<Arc<JobCtl>> {
+    jobs().lock().ok().and_then(|m| m.get(game_id).cloned())
+}
+
+/* ===========================
+   PROVIDER DISPATCH
+=========================== */
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provider {
+    Sophon,
+    Kuro,
+    Gryphline,
+    Steam,
+    Launcher,
+    Emulator,
+}
+
+pub fn provider_for(game_id: &str) -> Option<Provider> {
+    match game_id {
+        "GenshinImpact" | "StarRail" | "ZenlessZoneZero" => Some(Provider::Sophon),
+        "WutheringWaves" => Some(Provider::Kuro),
+        "Endfield" => Some(Provider::Gryphline),
+        "Morimens" => Some(Provider::Steam),
+        "Arknights" | "Nikke" => Some(Provider::Launcher),
+        "FateGrandOrder" => Some(Provider::Emulator),
+        _ => None,
+    }
+}
+
+/// Configured game executable path from Halcyon's environment scan (Settings → Paths).
+pub fn configured_game_exe(game_id: &str) -> Option<PathBuf> {
+    let scan = crate::runner::scan_environment_sync();
+    scan.games
+        .into_iter()
+        .find(|g| g.id == game_id)
+        .map(|g| PathBuf::from(g.game_exe))
+        .filter(|p| !p.as_os_str().is_empty())
+}
+
+pub fn check_game_update_sync(game_id: &str) -> Result<GameUpdateInfo, String> {
+    check_game_update_with_exe(game_id, configured_game_exe(game_id))
+}
+
+fn check_game_update_with_exe(game_id: &str, exe: Option<PathBuf>) -> Result<GameUpdateInfo, String> {
+    let provider = provider_for(game_id).ok_or_else(|| format!("Unsupported game: {game_id}"))?;
+    match provider {
+        Provider::Sophon => sophon::check(game_id, exe.as_deref()),
+        Provider::Kuro => kuro::check(game_id, exe.as_deref()),
+        Provider::Gryphline => gryphline::check(game_id, exe.as_deref()),
+        Provider::Steam | Provider::Launcher | Provider::Emulator => {
+            Ok(platform::check(game_id, exe.as_deref()))
+        }
+    }
+}
+
+pub fn check_all_game_updates_sync() -> Vec<GameUpdateInfo> {
+    let scan = crate::runner::scan_environment_sync();
+    let handles: Vec<_> = ALL_GAMES
+        .iter()
+        .map(|id| {
+            let id = id.to_string();
+            let exe = scan
+                .games
+                .iter()
+                .find(|g| g.id == id)
+                .map(|g| PathBuf::from(&g.game_exe))
+                .filter(|p| !p.as_os_str().is_empty());
+            std::thread::spawn(move || {
+                check_game_update_with_exe(&id, exe).unwrap_or_else(|e| GameUpdateInfo {
+                    game_id: id.clone(),
+                    provider: provider_name(provider_for(&id)).to_string(),
+                    region: "global".to_string(),
+                    status_note: Some(e),
+                    ..Default::default()
+                })
+            })
+        })
+        .collect();
+    handles.into_iter().filter_map(|h| h.join().ok()).collect()
+}
+
+pub fn provider_name(p: Option<Provider>) -> &'static str {
+    match p {
+        Some(Provider::Sophon) => "sophon",
+        Some(Provider::Kuro) => "kuro",
+        Some(Provider::Gryphline) => "gryphline",
+        Some(Provider::Steam) => "steam",
+        Some(Provider::Launcher) => "launcher",
+        Some(Provider::Emulator) => "emulator",
+        None => "launcher",
+    }
+}
+
+fn normalize_mode(mode: &str) -> Result<&'static str, String> {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "" | "update" => Ok("update"),
+        "predownload" | "pre_download" | "pre-download" => Ok("predownload"),
+        "install" => Ok("install"),
+        other => Err(format!("Unknown update mode: {other}")),
+    }
+}
+
+/// Execute an update/predownload/install job body for `game_id` (blocking).
+fn run_update_body(
+    ctl: &Arc<JobCtl>,
+    game_id: &str,
+    mode: &str,
+    voice_packs: Option<Vec<String>>,
+) -> Result<String, String> {
+    let exe = configured_game_exe(game_id);
+    match provider_for(game_id) {
+        Some(Provider::Sophon) => sophon::run_update(ctl, game_id, exe.as_deref(), mode, voice_packs),
+        Some(Provider::Kuro) => kuro::run_update(ctl, game_id, exe.as_deref(), mode),
+        Some(Provider::Gryphline) => gryphline::run_update(ctl, game_id, exe.as_deref(), mode),
+        Some(_) => Err(format!(
+            "{} is updated through its official platform — use open_game_platform_updater",
+            game_display_name(game_id)
+        )),
+        None => Err(format!("Unsupported game: {game_id}")),
+    }
+}
+
+pub fn start_game_update_sync(
+    sink: EventSink,
+    game_id: String,
+    mode: String,
+    voice_packs: Option<Vec<String>>,
+) -> Result<GameUpdaterJobState, String> {
+    let mode = normalize_mode(&mode)?;
+    match provider_for(&game_id) {
+        Some(Provider::Sophon) | Some(Provider::Kuro) | Some(Provider::Gryphline) => {}
+        Some(_) => {
+            return Err(format!(
+                "{} is updated through its official platform — use open_game_platform_updater",
+                game_display_name(&game_id)
+            ));
+        }
+        None => return Err(format!("Unsupported game: {game_id}")),
+    }
+    let gid = game_id.clone();
+    spawn_job(&game_id, mode, sink, move |ctl| {
+        run_update_body(ctl, &gid, mode, voice_packs)
+    })
+}
+
+pub fn verify_game_files_sync(
+    sink: EventSink,
+    game_id: String,
+    repair: bool,
+    voice_packs: Option<Vec<String>>,
+) -> Result<GameUpdaterJobState, String> {
+    match provider_for(&game_id) {
+        Some(Provider::Sophon) | Some(Provider::Kuro) => {}
+        Some(Provider::Gryphline) => {
+            return Err(
+                "Arknights: Endfield file verification is not available natively yet: the GRYPHLINK file manifest is encrypted. Use the GRYPHLINK launcher's repair."
+                    .to_string(),
+            );
+        }
+        Some(_) => {
+            return Err(format!(
+                "{} is verified through its official platform — use open_game_platform_updater",
+                game_display_name(&game_id)
+            ));
+        }
+        None => return Err(format!("Unsupported game: {game_id}")),
+    }
+    let action = if repair { "repair" } else { "verify" };
+    let gid = game_id.clone();
+    let sink_done = sink.clone();
+    spawn_job(&game_id, action, sink, move |ctl| {
+        let started = Instant::now();
+        let outcome = verifier::run_verify(ctl, &gid, repair, voice_packs);
+        let mut report = match outcome {
+            Ok(r) => r,
+            Err(e) if e == CANCELLED => VerifyReport {
+                game_id: gid.clone(),
+                cancelled: true,
+                ..Default::default()
+            },
+            Err(e) => return Err(e),
+        };
+        report.duration_ms = started.elapsed().as_millis() as u64;
+        if let Ok(mut map) = verify_reports().lock() {
+            map.insert(gid.clone(), report.clone());
+        }
+        sink_done.emit(CoreEvent::GameVerifyDone(report.clone()));
+        if report.cancelled {
+            return Err(CANCELLED.to_string());
+        }
+        Ok(verifier::summarize(&report, repair))
+    })
+}
+
+pub fn get_game_verify_report_sync(game_id: &str) -> Option<VerifyReport> {
+    verify_reports().lock().ok().and_then(|m| m.get(game_id).cloned())
+}
+
+pub fn pause_game_update_sync(game_id: &str) -> Result<GameUpdaterJobState, String> {
+    let ctl = find_job(game_id).ok_or_else(|| format!("No updater job for {game_id}"))?;
+    if ctl.is_running() {
+        ctl.set_paused(true);
+    }
+    Ok(ctl.snapshot())
+}
+
+pub fn resume_game_update_sync(game_id: &str) -> Result<GameUpdaterJobState, String> {
+    let ctl = find_job(game_id).ok_or_else(|| format!("No updater job for {game_id}"))?;
+    ctl.set_paused(false);
+    Ok(ctl.snapshot())
+}
+
+pub fn cancel_game_update_sync(game_id: &str) -> Result<GameUpdaterJobState, String> {
+    let ctl = find_job(game_id).ok_or_else(|| format!("No updater job for {game_id}"))?;
+    if ctl.is_running() {
+        ctl.cancel();
+    }
+    Ok(ctl.snapshot())
+}
+
+pub fn get_game_updater_jobs_sync() -> Vec<GameUpdaterJobState> {
+    let mut out: Vec<GameUpdaterJobState> = jobs()
+        .lock()
+        .map(|m| m.values().map(|c| c.snapshot()).collect())
+        .unwrap_or_default();
+    out.sort_by(|a, b| a.game_id.cmp(&b.game_id));
+    out
+}
+
+pub fn open_game_platform_updater_sync(game_id: &str, action: &str) -> Result<String, String> {
+    platform::open_platform_updater(game_id, action, configured_game_exe(game_id).as_deref())
+}
+
+/* ===========================
+   PRE-DAILY AUTO-UPDATE
+=========================== */
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreDailyOutcome {
+    UpToDate(String),
+    Updated(String),
+    Skipped(String),
+}
+
+impl PreDailyOutcome {
+    pub fn message(&self) -> &str {
+        match self {
+            PreDailyOutcome::UpToDate(m)
+            | PreDailyOutcome::Updated(m)
+            | PreDailyOutcome::Skipped(m) => m,
+        }
+    }
+}
+
+/// Resolve the effective pre-daily auto-update flag from a routine node override
+/// (`"always" | "never" | "inherit"` or boolean) and the global preference.
+pub fn resolve_auto_update_flag(node_override: Option<&serde_json::Value>, global: bool) -> bool {
+    match node_override {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "always" | "on" | "true" | "yes" => true,
+            "never" | "off" | "false" | "no" => false,
+            _ => global,
+        },
+        _ => global,
+    }
+}
+
+fn log_line(sink: &EventSink, game_id: &str, line: impl Into<String>, stream: &str) {
+    sink.emit_runner_log(RunnerLogEvent {
+        line: line.into(),
+        stream: stream.to_string(),
+        game: game_id.to_string(),
+    });
+}
+
+/// Check the live version of `game_id` and, when an update is available and the game supports
+/// native updates, download & apply it before a daily bot run.
+///
+/// Returns `Ok(Skipped)` for anything non-fatal (no network, unknown install version, platform
+/// titles). Returns `Err` only when an update actually started and then failed or was cancelled,
+/// so callers do not launch a bot against a half-patched install.
+pub fn auto_update_before_daily_sync(
+    game_id: &str,
+    cancel_flag: &Arc<AtomicBool>,
+    sink: &EventSink,
+) -> Result<PreDailyOutcome, String> {
+    let name = game_display_name(game_id);
+    if !matches!(provider_for(game_id), Some(Provider::Sophon) | Some(Provider::Kuro)) {
+        return Ok(PreDailyOutcome::Skipped(format!(
+            "{name}: native pre-daily update not supported (platform-managed)"
+        )));
+    }
+    log_line(sink, game_id, format!("[Updater] Checking {name} for game updates…"), "stdout");
+    let info = match check_game_update_sync(game_id) {
+        Ok(i) => i,
+        Err(e) => {
+            let msg = format!("[Updater] {name} update check failed ({e}); continuing with dailies");
+            log_line(sink, game_id, &msg, "stderr");
+            return Ok(PreDailyOutcome::Skipped(msg));
+        }
+    };
+    if info.installed_version.is_none() {
+        let msg = format!(
+            "[Updater] {name}: installed version unknown — skipping auto-update{}",
+            info.status_note
+                .as_deref()
+                .map(|n| format!(" ({n})"))
+                .unwrap_or_default()
+        );
+        log_line(sink, game_id, &msg, "stdout");
+        return Ok(PreDailyOutcome::Skipped(msg));
+    }
+    if !info.update_available {
+        let msg = format!(
+            "[Updater] {name} is up to date ({})",
+            info.installed_version.clone().unwrap_or_default()
+        );
+        log_line(sink, game_id, &msg, "stdout");
+        return Ok(PreDailyOutcome::UpToDate(msg));
+    }
+    if !info.supports_native_update {
+        let msg = format!("[Updater] {name} has an update but native updates are unavailable; continuing");
+        log_line(sink, game_id, &msg, "stderr");
+        return Ok(PreDailyOutcome::Skipped(msg));
+    }
+    if cancel_flag.load(Ordering::SeqCst) {
+        return Err(CANCELLED.to_string());
+    }
+
+    log_line(
+        sink,
+        game_id,
+        format!(
+            "[Updater] Updating {name} {} → {}",
+            info.installed_version.clone().unwrap_or_default(),
+            info.latest_version.clone().unwrap_or_default()
+        ),
+        "stdout",
+    );
+    let ctl = reserve_job(game_id, "update")?;
+    ctl.link_external_cancel(Arc::clone(cancel_flag));
+    let result = run_job_inline(&ctl, Some(sink), |ctl| run_update_body(ctl, game_id, "update", None));
+    match result {
+        Ok(msg) => {
+            let line = format!("[Updater] {name}: {msg}");
+            log_line(sink, game_id, &line, "stdout");
+            Ok(PreDailyOutcome::Updated(line))
+        }
+        Err(e) => {
+            log_line(sink, game_id, format!("[Updater] {name} update failed: {e}"), "stderr");
+            Err(e)
+        }
+    }
+}
+
+/// Games to update natively before a daily run of `game` (`"All"` → enabled Sophon titles).
+/// Wuthering Waves is never part of automated dailies, so only Sophon games qualify for `All`.
+pub fn pre_daily_targets(game: &str) -> Vec<String> {
+    let natively = |g: &str| matches!(provider_for(g), Some(Provider::Sophon) | Some(Provider::Kuro));
+    if game.eq_ignore_ascii_case("all") {
+        let enabled: Option<Vec<String>> = UI_STATE.get().map(|s| s.get().enabled_games);
+        ["GenshinImpact", "StarRail", "ZenlessZoneZero"]
+            .iter()
+            .filter(|g| enabled.as_ref().map(|e| e.iter().any(|x| x == *g)).unwrap_or(true))
+            .map(|g| g.to_string())
+            .collect()
+    } else if natively(game) {
+        vec![game.to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Headless CLI entry (`--update-game <GameId|All>`): updates synchronously, printing progress.
+pub fn run_cli_update(target: &str) -> i32 {
+    let sink = EventSink::new();
+    let rx = sink.subscribe();
+    let done = Arc::new(AtomicBool::new(false));
+    let done_printer = Arc::clone(&done);
+    let printer = std::thread::spawn(move || {
+        let mut last = Instant::now() - Duration::from_secs(5);
+        loop {
+            let ev = match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(ev) => ev,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if done_printer.load(Ordering::Acquire) {
+                        break;
+                    }
+                    continue;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            match ev {
+                CoreEvent::RunnerLog(log) => println!("{}", log.line),
+                CoreEvent::GameUpdaterProgress(st) => {
+                    if last.elapsed() >= Duration::from_secs(2) || !st.running {
+                        last = Instant::now();
+                        println!(
+                            "[{}] {} {:.1}% — {} ({} / {} bytes)",
+                            st.game_id, st.stage, st.percent, st.message, st.downloaded_bytes, st.total_bytes
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+    let targets: Vec<String> = if target.eq_ignore_ascii_case("all") {
+        ALL_GAMES
+            .iter()
+            .filter(|g| matches!(provider_for(g), Some(Provider::Sophon) | Some(Provider::Kuro)))
+            .map(|g| g.to_string())
+            .collect()
+    } else {
+        vec![target.to_string()]
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut code = 0;
+    for game in targets {
+        if provider_for(&game).is_none() {
+            eprintln!("Unsupported game: {game}");
+            code = 2;
+            continue;
+        }
+        match auto_update_before_daily_sync(&game, &cancel, &sink) {
+            Ok(outcome) => println!("{}", outcome.message()),
+            Err(e) => {
+                eprintln!("[{game}] update failed: {e}");
+                code = 1;
+            }
+        }
+    }
+    done.store(true, Ordering::Release);
+    drop(sink);
+    let _ = printer.join();
+    code
+}
+
+/* ===========================
+   SHARED HTTP
+=========================== */
+
+pub fn http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        let config = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .input_buffer_size(256 * 1024)
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_recv_response(Some(Duration::from_secs(30)))
+            .timeout_per_read(Some(Duration::from_secs(45)))
+            .timeout_global(None)
+            .max_idle_connections(96)
+            .max_idle_connections_per_host(48)
+            .max_idle_age(Duration::from_secs(60))
+            .user_agent("Halcyon-GameUpdater/1.0")
+            .build();
+        ureq::Agent::new_with_config(config)
+    })
+}
+
+/// Small API GET returning the body (no throttling / progress).
+pub fn api_get_text(url: &str) -> Result<String, String> {
+    let resp = crate::http_client::get(url, &[("Accept", "application/json")], 20)?;
+    if !resp.is_success() {
+        return Err(format!("HTTP {} from {}", resp.status, redact_url(url)));
+    }
+    Ok(resp.text_lossy())
+}
+
+fn redact_url(url: &str) -> String {
+    url.split('?').next().unwrap_or(url).to_string()
+}
+
+/// Download `url` (optionally a byte range, inclusive) into a reusable `out` buffer using
+/// caller-owned `read_buf`, with throttling, progress accounting and up to 4 retries.
+pub fn fetch_bytes_into(
+    ctl: &JobCtl,
+    url: &str,
+    range: Option<(u64, u64)>,
+    expected_len: Option<u64>,
+    read_buf: &mut [u8],
+    out: &mut Vec<u8>,
+) -> Result<(), String> {
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        ctl.checkpoint()?;
+        let mut counted = 0u64;
+        out.clear();
+        let res = (|| -> Result<(), (bool, String)> {
+            let mut req = http_agent().get(url).header("Accept-Encoding", "identity");
+            if let Some((a, b)) = range {
+                req = req.header("Range", &format!("bytes={a}-{b}"));
+            }
+            let mut resp = req
+                .call()
+                .map_err(|e| (true, format!("request failed: {e}")))?;
+            let status = resp.status().as_u16();
+            if !(200..300).contains(&status) {
+                return Err((
+                    status == 408 || status == 429 || status >= 500,
+                    format!("HTTP {status}"),
+                ));
+            }
+            if range.is_some() && status != 206 {
+                return Err((false, "server ignored Range request".to_string()));
+            }
+            let target_cap = expected_len.unwrap_or(1024 * 1024).min(256 * 1024 * 1024) as usize;
+            if out.capacity() < target_cap {
+                out.reserve(target_cap - out.len());
+            }
+            let mut reader = resp.body_mut().as_reader();
+            loop {
+                if ctl.is_cancelled() {
+                    return Err((false, CANCELLED.to_string()));
+                }
+                let n = reader
+                    .read(read_buf)
+                    .map_err(|e| (true, format!("read error: {e}")))?;
+                if n == 0 {
+                    break;
+                }
+                out.extend_from_slice(&read_buf[..n]);
+                counted += n as u64;
+                ctl.add_downloaded(n as u64);
+                ctl.throttle(n as u64).map_err(|e| (false, e))?;
+                if let Some(limit) = expected_len {
+                    if out.len() as u64 > limit {
+                        return Err((true, "response larger than expected".to_string()));
+                    }
+                }
+            }
+            if let Some(limit) = expected_len {
+                if out.len() as u64 != limit {
+                    return Err((true, format!("truncated response ({} / {limit} bytes)", out.len())));
+                }
+            }
+            Ok(())
+        })();
+        match res {
+            Ok(()) => return Ok(()),
+            Err((retryable, msg)) => {
+                ctl.sub_downloaded(counted);
+                if msg == CANCELLED || ctl.is_cancelled() {
+                    return Err(CANCELLED.to_string());
+                }
+                if retryable && attempt < 5 {
+                    std::thread::sleep(Duration::from_millis(400 * u64::from(attempt)));
+                    continue;
+                }
+                return Err(format!("{} ({msg})", redact_url(url)));
+            }
+        }
+    }
+}
+
+/// Download `url` (optionally a byte range, inclusive) into memory with throttling, progress
+/// accounting and up to 4 retries. `expected_len` bounds the read.
+pub fn fetch_bytes(
+    ctl: &JobCtl,
+    url: &str,
+    range: Option<(u64, u64)>,
+    expected_len: Option<u64>,
+) -> Result<Vec<u8>, String> {
+    let mut read_buf = vec![0u8; 128 * 1024];
+    let mut out = Vec::new();
+    fetch_bytes_into(ctl, url, range, expected_len, &mut read_buf, &mut out)?;
+    Ok(out)
+}
+
+/// Stream bytes `[start, end]` (inclusive) of `url` straight into `file` at the same offsets,
+/// reusing caller-owned `buf` across chunks and retries.
+pub fn stream_range_to_file_with_buf(
+    ctl: &JobCtl,
+    url: &str,
+    file: &File,
+    start: u64,
+    end: u64,
+    buf: &mut [u8],
+) -> Result<(), String> {
+    let mut offset = start;
+    let mut attempt = 0u32;
+    while offset <= end {
+        attempt += 1;
+        ctl.checkpoint()?;
+        let res = (|| -> Result<(), (bool, String)> {
+            let req = http_agent()
+                .get(url)
+                .header("Accept-Encoding", "identity")
+                .header("Range", &format!("bytes={offset}-{end}"));
+            let mut resp = req.call().map_err(|e| (true, format!("request failed: {e}")))?;
+            let status = resp.status().as_u16();
+            if status == 200 && offset != 0 {
+                return Err((false, "server ignored Range request".to_string()));
+            }
+            if !(200..300).contains(&status) {
+                return Err((status == 408 || status == 429 || status >= 500, format!("HTTP {status}")));
+            }
+            let mut reader = resp.body_mut().as_reader();
+            while offset <= end {
+                if ctl.is_cancelled() {
+                    return Err((false, CANCELLED.to_string()));
+                }
+                let want = ((end - offset + 1) as usize).min(buf.len());
+                let n = reader
+                    .read(&mut buf[..want])
+                    .map_err(|e| (true, format!("read error: {e}")))?;
+                if n == 0 {
+                    return Err((true, "connection closed early".to_string()));
+                }
+                write_all_at(file, &buf[..n], offset).map_err(|e| (false, format!("disk write: {e}")))?;
+                offset += n as u64;
+                ctl.add_downloaded(n as u64);
+                ctl.add_work(n as u64);
+                ctl.throttle(n as u64).map_err(|e| (false, e))?;
+            }
+            Ok(())
+        })();
+        match res {
+            Ok(()) => return Ok(()),
+            Err((retryable, msg)) => {
+                if msg == CANCELLED || ctl.is_cancelled() {
+                    return Err(CANCELLED.to_string());
+                }
+                if retryable && attempt < 6 {
+                    std::thread::sleep(Duration::from_millis(500 * u64::from(attempt)));
+                    continue;
+                }
+                return Err(format!("{} ({msg})", redact_url(url)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Stream bytes `[start, end]` (inclusive) of `url` straight into `file` at the same offsets,
+/// resuming from the last written byte on transient errors. Counts downloaded bytes and work.
+pub fn stream_range_to_file(
+    ctl: &JobCtl,
+    url: &str,
+    file: &File,
+    start: u64,
+    end: u64,
+) -> Result<(), String> {
+    let mut buf = vec![0u8; 256 * 1024];
+    stream_range_to_file_with_buf(ctl, url, file, start, end, &mut buf)
+}
+
+/// Percent-encode each path segment of a CDN-relative path (spaces → `%20`, `/` kept).
+pub fn encode_path(rel: &str) -> String {
+    let mut out = String::with_capacity(rel.len() + 8);
+    for b in rel.replace('\\', "/").bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/* ===========================
+   PARALLEL WORK POOL
+=========================== */
+
+/// Run `f` over `items` on up to `threads` workers, giving each worker thread its own
+/// reusable scratch state constructed once by `init` and automatically dropped when the
+/// pool finishes. Stops early on the first error (returned) or on cancellation.
+pub fn parallel_for_with_state<T: Sync, S>(
+    items: &[T],
+    threads: usize,
+    ctl: &JobCtl,
+    init: impl Fn() -> S + Sync,
+    f: impl Fn(&mut S, &T) -> Result<(), String> + Sync,
+) -> Result<(), String> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let next = AtomicUsize::new(0);
+    let abort = AtomicBool::new(false);
+    let first_err: Mutex<Option<String>> = Mutex::new(None);
+    let workers = threads.clamp(1, 64).min(items.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                let mut state = init();
+                loop {
+                    if abort.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if let Err(e) = ctl.checkpoint() {
+                        abort.store(true, Ordering::Relaxed);
+                        let mut slot = first_err.lock().unwrap_or_else(|p| p.into_inner());
+                        if slot.is_none() {
+                            *slot = Some(e);
+                        }
+                        return;
+                    }
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    if idx >= items.len() {
+                        return;
+                    }
+                    if let Err(e) = f(&mut state, &items[idx]) {
+                        abort.store(true, Ordering::Relaxed);
+                        let mut slot = first_err.lock().unwrap_or_else(|p| p.into_inner());
+                        if slot.is_none() || e == CANCELLED {
+                            *slot = Some(e);
+                        }
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    match first_err.into_inner().unwrap_or_else(|p| p.into_inner()) {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// Run `f` over `items` on up to `threads` workers. Stops early on the first error (returned)
+/// or on cancellation.
+pub fn parallel_for<T: Sync>(
+    items: &[T],
+    threads: usize,
+    ctl: &JobCtl,
+    f: impl Fn(&T) -> Result<(), String> + Sync,
+) -> Result<(), String> {
+    parallel_for_with_state(items, threads, ctl, || (), |_, item| f(item))
+}
+
+/* ===========================
+   FILE HELPERS
+=========================== */
+
+/// Join a manifest-relative path onto `root`, rejecting traversal (`..`), absolute paths,
+/// drive prefixes and empty paths.
+pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let trimmed = rel.trim();
+    if trimmed.is_empty() {
+        return Err("Empty manifest path".to_string());
+    }
+    let normalized = trimmed.replace('\\', "/");
+    if normalized.starts_with('/') || normalized.contains(':') {
+        return Err(format!("Rejected unsafe manifest path: {rel}"));
+    }
+    let mut out = root.to_path_buf();
+    for comp in Path::new(&normalized).components() {
+        match comp {
+            Component::Normal(part) => out.push(part),
+            Component::CurDir => {}
+            _ => return Err(format!("Rejected unsafe manifest path: {rel}")),
+        }
+    }
+    if out == root {
+        return Err(format!("Rejected unsafe manifest path: {rel}"));
+    }
+    Ok(out)
+}
+
+pub fn md5_hex(bytes: &[u8]) -> String {
+    format!("{:x}", md5::compute(bytes))
+}
+
+/// Streaming MD5 of a file reusing caller-provided `buf`, honoring pause/cancel and reporting work.
+pub fn md5_file_with_buf(path: &Path, ctl: Option<&JobCtl>, buf: &mut [u8]) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let mut ctx = md5::Context::new();
+    loop {
+        if let Some(c) = ctl {
+            c.checkpoint()?;
+        }
+        let n = file
+            .read(buf)
+            .map_err(|e| format!("read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        ctx.consume(&buf[..n]);
+        if let Some(c) = ctl {
+            c.add_work(n as u64);
+        }
+    }
+    Ok(format!("{:x}", ctx.compute()))
+}
+
+/// Streaming MD5 of a file with a 1 MiB buffer, honoring pause/cancel and reporting work.
+pub fn md5_file(path: &Path, ctl: Option<&JobCtl>) -> Result<String, String> {
+    let mut buf = vec![0u8; 1024 * 1024];
+    md5_file_with_buf(path, ctl, &mut buf)
+}
+
+/// Read `len` bytes at `offset` into reusable `buf` and return their MD5 hex digest.
+pub fn md5_range_into(file: &File, offset: u64, len: u64, buf: &mut Vec<u8>) -> io::Result<String> {
+    buf.clear();
+    buf.resize(len as usize, 0);
+    read_exact_at(file, buf, offset)?;
+    Ok(md5_hex(buf))
+}
+
+/// MD5 of `len` bytes at `offset` within an open file (positional read, no seek state).
+pub fn md5_range(file: &File, offset: u64, len: u64) -> io::Result<(String, Vec<u8>)> {
+    let mut buf = Vec::new();
+    let h = md5_range_into(file, offset, len, &mut buf)?;
+    Ok((h, buf))
+}
+
+/// Streaming MD5 of `len` bytes at `offset` reusing caller-provided `buf`.
+pub fn md5_range_streaming_with_buf(
+    file: &File,
+    offset: u64,
+    len: u64,
+    buf: &mut [u8],
+) -> io::Result<String> {
+    let mut ctx = md5::Context::new();
+    let mut pos = offset;
+    let end = offset + len;
+    while pos < end {
+        let n = ((end - pos) as usize).min(buf.len());
+        read_exact_at(file, &mut buf[..n], pos)?;
+        ctx.consume(&buf[..n]);
+        pos += n as u64;
+    }
+    Ok(format!("{:x}", ctx.compute()))
+}
+
+/// Streaming MD5 of `len` bytes at `offset` (1 MiB buffer, never buffers the whole range).
+pub fn md5_range_streaming(file: &File, offset: u64, len: u64) -> io::Result<String> {
+    let mut buf = vec![0u8; (1024 * 1024).min(len.max(1) as usize)];
+    md5_range_streaming_with_buf(file, offset, len, &mut buf)
+}
+
+#[cfg(windows)]
+pub fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        let n = file.seek_read(buf, offset)?;
+        if n == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short read"));
+        }
+        buf = &mut buf[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.read_exact_at(buf, offset)
+}
+
+#[cfg(windows)]
+pub fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        let n = file.seek_write(buf, offset)?;
+        if n == 0 {
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "short write"));
+        }
+        buf = &buf[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn write_all_at(file: &File, buf: &[u8], offset: u64) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.write_all_at(buf, offset)
+}
+
+/// Staging path for an in-progress file (`<name>.halcyon_tmp`), kept across pause/resume
+/// and removed on explicit cancellation.
+pub fn staging_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".halcyon_tmp");
+    path.with_file_name(name)
+}
+
+/// Remove a temporary/partial file if it exists, retrying briefly on Windows
+/// in case antivirus or the OS is still releasing a just-closed handle.
+pub fn remove_file_if_exists(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    for attempt in 0..4 {
+        match fs::remove_file(path) {
+            Ok(()) => return,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+            Err(_) => {
+                if attempt < 3 {
+                    std::thread::sleep(Duration::from_millis(30 * (attempt + 1)));
+                }
+            }
+        }
+    }
+}
+
+/// Remove a temporary/staging directory tree if it exists, retrying briefly on Windows
+/// after worker file handles have been closed.
+pub fn remove_dir_all_if_exists(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    for attempt in 0..4 {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+            Err(_) => {
+                if attempt < 3 {
+                    std::thread::sleep(Duration::from_millis(40 * (attempt + 1)));
+                }
+            }
+        }
+    }
+}
+
+/// Atomically replace `dest` with `staged` (same directory rename).
+pub fn commit_staged(staged: &Path, dest: &Path) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    // Clear a read-only bit left by some launchers so the rename can replace the file.
+    if let Ok(meta) = fs::metadata(dest) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(dest, perms);
+        }
+    }
+    fs::rename(staged, dest).map_err(|e| format!("replace {}: {e}", dest.display()))
+}
+
+/* ===========================
+   HASH CACHE (cross-session fast skip)
+=========================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct HashCacheEntry {
+    size: u64,
+    mtime: u64,
+    md5: String,
+}
+
+/// Per-install cache of verified file hashes keyed by relative path, invalidated by size or
+/// mtime change. Lets repeat verifies/updates skip re-hashing untouched files.
+pub struct HashCache {
+    path: PathBuf,
+    entries: Mutex<HashMap<String, HashCacheEntry>>,
+    dirty: AtomicBool,
+}
+
+fn mtime_of(meta: &fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+impl HashCache {
+    pub fn open(install_dir: &Path) -> Self {
+        let path = install_dir.join(".halcyon_hash_cache.json");
+        let entries = fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<HashMap<String, HashCacheEntry>>(&b).ok())
+            .unwrap_or_default();
+        Self {
+            path,
+            entries: Mutex::new(entries),
+            dirty: AtomicBool::new(false),
+        }
+    }
+
+    pub fn disabled() -> Self {
+        Self {
+            path: PathBuf::new(),
+            entries: Mutex::new(HashMap::new()),
+            dirty: AtomicBool::new(false),
+        }
+    }
+
+    pub fn lookup(&self, rel: &str, meta: &fs::Metadata) -> Option<String> {
+        let map = self.entries.lock().ok()?;
+        let e = map.get(rel)?;
+        (e.size == meta.len() && e.mtime == mtime_of(meta)).then(|| e.md5.clone())
+    }
+
+    pub fn store(&self, rel: &str, meta: &fs::Metadata, md5: &str) {
+        if self.path.as_os_str().is_empty() {
+            return;
+        }
+        if let Ok(mut map) = self.entries.lock() {
+            map.insert(
+                rel.to_string(),
+                HashCacheEntry {
+                    size: meta.len(),
+                    mtime: mtime_of(meta),
+                    md5: md5.to_string(),
+                },
+            );
+            self.dirty.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn forget(&self, rel: &str) {
+        if let Ok(mut map) = self.entries.lock() {
+            if map.remove(rel).is_some() {
+                self.dirty.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn flush(&self) {
+        if self.path.as_os_str().is_empty() || !self.dirty.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Ok(map) = self.entries.lock() {
+            if let Ok(json) = serde_json::to_vec(&*map) {
+                let _ = crate::http_client::atomic_write(&self.path, &json);
+            }
+        }
+    }
+
+    /// MD5 of `rel` under `root`, using the cache when size+mtime are unchanged,
+    /// reusing caller-provided `buf` on cache miss.
+    pub fn md5_of_with_buf(
+        &self,
+        root: &Path,
+        rel: &str,
+        ctl: Option<&JobCtl>,
+        buf: &mut [u8],
+    ) -> Result<String, String> {
+        let full = safe_join(root, rel)?;
+        let meta = fs::metadata(&full).map_err(|e| format!("stat {}: {e}", full.display()))?;
+        if let Some(hit) = self.lookup(rel, &meta) {
+            if let Some(c) = ctl {
+                c.add_work(meta.len());
+            }
+            return Ok(hit);
+        }
+        let md5 = md5_file_with_buf(&full, ctl, buf)?;
+        self.store(rel, &meta, &md5);
+        Ok(md5)
+    }
+
+    /// MD5 of `rel` under `root`, using the cache when size+mtime are unchanged.
+    pub fn md5_of(&self, root: &Path, rel: &str, ctl: Option<&JobCtl>) -> Result<String, String> {
+        let mut buf = vec![0u8; 1024 * 1024];
+        self.md5_of_with_buf(root, rel, ctl, &mut buf)
+    }
+}
+
+/* ===========================
+   INI + VERSION MARKERS
+=========================== */
+
+/// Parse `key=value` lines of an INI file (BOM-tolerant, section-agnostic, lowercase keys).
+pub fn read_ini(path: &Path) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Ok(raw) = fs::read(path) else {
+        return out;
+    };
+    let text = String::from_utf8_lossy(&raw);
+    let text = text.trim_start_matches('\u{feff}');
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('[') || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            out.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    out
+}
+
+/// Set `key=value` in an INI file, preserving the BOM, line endings and every other line.
+/// Appends under `[General]` (creating it) when the key is absent.
+pub fn update_ini_key(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let raw = fs::read(path).unwrap_or_default();
+    let had_bom = raw.starts_with(&[0xEF, 0xBB, 0xBF]);
+    let body = String::from_utf8_lossy(if had_bom { &raw[3..] } else { &raw }).into_owned();
+    let newline = if body.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = body.lines().map(|l| l.to_string()).collect();
+    let mut replaced = false;
+    for line in lines.iter_mut() {
+        if let Some((k, _)) = line.split_once('=') {
+            if k.trim().eq_ignore_ascii_case(key) {
+                *line = format!("{key}={value}");
+                replaced = true;
+                break;
+            }
+        }
+    }
+    if !replaced {
+        let general_idx = lines.iter().position(|l| l.trim().eq_ignore_ascii_case("[general]"));
+        match general_idx {
+            Some(idx) => lines.insert(idx + 1, format!("{key}={value}")),
+            None => {
+                if lines.is_empty() {
+                    lines.push("[General]".to_string());
+                }
+                lines.push(format!("{key}={value}"));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if had_bom {
+        out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    }
+    out.extend_from_slice(lines.join(newline).as_bytes());
+    out.extend_from_slice(newline.as_bytes());
+    crate::http_client::atomic_write(path, &out)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct HalcyonVersionMarker {
+    version: String,
+    updated_at: u64,
+}
+
+/// Halcyon-owned version marker (`.halcyon_version.json`) for providers whose official local
+/// metadata is encrypted or unknown.
+pub fn read_version_marker(install_dir: &Path) -> Option<String> {
+    let raw = fs::read(install_dir.join(".halcyon_version.json")).ok()?;
+    let m: HalcyonVersionMarker = serde_json::from_slice(&raw).ok()?;
+    (!m.version.trim().is_empty()).then_some(m.version)
+}
+
+pub fn write_version_marker(install_dir: &Path, version: &str) -> Result<(), String> {
+    let marker = HalcyonVersionMarker {
+        version: version.to_string(),
+        updated_at: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    };
+    let json = serde_json::to_vec_pretty(&marker).map_err(|e| e.to_string())?;
+    crate::http_client::atomic_write(&install_dir.join(".halcyon_version.json"), &json)
+}
+
+/// Deserialize a `u64` that launcher APIs send either as a JSON number or a numeric string.
+pub fn de_u64_lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(match v {
+        serde_json::Value::Number(n) => n.as_u64().unwrap_or(0),
+        serde_json::Value::String(s) => s.trim().parse::<u64>().unwrap_or(0),
+        _ => 0,
+    })
+}
+
+/// Compare dotted numeric versions (`"3.10.0" > "3.9.1"`). Non-numeric parts compare as 0.
+pub fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let parse = |s: &str| -> Vec<u64> {
+        s.trim()
+            .split(['.', '-', '_'])
+            .map(|p| p.trim().parse::<u64>().unwrap_or(0))
+            .collect()
+    };
+    let (pa, pb) = (parse(a), parse(b));
+    let len = pa.len().max(pb.len());
+    for i in 0..len {
+        let x = pa.get(i).copied().unwrap_or(0);
+        let y = pb.get(i).copied().unwrap_or(0);
+        match x.cmp(&y) {
+            std::cmp::Ordering::Equal => continue,
+            other => return other,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = bytes as f64;
+    let mut idx = 0;
+    while v >= 1024.0 && idx < UNITS.len() - 1 {
+        v /= 1024.0;
+        idx += 1;
+    }
+    if idx == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{v:.2} {}", UNITS[idx])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_join_rejects_traversal_and_absolute_paths() {
+        let root = Path::new(r"C:\Games\X");
+        assert!(safe_join(root, "../evil.dll").is_err());
+        assert!(safe_join(root, "a/../../evil.dll").is_err());
+        assert!(safe_join(root, "/abs/file").is_err());
+        assert!(safe_join(root, r"\abs\file").is_err());
+        assert!(safe_join(root, "C:/Windows/evil.dll").is_err());
+        assert!(safe_join(root, "").is_err());
+        let ok = safe_join(root, "StarRail_Data/Persistent/a.pck").unwrap();
+        assert!(ok.starts_with(root));
+        assert!(ok.ends_with("a.pck"));
+    }
+
+    #[test]
+    fn ini_update_preserves_bom_and_other_keys() {
+        let dir = std::env::temp_dir().join(format!("halcyon_ini_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join("config.ini");
+        let mut content = vec![0xEF, 0xBB, 0xBF];
+        content.extend_from_slice(b"[General]\r\nchannel=1\r\ncps=hyp_hoyoverse\r\ngame_version=3.3.0\r\nsub_channel=0\r\n");
+        fs::write(&p, &content).unwrap();
+        let before = read_ini(&p);
+        assert_eq!(before.get("game_version").map(String::as_str), Some("3.3.0"));
+        assert_eq!(before.get("channel").map(String::as_str), Some("1"));
+        update_ini_key(&p, "game_version", "3.4.0").unwrap();
+        let raw = fs::read(&p).unwrap();
+        assert!(raw.starts_with(&[0xEF, 0xBB, 0xBF]));
+        let text = String::from_utf8_lossy(&raw[3..]).to_string();
+        assert_eq!(
+            text,
+            "[General]\r\nchannel=1\r\ncps=hyp_hoyoverse\r\ngame_version=3.4.0\r\nsub_channel=0\r\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_update_flag_resolution() {
+        use serde_json::json;
+        assert!(resolve_auto_update_flag(Some(&json!("always")), false));
+        assert!(!resolve_auto_update_flag(Some(&json!("never")), true));
+        assert!(resolve_auto_update_flag(Some(&json!("inherit")), true));
+        assert!(!resolve_auto_update_flag(None, false));
+        assert!(resolve_auto_update_flag(Some(&json!(true)), false));
+    }
+
+    #[test]
+    fn rate_limiter_unlimited_and_limited() {
+        let unlimited = RateLimiter::new(0);
+        assert_eq!(unlimited.debit(10_000_000), Duration::ZERO);
+        let limited = RateLimiter::new(8); // 8 Mbps = 1,000,000 B/s
+        assert_eq!(limited.limit_bytes_per_sec(), 1_000_000);
+        let wait = limited.debit(2_000_000);
+        assert!(wait >= Duration::from_millis(1500), "wait was {wait:?}");
+    }
+
+    /// Live, read-only: check every configured game on this machine (no writes).
+    #[test]
+    #[ignore]
+    fn live_check_all_games_read_only() {
+        for info in check_all_game_updates_sync() {
+            eprintln!(
+                "{:<16} {:<9} {:<6} installed={:?} latest={:?} update={} native={} verify={} voices={:?} note={:?}",
+                info.game_id,
+                info.provider,
+                info.region,
+                info.installed_version,
+                info.latest_version,
+                info.update_available,
+                info.supports_native_update,
+                info.supports_verify,
+                info.installed_voice_packs,
+                info.status_note
+            );
+        }
+    }
+
+    /// Job registry + reporter + pause/resume/cancel + `game_updater:progress` frames, in process.
+    #[test]
+    fn job_lifecycle_pause_resume_cancel_and_events() {
+        let sink = EventSink::new();
+        let rx = sink.subscribe();
+        let game = format!("TestGame{}", std::process::id());
+        let started = spawn_job(&game, "update", sink.clone(), |ctl| {
+            ctl.set_stage("downloading", "working");
+            ctl.set_total_bytes(1000);
+            loop {
+                ctl.checkpoint()?;
+                if ctl.downloaded() < 900 {
+                    ctl.add_downloaded(10);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        })
+        .unwrap();
+        assert!(started.running);
+        // A second job for the same game is refused while the first runs.
+        assert!(spawn_job(&game, "verify", sink.clone(), |_| Ok(String::new())).is_err());
+
+        std::thread::sleep(Duration::from_millis(300));
+        let paused = pause_game_update_sync(&game).unwrap();
+        assert!(paused.paused && paused.running);
+        std::thread::sleep(Duration::from_millis(300));
+        let frozen = find_job(&game).unwrap().downloaded();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(find_job(&game).unwrap().downloaded(), frozen, "no progress while paused");
+        assert!(!resume_game_update_sync(&game).unwrap().paused);
+        std::thread::sleep(Duration::from_millis(200));
+        cancel_game_update_sync(&game).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while find_job(&game).unwrap().is_running() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let fin = get_game_updater_jobs_sync().into_iter().find(|j| j.game_id == game).unwrap();
+        assert!(!fin.running);
+        assert_eq!(fin.stage, "cancelled");
+        assert_eq!(fin.error.as_deref(), Some(CANCELLED));
+
+        let mut progress = 0;
+        let mut activity = 0;
+        while let Ok(ev) = rx.try_recv() {
+            match ev.event_name() {
+                "game_updater:progress" => {
+                    progress += 1;
+                    assert!(ev.payload_json().unwrap().contains(&format!("\"game_id\":\"{game}\"")));
+                }
+                "activity:progress" => {
+                    activity += 1;
+                    assert!(ev.payload_json().unwrap().contains(&format!("\"key\":\"game_update:{game}\"")));
+                }
+                _ => {}
+            }
+        }
+        assert!(progress >= 3, "progress frames: {progress}");
+        assert_eq!(progress, activity);
+        // Reporter is throttled: ~1.3 s of work must not flood the bounded SSE queue.
+        assert!(progress < 20, "too many frames: {progress}");
+    }
+
+    #[test]
+    fn thread_clamp_bounds() {
+        assert_eq!(clamp_threads(0), 16);
+        assert_eq!(clamp_threads(1), 4);
+        assert_eq!(clamp_threads(64), 32);
+        assert_eq!(clamp_threads(12), 12);
+    }
+
+    #[test]
+    fn processed_bytes_keeps_total_stable_percent_consistent_and_network_separate() {
+        let ctl = JobCtl::standalone("ZenlessZoneZero", "update", 4);
+        // Simulate manifest fetch before transfer phase.
+        ctl.add_downloaded(500);
+        assert_eq!(ctl.downloaded(), 500);
+
+        // Start chunk transfer phase with fixed total_bytes = 1000.
+        ctl.set_total_bytes(1000);
+        ctl.set_work_total(0);
+        let s0 = ctl.snapshot();
+        assert_eq!(s0.total_bytes, 1000);
+        assert_eq!(s0.downloaded_bytes, 0);
+        assert_eq!(s0.percent, 0.0);
+
+        // Local chunk reuse (270 bytes): advances progress & percent, never shrinks total,
+        // and never inflates network downloaded().
+        ctl.add_processed_bytes(270);
+        let s1 = ctl.snapshot();
+        assert_eq!(s1.total_bytes, 1000);
+        assert_eq!(s1.downloaded_bytes, 270);
+        assert_eq!(s1.percent, 27.0);
+        assert_eq!(ctl.downloaded(), 500);
+
+        // Network download (230 bytes): advances both progress and network downloaded().
+        ctl.add_downloaded(230);
+        let s2 = ctl.snapshot();
+        assert_eq!(s2.total_bytes, 1000);
+        assert_eq!(s2.downloaded_bytes, 500);
+        assert_eq!(s2.percent, 50.0);
+        assert_eq!(ctl.downloaded(), 730);
+    }
+
+    #[test]
+    fn cancel_cleanup_waits_for_worker_handles_to_close() {
+        let dir = std::env::temp_dir().join(format!("halcyon_handle_close_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let files: Vec<PathBuf> = (0..4)
+            .map(|i| staging_path(&dir.join(format!("part_{i}.bin"))))
+            .collect();
+
+        let ctl = Arc::new(JobCtl::standalone("TestGame", "update", 4));
+        let ctl_canceller = Arc::clone(&ctl);
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            ctl_canceller.cancel();
+        });
+
+        let res = parallel_for(&files, 4, &ctl, |tmp| {
+            let mut f = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(tmp)
+                .map_err(|e| e.to_string())?;
+            std::io::Write::write_all(&mut f, b"partial-data").map_err(|e| e.to_string())?;
+            loop {
+                ctl.checkpoint()?;
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        });
+        let _ = canceller.join();
+        assert_eq!(res.unwrap_err(), CANCELLED);
+
+        // After `parallel_for` exits, all worker file handles are closed, so Windows deletion succeeds.
+        for tmp in &files {
+            remove_file_if_exists(tmp);
+            assert!(!tmp.exists(), "temp file {} should be removed", tmp.display());
+        }
+        remove_dir_all_if_exists(&dir);
+        assert!(!dir.exists());
+    }
+}

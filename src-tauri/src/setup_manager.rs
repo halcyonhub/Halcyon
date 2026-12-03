@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use crate::events::{ActivityProgressEvent, EventSink};
 use crate::runner::hidden_cmd;
@@ -295,7 +296,8 @@ fn read_paths_config_from_disk() -> PathsConfig {
     let Ok(raw) = fs::read_to_string(paths_config_file()) else {
         return PathsConfig::default();
     };
-    let Ok(parsed) = serde_json::from_str::<PathsConfig>(&raw) else {
+    let trimmed = raw.trim_start_matches('\u{feff}');
+    let Ok(parsed) = serde_json::from_str::<PathsConfig>(trimmed) else {
         return PathsConfig::default();
     };
     normalize_paths_config(parsed)
@@ -330,8 +332,43 @@ fn save_paths_config_sync(cfg: &PathsConfig) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn logical_drives_mask() -> u32 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLogicalDrives() -> u32;
+    }
+    unsafe { GetLogicalDrives() }
+}
+
+/// Fast zero-disk-I/O check whether a Windows drive letter (e.g. `"D:"`) is mounted.
+pub(crate) fn drive_exists(drive: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let Some(first) = drive.as_bytes().first().copied() else {
+            return false;
+        };
+        let upper = first.to_ascii_uppercase();
+        if !upper.is_ascii_uppercase() {
+            return false;
+        }
+        let bit = (upper - b'A') as u32;
+        let mask = logical_drives_mask();
+        // If GetLogicalDrives() fails (returns 0), fall back to allowing probes.
+        mask == 0 || (mask & (1u32 << bit)) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = drive;
+        true
+    }
+}
+
 fn first_existing_across_drives(rel_candidates: &[&str]) -> Option<String> {
     for drive in ["C:", "D:", "E:", "F:", "G:"] {
+        if !drive_exists(drive) {
+            continue;
+        }
         for rel in rel_candidates {
             let full = format!(r"{drive}\{rel}");
             if Path::new(&full).exists() {
@@ -368,7 +405,28 @@ pub(crate) const FGO_EMULATOR_CANDIDATES: &[&str] = &[
     r"Program Files\Nox\bin\Nox.exe",
 ];
 
+const FGO_EMU_CACHE_TTL: Duration = Duration::from_secs(30);
+static FGO_EMU_CACHE: OnceLock<Mutex<Option<(u64, Instant, Option<String>)>>> = OnceLock::new();
+
 pub(crate) fn detect_fgo_emulator_exe() -> Option<String> {
+    let cur_gen = paths_config_generation();
+    let cache = FGO_EMU_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_gen, at, ref cached_val)) = *guard {
+            if cached_gen == cur_gen && at.elapsed() < FGO_EMU_CACHE_TTL {
+                return cached_val.clone();
+            }
+        }
+    }
+
+    let found = detect_fgo_emulator_exe_uncached();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((cur_gen, Instant::now(), found.clone()));
+    }
+    found
+}
+
+fn detect_fgo_emulator_exe_uncached() -> Option<String> {
     if let Some(found) = first_existing_across_drives(FGO_EMULATOR_CANDIDATES) {
         return Some(found);
     }
@@ -465,6 +523,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $ScriptRoot = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 if (-not $ScreenshotDir) { $ScreenshotDir = Join-Path $ScriptRoot "screenshots" }
 if (-not $LogDir) { $LogDir = Join-Path $ScriptRoot "logs" }
@@ -820,9 +879,11 @@ foreach ($key in $targets) {
 }
 
 $report = [ordered]@{ mode = "dailies"; timestamp = (Get-Date).ToString("o"); exit_code = $overallExit; results = $results }
-$report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $LogDir "run_${timestamp}.json") -Encoding UTF8
-$report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $LogDir "latest.json") -Encoding UTF8
-Write-Output ($report | ConvertTo-Json -Depth 6)
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+$reportJson = $report | ConvertTo-Json -Depth 6
+[System.IO.File]::WriteAllText((Join-Path $LogDir "run_${timestamp}.json"), $reportJson, $utf8NoBom)
+[System.IO.File]::WriteAllText((Join-Path $LogDir "latest.json"), $reportJson, $utf8NoBom)
+Write-Output $reportJson
 exit $overallExit
 "#;
 
@@ -893,6 +954,18 @@ mod win_folder_dialog {
         data3: 0x4768,
         data4: [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60],
     };
+    const CLSID_FILE_SAVE_DIALOG: Guid = Guid {
+        data1: 0xC0B4E2F3,
+        data2: 0xBA21,
+        data3: 0x4773,
+        data4: [0x8D, 0xBA, 0x33, 0x5E, 0xC9, 0x46, 0xEB, 0x8B],
+    };
+    const IID_IFILE_SAVE_DIALOG: Guid = Guid {
+        data1: 0x84BCCD23,
+        data2: 0x5FDE,
+        data3: 0x4CDB,
+        data4: [0xAE, 0xA4, 0xAF, 0x64, 0xB8, 0x3D, 0x78, 0xAB],
+    };
     const IID_ISHELL_ITEM: Guid = Guid {
         data1: 0x43826D1E,
         data2: 0xE718,
@@ -900,11 +973,19 @@ mod win_folder_dialog {
         data4: [0xBC, 0x55, 0xA1, 0xE2, 0x61, 0xC3, 0x7B, 0xFE],
     };
 
+    #[repr(C)]
+    struct ComDlgFilterSpec {
+        psz_name: *const u16,
+        psz_spec: *const u16,
+    }
+
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
     const CLSCTX_INPROC_SERVER: u32 = 0x1;
+    const FOS_OVERWRITEPROMPT: u32 = 0x0000_0002;
     const FOS_PICKFOLDERS: u32 = 0x0000_0020;
     const FOS_FORCEFILESYSTEM: u32 = 0x0000_0040;
+    const FOS_PATHMUSTEXIST: u32 = 0x0000_0800;
     const SIGDN_FILESYSPATH: u32 = 0x8005_8000;
     const HRESULT_CANCELLED: i32 = 0x8007_04C7u32 as i32;
 
@@ -1072,6 +1153,171 @@ mod win_folder_dialog {
             Ok(selected)
         }
     }
+
+    pub fn pick_save_file(
+        title: &str,
+        default_filename: &str,
+        initial_dir: &str,
+        owner_hwnd: Option<isize>,
+    ) -> Result<Option<String>, String> {
+        unsafe {
+            let hr_init = CoInitializeEx(
+                std::ptr::null_mut(),
+                COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+            );
+            let did_init = hr_init >= 0;
+
+            let mut dialog: *mut c_void = std::ptr::null_mut();
+            let hr_create = CoCreateInstance(
+                &CLSID_FILE_SAVE_DIALOG,
+                std::ptr::null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_IFILE_SAVE_DIALOG,
+                &mut dialog,
+            );
+            if hr_create < 0 || dialog.is_null() {
+                if did_init {
+                    CoUninitialize();
+                }
+                return Err(format!(
+                    "Could not open Windows save dialog (0x{:08X})",
+                    hr_create as u32
+                ));
+            }
+
+            // GetOptions (10) & SetOptions (9)
+            let get_options: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
+                std::mem::transmute(vtable_fn(dialog, 10));
+            let set_options: unsafe extern "system" fn(*mut c_void, u32) -> i32 =
+                std::mem::transmute(vtable_fn(dialog, 9));
+            let mut opts: u32 = 0;
+            let _ = get_options(dialog, &mut opts);
+            let _ = set_options(
+                dialog,
+                opts | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST,
+            );
+
+            // SetFileTypes (4) & SetFileTypeIndex (5)
+            let json_label = to_wide("Halcyon backup (*.json)");
+            let json_spec = to_wide("*.json");
+            let all_label = to_wide("All files (*.*)");
+            let all_spec = to_wide("*.*");
+            let filters = [
+                ComDlgFilterSpec {
+                    psz_name: json_label.as_ptr(),
+                    psz_spec: json_spec.as_ptr(),
+                },
+                ComDlgFilterSpec {
+                    psz_name: all_label.as_ptr(),
+                    psz_spec: all_spec.as_ptr(),
+                },
+            ];
+            let set_file_types: unsafe extern "system" fn(
+                *mut c_void,
+                u32,
+                *const ComDlgFilterSpec,
+            ) -> i32 = std::mem::transmute(vtable_fn(dialog, 4));
+            let _ = set_file_types(dialog, filters.len() as u32, filters.as_ptr());
+
+            let set_file_type_idx: unsafe extern "system" fn(*mut c_void, u32) -> i32 =
+                std::mem::transmute(vtable_fn(dialog, 5));
+            let _ = set_file_type_idx(dialog, 1);
+
+            // SetDefaultExtension (22)
+            let w_ext = to_wide("json");
+            let set_default_ext: unsafe extern "system" fn(*mut c_void, *const u16) -> i32 =
+                std::mem::transmute(vtable_fn(dialog, 22));
+            let _ = set_default_ext(dialog, w_ext.as_ptr());
+
+            // SetFileName (15)
+            if !default_filename.trim().is_empty() {
+                let w_name = to_wide(default_filename.trim());
+                let set_file_name: unsafe extern "system" fn(*mut c_void, *const u16) -> i32 =
+                    std::mem::transmute(vtable_fn(dialog, 15));
+                let _ = set_file_name(dialog, w_name.as_ptr());
+            }
+
+            // SetTitle (17)
+            if !title.is_empty() {
+                let set_title: unsafe extern "system" fn(*mut c_void, *const u16) -> i32 =
+                    std::mem::transmute(vtable_fn(dialog, 17));
+                let w_title = to_wide(title);
+                let _ = set_title(dialog, w_title.as_ptr());
+            }
+
+            // SetFolder (12) if an existing directory was provided
+            let trimmed = initial_dir.trim();
+            if !trimmed.is_empty() && Path::new(trimmed).is_dir() {
+                let w_dir = to_wide(trimmed);
+                let mut folder_item: *mut c_void = std::ptr::null_mut();
+                let hr_item = SHCreateItemFromParsingName(
+                    w_dir.as_ptr(),
+                    std::ptr::null_mut(),
+                    &IID_ISHELL_ITEM,
+                    &mut folder_item,
+                );
+                if hr_item >= 0 && !folder_item.is_null() {
+                    let set_folder: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32 =
+                        std::mem::transmute(vtable_fn(dialog, 12));
+                    let _ = set_folder(dialog, folder_item);
+                    com_release(folder_item);
+                }
+            }
+
+            // Show (3)
+            let show: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32 =
+                std::mem::transmute(vtable_fn(dialog, 3));
+            let hwnd = owner_hwnd.unwrap_or(0) as *mut c_void;
+            let hr_show = show(dialog, hwnd);
+            if hr_show == HRESULT_CANCELLED {
+                com_release(dialog);
+                if did_init {
+                    CoUninitialize();
+                }
+                return Ok(None);
+            }
+            if hr_show < 0 {
+                com_release(dialog);
+                if did_init {
+                    CoUninitialize();
+                }
+                return Err(format!("Save dialog failed (0x{:08X})", hr_show as u32));
+            }
+
+            // GetResult (20) -> IShellItem::GetDisplayName (5)
+            let get_result: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+                std::mem::transmute(vtable_fn(dialog, 20));
+            let mut item: *mut c_void = std::ptr::null_mut();
+            let hr_res = get_result(dialog, &mut item);
+            let mut selected: Option<String> = None;
+            if hr_res >= 0 && !item.is_null() {
+                let get_display_name: unsafe extern "system" fn(
+                    *mut c_void,
+                    u32,
+                    *mut *mut u16,
+                ) -> i32 = std::mem::transmute(vtable_fn(item, 5));
+                let mut wide_ptr: *mut u16 = std::ptr::null_mut();
+                if get_display_name(item, SIGDN_FILESYSPATH, &mut wide_ptr) >= 0
+                    && !wide_ptr.is_null()
+                {
+                    let mut len = 0usize;
+                    while *wide_ptr.add(len) != 0 {
+                        len += 1;
+                    }
+                    let slice = std::slice::from_raw_parts(wide_ptr, len);
+                    selected = Some(String::from_utf16_lossy(slice));
+                    CoTaskMemFree(wide_ptr as *mut c_void);
+                }
+                com_release(item);
+            }
+
+            com_release(dialog);
+            if did_init {
+                CoUninitialize();
+            }
+            Ok(selected)
+        }
+    }
 }
 
 pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
@@ -1117,8 +1363,12 @@ pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
             ],
             &[
                 r"Halcyon\bots\run_zzz_onedragon.cmd",
+                r"Halcyon\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-Launcher.exe",
+                r"Halcyon\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-RuntimeLauncher.exe",
                 r"Halcyon\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-Launcher.exe",
                 r"Automation\bots\run_zzz_onedragon.cmd",
+                r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-Launcher.exe",
+                r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-RuntimeLauncher.exe",
                 r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-Launcher.exe",
             ],
         ),
@@ -1254,18 +1504,64 @@ fn resolve_exe_on_path(program: &str, skip_windows_apps: bool) -> Option<PathBuf
                 return Some(p);
             }
         }
-    }
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        if skip_windows_apps {
-            let lower = dir.to_string_lossy().to_ascii_lowercase();
-            if lower.contains("windowsapps") {
-                continue;
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let user_pwsh = PathBuf::from(local_app)
+                .join("Microsoft")
+                .join("PowerShell")
+                .join("7")
+                .join("pwsh.exe");
+            if user_pwsh.is_file() {
+                return Some(user_pwsh);
             }
         }
-        let cand = dir.join(program);
-        if cand.is_file() {
-            return Some(cand);
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            if skip_windows_apps {
+                let lower = dir.to_string_lossy().to_ascii_lowercase();
+                if lower.contains("windowsapps") {
+                    continue;
+                }
+            }
+            let cand = dir.join(program);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    // Fallback standard install paths for tools freshly installed in-session before PATH refreshes
+    if program.eq_ignore_ascii_case("git.exe") {
+        for standard in [
+            r"C:\Program Files\Git\cmd\git.exe",
+            r"C:\Program Files (x86)\Git\cmd\git.exe",
+        ] {
+            let p = PathBuf::from(standard);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    } else if program.eq_ignore_ascii_case("python.exe") {
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            for ver in ["Python313", "Python312", "Python311", "Python310"] {
+                let p = PathBuf::from(&local_app)
+                    .join("Programs")
+                    .join("Python")
+                    .join(ver)
+                    .join("python.exe");
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        for standard in [
+            r"C:\Program Files\Python313\python.exe",
+            r"C:\Program Files\Python312\python.exe",
+            r"C:\Program Files\Python311\python.exe",
+        ] {
+            let p = PathBuf::from(standard);
+            if p.is_file() {
+                return Some(p);
+            }
         }
     }
     None
@@ -1345,7 +1641,7 @@ pub fn check_system_dependencies_sync() -> SystemSetupReport {
             installed: pwsh_ver.is_some(),
             version_or_path: pwsh_ver,
             description: "Modern runner shell for fast UTF-8 automation logs & scripts.".to_string(),
-            installable: winget_available,
+            installable: true,
         },
         DependencyItem {
             id: "7zip".to_string(),
@@ -1354,7 +1650,7 @@ pub fn check_system_dependencies_sync() -> SystemSetupReport {
             installed: seven_zip.is_some(),
             version_or_path: seven_zip,
             description: "Extracts silent bot release archives (.7z / .zip).".to_string(),
-            installable: winget_available,
+            installable: true,
         },
         DependencyItem {
             id: "git".to_string(),
@@ -1405,12 +1701,34 @@ pub fn check_system_dependencies_sync() -> SystemSetupReport {
     ];
 
     for (dep_id, game_id, label) in bot_defs {
-        let bot_path = paths
+        let mut bot_path = paths
             .games
             .get(game_id)
             .map(|g| g.bot_exe.clone())
             .unwrap_or_default();
-        let exists = !bot_path.is_empty() && Path::new(&bot_path).exists();
+        let mut exists = !bot_path.is_empty() && Path::new(&bot_path).exists();
+        if !exists && dep_id == "bot_onedragon" {
+            let od_env = bots_dir().join("OneDragon-Env");
+            if let Ok(entries) = fs::read_dir(&od_env) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if !p.is_dir() {
+                        continue;
+                    }
+                    for exe_name in ["OneDragon-Launcher.exe", "OneDragon-RuntimeLauncher.exe"] {
+                        let cand = p.join(exe_name);
+                        if cand.exists() {
+                            bot_path = cand.to_string_lossy().to_string();
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if exists {
+                        break;
+                    }
+                }
+            }
+        }
         items.push(DependencyItem {
             id: dep_id.to_string(),
             name: label.to_string(),
@@ -1432,31 +1750,28 @@ pub fn check_system_dependencies_sync() -> SystemSetupReport {
     }
 }
 
-fn run_winget_install(pkg_id: &str, label: &str) -> Result<String, String> {
-    let out = hidden_cmd("winget.exe")
-        .args([
-            "install",
-            "--id",
-            pkg_id,
-            "-e",
-            "--silent",
-            "--accept-package-agreements",
-            "--accept-source-agreements",
-        ])
-        .output()
-        .map_err(|e| format!("Failed to invoke winget for {label}: {e}"))?;
-
-    if out.status.success() {
-        Ok(format!("Installed {label} via winget"))
-    } else {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let msg = if !stderr.is_empty() { stderr } else { stdout };
-        Err(format!(
-            "winget install for {label} exited with code {}: {}",
-            out.status.code().unwrap_or(-1),
-            msg.lines().last().unwrap_or("unknown error")
-        ))
+fn emit_dep_transfer_progress(
+    events: Option<&EventSink>,
+    key: &str,
+    title: &str,
+    stage: &str,
+    message: impl Into<String>,
+    percent: Option<u8>,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+    speed_bps: u64,
+) {
+    if let Some(sink) = events {
+        sink.emit_activity_progress(ActivityProgressEvent {
+            key: key.to_string(),
+            title: title.to_string(),
+            stage: stage.to_string(),
+            message: message.into(),
+            percent,
+            downloaded_bytes,
+            total_bytes,
+            speed_bps,
+        });
     }
 }
 
@@ -1468,17 +1783,331 @@ fn emit_dep_progress(
     message: impl Into<String>,
     percent: Option<u8>,
 ) {
-    if let Some(sink) = events {
-        sink.emit_activity_progress(ActivityProgressEvent {
-            key: key.to_string(),
-            title: title.to_string(),
-            stage: stage.to_string(),
-            message: message.into(),
-            percent,
-            downloaded_bytes: 0,
-            total_bytes: None,
-            speed_bps: 0,
-        });
+    emit_dep_transfer_progress(events, key, title, stage, message, percent, 0, None, 0);
+}
+
+fn parse_percent_in_line(line: &str) -> Option<u8> {
+    let bytes = line.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'%' && idx > 0 {
+            let mut start = idx;
+            while start > 0 && bytes[start - 1].is_ascii_digit() {
+                start -= 1;
+            }
+            if start < idx {
+                if let Ok(num) = line[start..idx].parse::<u16>() {
+                    if num <= 100 {
+                        return Some(num as u8);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn run_winget_install(
+    dep_key: &str,
+    pkg_id: &str,
+    label: &str,
+    events: Option<&EventSink>,
+) -> Result<String, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    emit_dep_progress(
+        events,
+        dep_key,
+        label,
+        "checking",
+        format!("Preparing {label} via winget…"),
+        None,
+    );
+
+    let mut child = hidden_cmd("winget.exe")
+        .args([
+            "install",
+            "--id",
+            pkg_id,
+            "-e",
+            "--source",
+            "winget",
+            "--silent",
+            "--disable-interactivity",
+            "--accept-package-agreements",
+            "--accept-source-agreements",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to invoke winget for {label}: {e}"))?;
+
+    let mut last_meaningful_line = String::new();
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+
+    let stderr_handle = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text);
+            text
+        })
+    });
+
+    if let Some(mut stdout) = child.stdout.take() {
+        let mut buf = [0u8; 512];
+        let mut pending = String::new();
+        while let Ok(n) = stdout.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            let chunk = String::from_utf8_lossy(&buf[..n]);
+            pending.push_str(&chunk);
+            while let Some(pos) = pending.find(['\r', '\n']) {
+                let raw_line = pending[..pos].trim().to_string();
+                pending.drain(..=pos);
+                let clean: String = raw_line
+                    .chars()
+                    .filter(|c| !c.is_control() && !matches!(c, '█' | '▒' | '▓' | '░'))
+                    .collect();
+                let clean = clean.trim();
+                if clean.is_empty()
+                    || clean.len() <= 2
+                    || clean.chars().all(|c| matches!(c, '-' | '\\' | '|' | '/'))
+                {
+                    continue;
+                }
+                last_meaningful_line = clean.to_string();
+                let lower = clean.to_ascii_lowercase();
+                let (stage, pct) = if lower.contains("downloading") || lower.contains("mb /") || lower.contains("kb /") {
+                    ("downloading", parse_percent_in_line(clean))
+                } else if lower.contains("starting package install") || lower.contains("installing") {
+                    ("installing", None)
+                } else if lower.contains("successfully installed") {
+                    ("done", Some(100))
+                } else {
+                    ("checking", parse_percent_in_line(clean))
+                };
+                if last_emit.elapsed() >= Duration::from_millis(220) || stage == "installing" {
+                    last_emit = Instant::now();
+                    emit_dep_progress(events, dep_key, label, stage, clean, pct);
+                }
+            }
+        }
+    }
+
+    let stderr_text = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("Failed waiting for winget on {label}: {e}"))?;
+
+    if status.success() {
+        emit_dep_progress(events, dep_key, label, "done", format!("{label} ready"), Some(100));
+        Ok(format!("Installed {label} via winget"))
+    } else {
+        let stderr_trim = stderr_text.trim();
+        let msg = if !stderr_trim.is_empty() {
+            stderr_trim.lines().last().unwrap_or(stderr_trim)
+        } else if !last_meaningful_line.is_empty() {
+            last_meaningful_line.as_str()
+        } else {
+            "unknown error"
+        };
+        Err(format!(
+            "winget install for {label} exited with code {}: {msg}",
+            status.code().unwrap_or(-1)
+        ))
+    }
+}
+
+fn find_github_release_msi(
+    repo: &str,
+    scan_multiple: bool,
+    asset_matcher: impl Fn(&str) -> bool,
+) -> Result<(String, String, String, Option<u64>), String> {
+    let url = if scan_multiple {
+        format!("https://api.github.com/repos/{repo}/releases?per_page=8")
+    } else {
+        format!("https://api.github.com/repos/{repo}/releases/latest")
+    };
+
+    let resp = crate::http_client::get(
+        &url,
+        &[
+            ("User-Agent", "Halcyon-App"),
+            ("Accept", "application/vnd.github+json"),
+        ],
+        15,
+    )?;
+    if !resp.is_success() {
+        return Err(format!("GitHub API HTTP {}", resp.status));
+    }
+    let val: serde_json::Value =
+        serde_json::from_slice(&resp.body).map_err(|e| format!("Invalid GitHub JSON: {e}"))?;
+
+    let releases: Vec<&serde_json::Value> = if scan_multiple {
+        val.as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter(|r| !r.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false))
+                    .filter(|r| !r.get("draft").and_then(|v| v.as_bool()).unwrap_or(false))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        vec![&val]
+    };
+
+    for rel in releases {
+        let tag = rel
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("latest")
+            .to_string();
+        if let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) {
+            for asset in assets {
+                let Some(name) = asset.get("name").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if asset_matcher(name) {
+                    let Some(dl_url) = asset
+                        .get("browser_download_url")
+                        .and_then(|v| v.as_str())
+                    else {
+                        continue;
+                    };
+                    let size = asset
+                        .get("size")
+                        .and_then(|v| v.as_u64())
+                        .filter(|&n| n > 0);
+                    return Ok((tag, name.to_string(), dl_url.to_string(), size));
+                }
+            }
+        }
+    }
+
+    Err(format!("No compatible Windows x64 MSI found in {repo}"))
+}
+
+fn install_github_msi_fast(
+    dep_key: &str,
+    label: &str,
+    repo: &str,
+    scan_multiple: bool,
+    asset_matcher: impl Fn(&str) -> bool,
+    extra_msi_props: &[&str],
+    events: Option<&EventSink>,
+) -> Result<String, String> {
+    emit_dep_progress(
+        events,
+        dep_key,
+        label,
+        "checking",
+        format!("Fetching latest {label} installer from GitHub…"),
+        None,
+    );
+
+    let (tag, asset_name, download_url, size_hint) =
+        find_github_release_msi(repo, scan_multiple, asset_matcher)?;
+
+    static DEP_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = DEP_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "halcyon_dep_{}_{}_{}",
+        dep_key,
+        std::process::id(),
+        seq
+    ));
+    let _ = fs::create_dir_all(&tmp_dir);
+    let msi_path = tmp_dir.join(&asset_name);
+
+    struct DirCleanup(PathBuf);
+    impl Drop for DirCleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = DirCleanup(tmp_dir);
+
+    emit_dep_transfer_progress(
+        events,
+        dep_key,
+        label,
+        "downloading",
+        format!("Downloading {asset_name}"),
+        Some(0),
+        0,
+        size_hint,
+        0,
+    );
+
+    crate::http_client::download_to_file_with_progress(
+        &download_url,
+        &[("User-Agent", "Halcyon-App")],
+        &msi_path,
+        600,
+        |downloaded, content_len, speed_bps| {
+            let total = content_len.or(size_hint);
+            let pct = total
+                .filter(|&t| t > 0)
+                .map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
+            emit_dep_transfer_progress(
+                events,
+                dep_key,
+                label,
+                "downloading",
+                format!("Downloading {asset_name}"),
+                pct,
+                downloaded,
+                total,
+                speed_bps,
+            );
+        },
+    )?;
+
+    emit_dep_progress(
+        events,
+        dep_key,
+        label,
+        "installing",
+        format!("Installing {label} {tag}…"),
+        None,
+    );
+
+    let msi_str = msi_path.to_string_lossy().to_string();
+    let mut args: Vec<String> = vec![
+        "/i".to_string(),
+        msi_str,
+        "/qn".to_string(),
+        "/norestart".to_string(),
+        "MSIFASTINSTALL=7".to_string(),
+    ];
+    for prop in extra_msi_props {
+        args.push((*prop).to_string());
+    }
+
+    let out = hidden_cmd("msiexec.exe")
+        .args(&args)
+        .output()
+        .map_err(|e| format!("Failed to invoke msiexec for {label}: {e}"))?;
+
+    let code = out.status.code().unwrap_or(-1);
+    // 0 = OK, 3010 = OK (reboot required), 1641 = OK (restart initiated)
+    if out.status.success() || code == 3010 || code == 1641 {
+        emit_dep_progress(
+            events,
+            dep_key,
+            label,
+            "done",
+            format!("{label} {tag} installed"),
+            Some(100),
+        );
+        Ok(format!("Installed {label} {tag}"))
+    } else {
+        Err(format!("msiexec for {label} exited with code {code}"))
     }
 }
 
@@ -1486,21 +2115,50 @@ pub fn install_dependency_sync(id: String, events: Option<EventSink>) -> Result<
     let ev_ref = events.as_ref();
     match id.as_str() {
         "pwsh" => {
-            emit_dep_progress(ev_ref, "pwsh", "PowerShell 7", "installing", "Installing PowerShell 7 via winget…", None);
-            run_winget_install("Microsoft.PowerShell", "PowerShell 7")
+            let direct = install_github_msi_fast(
+                "pwsh",
+                "PowerShell 7",
+                "PowerShell/PowerShell",
+                true,
+                |name| {
+                    let lower = name.to_ascii_lowercase();
+                    lower.starts_with("powershell-") && lower.ends_with("-win-x64.msi")
+                },
+                &[
+                    "ADD_EXPLORER_CONTEXT_MENU_OPENPOWERSHELL=0",
+                    "ADD_FILE_CONTEXT_MENU_RUNPOWERSHELL=0",
+                    "ENABLE_PSREMOTING=0",
+                    "REGISTER_MANIFEST=1",
+                    "USE_MU=0",
+                    "ENABLE_MU=0",
+                ],
+                ev_ref,
+            );
+            match direct {
+                Ok(msg) => Ok(msg),
+                Err(_) => run_winget_install("pwsh", "Microsoft.PowerShell", "PowerShell 7", ev_ref),
+            }
         }
         "7zip" => {
-            emit_dep_progress(ev_ref, "7zip", "7-Zip", "installing", "Installing 7-Zip via winget…", None);
-            run_winget_install("7zip.7zip", "7-Zip")
+            let direct = install_github_msi_fast(
+                "7zip",
+                "7-Zip",
+                "ip7z/7zip",
+                false,
+                |name| {
+                    let lower = name.to_ascii_lowercase();
+                    lower.starts_with("7z") && lower.ends_with("-x64.msi")
+                },
+                &[],
+                ev_ref,
+            );
+            match direct {
+                Ok(msg) => Ok(msg),
+                Err(_) => run_winget_install("7zip", "7zip.7zip", "7-Zip", ev_ref),
+            }
         }
-        "git" => {
-            emit_dep_progress(ev_ref, "git", "Git", "installing", "Installing Git via winget…", None);
-            run_winget_install("Git.Git", "Git")
-        }
-        "python" => {
-            emit_dep_progress(ev_ref, "python", "Python 3.12", "installing", "Installing Python 3.12 via winget…", None);
-            run_winget_install("Python.Python.3.12", "Python 3.12")
-        }
+        "git" => run_winget_install("git", "Git.Git", "Git", ev_ref),
+        "python" => run_winget_install("python", "Python.Python.3.12", "Python 3.12", ev_ref),
         "automation_workspace" => {
             let paths = load_paths_config_sync();
             let root = Path::new(&paths.automation_root);
@@ -1541,35 +2199,7 @@ pub fn install_dependency_sync(id: String, events: Option<EventSink>) -> Result<
             crate::runner::update_bot_silent_pub("FateGrandOrder".to_string(), None, Some("bot_maafgo"), ev_ref)
         }
         "bot_onedragon" => {
-            let od_env = bots_dir().join("OneDragon-Env");
-            let target = od_env.join("ZenlessZoneZero-OneDragon");
-            if !target.exists() {
-                emit_dep_progress(
-                    ev_ref,
-                    "bot_onedragon",
-                    "OneDragon",
-                    "downloading",
-                    "Cloning ZenlessZoneZero-OneDragon via git…",
-                    None,
-                );
-                let _ = fs::create_dir_all(&od_env);
-                let out = hidden_cmd("git.exe")
-                    .args([
-                        "clone",
-                        "--depth",
-                        "1",
-                        "https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon.git",
-                        &target.to_string_lossy(),
-                    ])
-                    .output()
-                    .map_err(|e| format!("Failed to clone OneDragon (is Git installed?): {e}"))?;
-                if !out.status.success() {
-                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                    return Err(format!("OneDragon clone failed: {err}"));
-                }
-                emit_dep_progress(ev_ref, "bot_onedragon", "OneDragon", "done", "OneDragon cloned", Some(100));
-                return Ok(format!("Cloned ZenlessZoneZero-OneDragon into {}", od_env.display()));
-            }
+            let _ = fs::create_dir_all(bots_dir().join("OneDragon-Env"));
             crate::runner::update_bot_silent_pub("ZenlessZoneZero".to_string(), None, Some("bot_onedragon"), ev_ref)
         }
         _ => Err(format!("Unknown dependency id: {id}")),
@@ -1607,6 +2237,60 @@ pub fn export_halcyon_backup_sync() -> Result<String, String> {
 
     serde_json::to_string_pretty(&bundle)
         .map_err(|e| format!("Failed to serialize backup: {e}"))
+}
+
+/// Open the native Windows Save As dialog and write the serialized Halcyon backup JSON
+/// directly to the user-selected destination. Returns `Ok(None)` if the user cancelled.
+pub fn export_halcyon_backup_to_file_sync(
+    default_filename: Option<String>,
+    owner_hwnd: Option<isize>,
+) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        let json = export_halcyon_backup_sync()?;
+        let fallback_name = format!(
+            "halcyon-backup-{}.json",
+            crate::runner::now_iso_like()
+                .get(..10)
+                .unwrap_or("export")
+        );
+        let file_name = default_filename
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(fallback_name);
+        let initial_dir = std::env::var("USERPROFILE")
+            .ok()
+            .map(|p| PathBuf::from(p).join("Documents"))
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(automation_root_dir)
+            .to_string_lossy()
+            .to_string();
+
+        let chosen = std::thread::spawn(move || {
+            win_folder_dialog::pick_save_file(
+                "Export Halcyon backup",
+                &file_name,
+                &initial_dir,
+                owner_hwnd,
+            )
+        })
+        .join()
+        .map_err(|_| "Save file dialog thread panicked".to_string())??;
+
+        let Some(dest) = chosen else {
+            return Ok(None);
+        };
+        if let Some(parent) = Path::new(&dest).parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        fs::write(&dest, json.as_bytes())
+            .map_err(|e| format!("Could not write backup to {dest}: {e}"))?;
+        Ok(Some(dest))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (default_filename, owner_hwnd);
+        Err("Native save dialog is only supported on Windows.".to_string())
+    }
 }
 
 pub fn import_halcyon_backup_sync(json_str: String) -> Result<String, String> {

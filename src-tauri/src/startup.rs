@@ -30,6 +30,8 @@ pub enum StartupMode {
         target_exe: String,
         wait_pid: Option<u32>,
     },
+    /// Headless native game update (`--update-game <GameId|All>`). Bypasses single-instance lock.
+    UpdateGame(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +45,7 @@ pub struct CliOptions {
     pub update_target: Option<String>,
     pub wait_pid: Option<u32>,
     pub post_install_wait_pid: Option<u32>,
+    pub update_game: Option<String>,
 }
 
 impl CliOptions {
@@ -66,6 +69,7 @@ impl CliOptions {
         let mut update_target: Option<String> = None;
         let mut wait_pid: Option<u32> = None;
         let mut post_install_wait_pid: Option<u32> = None;
+        let mut update_game: Option<String> = None;
 
         let mut i = 0;
         while i < items.len() {
@@ -107,6 +111,17 @@ impl CliOptions {
                 if let Ok(pid) = val.trim().parse::<u32>() {
                     post_install_wait_pid = Some(pid);
                 }
+            } else if a == "--update-game" && i + 1 < items.len() {
+                let val = items[i + 1].trim();
+                if !val.is_empty() {
+                    update_game = Some(val.to_string());
+                }
+                i += 1;
+            } else if let Some(val) = a.strip_prefix("--update-game=") {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    update_game = Some(trimmed.to_string());
+                }
             } else if (a == "--run-routine" || a == "--routine") && i + 1 < items.len() {
                 let val = items[i + 1].trim();
                 if !val.is_empty() {
@@ -132,6 +147,8 @@ impl CliOptions {
             }
         } else if uninstall {
             StartupMode::Uninstall { quiet }
+        } else if let Some(ref g) = update_game {
+            StartupMode::UpdateGame(g.clone())
         } else if headless_bridge {
             StartupMode::HeadlessBridge
         } else if let Some(ref id) = run_routine_id {
@@ -150,6 +167,7 @@ impl CliOptions {
             update_target,
             wait_pid,
             post_install_wait_pid,
+            update_game,
         }
     }
 
@@ -162,6 +180,7 @@ impl CliOptions {
             || self.uninstall
             || self.update_target.is_some()
             || self.force_install_ui
+            || self.update_game.is_some()
     }
 }
 
@@ -316,6 +335,7 @@ impl CoreServices {
 
         recover_on_startup(&routines);
         GameTrackerState::spawn_watcher(Arc::clone(&game_tracker), events.clone());
+        crate::game_updater::register_ui_state(ui_state.clone());
 
         Self {
             runner,
@@ -400,6 +420,15 @@ mod tests {
         let c = CliOptions::parse_args(["halcyon.exe", "--routine", "quick"]);
         assert_eq!(c.mode, StartupMode::RunRoutine("quick".to_string()));
         assert!(c.bypasses_single_instance());
+    }
+
+    #[test]
+    fn parses_update_game_and_bypasses_mutex() {
+        let a = CliOptions::parse_args(["halcyon.exe", "--update-game", "StarRail"]);
+        assert_eq!(a.mode, StartupMode::UpdateGame("StarRail".to_string()));
+        assert!(a.bypasses_single_instance());
+        let b = CliOptions::parse_args(["halcyon.exe", "--update-game=All"]);
+        assert_eq!(b.mode, StartupMode::UpdateGame("All".to_string()));
     }
 
     #[test]
