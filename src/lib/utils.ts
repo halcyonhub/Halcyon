@@ -39,7 +39,7 @@ export const GAMES: Record<GameId, GameMeta> = {
     botName: "BetterGI",
     accent: "#d6b46a",
     accentSoft: "rgba(214, 180, 106, 0.14)",
-    tagline: "Commissions, resin, and expeditions via BetterGI",
+    tagline: "Commissions, resin, and expeditions",
   },
   StarRail: {
     id: "StarRail",
@@ -48,7 +48,7 @@ export const GAMES: Record<GameId, GameMeta> = {
     botName: "March7thAssistant",
     accent: "#a696d6",
     accentSoft: "rgba(166, 150, 214, 0.14)",
-    tagline: "Daily training, trailblaze power, and assignments",
+    tagline: "Daily training, Trailblaze Power, and assignments",
   },
   ZenlessZoneZero: {
     id: "ZenlessZoneZero",
@@ -57,7 +57,7 @@ export const GAMES: Record<GameId, GameMeta> = {
     botName: "OneDragon",
     accent: "#e08e52",
     accentSoft: "rgba(224, 142, 82, 0.14)",
-    tagline: "Scratch card, coffee, video store, and battery charge",
+    tagline: "Scratch card, coffee, video store, and Battery Charge",
   },
   Endfield: {
     id: "Endfield",
@@ -66,7 +66,7 @@ export const GAMES: Record<GameId, GameMeta> = {
     botName: "MaaEnd",
     accent: "#cfc96c",
     accentSoft: "rgba(207, 201, 108, 0.14)",
-    tagline: "Protocol Space, Dijiang base, delivery runs, and SKPort check-in",
+    tagline: "Protocol Space, Dijiang base, deliveries, and daily check-in",
   },
   Arknights: {
     id: "Arknights",
@@ -75,7 +75,7 @@ export const GAMES: Record<GameId, GameMeta> = {
     botName: "MAA",
     accent: "#62a8dc",
     accentSoft: "rgba(98, 168, 220, 0.14)",
-    tagline: "Sanity farming, base rotation, public recruitment, and IS via MAA",
+    tagline: "Sanity farming, base rotation, recruitment, and Integrated Strategies",
   },
   Nikke: {
     id: "Nikke",
@@ -93,7 +93,7 @@ export const GAMES: Record<GameId, GameMeta> = {
     botName: "Launcher only",
     accent: "#8fb5b0",
     accentSoft: "rgba(143, 181, 176, 0.14)",
-    tagline: "Direct game launcher & live Eremora account profile viewer",
+    tagline: "Direct game launcher and live Keeper profile",
     launcherOnly: true,
   },
   WutheringWaves: {
@@ -103,7 +103,7 @@ export const GAMES: Record<GameId, GameMeta> = {
     botName: "Launcher & profile",
     accent: "#6db8ae",
     accentSoft: "rgba(109, 184, 174, 0.14)",
-    tagline: "Direct launcher, live Waveplates, Rover dossier & Convene pity tracking",
+    tagline: "Direct launcher, live Waveplates, Rover profile, and Convene history",
     launcherOnly: true,
   },
   FateGrandOrder: {
@@ -113,10 +113,10 @@ export const GAMES: Record<GameId, GameMeta> = {
     botName: "MaaFgo",
     accent: "#86a0d4",
     accentSoft: "rgba(134, 160, 212, 0.14)",
-    tagline: "MaaFgo automation, Master dossier, Rayshift Support Lists & Servant index",
+    tagline: "Daily farming, Master profile, Support Lists, and Servant index",
     statusBadge: {
-      label: "Alpha",
-      detail: "Heavy WIP",
+      label: "Preview",
+      detail: "Early access",
     },
   },
 };

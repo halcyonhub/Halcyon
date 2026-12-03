@@ -1,5 +1,8 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { motion, useReducedMotion } from "motion/react";
+import { instantTransition, pillSpring } from "../lib/motion";
 import { cn } from "../lib/utils";
+import { useVisualPrefs } from "../lib/preferences";
 
 export interface SegmentedOption<T extends string> {
   id: T;
@@ -28,53 +31,59 @@ export function SegmentedControl<T extends string>({
   size = "sm",
   className,
 }: SegmentedControlProps<T>) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const itemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const hasMeasuredRef = useRef(false);
+  const isUnderline = variant === "underline";
+  const reducedMotion = useReducedMotion();
+  const { enableAnimations } = useVisualPrefs();
+  const disableMotion = Boolean(reducedMotion || !enableAnimations);
+
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const hasMountedRef = useRef(false);
   const [indicator, setIndicator] = useState<{
     left: number;
+    top: number;
     width: number;
-    animate: boolean;
-  }>({ left: 0, width: 0, animate: false });
+    height: number;
+  } | null>(null);
 
-  const optionsKey = options
-    .map((o) => `${o.id}:${o.label}:${o.badge ?? ""}`)
-    .join("|");
+  const measure = useCallback(() => {
+    const btn = btnRefs.current[value];
+    if (!btn) return;
+    const next = {
+      left: btn.offsetLeft,
+      top: btn.offsetTop,
+      width: btn.offsetWidth,
+      height: btn.offsetHeight,
+    };
+    setIndicator((prev) =>
+      prev &&
+      prev.left === next.left &&
+      prev.top === next.top &&
+      prev.width === next.width &&
+      prev.height === next.height
+        ? prev
+        : next
+    );
+  }, [value]);
 
   useLayoutEffect(() => {
-    const update = () => {
-      const btn = itemRefs.current[value];
-      if (!btn) return;
-      const nextLeft = btn.offsetLeft;
-      const nextWidth = btn.offsetWidth;
-      const shouldAnimate = hasMeasuredRef.current;
-      hasMeasuredRef.current = true;
-      setIndicator((prev) =>
-        prev.left === nextLeft &&
-        prev.width === nextWidth &&
-        prev.animate === shouldAnimate
-          ? prev
-          : {
-              left: nextLeft,
-              width: nextWidth,
-              animate: shouldAnimate,
-            }
-      );
-    };
+    measure();
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+    }
+  }, [measure, options, variant, size, fullWidth]);
 
-    update();
-    const el = containerRef.current;
+  useEffect(() => {
+    const el = listRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(update);
+    const ro = new ResizeObserver(() => measure());
     ro.observe(el);
     return () => ro.disconnect();
-  }, [value, optionsKey]);
-
-  const isUnderline = variant === "underline";
+  }, [measure]);
 
   return (
     <div
-      ref={containerRef}
+      ref={listRef}
       role="tablist"
       className={cn(
         "relative max-w-full items-center overflow-x-auto no-scrollbar select-none",
@@ -90,26 +99,37 @@ export function SegmentedControl<T extends string>({
         className
       )}
     >
-      {/* Gliding active highlight pill or underline */}
-      {indicator.width > 0 && (
-        <span
+      {/* Container-relative sliding pill/underline: immune to scrollTop jumps across tabs */}
+      {indicator && (
+        <motion.span
           aria-hidden="true"
-          style={{
-            transform: `translate3d(${indicator.left}px, 0, 0)`,
-            width: `${indicator.width}px`,
-            backgroundColor: isUnderline
-              ? accentColor || "var(--text-primary)"
-              : undefined,
-            transition: indicator.animate
-              ? "transform 220ms var(--ease-drawer), width 220ms var(--ease-drawer)"
-              : "none",
-          }}
+          initial={false}
+          animate={
+            isUnderline
+              ? { x: indicator.left, width: indicator.width }
+              : {
+                  x: indicator.left,
+                  y: indicator.top,
+                  width: indicator.width,
+                  height: indicator.height,
+                }
+          }
+          transition={
+            disableMotion || !hasMountedRef.current
+              ? instantTransition
+              : pillSpring
+          }
+          style={
+            isUnderline
+              ? { backgroundColor: accentColor || "var(--text-primary)" }
+              : undefined
+          }
           className={cn(
-            "pointer-events-none absolute left-0",
+            "pointer-events-none absolute z-0 left-0",
             isUnderline
               ? "bottom-0 h-[2px] rounded-full"
               : cn(
-                  "top-0.5 bottom-0.5 rounded-md",
+                  "top-0 rounded-md",
                   variant === "primary"
                     ? "bg-[var(--seg-active-bg)] shadow-[var(--seg-active-shadow)]"
                     : "bg-[var(--bg-hover)] shadow-[inset_0_1px_0_var(--surface-highlight)]"
@@ -124,7 +144,7 @@ export function SegmentedControl<T extends string>({
           <button
             key={opt.id}
             ref={(node) => {
-              itemRefs.current[opt.id] = node;
+              btnRefs.current[opt.id] = node;
             }}
             type="button"
             role="tab"
@@ -137,18 +157,20 @@ export function SegmentedControl<T extends string>({
                 : cn(
                     "rounded-md",
                     fullWidth ? "flex-1" : "",
-                    size === "md" ? "h-8 px-3 text-[12.5px]" : "px-3 py-1.5 text-[12px]"
+                    size === "md"
+                      ? "h-8 px-3 text-[12.5px]"
+                      : "px-3 py-1.5 text-[12px]"
                   ),
               active
                 ? "text-[var(--text-primary)]"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             )}
           >
-            <span>{opt.label}</span>
+            <span className="relative z-10">{opt.label}</span>
             {opt.badge && (
               <span
                 className={cn(
-                  "rounded-full px-1.5 py-0.5 text-[9.5px] font-medium leading-none",
+                  "relative z-10 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium leading-none",
                   active
                     ? "bg-[var(--tone-warning)]/18 text-[var(--tone-warning)]"
                     : "bg-[var(--tone-warning)]/12 text-[var(--tone-warning)]/85"

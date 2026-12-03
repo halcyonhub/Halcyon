@@ -1,5 +1,6 @@
 import { useContext, useEffect, useMemo } from "react";
 import { Command } from "cmdk";
+import { AnimatePresence, motion } from "motion/react";
 import {
   Play,
   Square,
@@ -13,6 +14,7 @@ import {
   RotateCcw,
   Search,
 } from "./icons";
+import { gentleEase, instantTransition, snappySpring } from "../lib/motion";
 import { VisualPrefsContext } from "../lib/preferences";
 import { getRoutineColor, getRoutineIconComponent } from "../lib/routineIcons";
 import type { RoutineDocument } from "../lib/tauri";
@@ -76,6 +78,7 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const visualPrefs = useContext(VisualPrefsContext);
   const allowBlur = visualPrefs.enableBackdropBlur;
+  const allowAnim = visualPrefs.enableAnimations;
 
   useEffect(() => {
     if (!open) return;
@@ -95,8 +98,6 @@ export function CommandPalette({
     );
   }, [routines]);
 
-  if (!open) return null;
-
   const isRunning = activeRunGame !== null;
   const visibleGames = GAME_LIST.filter((g) => enabledGames.includes(g.id));
 
@@ -106,35 +107,47 @@ export function CommandPalette({
   };
 
   const itemClass =
-    "group flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13px] text-[var(--text-secondary)] cursor-pointer transition-colors duration-100 aria-selected:bg-[var(--bg-hover)] aria-selected:text-[var(--text-primary)]";
+    "group flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13px] text-[var(--text-secondary)] cursor-pointer transition-colors duration-100 aria-selected:bg-white/[0.06] aria-selected:text-[var(--text-primary)]";
 
   const groupHeadingClass =
-    "[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--text-subtle)]";
+    "[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-[10.5px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:tracking-[0.02em] [&_[cmdk-group-heading]]:text-[var(--text-subtle)]";
 
   return (
-    <div
-      onClick={() => onOpenChange(false)}
-      className={cn(
-        "fixed inset-0 z-50 flex items-start justify-center bg-black/58 pt-[14vh] px-4",
-        allowBlur ? "backdrop-blur-[3px]" : ""
-      )}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="surface-card w-full max-w-[528px] overflow-hidden rounded-2xl shadow-[var(--shadow-modal)]"
-      >
-        <Command label="Halcyon command palette">
-          <div className="flex items-center gap-2.5 border-b border-[var(--border-hairline)] px-3.5 py-3">
-            <Search className="h-4 w-4 text-[var(--text-subtle)] shrink-0" />
-            <Command.Input
-              autoFocus
-              placeholder="Search routines, games, actions, or pages..."
-              className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none"
-            />
-            <kbd className="font-mono-tech rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-subtle)]">
-              Esc
-            </kbd>
-          </div>
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="command-palette-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={allowAnim ? { duration: 0.14, ease: gentleEase } : instantTransition}
+          onClick={() => onOpenChange(false)}
+          className={cn(
+            "fixed inset-0 z-50 flex items-start justify-center bg-black/58 pt-[14vh] px-4",
+            allowBlur ? "backdrop-blur-[3px]" : ""
+          )}
+        >
+          <motion.div
+            key="command-palette-dialog"
+            initial={allowAnim ? { opacity: 0, scale: 0.96, y: -6 } : { opacity: 1 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={allowAnim ? { opacity: 0, scale: 0.97, y: -4 } : { opacity: 0 }}
+            transition={allowAnim ? snappySpring : instantTransition}
+            onClick={(e) => e.stopPropagation()}
+            className="surface-card w-full max-w-[528px] overflow-hidden rounded-2xl border border-white/[0.07] shadow-[var(--shadow-modal)]"
+          >
+            <Command label="Halcyon command palette">
+              <div className="surface-dot-grid relative flex items-center gap-2.5 border-b border-white/[0.07] px-3.5 py-3">
+                <Search className="relative z-10 h-4 w-4 text-[var(--text-subtle)] shrink-0" />
+                <Command.Input
+                  autoFocus
+                  placeholder="Search routines, games, actions, or pages..."
+                  className="relative z-10 w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none"
+                />
+                <kbd className="relative z-10 font-mono-tech rounded border border-white/[0.07] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-subtle)]">
+                  Esc
+                </kbd>
+              </div>
 
           <Command.List className="max-h-[330px] overflow-y-auto p-2 space-y-2">
             <Command.Empty className="flex flex-col items-center justify-center py-9 text-center">
@@ -425,10 +438,12 @@ export function CommandPalette({
                 <span>Close</span>
               </span>
             </div>
-            <span className="font-mono-tech text-[10px] opacity-75">Ctrl+K</span>
+            <span className="font-mono-tech tabular-nums-ui text-[10px] opacity-75">Ctrl+K</span>
           </div>
         </Command>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

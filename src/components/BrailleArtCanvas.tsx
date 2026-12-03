@@ -63,6 +63,42 @@ const BRAILLE_MASK_CACHE_MAX = 16;
 const brailleMaskCache = new Map<string, SampledMaskCacheEntry>();
 const decodedImageCache = new Map<string, HTMLImageElement>();
 
+// Lightweight module-level frame-budget queue so mounting 9 game cards simultaneously
+// spreads initial sampling & base-layer builds across frames (max 2 canvases / ~6ms per rAF).
+interface BrailleBuildTask {
+  run: () => void;
+  cancelled: boolean;
+}
+const brailleBuildQueue: BrailleBuildTask[] = [];
+let brailleBuildRaf = 0;
+
+function flushBrailleBuildQueue() {
+  brailleBuildRaf = 0;
+  const deadline = performance.now() + 6;
+  let executed = 0;
+  while (brailleBuildQueue.length > 0 && executed < 2) {
+    const task = brailleBuildQueue.shift()!;
+    if (task.cancelled) continue;
+    task.run();
+    executed++;
+    if (performance.now() >= deadline) break;
+  }
+  if (brailleBuildQueue.length > 0) {
+    brailleBuildRaf = window.requestAnimationFrame(flushBrailleBuildQueue);
+  }
+}
+
+function scheduleBrailleBuild(run: () => void): () => void {
+  const task: BrailleBuildTask = { run, cancelled: false };
+  brailleBuildQueue.push(task);
+  if (brailleBuildRaf === 0) {
+    brailleBuildRaf = window.requestAnimationFrame(flushBrailleBuildQueue);
+  }
+  return () => {
+    task.cancelled = true;
+  };
+}
+
 function getCachedBrailleMask(key: string): SampledMaskCacheEntry | undefined {
   const hit = brailleMaskCache.get(key);
   if (!hit) return undefined;
@@ -119,9 +155,14 @@ function BrailleArtCanvasInner({
   surface = "auto",
   className,
 }: BrailleArtCanvasProps) {
-  const { shimmerAsciiArt, highDpiCanvas, enableAnimations } = useVisualPrefs();
+  const {
+    shimmerAsciiArt,
+    highDpiCanvas,
+    enableAnimations,
+    lowPerformanceMode,
+  } = useVisualPrefs();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const pointerRef = useRef({ x: -1000, y: -1000, inside: false });
+  const pointerRef = useRef({ x: -1000, y: -1000, inside: false, strength: 0 });
   const activeRef = useRef(active);
   activeRef.current = active;
 
@@ -132,7 +173,18 @@ function BrailleArtCanvasInner({
     if (!ctx) return;
 
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const shouldAnimate = enableAnimations && shimmerAsciiArt && !reducedMotion;
+    const shouldShimmer =
+      enableAnimations && shimmerAsciiArt && !lowPerformanceMode && !reducedMotion;
+    const allowHoverGlow =
+      enableAnimations && !lowPerformanceMode && !reducedMotion;
+    const useFadeIn = enableAnimations && !reducedMotion;
+    const HOVER_RADIUS = 140;
+    const HOVER_FADE_IN_MS = 110;
+    const HOVER_FADE_OUT_MS = 240;
+
+    pointerRef.current.inside = false;
+    pointerRef.current.strength = 0;
+
     let rafId = 0;
     let cancelled = false;
     let isIntersecting = true;
@@ -145,6 +197,22 @@ function BrailleArtCanvasInner({
     let loadedImg: HTMLImageElement | null = null;
     let baseCanvas: HTMLCanvasElement | null = null;
     let baseTheme = "";
+    let hasPainted = false;
+    let cancelQueuedBuild: (() => void) | null = null;
+
+    if (useFadeIn && imageSrc) {
+      canvas.style.opacity = "0";
+      canvas.style.transition = "opacity 180ms cubic-bezier(0.23, 1, 0.32, 1)";
+    } else {
+      canvas.style.opacity = "1";
+      canvas.style.transition = "";
+    }
+
+    const revealCanvas = () => {
+      if (hasPainted) return;
+      hasPainted = true;
+      canvas.style.opacity = "1";
+    };
 
     const releaseBaseCanvas = () => {
       if (baseCanvas) {
@@ -232,9 +300,11 @@ function BrailleArtCanvasInner({
         surface !== "dark" && document.documentElement.dataset.theme === "light";
       baseTheme = isLightSurface ? "light" : "dark";
 
+      const offW = Math.max(1, Math.round(width * dpr));
+      const offH = Math.max(1, Math.round(height * dpr));
       const off = document.createElement("canvas");
-      off.width = Math.max(1, Math.round(width * dpr));
-      off.height = Math.max(1, Math.round(height * dpr));
+      off.width = offW;
+      off.height = offH;
       const octx = off.getContext("2d");
       if (!octx) {
         off.width = 0;
@@ -242,12 +312,79 @@ function BrailleArtCanvasInner({
         return;
       }
 
-      octx.setTransform(1, 0, 0, 1, 0, 0);
+      // Direct ImageData pixel stamping — eliminates 8,000–15,000 fillRect() calls and
+      // thousands of rgba(...) string allocations per canvas (10–50x faster).
+      const imgData = octx.createImageData(offW, offH);
+      const pixels = imgData.data;
+
       for (let i = 0; i < sampledCells.length; i++) {
         const cell = sampledCells[i];
-        octx.fillStyle = colorForCell(cell, 0, isLightSurface);
-        drawBrailleMask(octx, cell.mask, cell.cellX, cell.cellY);
+        let r: number;
+        let g: number;
+        let b: number;
+        let aByte: number;
+
+        if (isLightSurface) {
+          r = Math.max(12, Math.min(200, Math.round(cell.r * 0.56)));
+          g = Math.max(12, Math.min(200, Math.round(cell.g * 0.56)));
+          b = Math.max(16, Math.min(215, Math.round(cell.b * 0.6)));
+          const alpha = Math.max(0.55, Math.min(0.98, 0.66 + cell.lum * 0.32));
+          aByte = Math.round(alpha * 255);
+        } else {
+          r = cell.r > 255 ? 255 : cell.r;
+          g = cell.g > 255 ? 255 : cell.g;
+          b = cell.b > 255 ? 255 : cell.b;
+          const alpha = Math.max(
+            0.18,
+            Math.min(0.92, 0.42 + Math.pow(cell.lum, 1.15) * 0.48)
+          );
+          aByte = Math.round(alpha * 255);
+        }
+
+        const baseX = Math.round(cell.cellX * dpr) + deviceInset;
+        const baseY = Math.round(cell.cellY * dpr) + deviceInset;
+        const mask = cell.mask;
+
+        for (let dy = 0; dy < 4; dy++) {
+          const py0 = baseY + dy * devicePitch;
+          const rowBits = DOT_BITS[dy];
+          if (mask & rowBits[0]) {
+            for (let sy = 0; sy < deviceDot; sy++) {
+              const py = py0 + sy;
+              if (py < 0 || py >= offH) continue;
+              const rowOff = py * offW;
+              for (let sx = 0; sx < deviceDot; sx++) {
+                const px = baseX + sx;
+                if (px < 0 || px >= offW) continue;
+                const pIdx = (rowOff + px) << 2;
+                pixels[pIdx] = r;
+                pixels[pIdx + 1] = g;
+                pixels[pIdx + 2] = b;
+                pixels[pIdx + 3] = aByte;
+              }
+            }
+          }
+          if (mask & rowBits[1]) {
+            const x1 = baseX + devicePitch;
+            for (let sy = 0; sy < deviceDot; sy++) {
+              const py = py0 + sy;
+              if (py < 0 || py >= offH) continue;
+              const rowOff = py * offW;
+              for (let sx = 0; sx < deviceDot; sx++) {
+                const px = x1 + sx;
+                if (px < 0 || px >= offW) continue;
+                const pIdx = (rowOff + px) << 2;
+                pixels[pIdx] = r;
+                pixels[pIdx + 1] = g;
+                pixels[pIdx + 2] = b;
+                pixels[pIdx + 3] = aByte;
+              }
+            }
+          }
+        }
       }
+
+      octx.putImageData(imgData, 0, 0);
       releaseBaseCanvas();
       baseCanvas = off;
     };
@@ -447,25 +584,81 @@ function BrailleArtCanvasInner({
       rebuildBaseLayer();
     };
 
+    const queueSampleAndPaint = () => {
+      if (cancelQueuedBuild) {
+        cancelQueuedBuild();
+        cancelQueuedBuild = null;
+      }
+      if (resizeResampleTimer !== null) {
+        window.clearTimeout(resizeResampleTimer);
+        resizeResampleTimer = null;
+      }
+      if (!imageSrc || width <= 0 || height <= 0) return;
+      cancelQueuedBuild = scheduleBrailleBuild(() => {
+        cancelQueuedBuild = null;
+        if (cancelled || width <= 0 || height <= 0) return;
+        sampleImage();
+        if (baseCanvas) {
+          lastFrameTime = 0;
+          paintFrame(performance.now());
+        }
+      });
+    };
+
+    let resizeResampleTimer: number | null = null;
+
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
       cachedRect = rect;
       dpr = highDpiCanvas ? Math.min(window.devicePixelRatio || 1, 2) : 1;
       updateDotMetrics(dpr);
-      width = rect.width;
-      height = rect.height;
-      canvas.width = Math.max(1, Math.round(width * dpr));
-      canvas.height = Math.max(1, Math.round(height * dpr));
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (width <= 0 || height <= 0) {
+      const nextWidth = rect.width;
+      const nextHeight = rect.height;
+      if (nextWidth <= 0 || nextHeight <= 0) {
+        width = 0;
+        height = 0;
         releaseBaseCanvas();
         return;
       }
-      if (imageSrc) {
-        sampleImage();
+      const targetW = Math.max(1, Math.round(nextWidth * dpr));
+      const targetH = Math.max(1, Math.round(nextHeight * dpr));
+      const dimsChanged = canvas.width !== targetW || canvas.height !== targetH;
+      width = nextWidth;
+      height = nextHeight;
+
+      if (dimsChanged) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+        // Immediately re-blit existing artwork synchronously so resizing (e.g. sidebar toggle)
+        // NEVER wipes the canvas blank for even a single frame.
+        if (baseCanvas && baseCanvas.width > 0 && baseCanvas.height > 0) {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          const scale = Math.min(targetH / baseCanvas.height, targetW / baseCanvas.width);
+          const drawW = Math.round(baseCanvas.width * scale);
+          const drawH = Math.round(baseCanvas.height * scale);
+          const drawX = targetW - drawW;
+          const drawY = Math.round((targetH - drawH) / 2);
+          ctx.drawImage(baseCanvas, drawX, drawY, drawW, drawH);
+        }
       }
-      if (!shouldAnimate && width > 0 && height > 0) {
-        render(0);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      if (imageSrc) {
+        if (baseCanvas && dimsChanged) {
+          // Debounce high-cost resample while sidebar/window is actively animating, then
+          // snap cleanly to native DPI once the layout settles.
+          if (resizeResampleTimer !== null) {
+            window.clearTimeout(resizeResampleTimer);
+          }
+          resizeResampleTimer = window.setTimeout(() => {
+            resizeResampleTimer = null;
+            if (!cancelled) queueSampleAndPaint();
+          }, 110);
+        } else {
+          queueSampleAndPaint();
+        }
+      } else if (!shouldShimmer && width > 0 && height > 0) {
+        paintFrame(0);
       }
     };
 
@@ -473,21 +666,86 @@ function BrailleArtCanvasInner({
       cachedRect = null;
     };
 
-    const onMove = (e: PointerEvent) => {
-      const rect = cachedRect ?? (cachedRect = canvas.getBoundingClientRect());
-      pointerRef.current = {
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
-        inside: true,
-      };
-    };
-    const onLeave = () => {
-      pointerRef.current.inside = false;
+    let hoverDirty = false;
+
+    const needsLoop = () =>
+      shouldShimmer ||
+      (allowHoverGlow &&
+        (hoverDirty ||
+          (pointerRef.current.inside && pointerRef.current.strength < 0.996) ||
+          (!pointerRef.current.inside && pointerRef.current.strength > 0.004)));
+
+    const stopLoop = () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
     };
 
-    if (shouldAnimate) {
-      canvas.addEventListener("pointermove", onMove, { passive: true });
-      canvas.addEventListener("pointerleave", onLeave);
+    let lastFrameTime = 0;
+
+    const startLoop = () => {
+      if (cancelled || rafId !== 0 || document.hidden || !isIntersecting || !needsLoop()) {
+        return;
+      }
+      lastFrameTime = 0;
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    // Walk past the canvas and any pointer-events-none / absolutely-positioned decorative
+    // wrappers so hover tracking always binds to the enclosing card or banner container,
+    // staying active even when the pointer glides over z-10 text/buttons on the left side.
+    const resolveHoverTarget = (el: HTMLCanvasElement): HTMLElement => {
+      let node: HTMLElement | null = el.parentElement;
+      while (node && node.parentElement) {
+        const cs = window.getComputedStyle(node);
+        if (cs.pointerEvents !== "none" && cs.position !== "absolute") {
+          return node;
+        }
+        node = node.parentElement;
+      }
+      return node ?? el;
+    };
+
+    const hoverTarget = allowHoverGlow ? resolveHoverTarget(canvas) : null;
+
+    const onMove = (e: PointerEvent) => {
+      if (cancelled || width <= 0 || height <= 0) return;
+      const rect = cachedRect ?? (cachedRect = canvas.getBoundingClientRect());
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const withinGlowZone =
+        x >= -HOVER_RADIUS &&
+        x <= width + HOVER_RADIUS &&
+        y >= -HOVER_RADIUS &&
+        y <= height + HOVER_RADIUS;
+
+      if (withinGlowZone) {
+        pointerRef.current.x = x;
+        pointerRef.current.y = y;
+        pointerRef.current.inside = true;
+        hoverDirty = true;
+        startLoop();
+      } else if (pointerRef.current.inside) {
+        pointerRef.current.inside = false;
+        hoverDirty = true;
+        if (pointerRef.current.strength > 0.004) {
+          startLoop();
+        }
+      }
+    };
+
+    const onLeave = () => {
+      pointerRef.current.inside = false;
+      hoverDirty = true;
+      if (pointerRef.current.strength > 0.004) {
+        startLoop();
+      }
+    };
+
+    if (allowHoverGlow && hoverTarget) {
+      hoverTarget.addEventListener("pointermove", onMove, { passive: true });
+      hoverTarget.addEventListener("pointerleave", onLeave);
       window.addEventListener("scroll", invalidateRect, { passive: true, capture: true });
       window.addEventListener("resize", invalidateRect, { passive: true });
     }
@@ -502,7 +760,7 @@ function BrailleArtCanvasInner({
 
       const px = pointerRef.current.x;
       const py = pointerRef.current.y;
-      const inside = pointerRef.current.inside;
+      const hoverStrength = allowHoverGlow ? pointerRef.current.strength : 0;
 
       ctx.save();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -639,16 +897,18 @@ function BrailleArtCanvasInner({
           if (intensity < threshold) continue;
           mask = intensity > 0.74 ? 0xf7 : intensity > 0.48 ? 0xb6 : 0x24;
 
-          // Subtle same-hue starlight sparkle
+          // Subtle same-hue starlight sparkle + decoupled cursor hover illumination
           let lift = 0;
-          if (shouldAnimate && seed > 0.58) {
+          if (shouldShimmer && seed > 0.58) {
             const pulse = Math.pow(0.5 + 0.5 * Math.sin(t * (0.9 + seed * 1.4) * speed + seed * 24), 5);
             lift += pulse * 0.38;
           }
-          if (shouldAnimate && inside) {
+          if (hoverStrength > 0.004) {
             const d = Math.hypot(x - px, y - py);
-            if (d < 105) {
-              lift += (1 - d / 105) * 0.36;
+            if (d < HOVER_RADIUS) {
+              const u = 1 - d / HOVER_RADIUS;
+              const falloff = u * u * (3 - 2 * u);
+              lift += falloff * 0.36 * hoverStrength;
             }
           }
 
@@ -665,98 +925,132 @@ function BrailleArtCanvasInner({
       ctx.restore();
     };
 
-    let lastFrameTime = 0;
-    const render = (now: number) => {
-      if (cancelled) return;
-      if (shouldAnimate && (document.hidden || !isIntersecting)) {
-        rafId = 0;
-        return;
-      }
+    const paintFrame = (now: number) => {
+      if (cancelled || width <= 0 || height <= 0) return;
 
-      // Cap to ~20fps when idle (or ~30fps when pointer is hovering) — huge CPU savings on 120/144Hz monitors
-      const frameBudget = pointerRef.current.inside ? 33 : 50;
-      if (shouldAnimate && lastFrameTime > 0 && now - lastFrameTime < frameBudget) {
-        rafId = window.requestAnimationFrame(render);
-        return;
-      }
-      lastFrameTime = now;
-
-      const t = shouldAnimate ? now * 0.001 : 0;
+      const t = shouldShimmer ? now * 0.001 : 0;
       ctx.clearRect(0, 0, width, height);
 
-      if (imageSrc && sampledCells.length > 0) {
-        const isLightSurface =
-          surface !== "dark" && document.documentElement.dataset.theme === "light";
-        const currentTheme = isLightSurface ? "light" : "dark";
-        if (!baseCanvas || baseTheme !== currentTheme) {
-          // Re-sample the Braille dot matrix specifically for the active light/dark polarity
-          sampleImage();
-        }
+      if (imageSrc) {
+        if (sampledCells.length > 0) {
+          const isLightSurface =
+            surface !== "dark" && document.documentElement.dataset.theme === "light";
+          const currentTheme = isLightSurface ? "light" : "dark";
+          if (!baseCanvas || baseTheme !== currentTheme) {
+            // Re-sample the Braille dot matrix specifically for the active light/dark polarity
+            sampleImage();
+          }
 
-        // 1. Single pixel-exact 1:1 blit + hoisted identity transform for shimmer/hover loops
-        ctx.save();
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        if (baseCanvas) {
-          ctx.drawImage(baseCanvas, 0, 0);
-        }
+          // 1. Single pixel-exact 1:1 blit + hoisted identity transform for shimmer/hover loops
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          if (baseCanvas) {
+            ctx.drawImage(baseCanvas, 0, 0);
+            revealCanvas();
+          }
 
-        if (shouldAnimate) {
-          const isActive = activeRef.current;
-          const speed = isActive ? 1.6 : 1.0;
-          const px = pointerRef.current.x;
-          const py = pointerRef.current.y;
-          const inside = pointerRef.current.inside;
+          const hoverStrength = allowHoverGlow ? pointerRef.current.strength : 0;
           const devCellW = devicePitch * 2;
           const devCellH = devicePitch * 4;
 
-          // 2. Only redraw the small subset of actively sparkling cells (clear cell first to avoid double-compositing)
-          for (let i = 0; i < sparkleCells.length; i++) {
-            const cell = sparkleCells[i];
-            const rate = (0.9 + cell.sparkleSeed * 1.5) * speed;
-            const pulse = Math.pow(
-              0.5 + 0.5 * Math.sin(t * rate + cell.phase * 2.9),
-              5
-            );
-            if (pulse < 0.08) continue;
-            ctx.clearRect(
-              Math.round(cell.cellX * dpr),
-              Math.round(cell.cellY * dpr),
-              devCellW,
-              devCellH
-            );
-            ctx.fillStyle = colorForCell(cell, pulse * 0.36, isLightSurface);
-            drawBrailleMask(ctx, cell.mask, cell.cellX, cell.cellY);
-          }
+          // 2. Ambient shimmer (only when shimmerAsciiArt is enabled)
+          if (shouldShimmer) {
+            const isActive = activeRef.current;
+            const speed = isActive ? 1.6 : 1.0;
 
-          // 3. Only redraw cells within the cursor radius when hovering (clear first so glow stays subtle)
-          if (inside) {
-            for (let i = 0; i < sampledCells.length; i++) {
-              const cell = sampledCells[i];
-              const dx = cell.x - px;
-              if (dx > 105 || dx < -105) continue;
-              const dy = cell.y - py;
-              if (dy > 105 || dy < -105) continue;
-              const d = Math.hypot(dx, dy);
-              if (d >= 105) continue;
-              const falloff = 1 - d / 105;
+            for (let i = 0; i < sparkleCells.length; i++) {
+              const cell = sparkleCells[i];
+              const rate = (0.9 + cell.sparkleSeed * 1.5) * speed;
+              const pulse = Math.pow(
+                0.5 + 0.5 * Math.sin(t * rate + cell.phase * 2.9),
+                5
+              );
+              if (pulse < 0.08) continue;
               ctx.clearRect(
                 Math.round(cell.cellX * dpr),
                 Math.round(cell.cellY * dpr),
                 devCellW,
                 devCellH
               );
-              ctx.fillStyle = colorForCell(cell, falloff * 0.32, isLightSurface);
+              ctx.fillStyle = colorForCell(cell, pulse * 0.36, isLightSurface);
               drawBrailleMask(ctx, cell.mask, cell.cellX, cell.cellY);
             }
           }
+
+          // 3. On-demand cursor hover illumination (works even when shimmerAsciiArt is false, 0% idle CPU)
+          if (hoverStrength > 0.004) {
+            const px = pointerRef.current.x;
+            const py = pointerRef.current.y;
+            for (let i = 0; i < sampledCells.length; i++) {
+              const cell = sampledCells[i];
+              const dx = cell.x - px;
+              if (dx > HOVER_RADIUS || dx < -HOVER_RADIUS) continue;
+              const dy = cell.y - py;
+              if (dy > HOVER_RADIUS || dy < -HOVER_RADIUS) continue;
+              const d = Math.hypot(dx, dy);
+              if (d >= HOVER_RADIUS) continue;
+              const u = 1 - d / HOVER_RADIUS;
+              const falloff = u * u * (3 - 2 * u);
+              const lift = falloff * 0.34 * hoverStrength;
+              if (lift < 0.01) continue;
+              ctx.clearRect(
+                Math.round(cell.cellX * dpr),
+                Math.round(cell.cellY * dpr),
+                devCellW,
+                devCellH
+              );
+              ctx.fillStyle = colorForCell(cell, lift, isLightSurface);
+              drawBrailleMask(ctx, cell.mask, cell.cellX, cell.cellY);
+            }
+          }
+
+          ctx.restore();
         }
-        ctx.restore();
       } else {
         renderProcedural(t);
+        revealCanvas();
+      }
+    };
+
+    const tick = (now: number) => {
+      if (cancelled || document.hidden || !isIntersecting) {
+        rafId = 0;
+        return;
       }
 
-      if (shouldAnimate) {
-        rafId = window.requestAnimationFrame(render);
+      const hoverActive =
+        allowHoverGlow &&
+        (pointerRef.current.inside || pointerRef.current.strength > 0.004);
+      // Cap to ~20fps for ambient shimmer, ~30fps during active cursor hover/fade
+      const frameBudget = hoverActive ? 33 : 50;
+      if (lastFrameTime > 0 && now - lastFrameTime < frameBudget) {
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
+      const dt = lastFrameTime > 0 ? Math.min(80, now - lastFrameTime) : 16;
+      lastFrameTime = now;
+
+      if (allowHoverGlow) {
+        if (pointerRef.current.inside) {
+          pointerRef.current.strength = Math.min(
+            1,
+            pointerRef.current.strength + dt / HOVER_FADE_IN_MS
+          );
+        } else if (pointerRef.current.strength > 0) {
+          const next = pointerRef.current.strength - dt / HOVER_FADE_OUT_MS;
+          pointerRef.current.strength = next <= 0.004 ? 0 : next;
+        }
+      } else {
+        pointerRef.current.strength = 0;
+      }
+
+      hoverDirty = false;
+      paintFrame(now);
+
+      if (needsLoop() && !document.hidden && isIntersecting) {
+        rafId = window.requestAnimationFrame(tick);
+      } else {
+        rafId = 0;
       }
     };
 
@@ -772,14 +1066,20 @@ function BrailleArtCanvasInner({
     ro.observe(canvas);
 
     let io: IntersectionObserver | null = null;
-    if (shouldAnimate && typeof IntersectionObserver !== "undefined") {
+    if ((shouldShimmer || allowHoverGlow) && typeof IntersectionObserver !== "undefined") {
       io = new IntersectionObserver(
         (entries) => {
           const visible = entries.some((entry) => entry.isIntersecting);
           isIntersecting = visible;
-          if (visible && !document.hidden && !cancelled && rafId === 0) {
-            lastFrameTime = 0;
-            rafId = window.requestAnimationFrame(render);
+          if (!visible) {
+            stopLoop();
+            if (!shouldShimmer && pointerRef.current.strength > 0) {
+              pointerRef.current.inside = false;
+              pointerRef.current.strength = 0;
+              paintFrame(0);
+            }
+          } else {
+            startLoop();
           }
         },
         { threshold: 0 }
@@ -792,8 +1092,7 @@ function BrailleArtCanvasInner({
       if (cachedImg && cachedImg.complete && cachedImg.naturalWidth > 0) {
         loadedImg = cachedImg;
         if (sampledCells.length === 0) {
-          sampleImage();
-          if (!shouldAnimate) render(0);
+          queueSampleAndPaint();
         }
       } else {
         const img = new Image();
@@ -805,10 +1104,7 @@ function BrailleArtCanvasInner({
           loadedImg = img;
           setCachedImage(imageSrc, img);
           if (sampledCells.length === 0) {
-            sampleImage();
-            if (!shouldAnimate) {
-              render(0);
-            }
+            queueSampleAndPaint();
           }
         };
         img.onload = onReady;
@@ -821,8 +1117,11 @@ function BrailleArtCanvasInner({
 
     const mo = new MutationObserver(() => {
       if (cancelled) return;
-      if (imageSrc) sampleImage();
-      if (!shouldAnimate) render(0);
+      if (imageSrc) {
+        queueSampleAndPaint();
+      } else if (!shouldShimmer) {
+        paintFrame(0);
+      }
     });
     mo.observe(document.documentElement, {
       attributes: true,
@@ -830,30 +1129,39 @@ function BrailleArtCanvasInner({
     });
 
     const onVisibility = () => {
-      if (!document.hidden && isIntersecting && !cancelled && shouldAnimate && rafId === 0) {
-        lastFrameTime = 0;
-        rafId = window.requestAnimationFrame(render);
+      if (document.hidden) {
+        stopLoop();
+      } else {
+        startLoop();
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
 
-    if (shouldAnimate) {
-      rafId = window.requestAnimationFrame(render);
-    } else {
-      render(0);
+    if (shouldShimmer) {
+      startLoop();
+    } else if (!imageSrc) {
+      paintFrame(0);
     }
 
     return () => {
       cancelled = true;
-      window.cancelAnimationFrame(rafId);
+      if (cancelQueuedBuild) {
+        cancelQueuedBuild();
+        cancelQueuedBuild = null;
+      }
+      if (resizeResampleTimer !== null) {
+        window.clearTimeout(resizeResampleTimer);
+        resizeResampleTimer = null;
+      }
+      stopLoop();
       if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
       ro.disconnect();
       io?.disconnect();
       mo.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
-      if (shouldAnimate) {
-        canvas.removeEventListener("pointermove", onMove);
-        canvas.removeEventListener("pointerleave", onLeave);
+      if (allowHoverGlow && hoverTarget) {
+        hoverTarget.removeEventListener("pointermove", onMove);
+        hoverTarget.removeEventListener("pointerleave", onLeave);
         window.removeEventListener("scroll", invalidateRect, true);
         window.removeEventListener("resize", invalidateRect);
       }
@@ -861,7 +1169,23 @@ function BrailleArtCanvasInner({
       canvas.width = 0;
       canvas.height = 0;
     };
-  }, [imageSrc, motif, anchor, density, surface, shimmerAsciiArt, highDpiCanvas, enableAnimations]);
+  }, [
+    imageSrc,
+    motif,
+    anchor,
+    density,
+    surface,
+    shimmerAsciiArt,
+    highDpiCanvas,
+    enableAnimations,
+    lowPerformanceMode,
+  ]);
 
-  return <canvas ref={canvasRef} className={className} aria-hidden="true" />;
+  return (
+    <canvas
+      ref={canvasRef}
+      className={className ? `pointer-events-none ${className}` : "pointer-events-none"}
+      aria-hidden="true"
+    />
+  );
 }

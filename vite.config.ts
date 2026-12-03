@@ -9,6 +9,8 @@ export default defineConfig(() => ({
   plugins: [react(), tailwindcss()],
   clearScreen: false,
   build: {
+    target: "es2022",
+    cssCodeSplit: true,
     rolldownOptions: {
       output: {
         codeSplitting: {
@@ -16,17 +18,32 @@ export default defineConfig(() => ({
             {
               name: "vendor-react",
               test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
-              priority: 30,
+              priority: 40,
+            },
+            {
+              name: "vendor-motion",
+              test: /node_modules[\\/](motion|framer-motion|motion-dom|motion-utils)[\\/]/,
+              priority: 35,
             },
             {
               name: "vendor-xyflow",
               test: /node_modules[\\/](@xyflow|d3-|zustand)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: "vendor-ui",
+              test: /node_modules[\\/](@base-ui|@floating-ui|@dnd-kit|@number-flow|number-flow|@tanstack|@radix-ui|cmdk|sonner|react-use-measure|use-sync-external-store)[\\/]/,
               priority: 25,
             },
             {
               name: "vendor-icons",
-              test: /node_modules[\\/]@hugeicons[\\/]/,
+              test: /node_modules[\\/](@hugeicons|lucide-react)[\\/]/,
               priority: 20,
+            },
+            {
+              name: "vendor-tauri",
+              test: /node_modules[\\/]@tauri-apps[\\/]/,
+              priority: 15,
             },
           ],
         },

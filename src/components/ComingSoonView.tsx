@@ -1,7 +1,9 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { motion } from "motion/react";
 import { ExternalLink, Check, Monitor, Layers, Cpu } from "./icons";
 import { BrailleArtCanvas, type BrailleMotif } from "./BrailleArtCanvas";
 import { DitherTexture } from "./DitherTexture";
+import { gentleEase } from "../lib/motion";
 import { isTauriEnv } from "../lib/tauri";
 import {
   COMING_SOON_GAMES,
@@ -36,9 +38,14 @@ export function ComingSoonView({ gameId }: ComingSoonViewProps) {
   };
 
   return (
-    <div className="flex-1 overflow-y-auto px-7 py-6 animate-panel-enter">
+    <motion.div
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.2, ease: gentleEase }}
+      className="flex-1 overflow-y-auto px-7 py-6"
+    >
       {/* Atmospheric Braille Hero Banner with subtle game-specific accent glow */}
-      <div className="relative overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-banner)] min-h-[214px] flex items-center">
+      <div className="relative overflow-hidden rounded-2xl border border-white/[0.07] bg-[var(--bg-banner)] min-h-[214px] flex items-center shadow-[inset_0_1px_0_var(--surface-highlight)]">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0"
@@ -97,18 +104,19 @@ export function ComingSoonView({ gameId }: ComingSoonViewProps) {
 
           <div className="mt-5 flex items-center gap-2.5">
             {meta.repoUrl && (
-              <button
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.97 }}
                 onClick={handleOpenRepo}
                 style={{
                   backgroundColor: meta.accent,
                   color: "#131215",
                 }}
-                className="btn-press btn-tactile inline-flex h-9 items-center gap-1.5 rounded-lg px-4 text-[13px] font-medium hover:brightness-105"
+                className="btn-tactile inline-flex h-9 items-center gap-1.5 rounded-lg px-4 text-[13px] font-medium transition-all hover:brightness-105"
               >
                 <span>View on GitHub</span>
                 <ExternalLink className="h-3.5 w-3.5" />
-              </button>
+              </motion.button>
             )}
             <button
               type="button"
@@ -164,12 +172,12 @@ export function ComingSoonView({ gameId }: ComingSoonViewProps) {
           </div>
         </section>
 
-        <section className="surface-card lg:col-span-2 rounded-xl p-5 space-y-4">
-          <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+        <section className="surface-card surface-dot-grid lg:col-span-2 rounded-xl border border-white/[0.07] p-5 space-y-4">
+          <h2 className="relative z-10 text-[14px] font-medium text-[var(--text-primary)]">
             Integration profile
           </h2>
 
-          <div className="space-y-3 text-[12.5px]">
+          <div className="relative z-10 space-y-3 text-[12.5px]">
             <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
               <span className="flex items-center gap-2 text-[var(--text-subtle)]">
                 <Layers className="h-3.5 w-3.5" />
@@ -190,8 +198,12 @@ export function ComingSoonView({ gameId }: ComingSoonViewProps) {
 
             <div className="flex items-center justify-between gap-2">
               <span className="text-[var(--text-subtle)]">Status</span>
-              <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]">
-                Roadmap
+              <span className="status-pill-subtle bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: meta.accent }}
+                />
+                <span>Roadmap</span>
               </span>
             </div>
           </div>
@@ -226,6 +238,6 @@ export function ComingSoonView({ gameId }: ComingSoonViewProps) {
           </div>
         </section>
       </div>
-    </div>
+    </motion.div>
   );
 }

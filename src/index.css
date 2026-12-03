@@ -11,7 +11,6 @@
   --bg-recessed: rgba(19, 18, 21, 0.38);
   --bg-icon-well: #242129;
   --bg-glyph-well: rgba(255, 248, 235, 0.04);
-  --dossier-banner-opacity: 0.34;
   --border-hairline: rgba(255, 248, 235, 0.06);
   --border-subtle: rgba(255, 248, 235, 0.045);
   --border-strong: rgba(255, 248, 235, 0.11);
@@ -19,7 +18,7 @@
   --text-primary: #ece7df;
   --text-secondary: #c5beb4;
   --text-muted: #9e9890;
-  --text-subtle: #6e6862;
+  --text-subtle: #89827b;
   --btn-primary-bg: #d7d0c5;
   --btn-primary-text: #131215;
   --btn-primary-hover: #e3dcd2;
@@ -58,7 +57,13 @@
   --zzz-fire: #d97c66;
   --zzz-ice: #78bfd4;
   --zzz-electric: #75a3d9;
+  --zzz-wind: #6ad1b3;
   --zzz-ether: #bf82c7;
+  --zzz-frost: #8be6f8;
+  --zzz-auric: #e8b858;
+  --zzz-honed: #c6d5e6;
+  --zzz-lumiflux: #f08cc4;
+  --zzz-genesis: #ff7a45;
   --ak-6star: #d69b62;
   --ak-5star: #d6b46a;
   --ak-4star: #8a9ec7;
@@ -77,7 +82,6 @@
   --wuwa-gold: #d6b46a;
   --wuwa-purple: #a696d6;
   --fgo-accent: #86a0d4;
-  --fgo-accent-soft: rgba(134, 160, 212, 0.14);
   --fgo-gold: #d6b46a;
   --fgo-arts: #6fa6d6;
   --fgo-buster: #d67d6b;
@@ -91,11 +95,9 @@
   --font-sans: "IBM Plex Sans", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace;
   --dither-dot: rgba(236, 231, 223, 0.09);
-  --dither-dot-soft: rgba(236, 231, 223, 0.045);
   --scrollbar-thumb: rgba(236, 231, 223, 0.14);
   --scrollbar-thumb-hover: rgba(236, 231, 223, 0.28);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-spring: cubic-bezier(0.22, 1.12, 0.36, 1);
   color-scheme: dark;
@@ -213,9 +215,59 @@ textarea:focus-visible,
       0 8px 22px -16px rgba(0, 0, 0, 0.55);
   }
 
+  /* Subtle corner micro-dot card surface texture (Cozy Dark editorial craft) */
+  .surface-dot-grid {
+    position: relative;
+  }
+
+  .surface-dot-grid::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    background-image: radial-gradient(
+      rgba(230, 221, 208, 0.055) 1px,
+      transparent 1px
+    );
+    background-size: 11px 11px;
+    mask-image: radial-gradient(
+      ellipse 78% 72% at 92% 8%,
+      rgba(0, 0, 0, 0.9) 0%,
+      rgba(0, 0, 0, 0.32) 48%,
+      transparent 82%
+    );
+    -webkit-mask-image: radial-gradient(
+      ellipse 78% 72% at 92% 8%,
+      rgba(0, 0, 0, 0.9) 0%,
+      rgba(0, 0, 0, 0.32) 48%,
+      transparent 82%
+    );
+    z-index: 0;
+  }
+
+  /* Unified hairline segmented readout strip (replaces boxy mini-card clusters) */
+  .surface-segmented-strip {
+    background-color: color-mix(in srgb, var(--bg-surface) 88%, var(--bg-sidebar));
+    border: 1px solid var(--border-hairline);
+    box-shadow: inset 0 1px 0 var(--surface-highlight);
+  }
+
+  /* Understated semantic status pill (6px dot + muted tint) */
+  .status-pill-subtle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    border-radius: 9999px;
+    padding: 0.125rem 0.55rem;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.4;
+    border: 1px solid var(--border-hairline);
+  }
+
   /* Tactile hover & press choreography for clickable profile/unit/endgame cards */
-  button.surface-card,
-  .surface-card-interactive {
+  button.surface-card {
     cursor: pointer;
     transition:
       transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -225,8 +277,7 @@ textarea:focus-visible,
   }
 
   @media (hover: hover) {
-    button.surface-card:hover:not(:disabled),
-    .surface-card-interactive:hover:not(:disabled) {
+    button.surface-card:hover:not(:disabled) {
       background-color: var(--bg-elevated);
       border-color: color-mix(
         in srgb,
@@ -241,16 +292,13 @@ textarea:focus-visible,
     }
   }
 
-  button.surface-card:active:not(:disabled),
-  .surface-card-interactive:active:not(:disabled) {
+  button.surface-card:active:not(:disabled) {
     transform: translateY(0) scale(0.992);
   }
 
   @media (prefers-reduced-motion: reduce) {
     button.surface-card:hover:not(:disabled),
-    .surface-card-interactive:hover:not(:disabled),
-    button.surface-card:active:not(:disabled),
-    .surface-card-interactive:active:not(:disabled) {
+    button.surface-card:active:not(:disabled) {
       transform: none;
     }
   }
@@ -338,10 +386,6 @@ textarea:focus-visible,
   background-image: url("./assets/chrome-dither-dark.svg");
   background-size: 240px 240px;
   background-repeat: repeat;
-}
-
-:root[data-theme="light"] .chrome-dither {
-  background-image: url("./assets/chrome-dither-light.svg");
 }
 
 .btn-press {
@@ -509,6 +553,45 @@ textarea:focus-visible,
   color: var(--text-primary) !important;
 }
 
+/* Bespoke Halcyon editorial toast shell (renders its own Cozy Dark card) */
+[data-sonner-toast].halcyon-toast-shell {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  padding: 0 !important;
+  width: 364px !important;
+  max-width: min(364px, calc(100vw - 32px)) !important;
+}
+
+[data-sonner-toast].halcyon-toast-shell > [data-content],
+[data-sonner-toast].halcyon-toast-shell [data-title] {
+  width: 100% !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  display: block !important;
+}
+
+@keyframes halcyonToastCountdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.halcyon-toast-progress-bar {
+  transform-origin: left center;
+  animation: halcyonToastCountdown var(--toast-duration, 4200ms) linear forwards;
+  will-change: transform;
+}
+
+[data-sonner-toast].halcyon-toast-shell:hover .halcyon-toast-progress-bar,
+[data-sonner-toast].halcyon-toast-shell:focus-within .halcyon-toast-progress-bar {
+  animation-play-state: paused !important;
+}
+
 @keyframes panelEnter {
   from {
     opacity: 0;
@@ -524,28 +607,6 @@ textarea:focus-visible,
   animation: panelEnter 240ms var(--ease-out) both;
 }
 
-@keyframes tabEnterFromRight {
-  from {
-    opacity: 0;
-    transform: translateX(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-@keyframes tabEnterFromLeft {
-  from {
-    opacity: 0;
-    transform: translateX(-6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
 @keyframes tabFadeOnly {
   from {
     opacity: 0;
@@ -555,62 +616,8 @@ textarea:focus-visible,
   }
 }
 
-@keyframes settingsEnterDown {
-  from {
-    opacity: 0;
-    transform: translateY(7px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes settingsEnterUp {
-  from {
-    opacity: 0;
-    transform: translateY(-7px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes profileReveal {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.animate-tab-enter-right {
-  animation: tabEnterFromRight 150ms var(--ease-out) both;
-}
-
-.animate-tab-enter-left {
-  animation: tabEnterFromLeft 150ms var(--ease-out) both;
-}
-
 .animate-tab-enter-fade {
   animation: tabFadeOnly 140ms var(--ease-out) both;
-}
-
-.animate-settings-enter-down {
-  animation: settingsEnterDown 170ms var(--ease-out) both;
-}
-
-.animate-settings-enter-up {
-  animation: settingsEnterUp 170ms var(--ease-out) both;
-}
-
-.profile-stagger-item {
-  animation: profileReveal 220ms var(--ease-out) both;
-  animation-delay: var(--stagger, 0ms);
 }
 
 .portrait-hover-scale {
@@ -628,75 +635,54 @@ textarea:focus-visible,
   }
 }
 
-@keyframes modalEnter {
-  from {
-    opacity: 0;
-    transform: scale(0.96);
+/* Smooth directional open/close animation for Base UI Popover dropdowns */
+.halcyon-dropdown-popup {
+  transform-origin: var(--transform-origin, top right);
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition:
+    transform 190ms var(--ease-out),
+    opacity 150ms var(--ease-out);
+  will-change: transform, opacity;
+}
+
+.halcyon-dropdown-popup[data-starting-style] {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.965);
+}
+
+.halcyon-dropdown-popup[data-side="top"][data-starting-style] {
+  opacity: 0;
+  transform: translateY(6px) scale(0.965);
+}
+
+.halcyon-dropdown-popup[data-ending-style] {
+  opacity: 0;
+  transform: translateY(-4px) scale(0.975);
+  transition:
+    transform 125ms cubic-bezier(0.4, 0, 1, 1),
+    opacity 115ms ease-in;
+}
+
+.halcyon-dropdown-popup[data-side="top"][data-ending-style] {
+  opacity: 0;
+  transform: translateY(4px) scale(0.975);
+}
+
+:root[data-reduce-motion="true"] .halcyon-dropdown-popup,
+:root[data-reduce-motion="true"] .halcyon-dropdown-popup[data-starting-style],
+:root[data-reduce-motion="true"] .halcyon-dropdown-popup[data-ending-style] {
+  transition: none !important;
+  transform: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .halcyon-dropdown-popup,
+  .halcyon-dropdown-popup[data-starting-style],
+  .halcyon-dropdown-popup[data-ending-style] {
+    transition: none !important;
+    transform: none !important;
   }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-.animate-modal-enter {
-  animation: modalEnter 180ms var(--ease-out) both;
-}
-
-@keyframes popoverEnter {
-  from {
-    opacity: 0;
-    transform: translateX(-4px) scale(0.97);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0) scale(1);
-  }
-}
-
-.animate-popover-enter {
-  transform-origin: left top;
-  animation: popoverEnter 170ms var(--ease-out) both;
-}
-
-@keyframes popoverTopRight {
-  from {
-    opacity: 0;
-    transform: translateY(-4px) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-.animate-popover-top-right {
-  transform-origin: top right;
-  animation: popoverTopRight 150ms var(--ease-out) both;
-}
-
-/* Rolling digit / odometer animation for Server Reset timers */
-.rolling-digit-window {
-  display: inline-block;
-  height: 24px;
-  line-height: 24px;
-  overflow: hidden;
-  vertical-align: middle;
-}
-
-.rolling-digit-track {
-  display: flex;
-  flex-direction: column;
-  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.rolling-digit-cell {
-  height: 24px;
-  line-height: 24px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
 /* Indeterminate sliding progress shimmer for checking / winget / git phases */
@@ -753,9 +739,17 @@ textarea:focus-visible,
   transition: transform 200ms var(--ease-spring);
 }
 
+/* Reserve consistent scrollbar gutter ONLY on the primary page scroller so switching between
+   short and tall tabs (or loading lazy views) never shifts banner width or triggers
+   canvas resize shimmer, without adding phantom right padding to popovers, dropdowns, or cards. */
+main.overflow-y-auto:not(.no-scrollbar),
+main .overflow-y-auto.px-7:not(.no-scrollbar) {
+  scrollbar-gutter: stable;
+}
+
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
@@ -766,8 +760,9 @@ textarea:focus-visible,
 ::-webkit-scrollbar-thumb {
   background-color: var(--scrollbar-thumb);
   border-radius: 999px;
-  border: 3px solid transparent;
+  border: 2px solid transparent;
   background-clip: content-box;
+  transition: background-color 150ms ease;
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -780,15 +775,7 @@ textarea:focus-visible,
 
 @media (prefers-reduced-motion: reduce) {
   .animate-panel-enter,
-  .animate-tab-enter-right,
-  .animate-tab-enter-left,
   .animate-tab-enter-fade,
-  .animate-settings-enter-down,
-  .animate-settings-enter-up,
-  .profile-stagger-item,
-  .animate-modal-enter,
-  .animate-popover-enter,
-  .animate-popover-top-right,
   .glow-cta-wrap,
   .glow-cta-wrap::before,
   .skeleton-box,
@@ -805,6 +792,7 @@ textarea:focus-visible,
   .routine-node-running::after,
   .animate-spin,
   .animate-pulse,
+  .halcyon-toast-progress-bar,
   .react-flow__edge.animated path {
     animation: none !important;
     filter: none;
@@ -827,15 +815,7 @@ textarea:focus-visible,
 
 /* App-controlled animation & blur overrides (Settings -> Performance & Visual Effects) */
 :root[data-reduce-motion="true"] .animate-panel-enter,
-:root[data-reduce-motion="true"] .animate-tab-enter-right,
-:root[data-reduce-motion="true"] .animate-tab-enter-left,
 :root[data-reduce-motion="true"] .animate-tab-enter-fade,
-:root[data-reduce-motion="true"] .animate-settings-enter-down,
-:root[data-reduce-motion="true"] .animate-settings-enter-up,
-:root[data-reduce-motion="true"] .profile-stagger-item,
-:root[data-reduce-motion="true"] .animate-modal-enter,
-:root[data-reduce-motion="true"] .animate-popover-enter,
-:root[data-reduce-motion="true"] .animate-popover-top-right,
 :root[data-reduce-motion="true"] .glow-cta-wrap,
 :root[data-reduce-motion="true"] .glow-cta-wrap::before,
 :root[data-reduce-motion="true"] .animate-spin,
@@ -843,7 +823,8 @@ textarea:focus-visible,
 :root[data-reduce-motion="true"] .thinking-orb-dot,
 :root[data-reduce-motion="true"] .thinking-orb-center,
 :root[data-reduce-motion="true"] .skeleton-box,
-:root[data-reduce-motion="true"] .skeleton-box::after {
+:root[data-reduce-motion="true"] .skeleton-box::after,
+:root[data-reduce-motion="true"] .halcyon-toast-progress-bar {
   animation: none !important;
 }
 
@@ -1011,6 +992,7 @@ textarea:focus-visible,
 
 .animate-sidebar-arrive {
   animation: sidebarArrive 360ms var(--ease-drawer) both;
+  will-change: transform, opacity;
 }
 
 @keyframes titlebarArrive {
@@ -1026,6 +1008,7 @@ textarea:focus-visible,
 
 .animate-titlebar-arrive {
   animation: titlebarArrive 360ms var(--ease-drawer) both;
+  will-change: transform, opacity;
 }
 
 @keyframes widgetArrive {
@@ -1042,6 +1025,7 @@ textarea:focus-visible,
 .animate-widget-arrive {
   animation: widgetArrive 360ms var(--ease-out) both;
   animation-delay: var(--stagger, 0ms);
+  will-change: transform, opacity;
 }
 
 @keyframes bootRingPulse {
@@ -1077,42 +1061,10 @@ textarea:focus-visible,
   animation: bootRingPulse 760ms var(--ease-out) both;
 }
 
-@keyframes deckCardRise {
-  0% {
-    opacity: 0.72;
-    transform: translateY(14px) scale(0.972);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-@keyframes deckTabStack {
-  0% {
-    opacity: 0;
-    transform: translateY(8px) scale(1.02);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-.animate-deck-card-rise {
-  animation: deckCardRise 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.animate-deck-tab-stack {
-  animation: deckTabStack 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
 :root[data-reduce-motion="true"] .welcome-stagger,
 :root[data-reduce-motion="true"] .animate-sidebar-arrive,
 :root[data-reduce-motion="true"] .animate-titlebar-arrive,
 :root[data-reduce-motion="true"] .animate-widget-arrive,
-:root[data-reduce-motion="true"] .animate-deck-card-rise,
-:root[data-reduce-motion="true"] .animate-deck-tab-stack,
 :root[data-reduce-motion="true"] .boot-veil-logo,
 :root[data-reduce-motion="true"] .boot-veil-ring {
   animation: none !important;

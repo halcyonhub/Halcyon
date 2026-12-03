@@ -236,8 +236,9 @@ function AsciiHorizonInner({ className, phase = "welcome" }: AsciiHorizonProps) 
         rafId = 0;
         return;
       }
-      // Cap to ~30fps for smooth calm motion & minimal CPU
-      if (!reducedMotion && lastFrameTime > 0 && now - lastFrameTime < 33) {
+      // Cap to ~30fps on welcome, ~20fps when dimmed behind step cards to leave full headroom for step transitions
+      const frameBudget = phaseRef.current === "steps" ? 50 : 33;
+      if (!reducedMotion && lastFrameTime > 0 && now - lastFrameTime < frameBudget) {
         rafId = window.requestAnimationFrame(render);
         return;
       }
@@ -256,9 +257,6 @@ function AsciiHorizonInner({ className, phase = "welcome" }: AsciiHorizonProps) 
       const palette = isLight ? LIGHT_PALETTE : DARK_PALETTE;
       const maxStop = palette.length - 1;
 
-      // Blit pre-baked static starfield in one fast typed-array copy
-      data.set(starfieldData);
-
       // Welcome horizon rise on initial mount (780ms cubic-out) + graceful descent on "Enter Halcyon"
       const riseRaw = reducedMotion ? 1 : Math.min(1, Math.max(0, (now - mountTime) / 780));
       const riseEase = 1 - Math.pow(1 - riseRaw, 3);
@@ -268,6 +266,16 @@ function AsciiHorizonInner({ className, phase = "welcome" }: AsciiHorizonProps) 
         exitEase = exitRaw * exitRaw;
       }
       const motionAlpha = Math.max(0, Math.min(1, riseEase * (1 - exitEase)));
+
+      // Once exit fade finishes, clear canvas and stop the rAF loop completely so it doesn't compete with transitions
+      if (!reducedMotion && phaseRef.current === "exiting" && exitEase >= 1) {
+        ctx.clearRect(0, 0, width, height);
+        rafId = 0;
+        return;
+      }
+
+      // Blit pre-baked static starfield in one fast typed-array copy
+      data.set(starfieldData);
       const riseShiftY = (1 - riseEase) * gh * 0.28 + exitEase * gh * 0.24;
 
       // Smooth pointer parallax
@@ -281,6 +289,7 @@ function AsciiHorizonInner({ className, phase = "welcome" }: AsciiHorizonProps) 
       // Lowered slightly to 0.595 so "Get started" sits cleanly in the dark starry sky above the rim.
       const orbR = Math.max(gw * 0.42, gh * 0.68);
       const invOrbR = 1 / orbR;
+      const invOrbR2 = invOrbR * invOrbR;
       const cx = gw * 0.52 + m.smoothX * 5.0;
       const cy = gh * 0.595 + orbR + m.smoothY * 3.5 + riseShiftY;
 
@@ -344,33 +353,60 @@ function AsciiHorizonInner({ className, phase = "welcome" }: AsciiHorizonProps) 
         data[st.pIdx + 3] = col[3];
       }
 
-      let pIdx = 0;
-      let cellIdx = 0;
+      // Conservative vertical & horizontal bounding box for planet + atmosphere + tilted rings
+      // so empty upper-sky rows skip all per-cell trig & hypot math entirely.
+      const maxAtmoR = orbR * 1.38;
+      const maxAtmoR2 = maxAtmoR * maxAtmoR;
+      const ringA = 2.35 * orbR;
+      const ringB = ringA * ringFlatten;
+      const maxRingDy = Math.hypot(ringA * sinT, ringB * cosT);
+      const maxRingDx = Math.hypot(ringA * cosT, ringB * sinT);
+      const maxExtentY = Math.max(maxAtmoR, maxRingDy);
+      const maxExtentX = Math.max(maxAtmoR, maxRingDx);
 
-      for (let gy = 0; gy < gh; gy++) {
+      const minGy = Math.max(0, Math.floor(cy - maxExtentY));
+      const maxGy = Math.min(gh, Math.ceil(cy + maxExtentY) + 1);
+      const minGx = Math.max(0, Math.floor(cx - maxExtentX));
+      const maxGx = Math.min(gw, Math.ceil(cx + maxExtentX) + 1);
+
+      const RING_MIN_R2 = 1.08 * 1.08;
+      const RING_MAX_R2 = 2.35 * 2.35;
+
+      for (let gy = minGy; gy < maxGy; gy++) {
         const dy = gy - cy;
+        const dy2 = dy * dy;
         const bayerRow = (gy & 7) << 3;
+        const rowCellStart = gy * gw;
+        const dySinT = dy * sinT;
+        const dyCosT = dy * cosT;
 
-        for (let gx = 0; gx < gw; gx++, pIdx += 4, cellIdx++) {
+        for (let gx = minGx; gx < maxGx; gx++) {
           const dx = gx - cx;
-          const dist = Math.hypot(dx, dy);
-          const rn = dist * invOrbR;
+          const dist2 = dx * dx + dy2;
 
-          // Ring-plane coordinates
-          const lx = dx * cosT + dy * sinT;
-          const ly = -dx * sinT + dy * cosT;
+          // Ring-plane coordinates (squared radius avoids Math.hypot on open-sky cells)
+          const lx = dx * cosT + dySinT;
+          const ly = -dx * sinT + dyCosT;
           const ringY = ly * invFlatten;
-          const ringR = Math.hypot(lx, ringY) * invOrbR;
+          const ringR2 = (lx * lx + ringY * ringY) * invOrbR2;
 
-          // Pure open sky: already populated from pre-baked starfield + twinkling star pass
+          const inRing = ringR2 > RING_MIN_R2 && ringR2 < RING_MAX_R2;
+          if (dist2 >= maxAtmoR2 && !inRing) {
+            continue;
+          }
+
+          const dist = Math.sqrt(dist2);
+          const rn = dist * invOrbR;
           const inAtmo = rn > 0.985 && rn < 1.38;
-          const inRing = ringR > 1.08 && ringR < 2.35;
           if (rn > 1.0 && !inAtmo && !inRing) {
             continue;
           }
 
+          const cellIdx = rowCellStart + gx;
+          const pIdx = cellIdx << 2;
+          const ringR = Math.sqrt(ringR2);
           const bayer = (BAYER8[bayerRow + (gx & 7)] + 0.5) / 64;
-          const ringPhi = Math.atan2(ringY, lx);
+          const ringPhi = inRing ? Math.atan2(ringY, lx) : 0;
           // Viewed from slightly below the ring plane: upper arc (ly <= 0) sweeps IN FRONT
           // across the visible hemisphere of the cropped planet
           const isFrontRing = ly <= 0;

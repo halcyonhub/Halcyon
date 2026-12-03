@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { motion } from "motion/react";
 import { Eye, EyeOff, Lock } from "./icons";
 import { cn } from "../lib/utils";
 
@@ -155,10 +156,10 @@ export function SecretField({
         aria-hidden="true"
         className={cn(
           "pointer-events-none absolute inset-y-0 left-3 right-9 flex items-center gap-2 overflow-hidden",
-          animateToggle && "transition-[opacity,transform,filter] duration-150 ease-[var(--ease-out)]",
+          animateToggle && "transition-[opacity,transform] duration-150 ease-[var(--ease-out)]",
           veiled
-            ? "opacity-100 scale-100 blur-0"
-            : "opacity-0 scale-[0.985] blur-[2px]"
+            ? "opacity-100 scale-100"
+            : "opacity-0 scale-[0.985]"
         )}
       >
         {safePrefix ? (
@@ -202,8 +203,9 @@ export function SecretField({
       </div>
 
       {/* Reveal / Hide toggle */}
-      <button
+      <motion.button
         type="button"
+        whileTap={{ scale: 0.93 }}
         disabled={!hasValue}
         onClick={() => {
           setAnimateToggle(true);
@@ -212,7 +214,7 @@ export function SecretField({
         title={revealed ? "Hide secret" : "Reveal secret"}
         aria-label={revealed ? "Hide secret" : "Reveal secret"}
         className={cn(
-          "btn-press absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-subtle)] transition-[opacity,background-color,color] duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+          "absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-subtle)] transition-[opacity,background-color,color] duration-150 hover:bg-white/[0.06] hover:text-[var(--text-primary)]",
           hasValue ? "opacity-100" : "opacity-0 pointer-events-none"
         )}
       >
@@ -221,7 +223,7 @@ export function SecretField({
         ) : (
           <Eye className="h-3.5 w-3.5" />
         )}
-      </button>
+      </motion.button>
     </div>
   );
 }

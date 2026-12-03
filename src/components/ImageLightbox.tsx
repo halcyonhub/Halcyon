@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { AnimatePresence, motion } from "motion/react";
 import {
   X,
   ZoomIn,
@@ -15,7 +16,9 @@ import {
   ChevronRight,
   RefreshCw,
 } from "./icons";
+import { PixelLoader } from "./PixelLoader";
 import { toast } from "sonner";
+import { gentleEase, snappySpring } from "../lib/motion";
 import { readScreenshotBase64 } from "../lib/tauri";
 import {
   formatCaptureDateTime,
@@ -355,16 +358,24 @@ export function ImageLightbox({
   };
 
   const overlay = (
-    <div
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.16, ease: gentleEase }}
       onClick={onClose}
       className="fixed inset-0 z-[80] flex items-center justify-center bg-black/78 p-5"
     >
-      <div
+      <motion.div
+        initial={{ opacity: 0, scale: 0.96 }}
+        animate={{ opacity: 1, scale: 1 }}
+        exit={{ opacity: 0, scale: 0.97 }}
+        transition={snappySpring}
         onClick={(e) => e.stopPropagation()}
-        className="animate-modal-enter relative flex h-[88vh] w-[92vw] max-w-[1320px] flex-col overflow-hidden rounded-2xl border border-[rgba(255,248,235,0.08)] bg-[#131215] shadow-[0_28px_72px_rgba(0,0,0,0.7)]"
+        className="relative flex h-[88vh] w-[92vw] max-w-[1320px] flex-col overflow-hidden rounded-2xl border border-white/[0.07] bg-[#131215] shadow-[var(--shadow-modal)]"
       >
         {/* Top-left caption pill with formatted capture date & time */}
-        <div className="pointer-events-none absolute left-4 top-3.5 z-20 flex items-center gap-1.5 rounded-full border border-[rgba(255,248,235,0.08)] bg-[#1E1C22]/90 px-3.5 py-1.5 text-[12px] shadow-sm">
+        <div className="pointer-events-none absolute left-4 top-3.5 z-20 flex items-center gap-1.5 rounded-full border border-white/[0.07] bg-[#1E1C22]/90 px-3.5 py-1.5 text-[12px] shadow-[inset_0_1px_0_var(--surface-highlight)]">
           <span className="font-medium text-[#ECE7DF]">{activeLabel}</span>
           {activeTimestamp && (
             <>
@@ -387,18 +398,21 @@ export function ImageLightbox({
         {/* Floating top-right toolbar + close button */}
         <div className="absolute right-4 top-3 z-30 flex items-center gap-2">
           {onRefreshLive && (
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.97 }}
               disabled={refreshingLive}
               onClick={handleRefreshLive}
               title="Capture fresh PC screenshot"
-              className="btn-press inline-flex h-9 items-center gap-1.5 rounded-xl border border-[rgba(255,248,235,0.08)] bg-[#1E1C22]/92 px-3 text-[12px] font-medium text-[#ECE7DF] shadow-lg hover:bg-[#26232B] disabled:opacity-50"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/[0.07] bg-[#1E1C22]/92 px-3 text-[12px] font-medium text-[#ECE7DF] shadow-lg transition-colors hover:bg-[#26232B] disabled:opacity-50"
             >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${refreshingLive ? "animate-spin" : ""}`}
-              />
+              {refreshingLive ? (
+                <PixelLoader variant="verifying" size={13} />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
               <span>{refreshingLive ? "Capturing..." : "Refresh screen"}</span>
-            </button>
+            </motion.button>
           )}
           <div className="flex items-center gap-0.5 rounded-xl border border-[rgba(255,248,235,0.08)] bg-[#1E1C22]/92 px-1.5 py-1 text-[#C5BEB4] shadow-lg">
             <button
@@ -492,74 +506,94 @@ export function ImageLightbox({
           </button>
 
           {/* Overflow menu + View Details flyout */}
-          {menuOpen && (
-            <div className="absolute right-0 top-11 z-40 flex items-start gap-2">
-              {detailsOpen && (
-                <div className="w-[224px] rounded-xl border border-[rgba(255,248,235,0.09)] bg-[#1E1C22]/98 p-3.5 text-left shadow-2xl animate-modal-enter">
-                  <div className="text-[11px] font-medium text-[#ECE7DF]">
-                    Filename
-                  </div>
-                  <div className="font-mono-tech mt-0.5 text-[11px] text-[#9E9890] break-all">
-                    {fileName}
-                  </div>
+          <AnimatePresence>
+            {menuOpen && (
+              <div className="absolute right-0 top-11 z-40 flex items-start gap-2">
+                <AnimatePresence>
+                  {detailsOpen && (
+                    <motion.div
+                      key="lightbox-details"
+                      initial={{ opacity: 0, scale: 0.96, x: 4 }}
+                      animate={{ opacity: 1, scale: 1, x: 0 }}
+                      exit={{ opacity: 0, scale: 0.97, x: 4 }}
+                      transition={snappySpring}
+                      style={{ transformOrigin: "top right" }}
+                      className="w-[224px] rounded-xl border border-white/[0.07] bg-[#1E1C22]/98 p-3.5 text-left shadow-[var(--shadow-popover)]"
+                    >
+                      <div className="text-[11px] font-medium text-[#ECE7DF]">
+                        Filename
+                      </div>
+                      <div className="font-mono-tech mt-0.5 text-[11px] text-[#9E9890] break-all">
+                        {fileName}
+                      </div>
 
-                  <div className="mt-3 text-[11px] font-medium text-[#ECE7DF]">
-                    Size
-                  </div>
-                  <div className="font-mono-tech mt-0.5 text-[11px] text-[#9E9890]">
-                    {dims ? `${dims.w}×${dims.h}` : "—"}
-                    {approxBytes ? ` (${formatBytes(approxBytes)})` : ""}
-                  </div>
-                </div>
-              )}
+                      <div className="mt-3 text-[11px] font-medium text-[#ECE7DF]">
+                        Size
+                      </div>
+                      <div className="font-mono-tech tabular-nums-ui mt-0.5 text-[11px] text-[#9E9890]">
+                        {dims ? `${dims.w}×${dims.h}` : "—"}
+                        {approxBytes ? ` (${formatBytes(approxBytes)})` : ""}
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
 
-              <div className="w-[196px] rounded-xl border border-[rgba(255,248,235,0.09)] bg-[#1E1C22]/98 p-1.5 shadow-2xl animate-modal-enter">
-                <button
-                  type="button"
-                  onClick={handleCopyImage}
-                  className="btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12.5px] text-[#ECE7DF] hover:bg-[#26232B]"
+                <motion.div
+                  key="lightbox-menu"
+                  initial={{ opacity: 0, scale: 0.96, y: -4 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.97, y: -4 }}
+                  transition={snappySpring}
+                  style={{ transformOrigin: "top right" }}
+                  className="w-[196px] rounded-xl border border-white/[0.07] bg-[#1E1C22]/98 p-1.5 shadow-[var(--shadow-popover)]"
                 >
-                  <Copy className="h-3.5 w-3.5 text-[#9E9890]" />
-                  <span>Copy Image</span>
-                </button>
-
-                {activeFilePath && (
                   <button
                     type="button"
-                    onClick={handleCopyPath}
-                    className="btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12.5px] text-[#ECE7DF] hover:bg-[#26232B]"
+                    onClick={handleCopyImage}
+                    className="btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12.5px] text-[#ECE7DF] hover:bg-white/[0.06]"
                   >
-                    <Link2 className="h-3.5 w-3.5 text-[#9E9890]" />
-                    <span>Copy File Path</span>
+                    <Copy className="h-3.5 w-3.5 text-[#9E9890]" />
+                    <span>Copy Image</span>
                   </button>
-                )}
 
-                <button
-                  type="button"
-                  onClick={() => setDetailsOpen((d) => !d)}
-                  onMouseEnter={() => setDetailsOpen(true)}
-                  className={`btn-press flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[12.5px] text-[#ECE7DF] hover:bg-[#26232B] ${
-                    detailsOpen ? "bg-[#26232B]" : ""
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Info className="h-3.5 w-3.5 text-[#9E9890]" />
-                    <span>View Details</span>
-                  </span>
-                  <ChevronRight className="h-3.5 w-3.5 text-[#6E6862]" />
-                </button>
+                  {activeFilePath && (
+                    <button
+                      type="button"
+                      onClick={handleCopyPath}
+                      className="btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12.5px] text-[#ECE7DF] hover:bg-white/[0.06]"
+                    >
+                      <Link2 className="h-3.5 w-3.5 text-[#9E9890]" />
+                      <span>Copy File Path</span>
+                    </button>
+                  )}
 
-                <button
-                  type="button"
-                  onClick={handleDownload}
-                  className="btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12.5px] text-[#ECE7DF] hover:bg-[#26232B]"
-                >
-                  <Download className="h-3.5 w-3.5 text-[#9E9890]" />
-                  <span>Save Image</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setDetailsOpen((d) => !d)}
+                    onMouseEnter={() => setDetailsOpen(true)}
+                    className={`btn-press flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[12.5px] text-[#ECE7DF] hover:bg-white/[0.06] ${
+                      detailsOpen ? "bg-white/[0.06]" : ""
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Info className="h-3.5 w-3.5 text-[#9E9890]" />
+                      <span>View Details</span>
+                    </span>
+                    <ChevronRight className="h-3.5 w-3.5 text-[#6E6862]" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleDownload}
+                    className="btn-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12.5px] text-[#ECE7DF] hover:bg-white/[0.06]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#9E9890]" />
+                    <span>Save Image</span>
+                  </button>
+                </motion.div>
               </div>
-            </div>
-          )}
+            )}
+          </AnimatePresence>
         </div>
 
         {/* Interactive zoom/pan viewport */}
@@ -637,7 +671,7 @@ export function ImageLightbox({
 
           {/* Auto-fading bottom hint pill */}
           <div
-            className={`pointer-events-none absolute bottom-3.5 left-1/2 -translate-x-1/2 rounded-full border border-[rgba(255,248,235,0.07)] bg-[#1E1C22]/85 px-3 py-1 text-[11px] text-[#9E9890] transition-opacity duration-500 ${
+            className={`pointer-events-none absolute bottom-3.5 left-1/2 -translate-x-1/2 rounded-full border border-white/[0.07] bg-[#1E1C22]/85 px-3 py-1 text-[11px] text-[#9E9890] transition-opacity duration-500 ${
               hintVisible ? "opacity-100" : "opacity-0"
             }`}
           >
@@ -645,8 +679,8 @@ export function ImageLightbox({
             {hasMultiple ? " · ← → to flip" : ""}
           </div>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 
   return typeof document !== "undefined"

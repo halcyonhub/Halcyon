@@ -197,6 +197,7 @@ function hexToRgb(hex: string): [number, number, number] {
 export function SidebarPillDither(props: {
   gameId: PillPatternId;
   accent: string;
+  hasTrailingBadge?: boolean;
   className?: string;
 }) {
   const { showDitherTextures } = useVisualPrefs();
@@ -207,10 +208,12 @@ export function SidebarPillDither(props: {
 function SidebarPillDitherInner({
   gameId,
   accent,
+  hasTrailingBadge = false,
   className,
 }: {
   gameId: PillPatternId;
   accent: string;
+  hasTrailingBadge?: boolean;
   className?: string;
 }) {
   const { highDpiCanvas } = useVisualPrefs();
@@ -252,86 +255,155 @@ function SidebarPillDitherInner({
 
       const isLight = theme === "light";
       const [ar, ag, ab] = hexToRgb(accent);
-      // Deepen bright accents slightly in light mode so dots read crisply on warm stone
-      const rCol = isLight ? Math.round(ar * 0.65) : ar;
-      const gCol = isLight ? Math.round(ag * 0.65) : ag;
-      const bCol = isLight ? Math.round(ab * 0.72) : ab;
+      // Deepen bright accents slightly in light mode so fine dots read crisply on warm stone
+      const rCol = isLight ? Math.round(ar * 0.62) : ar;
+      const gCol = isLight ? Math.round(ag * 0.62) : ag;
+      const bCol = isLight ? Math.round(ab * 0.68) : ab;
 
-      const step = 3;
+      // Keep motif clear of trailing badges (e.g. FGO "Preview") and right-edge status icons
+      const minX = hasTrailingBadge ? 0.36 : 0.44;
+      const fadeInSpan = hasTrailingBadge ? 0.20 : 0.30;
+      const fadeOutStart = hasTrailingBadge ? 0.58 : 0.84;
+      const maxX = hasTrailingBadge ? 0.72 : 0.94;
+      const focalX = hasTrailingBadge ? 0.58 : 0.81;
+
+      // Soft atmospheric accent glow centered inside the motif (fades cleanly before trailing badge)
+      const wash = ctx.createRadialGradient(
+        w * focalX,
+        h * 0.5,
+        1,
+        w * focalX,
+        h * 0.5,
+        Math.max(w * (hasTrailingBadge ? 0.22 : 0.32), hasTrailingBadge ? 36 : 50)
+      );
+      wash.addColorStop(
+        0,
+        `rgba(${rCol}, ${gCol}, ${bCol}, ${isLight ? 0.08 : 0.09})`
+      );
+      wash.addColorStop(
+        0.55,
+        `rgba(${rCol}, ${gCol}, ${bCol}, ${isLight ? 0.025 : 0.03})`
+      );
+      wash.addColorStop(1, `rgba(${rCol}, ${gCol}, ${bCol}, 0)`);
+      ctx.fillStyle = wash;
+      ctx.fillRect(0, 0, w, h);
+
+      // Fine, crisp 2px halftone pitch tucked into the open zone between label & trailing badge
+      const step = 2;
       const cols = Math.ceil(w / step);
       const rows = Math.ceil(h / step);
+      const aspect = w / Math.max(1, h);
 
       for (let r = 0; r < rows; r++) {
         const y = r * step;
-        const ny = y / Math.max(1, h);
+        const ny = (y + 0.5) / Math.max(1, h);
 
         for (let c = 0; c < cols; c++) {
           const x = c * step;
-          const nx = x / Math.max(1, w);
+          const nx = (x + 0.5) / Math.max(1, w);
 
-          // Fade smoothly in across the right 68% of the pill so the left label stays crisp
-          if (nx < 0.24) continue;
-          const fade = Math.min(1, (nx - 0.24) / 0.52);
+          // Smooth fade-in and early right-edge feather so dots never clash behind trailing badges
+          if (nx < minX || nx > maxX) continue;
+          const uFade = Math.min(1, (nx - minX) / fadeInSpan);
+          const fadeIn = uFade * uFade * (3 - 2 * uFade);
+          const uOut =
+            nx > fadeOutStart
+              ? Math.max(0, (maxX - nx) / Math.max(0.01, maxX - fadeOutStart))
+              : 1;
+          const fadeOut = uOut * uOut * (3 - 2 * uOut);
+          const fade = fadeIn * fadeOut;
+          // Gentle top/bottom feather so geometry never hard-clips the pill border
+          const edgeY = Math.min(1, Math.min(ny, 1 - ny) / 0.16);
+
+          // Centered local coordinates anchored cleanly on the focal point
+          const lx = (nx - focalX) * aspect;
+          const ly = ny - 0.5;
+          const dist = Math.hypot(lx, ly);
 
           let field = 0;
           if (gameId === "GenshinImpact") {
-            // Diagonal drifting starlight & petal clusters
-            const diag = Math.sin(nx * 14 - ny * 7.5) * 0.5 + 0.5;
-            field = fbm(c * 0.16 + 2.1, r * 0.22 + 1.3) * 0.65 + diag * 0.45;
+            // Crisp 4-point Primogem star + subtle sweeping constellation trail
+            const star =
+              Math.exp(-Math.pow((Math.abs(lx) + Math.abs(ly) - 0.34) * 14, 2)) +
+              Math.exp(-Math.pow(lx * 18, 2)) * Math.exp(-Math.pow(ly * 3.2, 2)) * 0.72 +
+              Math.exp(-Math.pow(ly * 18, 2)) * Math.exp(-Math.pow(lx * 3.2, 2)) * 0.72;
+            const trail = Math.exp(-Math.pow((ny - (0.72 - (nx - 0.44) * 0.48)) * 10, 2)) * 0.38;
+            field = Math.min(1, star * 0.85 + trail);
           } else if (gameId === "StarRail") {
-            // Sweeping curved orbital rail arc + stardust
-            const arc = Math.exp(-Math.pow((ny - (0.85 - nx * 0.65)) * 4.5, 2));
-            field = arc * 0.85 + fbm(c * 0.2 + 9.4, r * 0.2 + 4.1) * 0.45;
+            // Graceful Astral Express orbital rail curve + companion arc (clamped >= 0 to prevent NaN seam)
+            const uRail1 = Math.max(0, (nx - 0.44) / 0.54);
+            const uRail2 = Math.max(0, (nx - 0.48) / 0.5);
+            const yArc1 = 0.84 - Math.pow(uRail1, 1.35) * 0.66;
+            const yArc2 = 0.94 - Math.pow(uRail2, 1.45) * 0.52;
+            const rail1 = Math.exp(-Math.pow((ny - yArc1) * 13, 2));
+            const rail2 = Math.exp(-Math.pow((ny - yArc2) * 16, 2)) * 0.55;
+            const star = Math.exp(-Math.pow(dist * 7.5, 2)) * 0.65;
+            field = Math.min(1, Math.max(rail1, rail2) * 0.88 + star);
           } else if (gameId === "ZenlessZoneZero") {
-            // Stepped VHS equalizer / signal blocks
-            const bar = (c % 4 < 2 ? 0.8 : 0.25) * (0.4 + 0.6 * hash2(Math.floor(c / 2), 3));
-            const scan = r % 2 === 0 ? 1 : 0.45;
-            field = bar * scan * 0.95;
+            // Sleek staggered equalizer wave bars (ordered, clean rhythm — no random static)
+            const waveH = 0.2 + 0.32 * Math.abs(Math.sin(nx * 16.5 - 0.8));
+            const inBar = c % 3 !== 2 && Math.abs(ny - 0.5) <= waveH;
+            const envelope = Math.exp(-Math.pow((nx - 0.8) * 3.2, 2));
+            field = inBar ? (0.45 + 0.55 * envelope) * 0.85 : 0;
           } else if (gameId === "Arknights") {
-            // Isometric Originium diamond lattice
-            const d1 = Math.abs(((c + r) % 8) - 4) / 4;
-            const d2 = Math.abs(((c - r + 64) % 8) - 4) / 4;
-            const diamond = 1 - Math.min(1, Math.abs(d1 + d2 - 0.85) * 2.2);
-            field = diamond * 0.8 + fbm(c * 0.15, r * 0.15) * 0.35;
+            // Clean Originium double-rhombus emblem
+            const m = Math.abs(lx * 0.92) + Math.abs(ly);
+            const outer = Math.exp(-Math.pow((m - 0.42) * 16, 2));
+            const inner = Math.exp(-Math.pow((m - 0.22) * 18, 2)) * 0.75;
+            const spine = Math.exp(-Math.pow(ly * 18, 2)) * (nx > 0.5 ? 0.3 : 0);
+            field = Math.min(1, Math.max(outer, inner) * 0.92 + spine);
           } else if (gameId === "Endfield") {
-            // Vertical orbital spire & horizon band
-            const spire = Math.exp(-Math.pow((nx - 0.78) * 10, 2)) * 0.9;
-            const horizon = Math.exp(-Math.pow((ny - 0.68) * 5, 2)) * 0.65;
-            field = Math.max(spire, horizon) + fbm(c * 0.18 + 5, r * 0.18) * 0.25;
+            // Crisp topographic contour ridges + meridian horizon (refined, zero noisy blotches)
+            const c1 = Math.exp(-Math.pow((ny - (0.34 + Math.sin(nx * 11) * 0.12)) * 14, 2));
+            const c2 = Math.exp(-Math.pow((ny - (0.64 + Math.cos(nx * 9.5 + 0.8) * 0.14)) * 13, 2));
+            const tick =
+              Math.exp(-Math.pow((nx - 0.82) * 28, 2)) * (Math.abs(ly) < 0.38 ? 0.65 : 0);
+            field = Math.min(1, Math.max(c1 * 0.82, c2 * 0.72, tick));
           } else if (gameId === "FateGrandOrder") {
-            // Concentric Chaldea rings
-            const dist = Math.hypot((nx - 0.76) * 2.2, ny - 0.5);
-            const rings = Math.sin(dist * 18) * 0.5 + 0.5;
-            field = rings * Math.exp(-dist * 1.1) * 1.15;
+            // Chaldea concentric astrolabe rings + subtle cardinal ticks
+            const ring1 = Math.exp(-Math.pow((dist - 0.38) * 18, 2));
+            const ring2 = Math.exp(-Math.pow((dist - 0.2) * 18, 2)) * 0.78;
+            const axis =
+              (Math.exp(-Math.pow(lx * 22, 2)) + Math.exp(-Math.pow(ly * 22, 2))) *
+              (dist > 0.16 && dist < 0.44 ? 0.45 : 0);
+            field = Math.min(1, Math.max(ring1, ring2) * 0.9 + axis);
           } else if (gameId === "WutheringWaves") {
-            // Flowing Tacet harmonic sine waves
-            const w1 = Math.exp(-Math.pow((ny - (0.5 + Math.sin(nx * 14) * 0.28)) * 5.2, 2));
-            const w2 = Math.exp(-Math.pow((ny - (0.5 + Math.cos(nx * 19) * 0.22)) * 6, 2)) * 0.65;
-            field = Math.max(w1, w2) + 0.15;
+            // Clean twin Tacet harmonic sine waveforms
+            const w1 = Math.exp(
+              -Math.pow((ny - (0.5 + Math.sin(nx * 14.5) * 0.24)) * 13, 2)
+            );
+            const w2 =
+              Math.exp(
+                -Math.pow((ny - (0.5 + Math.cos(nx * 19.5 + 0.9) * 0.18)) * 15, 2)
+              ) * 0.62;
+            field = Math.min(1, Math.max(w1, w2) * 0.92);
           } else if (gameId === "Morimens") {
-            // Eldritch eclipse arcs & silver mist
-            const dist = Math.hypot((nx - 0.77) * 2.2, ny - 0.5);
-            const outer = Math.exp(-Math.pow((dist - 0.38) * 9, 2));
-            const inner = Math.exp(-Math.pow((dist - 0.19) * 11, 2)) * 0.7;
-            field = Math.max(outer, inner) + fbm(c * 0.19 + 4.7, r * 0.19 + 2.3) * 0.38;
+            // Refined eldritch crescent eclipse arc
+            const ring = Math.exp(-Math.pow((dist - 0.34) * 16, 2));
+            const cutout = Math.hypot(lx - 0.13, ly + 0.05) < 0.27 ? 0.22 : 1;
+            const inner = Math.exp(-Math.pow((dist - 0.15) * 20, 2)) * 0.42;
+            field = Math.min(1, ring * cutout * 0.95 + inner);
           } else {
-            // NIKKE: tactical radar reticle + subtle scatter
-            const dist = Math.hypot((nx - 0.78) * 2.3, ny - 0.5);
-            const ring = Math.exp(-Math.pow((dist - 0.35) * 9, 2));
-            const cross = Math.exp(-Math.pow((ny - 0.5) * 10, 2)) * 0.5;
-            field = Math.max(ring, cross) + fbm(c * 0.22 + 12, r * 0.22) * 0.35;
+            // NIKKE: crisp tactical radar reticle + subtle horizontal sightline
+            const ring = Math.exp(-Math.pow((dist - 0.34) * 17, 2));
+            const ticks =
+              Math.exp(-Math.pow(ly * 22, 2)) *
+              (Math.abs(lx) > 0.16 && Math.abs(lx) < 0.52 ? 0.62 : 0);
+            const core = Math.exp(-Math.pow(dist * 14, 2)) * 0.65;
+            field = Math.min(1, Math.max(ring * 0.88, ticks, core));
           }
 
-          const density = field * fade;
-          const bayer = (BAYER4[r & 3][c & 3] + 0.5) / 16;
-          if (density <= bayer * 0.72) continue;
+          const density = field * fade * edgeY;
+          if (density <= 0.08) continue;
 
-          const strength = Math.min(1, (density - bayer * 0.55) * 1.9);
-          const alpha = (isLight ? 0.12 : 0.1) + strength * (isLight ? 0.24 : 0.26);
-          const size = strength > 0.62 ? 1.85 : 1.25;
+          const bayer = (BAYER4[r & 3][c & 3] + 0.5) / 16;
+          if (density <= bayer * 0.66) continue;
+
+          const strength = Math.min(1, (density - bayer * 0.52) * 1.65);
+          const alpha = (isLight ? 0.08 : 0.07) + strength * (isLight ? 0.2 : 0.22);
 
           ctx.fillStyle = `rgba(${rCol}, ${gCol}, ${bCol}, ${alpha.toFixed(3)})`;
-          ctx.fillRect(x, y, size, size);
+          ctx.fillRect(x, y, 1.15, 1.15);
         }
       }
     };
@@ -360,7 +432,7 @@ function SidebarPillDitherInner({
       canvas.width = 0;
       canvas.height = 0;
     };
-  }, [gameId, accent, highDpiCanvas]);
+  }, [gameId, accent, hasTrailingBadge, highDpiCanvas]);
 
   return <canvas ref={canvasRef} aria-hidden="true" className={className} />;
 }

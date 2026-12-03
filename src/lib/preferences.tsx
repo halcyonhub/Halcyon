@@ -39,6 +39,12 @@ export interface AppPreferences {
   windowSize: WindowSizePreset;
   showThemeToggleInTitlebar: boolean;
 
+  // Interface & Privacy
+  maskUidsByDefault: boolean;
+  enableRollingNumbers: boolean;
+  showSidebarHoverCards: boolean;
+  showSidebarMotifArt: boolean;
+
   // Performance & Visual Effects
   lowPerformanceMode: boolean;
   shimmerAsciiArt: boolean;
@@ -48,6 +54,13 @@ export interface AppPreferences {
   enableBackdropBlur: boolean;
   enableAnimations: boolean;
   highDpiCanvas: boolean;
+
+  // Built-in game updater
+  autoUpdateGamesBeforeDailies: boolean;
+  /** Parallel download/verify workers (backend clamps to 4..=32). */
+  gameUpdaterMaxThreads: number;
+  /** Megabits per second; 0 = unlimited. */
+  gameUpdaterSpeedLimitMbps: number;
 }
 
 export const DEFAULT_APP_PREFERENCES: AppPreferences = {
@@ -80,6 +93,11 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   windowSize: "default",
   showThemeToggleInTitlebar: false,
 
+  maskUidsByDefault: true,
+  enableRollingNumbers: true,
+  showSidebarHoverCards: true,
+  showSidebarMotifArt: true,
+
   lowPerformanceMode: false,
   shimmerAsciiArt: false,
   showBrailleArt: true,
@@ -88,6 +106,10 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   enableBackdropBlur: true,
   enableAnimations: true,
   highDpiCanvas: true,
+
+  autoUpdateGamesBeforeDailies: false,
+  gameUpdaterMaxThreads: 16,
+  gameUpdaterSpeedLimitMbps: 0,
 };
 
 export interface EffectiveVisualPrefs {
@@ -99,6 +121,10 @@ export interface EffectiveVisualPrefs {
   enableBackdropBlur: boolean;
   enableAnimations: boolean;
   highDpiCanvas: boolean;
+  maskUidsByDefault: boolean;
+  enableRollingNumbers: boolean;
+  showSidebarHoverCards: boolean;
+  showSidebarMotifArt: boolean;
 }
 
 export function resolveVisualPrefs(
@@ -115,6 +141,10 @@ export function resolveVisualPrefs(
       enableBackdropBlur: false,
       enableAnimations: false,
       highDpiCanvas: false,
+      maskUidsByDefault: prefs.maskUidsByDefault,
+      enableRollingNumbers: false,
+      showSidebarHoverCards: prefs.showSidebarHoverCards,
+      showSidebarMotifArt: false,
     };
   }
   if (prefs.lowerResourceUsageDuringRun && isRunningGame) {
@@ -129,6 +159,10 @@ export function resolveVisualPrefs(
       enableBackdropBlur: prefs.enableBackdropBlur,
       enableAnimations: prefs.enableAnimations,
       highDpiCanvas: false,
+      maskUidsByDefault: prefs.maskUidsByDefault,
+      enableRollingNumbers: prefs.enableAnimations && prefs.enableRollingNumbers,
+      showSidebarHoverCards: prefs.showSidebarHoverCards,
+      showSidebarMotifArt: prefs.showDitherTextures && prefs.showSidebarMotifArt,
     };
   }
   return {
@@ -140,6 +174,10 @@ export function resolveVisualPrefs(
     enableBackdropBlur: prefs.enableBackdropBlur,
     enableAnimations: prefs.enableAnimations,
     highDpiCanvas: prefs.highDpiCanvas,
+    maskUidsByDefault: prefs.maskUidsByDefault,
+    enableRollingNumbers: prefs.enableAnimations && prefs.enableRollingNumbers,
+    showSidebarHoverCards: prefs.showSidebarHoverCards,
+    showSidebarMotifArt: prefs.showDitherTextures && prefs.showSidebarMotifArt,
   };
 }
 

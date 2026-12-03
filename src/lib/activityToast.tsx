@@ -1,7 +1,13 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { toast } from "sonner";
 import { DotMatrixBar } from "../components/DotMatrixBar";
-import { ThinkingOrb } from "../components/ThinkingOrb";
+import {
+  PixelLoader,
+  inferPixelLoaderVariant,
+} from "../components/PixelLoader";
+import { captionEase, snappySpring } from "./motion";
+import { halcyonToast } from "./halcyonToast";
 import { onActivityProgress, type ActivityProgressEvent } from "./tauri";
 
 export interface TrackedActivitySnapshot {
@@ -30,6 +36,9 @@ function notify() {
 function ensureActivityListener() {
   if (unlistenPromise || typeof window === "undefined") return;
   unlistenPromise = onActivityProgress((ev: ActivityProgressEvent) => {
+    // Game client updates render inline glowing matrix progress bars + Titlebar pill;
+    // suppress duplicate floating activity toasts for them.
+    if (ev.key.startsWith("game_update:")) return;
     const prev = activityMap.get(ev.key);
     if (!prev) return;
     activityMap.set(ev.key, {
@@ -89,7 +98,7 @@ export function formatElapsed(ms: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-function formatEta(downloaded: number, total: number | null, bps: number): string {
+export function formatEta(downloaded: number, total: number | null, bps: number): string {
   if (!total || total <= downloaded || bps < 4096) return "";
   const remSec = Math.ceil((total - downloaded) / bps);
   if (remSec < 60) return `~${remSec}s left`;
@@ -133,27 +142,62 @@ function stageLabel(stage: string): string {
   }
 }
 
+/** Strip ANSI codes, stack traces, and raw stderr noise into a single readable error line. */
+export function formatReadableActivityError(err: unknown, fallback = "Operation failed."): string {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  // Strip ANSI escape sequences
+  const cleaned = raw.replace(/\u001b\[[0-9;]*[a-zA-Z]/g, "").trim();
+  if (!cleaned) return fallback;
+
+  const lines = cleaned
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(
+      (line) =>
+        line.length > 0 &&
+        !/^(at\s+|stack backtrace:|note:\s+run with|stderr:|stdout:|\d+:\s+0x[0-9a-f]+)/i.test(line)
+    );
+
+  const first = (lines[0] ?? cleaned.split(/\r?\n/)[0] ?? "").trim();
+  if (!first) return fallback;
+  return first.length > 180 ? `${first.slice(0, 177).trimEnd()}…` : first;
+}
+
 function ActivityProgressToastCard({ activityKey }: { activityKey: string }) {
   const snap = useActivityProgress(activityKey);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
+    if (activityKey.startsWith("game_update:")) return;
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [activityKey]);
 
-  if (!snap) return null;
+  if (activityKey.startsWith("game_update:") || !snap) return null;
 
-  const accent = snap.accent || "var(--accent)";
+  const accent = snap.accent || "#d6b46a";
   const hasPct = typeof snap.percent === "number" && Number.isFinite(snap.percent);
   const pct = hasPct ? Math.max(0, Math.min(100, Math.round(snap.percent!))) : null;
   const detail = formatActivityDetail(snap, nowMs);
+  const loaderVariant = inferPixelLoaderVariant(
+    snap.stage,
+    snap.message,
+    snap.title
+  );
 
   return (
-    <div className="w-full" role="status" aria-live="polite">
+    <motion.div
+      initial={{ opacity: 0, y: 8, scale: 0.97 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: 4, scale: 0.98 }}
+      transition={snappySpring}
+      className="w-full"
+      role="status"
+      aria-live="polite"
+    >
       <div className="flex items-center justify-between gap-2.5">
         <div className="flex min-w-0 items-center gap-2">
-          <ThinkingOrb variant="matrix" color={accent} size="sm" />
+          <PixelLoader variant={loaderVariant} color={accent} size={15} />
           <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
             {snap.title}
           </span>
@@ -176,14 +220,25 @@ function ActivityProgressToastCard({ activityKey }: { activityKey: string }) {
       />
 
       <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-        <span className="shrink-0 font-medium text-[var(--text-secondary)]">
-          {stageLabel(snap.stage)}
-        </span>
+        <div className="relative shrink-0 overflow-hidden">
+          <AnimatePresence initial={false} mode="popLayout">
+            <motion.span
+              key={snap.stage}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2, ease: captionEase }}
+              className="block font-medium text-[var(--text-secondary)]"
+            >
+              {stageLabel(snap.stage)}
+            </motion.span>
+          </AnimatePresence>
+        </div>
         <span className="tabular-nums-ui min-w-0 truncate text-right">
           {detail}
         </span>
       </div>
-    </div>
+    </motion.div>
   );
 }
 
@@ -205,7 +260,7 @@ export function InlineActivityBar({
 
   if (!snap) return null;
 
-  const accent = snap.accent || "var(--accent)";
+  const accent = snap.accent || "#d6b46a";
   const hasPct = typeof snap.percent === "number" && Number.isFinite(snap.percent);
   const pct = hasPct ? Math.max(0, Math.min(100, Math.round(snap.percent!))) : null;
   const detail = formatActivityDetail(snap, nowMs);
@@ -233,6 +288,28 @@ export function InlineActivityBar({
   );
 }
 
+function inferActivityCategory(key: string, title: string): string {
+  const hay = `${key} ${title}`.toLowerCase();
+  if (
+    hay.includes("update") ||
+    hay.includes("halcyon:self") ||
+    hay.includes("release") ||
+    hay.includes("bot")
+  ) {
+    return "Updates";
+  }
+  if (hay.includes("routine") || hay.includes("workflow")) {
+    return "Routines";
+  }
+  if (hay.includes("install") || hay.includes("migrat") || hay.includes("setup")) {
+    return "Workspace";
+  }
+  if (hay.includes("schedule")) {
+    return "Schedule";
+  }
+  return "Activity";
+}
+
 export async function runTrackedActivity<T>({
   key,
   title,
@@ -240,6 +317,7 @@ export async function runTrackedActivity<T>({
   accent,
   run,
   formatSuccess,
+  suppressToast = false,
 }: {
   key: string;
   title: string;
@@ -247,46 +325,89 @@ export async function runTrackedActivity<T>({
   accent?: string;
   run: () => Promise<T>;
   formatSuccess?: (result: T) => string;
+  /** Keep live activityMap state & completion/error toasts, but skip the floating progress toast. */
+  suppressToast?: boolean;
 }): Promise<T> {
   ensureActivityListener();
+  const isGameUpdate = key.startsWith("game_update:");
+  const skipFloatingToast = isGameUpdate || suppressToast;
   const startedAtMs = Date.now();
-  activityMap.set(key, {
-    key,
-    title,
-    stage: "checking",
-    message: initialMessage,
-    percent: null,
-    downloaded_bytes: 0,
-    total_bytes: null,
-    speed_bps: 0,
-    startedAtMs,
-    accent,
-  });
-  notify();
+  const category = inferActivityCategory(key, title);
+  if (!isGameUpdate) {
+    activityMap.set(key, {
+      key,
+      title,
+      stage: "checking",
+      message: initialMessage,
+      percent: null,
+      downloaded_bytes: 0,
+      total_bytes: null,
+      speed_bps: 0,
+      startedAtMs,
+      accent,
+    });
+    notify();
+  }
 
-  const toastId = toast.custom(() => <ActivityProgressToastCard activityKey={key} />, {
-    duration: Infinity,
-    className: "halcyon-progress-toast",
-    closeButton: false,
-  });
+  const toastId = skipFloatingToast
+    ? undefined
+    : toast.custom(() => <ActivityProgressToastCard activityKey={key} />, {
+        duration: Infinity,
+        className: "halcyon-progress-toast",
+        closeButton: false,
+      });
 
   try {
     const res = await run();
-    activityMap.delete(key);
-    notify();
+    if (!isGameUpdate) {
+      activityMap.delete(key);
+      notify();
+    }
+    const elapsed = formatElapsed(Date.now() - startedAtMs);
     const okMsg = formatSuccess
       ? formatSuccess(res)
       : typeof res === "string"
         ? res
         : `${title} complete`;
-    toast.dismiss(toastId);
-    toast.success(okMsg);
+    if (toastId !== undefined) toast.dismiss(toastId);
+
+    const trimmedMsg = okMsg.trim();
+    const fallbackComplete = `${title} complete`;
+    if (!trimmedMsg || trimmedMsg.toLowerCase() === fallbackComplete.toLowerCase()) {
+      halcyonToast.success(fallbackComplete, {
+        category,
+        description: `Completed cleanly in ${elapsed}.`,
+      });
+    } else if (trimmedMsg.length <= 52) {
+      halcyonToast.success(trimmedMsg, {
+        category,
+        description:
+          trimmedMsg.toLowerCase() === title.toLowerCase()
+            ? `Completed cleanly in ${elapsed}.`
+            : `${title} finished in ${elapsed}.`,
+      });
+    } else {
+      halcyonToast.success(fallbackComplete, {
+        category,
+        description: `${trimmedMsg} · ${elapsed}`,
+      });
+    }
     return res;
   } catch (err) {
-    activityMap.delete(key);
-    notify();
-    toast.dismiss(toastId);
-    toast.error(err instanceof Error ? err.message : String(err));
+    if (!isGameUpdate) {
+      activityMap.delete(key);
+      notify();
+    }
+    if (toastId !== undefined) toast.dismiss(toastId);
+    const readable = formatReadableActivityError(err, `${title} failed.`);
+    const failTitle = `${title} failed`;
+    halcyonToast.error(failTitle, {
+      category,
+      description:
+        readable.replace(/\.$/, "").toLowerCase() === failTitle.toLowerCase()
+          ? "Check the live logs or retry when ready."
+          : readable,
+    });
     throw err;
   }
 }
