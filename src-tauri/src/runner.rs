@@ -4975,13 +4975,14 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.5.0";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.6.0";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Built-In Self-Installer & Unified Workspace** — Replaced NSIS with Halcyon's own Cozy Dark self-installer (`Halcyon_0.5.0_x64-setup.exe`), added a dynamic `C:\Halcyon` unified workspace with folder picker, and built-in one-click migration from legacy `C:\Automation` setups.
-- **Dithered Liquid Stamina Bars & 3D Setup Deck** — Added `DotMatrixBar` dithered liquid stamina/progress meters across overview widgets and game profiles, interactive 3D `SetupDeckCard` onboarding/installer cards, and a visual-effects performance toggle in Settings -> Appearance.
-- **Stealth Bot Window Hiding & Auto-Minimize** — Added automatic bot-window hiding during automated runs and auto-minimize Halcyon to system tray while dailies or routines execute.
-- **Updater & Lightbox Fixes** — Added a private-repo `gh` auth fallback to the 1-click in-app self-updater and fixed lightbox screenshot timestamps defaulting to year `2001`."#;
+- **Native Game Updater, File Verifier & Download Controls** — Built-in delta updates, integrity verification, hash caching, and file repair across HoYo (Sophon), Kuro (WuWa), Gryphline (Endfield), and Steam/platform launchers, with pause/resume/cancel controls for game and bot downloads.
+- **Flagship 9-Game Profiles & Full-Bleed Build Studios** — Rebuilt profiles across Genshin Impact, Honkai: Star Rail, Zenless Zone Zero (3.x Void Hunter & Wind attributes), Arknights (HD portraits + full-art lightbox), NIKKE (standing art + 2x2 Overload Gear matrix), Endfield, Morimens (multi-UID + Skill Deck), Fate/Grand Order (9-slot Support Lineup + Saint Graph Studio + JP glossary), and Wuthering Waves.
+- **Canvas LED Monthly Income Ledger** — Recessed dot-matrix monthly income bar for Genshin, Star Rail, and ZZZ with whole-column LED snapping, truthful 90-pull pity trough fill, hover-synced 2x2 breakdown legend, and replayable Scan sweep.
+- **Redesigned Game Overviews, Routines & Admin/Backup Controls** — Live Hero daily reset countdowns, 2-column hairline stamina & telemetry strips across all 9 games, auto-downloading onboarding packages, level Row 1 + centered dock in Routines, Stream-Safe FGO Friend Code masking, Run as Administrator toggle, full backup export, and clean uninstall.
+- **Startup & Runtime Performance Overhaul** — Split Settings, GameDetailView, optional Hub widgets, and NotificationTray into prefetched lazy chunks — cutting eager startup JS by 50% (326.68 kB / 87.76 kB gzip, 0 chunk warnings), isolating FGO/WuWa live clocks, removing 208+ Genshin backdrop-blur layers, and adding 1:1 geometry-matched loading skeletons."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HalcyonUpdateInfo {

@@ -1749,11 +1749,11 @@ export function UpdatesView({
 
         {/* Halcyon App status card (expandable patch notes just like bot cards) */}
         {(() => {
-          const halcyonVersion = halcyonUpdate?.current_version ?? "0.5.0";
+          const halcyonVersion = halcyonUpdate?.current_version ?? "0.6.0";
           const halcyonLatest = halcyonUpdate?.latest_version ?? halcyonVersion;
           const halcyonNotes =
             halcyonUpdate?.release_notes ||
-            "### Highlights\n- **Built-In Self-Installer & Unified Workspace** — Cozy Dark self-installer, dynamic `C:\\Halcyon` unified workspace with folder picker, and one-click legacy `C:\\Automation` migration.\n- **Dithered Liquid Stamina Bars & 3D Setup Deck** — `DotMatrixBar` stamina meters across widgets & profiles, interactive 3D `SetupDeckCard`, and visual-effects performance toggle in Settings -> Appearance.\n- **Stealth Bot Window Hiding & Auto-Minimize** — Hides bot windows and auto-minimizes Halcyon to tray during automation runs.\n- **Updater & Lightbox Fixes** — Private-repo `gh` auth fallback for the in-app self-updater and fixed lightbox screenshot timestamps defaulting to year `2001`.";
+            "### Highlights\n- **Native Game Updater, File Verifier & Download Controls** — Built-in delta updates, integrity verification, and repair across HoYo (Sophon), Kuro (WuWa), Gryphline (Endfield), and Steam/platform launchers, with pause/resume/cancel controls.\n- **Flagship 9-Game Profiles & Full-Bleed Build Studios** — Rebuilt profiles across all 9 games with compact single-row Namecards, live Spotlights, Canvas LED Monthly Income Ledger, and bespoke Build Studios.\n- **Redesigned Game Overviews, Routines & Admin/Backup Controls** — Live Hero reset countdowns, 2-column hairline stamina & telemetry strips, level Row 1 + centered dock in Routines, FGO Friend Code masking, Run as Administrator, and full backup export.\n- **Startup & Runtime Performance Overhaul** — Lazy-split Settings, GameDetailView, optional Hub widgets, and NotificationTray (-50% eager JS, 0 chunk warnings), isolated FGO/WuWa live clocks, 0 Genshin backdrop-blur layers, and 1:1 skeletons.";
           const halcyonExpanded =
             "__halcyon__" in expandedCards
               ? expandedCards["__halcyon__"]
