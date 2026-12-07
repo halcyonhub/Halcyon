@@ -1840,11 +1840,11 @@ export function UpdatesView({
 
         {/* Halcyon App status card (expandable patch notes just like bot cards) */}
         {(() => {
-          const halcyonVersion = halcyonUpdate?.current_version ?? "0.6.1";
+          const halcyonVersion = halcyonUpdate?.current_version ?? "0.6.2";
           const halcyonLatest = halcyonUpdate?.latest_version ?? halcyonVersion;
           const halcyonNotes =
             halcyonUpdate?.release_notes ||
-            "### Highlights\n- **BetterGI One-Dragon Settings & Runner Hardening** — Configure BetterGI's One-Dragon daily task checklist, active profile, and post-run completion action directly in Genshin Impact Settings, plus pre-flight checks, stale bot cleanup, handoff process tracking, and auto-upgrading `run_gacha_dailies.ps1`.\n- **Flexible Daily Schedule Target** — Choose whether Halcyon's daily/sign-in schedule runs all enabled games in sequence using their saved configs or runs a specific visual Routine.\n- **Auto-Elevating Setup Installer & Native Win32 Engine** — `Halcyon_*_x64-setup.exe` now automatically prompts for UAC admin elevation on first launch while keeping installed `Halcyon.exe` launches standard `asInvoker`.\n- **Security & Reliability Hardening** — Hardened loopback bridge, DPAPI credential storage, and runner invariants backed by property-based and Stateright model-checking suites.";
+            "### Highlights\n- **Windows PowerShell 5.1 Runner Hotfix (v3)** — Replaced non-ASCII string literals in `run_gacha_dailies.ps1` with pure-ASCII Unicode codepoint sequences so Windows PowerShell 5.1 parses the runner cleanly without a UTF-8 BOM (auto-upgrades v2 scripts on the next run).\n- **BetterGI One-Dragon Settings & Runner Hardening** — Configure BetterGI's One-Dragon daily task checklist, active profile, and post-run completion action directly in Genshin Impact Settings, with pre-flight checks, stale bot cleanup, and handoff process tracking.\n- **Flexible Daily Schedule Target & Auto-Elevating Setup** — Choose whether the daily schedule runs all enabled games in sequence or a specific Routine, with UAC auto-elevation on `Halcyon_*_x64-setup.exe`.";
           const halcyonExpanded =
             "__halcyon__" in expandedCards
               ? expandedCards["__halcyon__"]

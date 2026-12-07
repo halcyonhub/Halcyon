@@ -2538,6 +2538,81 @@ fn update_from_7z_release(
     )
 }
 
+const HALCYON_VERSION_MARKER: &str = ".halcyon_version";
+
+fn write_halcyon_version_marker(dir: &Path, tag: &str) {
+    let trimmed = tag.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("latest") {
+        return;
+    }
+    let _ = fs::write(dir.join(HALCYON_VERSION_MARKER), trimmed);
+}
+
+fn read_halcyon_version_marker(dir: &Path) -> Option<String> {
+    let raw = fs::read_to_string(dir.join(HALCYON_VERSION_MARKER)).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn parse_version_numbers(ver: &str) -> Vec<u64> {
+    let clean = ver.trim().trim_start_matches(['v', 'V']);
+    clean
+        .split(['.', '-', '_', '+'])
+        .map_while(|part| {
+            let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if digits.is_empty() {
+                None
+            } else {
+                digits.parse::<u64>().ok()
+            }
+        })
+        .collect()
+}
+
+fn pick_newer_version(a: Option<String>, b: Option<String>) -> Option<String> {
+    match (a, b) {
+        (Some(va), Some(vb)) => {
+            let pa = parse_version_numbers(&va);
+            let pb = parse_version_numbers(&vb);
+            if pb > pa {
+                Some(vb)
+            } else {
+                Some(va)
+            }
+        }
+        (Some(va), None) => Some(va),
+        (None, Some(vb)) => Some(vb),
+        (None, None) => None,
+    }
+}
+
+fn rank_onedragon_release_asset(name: &str) -> Option<u8> {
+    let lower = name.to_ascii_lowercase();
+    if !lower.ends_with(".zip") {
+        return None;
+    }
+    // Prefer the official complete Integrated Launcher package (`WithRuntime-Full.zip`,
+    // which includes runtime, code, and recognition models) over the streamlined package
+    // (`WithRuntime.zip`, which omits models) and legacy/launcher-only archives.
+    if lower.ends_with("withruntime-full.zip") {
+        Some(0)
+    } else if lower.contains("withruntime") && lower.contains("full") {
+        Some(1)
+    } else if lower.ends_with("withruntime.zip") {
+        Some(2)
+    } else if lower.ends_with("full.zip") {
+        Some(3)
+    } else if lower.contains("runtimelauncher") {
+        None
+    } else {
+        Some(4)
+    }
+}
+
 fn update_from_7z_release_ranked(
     activity_key: &str,
     bot_name: &str,
@@ -2812,6 +2887,11 @@ fn update_from_7z_release_ranked(
             },
         )?;
     }
+
+    // Record the installed release tag so bots without an embedded exe/file version
+    // (e.g. OneDragon zip installs or git installs that fell back to a release archive)
+    // report the updated version accurately instead of a stale folder name or git tag.
+    write_halcyon_version_marker(target_dir, &tag);
 
     emit_progress(
         events,
@@ -3138,6 +3218,8 @@ fn try_update_onedragon_via_git(
         return Err(format_friendly_updater_error("OneDragon", &err));
     }
 
+    write_halcyon_version_marker(dir, &target_tag);
+
     emit_progress(
         events,
         key,
@@ -3226,29 +3308,17 @@ fn update_bot_silent_sync(
                     fs::create_dir_all(&dir)
                         .map_err(|e| format!("Failed to create OneDragon folder: {e}"))?;
                 }
+                // Stop legacy launcher if running too (RuntimeLauncher is stopped by update_from_7z_release_ranked)
+                let _ = hidden_cmd("taskkill.exe")
+                    .args(["/IM", "OneDragon-Launcher.exe", "/F"])
+                    .output();
                 let res = update_from_7z_release_ranked(
                     key,
                     "OneDragon",
                     "OneDragon-Anything/ZenlessZoneZero-OneDragon",
                     &dir,
-                    "OneDragon-Launcher.exe",
-                    |name| {
-                        let lower = name.to_ascii_lowercase();
-                        if !lower.ends_with(".zip") {
-                            return None;
-                        }
-                        if lower.ends_with("withruntime.zip") && !lower.contains("full") {
-                            Some(0)
-                        } else if lower.ends_with("withruntime-full.zip")
-                            || (lower.contains("withruntime") && lower.ends_with(".zip"))
-                        {
-                            Some(1)
-                        } else if lower.ends_with("full.zip") {
-                            Some(2)
-                        } else {
-                            Some(3)
-                        }
-                    },
+                    "OneDragon-RuntimeLauncher.exe",
+                    rank_onedragon_release_asset,
                     &["config", "log", ".env"],
                     mirror_ref,
                     events,
@@ -3436,7 +3506,15 @@ fn launch_bot_updater_gui_sync(game: String) -> Result<String, String> {
             let d = bots.join("March7thAssistant").join("March7thAssistant_full");
             (d.join("March7th Updater.exe"), d, "March7th Updater")
         }
-        "ZenlessZoneZero" => (od_dir.join("OneDragon-Launcher.exe"), od_dir, "OneDragon Launcher"),
+        "ZenlessZoneZero" => {
+            let runtime_launcher = od_dir.join("OneDragon-RuntimeLauncher.exe");
+            let exe = if runtime_launcher.exists() {
+                runtime_launcher
+            } else {
+                od_dir.join("OneDragon-Launcher.exe")
+            };
+            (exe, od_dir, "OneDragon Launcher")
+        }
         "Endfield" => {
             let d = bots.join("MaaEnd");
             (d.join("MaaEnd.exe"), d, "MaaEnd")
@@ -3626,7 +3704,8 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
         }
         "ZenlessZoneZero" => {
             if let Some(dir) = find_onedragon_dir() {
-                if let Ok(out) = hidden_git_cmd()
+                let marker_ver = read_halcyon_version_marker(&dir);
+                let git_ver = hidden_git_cmd()
                     .args([
                         "-C",
                         &dir.to_string_lossy(),
@@ -3635,13 +3714,12 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
                         "--abbrev=0",
                     ])
                     .output()
-                {
-                    if out.status.success() {
-                        let tag = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                        if !tag.is_empty() {
-                            return Some(tag);
-                        }
-                    }
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .filter(|t| !t.is_empty());
+                if let Some(best) = pick_newer_version(marker_ver, git_ver) {
+                    return Some(best);
                 }
             }
             let root = bots.join("OneDragon-Env");
@@ -3691,16 +3769,16 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
         }
         "Nikke" => {
             if let Some(root) = find_nkas_root() {
-                if let Ok(out) = hidden_git_cmd()
+                let marker_ver = read_halcyon_version_marker(&root);
+                let git_ver = hidden_git_cmd()
                     .args(["-C", &root.to_string_lossy(), "describe", "--tags", "--abbrev=0"])
                     .output()
-                {
-                    if out.status.success() {
-                        let tag = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                        if !tag.is_empty() {
-                            return Some(tag);
-                        }
-                    }
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .filter(|t| !t.is_empty());
+                if let Some(best) = pick_newer_version(marker_ver, git_ver) {
+                    return Some(best);
                 }
                 for cand in [root.join("version.txt"), root.join("VERSION")] {
                     if let Ok(raw) = fs::read_to_string(&cand) {
@@ -5444,13 +5522,12 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.6.1";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.6.2";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **BetterGI One-Dragon Settings & Runner Hardening** — Configure BetterGI's One-Dragon daily task checklist, active profile, and post-run completion action directly in Genshin Impact Settings (with automatic defaults on fresh installs), plus pre-flight task checks, pre-launch stale bot cleanup, handoff process tracking, and auto-upgrading `run_gacha_dailies.ps1`.
-- **Flexible Daily Schedule Target** — Choose whether Halcyon's daily/sign-in schedule runs all enabled games in sequence using their saved configs or runs a specific visual Routine.
-- **Auto-Elevating Setup Installer & Native Win32 Engine** — `Halcyon_*_x64-setup.exe` now automatically prompts for UAC admin elevation on first launch (keeping installed `Halcyon.exe` launches standard `asInvoker`), backed by a native Win32 elevation and process-control layer.
-- **Security & Reliability Hardening** — Hardened loopback bridge, DPAPI credential storage, and runner invariants backed by property-based and Stateright model-checking suites."#;
+- **Windows PowerShell 5.1 Runner Hotfix (v3)** — Replaced non-ASCII string literals in `run_gacha_dailies.ps1` with pure-ASCII Unicode codepoint sequences so Windows PowerShell 5.1 parses the runner cleanly without a UTF-8 BOM (auto-upgrades v2 scripts on the next run).
+- **BetterGI One-Dragon Settings & Runner Hardening** — Configure BetterGI's One-Dragon daily task checklist, active profile, and post-run completion action directly in Genshin Impact Settings, with pre-flight checks, stale bot cleanup, and handoff process tracking.
+- **Flexible Daily Schedule Target & Auto-Elevating Setup** — Choose whether the daily schedule runs all enabled games in sequence or a specific Routine, with UAC auto-elevation on `Halcyon_*_x64-setup.exe`."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HalcyonUpdateInfo {
@@ -6916,6 +6993,45 @@ mod input_hardening_tests {
         assert_eq!(state, "Ready");
         assert_eq!(target_kind, "routine");
         assert_eq!(routine_id.as_deref(), Some("routine-daily-123"));
+    }
+
+    #[test]
+    fn onedragon_asset_ranker_prefers_withruntime_full() {
+        let assets = [
+            "ZenlessZoneZero-OneDragon-RuntimeLauncher.zip",
+            "ZenlessZoneZero-OneDragon-v2.6.2-WithRuntime.zip",
+            "ZenlessZoneZero-OneDragon-v2.6.2-WithRuntime-Full.zip",
+            "ZenlessZoneZero-OneDragon-v2.6.2.zip",
+        ];
+        let best = assets
+            .iter()
+            .filter_map(|&name| rank_onedragon_release_asset(name).map(|r| (r, name)))
+            .min_by_key(|(r, _)| *r)
+            .map(|(_, name)| name);
+        assert_eq!(
+            best,
+            Some("ZenlessZoneZero-OneDragon-v2.6.2-WithRuntime-Full.zip")
+        );
+        assert_eq!(
+            rank_onedragon_release_asset("ZenlessZoneZero-OneDragon-RuntimeLauncher.zip"),
+            None
+        );
+    }
+
+    #[test]
+    fn pick_newer_version_prefers_higher_release_tag() {
+        assert_eq!(
+            pick_newer_version(Some("v2.6.2".to_string()), Some("v2.6.1".to_string())),
+            Some("v2.6.2".to_string())
+        );
+        assert_eq!(
+            pick_newer_version(Some("v2.6.1".to_string()), Some("v2.6.2".to_string())),
+            Some("v2.6.2".to_string())
+        );
+        assert_eq!(
+            pick_newer_version(Some("v2.6.2".to_string()), None),
+            Some("v2.6.2".to_string())
+        );
     }
 
     /// Run `script` through Windows PowerShell 5.1 and return stdout.

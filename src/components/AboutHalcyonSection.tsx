@@ -24,7 +24,7 @@ import { useVisualPrefs } from "../lib/preferences";
 import { isTauriEnv, type EnvironmentScan } from "../lib/tauri";
 import { GAMES, cn, type GameId } from "../lib/utils";
 
-const FALLBACK_APP_VERSION = "0.6.1";
+const FALLBACK_APP_VERSION = "0.6.2";
 const RELEASES_URL = "https://github.com/halcyonhub/Halcyon/releases";
 const LICENSE_URL = "https://github.com/halcyonhub/Halcyon/blob/main/LICENSE";
 const THIRD_PARTY_NOTICES_URL =
