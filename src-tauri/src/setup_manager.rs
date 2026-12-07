@@ -1488,12 +1488,14 @@ pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
             ],
             &[
                 r"Halcyon\bots\run_zzz_onedragon.cmd",
-                r"Halcyon\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-Launcher.exe",
                 r"Halcyon\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-RuntimeLauncher.exe",
+                r"Halcyon\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-Launcher.exe",
+                r"Halcyon\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-RuntimeLauncher.exe",
                 r"Halcyon\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-Launcher.exe",
                 r"Automation\bots\run_zzz_onedragon.cmd",
-                r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-Launcher.exe",
                 r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-RuntimeLauncher.exe",
+                r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-Launcher.exe",
+                r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-RuntimeLauncher.exe",
                 r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-Launcher.exe",
             ],
         ),
@@ -1840,7 +1842,7 @@ pub fn check_system_dependencies_sync() -> SystemSetupReport {
                     if !p.is_dir() {
                         continue;
                     }
-                    for exe_name in ["OneDragon-Launcher.exe", "OneDragon-RuntimeLauncher.exe"] {
+                    for exe_name in ["OneDragon-RuntimeLauncher.exe", "OneDragon-Launcher.exe"] {
                         let cand = p.join(exe_name);
                         if cand.exists() {
                             bot_path = cand.to_string_lossy().to_string();

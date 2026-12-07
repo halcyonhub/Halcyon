@@ -5522,11 +5522,11 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.6.2";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.6.3";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Windows PowerShell 5.1 Runner Hotfix (v3)** — Replaced non-ASCII string literals in `run_gacha_dailies.ps1` with pure-ASCII Unicode codepoint sequences so Windows PowerShell 5.1 parses the runner cleanly without a UTF-8 BOM (auto-upgrades v2 scripts on the next run).
-- **BetterGI One-Dragon Settings & Runner Hardening** — Configure BetterGI's One-Dragon daily task checklist, active profile, and post-run completion action directly in Genshin Impact Settings, with pre-flight checks, stale bot cleanup, and handoff process tracking.
+- **OneDragon Complete Package & Version Tracking Fix** — Downloads the official `WithRuntime-Full.zip` integrated launcher package (including recognition models), tracks installed release tags via `.halcyon_version` so archive updates never stay stuck on stale folder/git versions, and prefers `OneDragon-RuntimeLauncher.exe` across auto-detection, updates, and launcher startup.
+- **Windows PowerShell 5.1 Runner Hotfix (v3)** — Keeps `run_gacha_dailies.ps1` pure ASCII so Windows PowerShell 5.1 parses it cleanly without a UTF-8 BOM.
 - **Flexible Daily Schedule Target & Auto-Elevating Setup** — Choose whether the daily schedule runs all enabled games in sequence or a specific Routine, with UAC auto-elevation on `Halcyon_*_x64-setup.exe`."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -600,7 +600,7 @@ fn resolve_enka_namecard_url(game: &str, card_id: i64) -> String {
 
     if icons.is_empty() || !icons.contains_key(&id_str) {
         if let Ok(resp) =
-            crate::http_client::get(store_url, &[("User-Agent", "Halcyon/0.6.2")], 10)
+            crate::http_client::get(store_url, &[("User-Agent", "Halcyon/0.6.3")], 10)
         {
             if resp.is_success() {
                 if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&resp.body) {
@@ -672,7 +672,7 @@ fn fetch_enka_enrichment(game: &str, uid: &str) -> EnkaEnrichment {
     };
 
     let mut result = EnkaEnrichment::default();
-    if let Ok(resp) = crate::http_client::get(&url, &[("User-Agent", "Halcyon/0.6.2")], 4) {
+    if let Ok(resp) = crate::http_client::get(&url, &[("User-Agent", "Halcyon/0.6.3")], 4) {
         if resp.is_success() {
             if let Ok(val) = serde_json::from_slice::<Value>(&resp.body) {
                 match game {
