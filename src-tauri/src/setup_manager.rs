@@ -494,15 +494,16 @@ pub fn set_workspace_root_sync(new_root: String, scaffold: bool) -> Result<Paths
 }
 
 /// Current version marker embedded in `STARTER_RUNNER_SCRIPT`.
-pub const STARTER_RUNNER_VERSION: u32 = 2;
+pub const STARTER_RUNNER_VERSION: u32 = 3;
 
 /// Starter `run_gacha_dailies.ps1` template using `$PSScriptRoot` so any custom install folder
 /// (`C:\Halcyon`, `D:\Halcyon`, etc.) works out of the box with hidden bot windows.
+/// Must remain 100% pure ASCII so Windows PowerShell 5.1 parses it identically without a UTF-8 BOM.
 pub const STARTER_RUNNER_SCRIPT: &str = r#"<#
 .SYNOPSIS
     Halcyon modular gacha daily automation runner.
 #>
-# HALCYON-RUNNER-VERSION: 2
+# HALCYON-RUNNER-VERSION: 3
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
@@ -844,7 +845,7 @@ function Test-BetterGiOneDragonConfigured([string]$BotExePath) {
         $botDir = Split-Path -Parent $BotExePath
         $userDir = Join-Path $botDir "User"
         $cfgPath = Join-Path $userDir "config.json"
-        $profileName = "默认配置"
+        $profileName = (-join ([char[]]@(0x9ED8, 0x8BA4, 0x914D, 0x7F6E)))
         if (Test-Path -LiteralPath $cfgPath) {
             $cfgRaw = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8
             $cfgObj = $cfgRaw | ConvertFrom-Json
@@ -881,7 +882,9 @@ function Test-BetterGiZeroTasksInLog([string]$BotExePath, [datetime]$StartedAt) 
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if (-not $latestLog -or $latestLog.LastWriteTime -lt $StartedAt.AddSeconds(-2)) { return $false }
         $tail = (Get-Content -LiteralPath $latestLog.FullName -Tail 25 -Encoding UTF8 -ErrorAction SilentlyContinue) -join "`n"
-        return ($tail -match "没有配置,退出执行!" -or $tail -match "启用任务总数量:\s*0")
+        $noConfigMarker = (-join ([char[]]@(0x6CA1, 0x6709, 0x914D, 0x7F6E, 0x002C, 0x9000, 0x51FA, 0x6267, 0x884C, 0x0021)))
+        $zeroTasksPrefix = (-join ([char[]]@(0x542F, 0x7528, 0x4EFB, 0x52A1, 0x603B, 0x6570, 0x91CF)))
+        return ($tail.Contains($noConfigMarker) -or ($tail -match ([regex]::Escape($zeroTasksPrefix) + ":\s*0")))
     } catch {
         return $false
     }
@@ -2633,5 +2636,37 @@ mod tests {
 
         let foreign_script = "Write-Host 'custom user script'";
         assert!(!should_upgrade_runner_script(foreign_script));
+    }
+
+    #[test]
+    fn starter_runner_script_is_pure_ascii_for_powershell_5_1() {
+        assert!(
+            STARTER_RUNNER_SCRIPT.is_ascii(),
+            "STARTER_RUNNER_SCRIPT must stay pure ASCII so Windows PowerShell 5.1 never misparses UTF-8 bytes as Windows-1252 smart quotes"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn starter_runner_script_parses_cleanly_in_powershell_5_1() {
+        let tmp = std::env::temp_dir().join(format!(
+            "halcyon_ps51_parse_{}.ps1",
+            std::process::id()
+        ));
+        fs::write(&tmp, STARTER_RUNNER_SCRIPT).unwrap();
+        let cmd = format!(
+            "$t=$null;$e=$null;[System.Management.Automation.Language.Parser]::ParseFile('{}',[ref]$t,[ref]$e)|Out-Null;if($e.Count -gt 0){{$e|%{{Write-Error \"$($_.Extent.StartLineNumber):$($_.Extent.StartColumnNumber) $($_.Message)\"}};exit 1}}",
+            tmp.display().to_string().replace('\'', "''")
+        );
+        let out = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", &cmd])
+            .output()
+            .expect("powershell.exe available");
+        let _ = fs::remove_file(&tmp);
+        assert!(
+            out.status.success(),
+            "PowerShell 5.1 parse error in STARTER_RUNNER_SCRIPT:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }
