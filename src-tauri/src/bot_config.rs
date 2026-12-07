@@ -13,12 +13,50 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const AUTOSTART_TASK_NAME: &str = "HalcyonAutostart";
 
-pub(crate) fn bettergi_config_path() -> PathBuf {
+pub(crate) fn bettergi_user_dir() -> PathBuf {
+    let custom_exe = crate::setup_manager::resolve_bot_exe("GenshinImpact");
+    let custom_path = PathBuf::from(&custom_exe);
+    if let Some(parent) = custom_path.parent() {
+        let user_dir = parent.join("User");
+        if user_dir.exists() || custom_path.exists() {
+            return user_dir;
+        }
+    }
     crate::setup_manager::bots_dir()
         .join("BetterGI")
         .join("BetterGI")
         .join("User")
-        .join("config.json")
+}
+
+pub(crate) fn bettergi_config_path() -> PathBuf {
+    bettergi_user_dir().join("config.json")
+}
+
+pub(crate) fn bettergi_one_dragon_dir(user_dir: &Path) -> PathBuf {
+    user_dir.join("OneDragon")
+}
+
+pub(crate) fn bettergi_active_one_dragon_profile_path() -> Option<PathBuf> {
+    let user_dir = bettergi_user_dir();
+    let cfg_path = user_dir.join("config.json");
+    let profile_name = fs::read_to_string(&cfg_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok())
+        .map(|v| {
+            let name = j_str(&v, &["selectedOneDragonFlowConfigName"], "默认配置");
+            if name.trim().is_empty() {
+                "默认配置".to_string()
+            } else {
+                name
+            }
+        })
+        .unwrap_or_else(|| "默认配置".to_string());
+    let path = bettergi_one_dragon_dir(&user_dir).join(format!("{profile_name}.json"));
+    if path.exists() {
+        Some(path)
+    } else {
+        None
+    }
 }
 
 pub(crate) fn march7th_config_path() -> PathBuf {
@@ -63,6 +101,21 @@ pub(crate) fn resolve_onedragon_config_dir() -> PathBuf {
    BETTERGI (JSON)
 =========================== */
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BetterGiOneDragonTask {
+    pub id: String,
+    pub task_type: String,
+    pub enabled: bool,
+}
+
+fn default_one_dragon_profile() -> String {
+    "默认配置".to_string()
+}
+
+fn default_one_dragon_completion_action() -> String {
+    "关闭游戏和软件".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BetterGiSettings {
     pub auto_enter_game: bool,
@@ -91,6 +144,199 @@ pub struct BetterGiSettings {
     pub uid_cover_enabled: bool,
     pub capture_mode: String,
     pub auto_fix_win11_bitblt: bool,
+    #[serde(default = "default_one_dragon_profile")]
+    pub one_dragon_profile: String,
+    #[serde(default)]
+    pub one_dragon_profiles: Vec<String>,
+    #[serde(default)]
+    pub one_dragon_tasks: Vec<BetterGiOneDragonTask>,
+    #[serde(default = "default_one_dragon_completion_action")]
+    pub one_dragon_completion_action: String,
+}
+
+const DEFAULT_ONE_DRAGON_TASKS: &[(&str, &str)] = &[
+    ("dad289ad-be02-43ef-ae72-3bde02b17cd3", "领取邮件"),
+    ("77d7ebfa-b203-4901-ac96-c2ab2642b1eb", "合成树脂"),
+    ("43b6b5aa-b1bd-4097-8972-8e39e2a080f5", "自动秘境"),
+    ("203d5e76-7d44-4464-a434-f6eceedbbfff", "领取每日奖励"),
+];
+
+fn default_one_dragon_profile_json(profile_name: &str, domain_name: &str, party_name: &str) -> Value {
+    let mut enabled_map = serde_json::Map::new();
+    let mut order_vec = Vec::with_capacity(DEFAULT_ONE_DRAGON_TASKS.len());
+    let mut defs_map = serde_json::Map::new();
+    for (id, task_type) in DEFAULT_ONE_DRAGON_TASKS {
+        enabled_map.insert((*id).to_string(), json!(true));
+        order_vec.push(json!(id));
+        defs_map.insert((*id).to_string(), json!(task_type));
+    }
+    json!({
+        "TaskEnabledList": enabled_map,
+        "TaskOrder": order_vec,
+        "TaskDefinitions": defs_map,
+        "Name": profile_name,
+        "NextTaskId": "",
+        "CraftingBenchCountry": "枫丹",
+        "AdventurersGuildCountry": "枫丹",
+        "PartyName": party_name,
+        "DomainName": domain_name,
+        "WeeklyDomainEnabled": false,
+        "CompletionAction": "关闭游戏和软件"
+    })
+}
+
+fn sanitize_profile_filename(name: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    if cleaned.is_empty() {
+        "默认配置".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn list_one_dragon_profiles(one_dragon_dir: &Path, active_profile: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Ok(entries) = fs::read_dir(one_dragon_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("json"))
+                    .unwrap_or(false)
+            {
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    let trimmed = stem.trim();
+                    if !trimmed.is_empty() {
+                        names.push(trimmed.to_string());
+                    }
+                }
+            }
+        }
+    }
+    names.sort();
+    if !active_profile.is_empty() && !names.iter().any(|n| n == active_profile) {
+        names.insert(0, active_profile.to_string());
+    }
+    if names.is_empty() {
+        names.push("默认配置".to_string());
+    }
+    names
+}
+
+fn parse_one_dragon_profile(v: &Value) -> (Vec<BetterGiOneDragonTask>, String) {
+    let enabled_map = v.get("TaskEnabledList").and_then(|x| x.as_object());
+    let defs_map = v.get("TaskDefinitions").and_then(|x| x.as_object());
+    let order_arr = v.get("TaskOrder").and_then(|x| x.as_array());
+
+    let mut tasks = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    if let Some(order) = order_arr {
+        for item in order {
+            if let Some(id) = item.as_str() {
+                if !seen.insert(id.to_string()) {
+                    continue;
+                }
+                let task_type = defs_map
+                    .and_then(|m| m.get(id))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if task_type.is_empty() {
+                    continue;
+                }
+                let enabled = enabled_map
+                    .and_then(|m| m.get(id))
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(false);
+                tasks.push(BetterGiOneDragonTask {
+                    id: id.to_string(),
+                    task_type,
+                    enabled,
+                });
+            }
+        }
+    }
+
+    if let Some(defs) = defs_map {
+        for (id, val) in defs {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let Some(task_type) = val.as_str() else {
+                continue;
+            };
+            if task_type.is_empty() {
+                continue;
+            }
+            let enabled = enabled_map
+                .and_then(|m| m.get(id))
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            tasks.push(BetterGiOneDragonTask {
+                id: id.clone(),
+                task_type: task_type.to_string(),
+                enabled,
+            });
+        }
+    }
+
+    let completion_action = v
+        .get("CompletionAction")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("无")
+        .to_string();
+
+    (tasks, completion_action)
+}
+
+/// Seed a default BetterGI One-Dragon profile (`User\OneDragon\默认配置.json`) when
+/// installing/updating BetterGI on a fresh setup so `BetterGI.exe startOneDragon`
+/// does not immediately exit with `启用任务总数量: 0 / 没有配置,退出执行!`.
+/// Never overwrites an existing One-Dragon profile.
+pub fn ensure_bettergi_one_dragon_defaults(bettergi_root: &Path) -> Result<bool, String> {
+    let user_dir = bettergi_root.join("User");
+    let one_dragon_dir = bettergi_one_dragon_dir(&user_dir);
+    fs::create_dir_all(&one_dragon_dir)
+        .map_err(|e| format!("Failed to create BetterGI OneDragon dir: {e}"))?;
+
+    let cfg_path = user_dir.join("config.json");
+    let (profile_name, domain_name, party_name) = if cfg_path.exists() {
+        fs::read_to_string(&cfg_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok())
+            .map(|v| {
+                let p = sanitize_profile_filename(&j_str(
+                    &v,
+                    &["selectedOneDragonFlowConfigName"],
+                    "默认配置",
+                ));
+                let d = j_str(&v, &["autoDomainConfig", "domainName"], "");
+                let party = j_str(&v, &["autoDomainConfig", "partyName"], "");
+                (p, d, party)
+            })
+            .unwrap_or_else(|| ("默认配置".to_string(), String::new(), String::new()))
+    } else {
+        ("默认配置".to_string(), String::new(), String::new())
+    };
+
+    let profile_path = one_dragon_dir.join(format!("{profile_name}.json"));
+    if profile_path.exists() {
+        return Ok(false);
+    }
+
+    let profile_val = default_one_dragon_profile_json(&profile_name, &domain_name, &party_name);
+    let out = serde_json::to_string_pretty(&profile_val)
+        .map_err(|e| format!("Failed to serialize BetterGI One-Dragon defaults: {e}"))?;
+    crate::http_client::atomic_write(&profile_path, out.as_bytes())
+        .map_err(|e| format!("Failed to write BetterGI One-Dragon defaults: {e}"))?;
+    Ok(true)
 }
 
 fn j_bool(root: &Value, path: &[&str], default: bool) -> bool {
@@ -143,8 +389,8 @@ pub(crate) fn j_set(root: &mut Value, path: &[&str], val: Value) {
     }
 }
 
-fn read_bettergi_sync() -> Result<Value, String> {
-    let path_buf = bettergi_config_path();
+fn read_bettergi_from_user_dir(user_dir: &Path) -> Result<Value, String> {
+    let path_buf = user_dir.join("config.json");
     let path = path_buf.as_path();
     let path_str = path_buf.to_string_lossy().to_string();
     if !path.exists() {
@@ -157,6 +403,46 @@ fn read_bettergi_sync() -> Result<Value, String> {
     let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read BetterGI config: {e}"))?;
     let v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("Failed to parse BetterGI config.json: {e}"))?;
+
+    let active_profile = sanitize_profile_filename(&j_str(
+        &v,
+        &["selectedOneDragonFlowConfigName"],
+        "默认配置",
+    ));
+    let one_dragon_dir = bettergi_one_dragon_dir(user_dir);
+    let one_dragon_profiles = list_one_dragon_profiles(&one_dragon_dir, &active_profile);
+    let profile_path = one_dragon_dir.join(format!("{active_profile}.json"));
+    let (one_dragon_tasks, one_dragon_completion_action, od_domain, od_party) =
+        if let Ok(od_raw) = fs::read_to_string(&profile_path) {
+            if let Ok(od_val) = serde_json::from_str::<Value>(od_raw.trim_start_matches('\u{feff}'))
+            {
+                let (tasks, action) = parse_one_dragon_profile(&od_val);
+                let d = j_str(&od_val, &["DomainName"], "");
+                let p = j_str(&od_val, &["PartyName"], "");
+                (tasks, action, d, p)
+            } else {
+                (Vec::new(), "关闭游戏和软件".to_string(), String::new(), String::new())
+            }
+        } else {
+            (Vec::new(), "关闭游戏和软件".to_string(), String::new(), String::new())
+        };
+
+    let domain_name = {
+        let cfg_domain = j_str(&v, &["autoDomainConfig", "domainName"], "");
+        if !od_domain.is_empty() {
+            od_domain
+        } else {
+            cfg_domain
+        }
+    };
+    let party_name = {
+        let cfg_party = j_str(&v, &["autoDomainConfig", "partyName"], "");
+        if !od_party.is_empty() {
+            od_party
+        } else {
+            cfg_party
+        }
+    };
 
     let settings = BetterGiSettings {
         auto_enter_game: j_bool(&v, &["genshinStartConfig", "autoEnterGameEnabled"], true),
@@ -174,8 +460,8 @@ fn read_bettergi_sync() -> Result<Value, String> {
         pick_drops_after_fight: j_bool(&v, &["autoFightConfig", "pickDropsAfterFightEnabled"], true),
         kazuha_pickup: j_bool(&v, &["autoFightConfig", "kazuhaPickupEnabled"], true),
         fight_timeout: j_i64(&v, &["autoFightConfig", "timeout"], 120),
-        domain_name: j_str(&v, &["autoDomainConfig", "domainName"], ""),
-        party_name: j_str(&v, &["autoDomainConfig", "partyName"], ""),
+        domain_name,
+        party_name,
         auto_artifact_salvage: j_bool(&v, &["autoDomainConfig", "autoArtifactSalvage"], false),
         auto_eat: j_bool(&v, &["autoDomainConfig", "autoEat"], false),
         specify_resin_use: j_bool(&v, &["autoDomainConfig", "specifyResinUse"], false),
@@ -189,6 +475,10 @@ fn read_bettergi_sync() -> Result<Value, String> {
         uid_cover_enabled: j_bool(&v, &["maskWindowConfig", "uidCoverEnabled"], false),
         capture_mode: j_str(&v, &["captureMode"], "BitBlt"),
         auto_fix_win11_bitblt: j_bool(&v, &["autoFixWin11BitBlt"], true),
+        one_dragon_profile: active_profile,
+        one_dragon_profiles,
+        one_dragon_tasks,
+        one_dragon_completion_action,
     };
 
     Ok(json!({
@@ -198,14 +488,21 @@ fn read_bettergi_sync() -> Result<Value, String> {
     }))
 }
 
-fn save_bettergi_sync(settings_val: Value) -> Result<(), String> {
+fn read_bettergi_sync() -> Result<Value, String> {
+    let user_dir = bettergi_user_dir();
+    read_bettergi_from_user_dir(&user_dir)
+}
+
+fn save_bettergi_to_user_dir(user_dir: &Path, settings_val: Value) -> Result<(), String> {
     let s: BetterGiSettings = serde_json::from_value(settings_val)
         .map_err(|e| format!("Invalid BetterGI settings payload: {e}"))?;
-    let path_buf = bettergi_config_path();
+    let path_buf = user_dir.join("config.json");
     let path = path_buf.as_path();
     let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read BetterGI config: {e}"))?;
     let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("Failed to parse BetterGI config.json: {e}"))?;
+
+    let active_profile = sanitize_profile_filename(&s.one_dragon_profile);
 
     j_set(&mut v, &["genshinStartConfig", "autoEnterGameEnabled"], json!(s.auto_enter_game));
     j_set(&mut v, &["genshinStartConfig", "linkedStartEnabled"], json!(s.linked_start));
@@ -233,12 +530,63 @@ fn save_bettergi_sync(settings_val: Value) -> Result<(), String> {
     j_set(&mut v, &["maskWindowConfig", "uidCoverEnabled"], json!(s.uid_cover_enabled));
     j_set(&mut v, &["captureMode"], json!(s.capture_mode));
     j_set(&mut v, &["autoFixWin11BitBlt"], json!(s.auto_fix_win11_bitblt));
+    j_set(&mut v, &["selectedOneDragonFlowConfigName"], json!(active_profile));
 
     let out = serde_json::to_string_pretty(&v)
         .map_err(|e| format!("Failed to serialize BetterGI config: {e}"))?;
     crate::http_client::atomic_write(path, out.as_bytes())
         .map_err(|e| format!("Failed to write BetterGI config: {e}"))?;
+
+    // Sync BetterGI's active One-Dragon profile JSON (`User\OneDragon\<profile>.json`)
+    // preserving all untouched keys (countries, ley line schedule, boss settings, etc.).
+    let one_dragon_dir = bettergi_one_dragon_dir(user_dir);
+    fs::create_dir_all(&one_dragon_dir)
+        .map_err(|e| format!("Failed to create BetterGI OneDragon directory: {e}"))?;
+    let profile_path = one_dragon_dir.join(format!("{active_profile}.json"));
+    let mut od_val: Value = if let Ok(od_raw) = fs::read_to_string(&profile_path) {
+        serde_json::from_str(od_raw.trim_start_matches('\u{feff}')).unwrap_or_else(|_| {
+            default_one_dragon_profile_json(&active_profile, &s.domain_name, &s.party_name)
+        })
+    } else {
+        default_one_dragon_profile_json(&active_profile, &s.domain_name, &s.party_name)
+    };
+
+    let mut enabled_map = serde_json::Map::new();
+    let mut order_vec = Vec::with_capacity(s.one_dragon_tasks.len());
+    let mut defs_map = serde_json::Map::new();
+    for task in &s.one_dragon_tasks {
+        let id = task.id.trim();
+        let task_type = task.task_type.trim();
+        if id.is_empty() || task_type.is_empty() {
+            continue;
+        }
+        enabled_map.insert(id.to_string(), json!(task.enabled));
+        order_vec.push(json!(id));
+        defs_map.insert(id.to_string(), json!(task_type));
+    }
+    j_set(&mut od_val, &["Name"], json!(active_profile));
+    j_set(&mut od_val, &["TaskEnabledList"], Value::Object(enabled_map));
+    j_set(&mut od_val, &["TaskOrder"], Value::Array(order_vec));
+    j_set(&mut od_val, &["TaskDefinitions"], Value::Object(defs_map));
+    j_set(&mut od_val, &["DomainName"], json!(s.domain_name));
+    j_set(&mut od_val, &["PartyName"], json!(s.party_name));
+    let completion = if s.one_dragon_completion_action.trim().is_empty() {
+        "关闭游戏和软件"
+    } else {
+        s.one_dragon_completion_action.trim()
+    };
+    j_set(&mut od_val, &["CompletionAction"], json!(completion));
+
+    let od_out = serde_json::to_string_pretty(&od_val)
+        .map_err(|e| format!("Failed to serialize BetterGI One-Dragon profile: {e}"))?;
+    crate::http_client::atomic_write(&profile_path, od_out.as_bytes())
+        .map_err(|e| format!("Failed to write BetterGI One-Dragon profile: {e}"))?;
     Ok(())
+}
+
+fn save_bettergi_sync(settings_val: Value) -> Result<(), String> {
+    let user_dir = bettergi_user_dir();
+    save_bettergi_to_user_dir(&user_dir, settings_val)
 }
 
 /* ===========================
@@ -2892,5 +3240,87 @@ mod yaml_tests {
         // LF stays LF.
         let lf = update_onedragon_first_plan(&main.replace("\r\n", "\n"), "定期清剿", "", "");
         assert!(!lf.contains('\r'));
+    }
+
+    #[test]
+    fn bettergi_one_dragon_roundtrip_preserves_unknown_keys() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_bgi_od_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let user_dir = dir.join("User");
+        let od_dir = user_dir.join("OneDragon");
+        fs::create_dir_all(&od_dir).unwrap();
+
+        fs::write(
+            user_dir.join("config.json"),
+            r#"{
+              "autoDomainConfig": { "domainName": "OldDomain", "partyName": "" },
+              "selectedOneDragonFlowConfigName": "默认配置"
+            }"#,
+        )
+        .unwrap();
+
+        fs::write(
+            od_dir.join("默认配置.json"),
+            r#"{
+              "TaskEnabledList": { "t1": true, "t2": false },
+              "TaskOrder": ["t1", "t2"],
+              "TaskDefinitions": { "t1": "领取邮件", "t2": "自动秘境" },
+              "Name": "默认配置",
+              "CraftingBenchCountry": "璃月",
+              "DomainName": "山风的荆冕",
+              "CompletionAction": "无"
+            }"#,
+        )
+        .unwrap();
+
+        let read = read_bettergi_from_user_dir(&user_dir).unwrap();
+        let mut settings: BetterGiSettings =
+            serde_json::from_value(read["settings"].clone()).unwrap();
+        assert_eq!(settings.one_dragon_profile, "默认配置");
+        assert_eq!(settings.domain_name, "山风的荆冕");
+        assert_eq!(settings.one_dragon_completion_action, "无");
+        assert_eq!(settings.one_dragon_tasks.len(), 2);
+        assert!(settings.one_dragon_tasks[0].enabled);
+        assert!(!settings.one_dragon_tasks[1].enabled);
+
+        settings.one_dragon_tasks[1].enabled = true;
+        settings.one_dragon_completion_action = "关闭游戏和软件".to_string();
+        settings.domain_name = "芬德尼尔之顶".to_string();
+        save_bettergi_to_user_dir(&user_dir, serde_json::to_value(&settings).unwrap()).unwrap();
+
+        let saved_od: Value =
+            serde_json::from_str(&fs::read_to_string(od_dir.join("默认配置.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved_od["CraftingBenchCountry"], "璃月");
+        assert_eq!(saved_od["DomainName"], "芬德尼尔之顶");
+        assert_eq!(saved_od["CompletionAction"], "关闭游戏和软件");
+        assert_eq!(saved_od["TaskEnabledList"]["t2"], true);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bettergi_one_dragon_defaults_seed_only_when_missing() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_bgi_od_seed_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        assert!(ensure_bettergi_one_dragon_defaults(&dir).unwrap());
+        let profile_path = dir.join("User").join("OneDragon").join("默认配置.json");
+        assert!(profile_path.exists());
+        let seeded: Value =
+            serde_json::from_str(&fs::read_to_string(&profile_path).unwrap()).unwrap();
+        assert_eq!(seeded["CompletionAction"], "关闭游戏和软件");
+        assert_eq!(seeded["TaskOrder"].as_array().unwrap().len(), 4);
+
+        // Second call must not overwrite an existing profile.
+        assert!(!ensure_bettergi_one_dragon_defaults(&dir).unwrap());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -442,7 +442,15 @@ struct DiskTimedCache<T> {
     data: T,
 }
 
-static PROFILE_MEM_CACHE: OnceLock<RwLock<Option<(Instant, FgoProfile)>>> = OnceLock::new();
+/// The last profile written by [`save_profile_cache`], already sanitized, with whether any
+/// CJK text was left untranslated (computed once at write time, so a cache hit never scans).
+struct MemProfile {
+    at: Instant,
+    profile: FgoProfile,
+    needs_translation: bool,
+}
+
+static PROFILE_MEM_CACHE: OnceLock<RwLock<Option<MemProfile>>> = OnceLock::new();
 static SERVANT_INDEX_MEM: OnceLock<RwLock<HashMap<String, (u64, Vec<FgoServantIndexEntry>)>>> =
     OnceLock::new();
 static SERVANTS_DETAIL_MEM: OnceLock<RwLock<HashMap<String, HashMap<i64, CachedServantDetail>>>> =
@@ -543,19 +551,72 @@ fn save_stored_config(cfg: &StoredFgoConfig) -> Result<(), String> {
         .map_err(|e| format!("Failed to write FGO config: {e}"))
 }
 
-fn load_profile_disk_cache() -> Option<FgoProfile> {
-    fs::read_to_string(profile_cache_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
+/// Bump when `sanitize_fgo_profile_in_place` changes what it rewrites: a cache written by an
+/// older sanitizer (or before this stamp existed, read as `0`) is cleaned once on load and
+/// persisted back, so cache reads never re-sanitize.
+const PROFILE_SANITIZE_V: u32 = 1;
+
+/// `fgo_profile.json`: the profile, flattened so a pre-stamp file still parses (as version 0)
+/// and an older build can still read a new one, plus the sanitizer version that wrote it and
+/// whether CJK text was left untranslated. Never part of the `FgoProfile` IPC payload.
+#[derive(Deserialize)]
+struct ProfileDiskCache {
+    #[serde(default)]
+    sanitized_v: u32,
+    #[serde(default)]
+    needs_translation: bool,
+    #[serde(flatten)]
+    profile: FgoProfile,
 }
 
+#[derive(Serialize)]
+struct ProfileDiskCacheRef<'a> {
+    sanitized_v: u32,
+    needs_translation: bool,
+    #[serde(flatten)]
+    profile: &'a FgoProfile,
+}
+
+fn write_profile_disk_cache_at(path: &Path, profile: &FgoProfile, needs_translation: bool) {
+    let cache = ProfileDiskCacheRef {
+        sanitized_v: PROFILE_SANITIZE_V,
+        needs_translation,
+        profile,
+    };
+    if let Ok(text) = serde_json::to_string_pretty(&cache) {
+        let _ = atomic_write(path, text.as_bytes());
+    }
+}
+
+/// The cached profile and its needs-translation flag. A cache from an older sanitizer is
+/// sanitized here exactly once and written back clean.
+fn load_profile_disk_cache_at(path: &Path) -> Option<(FgoProfile, bool)> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut cache: ProfileDiskCache = serde_json::from_str(&text).ok()?;
+    if cache.sanitized_v < PROFILE_SANITIZE_V {
+        sanitize_fgo_profile_in_place(&mut cache.profile);
+        cache.needs_translation = profile_has_untranslated_cjk(&cache.profile);
+        write_profile_disk_cache_at(path, &cache.profile, cache.needs_translation);
+    }
+    Some((cache.profile, cache.needs_translation))
+}
+
+fn load_profile_disk_cache() -> Option<(FgoProfile, bool)> {
+    load_profile_disk_cache_at(&profile_cache_path())
+}
+
+/// Cache a profile that has been through `translate_fgo_profile_in_place` (which always ends
+/// by sanitizing): sanitizing belongs to this write path, never to cache reads.
 fn save_profile_cache(profile: &FgoProfile) {
+    let needs_translation = profile_has_untranslated_cjk(profile);
     if let Ok(mut guard) = PROFILE_MEM_CACHE.get_or_init(|| RwLock::new(None)).write() {
-        *guard = Some((Instant::now(), profile.clone()));
+        *guard = Some(MemProfile {
+            at: Instant::now(),
+            profile: profile.clone(),
+            needs_translation,
+        });
     }
-    if let Ok(text) = serde_json::to_string_pretty(profile) {
-        let _ = atomic_write(&profile_cache_path(), text.as_bytes());
-    }
+    write_profile_disk_cache_at(&profile_cache_path(), profile, needs_translation);
 }
 
 fn clear_profile_cache() {
@@ -568,14 +629,15 @@ fn clear_profile_cache() {
     }
 }
 
-fn get_fresh_mem_profile() -> Option<FgoProfile> {
+/// The cached profile (already sanitized) and whether it still needs translating.
+fn get_fresh_mem_profile() -> Option<(FgoProfile, bool)> {
     let guard = PROFILE_MEM_CACHE
         .get_or_init(|| RwLock::new(None))
         .read()
         .ok()?;
-    let (ts, profile) = guard.as_ref()?;
-    if ts.elapsed() < Duration::from_secs(PROFILE_MEM_TTL_SECS) {
-        Some(profile.clone())
+    let mem = guard.as_ref()?;
+    if mem.at.elapsed() < Duration::from_secs(PROFILE_MEM_TTL_SECS) {
+        Some((mem.profile.clone(), mem.needs_translation))
     } else {
         None
     }
@@ -4588,17 +4650,16 @@ pub fn fetch_fgo_profile_sync(force_refresh: Option<bool>) -> FgoNotesResponse {
 
     let now = now_unix_secs();
     if !force {
-        if let Some(mut cached) = get_fresh_mem_profile() {
+        if let Some((mut cached, needs_translation)) = get_fresh_mem_profile() {
             if cached.account.region == stored.region
                 && cached.account.friend_code == stored.friend_code
             {
                 refresh_dynamic_fields(&mut cached, &stored, now);
+                // Sanitized when it was cached; only text left untranslated then is retried.
                 let mut cache_dirty = false;
-                if profile_has_untranslated_cjk(&cached) {
+                if needs_translation {
                     translate_fgo_profile_in_place(&mut cached);
                     cache_dirty = true;
-                } else {
-                    sanitize_fgo_profile_in_place(&mut cached);
                 }
                 let reg_for_banners = cached.account.region.clone();
                 if enrich_event_banners_for_lists(
@@ -4713,7 +4774,7 @@ pub fn fetch_fgo_profile_sync(force_refresh: Option<bool>) -> FgoNotesResponse {
     // If Rayshift failed AND we have previously cached decks for this same account, preserve them as stale
     let mut stale = false;
     if decks.is_empty() && supports_rayshift && non_fatal_error.is_some() {
-        if let Some(prev_profile) = load_profile_disk_cache() {
+        if let Some((prev_profile, _)) = load_profile_disk_cache() {
             if prev_profile.account.region == region
                 && prev_profile.account.friend_code == friend_code
                 && !prev_profile.decks.is_empty()
@@ -4782,15 +4843,13 @@ pub fn update_fgo_ap_sync(current_ap: i32, max_ap: Option<i32>) -> Result<FgoApS
 
     // Keep cached profile in sync
     if let Ok(mut guard) = PROFILE_MEM_CACHE.get_or_init(|| RwLock::new(None)).write() {
-        if let Some((_, ref mut profile)) = *guard {
-            profile.ap = ap_state.clone();
+        if let Some(mem) = guard.as_mut() {
+            mem.profile.ap = ap_state.clone();
         }
     }
-    if let Some(mut disk) = load_profile_disk_cache() {
+    if let Some((mut disk, needs_translation)) = load_profile_disk_cache() {
         disk.ap = ap_state.clone();
-        if let Ok(text) = serde_json::to_string_pretty(&disk) {
-            let _ = atomic_write(&profile_cache_path(), text.as_bytes());
-        }
+        write_profile_disk_cache_at(&profile_cache_path(), &disk, needs_translation);
     }
 
     Ok(ap_state)
@@ -5478,6 +5537,103 @@ mod tests {
             np.multipliers[1].values,
             vec!["10%", "15%", "20%", "25%", "30%"]
         );
+    }
+
+    fn cache_fixture(mission_detail: &str, event_name: &str) -> FgoProfile {
+        let stored = StoredFgoConfig {
+            region: "NA".to_string(),
+            friend_code: "123456789".to_string(),
+            ..Default::default()
+        };
+        FgoProfile {
+            account: stored.to_account(),
+            ap: compute_ap_state(100, 144, 0, 0),
+            daily_gate: compute_daily_gate_at("NA", 0),
+            decks: Vec::new(),
+            active_events: vec![FgoEventItem {
+                id: 80_001,
+                name: event_name.to_string(),
+                event_type: "eventQuest".to_string(),
+                category: "event".to_string(),
+                started_at: 0,
+                ended_at: 0,
+                ends_in_secs: 0,
+                starts_in_secs: 0,
+                atlas_url: String::new(),
+                banner_url: String::new(),
+            }],
+            active_campaigns: Vec::new(),
+            upcoming_events: Vec::new(),
+            weekly_missions: Some(FgoMasterMissionGroup {
+                id: 1,
+                title: "Weekly Missions".to_string(),
+                is_weekly: true,
+                started_at: 0,
+                ended_at: 0,
+                ends_in_secs: 0,
+                missions: vec![FgoMasterMission {
+                    id: 1,
+                    detail: mission_detail.to_string(),
+                }],
+            }),
+            campaign_missions: Vec::new(),
+            servant_count_in_region: 0,
+            stale: false,
+        }
+    }
+
+    #[test]
+    fn legacy_profile_cache_is_sanitized_once_on_load_and_persisted_back_clean() {
+        let dir = std::env::temp_dir().join(format!("halcyon_fgo_cache_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fgo_profile.json");
+
+        // A pre-stamp cache: the raw `FgoProfile`, written before sanitizing moved to writes.
+        let raw = "Disabled for 1 horse; Anti-military treasure; treasure phantom; special attack attack";
+        let legacy = cache_fixture(raw, "Summer Event");
+        atomic_write(&path, serde_json::to_string_pretty(&legacy).unwrap().as_bytes()).unwrap();
+
+        let (migrated, needs_translation) = load_profile_disk_cache_at(&path).unwrap();
+        let clean = "disabled if only 1 Servant; Anti-Army Noble Phantasm; Noble Phantasm; Special ATK";
+        assert_eq!(migrated.weekly_missions.as_ref().unwrap().missions[0].detail, clean);
+        assert!(!needs_translation);
+
+        // Persisted back stamped and clean, with no extra field leaking into the profile JSON.
+        let on_disk: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk["sanitized_v"], PROFILE_SANITIZE_V);
+        assert_eq!(on_disk["weekly_missions"]["missions"][0]["detail"], clean);
+        let ipc = serde_json::to_value(&migrated).unwrap();
+        assert!(ipc.get("sanitized_v").is_none() && ipc.get("needs_translation").is_none());
+
+        // Idempotent: a stamped cache is returned as written and not rewritten.
+        let before = fs::read_to_string(&path).unwrap();
+        let (again, _) = load_profile_disk_cache_at(&path).unwrap();
+        assert_eq!(serde_json::to_value(&again).unwrap(), ipc);
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        let mut twice = migrated.clone();
+        sanitize_fgo_profile_in_place(&mut twice);
+        assert_eq!(serde_json::to_value(&twice).unwrap(), ipc, "sanitizing is idempotent");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn untranslated_text_is_flagged_at_write_time() {
+        let dir = std::env::temp_dir().join(format!("halcyon_fgo_cache_cjk_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fgo_profile.json");
+
+        let jp = cache_fixture("Clear 10 quests", "\u{9ec4}\u{91d1}\u{306e}\u{9b42}");
+        atomic_write(&path, serde_json::to_string(&jp).unwrap().as_bytes()).unwrap();
+        let (_, needs_translation) = load_profile_disk_cache_at(&path).unwrap();
+        assert!(needs_translation, "legacy migration flags CJK left in the cache");
+
+        write_profile_disk_cache_at(&path, &cache_fixture("Clear 10 quests", "Summer"), false);
+        let (profile, needs_translation) = load_profile_disk_cache_at(&path).unwrap();
+        assert!(!needs_translation);
+        assert_eq!(profile.active_events[0].name, "Summer");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

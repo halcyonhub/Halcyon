@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::http_client::{self, atomic_write};
+use crate::http_client::{self, atomic_write, swr_cache};
 use crate::runner::now_iso_like;
 use crate::setup_manager::load_paths_config_sync;
 
@@ -354,21 +354,59 @@ fn save_stored_config(cfg: &StoredWuwaConfig) -> Result<(), String> {
         .map_err(|e| format!("Failed to write Wuthering Waves config: {e}"))
 }
 
-fn load_profile_disk_cache() -> Option<WuwaProfile> {
-    fs::read_to_string(profile_cache_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
+/* ---------- Disk SWR snapshot (public profile data only; tokens live in wuwa.json) ---------- */
+
+const PROFILE_SWR: &str = "wuwa_profile";
+/// A boot snapshot older than this is not shown; the network answers instead.
+const PROFILE_SWR_FRESH_SECS: u64 = 15 * 60;
+static PROFILE_BOOT_GATE: swr_cache::BootGate = swr_cache::BootGate::new();
+
+/// The last good profile for `uid`: at most `max_age_secs` old, or any age when `None`.
+fn profile_snapshot_in(dir: &Path, uid: &str, max_age_secs: Option<u64>) -> Option<WuwaProfile> {
+    let uid = uid.trim();
+    if uid.is_empty() {
+        return None;
+    }
+    let entry = swr_cache::read_in::<WuwaProfile>(
+        dir,
+        PROFILE_SWR,
+        &swr_cache::account_key(&[uid]),
+        max_age_secs,
+    )?;
+    (entry.data.connected && entry.data.uid.trim() == uid).then_some(entry.data)
+}
+
+fn remember_profile_in(dir: &Path, profile: &WuwaProfile) -> Result<(), String> {
+    swr_cache::write_in(
+        dir,
+        PROFILE_SWR,
+        &swr_cache::account_key(&[profile.uid.trim()]),
+        profile,
+    )
+}
+
+/// Last good profile for the error fallback: the keyed snapshot, then the pre-SWR
+/// `wuwa_profile.json` an older build may have left behind.
+fn load_profile_disk_cache(uid: &str) -> Option<WuwaProfile> {
+    profile_snapshot_in(&swr_cache::default_dir(), uid, None).or_else(|| {
+        fs::read_to_string(profile_cache_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+    })
 }
 
 fn save_profile_cache(profile: &WuwaProfile) {
+    // Live data now exists in this process: never paint an older disk snapshot after it.
+    let _ = PROFILE_BOOT_GATE.take();
     if let Ok(mut guard) = PROFILE_MEM_CACHE
         .get_or_init(|| Mutex::new(None))
         .lock()
     {
         *guard = Some((Instant::now(), profile.clone()));
     }
-    if let Ok(text) = serde_json::to_string_pretty(profile) {
-        let _ = atomic_write(&profile_cache_path(), text.as_bytes());
+    if remember_profile_in(&swr_cache::default_dir(), profile).is_ok() {
+        // Superseded by the keyed snapshot.
+        let _ = fs::remove_file(profile_cache_path());
     }
 }
 
@@ -379,6 +417,7 @@ fn clear_profile_cache() {
     {
         *guard = None;
     }
+    swr_cache::remove(PROFILE_SWR);
     let p = profile_cache_path();
     if p.exists() {
         let _ = fs::remove_file(p);
@@ -1475,9 +1514,21 @@ pub fn fetch_wuwa_profile_sync(force_refresh: Option<bool>) -> Result<WuwaProfil
     }
 
     let force = force_refresh.unwrap_or(false);
+    // Spent by the first connected call even when forced, so only a cold start (before
+    // this process has any live data) may paint the last good profile from disk.
+    let boot_call = PROFILE_BOOT_GATE.take();
     if !force {
         if let Some(fresh) = get_fresh_mem_profile() {
             return Ok(fresh);
+        }
+        if boot_call {
+            if let Some(snapshot) = profile_snapshot_in(
+                &swr_cache::default_dir(),
+                &cfg.uid,
+                Some(PROFILE_SWR_FRESH_SECS),
+            ) {
+                return Ok(snapshot);
+            }
         }
     }
 
@@ -1512,7 +1563,7 @@ pub fn fetch_wuwa_profile_sync(force_refresh: Option<bool>) -> Result<WuwaProfil
             Ok(profile)
         }
         Err(err) => {
-            if let Some(mut cached) = load_profile_disk_cache() {
+            if let Some(mut cached) = load_profile_disk_cache(&cfg.uid) {
                 cached.stale = true;
                 cached.error = Some(err);
                 return Ok(cached);
@@ -1917,6 +1968,38 @@ pub fn get_wuwa_convene_cache_sync() -> Option<WuwaConveneSummary> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_swr_snapshot_is_per_uid_and_honours_its_age_limit() {
+        let dir = std::env::temp_dir().join(format!("halcyon_wuwa_swr_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut profile = WuwaProfile::disconnected();
+        profile.connected = true;
+        profile.uid = "500123456".to_string();
+        profile.name = "Rover".to_string();
+        profile.waveplates = 180;
+        profile.fetched_at = "2026-12-04T08:00:00".to_string();
+        remember_profile_in(&dir, &profile).unwrap();
+
+        let hit = profile_snapshot_in(&dir, " 500123456 ", Some(PROFILE_SWR_FRESH_SECS))
+            .expect("fresh snapshot for the same UID");
+        assert_eq!(hit.waveplates, 180);
+        assert_eq!(hit.fetched_at, "2026-12-04T08:00:00", "original fetch time is kept");
+        assert!(!hit.stale && hit.error.is_none());
+
+        assert!(profile_snapshot_in(&dir, "500999999", None).is_none(), "other UID");
+        assert!(profile_snapshot_in(&dir, "", None).is_none(), "no UID, no snapshot");
+
+        // Backdate the envelope: too old for a boot paint, still good as an error fallback.
+        let path = dir.join(format!("{PROFILE_SWR}.json"));
+        let mut env: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let old = env["fetched_at"].as_u64().unwrap() - PROFILE_SWR_FRESH_SECS - 60;
+        env["fetched_at"] = json!(old);
+        atomic_write(&path, env.to_string().as_bytes()).unwrap();
+        assert!(profile_snapshot_in(&dir, "500123456", Some(PROFILE_SWR_FRESH_SECS)).is_none());
+        assert!(profile_snapshot_in(&dir, "500123456", None).is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn encode_password_matches_kuro_py_shuffle() {

@@ -199,8 +199,13 @@ if ($tAuto) {{
 }}
 $tDaily = Get-ScheduledTask -TaskName 'HalcyonGachaDailies' -ErrorAction SilentlyContinue
 if ($tDaily) {{
-    $pwsh = if (Get-Command pwsh.exe -ErrorAction SilentlyContinue) {{ 'pwsh.exe' }} else {{ 'powershell.exe' }}
-    $act = New-ScheduledTaskAction -Execute $pwsh -Argument {daily_args} -WorkingDirectory {root}
+    $dailyExistingArgs = $tDaily.Actions[0].Arguments
+    if ($dailyExistingArgs -and $dailyExistingArgs -like '*--run-routine*') {{
+        $act = New-ScheduledTaskAction -Execute {exe} -Argument $dailyExistingArgs -WorkingDirectory {root}
+    }} else {{
+        $pwsh = if (Get-Command pwsh.exe -ErrorAction SilentlyContinue) {{ 'pwsh.exe' }} else {{ 'powershell.exe' }}
+        $act = New-ScheduledTaskAction -Execute $pwsh -Argument {daily_args} -WorkingDirectory {root}
+    }}
     Set-ScheduledTask -TaskName 'HalcyonGachaDailies' -Action $act | Out-Null
     if ($?) {{ $updated += 'HalcyonGachaDailies' }}
 }}
@@ -391,6 +396,121 @@ fn looks_like_setup_launch(current_exe: &Path, installed_exe: Option<&Path>) -> 
     }
 
     false
+}
+
+fn quote_win_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.chars().any(|c| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '"')) {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+            out.push('"');
+            backslashes = 0;
+        } else {
+            out.extend(std::iter::repeat_n('\\', backslashes));
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out
+}
+
+fn should_auto_elevate_setup_for_path<F>(
+    current_exe: &Path,
+    cli: &CliOptions,
+    is_dev_build: bool,
+    is_elevated: bool,
+    installed_exe_lookup: F,
+) -> bool
+where
+    F: FnOnce() -> Option<PathBuf>,
+{
+    if is_dev_build
+        || is_elevated
+        || cli.no_auto_elevate
+        || cli.mode != crate::startup::StartupMode::Gui
+    {
+        return false;
+    }
+    if cli.force_install_ui {
+        return true;
+    }
+
+    let name_lower = current_exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if name_lower.contains("setup") || name_lower.contains("installer") {
+        return true;
+    }
+
+    let full_lower = current_exe.to_string_lossy().to_ascii_lowercase();
+    let in_transient_dir = full_lower.contains("\\downloads\\")
+        || full_lower.contains("\\temp\\")
+        || full_lower.contains("\\tmp\\");
+    if !in_transient_dir {
+        return false;
+    }
+
+    let installed_exe = installed_exe_lookup();
+    looks_like_setup_launch(current_exe, installed_exe.as_deref())
+}
+
+/// If this release binary was launched as the setup executable (e.g. `Halcyon_*_x64-setup.exe`)
+/// without admin privileges, relaunch it elevated via UAC (`ShellExecuteExW` `runas`).
+///
+/// Returns `true` when the current non-elevated process should exit immediately (either the
+/// elevated process was launched or the user cancelled the UAC prompt).
+pub fn maybe_elevate_setup_launch(cli: &CliOptions) -> bool {
+    #[cfg(windows)]
+    {
+        let Ok(current_exe) = std::env::current_exe() else {
+            return false;
+        };
+        let should_elevate = should_auto_elevate_setup_for_path(
+            &current_exe,
+            cli,
+            cfg!(debug_assertions),
+            is_current_process_elevated(),
+            || detect_installed_location().0,
+        );
+        if !should_elevate {
+            return false;
+        }
+
+        let mut forwarded: Vec<String> = std::env::args()
+            .skip(1)
+            .filter(|a| a != "--no-auto-elevate")
+            .map(|a| quote_win_arg(&a))
+            .collect();
+        forwarded.push("--no-auto-elevate".to_string());
+        let args_str = forwarded.join(" ");
+
+        match crate::win32_native::shell_execute_runas(
+            &current_exe,
+            Some(&args_str),
+            current_exe.parent(),
+            false,
+        ) {
+            Ok(_) => true,
+            Err(crate::win32_native::RunAsError::Cancelled) => true,
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cli;
+        false
+    }
 }
 
 /// Preferred executable path for autostart & scheduled routines:
@@ -1438,12 +1558,12 @@ mod tests {
                 name: "scheduled_tasks",
                 script: scheduled_tasks_update_script(exe_path, dir),
                 expect: vec![
-                    ("-Execute ", vec![exe.to_string(), exe.to_string()]),
+                    ("-Execute ", vec![exe.to_string(), exe.to_string(), exe.to_string()]),
                     (
                         "-Argument ",
                         vec![format!("-NoProfile -ExecutionPolicy Bypass -File \"{runner_s}\" -Game All")],
                     ),
-                    ("-WorkingDirectory ", vec![root_s.clone()]),
+                    ("-WorkingDirectory ", vec![root_s.clone(), root_s.clone()]),
                 ],
             },
             Built {
@@ -1600,5 +1720,88 @@ foreach ($f in $args) {
                 assert!(literals.contains(v), "{label}: parser did not see literal {v:?} in {literals:?}");
             }
         }
+    }
+
+    #[test]
+    fn setup_auto_elevate_triggers_only_for_unprivileged_release_setup_launches() {
+        let gui_cli = CliOptions::parse_args(["Halcyon_0.6.0_x64-setup.exe"]);
+        let setup_exe = Path::new(r"C:\Users\Cody\Downloads\Halcyon_0.6.0_x64-setup.exe");
+        let installed_exe = Path::new(r"C:\Halcyon\Halcyon.exe");
+
+        // Setup exe in release mode when not elevated -> elevate without touching installed lookup
+        assert!(should_auto_elevate_setup_for_path(
+            setup_exe,
+            &gui_cli,
+            false,
+            false,
+            || panic!("setup filename should not require installed lookup"),
+        ));
+
+        // Already elevated -> never relaunch
+        assert!(!should_auto_elevate_setup_for_path(
+            setup_exe,
+            &gui_cli,
+            false,
+            true,
+            || None,
+        ));
+
+        // Dev build -> never relaunch
+        assert!(!should_auto_elevate_setup_for_path(
+            setup_exe,
+            &gui_cli,
+            true,
+            false,
+            || None,
+        ));
+
+        // Guard flag prevents infinite relaunch loops
+        let guarded_cli =
+            CliOptions::parse_args(["Halcyon_0.6.0_x64-setup.exe", "--no-auto-elevate"]);
+        assert!(!should_auto_elevate_setup_for_path(
+            setup_exe,
+            &guarded_cli,
+            false,
+            false,
+            || None,
+        ));
+
+        // Normal installed Halcyon.exe stays standard (asInvoker)
+        assert!(!should_auto_elevate_setup_for_path(
+            installed_exe,
+            &gui_cli,
+            false,
+            false,
+            || panic!("installed path outside Downloads/Temp should not query registry"),
+        ));
+
+        // Explicit --setup / --install flag triggers elevation
+        let forced_cli = CliOptions::parse_args(["Halcyon.exe", "--setup"]);
+        assert!(should_auto_elevate_setup_for_path(
+            installed_exe,
+            &forced_cli,
+            false,
+            false,
+            || None,
+        ));
+
+        // Headless/non-GUI modes never auto-elevate
+        let headless_cli =
+            CliOptions::parse_args(["Halcyon_0.6.0_x64-setup.exe", "--headless-bridge"]);
+        assert!(!should_auto_elevate_setup_for_path(
+            setup_exe,
+            &headless_cli,
+            false,
+            false,
+            || None,
+        ));
+    }
+
+    #[test]
+    fn quote_win_arg_escapes_spaces_and_quotes() {
+        assert_eq!(quote_win_arg("--setup"), "--setup");
+        assert_eq!(quote_win_arg("hello world"), "\"hello world\"");
+        assert_eq!(quote_win_arg(r#"C:\My Path\"#), r#""C:\My Path\\""#);
+        assert_eq!(quote_win_arg(r#"a"b"#), r#""a\"b""#);
     }
 }

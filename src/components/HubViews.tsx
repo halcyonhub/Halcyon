@@ -1,4 +1,4 @@
-import { Suspense, lazy, memo, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   DndContext,
@@ -176,8 +176,11 @@ function widgetHasConfig(widgetId: string): boolean {
 }
 
 import {
+  getScreenshotCacheEpoch,
+  getScreenshotThumbUrl,
   openAutomationFolder,
   readScreenshotBase64,
+  subscribeScreenshotCacheEpoch,
   type ArknightsNotesResponse,
   type BotUpdateInfo,
   type EndfieldNotesResponse,
@@ -530,71 +533,70 @@ export const ScreenshotThumb = memo(function ScreenshotThumb({
   onOpen: (src: string, label: string, filePath?: string | null) => void;
   className?: string;
 }) {
-  const placeholderRef = useRef<HTMLDivElement | null>(null);
-  const [inView, setInView] = useState<boolean>(
-    () => typeof IntersectionObserver === "undefined"
+  const cacheEpoch = useSyncExternalStore(
+    subscribeScreenshotCacheEpoch,
+    getScreenshotCacheEpoch,
+    getScreenshotCacheEpoch
   );
-  const [src, setSrc] = useState<string | null>(null);
-  const [loading, setLoading] = useState<boolean>(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const fallbackAttemptedKeyRef = useRef<string>("");
+  const reqIdRef = useRef<number>(0);
+
+  const sourceKey = path ? `${path}\0${cacheEpoch}` : "";
+  const primaryUrl = useMemo(
+    () => (path ? getScreenshotThumbUrl(path, cacheEpoch) : null),
+    [path, cacheEpoch]
+  );
+
+  const [fallbackState, setFallbackState] = useState<{
+    key: string;
+    src: string;
+  } | null>(null);
+  const [loadedKey, setLoadedKey] = useState<string>("");
+  const [failedKey, setFailedKey] = useState<string>("");
+
+  const fallbackSrc =
+    fallbackState?.key === sourceKey ? fallbackState.src : null;
+  const activeSrc = fallbackSrc ?? primaryUrl;
+  const loaded = loadedKey === sourceKey && Boolean(activeSrc);
+  const failed = failedKey === sourceKey;
 
   useEffect(() => {
-    if (inView || !path) return;
-    const el = placeholderRef.current;
-    if (!el || typeof IntersectionObserver === "undefined") {
-      setInView(true);
+    const img = imgRef.current;
+    if (sourceKey && img && img.complete && img.naturalWidth > 0) {
+      setLoadedKey(sourceKey);
+    }
+  }, [sourceKey, activeSrc]);
+
+  const handleImageError = useCallback(() => {
+    if (!path || !sourceKey) {
+      setFailedKey(sourceKey);
       return;
     }
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            setInView(true);
-            io.disconnect();
-            break;
+    if (fallbackAttemptedKeyRef.current !== sourceKey) {
+      fallbackAttemptedKeyRef.current = sourceKey;
+      const reqId = ++reqIdRef.current;
+      const targetKey = sourceKey;
+      readScreenshotBase64(path)
+        .then((dataUrl) => {
+          if (reqId !== reqIdRef.current) return;
+          if (dataUrl) {
+            setFallbackState({ key: targetKey, src: dataUrl });
+          } else {
+            setFailedKey(targetKey);
           }
-        }
-      },
-      { rootMargin: "200px" }
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, [inView, path]);
-
-  useEffect(() => {
-    let active = true;
-    setSrc(null);
-    if (!path || !inView) {
-      setLoading(false);
+        })
+        .catch(() => {
+          if (reqId === reqIdRef.current) {
+            setFailedKey(targetKey);
+          }
+        });
       return;
     }
-    setLoading(true);
-    readScreenshotBase64(path)
-      .then((dataUrl) => {
-        if (active) setSrc(dataUrl);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [path, inView]);
+    setFailedKey(sourceKey);
+  }, [path, sourceKey]);
 
-  if (path && (!inView || loading)) {
-    return (
-      <div
-        ref={placeholderRef}
-        className={cn(
-          "skeleton-box rounded-lg border border-[var(--border-hairline)]",
-          className
-        )}
-        aria-label="Loading screenshot"
-      />
-    );
-  }
-
-  if (!path || !src) {
+  if (!path || !activeSrc || failed) {
     return (
       <div
         className={cn(
@@ -611,16 +613,30 @@ export const ScreenshotThumb = memo(function ScreenshotThumb({
   return (
     <button
       type="button"
-      onClick={() => onOpen(src, label, path)}
+      onClick={() => onOpen(activeSrc, label, path)}
       className={cn(
         "btn-press group relative overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] transition-colors duration-150 hover:border-[var(--border-strong)]",
         className
       )}
     >
+      {!loaded && (
+        <div
+          aria-hidden="true"
+          className="skeleton-box pointer-events-none absolute inset-0"
+        />
+      )}
       <img
-        src={src}
+        ref={imgRef}
+        src={activeSrc}
         alt={label}
-        className="h-full w-full object-cover opacity-95 transition-opacity duration-150 group-hover:opacity-100"
+        loading="lazy"
+        decoding="async"
+        onLoad={() => setLoadedKey(sourceKey)}
+        onError={handleImageError}
+        className={cn(
+          "h-full w-full object-cover transition-opacity duration-200",
+          loaded ? "opacity-95 group-hover:opacity-100" : "opacity-0"
+        )}
       />
       <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 bg-gradient-to-t from-black/85 via-black/35 to-transparent px-2.5 py-2 text-left">
         <span className="flex min-w-0 items-center gap-1.5">
@@ -1104,12 +1120,14 @@ export const OverviewView = memo(function OverviewView({
     [history.runs]
   );
 
+  const scheduleTargetSuffix =
+    schedule?.target_kind === "routine" ? " (routine)" : "";
   const scheduleSummary = !schedule
     ? "Loading schedule..."
     : schedule.mode === "daily"
-    ? `Scheduled daily at ${schedule.time}`
+    ? `Scheduled daily at ${schedule.time}${scheduleTargetSuffix}`
     : schedule.mode === "logon"
-    ? "Scheduled at sign-in"
+    ? `Scheduled at sign-in${scheduleTargetSuffix}`
     : "Manual runs only";
 
   const handleAddWidget = (

@@ -1,0 +1,2173 @@
+//! Native Win32 fast paths for Halcyon (screen peek, process cleanup, UAC elevation,
+//! event-driven bot window hider, and mtime-cached script queries).
+//!
+//! Every Win32 resource acquired here (DCs, GDI objects, process / snapshot handles, COM
+//! apartments, WinEvent hooks, thread DPI contexts) is owned by an RAII guard, so an early
+//! `return` or `?` can never leak it. The pure helpers (UTF-16, process-name matching,
+//! command-line quoting, BGRA→JPEG, the hider's process-tree walk) are platform-independent
+//! and unit tested; the FFI is compiled only on Windows, and the non-Windows stubs return
+//! `Err` so every caller keeps its existing fallback.
+
+#![cfg_attr(not(windows), allow(dead_code))]
+
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::fmt;
+use std::path::Path;
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use image::codecs::jpeg::JpegEncoder;
+use image::ExtendedColorType;
+
+/// Widest screen peek we ship to the UI (matches the PowerShell peek's `$maxW`).
+pub(crate) const PEEK_MAX_WIDTH: u32 = 1440;
+/// JPEG quality of the screen peek (matches the PowerShell peek's encoder quality).
+pub(crate) const PEEK_JPEG_QUALITY: u8 = 78;
+
+/// `$GlobalCleanupProcs` of the starter `run_gacha_dailies.ps1` (`-CleanupOnly`): process
+/// names without `.exe`, matched exactly and case-insensitively like `Get-Process -Name`.
+pub(crate) const GLOBAL_CLEANUP_PROCS: &[&str] = &[
+    "GenshinImpact",
+    "StarRail",
+    "ZenlessZoneZero",
+    "Arknights",
+    "Endfield",
+    "MaaEnd",
+    "MaaFgo",
+    "mxu",
+    "nikke",
+    "nikke_launcher",
+    "nkas",
+    "MAA",
+    "BetterGI",
+    "March7th Assistant",
+    "m7a",
+    "OneDragon-RuntimeLauncher",
+    "HD-Player",
+    "MuMuPlayer",
+    "MuMuNxMain",
+    "MuMuNxDevice",
+    "dnplayer",
+];
+
+/// `$ProtectedProcs` of the same script: never terminated, even if listed above.
+pub(crate) const PROTECTED_PROCS: &[&str] =
+    &["Halcyon", "pwsh", "powershell", "WindowsTerminal", "conhost"];
+
+/// Executables whose windows the bot window hider must never touch (games, launchers,
+/// emulators, the shell and Halcyon itself) — the script's `$NeverHideProcs`, lowercased.
+pub(crate) const EXCLUDED_GAME_AND_HOST_EXES: &[&str] = &[
+    "genshinimpact.exe",
+    "yuanshen.exe",
+    "starrail.exe",
+    "zenlesszonezero.exe",
+    "bh3.exe",
+    "arknights.exe",
+    "arknights_en_gamelauncher.exe",
+    "endfield.exe",
+    "nikke.exe",
+    "nikke_launcher.exe",
+    "tbs_browser.exe",
+    "client-win64-shipping.exe",
+    "wuthering waves.exe",
+    "morimens.exe",
+    "collapse.exe",
+    "launcher.exe",
+    "hyp.exe",
+    "steam.exe",
+    "steamwebhelper.exe",
+    "hd-player.exe",
+    "mumuplayer.exe",
+    "mumunxmain.exe",
+    "mumunxdevice.exe",
+    "mumuvmmheadless.exe",
+    "nemuplayer.exe",
+    "nemuheadless.exe",
+    "dnplayer.exe",
+    "ldvboxheadless.exe",
+    "memu.exe",
+    "halcyon.exe",
+    "explorer.exe",
+    "dwm.exe",
+];
+
+/* ===========================
+   PURE HELPERS (all platforms)
+=========================== */
+
+/// Null-terminated UTF-16 buffer for a Win32 `*W` API.
+pub(crate) fn to_wide_null(s: impl AsRef<OsStr>) -> Vec<u16> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
+    }
+    #[cfg(not(windows))]
+    {
+        s.as_ref()
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+}
+
+/// The part of a fixed-size UTF-16 buffer before its first NUL.
+pub(crate) fn trim_wide_nul(buf: &[u16]) -> &[u16] {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    &buf[..end]
+}
+
+const fn ascii_lower_u16(c: u16) -> u16 {
+    if c >= b'A' as u16 && c <= b'Z' as u16 {
+        c + 32
+    } else {
+        c
+    }
+}
+
+/// `wide == name`, folding ASCII case only (process names are compared like Windows does
+/// for the names Halcyon lists, which are all ASCII). No allocation.
+pub(crate) fn wide_eq_ignore_ascii_case(wide: &[u16], name: &str) -> bool {
+    let mut expected = name.encode_utf16();
+    for &w in wide {
+        match expected.next() {
+            Some(e) if ascii_lower_u16(w) == ascii_lower_u16(e) => {}
+            _ => return false,
+        }
+    }
+    expected.next().is_none()
+}
+
+/// `name` without a trailing `.exe` (any case) — .NET's `Process.ProcessName`.
+pub(crate) fn exe_stem_wide(wide: &[u16]) -> &[u16] {
+    let n = wide.len();
+    if n >= 4 && wide_eq_ignore_ascii_case(&wide[n - 4..], ".exe") {
+        &wide[..n - 4]
+    } else {
+        wide
+    }
+}
+
+/// Whether a toolhelp `szExeFile` buffer names the process `stem` (`Get-Process -Name`
+/// semantics: exact, case-insensitive, `.exe` stripped — `MAA` never matches `MaaEnd`).
+pub(crate) fn process_stem_matches(exe_file: &[u16], stem: &str) -> bool {
+    wide_eq_ignore_ascii_case(exe_stem_wide(trim_wide_nul(exe_file)), stem)
+}
+
+/// Cleanup decision for one process: `Some((index in stems, process name))` when it is to
+/// be terminated. Never this process (`own_pid`), never PID 0, never a `protected` name.
+pub(crate) fn cleanup_match(
+    pid: u32,
+    exe_file: &[u16],
+    own_pid: u32,
+    stems: &[&str],
+    protected: &[&str],
+) -> Option<(usize, String)> {
+    if pid == 0 || pid == own_pid {
+        return None;
+    }
+    if protected.iter().any(|p| process_stem_matches(exe_file, p)) {
+        return None;
+    }
+    let idx = stems.iter().position(|s| process_stem_matches(exe_file, s))?;
+    Some((idx, String::from_utf16_lossy(exe_stem_wide(trim_wide_nul(exe_file)))))
+}
+
+fn is_excluded_exe_wide(exe: &[u16]) -> bool {
+    EXCLUDED_GAME_AND_HOST_EXES
+        .iter()
+        .any(|name| wide_eq_ignore_ascii_case(exe, name))
+}
+
+/// Append `arg` to a Windows command line so `CommandLineToArgvW` / the MSVC CRT parse it
+/// back verbatim (Start-Process joins `-ArgumentList` unquoted, which split spaced args).
+pub(crate) fn append_windows_arg(cmd: &mut String, arg: &str) {
+    if !cmd.is_empty() {
+        cmd.push(' ');
+    }
+    let needs_quotes = arg.is_empty() || arg.contains([' ', '\t', '\n', '\u{0B}', '"']);
+    if !needs_quotes {
+        cmd.push_str(arg);
+        return;
+    }
+    cmd.push('"');
+    let mut backslashes = 0usize;
+    for c in arg.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                // 2n+1 backslashes + quote => n literal backslashes + a literal quote.
+                cmd.extend(std::iter::repeat_n('\\', backslashes + 1));
+                backslashes = 0;
+            }
+            _ => backslashes = 0,
+        }
+        cmd.push(c);
+    }
+    // Backslashes before the closing quote must be doubled so it stays a delimiter.
+    cmd.extend(std::iter::repeat_n('\\', backslashes));
+    cmd.push('"');
+}
+
+/// Quote and join `args` into one Windows command-line tail.
+pub(crate) fn join_windows_args<S: AsRef<str>>(args: &[S]) -> String {
+    let mut cmd = String::new();
+    for arg in args {
+        append_windows_arg(&mut cmd, arg.as_ref());
+    }
+    cmd
+}
+
+/// Peek height after scaling to `max_width` — PowerShell's `[int]` cast rounds.
+pub(crate) fn scaled_height(width: u32, height: u32, max_width: u32) -> u32 {
+    let scaled = f64::from(height) * (f64::from(max_width) / f64::from(width));
+    (scaled.round() as u32).max(1)
+}
+
+/// Area-average ("box") resampling taps for one axis, `dst <= src`: destination pixel `i`
+/// covers the source span `[i*s, (i+1)*s)` with `s = src/dst`, and each overlapping source
+/// pixel weighs its overlap. Returns `(first_src, weight_offset, count)` per destination
+/// pixel plus the flat fixed-point weights, which sum to exactly `one` per pixel (so a
+/// flat colour stays exactly that colour).
+fn area_taps(src: u32, dst: u32, one: u32) -> (Vec<(u32, u32, u32)>, Vec<u32>) {
+    debug_assert!(dst > 0 && dst <= src);
+    let scale = f64::from(src) / f64::from(dst);
+    let mut spans = Vec::with_capacity(dst as usize);
+    let mut weights = Vec::with_capacity(dst as usize * (scale.ceil() as usize + 1));
+    for i in 0..dst {
+        let start = f64::from(i) * scale;
+        let end = (f64::from(i + 1) * scale).min(f64::from(src));
+        let first = start.floor() as u32;
+        let last = (end.ceil() as u32).clamp(first + 1, src);
+        let offset = weights.len();
+        let mut sum = 0u32;
+        let mut largest = offset;
+        for s in first..last {
+            let overlap = end.min(f64::from(s) + 1.0) - start.max(f64::from(s));
+            let w = ((overlap.max(0.0) / scale) * f64::from(one)).round() as u32;
+            if w > weights.get(largest).copied().unwrap_or(0) {
+                largest = weights.len();
+            }
+            weights.push(w);
+            sum += w;
+        }
+        // Rounding drift (at most half a unit per tap) goes to the largest tap.
+        weights[largest] = (i64::from(weights[largest]) + i64::from(one) - i64::from(sum)) as u32;
+        spans.push((first, offset as u32, last - first));
+    }
+    (spans, weights)
+}
+
+/// Downscale a top-down BGRA frame straight into packed RGB with exact area averaging
+/// (alias-free, like a prefiltered bicubic for these <= 3x reductions) in fixed point:
+/// one pass, no full-resolution RGB copy, no float per-pixel work.
+pub(crate) fn downscale_bgra_to_rgb(
+    bgra: &[u8],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+) -> Vec<u8> {
+    const H_ONE: u32 = 1 << 16; // horizontal weights: 255 * 2^16 fits u32
+    const V_ONE: u32 = 1 << 14; // vertical weights: (255 << 8) * 2^14 fits u32
+    let (x_spans, x_weights) = area_taps(src_w, dst_w, H_ONE);
+    let (y_spans, y_weights) = area_taps(src_h, dst_h, V_ONE);
+    let dw = dst_w as usize;
+    let stride = src_w as usize * 4;
+    let mut row = vec![0u32; dw * 3]; // one source row, horizontally reduced, value << 8
+    let mut row_y = u32::MAX;
+    let mut acc = vec![0u32; dw * 3];
+    let mut out = Vec::with_capacity(dw * dst_h as usize * 3);
+    for &(first_y, off_y, n_y) in &y_spans {
+        acc.fill(0);
+        for k in 0..n_y {
+            let sy = first_y + k;
+            let wy = y_weights[(off_y + k) as usize];
+            // A source row straddling two output rows is reduced only once.
+            if sy != row_y {
+                let src_row = &bgra[sy as usize * stride..][..stride];
+                for (px, &(first_x, off_x, n_x)) in row.chunks_exact_mut(3).zip(&x_spans) {
+                    let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+                    let taps = &x_weights[off_x as usize..][..n_x as usize];
+                    let src = &src_row[first_x as usize * 4..][..n_x as usize * 4];
+                    for (p, &wx) in src.chunks_exact(4).zip(taps) {
+                        b += u32::from(p[0]) * wx;
+                        g += u32::from(p[1]) * wx;
+                        r += u32::from(p[2]) * wx;
+                    }
+                    px[0] = (r + 128) >> 8;
+                    px[1] = (g + 128) >> 8;
+                    px[2] = (b + 128) >> 8;
+                }
+                row_y = sy;
+            }
+            for (a, &v) in acc.iter_mut().zip(&row) {
+                *a += v * wy;
+            }
+        }
+        out.extend(acc.iter().map(|&a| ((a + (1 << 21)) >> 22).min(255) as u8));
+    }
+    out
+}
+
+/// Encode a top-down 32-bit BGRA frame as JPEG: downscale to `max_width` when wider
+/// (area average, fused with BGRA→RGB) or just reorder channels, then encode at
+/// `quality` — entirely in memory.
+pub(crate) fn encode_bgra_as_jpeg(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    max_width: u32,
+    quality: u8,
+) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 {
+        return Err("Screen capture returned an empty frame".to_string());
+    }
+    let pixels = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| "Screen frame is too large".to_string())?;
+    let expected = pixels
+        .checked_mul(4)
+        .ok_or_else(|| "Screen frame is too large".to_string())?;
+    if bgra.len() != expected {
+        return Err(format!(
+            "Screen frame size mismatch: {} bytes for {width}x{height}",
+            bgra.len()
+        ));
+    }
+
+    let (rgb, out_w, out_h) = if max_width > 0 && width > max_width {
+        let out_h = scaled_height(width, height, max_width).min(height);
+        (downscale_bgra_to_rgb(bgra, width, height, max_width, out_h), max_width, out_h)
+    } else {
+        let mut rgb = Vec::with_capacity(pixels * 3);
+        for px in bgra.chunks_exact(4) {
+            rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+        }
+        (rgb, width, height)
+    };
+
+    let mut out = Vec::with_capacity(rgb.len() / 8);
+    JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100))
+        .encode(&rgb, out_w, out_h, ExtendedColorType::Rgb8)
+        .map_err(|e| format!("Failed to encode screen capture: {e}"))?;
+    Ok(out)
+}
+
+/// `data:image/jpeg;base64,...` for the UI.
+pub(crate) fn jpeg_data_url(jpeg: &[u8]) -> String {
+    format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg))
+}
+
+/* ===========================
+   BOT WINDOW HIDER: PROCESS-TREE WALK (pure, reusable scratch)
+=========================== */
+
+/// One process from a toolhelp snapshot, pre-classified for the hider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProcRow {
+    pub pid: u32,
+    pub ppid: u32,
+    /// A game / emulator / host exe: never a target, and its subtree is pruned.
+    pub excluded: bool,
+    /// One of the game's known bot exes (a target wherever it runs, unless excluded).
+    pub bot_exe: bool,
+}
+
+/// Reusable buffers for the hider's sweeps. `clear()` keeps capacity on every collection,
+/// so after the first sweeps a sweep performs no heap allocation.
+#[derive(Default)]
+pub(crate) struct TargetScratch {
+    pub rows: Vec<ProcRow>,
+    pub known: HashSet<u32>,
+    pub targets: HashSet<u32>,
+    seen: HashSet<u32>,
+    queue: Vec<u32>,
+}
+
+impl TargetScratch {
+    pub(crate) fn begin_snapshot(&mut self) {
+        self.rows.clear();
+        self.known.clear();
+        self.targets.clear();
+    }
+
+    pub(crate) fn push(&mut self, row: ProcRow) {
+        self.known.insert(row.pid);
+        self.rows.push(row);
+    }
+
+    /// Targets = every non-excluded known bot exe, plus every descendant of `root_pid`
+    /// (not the root itself), pruning excluded subtrees — the previous Rust hider's rules.
+    pub(crate) fn resolve_targets(&mut self, root_pid: u32) {
+        for row in &self.rows {
+            if row.bot_exe && !row.excluded {
+                self.targets.insert(row.pid);
+            }
+        }
+        self.rows.sort_unstable_by_key(|r| r.ppid);
+        self.seen.clear();
+        self.queue.clear();
+        if root_pid > 0 {
+            self.queue.push(root_pid);
+            self.seen.insert(root_pid);
+        }
+        let mut head = 0;
+        while head < self.queue.len() {
+            let cur = self.queue[head];
+            head += 1;
+            let lo = self.rows.partition_point(|r| r.ppid < cur);
+            let hi = lo + self.rows[lo..].partition_point(|r| r.ppid == cur);
+            for i in lo..hi {
+                let row = self.rows[i];
+                if !self.seen.insert(row.pid) || row.excluded {
+                    continue;
+                }
+                self.targets.insert(row.pid);
+                self.queue.push(row.pid);
+            }
+        }
+    }
+}
+
+/* ===========================
+   PROCESS CLEANUP REPORT
+=========================== */
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProcessRef {
+    /// Process name without `.exe`, as Windows reports it (`$p.ProcessName`).
+    pub name: String,
+    pub pid: u32,
+}
+
+impl fmt::Display for ProcessRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} (PID {})", self.name, self.pid)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TerminateReport {
+    /// Terminated (the script's `$stopped`).
+    pub stopped: Vec<ProcessRef>,
+    /// Matched but not ours to end (elevated / protected): `ERROR_ACCESS_DENIED`.
+    pub denied: Vec<ProcessRef>,
+}
+
+/* ===========================
+   UAC ELEVATION RESULT
+=========================== */
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunAsError {
+    /// The user dismissed the UAC prompt (`ERROR_CANCELLED`, 1223).
+    Cancelled,
+    /// `ShellExecuteExW` failed with this Win32 error before / instead of launching.
+    Failed { code: u32 },
+    /// Not available on this platform.
+    #[cfg_attr(windows, allow(dead_code))]
+    Unsupported,
+}
+
+impl fmt::Display for RunAsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RunAsError::Cancelled => f.write_str("The administrator permission prompt was cancelled."),
+            RunAsError::Failed { code } => {
+                write!(f, "{}", std::io::Error::from_raw_os_error(*code as i32))
+            }
+            RunAsError::Unsupported => f.write_str("Elevated launch is only supported on Windows."),
+        }
+    }
+}
+
+/* ===========================
+   PUBLIC ENTRY POINTS
+=========================== */
+
+/// Capture the primary monitor (the PowerShell peek's `PrimaryScreen.Bounds`) and return it
+/// as a `data:image/jpeg;base64,...` URL, max [`PEEK_MAX_WIDTH`] wide, quality
+/// [`PEEK_JPEG_QUALITY`]. `Err` (locked desktop, Session 0, non-Windows) lets the caller
+/// fall back.
+pub(crate) fn capture_primary_screen_jpeg_data_url() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let (bgra, width, height) = sys::capture_primary_screen_bgra()?;
+        let jpeg = encode_bgra_as_jpeg(&bgra, width, height, PEEK_MAX_WIDTH, PEEK_JPEG_QUALITY)?;
+        Ok(jpeg_data_url(&jpeg))
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Native screen capture is only available on Windows".to_string())
+    }
+}
+
+/// Terminate every process whose name (without `.exe`) is in `stems`, skipping `protected`
+/// names and this process. Waits (bounded) for the terminated processes to exit so a
+/// following launch never races a dying instance. `Err` only when the process list itself
+/// is unavailable, so the caller can fall back.
+pub(crate) fn terminate_processes_by_stem(
+    stems: &[&str],
+    protected: &[&str],
+) -> Result<TerminateReport, String> {
+    #[cfg(windows)]
+    {
+        sys::terminate_processes_by_stem(stems, protected)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (stems, protected);
+        Err("Native process cleanup is only available on Windows".to_string())
+    }
+}
+
+/// Launch `exe` elevated through the UAC prompt (`ShellExecuteExW`, verb `runas`).
+/// With `wait`, blocks until it exits and returns its exit code. Returns once the process
+/// has started otherwise (the prompt itself is answered before this returns).
+pub(crate) fn shell_execute_runas(
+    exe: &Path,
+    args: Option<&str>,
+    work_dir: Option<&Path>,
+    wait: bool,
+) -> Result<Option<u32>, RunAsError> {
+    #[cfg(windows)]
+    {
+        sys::shell_execute("runas", exe, args, work_dir, sys::SW_SHOWNORMAL, wait)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (exe, args, work_dir, wait);
+        Err(RunAsError::Unsupported)
+    }
+}
+
+#[cfg(windows)]
+pub(crate) use sys::{spawn_bot_window_hider, BotWindowHider};
+
+/* ===========================
+   WINDOWS FFI + RAII GUARDS
+=========================== */
+
+#[cfg(windows)]
+mod sys {
+    use super::{
+        cleanup_match, is_excluded_exe_wide, to_wide_null, trim_wide_nul,
+        wide_eq_ignore_ascii_case, ProcRow, ProcessRef, RunAsError, TargetScratch,
+        TerminateReport,
+    };
+    use crate::game_tracker::win_proc;
+    use std::cell::RefCell;
+    use std::ffi::{c_char, c_void};
+    use std::path::Path;
+    use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::sync::Arc;
+    use std::thread::{self, JoinHandle};
+    use std::time::{Duration, Instant};
+
+    pub type Handle = *mut c_void;
+    pub type Hwnd = *mut c_void;
+    pub type Hdc = *mut c_void;
+    pub type Hgdiobj = *mut c_void;
+
+    pub const ERROR_ACCESS_DENIED: u32 = 5;
+    pub const ERROR_CANCELLED: u32 = 1223;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const WAIT_OBJECT_0: u32 = 0;
+    const INFINITE: u32 = 0xFFFF_FFFF;
+
+    const SM_CXSCREEN: i32 = 0;
+    const SM_CYSCREEN: i32 = 1;
+    const SRCCOPY: u32 = 0x00CC_0020;
+    const CAPTUREBLT: u32 = 0x4000_0000;
+    const DIB_RGB_COLORS: u32 = 0;
+    const BI_RGB: u32 = 0;
+
+    const SEE_MASK_NOCLOSEPROCESS: u32 = 0x0000_0040;
+    const SEE_MASK_NOASYNC: u32 = 0x0000_0100;
+    const SEE_MASK_FLAG_NO_UI: u32 = 0x0000_0400;
+    pub const SW_HIDE: i32 = 0;
+    pub const SW_SHOWNORMAL: i32 = 1;
+
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+
+    pub const EVENT_OBJECT_SHOW: u32 = 0x8002;
+    pub const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
+    pub const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
+    pub const OBJID_WINDOW: i32 = 0;
+    pub const CHILDID_SELF: i32 = 0;
+    const GA_ROOT: u32 = 2;
+    pub const PM_NOREMOVE: u32 = 0x0000;
+    pub const PM_REMOVE: u32 = 0x0001;
+    pub const WM_QUIT: u32 = 0x0012;
+    pub const WM_USER: u32 = 0x0400;
+    pub const QS_ALLINPUT: u32 = 0x04FF;
+    pub const MWMO_INPUTAVAILABLE: u32 = 0x0004;
+
+    const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
+
+    /// Upper bound on waiting for terminated processes to actually exit.
+    const TERMINATE_EXIT_WAIT: Duration = Duration::from_millis(3000);
+    /// Fallback sweep cadence with the WinEvent hook active (catches missed / pre-existing windows).
+    const FALLBACK_SWEEP_INTERVAL: Duration = Duration::from_millis(450);
+    /// Sweep cadence if the hook cannot be installed (still slower than the old 60 ms loop).
+    const HOOKLESS_SWEEP_INTERVAL: Duration = Duration::from_millis(120);
+    /// Event-triggered re-snapshots are coalesced to at most one per this window.
+    const SWEEP_COALESCE: Duration = Duration::from_millis(40);
+    const HIDER_READY_TIMEOUT: Duration = Duration::from_millis(2000);
+    const HIDER_STOP_TIMEOUT: Duration = Duration::from_millis(1500);
+
+    #[repr(C)]
+    pub struct BitmapInfoHeader {
+        pub bi_size: u32,
+        pub bi_width: i32,
+        pub bi_height: i32,
+        pub bi_planes: u16,
+        pub bi_bit_count: u16,
+        pub bi_compression: u32,
+        pub bi_size_image: u32,
+        pub bi_x_pels_per_meter: i32,
+        pub bi_y_pels_per_meter: i32,
+        pub bi_clr_used: u32,
+        pub bi_clr_important: u32,
+    }
+
+    #[repr(C)]
+    pub struct BitmapInfo {
+        pub header: BitmapInfoHeader,
+        /// `bmiColors`; unused for 32-bit `BI_RGB`, sized for three masks as slack.
+        pub colors: [u32; 3],
+    }
+
+    #[repr(C)]
+    pub struct ShellExecuteInfoW {
+        pub cb_size: u32,
+        pub f_mask: u32,
+        pub hwnd: Hwnd,
+        pub lp_verb: *const u16,
+        pub lp_file: *const u16,
+        pub lp_parameters: *const u16,
+        pub lp_directory: *const u16,
+        pub n_show: i32,
+        pub h_inst_app: *mut c_void,
+        pub lp_id_list: *mut c_void,
+        pub lp_class: *const u16,
+        pub hkey_class: *mut c_void,
+        pub dw_hot_key: u32,
+        pub h_icon_or_monitor: *mut c_void,
+        pub h_process: Handle,
+    }
+
+    #[repr(C)]
+    pub struct Point {
+        pub x: i32,
+        pub y: i32,
+    }
+
+    #[repr(C)]
+    pub struct Msg {
+        pub hwnd: Hwnd,
+        pub message: u32,
+        pub w_param: usize,
+        pub l_param: isize,
+        pub time: u32,
+        pub pt: Point,
+        pub l_private: u32,
+    }
+
+    impl Msg {
+        pub const fn zeroed() -> Self {
+            Self {
+                hwnd: null_mut(),
+                message: 0,
+                w_param: 0,
+                l_param: 0,
+                time: 0,
+                pt: Point { x: 0, y: 0 },
+                l_private: 0,
+            }
+        }
+    }
+
+    pub type WinEventProc = unsafe extern "system" fn(Handle, u32, Hwnd, i32, i32, u32, u32);
+    type WndEnumProc = unsafe extern "system" fn(Hwnd, isize) -> i32;
+    type SetThreadDpiAwarenessContextFn = unsafe extern "system" fn(isize) -> isize;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CloseHandle(h_object: Handle) -> i32;
+        fn GetLastError() -> u32;
+        fn GetCurrentProcessId() -> u32;
+        pub fn GetCurrentThreadId() -> u32;
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> Handle;
+        fn TerminateProcess(h_process: Handle, exit_code: u32) -> i32;
+        fn WaitForSingleObject(h_handle: Handle, milliseconds: u32) -> u32;
+        fn GetExitCodeProcess(h_process: Handle, exit_code: *mut u32) -> i32;
+        fn GetModuleHandleW(module_name: *const u16) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, proc_name: *const c_char) -> *mut c_void;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetDC(hwnd: Hwnd) -> Hdc;
+        fn ReleaseDC(hwnd: Hwnd, hdc: Hdc) -> i32;
+        fn GetSystemMetrics(index: i32) -> i32;
+        fn EnumWindows(enum_func: WndEnumProc, l_param: isize) -> i32;
+        fn GetWindowThreadProcessId(hwnd: Hwnd, process_id: *mut u32) -> u32;
+        fn IsWindowVisible(hwnd: Hwnd) -> i32;
+        fn ShowWindowAsync(hwnd: Hwnd, cmd_show: i32) -> i32;
+        fn GetAncestor(hwnd: Hwnd, flags: u32) -> Hwnd;
+        pub fn SetWinEventHook(
+            event_min: u32,
+            event_max: u32,
+            hmod_win_event_proc: *mut c_void,
+            win_event_proc: Option<WinEventProc>,
+            id_process: u32,
+            id_thread: u32,
+            flags: u32,
+        ) -> Handle;
+        fn UnhookWinEvent(hook: Handle) -> i32;
+        pub fn PeekMessageW(msg: *mut Msg, hwnd: Hwnd, filter_min: u32, filter_max: u32, remove: u32) -> i32;
+        pub fn TranslateMessage(msg: *const Msg) -> i32;
+        pub fn DispatchMessageW(msg: *const Msg) -> isize;
+        pub fn MsgWaitForMultipleObjectsEx(
+            count: u32,
+            handles: *const Handle,
+            milliseconds: u32,
+            wake_mask: u32,
+            flags: u32,
+        ) -> u32;
+        fn PostThreadMessageW(thread_id: u32, msg: u32, w_param: usize, l_param: isize) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn CreateCompatibleDC(hdc: Hdc) -> Hdc;
+        fn CreateCompatibleBitmap(hdc: Hdc, cx: i32, cy: i32) -> Hgdiobj;
+        fn SelectObject(hdc: Hdc, obj: Hgdiobj) -> Hgdiobj;
+        fn BitBlt(
+            hdc: Hdc,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            hdc_src: Hdc,
+            x1: i32,
+            y1: i32,
+            rop: u32,
+        ) -> i32;
+        fn GetDIBits(
+            hdc: Hdc,
+            hbm: Hgdiobj,
+            start: u32,
+            lines: u32,
+            bits: *mut c_void,
+            bmi: *mut BitmapInfo,
+            usage: u32,
+        ) -> i32;
+        fn DeleteDC(hdc: Hdc) -> i32;
+        fn DeleteObject(obj: Hgdiobj) -> i32;
+    }
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteExW(info: *mut ShellExecuteInfoW) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(reserved: *mut c_void, co_init: u32) -> i32;
+        fn CoUninitialize();
+    }
+
+    fn last_error() -> u32 {
+        unsafe { GetLastError() }
+    }
+
+    fn os_error_text(code: u32) -> String {
+        std::io::Error::from_raw_os_error(code as i32).to_string()
+    }
+
+    /* ---------- RAII guards ---------- */
+
+    /// Kernel handle closed with `CloseHandle` (null / `INVALID_HANDLE_VALUE` are inert).
+    pub struct OwnedHandle(pub Handle);
+
+    impl OwnedHandle {
+        fn is_valid(&self) -> bool {
+            !self.0.is_null() && self.0 != win_proc::INVALID_HANDLE_VALUE
+        }
+    }
+
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            if self.is_valid() {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    /// `GetDC(NULL)`, released with `ReleaseDC`.
+    struct ScreenDc(Hdc);
+
+    impl ScreenDc {
+        fn acquire() -> Result<Self, String> {
+            let hdc = unsafe { GetDC(null_mut()) };
+            if hdc.is_null() {
+                return Err("GetDC(NULL) failed (no interactive desktop?)".to_string());
+            }
+            Ok(Self(hdc))
+        }
+    }
+
+    impl Drop for ScreenDc {
+        fn drop(&mut self) {
+            unsafe {
+                ReleaseDC(null_mut(), self.0);
+            }
+        }
+    }
+
+    /// `CreateCompatibleDC`, destroyed with `DeleteDC`.
+    struct MemDc(Hdc);
+
+    impl MemDc {
+        fn compatible_with(screen: &ScreenDc) -> Result<Self, String> {
+            let hdc = unsafe { CreateCompatibleDC(screen.0) };
+            if hdc.is_null() {
+                return Err("CreateCompatibleDC failed".to_string());
+            }
+            Ok(Self(hdc))
+        }
+    }
+
+    impl Drop for MemDc {
+        fn drop(&mut self) {
+            unsafe {
+                DeleteDC(self.0);
+            }
+        }
+    }
+
+    /// `CreateCompatibleBitmap`, destroyed with `DeleteObject` (after deselection).
+    struct GdiBitmap(Hgdiobj);
+
+    impl GdiBitmap {
+        fn compatible_with(screen: &ScreenDc, width: i32, height: i32) -> Result<Self, String> {
+            let hbm = unsafe { CreateCompatibleBitmap(screen.0, width, height) };
+            if hbm.is_null() {
+                return Err(format!("CreateCompatibleBitmap({width}x{height}) failed"));
+            }
+            Ok(Self(hbm))
+        }
+    }
+
+    impl Drop for GdiBitmap {
+        fn drop(&mut self) {
+            unsafe {
+                DeleteObject(self.0);
+            }
+        }
+    }
+
+    /// `SelectObject(dc, obj)`; restores the DC's previous object on drop.
+    struct SelectedObject {
+        hdc: Hdc,
+        previous: Hgdiobj,
+    }
+
+    impl SelectedObject {
+        fn select(dc: &MemDc, bitmap: &GdiBitmap) -> Result<Self, String> {
+            let previous = unsafe { SelectObject(dc.0, bitmap.0) };
+            // HGDI_ERROR is (HGDIOBJ)-1; NULL is failure for non-region objects.
+            if previous.is_null() || previous as isize == -1 {
+                return Err("SelectObject failed".to_string());
+            }
+            Ok(Self { hdc: dc.0, previous })
+        }
+    }
+
+    impl Drop for SelectedObject {
+        fn drop(&mut self) {
+            unsafe {
+                SelectObject(self.hdc, self.previous);
+            }
+        }
+    }
+
+    /// Per-monitor-v2 DPI awareness for this thread only, restored on drop, so the capture
+    /// reads physical pixels even when the process itself is DPI-unaware (headless bridge,
+    /// tests). Resolved dynamically: older Windows builds simply skip it.
+    struct ThreadDpiAwareness(Option<(SetThreadDpiAwarenessContextFn, isize)>);
+
+    impl ThreadDpiAwareness {
+        fn per_monitor_v2() -> Self {
+            let user32 = to_wide_null("user32.dll");
+            let module = unsafe { GetModuleHandleW(user32.as_ptr()) };
+            if module.is_null() {
+                return Self(None);
+            }
+            let proc_addr = unsafe { GetProcAddress(module, c"SetThreadDpiAwarenessContext".as_ptr()) };
+            if proc_addr.is_null() {
+                return Self(None);
+            }
+            let set_ctx: SetThreadDpiAwarenessContextFn = unsafe { std::mem::transmute(proc_addr) };
+            let previous = unsafe { set_ctx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+            if previous == 0 {
+                return Self(None);
+            }
+            Self(Some((set_ctx, previous)))
+        }
+    }
+
+    impl Drop for ThreadDpiAwareness {
+        fn drop(&mut self) {
+            if let Some((set_ctx, previous)) = self.0 {
+                unsafe {
+                    set_ctx(previous);
+                }
+            }
+        }
+    }
+
+    /// Single-threaded COM apartment for `ShellExecuteExW`; balanced `CoUninitialize`.
+    struct ComApartment(bool);
+
+    impl ComApartment {
+        fn init_sta() -> Self {
+            let hr = unsafe {
+                CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
+            };
+            // S_OK / S_FALSE must be balanced; RPC_E_CHANGED_MODE (< 0) must not.
+            Self(hr >= 0)
+        }
+    }
+
+    impl Drop for ComApartment {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    /// `SetWinEventHook`, removed with `UnhookWinEvent` on drop (on the installing thread).
+    pub struct WinEventHook(Handle);
+
+    impl WinEventHook {
+        pub fn install_object_show(callback: WinEventProc, skip_own_process: bool) -> Option<Self> {
+            let flags = WINEVENT_OUTOFCONTEXT
+                | if skip_own_process { WINEVENT_SKIPOWNPROCESS } else { 0 };
+            let hook = unsafe {
+                SetWinEventHook(
+                    EVENT_OBJECT_SHOW,
+                    EVENT_OBJECT_SHOW,
+                    null_mut(),
+                    Some(callback),
+                    0,
+                    0,
+                    flags,
+                )
+            };
+            (!hook.is_null()).then_some(Self(hook))
+        }
+    }
+
+    impl Drop for WinEventHook {
+        fn drop(&mut self) {
+            unsafe {
+                UnhookWinEvent(self.0);
+            }
+        }
+    }
+
+    /// `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)`, closed on drop.
+    struct ProcessSnapshot(OwnedHandle);
+
+    impl ProcessSnapshot {
+        fn take() -> Result<Self, String> {
+            let snap = OwnedHandle(unsafe {
+                win_proc::CreateToolhelp32Snapshot(win_proc::TH32CS_SNAPPROCESS, 0)
+            });
+            if !snap.is_valid() {
+                return Err(format!(
+                    "Process snapshot failed: {}",
+                    os_error_text(last_error())
+                ));
+            }
+            Ok(Self(snap))
+        }
+
+        /// Visit every process entry (one stack `PROCESSENTRY32W`, no heap allocation).
+        fn for_each(&self, mut visit: impl FnMut(&win_proc::ProcessEntry32W)) {
+            let mut entry = win_proc::ProcessEntry32W::zeroed();
+            if unsafe { win_proc::Process32FirstW(self.0 .0, &mut entry) } == 0 {
+                return;
+            }
+            loop {
+                visit(&entry);
+                entry.dw_size = std::mem::size_of::<win_proc::ProcessEntry32W>() as u32;
+                if unsafe { win_proc::Process32NextW(self.0 .0, &mut entry) } == 0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    /* ---------- 1. Screen peek ---------- */
+
+    /// Primary monitor as a top-down 32-bit BGRA buffer.
+    pub fn capture_primary_screen_bgra() -> Result<(Vec<u8>, u32, u32), String> {
+        let _dpi = ThreadDpiAwareness::per_monitor_v2();
+        let (width, height) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        if width <= 0 || height <= 0 || width > 32_768 || height > 32_768 {
+            return Err(format!("Primary screen has an invalid size ({width}x{height})"));
+        }
+
+        // Declaration order = reverse drop order: selection, bitmap, memory DC, screen DC.
+        let screen = ScreenDc::acquire()?;
+        let mem = MemDc::compatible_with(&screen)?;
+        let bitmap = GdiBitmap::compatible_with(&screen, width, height)?;
+        let selection = SelectedObject::select(&mem, &bitmap)?;
+
+        let blitted =
+            unsafe { BitBlt(mem.0, 0, 0, width, height, screen.0, 0, 0, SRCCOPY | CAPTUREBLT) };
+        if blitted == 0 {
+            return Err(format!(
+                "BitBlt from the desktop failed (is the PC unlocked?): {}",
+                os_error_text(last_error())
+            ));
+        }
+        // GetDIBits requires the bitmap to not be selected into any DC.
+        drop(selection);
+
+        let mut info = BitmapInfo {
+            header: BitmapInfoHeader {
+                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                bi_width: width,
+                bi_height: -height, // negative => top-down rows
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: BI_RGB,
+                bi_size_image: 0,
+                bi_x_pels_per_meter: 0,
+                bi_y_pels_per_meter: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            },
+            colors: [0; 3],
+        };
+        let len = (width as usize) * (height as usize) * 4;
+        let mut bgra = vec![0u8; len];
+        let lines = unsafe {
+            GetDIBits(
+                screen.0,
+                bitmap.0,
+                0,
+                height as u32,
+                bgra.as_mut_ptr().cast(),
+                &mut info,
+                DIB_RGB_COLORS,
+            )
+        };
+        if lines != height {
+            return Err(format!("GetDIBits copied {lines} of {height} scan lines"));
+        }
+        Ok((bgra, width as u32, height as u32))
+    }
+
+    /* ---------- 2. Process cleanup ---------- */
+
+    pub fn terminate_processes_by_stem(
+        stems: &[&str],
+        protected: &[&str],
+    ) -> Result<TerminateReport, String> {
+        let own_pid = unsafe { GetCurrentProcessId() };
+        let mut matched: Vec<(usize, u32, String)> = Vec::new();
+        {
+            let snapshot = ProcessSnapshot::take()?;
+            snapshot.for_each(|entry| {
+                let pid = entry.th32_process_id;
+                if let Some((idx, name)) =
+                    cleanup_match(pid, &entry.sz_exe_file, own_pid, stems, protected)
+                {
+                    matched.push((idx, pid, name));
+                }
+            });
+        }
+        // Script order: by listed name, then by PID.
+        matched.sort_unstable_by_key(|(idx, pid, _)| (*idx, *pid));
+
+        let mut report = TerminateReport::default();
+        let mut exiting: Vec<OwnedHandle> = Vec::new();
+        for (_, pid, name) in matched {
+            let mut process = OwnedHandle(unsafe { OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, pid) });
+            let mut can_wait = true;
+            if !process.is_valid() && last_error() == ERROR_ACCESS_DENIED {
+                process = OwnedHandle(unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) });
+                can_wait = false;
+            }
+            if !process.is_valid() {
+                if last_error() == ERROR_ACCESS_DENIED {
+                    report.denied.push(ProcessRef { name, pid });
+                }
+                // Anything else (ERROR_INVALID_PARAMETER) means it already exited.
+                continue;
+            }
+            if unsafe { TerminateProcess(process.0, 1) } != 0 {
+                report.stopped.push(ProcessRef { name, pid });
+                if can_wait {
+                    exiting.push(process);
+                }
+                continue;
+            }
+            let err = last_error();
+            // TerminateProcess on an already-exiting process also reports ACCESS_DENIED.
+            let already_gone =
+                can_wait && unsafe { WaitForSingleObject(process.0, 0) } == WAIT_OBJECT_0;
+            if err == ERROR_ACCESS_DENIED && !already_gone {
+                report.denied.push(ProcessRef { name, pid });
+            }
+        }
+
+        let deadline = Instant::now() + TERMINATE_EXIT_WAIT;
+        for process in &exiting {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let ms = left.as_millis().min(u128::from(INFINITE - 1)) as u32;
+            unsafe {
+                WaitForSingleObject(process.0, ms);
+            }
+        }
+        Ok(report)
+    }
+
+    /* ---------- 3. UAC elevation ---------- */
+
+    /// `ShellExecuteExW(verb)` on a dedicated STA thread (as .NET's `Process.Start` does),
+    /// with `SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI` (+ `NOCLOSEPROCESS` when waiting).
+    pub fn shell_execute(
+        verb: &str,
+        exe: &Path,
+        args: Option<&str>,
+        work_dir: Option<&Path>,
+        show: i32,
+        wait: bool,
+    ) -> Result<Option<u32>, RunAsError> {
+        let verb_w = to_wide_null(verb);
+        let file_w = to_wide_null(exe.as_os_str());
+        let params_w = args.filter(|a| !a.is_empty()).map(to_wide_null);
+        let dir_w = work_dir.map(|d| to_wide_null(d.as_os_str()));
+
+        thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _com = ComApartment::init_sta();
+                    let mut info = ShellExecuteInfoW {
+                        cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+                        f_mask: SEE_MASK_NOASYNC
+                            | SEE_MASK_FLAG_NO_UI
+                            | if wait { SEE_MASK_NOCLOSEPROCESS } else { 0 },
+                        hwnd: null_mut(),
+                        lp_verb: verb_w.as_ptr(),
+                        lp_file: file_w.as_ptr(),
+                        lp_parameters: params_w.as_ref().map_or(null(), |p| p.as_ptr()),
+                        lp_directory: dir_w.as_ref().map_or(null(), |d| d.as_ptr()),
+                        n_show: show,
+                        h_inst_app: null_mut(),
+                        lp_id_list: null_mut(),
+                        lp_class: null(),
+                        hkey_class: null_mut(),
+                        dw_hot_key: 0,
+                        h_icon_or_monitor: null_mut(),
+                        h_process: null_mut(),
+                    };
+                    let ok = unsafe { ShellExecuteExW(&mut info) };
+                    // Read the error before any other call can overwrite it.
+                    let err = if ok == 0 { last_error() } else { 0 };
+                    let process = OwnedHandle(info.h_process);
+                    if ok == 0 {
+                        return Err(if err == ERROR_CANCELLED {
+                            RunAsError::Cancelled
+                        } else {
+                            RunAsError::Failed { code: err }
+                        });
+                    }
+                    if !wait || !process.is_valid() {
+                        // No handle when the shell reused an existing instance (DDE).
+                        return Ok(None);
+                    }
+                    unsafe {
+                        WaitForSingleObject(process.0, INFINITE);
+                    }
+                    let mut code = 0u32;
+                    if unsafe { GetExitCodeProcess(process.0, &mut code) } == 0 {
+                        return Ok(None);
+                    }
+                    Ok(Some(code))
+                })
+                .join()
+                .unwrap_or(Err(RunAsError::Failed { code: 0 }))
+        })
+    }
+
+    /* ---------- 4. Event-driven bot window hider ---------- */
+
+    struct HiderState {
+        root_pid: u32,
+        extra_bot_exes: &'static [&'static str],
+        scratch: TargetScratch,
+        /// A window of a process newer than the last snapshot was shown: re-snapshot soon.
+        dirty: bool,
+        last_sweep: Option<Instant>,
+    }
+
+    impl HiderState {
+        fn refresh_targets(&mut self) -> bool {
+            let Ok(snapshot) = ProcessSnapshot::take() else {
+                return false;
+            };
+            let extra = self.extra_bot_exes;
+            let scratch = &mut self.scratch;
+            scratch.begin_snapshot();
+            snapshot.for_each(|entry| {
+                let exe = trim_wide_nul(&entry.sz_exe_file);
+                let excluded = is_excluded_exe_wide(exe);
+                let bot_exe = !excluded && extra.iter().any(|n| wide_eq_ignore_ascii_case(exe, n));
+                scratch.push(ProcRow {
+                    pid: entry.th32_process_id,
+                    ppid: entry.th32_parent_process_id,
+                    excluded,
+                    bot_exe,
+                });
+            });
+            drop(snapshot);
+            scratch.resolve_targets(self.root_pid);
+            true
+        }
+
+        fn hide_visible_targets(&self) {
+            if self.scratch.targets.is_empty() {
+                return;
+            }
+            unsafe {
+                EnumWindows(
+                    enum_hide_target_window,
+                    (&self.scratch.targets as *const std::collections::HashSet<u32>) as isize,
+                );
+            }
+        }
+
+        fn sweep(&mut self) {
+            self.dirty = false;
+            self.last_sweep = Some(Instant::now());
+            if self.refresh_targets() {
+                self.hide_visible_targets();
+            }
+        }
+    }
+
+    thread_local! {
+        static HIDER_STATE: RefCell<Option<HiderState>> = const { RefCell::new(None) };
+    }
+
+    fn with_hider_state<R>(f: impl FnOnce(&mut HiderState) -> R) -> Option<R> {
+        HIDER_STATE.with(|cell| {
+            let mut guard = cell.try_borrow_mut().ok()?;
+            guard.as_mut().map(f)
+        })
+    }
+
+    unsafe extern "system" fn enum_hide_target_window(hwnd: Hwnd, l_param: isize) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let targets = &*(l_param as *const std::collections::HashSet<u32>);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid != 0 && targets.contains(&pid) {
+                ShowWindowAsync(hwnd, SW_HIDE);
+            }
+        }
+        1
+    }
+
+    /// `EVENT_OBJECT_SHOW` callback (runs on the hider thread while it pumps messages).
+    /// Hides a known target's top-level window immediately; a window from a process newer
+    /// than the last snapshot only marks the state dirty for a coalesced re-snapshot.
+    unsafe extern "system" fn on_object_show(
+        _hook: Handle,
+        event: u32,
+        hwnd: Hwnd,
+        id_object: i32,
+        id_child: i32,
+        _event_thread: u32,
+        _event_time: u32,
+    ) {
+        if event != EVENT_OBJECT_SHOW
+            || id_object != OBJID_WINDOW
+            || id_child != CHILDID_SELF
+            || hwnd.is_null()
+        {
+            return;
+        }
+        unsafe {
+            if GetAncestor(hwnd, GA_ROOT) != hwnd {
+                return; // child controls: only top-level windows matter
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 {
+                return;
+            }
+            with_hider_state(|state| {
+                if state.scratch.targets.contains(&pid) {
+                    ShowWindowAsync(hwnd, SW_HIDE);
+                } else if !state.scratch.known.contains(&pid) {
+                    state.dirty = true;
+                }
+            });
+        }
+    }
+
+    fn hider_thread_main(
+        root_pid: u32,
+        extra_bot_exes: &'static [&'static str],
+        stop: Arc<AtomicBool>,
+        ready_tx: mpsc::Sender<u32>,
+        done_tx: mpsc::Sender<()>,
+    ) {
+        let mut msg = Msg::zeroed();
+        // Create this thread's message queue before publishing its id, so the guard's
+        // PostThreadMessageW(WM_QUIT) can never be lost.
+        unsafe {
+            PeekMessageW(&mut msg, null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
+        }
+        HIDER_STATE.with(|cell| {
+            *cell.borrow_mut() = Some(HiderState {
+                root_pid,
+                extra_bot_exes,
+                scratch: TargetScratch::default(),
+                dirty: false,
+                last_sweep: None,
+            });
+        });
+        let hook = WinEventHook::install_object_show(on_object_show, true);
+        let _ = ready_tx.send(unsafe { GetCurrentThreadId() });
+
+        let fallback = if hook.is_some() {
+            FALLBACK_SWEEP_INTERVAL
+        } else {
+            HOOKLESS_SWEEP_INTERVAL
+        };
+        let mut next_fallback = Instant::now(); // first sweep immediately
+        'pump: loop {
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            let now = Instant::now();
+            let (dirty, last_sweep) =
+                with_hider_state(|s| (s.dirty, s.last_sweep)).unwrap_or((false, None));
+            let coalesced = last_sweep.is_none_or(|t| now.duration_since(t) >= SWEEP_COALESCE);
+            if now >= next_fallback || (dirty && coalesced) {
+                with_hider_state(HiderState::sweep);
+                next_fallback = Instant::now() + fallback;
+            }
+
+            let mut deadline = next_fallback;
+            if let Some((true, Some(t))) = with_hider_state(|s| (s.dirty, s.last_sweep)) {
+                deadline = deadline.min(t + SWEEP_COALESCE);
+            }
+            let wait_ms = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(u128::from(INFINITE - 1)) as u32;
+            unsafe {
+                MsgWaitForMultipleObjectsEx(0, null(), wait_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
+            // Dispatching delivers the queued out-of-context WinEvents to `on_object_show`.
+            while unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) } != 0 {
+                if msg.message == WM_QUIT {
+                    break 'pump;
+                }
+                unsafe {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+
+        drop(hook); // UnhookWinEvent before reporting done
+        HIDER_STATE.with(|cell| {
+            if let Ok(mut state) = cell.try_borrow_mut() {
+                *state = None;
+            }
+        });
+        let _ = done_tx.send(());
+    }
+
+    /// Owns the hider thread. Dropping it signals stop, posts `WM_QUIT`, and joins the
+    /// thread (bounded); the thread always unhooks before it reports done.
+    pub struct BotWindowHider {
+        stop: Arc<AtomicBool>,
+        thread_id: u32,
+        done_rx: mpsc::Receiver<()>,
+        handle: Option<JoinHandle<()>>,
+    }
+
+    impl Drop for BotWindowHider {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            if self.thread_id != 0 {
+                unsafe {
+                    PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0);
+                }
+            }
+            let Some(handle) = self.handle.take() else {
+                return;
+            };
+            match self.done_rx.recv_timeout(HIDER_STOP_TIMEOUT) {
+                Ok(()) | Err(RecvTimeoutError::Disconnected) => {
+                    let _ = handle.join();
+                }
+                // Still stuck in a Win32 call: detach. It sees `stop` at its next wake
+                // (≤ one fallback interval) and unhooks itself on the way out.
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
+    /// Start the event-driven hider for `root_pid`'s bot tree plus `extra_bot_exes`.
+    pub fn spawn_bot_window_hider(
+        root_pid: u32,
+        extra_bot_exes: &'static [&'static str],
+    ) -> Option<BotWindowHider> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ready_tx, ready_rx) = mpsc::channel::<u32>();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let stop_flag = Arc::clone(&stop);
+        let handle = thread::Builder::new()
+            .name("halcyon-bot-window-hider".to_string())
+            .spawn(move || hider_thread_main(root_pid, extra_bot_exes, stop_flag, ready_tx, done_tx))
+            .ok()?;
+        let thread_id = ready_rx.recv_timeout(HIDER_READY_TIMEOUT).unwrap_or(0);
+        Some(BotWindowHider {
+            stop,
+            thread_id,
+            done_rx,
+            handle: Some(handle),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    /// The names inside a `$Name = @( "a", "b", ... )` block of the starter runner script.
+    fn script_list(var: &str) -> Vec<String> {
+        let script = crate::setup_manager::STARTER_RUNNER_SCRIPT;
+        let start = script
+            .find(&format!("{var} = @("))
+            .unwrap_or_else(|| panic!("{var} missing from the starter script"));
+        let body = &script[start + var.len() + 5..];
+        let body = &body[..body.find(')').expect("list closes")];
+        body.split(',')
+            .map(|s| s.trim().trim_matches('"').to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn to_wide_null_terminates_and_keeps_code_points() {
+        assert_eq!(to_wide_null("abc"), vec![97, 98, 99, 0]);
+        assert_eq!(to_wide_null(""), vec![0]);
+        assert_eq!(to_wide_null("ё’"), vec![0x0451, 0x2019, 0]);
+        assert_eq!(to_wide_null("😀"), vec![0xD83D, 0xDE00, 0]);
+        let p = std::path::Path::new(r"C:\Users\O’Brien\x.exe");
+        let w = to_wide_null(p.as_os_str());
+        assert_eq!(w.last(), Some(&0));
+        assert_eq!(String::from_utf16(&w[..w.len() - 1]).unwrap(), r"C:\Users\O’Brien\x.exe");
+    }
+
+    #[test]
+    fn process_name_matching_is_exact_and_ascii_case_insensitive() {
+        let mut buf = [0u16; 260];
+        let name = wide("BetterGI.exe");
+        buf[..name.len()].copy_from_slice(&name);
+        assert!(process_stem_matches(&buf, "bettergi"));
+        assert!(process_stem_matches(&buf, "BETTERGI"));
+        assert!(!process_stem_matches(&buf, "BetterGI.ex"));
+        assert!(!process_stem_matches(&buf, "Better"));
+
+        assert!(process_stem_matches(&wide("March7th Assistant.EXE"), "march7th assistant"));
+        assert!(process_stem_matches(&wide("MAA.exe"), "MAA"));
+        assert!(!process_stem_matches(&wide("MaaEnd.exe"), "MAA"));
+        assert!(!process_stem_matches(&wide("nikke_launcher.exe"), "nikke"));
+        assert!(process_stem_matches(&wide("nikke.exe"), "NIKKE"));
+        // A process without an .exe suffix keeps its full name.
+        assert!(process_stem_matches(&wide("dnplayer"), "dnplayer"));
+        // Non-ASCII is compared exactly (no case folding beyond ASCII).
+        assert!(process_stem_matches(&wide("демо.exe"), "демо"));
+        assert!(!process_stem_matches(&wide("ДЕМО.exe"), "демо"));
+
+        assert!(wide_eq_ignore_ascii_case(&wide("HD-Player.exe"), "hd-player.exe"));
+        assert!(!wide_eq_ignore_ascii_case(&wide("HD-Player.exe"), "hd-player.ex"));
+        assert!(!wide_eq_ignore_ascii_case(&wide("HD-Player.ex"), "hd-player.exe"));
+        assert!(is_excluded_exe_wide(&wide("GenshinImpact.EXE")));
+        assert!(!is_excluded_exe_wide(&wide("BetterGI.exe")));
+    }
+
+    #[test]
+    fn native_lists_match_the_starter_runner_script() {
+        assert_eq!(script_list("$GlobalCleanupProcs"), GLOBAL_CLEANUP_PROCS);
+        assert_eq!(script_list("$ProtectedProcs"), PROTECTED_PROCS);
+        let never_hide: Vec<String> = script_list("$NeverHideProcs")
+            .into_iter()
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
+        assert_eq!(never_hide, EXCLUDED_GAME_AND_HOST_EXES);
+    }
+
+    #[test]
+    fn windows_arg_quoting_follows_crt_rules() {
+        assert_eq!(join_windows_args::<&str>(&[]), "");
+        assert_eq!(join_windows_args(&["-popupwindow"]), "-popupwindow");
+        assert_eq!(
+            join_windows_args(&["-screen-width", "1920", "a b", ""]),
+            r#"-screen-width 1920 "a b" """#
+        );
+        assert_eq!(join_windows_args(&[r#"x"y"#]), r#""x\"y""#);
+        assert_eq!(join_windows_args(&[r"C:\dir with space\"]), r#""C:\dir with space\\""#);
+        assert_eq!(join_windows_args(&[r#"a\"b"#]), r#""a\\\"b""#);
+        assert_eq!(join_windows_args(&[r"C:\no\spaces\"]), r"C:\no\spaces\");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_arg_quoting_round_trips_through_command_line_to_argv() {
+        use std::ffi::c_void;
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn CommandLineToArgvW(cmd_line: *const u16, num_args: *mut i32) -> *mut *mut u16;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn LocalFree(mem: *mut c_void) -> *mut c_void;
+        }
+        let args = [
+            "plain",
+            "with space",
+            "",
+            r#"quote"inside"#,
+            r"trailing\",
+            r"C:\dir with space\",
+            r#"back\\"slash"#,
+            "tab\there",
+            "ünïcødé ’q’",
+            "-ArgumentList",
+        ];
+        let cmd = format!("prog.exe {}", join_windows_args(&args));
+        let wide_cmd = to_wide_null(&cmd);
+        let mut argc = 0i32;
+        let argv = unsafe { CommandLineToArgvW(wide_cmd.as_ptr(), &mut argc) };
+        assert!(!argv.is_null());
+        let parsed: Vec<String> = (0..argc as usize)
+            .map(|i| unsafe {
+                let p = *argv.add(i);
+                let mut len = 0;
+                while *p.add(len) != 0 {
+                    len += 1;
+                }
+                String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+            })
+            .collect();
+        unsafe {
+            LocalFree(argv.cast());
+        }
+        assert_eq!(parsed[0], "prog.exe");
+        assert_eq!(&parsed[1..], &args.map(String::from)[..], "cmd: {cmd}");
+    }
+
+    fn synthetic_bgra(width: u32, height: u32) -> Vec<u8> {
+        let mut buf = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                buf.extend_from_slice(&[(x % 256) as u8, (y % 256) as u8, ((x + y) % 256) as u8, 0]);
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn bgra_frame_downscales_and_encodes_as_jpeg() {
+        let bgra = synthetic_bgra(2000, 1000);
+        let jpeg = encode_bgra_as_jpeg(&bgra, 2000, 1000, PEEK_MAX_WIDTH, PEEK_JPEG_QUALITY).unwrap();
+        assert_eq!(&jpeg[..3], &[0xFF, 0xD8, 0xFF], "JPEG SOI + marker");
+        assert_eq!(&jpeg[jpeg.len() - 2..], &[0xFF, 0xD9], "JPEG EOI");
+        let decoded =
+            image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (1440, 720));
+
+        // Narrower than the cap: kept at native size.
+        let small = encode_bgra_as_jpeg(&synthetic_bgra(320, 200), 320, 200, PEEK_MAX_WIDTH, 78).unwrap();
+        let decoded = image::load_from_memory_with_format(&small, image::ImageFormat::Jpeg).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (320, 200));
+
+        let url = jpeg_data_url(&small);
+        assert!(url.starts_with("data:image/jpeg;base64,/9j/"), "{}", &url[..40]);
+    }
+
+    #[test]
+    fn bgra_channel_order_becomes_rgb() {
+        // Pure blue in BGRA (B=255, G=0, R=0) must come back blue, not red.
+        let bgra: Vec<u8> = std::iter::repeat_n([255u8, 0, 0, 0], 64 * 64).flatten().collect();
+        let jpeg = encode_bgra_as_jpeg(&bgra, 64, 64, PEEK_MAX_WIDTH, 95).unwrap();
+        let rgb = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)
+            .unwrap()
+            .to_rgb8();
+        let px = rgb.get_pixel(32, 32);
+        assert!(px[2] > 200 && px[0] < 40 && px[1] < 40, "expected blue, got {px:?}");
+    }
+
+    fn bgra_from_rgb(pixels: &[[u8; 3]]) -> Vec<u8> {
+        pixels.iter().flat_map(|&[r, g, b]| [b, g, r, 0]).collect()
+    }
+
+    #[test]
+    fn area_downscale_is_exact_for_flat_colour_and_whole_blocks() {
+        // A flat colour survives any ratio exactly (weights sum to exactly one).
+        for (sw, sh, dw, dh) in [(2560, 1440, 1440, 810), (3440, 1440, 1440, 603), (7, 5, 3, 2)] {
+            let src = bgra_from_rgb(&vec![[10, 200, 30]; (sw * sh) as usize]);
+            let out = downscale_bgra_to_rgb(&src, sw, sh, dw, dh);
+            assert_eq!(out.len(), (dw * dh * 3) as usize);
+            assert!(out.chunks_exact(3).all(|p| p == [10, 200, 30]), "{sw}x{sh}->{dw}x{dh}");
+        }
+        // 2x2 blocks average exactly: 4x2 -> 2x1.
+        let src = bgra_from_rgb(&[
+            [0, 0, 0], [100, 0, 0], [200, 0, 0], [40, 0, 0],
+            [0, 0, 0], [100, 0, 0], [200, 0, 0], [40, 0, 0],
+        ]);
+        let out = downscale_bgra_to_rgb(&src, 4, 2, 2, 1);
+        assert_eq!(out, vec![50, 0, 0, 120, 0, 0]);
+    }
+
+    #[test]
+    fn area_downscale_weights_fractional_coverage() {
+        // 3 -> 2: out0 = (0*1 + 90*0.5)/1.5 = 30, out1 = (90*0.5 + 180*1)/1.5 = 150.
+        let src = bgra_from_rgb(&[[0, 0, 0], [90, 0, 0], [180, 0, 0]]);
+        let out = downscale_bgra_to_rgb(&src, 3, 1, 2, 1);
+        assert!((i32::from(out[0]) - 30).abs() <= 1, "{out:?}");
+        assert!((i32::from(out[3]) - 150).abs() <= 1, "{out:?}");
+        // Channels stay in place (BGRA in, RGB out).
+        let src = bgra_from_rgb(&[[1, 2, 3], [5, 6, 7]]);
+        assert_eq!(downscale_bgra_to_rgb(&src, 2, 1, 1, 1), vec![3, 4, 5]);
+    }
+
+    #[test]
+    fn bgra_encode_rejects_bad_frames() {
+        assert!(encode_bgra_as_jpeg(&[], 0, 10, 1440, 78).is_err());
+        assert!(encode_bgra_as_jpeg(&[0u8; 15], 2, 2, 1440, 78).is_err());
+    }
+
+    #[test]
+    fn scaled_height_rounds_like_powershell_int_cast() {
+        assert_eq!(scaled_height(2560, 1440, 1440), 810);
+        assert_eq!(scaled_height(3840, 2160, 1440), 810);
+        assert_eq!(scaled_height(3440, 1440, 1440), 603); // 602.79 rounds up
+        assert_eq!(scaled_height(1920, 1080, 1440), 810);
+        assert_eq!(scaled_height(100_000, 1, 1440), 1);
+    }
+
+    fn row(pid: u32, ppid: u32, excluded: bool, bot_exe: bool) -> ProcRow {
+        ProcRow { pid, ppid, excluded, bot_exe }
+    }
+
+    fn load(scratch: &mut TargetScratch, rows: &[ProcRow]) {
+        scratch.begin_snapshot();
+        for r in rows {
+            scratch.push(*r);
+        }
+    }
+
+    #[test]
+    fn hider_targets_descendants_and_bot_exes_but_prunes_excluded_subtrees() {
+        let rows = [
+            row(4, 0, false, false),
+            row(100, 4, false, false),   // root: the runner (never a target itself)
+            row(200, 100, false, false), // bot launcher
+            row(210, 200, false, false), // bot worker
+            row(300, 200, true, false),  // game: excluded
+            row(310, 300, false, false), // under the game: pruned
+            row(900, 4, false, true),    // known bot exe elsewhere
+            row(901, 4, true, true),     // bot-exe name but excluded
+            row(950, 4, false, false),   // unrelated
+        ];
+        let mut scratch = TargetScratch::default();
+        load(&mut scratch, &rows);
+        scratch.resolve_targets(100);
+        let mut targets: Vec<u32> = scratch.targets.iter().copied().collect();
+        targets.sort_unstable();
+        assert_eq!(targets, vec![200, 210, 900]);
+        assert!(scratch.known.contains(&950) && scratch.known.contains(&310));
+
+        // Re-running on the same input reuses every buffer: no reallocation.
+        let caps = (
+            scratch.rows.capacity(),
+            scratch.known.capacity(),
+            scratch.targets.capacity(),
+            scratch.seen.capacity(),
+            scratch.queue.capacity(),
+        );
+        for _ in 0..3 {
+            load(&mut scratch, &rows);
+            scratch.resolve_targets(100);
+        }
+        assert_eq!(
+            caps,
+            (
+                scratch.rows.capacity(),
+                scratch.known.capacity(),
+                scratch.targets.capacity(),
+                scratch.seen.capacity(),
+                scratch.queue.capacity(),
+            )
+        );
+
+        // No root (pid 0): only the standalone bot exe.
+        load(&mut scratch, &rows);
+        scratch.resolve_targets(0);
+        assert_eq!(scratch.targets.iter().copied().collect::<Vec<_>>(), vec![900]);
+    }
+
+    #[test]
+    fn run_as_error_messages_are_user_facing() {
+        assert!(RunAsError::Cancelled.to_string().contains("cancelled"));
+        assert!(!RunAsError::Failed { code: 2 }.to_string().is_empty());
+        let r = ProcessRef { name: "BetterGI".into(), pid: 42 };
+        assert_eq!(r.to_string(), "BetterGI (PID 42)");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ffi_struct_layouts_match_the_windows_abi() {
+        use std::mem::size_of;
+        assert_eq!(size_of::<sys::BitmapInfoHeader>(), 40);
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(size_of::<sys::ShellExecuteInfoW>(), 112);
+            assert_eq!(size_of::<sys::Msg>(), 48);
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            assert_eq!(size_of::<sys::ShellExecuteInfoW>(), 60);
+            assert_eq!(size_of::<sys::Msg>(), 28);
+        }
+    }
+
+    /// The non-elevated twin of the `runas` path ("open" verb, no UAC): wait + exit code +
+    /// working directory with a space and a smart quote all round-trip.
+    #[cfg(windows)]
+    #[test]
+    fn shell_execute_waits_and_returns_exit_code() {
+        let dir = std::env::temp_dir().join(format!("halcyon shex \u{2019}q {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cmd = std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into());
+        let marker = "halcyon_shex_marker.txt";
+        let res = sys::shell_execute(
+            "open",
+            std::path::Path::new(&cmd),
+            Some(&format!("/d /c \"echo ok> {marker} & exit 7\"")),
+            Some(&dir),
+            sys::SW_HIDE,
+            true,
+        );
+        let wrote = dir.join(marker).is_file();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(res, Ok(Some(7)));
+        assert!(wrote, "process did not start in the requested working directory");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shell_execute_reports_launch_failure_without_ui() {
+        let missing = std::env::temp_dir().join("halcyon_definitely_missing_9f3e.exe");
+        let res = sys::shell_execute("open", &missing, None, None, sys::SW_HIDE, true);
+        assert!(
+            matches!(res, Err(RunAsError::Failed { code }) if code != 0),
+            "{res:?}"
+        );
+    }
+
+    /// Sleeps when spawned as a cleanup probe; a no-op otherwise.
+    #[test]
+    #[ignore = "helper process for native_cleanup_terminates_matches_but_never_itself"]
+    fn cleanup_probe_child_sleep() {
+        if std::env::var_os("HALCYON_CLEANUP_PROBE").is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }
+    }
+
+    #[test]
+    fn cleanup_match_skips_self_pid_zero_and_protected_names() {
+        let own = 4242;
+        let stems = GLOBAL_CLEANUP_PROCS;
+        assert_eq!(
+            cleanup_match(77, &wide("BetterGI.exe"), own, stems, PROTECTED_PROCS),
+            Some((12, "BetterGI".to_string()))
+        );
+        assert_eq!(
+            cleanup_match(78, &wide("march7th assistant.EXE"), own, stems, PROTECTED_PROCS),
+            Some((13, "march7th assistant".to_string()))
+        );
+        // Our own PID is never a match, whatever its name.
+        assert_eq!(cleanup_match(own, &wide("BetterGI.exe"), own, stems, PROTECTED_PROCS), None);
+        assert_eq!(cleanup_match(0, &wide("BetterGI.exe"), own, stems, PROTECTED_PROCS), None);
+        // Protected wins over listed.
+        assert_eq!(cleanup_match(79, &wide("BetterGI.exe"), own, stems, &["bettergi"]), None);
+        assert_eq!(cleanup_match(80, &wide("Halcyon.exe"), own, &["Halcyon"], PROTECTED_PROCS), None);
+        // Exact names only.
+        assert_eq!(cleanup_match(81, &wide("MaaEndHelper.exe"), own, stems, PROTECTED_PROCS), None);
+        assert_eq!(cleanup_match(82, &wide("explorer.exe"), own, stems, PROTECTED_PROCS), None);
+    }
+
+    /// Spawns a uniquely named copy of this test binary (so no other process on the machine
+    /// — a parallel `cargo test`, a real game or bot — can share its name), then cleans up by
+    /// that name: the child must be terminated and reaped promptly, and we must survive.
+    #[cfg(windows)]
+    #[test]
+    fn native_cleanup_terminates_matches_but_never_itself() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let stem = format!("halcyon_cleanup_probe_{}_{nanos}", std::process::id());
+        let exe = std::env::temp_dir().join(format!("{stem}.exe"));
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        struct RemoveOnDrop(std::path::PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                for _ in 0..20 {
+                    if std::fs::remove_file(&self.0).is_ok() || !self.0.exists() {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        }
+        let _cleanup = RemoveOnDrop(exe.clone());
+        let mut child = std::process::Command::new(&exe)
+            .args([
+                "win32_native::tests::cleanup_probe_child_sleep",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("HALCYON_CLEANUP_PROBE", "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+
+        // Protected names are skipped even when listed.
+        let protected = terminate_processes_by_stem(&[stem.as_str()], &[stem.as_str()]).unwrap();
+        assert!(protected.stopped.is_empty() && protected.denied.is_empty());
+        assert!(child.try_wait().unwrap().is_none(), "protected child was terminated");
+
+        let started = std::time::Instant::now();
+        let report = terminate_processes_by_stem(&[stem.as_str()], PROTECTED_PROCS).unwrap();
+        let own = std::process::id();
+        assert!(report.stopped.iter().all(|p| p.pid != own) && report.denied.iter().all(|p| p.pid != own));
+        assert!(
+            report.stopped.iter().any(|p| p.pid == child.id()),
+            "child not stopped: {report:?}"
+        );
+        let status = child.wait().unwrap();
+        assert_eq!(status.code(), Some(1));
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    }
+
+    /// The hider's wake mechanism: an out-of-context `EVENT_OBJECT_SHOW` hook must wake
+    /// `MsgWaitForMultipleObjectsEx` and be dispatched long before the fallback timeout.
+    #[cfg(windows)]
+    #[test]
+    fn object_show_hook_wakes_the_message_wait() {
+        use std::ffi::c_void;
+        use std::sync::atomic::{AtomicIsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        static TARGET: AtomicIsize = AtomicIsize::new(0);
+        static SEEN: AtomicIsize = AtomicIsize::new(0);
+
+        unsafe extern "system" fn record(
+            _hook: sys::Handle,
+            event: u32,
+            hwnd: sys::Hwnd,
+            id_object: i32,
+            id_child: i32,
+            _thread: u32,
+            _time: u32,
+        ) {
+            if event == sys::EVENT_OBJECT_SHOW
+                && id_object == sys::OBJID_WINDOW
+                && id_child == sys::CHILDID_SELF
+                && hwnd as isize == TARGET.load(Ordering::SeqCst)
+            {
+                SEEN.store(hwnd as isize, Ordering::SeqCst);
+            }
+        }
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn CreateWindowExW(
+                ex_style: u32,
+                class_name: *const u16,
+                window_name: *const u16,
+                style: u32,
+                x: i32,
+                y: i32,
+                w: i32,
+                h: i32,
+                parent: *mut c_void,
+                menu: *mut c_void,
+                instance: *mut c_void,
+                param: *mut c_void,
+            ) -> *mut c_void;
+            fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+            fn DestroyWindow(hwnd: *mut c_void) -> i32;
+        }
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<isize>();
+        let waiter = std::thread::spawn(move || {
+            let mut msg = sys::Msg::zeroed();
+            unsafe {
+                sys::PeekMessageW(&mut msg, std::ptr::null_mut(), sys::WM_USER, sys::WM_USER, sys::PM_NOREMOVE);
+            }
+            // Same-process events are needed here, so no WINEVENT_SKIPOWNPROCESS.
+            let hook = sys::WinEventHook::install_object_show(record, false).expect("hook installs");
+            ready_tx.send(()).unwrap();
+            let target = go_rx.recv().unwrap();
+            let started = Instant::now();
+            while SEEN.load(Ordering::SeqCst) != target && started.elapsed() < Duration::from_secs(5) {
+                unsafe {
+                    sys::MsgWaitForMultipleObjectsEx(0, std::ptr::null(), 5000, sys::QS_ALLINPUT, sys::MWMO_INPUTAVAILABLE);
+                    while sys::PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, sys::PM_REMOVE) != 0 {
+                        sys::TranslateMessage(&msg);
+                        sys::DispatchMessageW(&msg);
+                    }
+                }
+            }
+            drop(hook);
+            (SEEN.load(Ordering::SeqCst) == target, started.elapsed())
+        });
+        ready_rx.recv().unwrap();
+
+        const WS_POPUP: u32 = 0x8000_0000;
+        const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+        const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+        const SW_SHOWNOACTIVATE: i32 = 4;
+        let class = to_wide_null("STATIC");
+        let title = to_wide_null("halcyon-hook-probe");
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP,
+                -32000,
+                -32000,
+                1,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        TARGET.store(hwnd as isize, Ordering::SeqCst);
+        go_tx.send(hwnd as isize).unwrap();
+        unsafe {
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        let (seen, elapsed) = waiter.join().unwrap();
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+        assert!(seen, "EVENT_OBJECT_SHOW never delivered");
+        assert!(elapsed < Duration::from_millis(400), "woke late: {elapsed:?}");
+    }
+
+    /// Spawn → drop must join promptly via WM_QUIT (well under the 450 ms fallback sweep).
+    #[cfg(windows)]
+    #[test]
+    fn bot_window_hider_stops_promptly_and_joins() {
+        let hider = spawn_bot_window_hider(u32::MAX - 7, &["halcyon-no-such-bot.exe"]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let started = std::time::Instant::now();
+        drop(hider);
+        let elapsed = started.elapsed();
+        assert!(elapsed < std::time::Duration::from_millis(400), "drop took {elapsed:?}");
+    }
+
+    #[cfg(windows)]
+    mod probe_window {
+        use std::ffi::c_void;
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn CreateWindowExW(
+                ex_style: u32,
+                class_name: *const u16,
+                window_name: *const u16,
+                style: u32,
+                x: i32,
+                y: i32,
+                w: i32,
+                h: i32,
+                parent: *mut c_void,
+                menu: *mut c_void,
+                instance: *mut c_void,
+                param: *mut c_void,
+            ) -> *mut c_void;
+            fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+            pub fn DestroyWindow(hwnd: *mut c_void) -> i32;
+            pub fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+        }
+
+        /// A 1x1 off-screen, non-activating tool window: harmless to show in tests.
+        pub fn create(show: bool) -> *mut c_void {
+            const WS_POPUP: u32 = 0x8000_0000;
+            const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+            const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+            const SW_SHOWNOACTIVATE: i32 = 4;
+            let class = super::to_wide_null("STATIC");
+            let title = super::to_wide_null("halcyon-hider-probe");
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    class.as_ptr(),
+                    title.as_ptr(),
+                    WS_POPUP,
+                    -32000,
+                    -32000,
+                    1,
+                    1,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            assert!(!hwnd.is_null(), "CreateWindowExW failed");
+            if show {
+                unsafe {
+                    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                }
+            }
+            hwnd
+        }
+    }
+
+    /// Child half of `hider_hides_a_new_descendant_window_via_the_event_path`: shows a
+    /// window, prints its handle, then pumps messages (ShowWindowAsync is applied by the
+    /// owning thread) until killed.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "helper process for hider_hides_a_new_descendant_window_via_the_event_path"]
+    fn hider_probe_child_window() {
+        if std::env::var_os("HALCYON_HIDER_PROBE").is_none() {
+            return;
+        }
+        use std::io::Write;
+        let hwnd = probe_window::create(true);
+        println!("HWND={}", hwnd as isize);
+        let _ = std::io::stdout().flush();
+        let mut msg = sys::Msg::zeroed();
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(10) {
+            unsafe {
+                sys::MsgWaitForMultipleObjectsEx(0, std::ptr::null(), 100, sys::QS_ALLINPUT, sys::MWMO_INPUTAVAILABLE);
+                while sys::PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, sys::PM_REMOVE) != 0 {
+                    sys::TranslateMessage(&msg);
+                    sys::DispatchMessageW(&msg);
+                }
+            }
+        }
+        unsafe {
+            probe_window::DestroyWindow(hwnd);
+        }
+    }
+
+    /// End to end: with the hider rooted at this process, a descendant process that starts
+    /// *after* the hider (unknown PID → dirty → coalesced re-snapshot) and shows a window
+    /// gets it hidden well before the 450 ms fallback sweep could have done it.
+    #[cfg(windows)]
+    #[test]
+    fn hider_hides_a_new_descendant_window_via_the_event_path() {
+        use std::io::BufRead;
+        use std::time::{Duration, Instant};
+        let hider = spawn_bot_window_hider(std::process::id(), &[]).unwrap();
+        std::thread::sleep(Duration::from_millis(80)); // initial sweep done
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "win32_native::tests::hider_probe_child_window",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("HALCYON_HIDER_PROBE", "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let mut hwnd: isize = 0;
+        for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+            // The harness may prefix the line with "test <name> ... ".
+            if let Some(pos) = line.find("HWND=") {
+                let digits: String = line[pos + 5..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '-')
+                    .collect();
+                hwnd = digits.parse().unwrap();
+                break;
+            }
+        }
+        let shown_at = Instant::now();
+        assert_ne!(hwnd, 0, "child never reported its window");
+        let mut hidden_after = None;
+        while shown_at.elapsed() < Duration::from_secs(2) {
+            if unsafe { probe_window::IsWindowVisible(hwnd as *mut std::ffi::c_void) } == 0 {
+                hidden_after = Some(shown_at.elapsed());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        drop(hider);
+        let _ = child.kill();
+        let _ = child.wait();
+        let hidden_after = hidden_after.expect("descendant window was never hidden");
+        println!("descendant window hidden {hidden_after:?} after it was shown");
+        assert!(
+            hidden_after < Duration::from_millis(150),
+            "hidden only after {hidden_after:?} (fallback-sweep speed, not event-driven)"
+        );
+    }
+}

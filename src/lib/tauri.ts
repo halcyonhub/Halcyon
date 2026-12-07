@@ -95,6 +95,14 @@ export interface ScheduleInfo {
   time: string;
   state: string;
   next_run: string | null;
+  target_kind: "sequence" | "routine";
+  routine_id: string | null;
+}
+
+export interface BetterGiOneDragonTask {
+  id: string;
+  task_type: string;
+  enabled: boolean;
 }
 
 export interface BetterGiSettings {
@@ -124,6 +132,10 @@ export interface BetterGiSettings {
   uid_cover_enabled: boolean;
   capture_mode: string;
   auto_fix_win11_bitblt: boolean;
+  one_dragon_profile: string;
+  one_dragon_profiles: string[];
+  one_dragon_tasks: BetterGiOneDragonTask[];
+  one_dragon_completion_action: string;
 }
 
 export interface March7thSettings {
@@ -1387,9 +1399,41 @@ const screenshotCache = new Map<string, string>();
 let screenshotCacheBytes = 0;
 const screenshotInFlight = new Map<string, Promise<string>>();
 let screenshotCacheGlobalEpoch = 0;
+let screenshotCacheEpoch = 0;
 const screenshotCacheEpochs = new Map<string, number>();
+const screenshotCacheEpochListeners = new Set<() => void>();
+
+export function getScreenshotCacheEpoch(): number {
+  return screenshotCacheEpoch;
+}
+
+export function subscribeScreenshotCacheEpoch(listener: () => void): () => void {
+  screenshotCacheEpochListeners.add(listener);
+  return () => {
+    screenshotCacheEpochListeners.delete(listener);
+  };
+}
+
+function bumpScreenshotCacheEpoch(): void {
+  screenshotCacheEpoch += 1;
+  for (const listener of screenshotCacheEpochListeners) {
+    listener();
+  }
+}
+
+export function getScreenshotThumbUrl(path: string, version?: number): string {
+  const encodedPath = encodeURIComponent(path);
+  const versionSuffix = version ? `&v=${version}` : "";
+  if (isTauriEnv()) {
+    return `http://halcyon-shot.localhost/thumb?path=${encodedPath}${versionSuffix}`;
+  }
+  const token = getBridgeToken();
+  const tokenSuffix = token ? `&token=${encodeURIComponent(token)}` : "";
+  return `/api/screenshot-thumb?path=${encodedPath}${tokenSuffix}${versionSuffix}`;
+}
 
 export function invalidateScreenshotCache(pathOrPrefix?: string): void {
+  bumpScreenshotCacheEpoch();
   if (!pathOrPrefix) {
     screenshotCacheGlobalEpoch += 1;
     screenshotCache.clear();
@@ -1521,9 +1565,16 @@ export async function getSchedule(): Promise<ScheduleInfo> {
 
 export async function setSchedule(
   mode: "daily" | "logon" | "manual",
-  time: string
+  time: string,
+  targetKind: "sequence" | "routine" = "sequence",
+  routineId: string | null = null
 ): Promise<ScheduleInfo> {
-  return callBackend<ScheduleInfo>("set_schedule", { mode, time });
+  return callBackend<ScheduleInfo>("set_schedule", {
+    mode,
+    time,
+    targetKind,
+    routineId,
+  });
 }
 
 export async function setMinimizeToTray(enabled: boolean): Promise<void> {
@@ -1964,12 +2015,22 @@ export async function disconnectHoyolab(): Promise<void> {
   return callBackend<void>("disconnect_hoyolab");
 }
 
-export async function fetchHoyolabNotes(): Promise<HoyolabNotesResponse> {
-  return callBackend<HoyolabNotesResponse>("fetch_hoyolab_notes");
+export async function fetchHoyolabNotes(
+  forceRefresh = false
+): Promise<HoyolabNotesResponse> {
+  return callBackend<HoyolabNotesResponse>(
+    "fetch_hoyolab_notes",
+    forceRefresh ? { forceRefresh: true } : undefined
+  );
 }
 
-export async function fetchHoyolabEndgame(): Promise<EndgameSummaryResponse> {
-  return callBackend<EndgameSummaryResponse>("fetch_hoyolab_endgame");
+export async function fetchHoyolabEndgame(
+  forceRefresh = false
+): Promise<EndgameSummaryResponse> {
+  return callBackend<EndgameSummaryResponse>(
+    "fetch_hoyolab_endgame",
+    forceRefresh ? { forceRefresh: true } : undefined
+  );
 }
 
 export async function checkHalcyonUpdate(): Promise<HalcyonUpdateInfo> {
@@ -2191,8 +2252,13 @@ export async function disconnectMorimens(): Promise<void> {
   return callBackend<void>("disconnect_morimens");
 }
 
-export async function fetchMorimensProfile(): Promise<MorimensNotesResponse> {
-  return callBackend<MorimensNotesResponse>("fetch_morimens_profile");
+export async function fetchMorimensProfile(
+  forceRefresh = false
+): Promise<MorimensNotesResponse> {
+  return callBackend<MorimensNotesResponse>(
+    "fetch_morimens_profile",
+    forceRefresh ? { forceRefresh: true } : undefined
+  );
 }
 
 export async function getGameRuntimeStatus(): Promise<GameRuntimeSnapshot> {
@@ -3641,4 +3707,19 @@ export async function setAdminMode(enabled: boolean): Promise<AdminModeStatus> {
 
 export async function relaunchAsAdmin(): Promise<void> {
   return callBackend<void>("relaunch_as_admin");
+}
+
+export interface AppBootstrapSnapshot {
+  install_status: InstallStatus;
+  ui_state: Record<string, unknown> | null;
+  environment: EnvironmentScan | null;
+  run_history: RunHistoryResponse | null;
+  active_run: ActiveRun | null;
+  webhook_config: WebhookConfig;
+  runtime_status: GameRuntimeSnapshot;
+  pity_summary: GamePitySummary[] | null;
+}
+
+export async function bootstrapAppState(): Promise<AppBootstrapSnapshot> {
+  return callBackend<AppBootstrapSnapshot>("bootstrap_app_state");
 }

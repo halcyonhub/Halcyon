@@ -109,6 +109,8 @@ pub struct ScheduleInfo {
     pub time: String,
     pub state: String,
     pub next_run: Option<String>,
+    pub target_kind: String,
+    pub routine_id: Option<String>,
 }
 
 pub fn hidden_cmd(program: &str) -> Command {
@@ -702,7 +704,6 @@ impl Drop for TempPathGuard {
 
 #[cfg(windows)]
 mod win_ffi {
-    use std::collections::{HashMap, HashSet, VecDeque};
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
 
@@ -710,8 +711,6 @@ mod win_ffi {
     pub const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
     pub const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
     pub const PROCESS_SET_INFORMATION: u32 = 0x0200;
-
-    const SW_HIDE: i32 = 0;
 
     const TIME_ZONE_ID_STANDARD: u32 = 1;
     const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
@@ -781,17 +780,6 @@ mod win_ffi {
         fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
         fn SetPriorityClass(h_process: *mut c_void, dw_priority_class: u32) -> i32;
         fn CloseHandle(h_object: *mut c_void) -> i32;
-    }
-
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn EnumWindows(
-            lp_enum_func: unsafe extern "system" fn(*mut c_void, isize) -> i32,
-            l_param: isize,
-        ) -> i32;
-        fn GetWindowThreadProcessId(h_wnd: *mut c_void, lpdw_process_id: *mut u32) -> u32;
-        fn IsWindowVisible(h_wnd: *mut c_void) -> i32;
-        fn ShowWindowAsync(h_wnd: *mut c_void, n_cmd_show: i32) -> i32;
     }
 
     #[link(name = "version")]
@@ -992,151 +980,13 @@ mod win_ffi {
 
         None
     }
-
-    const EXCLUDED_GAME_AND_HOST_EXES: &[&str] = &[
-        "genshinimpact.exe",
-        "yuanshen.exe",
-        "starrail.exe",
-        "zenlesszonezero.exe",
-        "bh3.exe",
-        "arknights.exe",
-        "arknights_en_gamelauncher.exe",
-        "endfield.exe",
-        "nikke.exe",
-        "nikke_launcher.exe",
-        "tbs_browser.exe",
-        "client-win64-shipping.exe",
-        "wuthering waves.exe",
-        "morimens.exe",
-        "collapse.exe",
-        "launcher.exe",
-        "hyp.exe",
-        "steam.exe",
-        "steamwebhelper.exe",
-        "hd-player.exe",
-        "mumuplayer.exe",
-        "mumunxmain.exe",
-        "mumunxdevice.exe",
-        "mumuvmmheadless.exe",
-        "nemuplayer.exe",
-        "nemuheadless.exe",
-        "dnplayer.exe",
-        "ldvboxheadless.exe",
-        "memu.exe",
-        "halcyon.exe",
-        "explorer.exe",
-        "dwm.exe",
-    ];
-
-    fn is_excluded_exe(exe_lower: &str) -> bool {
-        EXCLUDED_GAME_AND_HOST_EXES.contains(&exe_lower)
-    }
-
-    unsafe extern "system" fn enum_hide_bot_window(hwnd: *mut c_void, l_param: isize) -> i32 {
-        unsafe {
-            if IsWindowVisible(hwnd) == 0 {
-                return 1;
-            }
-            let target_pids = &*(l_param as *const HashSet<u32>);
-            let mut pid: u32 = 0;
-            GetWindowThreadProcessId(hwnd, &mut pid);
-            if pid != 0 && target_pids.contains(&pid) {
-                let _ = ShowWindowAsync(hwnd, SW_HIDE);
-            }
-        }
-        1
-    }
-
-    /// Hide any visible top-level windows belonging to `root_pid`'s bot descendant tree
-    /// or known bot executables for the target game, while strictly excluding game,
-    /// emulator, and Halcyon windows.
-    pub fn hide_bot_windows_once(root_pid: u32, extra_bot_exes: &[&str]) {
-        use crate::game_tracker::win_proc;
-
-        let snap = unsafe { win_proc::CreateToolhelp32Snapshot(win_proc::TH32CS_SNAPPROCESS, 0) };
-        if snap.is_null() || snap == win_proc::INVALID_HANDLE_VALUE {
-            return;
-        }
-
-        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-        let mut exe_by_pid: HashMap<u32, String> = HashMap::new();
-        let mut target_pids: HashSet<u32> = HashSet::new();
-
-        let mut entry = win_proc::ProcessEntry32W::zeroed();
-        if unsafe { win_proc::Process32FirstW(snap, &mut entry) } != 0 {
-            loop {
-                let end = entry
-                    .sz_exe_file
-                    .iter()
-                    .position(|&c| c == 0)
-                    .unwrap_or(entry.sz_exe_file.len());
-                let exe_lower = String::from_utf16_lossy(&entry.sz_exe_file[..end]).to_ascii_lowercase();
-                let pid = entry.th32_process_id;
-                let ppid = entry.th32_parent_process_id;
-
-                children.entry(ppid).or_default().push(pid);
-                if extra_bot_exes.contains(&exe_lower.as_str()) && !is_excluded_exe(&exe_lower) {
-                    target_pids.insert(pid);
-                }
-                exe_by_pid.insert(pid, exe_lower);
-
-                entry.dw_size = std::mem::size_of::<win_proc::ProcessEntry32W>() as u32;
-                if unsafe { win_proc::Process32NextW(snap, &mut entry) } == 0 {
-                    break;
-                }
-            }
-        }
-        unsafe {
-            win_proc::CloseHandle(snap);
-        }
-
-        // BFS down from root_pid, pruning any game/emulator subtree
-        let mut queue: VecDeque<u32> = VecDeque::new();
-        let mut seen: HashSet<u32> = HashSet::new();
-        if root_pid > 0 {
-            queue.push_back(root_pid);
-            seen.insert(root_pid);
-        }
-        while let Some(cur) = queue.pop_front() {
-            if let Some(kids) = children.get(&cur) {
-                for &kid in kids {
-                    if !seen.insert(kid) {
-                        continue;
-                    }
-                    let excluded = exe_by_pid
-                        .get(&kid)
-                        .map(|n| is_excluded_exe(n))
-                        .unwrap_or(false);
-                    if excluded {
-                        continue;
-                    }
-                    target_pids.insert(kid);
-                    queue.push_back(kid);
-                }
-            }
-        }
-
-        if target_pids.is_empty() {
-            return;
-        }
-
-        unsafe {
-            let _ = EnumWindows(
-                enum_hide_bot_window,
-                (&target_pids as *const HashSet<u32>) as isize,
-            );
-        }
-    }
 }
 
+/// Keeps the event-driven bot window hider alive; dropping it stops the hider thread
+/// (WM_QUIT + bounded join, after `UnhookWinEvent`).
 pub(crate) struct BotWindowHiderGuard {
-    stop: Arc<AtomicBool>,
-}
-
-impl Drop for BotWindowHiderGuard {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
+    #[cfg(windows)]
+    _hider: Option<crate::win32_native::BotWindowHider>,
 }
 
 #[cfg(windows)]
@@ -1167,38 +1017,96 @@ fn bot_exes_for_game(game: &str) -> &'static [&'static str] {
     }
 }
 
+/// Hide the bot's windows while a run is active: a `SetWinEventHook(EVENT_OBJECT_SHOW)`
+/// thread hides each new bot window as it appears, with a 450 ms fallback sweep for
+/// windows that were already visible or whose event was missed (replaces the old
+/// 60 ms / 16.7 Hz allocating poll loop).
 pub(crate) fn spawn_bot_window_hider(root_pid: u32, game: &str) -> BotWindowHiderGuard {
-    let stop = Arc::new(AtomicBool::new(false));
     #[cfg(windows)]
     {
-        let stop_flag = Arc::clone(&stop);
-        let extra_exes = bot_exes_for_game(game);
-        let _ = thread::Builder::new()
-            .name("halcyon-bot-window-hider".to_string())
-            .spawn(move || {
-                let started = Instant::now();
-                while !stop_flag.load(Ordering::Relaxed) {
-                    win_ffi::hide_bot_windows_once(root_pid, extra_exes);
-                    let interval = if started.elapsed() < Duration::from_secs(12) {
-                        Duration::from_millis(60)
-                    } else {
-                        Duration::from_millis(220)
-                    };
-                    thread::sleep(interval);
-                }
-            });
+        BotWindowHiderGuard {
+            _hider: crate::win32_native::spawn_bot_window_hider(root_pid, bot_exes_for_game(game)),
+        }
     }
     #[cfg(not(windows))]
     {
         let _ = (root_pid, game);
+        BotWindowHiderGuard {}
     }
-    BotWindowHiderGuard { stop }
+}
+
+/// Switches the on-disk `run_gacha_dailies.ps1` advertises (older or customised scripts may
+/// lack them), derived from one read of the file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RunnerScriptCaps {
+    pub hide_bot_windows: bool,
+    pub skip_cleanup: bool,
+}
+
+impl RunnerScriptCaps {
+    fn scan(script: &str) -> Self {
+        let lower = script.to_ascii_lowercase();
+        Self {
+            hide_bot_windows: lower.contains("hidebotwindows"),
+            skip_cleanup: lower.contains("skipcleanup"),
+        }
+    }
+}
+
+struct CachedScriptCaps {
+    path: PathBuf,
+    len: u64,
+    modified: SystemTime,
+    caps: RunnerScriptCaps,
+}
+
+static RUNNER_SCRIPT_CAPS: Mutex<Option<CachedScriptCaps>> = Mutex::new(None);
+
+/// Caps of the script at `path`, re-read only when its (path, length, mtime) changed.
+/// Returns `(caps, cache_hit)`. A missing / unreadable / non-UTF-8 script has no caps
+/// (as before) and is never cached.
+fn runner_script_caps_cached(
+    path: &Path,
+    cache: &Mutex<Option<CachedScriptCaps>>,
+) -> (RunnerScriptCaps, bool) {
+    let Ok(meta) = fs::metadata(path) else {
+        return (RunnerScriptCaps::default(), false);
+    };
+    let len = meta.len();
+    let modified = meta.modified().ok();
+    if let Some(modified) = modified {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = guard.as_ref() {
+            if c.path == path && c.len == len && c.modified == modified {
+                return (c.caps, true);
+            }
+        }
+    }
+    let Ok(text) = fs::read_to_string(path) else {
+        return (RunnerScriptCaps::default(), false);
+    };
+    let caps = RunnerScriptCaps::scan(&text);
+    if let Some(modified) = modified {
+        *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedScriptCaps {
+            path: path.to_path_buf(),
+            len,
+            modified,
+            caps,
+        });
+    }
+    (caps, false)
+}
+
+pub(crate) fn runner_script_caps() -> RunnerScriptCaps {
+    runner_script_caps_cached(&crate::setup_manager::runner_script_path(), &RUNNER_SCRIPT_CAPS).0
 }
 
 pub(crate) fn runner_supports_hide_bot_windows() -> bool {
-    fs::read_to_string(crate::setup_manager::runner_script_path())
-        .map(|s| s.to_ascii_lowercase().contains("hidebotwindows"))
-        .unwrap_or(false)
+    runner_script_caps().hide_bot_windows
+}
+
+pub(crate) fn runner_supports_skip_cleanup() -> bool {
+    runner_script_caps().skip_cleanup
 }
 
 fn find_pwsh_exe() -> Option<String> {
@@ -3549,17 +3457,30 @@ fn launch_bot_updater_gui_sync(game: String) -> Result<String, String> {
         return Err(format!("{label} not found at {}", exe.display()));
     }
 
-    let ps = format!(
-        "Start-Process -FilePath {} -WorkingDirectory {} -Verb RunAs",
-        ps_single_quoted(&exe.to_string_lossy()),
-        ps_single_quoted(&workdir.to_string_lossy())
-    );
-    hidden_cmd("powershell.exe")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
-        .spawn()
-        .map_err(|e| format!("Failed to launch {label}: {e}"))?;
-
-    Ok(format!("Launched {label}"))
+    // Native UAC launch (ShellExecuteExW "runas") on a detached thread. It blocks until the
+    // prompt is answered, so wait only briefly: an immediate failure (or an instant
+    // cancel) is reported, otherwise this returns while the prompt is still up — as the
+    // old fire-and-forget launch did — so a remote-bridge caller is never held hostage
+    // by a prompt nobody at the PC answers.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = thread::Builder::new()
+        .name("halcyon-runas-updater".to_string())
+        .spawn(move || {
+            let _ = tx.send(crate::win32_native::shell_execute_runas(&exe, None, Some(&workdir), false));
+        });
+    if let Err(e) = spawned {
+        return Err(format!("Failed to launch {label}: {e}"));
+    }
+    match rx.recv_timeout(Duration::from_millis(400)) {
+        Ok(Ok(_)) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(format!("Launched {label}")),
+        Ok(Err(crate::win32_native::RunAsError::Cancelled)) => Err(format!(
+            "{label} requires administrator permission — launch cancelled."
+        )),
+        Ok(Err(e)) => Err(format!("Failed to launch {label}: {e}")),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err(format!("Failed to launch {label}"))
+        }
+    }
 }
 
 pub fn launch_bot_updater_sync(
@@ -4471,7 +4392,16 @@ pub fn check_bot_updates_sync() -> Vec<BotUpdateInfo> {
     results
 }
 
+/// Live peek of the primary monitor as a JPEG data URL (max 1440 px wide, quality 78).
+/// Native GDI capture in-process; the PowerShell capture runs only if that fails.
 pub fn capture_desktop_screen_base64_sync() -> Result<String, String> {
+    match crate::win32_native::capture_primary_screen_jpeg_data_url() {
+        Ok(data_url) => Ok(data_url),
+        Err(_) => capture_desktop_screen_base64_powershell(),
+    }
+}
+
+fn capture_desktop_screen_base64_powershell() -> Result<String, String> {
     let tmp_guard = TempPathGuard::new_file("halcyon_peek", "jpg");
     let out_literal = ps_single_quoted(&tmp_guard.path().to_string_lossy());
     let script = format!(
@@ -4728,43 +4658,26 @@ pub fn launch_game_sync(game: String) -> Result<String, String> {
             Ok(format!("Launched {launched_label}"))
         }
         Err(e) if e.raw_os_error() == Some(740) => {
-            // Game requires elevation (e.g. Genshin Impact) while Halcyon is running standard (such as tauri dev)
-            let exe_lit = ps_single_quoted(&exe_path.to_string_lossy());
-            let wd_clause = exe_path
-                .parent()
-                .map(|d| format!(" -WorkingDirectory {}", ps_single_quoted(&d.to_string_lossy())))
-                .unwrap_or_default();
-            let args_clause = if args.is_empty() {
-                String::new()
-            } else {
-                let quoted = args
-                    .iter()
-                    .map(|a| ps_single_quoted(a))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!(" -ArgumentList @({quoted})")
-            };
-            let ps = format!(
-                "$ErrorActionPreference = 'Stop'; Start-Process -FilePath {exe_lit}{wd_clause}{args_clause} -Verb RunAs"
-            );
-            let out = hidden_cmd("powershell.exe")
-                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
-                .output()
-                .map_err(|pe| format!("Failed to launch {}: {pe}", probe.display_name))?;
-            if !out.status.success() {
-                let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
-                if stderr.contains("canceled by the user") || stderr.contains("cancelled by the user") {
-                    return Err(format!(
-                        "{} requires administrator permission — launch cancelled.",
-                        probe.display_name
-                    ));
-                }
-                return Err(format!(
+            // Game requires elevation (e.g. Genshin Impact) while Halcyon is running standard
+            // (such as tauri dev): native UAC launch with CRT-quoted args, so an argument
+            // with spaces reaches the game intact (Start-Process joined them unquoted).
+            let params = crate::win32_native::join_windows_args(&args);
+            match crate::win32_native::shell_execute_runas(
+                &exe_path,
+                Some(params.as_str()),
+                exe_path.parent(),
+                false,
+            ) {
+                Ok(_) => Ok(format!("Launched {launched_label}")),
+                Err(crate::win32_native::RunAsError::Cancelled) => Err(format!(
+                    "{} requires administrator permission — launch cancelled.",
+                    probe.display_name
+                )),
+                Err(_) => Err(format!(
                     "Failed to launch {} as administrator.",
                     probe.display_name
-                ));
+                )),
             }
-            Ok(format!("Launched {launched_label}"))
         }
         Err(e) => Err(format!("Failed to launch {launched_label}: {e}")),
     }
@@ -4807,6 +4720,9 @@ pub fn start_run_internal(
     }
     let script_path = crate::setup_manager::runner_script_path();
     let root_dir = crate::setup_manager::automation_root_dir();
+    if script_path.exists() {
+        let _ = crate::setup_manager::ensure_workspace_scaffold(&root_dir);
+    }
     if !script_path.exists() {
         return Err(format!("Runner script not found at {}", script_path.display()));
     }
@@ -5062,9 +4978,51 @@ pub fn stop_dailies_internal(runner: &RunnerState) -> Result<(), String> {
     Ok(())
 }
 
+/// The `-CleanupOnly` result document, keys in the script's order.
+#[derive(Serialize)]
+struct CleanupReport<'a> {
+    mode: &'static str,
+    timestamp: &'a str,
+    /// Always an array (the script emitted `null` / `{}` / a bare string for 0 / 1 entries).
+    stopped: Vec<String>,
+    count: usize,
+    exit_code: i32,
+    /// Matched processes Windows refused to end (elevated); omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    denied: Vec<String>,
+}
+
+fn format_cleanup_report(report: &crate::win32_native::TerminateReport, timestamp: &str) -> String {
+    let doc = CleanupReport {
+        mode: "cleanup",
+        timestamp,
+        stopped: report.stopped.iter().map(ToString::to_string).collect(),
+        count: report.stopped.len(),
+        exit_code: 0,
+        denied: report.denied.iter().map(ToString::to_string).collect(),
+    };
+    serde_json::to_string_pretty(&doc).unwrap_or_default()
+}
+
+/// Close every leftover game / bot / emulator process (the runner script's `-CleanupOnly`
+/// list). Native Toolhelp32 + TerminateProcess in-process; the script runs only if the
+/// process list is unavailable.
 pub fn cleanup_processes_sync() -> Result<String, String> {
+    match crate::win32_native::terminate_processes_by_stem(
+        crate::win32_native::GLOBAL_CLEANUP_PROCS,
+        crate::win32_native::PROTECTED_PROCS,
+    ) {
+        Ok(report) => Ok(format_cleanup_report(&report, &now_iso_like())),
+        Err(_) => cleanup_processes_via_script(),
+    }
+}
+
+fn cleanup_processes_via_script() -> Result<String, String> {
     let script_path = crate::setup_manager::runner_script_path();
     let root_dir = crate::setup_manager::automation_root_dir();
+    if script_path.exists() {
+        let _ = crate::setup_manager::ensure_workspace_scaffold(&root_dir);
+    }
     if !script_path.exists() {
         return Err(format!("Runner script not found at {}", script_path.display()));
     }
@@ -5090,7 +5048,7 @@ pub fn cleanup_processes_sync() -> Result<String, String> {
     }
 }
 
-fn parse_schedule_from_xml(xml: &str) -> (String, String, String) {
+fn parse_schedule_from_xml(xml: &str) -> (String, String, String, String, Option<String>) {
     let mut mode = "manual".to_string();
     let mut time = "04:00".to_string();
 
@@ -5143,15 +5101,47 @@ fn parse_schedule_from_xml(xml: &str) -> (String, String, String) {
         "Disabled".to_string()
     };
 
-    (mode, time, state)
+    let (target_kind, routine_id) = parse_schedule_target_from_xml(xml);
+
+    (mode, time, state, target_kind, routine_id)
+}
+
+fn parse_schedule_target_from_xml(xml: &str) -> (String, Option<String>) {
+    let Some(args_start) = xml.find("<Arguments>") else {
+        return ("sequence".to_string(), None);
+    };
+    let after = &xml[args_start + "<Arguments>".len()..];
+    let Some(args_end) = after.find("</Arguments>") else {
+        return ("sequence".to_string(), None);
+    };
+    let raw_args = after[..args_end]
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&");
+    let Some(flag_idx) = raw_args.find("--run-routine") else {
+        return ("sequence".to_string(), None);
+    };
+    let rest = raw_args[flag_idx + "--run-routine".len()..].trim_start();
+    let rest = rest.strip_prefix('=').unwrap_or(rest).trim_start();
+    let id = if let Some(quoted) = rest.strip_prefix('"') {
+        quoted.split('"').next().unwrap_or("")
+    } else {
+        rest.split_whitespace().next().unwrap_or("")
+    };
+    let id = id.trim();
+    if !id.is_empty() && crate::routines::is_schedulable_routine_id(id) {
+        ("routine".to_string(), Some(id.to_string()))
+    } else {
+        ("sequence".to_string(), None)
+    }
 }
 
 fn build_schedule_task_xml(
     mode: &str,
     clean_time: &str,
-    pwsh_exe: &str,
-    runner_script: &str,
+    exec_cmd: &str,
+    exec_args: &str,
     root_dir: &str,
+    description: &str,
     elevated: bool,
 ) -> String {
     let trigger_xml = if mode == "daily" {
@@ -5176,17 +5166,16 @@ fn build_schedule_task_xml(
     } else {
         "LeastPrivilege"
     };
-    let cmd_xml = crate::bot_config::xml_escape(pwsh_exe);
-    let args_xml = crate::bot_config::xml_escape(&format!(
-        r#"-NoProfile -ExecutionPolicy Bypass -File "{runner_script}" -Game All"#
-    ));
+    let cmd_xml = crate::bot_config::xml_escape(exec_cmd);
+    let args_xml = crate::bot_config::xml_escape(exec_args);
     let workdir_xml = crate::bot_config::xml_escape(root_dir);
+    let desc_xml = crate::bot_config::xml_escape(description);
 
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Runs configured gacha dailies via Halcyon.</Description>
+    <Description>{desc_xml}</Description>
   </RegistrationInfo>
   <Triggers>
 {trigger_xml}
@@ -5237,10 +5226,12 @@ pub fn get_schedule_sync() -> ScheduleInfo {
             time: "04:00".to_string(),
             state: "Not registered".to_string(),
             next_run: None,
+            target_kind: "sequence".to_string(),
+            routine_id: None,
         };
     };
 
-    let (mode, time, state) = parse_schedule_from_xml(&xml);
+    let (mode, time, state, target_kind, routine_id) = parse_schedule_from_xml(&xml);
 
     ScheduleInfo {
         exists: true,
@@ -5248,13 +5239,26 @@ pub fn get_schedule_sync() -> ScheduleInfo {
         time,
         state,
         next_run: None,
+        target_kind,
+        routine_id,
     }
 }
 
-pub fn set_schedule_sync(mode: String, time: String) -> Result<ScheduleInfo, String> {
+pub fn set_schedule_sync(
+    mode: String,
+    time: String,
+    target_kind: Option<String>,
+    routine_id: Option<String>,
+) -> Result<ScheduleInfo, String> {
     let clean_mode = match mode.as_str() {
         "daily" | "logon" | "manual" => mode.as_str(),
         _ => return Err(format!("Invalid schedule mode: {mode}")),
+    };
+
+    let clean_target_kind = match target_kind.as_deref().unwrap_or("sequence") {
+        "sequence" => "sequence",
+        "routine" => "routine",
+        other => return Err(format!("Invalid schedule target kind: {other}")),
     };
 
     // A daily trigger needs a real 24-hour time; logon/manual ignore it.
@@ -5279,6 +5283,8 @@ pub fn set_schedule_sync(mode: String, time: String) -> Result<ScheduleInfo, Str
                 time: "04:00".to_string(),
                 state: "Not registered".to_string(),
                 next_run: None,
+                target_kind: "sequence".to_string(),
+                routine_id: None,
             });
         }
 
@@ -5296,6 +5302,8 @@ pub fn set_schedule_sync(mode: String, time: String) -> Result<ScheduleInfo, Str
                 time: "04:00".to_string(),
                 state: "Not registered".to_string(),
                 next_run: None,
+                target_kind: "sequence".to_string(),
+                routine_id: None,
             });
         }
 
@@ -5319,14 +5327,52 @@ foreach ($name in @('{TASK_NAME}', '{LEGACY_TASK_NAME}')) {{
         return Ok(get_schedule_sync());
     }
 
-    let runner_script_raw = crate::setup_manager::runner_script_path()
-        .to_string_lossy()
-        .to_string();
     let root_dir_raw = crate::setup_manager::automation_root_dir()
         .to_string_lossy()
         .to_string();
-    let pwsh_exe = resolve_pwsh();
     let is_elevated = crate::installer::is_current_process_elevated();
+
+    let (exec_cmd, exec_args, work_dir, description, validated_routine_id) =
+        if clean_target_kind == "routine" {
+            let rid = routine_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Select a routine to run on this schedule.".to_string())?
+                .to_string();
+            if !crate::routines::is_schedulable_routine_id(&rid) {
+                return Err(format!(
+                    "Routine ID '{}' contains characters that cannot be scheduled.",
+                    escape_ps_single_quoted(&rid)
+                ));
+            }
+            let routines = crate::routines::load_routines_sync()?;
+            let routine = routines
+                .iter()
+                .find(|r| r.id == rid)
+                .ok_or_else(|| format!("Routine '{rid}' was not found."))?;
+            let exe = crate::installer::preferred_halcyon_exe()
+                .to_string_lossy()
+                .to_string();
+            let args = format!(r#"--run-routine "{rid}""#);
+            let desc = format!("Runs Halcyon routine '{}' automatically.", routine.name);
+            (exe, args, root_dir_raw.clone(), desc, Some(rid))
+        } else {
+            let runner_script_raw = crate::setup_manager::runner_script_path()
+                .to_string_lossy()
+                .to_string();
+            let pwsh_exe = resolve_pwsh().to_string();
+            let args = format!(
+                r#"-NoProfile -ExecutionPolicy Bypass -File "{runner_script_raw}" -Game All"#
+            );
+            (
+                pwsh_exe,
+                args,
+                root_dir_raw.clone(),
+                "Runs configured gacha dailies via Halcyon.".to_string(),
+                None,
+            )
+        };
 
     // Fast native path (~30ms, zero PowerShell cold-start): register task via schtasks.exe /XML.
     // Uses HighestAvailable when already elevated, or LeastPrivilege when non-elevated (no UAC).
@@ -5334,9 +5380,10 @@ foreach ($name in @('{TASK_NAME}', '{LEGACY_TASK_NAME}')) {{
     let xml = build_schedule_task_xml(
         clean_mode,
         &clean_time,
-        pwsh_exe,
-        &runner_script_raw,
-        &root_dir_raw,
+        &exec_cmd,
+        &exec_args,
+        &work_dir,
+        &description,
         is_elevated,
     );
     if crate::bot_config::schtasks_create_from_xml(TASK_NAME, &xml).is_ok() {
@@ -5349,6 +5396,8 @@ foreach ($name in @('{TASK_NAME}', '{LEGACY_TASK_NAME}')) {{
             time: clean_time,
             state: "Ready".to_string(),
             next_run: None,
+            target_kind: clean_target_kind.to_string(),
+            routine_id: validated_routine_id,
         });
     }
 
@@ -5357,19 +5406,24 @@ foreach ($name in @('{TASK_NAME}', '{LEGACY_TASK_NAME}')) {{
         _ => r#"$trigger = New-ScheduledTaskTrigger -AtLogOn"#.to_string(),
     };
 
-    let action_args = ps_single_quoted(&format!(
-        r#"-NoProfile -ExecutionPolicy Bypass -File "{runner_script_raw}" -Game All"#
-    ));
-    let root_dir_lit = ps_single_quoted(&root_dir_raw);
+    let action_args = ps_single_quoted(&exec_args);
+    let root_dir_lit = ps_single_quoted(&work_dir);
+    let desc_lit = ps_single_quoted(&description);
+    let exec_block = if clean_target_kind == "routine" {
+        let exe_lit = ps_single_quoted(&exec_cmd);
+        format!("$execPath = {exe_lit}")
+    } else {
+        "$execPath = if (Get-Command pwsh.exe -ErrorAction SilentlyContinue) { 'pwsh.exe' } else { 'powershell.exe' }".to_string()
+    };
     let script = format!(
         r#"$ErrorActionPreference = 'Stop'
 $user = "$env:USERDOMAIN\$env:USERNAME"
-$pwsh = if (Get-Command pwsh.exe -ErrorAction SilentlyContinue) {{ 'pwsh.exe' }} else {{ 'powershell.exe' }}
-$action = New-ScheduledTaskAction -Execute $pwsh -Argument {action_args} -WorkingDirectory {root_dir_lit}
+{exec_block}
+$action = New-ScheduledTaskAction -Execute $execPath -Argument {action_args} -WorkingDirectory {root_dir_lit}
 {trigger_block}
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4) -StartWhenAvailable
-Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -Description 'Runs configured gacha dailies via Halcyon.' | Out-Null
+Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -Description {desc_lit} | Out-Null
 $legacy = Get-ScheduledTask -TaskName '{LEGACY_TASK_NAME}' -ErrorAction SilentlyContinue
 if ($legacy) {{
     Unregister-ScheduledTask -TaskName '{LEGACY_TASK_NAME}' -Confirm:$false -ErrorAction SilentlyContinue
@@ -6831,6 +6885,40 @@ mod input_hardening_tests {
         assert_eq!(parse_schedule_from_xml(&xml("99:99:00")).1, "04:00");
     }
 
+    #[test]
+    fn schedule_xml_roundtrips_sequence_and_routine_targets() {
+        let seq_xml = build_schedule_task_xml(
+            "daily",
+            "04:30",
+            "pwsh.exe",
+            r#"-NoProfile -ExecutionPolicy Bypass -File "C:\Halcyon\run_gacha_dailies.ps1" -Game All"#,
+            r"C:\Halcyon",
+            "Runs configured gacha dailies via Halcyon.",
+            false,
+        );
+        let (mode, time, state, target_kind, routine_id) = parse_schedule_from_xml(&seq_xml);
+        assert_eq!(mode, "daily");
+        assert_eq!(time, "04:30");
+        assert_eq!(state, "Ready");
+        assert_eq!(target_kind, "sequence");
+        assert_eq!(routine_id, None);
+
+        let routine_xml = build_schedule_task_xml(
+            "logon",
+            "04:00",
+            r"C:\Halcyon\Halcyon.exe",
+            r#"--run-routine "routine-daily-123""#,
+            r"C:\Halcyon",
+            "Runs Halcyon routine 'Morning Dailies' automatically.",
+            true,
+        );
+        let (mode, _time, state, target_kind, routine_id) = parse_schedule_from_xml(&routine_xml);
+        assert_eq!(mode, "logon");
+        assert_eq!(state, "Ready");
+        assert_eq!(target_kind, "routine");
+        assert_eq!(routine_id.as_deref(), Some("routine-daily-123"));
+    }
+
     /// Run `script` through Windows PowerShell 5.1 and return stdout.
     #[cfg(windows)]
     fn run_powershell(script: &str, via_file: bool) -> String {
@@ -7152,5 +7240,119 @@ mod dailies_worker_tests {
             .unwrap(),
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod native_fast_path_tests {
+    use super::*;
+
+    fn temp_script(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "halcyon_caps_{tag}_{}_{}.ps1",
+            std::process::id(),
+            TEMP_PATH_SEQ.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    #[test]
+    fn runner_script_caps_cache_hits_until_the_script_changes() {
+        // A private cache instance: tests run in parallel and must not share the global one.
+        let cache = Mutex::new(None);
+        let path = temp_script("hit");
+        fs::write(&path, "param([string]$Game)\n").unwrap();
+
+        let (caps, hit) = runner_script_caps_cached(&path, &cache);
+        assert_eq!((caps, hit), (RunnerScriptCaps::default(), false));
+        let (caps, hit) = runner_script_caps_cached(&path, &cache);
+        assert_eq!((caps, hit), (RunnerScriptCaps::default(), true), "second read must hit");
+
+        // Length change invalidates (independent of mtime resolution).
+        fs::write(&path, "param([string]$Game, [string]$HideBotWindows)\n").unwrap();
+        let (caps, hit) = runner_script_caps_cached(&path, &cache);
+        assert!(!hit, "modified script must be re-read");
+        assert_eq!(
+            caps,
+            RunnerScriptCaps { hide_bot_windows: true, skip_cleanup: false }
+        );
+        assert!(runner_script_caps_cached(&path, &cache).1);
+
+        // Same length, new content + new mtime: invalidated by the mtime alone.
+        let before = fs::metadata(&path).unwrap().len();
+        fs::write(&path, "param([string]$Game, [switch]$SkipCleanup000)\n").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), before, "length must not change here");
+        let later = SystemTime::now() + Duration::from_secs(5);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        let (caps, hit) = runner_script_caps_cached(&path, &cache);
+        assert!(!hit);
+        assert_eq!(
+            caps,
+            RunnerScriptCaps { hide_bot_windows: false, skip_cleanup: true }
+        );
+
+        // A different script path never reuses another script's entry.
+        let other = temp_script("other");
+        fs::write(&other, "param([string]$Game, [switch]$SkipCleanup0000000)\n").unwrap();
+        assert!(!runner_script_caps_cached(&other, &cache).1);
+
+        // A missing script has no caps (as before) and is not cached.
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&other);
+        assert_eq!(
+            runner_script_caps_cached(&path, &cache),
+            (RunnerScriptCaps::default(), false)
+        );
+    }
+
+    #[test]
+    fn cleanup_report_keeps_the_script_keys_and_always_lists_stopped() {
+        use crate::win32_native::{ProcessRef, TerminateReport};
+        let empty = format_cleanup_report(&TerminateReport::default(), "2026-12-04T03:57:47.771+11:00");
+        let v: serde_json::Value = serde_json::from_str(&empty).unwrap();
+        assert_eq!(v["mode"], "cleanup");
+        assert_eq!(v["stopped"], serde_json::json!([]));
+        assert_eq!(v["count"], 0);
+        assert_eq!(v["exit_code"], 0);
+        assert!(v.get("denied").is_none(), "denied is omitted when empty");
+        let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        let order: Vec<usize> = ["\"mode\"", "\"timestamp\"", "\"stopped\"", "\"count\"", "\"exit_code\""]
+            .iter()
+            .map(|k| empty.find(k).unwrap())
+            .collect();
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "script key order: {empty}");
+        assert_eq!(keys.len(), 5);
+
+        let report = TerminateReport {
+            stopped: vec![ProcessRef { name: "BetterGI".into(), pid: 4120 }],
+            denied: vec![ProcessRef { name: "GenshinImpact".into(), pid: 77 }],
+        };
+        let one: serde_json::Value =
+            serde_json::from_str(&format_cleanup_report(&report, "t")).unwrap();
+        assert_eq!(one["stopped"], serde_json::json!(["BetterGI (PID 4120)"]));
+        assert_eq!(one["count"], 1);
+        assert_eq!(one["denied"], serde_json::json!(["GenshinImpact (PID 77)"]));
+    }
+
+    /// Manual benchmark (captures the real screen in memory, writes nothing):
+    /// `cargo test --lib -- --ignored --nocapture peek_native_benchmark`.
+    /// (No PowerShell comparison: antivirus/AMSI flags the PowerShell capture script.)
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "benchmark; captures the real screen"]
+    fn peek_native_benchmark() {
+        for round in 0..3 {
+            let t = Instant::now();
+            let native = crate::win32_native::capture_primary_screen_jpeg_data_url();
+            println!(
+                "round {round}: native peek {:?} -> {}",
+                t.elapsed(),
+                native.map(|url| format!("{} KiB", url.len() / 1024)).unwrap_or_else(|e| e)
+            );
+        }
     }
 }

@@ -5,6 +5,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::http_client::swr_cache;
+
 const EREMORA_BASE: &str = "https://eremora.com";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1096,6 +1098,7 @@ pub fn select_morimens_uid_sync(uid: String) -> Result<MorimensStatus, String> {
     let mut stored = load_stored();
     stored.select_uid(&uid)?;
     save_stored(&stored)?;
+    swr_cache::remove(PROFILE_SWR);
     Ok(stored.to_status())
 }
 
@@ -1103,6 +1106,7 @@ pub fn remove_morimens_uid_sync(uid: String) -> Result<MorimensStatus, String> {
     let mut stored = load_stored();
     stored.remove_uid(&uid)?;
     save_stored(&stored)?;
+    swr_cache::remove(PROFILE_SWR);
     Ok(stored.to_status())
 }
 
@@ -1111,10 +1115,47 @@ pub fn disconnect_morimens_sync() -> Result<(), String> {
     if path.exists() {
         fs::remove_file(path).map_err(|e| format!("Could not remove Morimens config: {e}"))?;
     }
+    swr_cache::remove(PROFILE_SWR);
     Ok(())
 }
 
+/* ---------- Disk SWR snapshot (public Eremora profile data only; no credentials) ---------- */
+
+const PROFILE_SWR: &str = "morimens_profile";
+/// A boot snapshot older than this is not shown; the network answers instead.
+const PROFILE_SWR_FRESH_SECS: u64 = 30 * 60;
+static PROFILE_BOOT_GATE: swr_cache::BootGate = swr_cache::BootGate::new();
+
+/// The last good profile for `uid`, if written within [`PROFILE_SWR_FRESH_SECS`], with its
+/// original `fetched_at`.
+fn profile_snapshot_in(dir: &std::path::Path, uid: &str) -> Option<MorimensNotesResponse> {
+    let entry = swr_cache::read_in::<MorimensProfile>(
+        dir,
+        PROFILE_SWR,
+        &swr_cache::account_key(&[uid]),
+        Some(PROFILE_SWR_FRESH_SECS),
+    )?;
+    (entry.data.uid.trim() == uid.trim()).then(|| MorimensNotesResponse {
+        connected: true,
+        fetched_at: entry.fetched_at.to_string(),
+        profile: Some(entry.data),
+        error: None,
+    })
+}
+
+fn remember_profile_in(dir: &std::path::Path, uid: &str, profile: &MorimensProfile, fetched_at: u64) {
+    let _ = swr_cache::write_at_in(dir, PROFILE_SWR, &swr_cache::account_key(&[uid]), profile, fetched_at);
+}
+
+/// Legacy entry point: always asks Eremora (and refreshes the boot snapshot).
 pub fn fetch_morimens_profile_sync() -> MorimensNotesResponse {
+    fetch_morimens_profile_cached_sync(Some(true))
+}
+
+/// Fetch the active profile. Unless `force_refresh` is `Some(true)`, the first call of the
+/// process returns the last good snapshot for this UID when it is at most 30 minutes old
+/// (stale-while-revalidate boot paint); every later call reaches Eremora exactly as before.
+pub fn fetch_morimens_profile_cached_sync(force_refresh: Option<bool>) -> MorimensNotesResponse {
     let mut stored = load_stored();
     if stored.uid.trim().is_empty() {
         return MorimensNotesResponse {
@@ -1125,13 +1166,23 @@ pub fn fetch_morimens_profile_sync() -> MorimensNotesResponse {
         };
     }
 
+    // Spent by the first call even when forced, so a later call never paints older data.
+    let boot_call = PROFILE_BOOT_GATE.take();
+    if boot_call && force_refresh != Some(true) {
+        if let Some(snapshot) = profile_snapshot_in(&swr_cache::default_dir(), &stored.uid) {
+            return snapshot;
+        }
+    }
+
     match fetch_profile_from_eremora(&stored.uid) {
         Ok((account, profile)) => {
             stored.upsert_account(account, true);
             let _ = save_stored(&stored);
+            let fetched_at = now_unix_secs();
+            remember_profile_in(&swr_cache::default_dir(), &stored.uid, &profile, fetched_at);
             MorimensNotesResponse {
                 connected: true,
-                fetched_at: now_unix_secs().to_string(),
+                fetched_at: fetched_at.to_string(),
                 profile: Some(profile),
                 error: None,
             }
@@ -1334,5 +1385,68 @@ mod tests {
         assert!(!prof.stats.is_empty());
         assert!(!prof.story.is_empty());
         assert_eq!(prof.challenges.len(), 3);
+    }
+
+    fn profile_for(uid: &str) -> MorimensProfile {
+        MorimensProfile {
+            uid: uid.to_string(),
+            name: "Lilith".to_string(),
+            raw_name: "<#f9b>Lilith".to_string(),
+            name_color: Some("#ff99bb".to_string()),
+            level: 60,
+            note: String::new(),
+            birthday: String::new(),
+            collection_count: 42,
+            last_online: 1_700_000_000,
+            avatar_name: String::new(),
+            avatar_url: String::new(),
+            frame_name: String::new(),
+            frame_url: String::new(),
+            likes: 1,
+            visitors: 2,
+            following: 3,
+            assists: 4,
+            followers: 5,
+            showcase: None,
+            teams: Vec::new(),
+            stats: Vec::new(),
+            extra_progress: Vec::new(),
+            story: Vec::new(),
+            challenges: Vec::new(),
+            team_avatars: HashMap::new(),
+            eremora_url: format!("{EREMORA_BASE}/u/{uid}"),
+        }
+    }
+
+    #[test]
+    fn profile_swr_snapshot_round_trips_per_uid_with_its_original_fetch_time() {
+        let dir = std::env::temp_dir().join(format!("halcyon_morimens_swr_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let fetched_at = now_unix_secs() - 120;
+        remember_profile_in(&dir, "101498467", &profile_for("101498467"), fetched_at);
+
+        let snap = profile_snapshot_in(&dir, "101498467").expect("fresh snapshot");
+        assert!(snap.connected);
+        assert!(snap.error.is_none());
+        assert_eq!(snap.fetched_at, fetched_at.to_string(), "original fetch time, never re-stamped");
+        assert_eq!(snap.profile.unwrap().collection_count, 42);
+
+        // Another saved UID never sees it; an old snapshot is not painted.
+        assert!(profile_snapshot_in(&dir, "202020202").is_none());
+        remember_profile_in(&dir, "101498467", &profile_for("101498467"), now_unix_secs() - PROFILE_SWR_FRESH_SECS - 60);
+        assert!(profile_snapshot_in(&dir, "101498467").is_none());
+
+        // The on-disk envelope holds public profile fields only.
+        let raw = fs::read_to_string(dir.join(format!("{PROFILE_SWR}.json"))).unwrap();
+        assert!(!raw.to_ascii_lowercase().contains("cookie") && !raw.to_ascii_lowercase().contains("token"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn boot_gate_opens_exactly_once() {
+        let gate = swr_cache::BootGate::new();
+        assert!(gate.take());
+        assert!(!gate.take());
+        assert!(!gate.take());
     }
 }

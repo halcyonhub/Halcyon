@@ -45,10 +45,12 @@ import {
 import { useLiveSecondClock } from "../lib/liveStores";
 import {
   isTauriEnv,
+  listRoutines,
   readScreenshotBase64,
   setSchedule,
   type BotUpdateInfo,
   type HalcyonUpdateInfo,
+  type RoutineDocument,
   type RunHistoryResponse,
   type RunRecord,
   type ScheduleInfo,
@@ -733,14 +735,38 @@ export function ScheduleView({
     schedule?.mode ?? "daily"
   );
   const [time, setTime] = useState(schedule?.time ?? "04:00");
+  const [targetKind, setTargetKind] = useState<"sequence" | "routine">(
+    schedule?.target_kind ?? "sequence"
+  );
+  const [routineId, setRoutineId] = useState<string>(schedule?.routine_id ?? "");
+  const [routines, setRoutines] = useState<RoutineDocument[]>([]);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    listRoutines()
+      .then((list) => {
+        if (!active) return;
+        setRoutines(list);
+        setRoutineId((prev) => prev || list[0]?.id || "");
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (schedule) {
       setMode(schedule.mode);
       if (schedule.time) setTime(schedule.time);
+      setTargetKind(schedule.target_kind ?? "sequence");
+      if (schedule.routine_id) setRoutineId(schedule.routine_id);
     }
   }, [schedule]);
+
+  const selectedRoutine = routines.find((r) => r.id === routineId) ?? null;
+  const routineMissing = mode !== "manual" && targetKind === "routine" && !routineId;
 
   const handleRegionChange = (next: ServerRegion) => {
     setRegion(next);
@@ -755,8 +781,17 @@ export function ScheduleView({
   const handleSave = async () => {
     setSaving(true);
     try {
-      const updated = await setSchedule(mode, time);
+      const updated = await setSchedule(
+        mode,
+        time,
+        targetKind,
+        targetKind === "routine" ? routineId || null : null
+      );
       onScheduleUpdated(updated);
+      const targetDesc =
+        targetKind === "routine"
+          ? `routine "${selectedRoutine?.name ?? routineId}"`
+          : "configured games in sequence";
       if (mode === "manual") {
         halcyonToast.success("Schedule updated", {
           category: "Schedule",
@@ -766,13 +801,12 @@ export function ScheduleView({
       } else if (mode === "logon") {
         halcyonToast.success("Sign-in schedule armed", {
           category: "Schedule",
-          description:
-            "Windows Task Scheduler will start Halcyon dailies automatically at Windows sign-in.",
+          description: `Windows Task Scheduler will run ${targetDesc} automatically at Windows sign-in.`,
         });
       } else {
         halcyonToast.success("Daily schedule armed", {
           category: "Schedule",
-          description: `Windows Task Scheduler will run dailies every day at ${time}.`,
+          description: `Windows Task Scheduler will run ${targetDesc} every day at ${time}.`,
         });
       }
     } catch (err) {
@@ -934,11 +968,68 @@ export function ScheduleView({
             )}
           </AnimatePresence>
 
+          <AnimatePresence initial={false}>
+            {mode !== "manual" && (
+              <motion.div
+                key="schedule-target-picker"
+                variants={collapseRevealVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                className="overflow-hidden"
+              >
+                <div className="mt-3 rounded-lg border border-white/[0.05] bg-[var(--bg-sidebar)] p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[12.5px] text-[var(--text-secondary)]">
+                      What to run
+                    </span>
+                    <SegmentedControl
+                      size="sm"
+                      variant="subtle"
+                      value={targetKind}
+                      onChange={setTargetKind}
+                      options={[
+                        { id: "sequence", label: "Games in sequence" },
+                        { id: "routine", label: "Specific routine" },
+                      ]}
+                    />
+                  </div>
+                  {targetKind === "sequence" ? (
+                    <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+                      Runs each enabled game bot one by one in sequence using its saved default config.
+                    </p>
+                  ) : routines.length > 0 ? (
+                    <div className="mt-2.5 flex items-center justify-between gap-3">
+                      <span className="text-[12px] text-[var(--text-muted)]">
+                        Routine
+                      </span>
+                      <select
+                        value={routineId}
+                        onChange={(e) => setRoutineId(e.target.value)}
+                        className="max-w-[280px] flex-1 truncate rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                      >
+                        {routines.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-[11.5px] text-[var(--text-muted)]">
+                      No saved routines yet. Create one in the Routines tab first.
+                    </p>
+                  )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           <div className="mt-4 flex justify-end">
             <motion.button
               type="button"
-              disabled={saving}
-              whileTap={saving ? undefined : { scale: 0.97 }}
+              disabled={saving || routineMissing}
+              whileTap={saving || routineMissing ? undefined : { scale: 0.97 }}
               transition={snappySpring}
               onClick={handleSave}
               className="btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"

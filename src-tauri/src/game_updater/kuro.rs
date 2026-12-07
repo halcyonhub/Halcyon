@@ -13,17 +13,18 @@
 //! `"version"` key, with Halcyon's own `.halcyon_version.json` as fallback).
 
 use serde::Deserialize;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use super::verifier::{ManifestFile, RepairFn, VerifyTarget};
 use super::{
-    commit_staged, de_u64_lenient, encode_path, format_bytes, md5_file_with_buf,
-    md5_range_streaming_with_buf, parallel_for_with_state, read_version_marker,
+    commit_staged, de_u64_lenient, encode_path, format_bytes, md5_file_checked, md5_file_with_buf,
+    md5_range_streaming_with_buf, parallel_for_with_state, read_exact_at, read_version_marker,
     remove_dir_all_if_exists, remove_file_if_exists, safe_join, staging_path,
-    stream_range_to_file_with_buf, version_cmp, write_version_marker, GameUpdateInfo, HashCache,
-    JobCtl, CANCELLED, RANGE_IGNORED,
+    stream_range_to_file_with_buf, version_cmp, write_all_at, write_version_marker, GameUpdateInfo,
+    HashCache, JobCtl, CANCELLED, RANGE_IGNORED,
 };
 
 pub const GLOBAL_INDEX_URL: &str = "https://prod-alicdn-gamestarter.kurogame.com/launcher/game/G153/50004_obOHXFrFanqsaIEOmuKroCcbZkQRBC7c/index.json";
@@ -317,36 +318,64 @@ fn file_matches(
     }
 }
 
-/// Bring one file to the manifest state via a staged `.halcyon_tmp` and atomic replace.
-/// A stale resumed staging file that fails the final MD5 is discarded and fetched once more.
-fn sync_file(
-    ctl: &JobCtl,
-    root: &Path,
-    r: &KuroResource,
-    mirrors: &[String],
-    base_url: &str,
-    predl_dir: Option<&Path>,
-    bufs: &mut KuroWorkerBufs,
-) -> Result<(), String> {
-    match sync_file_once(ctl, root, r, mirrors, base_url, predl_dir, bufs) {
-        Err(e) if e.ends_with("MD5 mismatch after download") => {
-            sync_file_once(ctl, root, r, mirrors, base_url, predl_dir, bufs)
-        }
-        other => other,
-    }
+/// Error suffix that makes a staged file be discarded and fetched once more.
+const MD5_MISMATCH: &str = "MD5 mismatch after download";
+
+/// One validated chunk: `(start, end_inclusive, len, md5)`.
+type ChunkSpan<'a> = (u64, u64, u64, &'a str);
+
+/// A chunked file whose chunks tile it exactly, deferred to the parallel chunk phase.
+struct ChunkPlan<'a> {
+    r: &'a KuroResource,
+    dest: PathBuf,
+    spans: Vec<ChunkSpan<'a>>,
 }
 
-fn sync_file_once(
+enum Synced<'a> {
+    Done,
+    Chunked(ChunkPlan<'a>),
+}
+
+/// Every chunk range validated against the file (`None` = not a chunked file).
+fn chunk_spans(r: &KuroResource) -> Result<Option<Vec<ChunkSpan<'_>>>, String> {
+    let Some(list) = r.chunk_infos.as_deref().filter(|c| !c.is_empty()) else {
+        return Ok(None);
+    };
+    list.iter()
+        .map(|c| chunk_len(c, r.size).map(|len| (c.start, c.end, len, c.md5.as_str())))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// Chunks tile `[0, size)` exactly — no gap (a byte no chunk would supply) and no overlap
+/// (two workers writing the same bytes) — so the file can be assembled from chunks alone.
+fn tiles_exactly(spans: &[ChunkSpan<'_>], size: u64) -> bool {
+    let mut ranges: Vec<(u64, u64)> = spans.iter().map(|&(start, end, _, _)| (start, end)).collect();
+    ranges.sort_unstable();
+    let mut cursor = 0u64;
+    for (start, end) in ranges {
+        if start != cursor {
+            return false;
+        }
+        // `chunk_len` proved `end + 1 <= size`.
+        cursor = end + 1;
+    }
+    cursor == size
+}
+
+/// Bring one file to the manifest state via a staged `.halcyon_tmp` and atomic replace, or
+/// defer an exactly-tiled chunked file to [`sync_chunked_files`]. A pre-downloaded copy wins.
+/// A stale resumed staging file that fails the final MD5 is discarded and fetched once more.
+fn sync_file<'a>(
     ctl: &JobCtl,
     root: &Path,
-    r: &KuroResource,
+    r: &'a KuroResource,
     mirrors: &[String],
     base_url: &str,
     predl_dir: Option<&Path>,
     bufs: &mut KuroWorkerBufs,
-) -> Result<(), String> {
+) -> Result<Synced<'a>, String> {
     let dest = safe_join(root, &r.dest)?;
-    let tmp = staging_path(&dest);
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
@@ -361,33 +390,44 @@ fn sync_file_once(
             {
                 ctl.sub_total_bytes(r.size);
                 ctl.add_work(r.size);
-                return commit_staged(&cached, &dest);
+                commit_staged(&cached, &dest)?;
+                return Ok(Synced::Done);
             }
         }
     }
 
-    let chunks = r.chunk_infos.as_deref().filter(|c| !c.is_empty());
-    // Validate every chunk range against the file before any disk or network I/O.
-    let spans: Option<Vec<(&KuroChunk, u64)>> = match chunks {
-        Some(list) => Some(
-            list.iter()
-                .map(|c| chunk_len(c, r.size).map(|len| (c, len)))
-                .collect::<Result<_, _>>()
-                .map_err(|e| format!("{}: {e}", r.dest))?,
-        ),
-        None => None,
-    };
-    // 2. Seed the staging file: reuse a partial tmp (resume) or copy the old file for chunk reuse.
-    let tmp_len = fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
-    if spans.is_some() && tmp_len != r.size && dest.exists() {
-        fs::copy(&dest, &tmp).map_err(|e| format!("stage {}: {e}", dest.display()))?;
+    // 2. Validate every chunk range against the file before any disk or network I/O. Gapped or
+    //    overlapping layouts have no safe parallel assembly and are fetched as a whole file.
+    if let Some(spans) = chunk_spans(r).map_err(|e| format!("{}: {e}", r.dest))? {
+        if tiles_exactly(&spans, r.size) {
+            return Ok(Synced::Chunked(ChunkPlan { r, dest: dest.to_path_buf(), spans }));
+        }
     }
+
+    // 3. Whole-file transfer.
+    let tmp = staging_path(&dest);
+    match sync_whole_file_once(ctl, &dest, &tmp, r, mirrors, base_url, bufs) {
+        Err(e) if e.ends_with(MD5_MISMATCH) => sync_whole_file_once(ctl, &dest, &tmp, r, mirrors, base_url, bufs),
+        other => other,
+    }?;
+    Ok(Synced::Done)
+}
+
+fn sync_whole_file_once(
+    ctl: &JobCtl,
+    dest: &Path,
+    tmp: &Path,
+    r: &KuroResource,
+    mirrors: &[String],
+    base_url: &str,
+    bufs: &mut KuroWorkerBufs,
+) -> Result<(), String> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(&tmp)
+        .open(tmp)
         .map_err(|e| format!("open {}: {e}", tmp.display()))?;
 
     // Whole-file transfers write sequentially and never pre-allocate, so a shorter staged file
@@ -396,7 +436,7 @@ fn sync_file_once(
     // only its MD5 can tell — and anything longer is stale. Untrusted tmps restart from byte 0.
     // Resumed bytes credited to progress up front (returned if a mirror forces a restart).
     let credited = std::cell::Cell::new(0u64);
-    if spans.is_none() {
+    {
         let staged_len = file.metadata().map(|m| m.len()).unwrap_or(0);
         let trusted = staged_len < r.size
             || (staged_len == r.size
@@ -421,57 +461,31 @@ fn sync_file_once(
     for mirror in mirrors {
         let url = join(mirror, base_url, &r.dest);
         let attempt = (|| -> Result<(), String> {
-            match spans.as_deref() {
-                Some(list) => {
-                    // Chunks land at arbitrary offsets and each is MD5-checked, so a sized file is fine.
-                    file.set_len(r.size).map_err(|e| format!("resize {}: {e}", tmp.display()))?;
-                    for &(c, len) in list {
-                        ctl.checkpoint()?;
-                        let intact = md5_range_streaming_with_buf(&file, c.start, len, &mut bufs.hash_buf)
-                            .map(|h| h.eq_ignore_ascii_case(&c.md5))
-                            .unwrap_or(false);
-                        if intact {
-                            ctl.sub_total_bytes(len);
-                            ctl.add_work(len);
-                            continue;
-                        }
-                        stream_range_to_file_with_buf(ctl, &url, &file, c.start, c.end, &mut bufs.stream_buf)?;
-                        let h = md5_range_streaming_with_buf(&file, c.start, len, &mut bufs.hash_buf)
-                            .map_err(|e| e.to_string())?;
-                        if !h.eq_ignore_ascii_case(&c.md5) {
-                            return Err(format!("chunk {}-{} MD5 mismatch", c.start, c.end));
-                        }
+            // Re-read per mirror: a failed mirror may already have appended bytes.
+            let resume_from = file
+                .metadata()
+                .map(|m| m.len())
+                .map_err(|e| format!("stat {}: {e}", tmp.display()))?;
+            if resume_from < r.size {
+                match stream_range_to_file_with_buf(ctl, &url, &file, resume_from, r.size - 1, &mut bufs.stream_buf) {
+                    Err(e) if resume_from > 0 && e.contains(RANGE_IGNORED) => {
+                        // This mirror cannot resume: restart the file from byte 0 on it,
+                        // returning the progress credited for the discarded prefix. The
+                        // length also covers bytes streamed before an internal retry hit
+                        // the 200 (writes are sequential, so length = bytes received).
+                        let reached = file.metadata().map(|m| m.len()).unwrap_or(resume_from).max(resume_from);
+                        file.set_len(0).map_err(|e| format!("reset {}: {e}", tmp.display()))?;
+                        let credit = credited.replace(0);
+                        ctl.add_total_bytes(credit);
+                        ctl.sub_work(reached);
+                        // Only bytes streamed this session (not the credit) entered progress.
+                        ctl.sub_processed_bytes(reached.saturating_sub(credit));
+                        stream_range_to_file_with_buf(ctl, &url, &file, 0, r.size - 1, &mut bufs.stream_buf)?;
                     }
-                    Ok(())
-                }
-                None => {
-                    // Re-read per mirror: a failed mirror may already have appended bytes.
-                    let resume_from = file
-                        .metadata()
-                        .map(|m| m.len())
-                        .map_err(|e| format!("stat {}: {e}", tmp.display()))?;
-                    if resume_from < r.size {
-                        match stream_range_to_file_with_buf(ctl, &url, &file, resume_from, r.size - 1, &mut bufs.stream_buf) {
-                            Err(e) if resume_from > 0 && e.contains(RANGE_IGNORED) => {
-                                // This mirror cannot resume: restart the file from byte 0 on it,
-                                // returning the progress credited for the discarded prefix. The
-                                // length also covers bytes streamed before an internal retry hit
-                                // the 200 (writes are sequential, so length = bytes received).
-                                let reached = file.metadata().map(|m| m.len()).unwrap_or(resume_from).max(resume_from);
-                                file.set_len(0).map_err(|e| format!("reset {}: {e}", tmp.display()))?;
-                                let credit = credited.replace(0);
-                                ctl.add_total_bytes(credit);
-                                ctl.sub_work(reached);
-                                // Only bytes streamed this session (not the credit) entered progress.
-                                ctl.sub_processed_bytes(reached.saturating_sub(credit));
-                                stream_range_to_file_with_buf(ctl, &url, &file, 0, r.size - 1, &mut bufs.stream_buf)?;
-                            }
-                            other => other?,
-                        }
-                    }
-                    Ok(())
+                    other => other?,
                 }
             }
+            Ok(())
         })();
         match attempt {
             Ok(()) => {
@@ -480,7 +494,7 @@ fn sync_file_once(
             }
             Err(e) if e == CANCELLED || ctl.is_cancelled() => {
                 drop(file);
-                remove_file_if_exists(&tmp);
+                remove_file_if_exists(tmp);
                 return Err(CANCELLED.to_string());
             }
             Err(e) => last_err = format!("{mirror}: {e}"),
@@ -488,24 +502,274 @@ fn sync_file_once(
     }
     drop(file);
     if ctl.is_cancelled() {
-        remove_file_if_exists(&tmp);
+        remove_file_if_exists(tmp);
         return Err(CANCELLED.to_string());
     }
     if !ok {
         return Err(format!("{}: all mirrors failed ({last_err})", r.dest));
     }
-    let written = fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+    let written = fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
     if written != r.size {
-        remove_file_if_exists(&tmp);
+        remove_file_if_exists(tmp);
         // Same suffix as a hash failure so `sync_file` discards the tmp and retries fresh once.
-        return Err(format!("{}: size {written} != {}; MD5 mismatch after download", r.dest, r.size));
+        return Err(format!("{}: size {written} != {}; {MD5_MISMATCH}", r.dest, r.size));
     }
-    let h = md5_file_with_buf(&tmp, None, &mut bufs.hash_buf)?;
+    let h = md5_file_with_buf(tmp, None, &mut bufs.hash_buf)?;
     if !h.eq_ignore_ascii_case(&r.md5) {
-        remove_file_if_exists(&tmp);
-        return Err(format!("{}: MD5 mismatch after download", r.dest));
+        remove_file_if_exists(tmp);
+        return Err(format!("{}: {MD5_MISMATCH}", r.dest));
     }
-    commit_staged(&tmp, &dest)
+    commit_staged(tmp, dest)
+}
+
+/* ---------- Parallel chunk assembly (large `.pak` files) ---------- */
+
+/// Shared state of one chunked file while its chunks are fetched by the worker pool.
+struct ChunkedFile<'a> {
+    plan: ChunkPlan<'a>,
+    tmp: PathBuf,
+    handle: Mutex<Option<Arc<File>>>,
+    /// The staging file already held bytes when first opened (an interrupted session).
+    resumable: AtomicBool,
+    remaining: AtomicUsize,
+    failed: AtomicBool,
+}
+
+impl ChunkedFile<'_> {
+    /// Open the staging file once, shared by every worker writing this file's chunks.
+    ///
+    /// It is never pre-sized: positional writes grow it as chunks land. A later chunk can land
+    /// first, so a full-length staging file does not mean a complete one — every resumed chunk
+    /// is MD5-checked before it is trusted, and the whole file is MD5-checked before commit.
+    fn open(&self) -> Result<Arc<File>, String> {
+        let mut guard = self.handle.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(f) = guard.as_ref() {
+            return Ok(Arc::clone(f));
+        }
+        let staged = fs::metadata(&self.tmp).map(|m| m.len()).unwrap_or(0);
+        if staged > self.plan.r.size {
+            // Longer than this manifest's file: left by another version, nothing to resume.
+            remove_file_if_exists(&self.tmp);
+        } else if staged > 0 {
+            self.resumable.store(true, Ordering::Relaxed);
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&self.tmp)
+            .map_err(|e| format!("open {}: {e}", self.tmp.display()))?;
+        let file = Arc::new(file);
+        *guard = Some(Arc::clone(&file));
+        Ok(file)
+    }
+
+    /// Drop the shared handle (required on Windows before the file is renamed or deleted).
+    fn close(&self) {
+        self.handle.lock().unwrap_or_else(|p| p.into_inner()).take();
+    }
+}
+
+/// MD5 of `[start, start + len)` of `file` equals `md5` (a short or unreadable range does not).
+fn range_matches(file: &File, start: u64, len: u64, md5: &str, buf: &mut [u8]) -> bool {
+    md5_range_streaming_with_buf(file, start, len, buf)
+        .map(|h| h.eq_ignore_ascii_case(md5))
+        .unwrap_or(false)
+}
+
+/// Copy one chunk range from the live file into the staging file when that range is
+/// unchanged (MD5 match), replacing the old upfront full-file copy. `Ok(false)` = not reusable.
+fn copy_unchanged_range(
+    ctl: &JobCtl,
+    src_path: &Path,
+    dst: &File,
+    span: ChunkSpan<'_>,
+    buf: &mut [u8],
+) -> Result<bool, String> {
+    let (start, _, len, md5) = span;
+    let Ok(src) = File::open(src_path) else {
+        return Ok(false);
+    };
+    if !range_matches(&src, start, len, md5, buf) {
+        return Ok(false);
+    }
+    // `chunk_len` proved `start + len <= file size`, so this cannot overflow.
+    let end = start + len;
+    let mut pos = start;
+    while pos < end {
+        if ctl.is_cancelled() {
+            return Err(CANCELLED.to_string());
+        }
+        let n = usize::try_from(end - pos).unwrap_or(usize::MAX).min(buf.len());
+        if read_exact_at(&src, &mut buf[..n], pos).is_err() {
+            return Ok(false);
+        }
+        write_all_at(dst, &buf[..n], pos).map_err(|e| format!("write staging chunk: {e}"))?;
+        pos += n as u64;
+    }
+    Ok(true)
+}
+
+/// Download one chunk into `file` at its own offset, failing over across mirrors until the
+/// chunk's MD5 matches.
+fn download_chunk(
+    ctl: &JobCtl,
+    file: &File,
+    rel: &str,
+    span: ChunkSpan<'_>,
+    mirrors: &[String],
+    base_url: &str,
+    bufs: &mut KuroWorkerBufs,
+) -> Result<(), String> {
+    let (start, end, len, md5) = span;
+    let mut last_err = String::new();
+    for mirror in mirrors {
+        let url = join(mirror, base_url, rel);
+        match stream_range_to_file_with_buf(ctl, &url, file, start, end, &mut bufs.stream_buf) {
+            Ok(()) if range_matches(file, start, len, md5, &mut bufs.hash_buf) => return Ok(()),
+            Ok(()) => last_err = format!("{mirror}: chunk {start}-{end} MD5 mismatch"),
+            Err(e) if e == CANCELLED || ctl.is_cancelled() => return Err(CANCELLED.to_string()),
+            Err(e) => last_err = format!("{mirror}: {e}"),
+        }
+    }
+    Err(format!("{rel}: all mirrors failed ({last_err})"))
+}
+
+/// Bring one chunk of the staging file to the manifest state: bytes already staged by an
+/// interrupted session, else the unchanged range of the live file, else a download.
+fn fetch_chunk(
+    ctl: &JobCtl,
+    st: &ChunkedFile<'_>,
+    file: &File,
+    span: ChunkSpan<'_>,
+    mirrors: &[String],
+    base_url: &str,
+    bufs: &mut KuroWorkerBufs,
+) -> Result<(), String> {
+    ctl.checkpoint()?;
+    let (start, _, len, md5) = span;
+    let reused = (st.resumable.load(Ordering::Relaxed) && range_matches(file, start, len, md5, &mut bufs.hash_buf))
+        || copy_unchanged_range(ctl, &st.plan.dest, file, span, &mut bufs.hash_buf)?;
+    if reused {
+        ctl.sub_total_bytes(len);
+        ctl.add_work(len);
+        return Ok(());
+    }
+    download_chunk(ctl, file, &st.plan.r.dest, span, mirrors, base_url, bufs)
+}
+
+/// Final gate before a staged file replaces the live one: exact length and whole-file MD5.
+/// A failing staging file is deleted so no later run resumes it.
+fn verify_staged(ctl: &JobCtl, r: &KuroResource, tmp: &Path, bufs: &mut KuroWorkerBufs) -> Result<(), String> {
+    let written = fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
+    if written != r.size {
+        remove_file_if_exists(tmp);
+        return Err(format!("{}: size {written} != {}; {MD5_MISMATCH}", r.dest, r.size));
+    }
+    let h = md5_file_checked(tmp, ctl, &mut bufs.hash_buf)?;
+    if !h.eq_ignore_ascii_case(&r.md5) {
+        remove_file_if_exists(tmp);
+        return Err(format!("{}: {MD5_MISMATCH}", r.dest));
+    }
+    Ok(())
+}
+
+/// Verify and commit a file whose last chunk just landed. If chunks that each passed their
+/// own MD5 still assemble into a wrong file (stale staged bytes, an inconsistent manifest),
+/// the staging file is rebuilt once purely from the network before giving up.
+fn finish_chunked_file(
+    ctl: &JobCtl,
+    st: &ChunkedFile<'_>,
+    mirrors: &[String],
+    base_url: &str,
+    bufs: &mut KuroWorkerBufs,
+) -> Result<(), String> {
+    let r = st.plan.r;
+    match verify_staged(ctl, r, &st.tmp, bufs) {
+        Err(e) if e.ends_with(MD5_MISMATCH) && !ctl.is_cancelled() => {
+            ctl.sub_work(r.size);
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&st.tmp)
+                .map_err(|e| format!("open {}: {e}", st.tmp.display()))?;
+            for &span in &st.plan.spans {
+                ctl.checkpoint()?;
+                download_chunk(ctl, &file, &r.dest, span, mirrors, base_url, bufs)?;
+            }
+            drop(file);
+            verify_staged(ctl, r, &st.tmp, bufs)?;
+        }
+        other => other?,
+    }
+    commit_staged(&st.tmp, &st.plan.dest)
+}
+
+fn remember_hash(cache: &HashCache, root: &Path, r: &KuroResource) {
+    if let Ok(full) = safe_join(root, &r.dest) {
+        if let Ok(meta) = fs::metadata(&full) {
+            cache.store(&r.dest, &meta, &r.md5.to_ascii_lowercase());
+        }
+    }
+}
+
+/// Fetch every chunk of every planned file on one worker pool (sophon-style), so a large
+/// `.pak` downloads its changed chunks concurrently instead of one range at a time. The
+/// worker that lands a file's last chunk verifies and commits that file.
+fn sync_chunked_files(
+    ctl: &JobCtl,
+    root: &Path,
+    plans: Vec<ChunkPlan<'_>>,
+    mirrors: &[String],
+    base_url: &str,
+    cache: &HashCache,
+) -> Result<(), String> {
+    let states: Vec<ChunkedFile<'_>> = plans
+        .into_iter()
+        .map(|plan| ChunkedFile {
+            tmp: staging_path(&plan.dest),
+            handle: Mutex::new(None),
+            resumable: AtomicBool::new(false),
+            remaining: AtomicUsize::new(plan.spans.len()),
+            failed: AtomicBool::new(false),
+            plan,
+        })
+        .collect();
+    let items: Vec<(usize, usize)> = states
+        .iter()
+        .enumerate()
+        .flat_map(|(fi, st)| (0..st.plan.spans.len()).map(move |ci| (fi, ci)))
+        .collect();
+    let res = parallel_for_with_state(&items, ctl.threads, ctl, KuroWorkerBufs::new, |bufs, &(fi, ci)| {
+        let st = &states[fi];
+        if st.failed.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        // The `Arc` clone is dropped when this closure returns, before `remaining` is
+        // decremented, so the finishing worker holds the only other reference.
+        let fetched = st
+            .open()
+            .and_then(|file| fetch_chunk(ctl, st, &file, st.plan.spans[ci], mirrors, base_url, bufs));
+        if let Err(e) = fetched {
+            st.failed.store(true, Ordering::Relaxed);
+            return Err(if e == CANCELLED || ctl.is_cancelled() { CANCELLED.to_string() } else { e });
+        }
+        if st.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+            st.close();
+            finish_chunked_file(ctl, st, mirrors, base_url, bufs)?;
+            remember_hash(cache, root, st.plan.r);
+            ctl.file_done();
+        }
+        Ok(())
+    });
+    // Every worker has exited; release the shared handles before any staging cleanup.
+    for st in &states {
+        st.close();
+    }
+    res
 }
 
 /// Byte length of an inclusive chunk range, rejecting inverted, overflowing or out-of-file ranges.
@@ -534,15 +798,26 @@ fn sync_files(
     ctl.set_work_total(total.max(1));
     ctl.set_files_total(files.len());
     let cache = HashCache::open(root);
-    let res = parallel_for_with_state(files, ctl.threads, ctl, KuroWorkerBufs::new, |bufs, r| {
-        sync_file(ctl, root, r, mirrors, base_url, predl_dir, bufs)?;
-        if let Ok(full) = safe_join(root, &r.dest) {
-            if let Ok(meta) = fs::metadata(&full) {
-                cache.store(&r.dest, &meta, &r.md5.to_ascii_lowercase());
+    // Phase 1: whole files (and pre-downloaded copies) one per worker; exactly-tiled chunked
+    // files are only validated here. Phase 2: their chunks share the pool.
+    // Indices (not `&KuroResource` items) so a deferred plan can borrow from `files` itself.
+    let order: Vec<usize> = (0..files.len()).collect();
+    let planned: Mutex<Vec<ChunkPlan<'_>>> = Mutex::new(Vec::new());
+    let res = parallel_for_with_state(&order, ctl.threads, ctl, KuroWorkerBufs::new, |bufs, &i| {
+        let r = &files[i];
+        match sync_file(ctl, root, r, mirrors, base_url, predl_dir, bufs)? {
+            Synced::Done => {
+                remember_hash(&cache, root, r);
+                ctl.file_done();
             }
+            Synced::Chunked(plan) => planned.lock().unwrap_or_else(|p| p.into_inner()).push(plan),
         }
-        ctl.file_done();
         Ok(())
+    })
+    .and_then(|()| {
+        let mut plans = planned.into_inner().unwrap_or_else(|p| p.into_inner());
+        plans.sort_by(|a, b| a.r.dest.cmp(&b.r.dest));
+        sync_chunked_files(ctl, root, plans, mirrors, base_url, &cache)
     });
     cache.flush();
     if let Err(e) = res {
@@ -937,6 +1212,173 @@ mod tests {
             assert!(!staging_path(&dest).exists(), "rejected before the staging file is opened");
         }
         assert_eq!(chunk_len(&KuroChunk { start: 0, end: 127, md5: String::new() }, 128), Ok(128));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    const CHUNK: usize = 50_000;
+
+    /// A 4-chunk resource tiling `data` in `CHUNK`-byte ranges.
+    fn chunked_file(rel: &str, data: &[u8]) -> KuroResource {
+        let chunks = data
+            .chunks(CHUNK)
+            .enumerate()
+            .map(|(i, c)| KuroChunk {
+                start: (i * CHUNK) as u64,
+                end: (i * CHUNK + c.len() - 1) as u64,
+                md5: md5_hex(c),
+            })
+            .collect();
+        KuroResource { dest: rel.to_string(), md5: md5_hex(data), size: data.len() as u64, chunk_infos: Some(chunks) }
+    }
+
+    fn sorted_offsets(server: &RangeServer) -> Vec<Option<u64>> {
+        let mut v = server.requested_offsets();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn exact_tiling_is_required_for_parallel_chunk_assembly() {
+        let data = body(200_000);
+        fn spans_of(r: &KuroResource) -> Vec<ChunkSpan<'_>> {
+            chunk_spans(r).unwrap().unwrap()
+        }
+        let exact = chunked_file("a.pak", &data);
+        assert!(tiles_exactly(&spans_of(&exact), 200_000));
+        // Out-of-order manifests still tile.
+        let mut shuffled = exact.clone();
+        shuffled.chunk_infos.as_mut().unwrap().reverse();
+        assert!(tiles_exactly(&spans_of(&shuffled), 200_000));
+        // A gap, an overlap and a short tail do not.
+        let mk = |ranges: &[(u64, u64)]| KuroResource {
+            chunk_infos: Some(ranges.iter().map(|&(start, end)| KuroChunk { start, end, md5: String::new() }).collect()),
+            ..exact.clone()
+        };
+        assert!(!tiles_exactly(&spans_of(&mk(&[(0, 99_999), (100_001, 199_999)])), 200_000));
+        assert!(!tiles_exactly(&spans_of(&mk(&[(0, 100_000), (100_000, 199_999)])), 200_000));
+        assert!(!tiles_exactly(&spans_of(&mk(&[(0, 99_999)])), 200_000));
+        assert!(chunk_spans(&whole_file("b.pak", &data)).unwrap().is_none());
+    }
+
+    #[test]
+    fn chunked_update_reuses_unchanged_local_chunks_and_downloads_only_changed_ones() {
+        let data = body(4 * CHUNK as u32);
+        let server = RangeServer::start(data.clone());
+        let dir = case_dir("chunk-reuse");
+        let dest = dir.join("Client/pakchunk0.pak");
+        // The installed file differs from the new one in chunks 1 and 3 only.
+        let mut old = data.clone();
+        old[CHUNK + 17] ^= 0xFF;
+        old[3 * CHUNK + 5] ^= 0xFF;
+        fs::write(&dest, &old).unwrap();
+
+        let ctl = JobCtl::standalone("WutheringWaves", "update", 4);
+        sync_files(&ctl, &dir, &[chunked_file("Client/pakchunk0.pak", &data)], &[server.base_url.clone()], "", None)
+            .expect("chunked update completes");
+        assert_eq!(fs::read(&dest).unwrap(), data);
+        assert!(!staging_path(&dest).exists());
+        assert_eq!(
+            sorted_offsets(&server),
+            vec![Some(CHUNK as u64), Some(3 * CHUNK as u64)],
+            "only the changed chunks are downloaded"
+        );
+        assert_eq!(ctl.downloaded(), 2 * CHUNK as u64);
+        assert_eq!(ctl.snapshot().percent, 100.0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chunked_resume_checks_every_chunk_when_the_last_chunk_landed_first() {
+        let data = body(4 * CHUNK as u32);
+        let server = RangeServer::start(data.clone());
+        let dir = case_dir("chunk-last-first");
+        let dest = dir.join("Client/pakchunk1.pak");
+        // An interrupted parallel session wrote only the final chunk, so the staged file already
+        // has full length while chunks 0-2 are holes.
+        let mut staged = vec![0u8; data.len()];
+        staged[3 * CHUNK..].copy_from_slice(&data[3 * CHUNK..]);
+        fs::write(staging_path(&dest), &staged).unwrap();
+
+        let ctl = JobCtl::standalone("WutheringWaves", "update", 3);
+        sync_files(&ctl, &dir, &[chunked_file("Client/pakchunk1.pak", &data)], &[server.base_url.clone()], "", None)
+            .expect("resumed chunked download completes");
+        assert_eq!(fs::read(&dest).unwrap(), data, "a full-length staging file is never trusted blindly");
+        assert_eq!(
+            sorted_offsets(&server),
+            vec![Some(0), Some(CHUNK as u64), Some(2 * CHUNK as u64)],
+            "the staged final chunk is reused, the holes are fetched"
+        );
+        assert_eq!(ctl.downloaded(), 3 * CHUNK as u64);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn interrupted_chunked_download_is_never_pre_sized_or_committed_and_resumes() {
+        use crate::game_updater::test_http::Fault;
+        let data = body(4 * CHUNK as u32);
+        // One worker keeps the request order deterministic: chunk 0 is served (a 200 for a
+        // range starting at byte 0 is accepted), chunk 1 hits a non-retryable 404.
+        let server = RangeServer::start_with_faults(data.clone(), vec![Fault::IgnoreRange, Fault::Status(404)]);
+        let dir = case_dir("chunk-interrupt");
+        let dest = dir.join("Client/pakchunk2.pak");
+        let files = [chunked_file("Client/pakchunk2.pak", &data)];
+
+        let mut first = JobCtl::standalone("WutheringWaves", "update", 4);
+        first.threads = 1; // `standalone` clamps to >= 4 workers
+        assert!(sync_files(&first, &dir, &files, &[server.base_url.clone()], "", None).is_err());
+        assert!(!dest.exists(), "an incomplete file is never committed");
+        assert_eq!(
+            fs::metadata(staging_path(&dest)).unwrap().len(),
+            CHUNK as u64,
+            "staging file grows with landed chunks only (no pre-allocation)"
+        );
+
+        let ctl = JobCtl::standalone("WutheringWaves", "update", 2);
+        sync_files(&ctl, &dir, &files, &[server.base_url.clone()], "", None).expect("second session completes");
+        assert_eq!(fs::read(&dest).unwrap(), data);
+        assert!(!staging_path(&dest).exists());
+        let mut second: Vec<_> = server.requested_offsets()[2..].to_vec();
+        second.sort();
+        assert_eq!(
+            second,
+            vec![Some(CHUNK as u64), Some(2 * CHUNK as u64), Some(3 * CHUNK as u64)],
+            "the staged chunk 0 is verified and kept"
+        );
+        assert_eq!(ctl.downloaded(), 3 * CHUNK as u64);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gapped_chunk_layout_falls_back_to_a_whole_file_download() {
+        let data = body(200_000);
+        let server = RangeServer::start(data.clone());
+        let dir = case_dir("chunk-gap");
+        let dest = dir.join("Client/gap.pak");
+        let r = KuroResource {
+            chunk_infos: Some(vec![KuroChunk { start: 0, end: 99_999, md5: md5_hex(&data[..100_000]) }]),
+            ..whole_file("Client/gap.pak", &data)
+        };
+        let ctl = JobCtl::standalone("WutheringWaves", "update", 2);
+        sync_files(&ctl, &dir, &[r], &[server.base_url.clone()], "", None).expect("whole-file fallback");
+        assert_eq!(fs::read(&dest).unwrap(), data);
+        assert_eq!(server.requested_offsets(), vec![Some(0)]);
+        assert_eq!(ctl.downloaded(), 200_000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chunked_cancel_cleans_up_staging_files() {
+        let data = body(4 * CHUNK as u32);
+        let dir = case_dir("chunk-cancel");
+        let dest = dir.join("Client/pakchunk3.pak");
+        fs::write(staging_path(&dest), &data[..CHUNK]).unwrap();
+        let ctl = JobCtl::standalone("WutheringWaves", "update", 2);
+        ctl.cancel();
+        let err = sync_files(&ctl, &dir, &[chunked_file("Client/pakchunk3.pak", &data)], &["http://127.0.0.1:9/".into()], "", None)
+            .expect_err("must fail with CANCELLED");
+        assert_eq!(err, CANCELLED);
+        assert!(!staging_path(&dest).exists(), "cancel must delete chunked staging files");
+        assert!(!dest.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

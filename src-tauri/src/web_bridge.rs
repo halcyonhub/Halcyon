@@ -47,12 +47,13 @@ use crate::hoyo_profile::{
 };
 use crate::hoyolab::{
     claim_hoyolab_checkin_sync, disconnect_hoyolab_sync, fetch_active_redeem_codes_sync,
-    fetch_hoyolab_endgame_sync, fetch_hoyolab_notes_sync, get_hoyolab_checkin_status_sync,
+    fetch_hoyolab_endgame_cached_sync, fetch_hoyolab_notes_cached_sync,
+    get_hoyolab_checkin_status_sync,
     get_hoyolab_status_sync, redeem_hoyolab_code_sync, save_hoyolab_cookie_sync,
     set_hoyolab_account_sync,
 };
 use crate::morimens_api::{
-    disconnect_morimens_sync, fetch_morimens_profile_sync, get_morimens_status_sync,
+    disconnect_morimens_sync, fetch_morimens_profile_cached_sync, get_morimens_status_sync,
     remove_morimens_uid_sync, save_morimens_uid_sync, select_morimens_uid_sync,
 };
 use crate::nikke_api::{
@@ -472,7 +473,8 @@ fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// The token a client presented: `Authorization: Bearer`, `X-Halcyon-Token`, or (only for
-/// the SSE stream, since `EventSource` cannot set headers) `?token=`.
+/// the SSE stream and screenshot thumbnails, since `EventSource` and `<img src>` cannot set
+/// headers) `?token=` on a `GET`.
 fn presented_token(req: &HttpRequest) -> Option<&str> {
     if let Some(value) = req.header("authorization") {
         if let Some((scheme, token)) = value.trim().split_once(' ') {
@@ -484,7 +486,7 @@ fn presented_token(req: &HttpRequest) -> Option<&str> {
     if let Some(value) = req.header("x-halcyon-token") {
         return Some(value.trim());
     }
-    if req.method == "GET" && req.path == SSE_PATH {
+    if req.method == "GET" && (req.path == SSE_PATH || req.path == THUMB_API_PATH) {
         return query_param(&req.query, "token");
     }
     None
@@ -921,6 +923,10 @@ fn opt_str_list(args: &Value, keys: &[&str]) -> Option<Vec<String>> {
     None
 }
 
+fn opt_bool(args: &Value, keys: &[&str]) -> Option<bool> {
+    keys.iter().find_map(|key| args.get(*key).and_then(|v| v.as_bool()))
+}
+
 fn req_bool(args: &Value, keys: &[&str]) -> Result<bool, String> {
     for key in keys {
         if let Some(b) = args.get(*key).and_then(|v| v.as_bool()) {
@@ -995,7 +1001,9 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         "set_schedule" => {
             let mode = req_str(&args, &["mode"])?;
             let time = req_str(&args, &["time"])?;
-            to_json(set_schedule_sync(mode, time))
+            let target_kind = opt_str(&args, &["targetKind", "target_kind"]);
+            let routine_id = opt_str(&args, &["routineId", "routine_id"]);
+            to_json(set_schedule_sync(mode, time, target_kind, routine_id))
         }
         "get_bot_config" => {
             let game = req_str(&args, &["game"])?;
@@ -1051,7 +1059,9 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
             to_json(set_hoyolab_account_sync(game, uid))
         }
         "disconnect_hoyolab" => to_json(disconnect_hoyolab_sync()),
-        "fetch_hoyolab_notes" => val_json(fetch_hoyolab_notes_sync()),
+        "fetch_hoyolab_notes" => val_json(fetch_hoyolab_notes_cached_sync(
+            opt_bool(&args, &["forceRefresh", "force_refresh"]),
+        )),
         "get_hoyolab_checkin_status" => val_json(get_hoyolab_checkin_status_sync()),
         "claim_hoyolab_checkin" => {
             let game = req_str(&args, &["game"])?;
@@ -1084,6 +1094,10 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         "get_install_status" => {
             let cli = crate::startup::CliOptions::parse_env();
             val_json(crate::installer::get_install_status_sync(&cli))
+        }
+        "bootstrap_app_state" => {
+            let cli = crate::startup::CliOptions::parse_env();
+            val_json(crate::commands::bootstrap_app_state_sync(&ctx.core, &cli))
         }
         "install_halcyon" => {
             let raw = args
@@ -1224,7 +1238,9 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
             to_json(remove_morimens_uid_sync(uid))
         }
         "disconnect_morimens" => to_json(disconnect_morimens_sync()),
-        "fetch_morimens_profile" => val_json(fetch_morimens_profile_sync()),
+        "fetch_morimens_profile" => val_json(fetch_morimens_profile_cached_sync(
+            opt_bool(&args, &["forceRefresh", "force_refresh"]),
+        )),
         "get_wuwa_status" => val_json(get_wuwa_status_sync()),
         "wuwa_login" => {
             let email = req_str(&args, &["email"])?;
@@ -1450,7 +1466,9 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
                 recovery_sec,
             ))
         }
-        "fetch_hoyolab_endgame" => val_json(fetch_hoyolab_endgame_sync()),
+        "fetch_hoyolab_endgame" => val_json(fetch_hoyolab_endgame_cached_sync(
+            opt_bool(&args, &["forceRefresh", "force_refresh"]),
+        )),
         "fetch_active_redeem_codes" => val_json(fetch_active_redeem_codes_sync()),
         "redeem_hoyolab_code" => {
             let game = req_str(&args, &["game"])?;
@@ -1672,6 +1690,11 @@ fn handle_client(stream: TcpStream, ctx: BridgeContext) {
                 return;
             }
 
+            if req.method == "GET" && req.path == THUMB_API_PATH {
+                serve_screenshot_thumb(&mut stream, &req.query, cors);
+                return;
+            }
+
             if req.method == "POST" {
                 if let Some(cmd) = req.path.strip_prefix("/api/") {
                     let cmd = cmd.trim_matches('/');
@@ -1803,6 +1826,280 @@ pub fn run_headless_server(core: CoreServices) {
     }
     let ctx = BridgeContext::new(core, None, false);
     serve_loop(listener, ctx);
+}
+
+/* ===========================
+   SCREENSHOT THUMBNAILS
+   (`halcyon-shot://localhost/thumb?path=` in the desktop window — served on Windows as
+   `http://halcyon-shot.localhost/thumb?path=` — and `GET /api/screenshot-thumb` here)
+=========================== */
+
+/// Authenticated bridge route for binary screenshot thumbnails.
+pub const THUMB_API_PATH: &str = "/api/screenshot-thumb";
+/// `Cache-Control` for rendered thumbnails (and the raw fallback).
+pub const THUMB_CACHE_CONTROL: &str = "private, max-age=3600";
+const THUMB_MAX_WIDTH: u32 = 320;
+const THUMB_JPEG_QUALITY: u8 = 82;
+/// Bumped whenever the rendering parameters change, so stale thumbnails are never served.
+const THUMB_RENDER_VERSION: &str = "thumb-v1-320-q82";
+/// Same cap as `runner::read_screenshot_base64_sync`.
+const MAX_SCREENSHOT_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+/// Concurrent decodes (a 4K RGBA screenshot decodes to ~33 MB, so a gallery's worth of
+/// parallel cache misses must not all decode at once).
+const MAX_CONCURRENT_THUMB_RENDERS: usize = 3;
+
+/// `%APPDATA%\Halcyon\thumb_cache`.
+fn thumb_cache_dir() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
+    PathBuf::from(base).join("Halcyon").join("thumb_cache")
+}
+
+/// Bounded slots for thumbnail decodes shared by the desktop protocol and the bridge.
+struct RenderSlots {
+    active: Mutex<usize>,
+    freed: std::sync::Condvar,
+}
+
+struct RenderSlot(&'static RenderSlots);
+
+impl Drop for RenderSlot {
+    fn drop(&mut self) {
+        let mut active = self.0.active.lock().unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+        self.0.freed.notify_one();
+    }
+}
+
+fn acquire_render_slot() -> RenderSlot {
+    static SLOTS: OnceLock<RenderSlots> = OnceLock::new();
+    let slots = SLOTS.get_or_init(|| RenderSlots { active: Mutex::new(0), freed: std::sync::Condvar::new() });
+    let mut active = slots.active.lock().unwrap_or_else(|e| e.into_inner());
+    while *active >= MAX_CONCURRENT_THUMB_RENDERS {
+        active = slots.freed.wait(active).unwrap_or_else(|e| e.into_inner());
+    }
+    *active += 1;
+    RenderSlot(slots)
+}
+
+/// Case-insensitive, separator-agnostic "`path` is lexically inside `root`" (Windows paths).
+fn lexically_inside(root: &Path, path: &Path) -> bool {
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('/', "\\").to_lowercase();
+        let s = s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s);
+        s.trim_end_matches('\\').to_string()
+    };
+    let (root, path) = (norm(root), norm(path));
+    !root.is_empty() && path.len() > root.len() + 1 && path.starts_with(&root) && path[root.len()..].starts_with('\\')
+}
+
+/// Resolve a client-supplied screenshot path. The allowed set is exactly what
+/// `runner::read_screenshot_base64_sync` allows (`security::canonical_child_of` the
+/// screenshots folder); this only refines the refusal: a `..` segment or a path lexically
+/// outside the folder is always 403 (never an existence oracle), a missing file inside it 404.
+fn resolve_screenshot_path(shots_root: &Path, raw_path: &str) -> Result<PathBuf, (u16, String)> {
+    let raw = raw_path.trim();
+    if raw.is_empty() || raw.contains('\0') {
+        return Err((400, "Missing or invalid screenshot path".to_string()));
+    }
+    let user = Path::new(raw);
+    match security::canonical_child_of(shots_root, user) {
+        Ok(path) => Ok(path),
+        Err(_) => {
+            let traverses = user.components().any(|c| matches!(c, std::path::Component::ParentDir));
+            let candidate = if user.is_absolute() { user.to_path_buf() } else { shots_root.join(user) };
+            if traverses || !lexically_inside(shots_root, &candidate) || candidate.exists() {
+                Err((403, "Requested path is outside the screenshots folder.".to_string()))
+            } else {
+                Err((404, "Screenshot file not found".to_string()))
+            }
+        }
+    }
+}
+
+/// MIME type of a PNG / JPEG / WebP by magic bytes.
+fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Decode `raw`, shrink it to at most [`THUMB_MAX_WIDTH`] wide (aspect kept, never upscaled)
+/// and encode it as a quality-82 JPEG.
+fn encode_thumbnail(raw: &[u8]) -> Result<Vec<u8>, String> {
+    let img = image::ImageReader::new(std::io::Cursor::new(raw))
+        .with_guessed_format()
+        .map_err(|e| format!("Unreadable image: {e}"))?
+        .decode()
+        .map_err(|e| format!("Undecodable image: {e}"))?;
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 {
+        return Err("Empty image".to_string());
+    }
+    let img = if w > THUMB_MAX_WIDTH {
+        let nh = (u64::from(h) * u64::from(THUMB_MAX_WIDTH) / u64::from(w)).clamp(1, u64::from(u32::MAX)) as u32;
+        img.resize_exact(THUMB_MAX_WIDTH, nh, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    // JPEG has no alpha channel.
+    let rgb = img.to_rgb8();
+    let mut out = Vec::with_capacity(32 * 1024);
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, THUMB_JPEG_QUALITY)
+        .encode_image(&rgb)
+        .map_err(|e| format!("JPEG encode failed: {e}"))?;
+    Ok(out)
+}
+
+/// Shared by the `halcyon-shot` protocol and `GET /api/screenshot-thumb`: a JPEG thumbnail
+/// (at most 320 px wide) of a screenshot inside the configured screenshots folder, cached on
+/// disk under `%APPDATA%\Halcyon\thumb_cache\` keyed by (canonical path, size, mtime). A file
+/// that sniffs as PNG/JPEG/WebP but cannot be decoded is returned raw.
+///
+/// Errors carry an HTTP status: 400 invalid path, 403 outside the screenshots folder,
+/// 404 missing, 413 over 16 MiB, 415 not a supported image.
+pub fn render_screenshot_thumbnail(raw_path: &str) -> Result<(Vec<u8>, &'static str), (u16, String)> {
+    render_screenshot_thumbnail_in(&crate::setup_manager::screenshots_dir(), &thumb_cache_dir(), raw_path)
+}
+
+fn render_screenshot_thumbnail_in(
+    shots_root: &Path,
+    cache_dir: &Path,
+    raw_path: &str,
+) -> Result<(Vec<u8>, &'static str), (u16, String)> {
+    let target = resolve_screenshot_path(shots_root, raw_path)?;
+    let meta = fs::metadata(&target).map_err(|_| (404, "Screenshot file not found".to_string()))?;
+    if !meta.is_file() {
+        return Err((404, "Screenshot file not found".to_string()));
+    }
+    let ext = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+        return Err((415, "Unsupported image format".to_string()));
+    }
+    if meta.len() > MAX_SCREENSHOT_SOURCE_BYTES {
+        return Err((413, format!(
+            "Screenshot file exceeds maximum size of {} MiB",
+            MAX_SCREENSHOT_SOURCE_BYTES / (1024 * 1024)
+        )));
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let key = format!(
+        "{:x}",
+        md5::compute(format!(
+            "{THUMB_RENDER_VERSION}\u{1f}{}\u{1f}{}\u{1f}{mtime}",
+            target.to_string_lossy(),
+            meta.len()
+        ))
+    );
+    let cached = cache_dir.join(format!("{key}.jpg"));
+    if let Ok(bytes) = fs::read(&cached) {
+        if sniff_image_mime(&bytes) == Some("image/jpeg") {
+            return Ok((bytes, "image/jpeg"));
+        }
+    }
+
+    let raw = fs::read(&target).map_err(|_| (404, "Screenshot file not found".to_string()))?;
+    let rendered = {
+        let _slot = acquire_render_slot();
+        encode_thumbnail(&raw)
+    };
+    match rendered {
+        Ok(jpeg) => {
+            // Unique temp + rename: concurrent renders of one key never expose a partial JPEG.
+            let _ = crate::http_client::atomic_write(&cached, &jpeg);
+            Ok((jpeg, "image/jpeg"))
+        }
+        Err(e) => match sniff_image_mime(&raw) {
+            Some(mime) => Ok((raw, mime)),
+            None => Err((415, e)),
+        },
+    }
+}
+
+/// Percent-decode one query value (`+` = space). Invalid escapes, invalid UTF-8 and NUL are
+/// rejected.
+pub fn decode_query_value(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                let hex = bytes.get(i + 1..i + 3)?;
+                let hex = std::str::from_utf8(hex).ok()?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    let s = String::from_utf8(out).ok()?;
+    (!s.contains('\0')).then_some(s)
+}
+
+/// `(status, content type, body)` for a thumbnail request with raw query string `query`
+/// (`path=<url-encoded>`, any other parameter such as a `v=` cache buster ignored). Errors are
+/// a small JSON body.
+pub fn screenshot_thumb_reply(query: Option<&str>) -> (u16, &'static str, Vec<u8>) {
+    thumb_reply_with(query, render_screenshot_thumbnail)
+}
+
+fn thumb_reply_with(
+    query: Option<&str>,
+    render: impl FnOnce(&str) -> Result<(Vec<u8>, &'static str), (u16, String)>,
+) -> (u16, &'static str, Vec<u8>) {
+    let result = query
+        .and_then(|q| query_param(q, "path"))
+        .ok_or((400, "Missing required query parameter: path".to_string()))
+        .and_then(|raw| decode_query_value(raw).ok_or((400, "Invalid path encoding".to_string())))
+        .and_then(|path| render(&path));
+    match result {
+        Ok((bytes, mime)) => (200, mime, bytes),
+        Err((status, error)) => (
+            status,
+            "application/json; charset=utf-8",
+            json!({ "ok": false, "error": error }).to_string().into_bytes(),
+        ),
+    }
+}
+
+fn status_line(code: u16) -> &'static str {
+    match code {
+        200 => "200 OK",
+        400 => "400 Bad Request",
+        403 => "403 Forbidden",
+        404 => "404 Not Found",
+        413 => "413 Payload Too Large",
+        415 => "415 Unsupported Media Type",
+        _ => "500 Internal Server Error",
+    }
+}
+
+fn serve_screenshot_thumb(stream: &mut TcpStream, query: &str, allow_origin: Option<&str>) {
+    let (status, mime, body) = screenshot_thumb_reply(Some(query));
+    let cache = if status == 200 { THUMB_CACHE_CONTROL } else { "no-store" };
+    write_bytes_response(stream, status_line(status), mime, cache, &body, false, allow_origin, &[]);
 }
 
 #[cfg(test)]
@@ -2167,5 +2464,178 @@ mod tests {
         ] {
             assert!(validate_pairing_base_url(bad).is_err(), "accepted {bad:?}");
         }
+    }
+
+    /* ---------- screenshot thumbnails ---------- */
+
+    fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+        // RGBA on purpose: the JPEG path must drop alpha.
+        let img = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([(x % 256) as u8, (y % 256) as u8, 128, 200]));
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    /// `(base, base/screenshots, base/thumb_cache)` under a fresh temp dir.
+    fn thumb_dirs(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("halcyon_thumb_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let shots = base.join("screenshots");
+        fs::create_dir_all(&shots).unwrap();
+        (base.clone(), shots, base.join("thumb_cache"))
+    }
+
+    fn cache_files(cache: &Path) -> Vec<PathBuf> {
+        fs::read_dir(cache).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn thumbnail_is_a_320px_jpeg_served_from_the_disk_cache_and_never_upscaled() {
+        let (base, shots, cache) = thumb_dirs("render");
+        let src = shots.join("run_001.png");
+        fs::write(&src, png_bytes(640, 400)).unwrap();
+
+        let (jpeg, mime) = render_screenshot_thumbnail_in(&shots, &cache, src.to_str().unwrap()).unwrap();
+        assert_eq!(mime, "image/jpeg");
+        let decoded = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (320, 200), "aspect ratio kept");
+        let cached = cache_files(&cache);
+        assert_eq!(cached.len(), 1, "{cached:?}");
+        assert_eq!(cached[0].extension().and_then(|e| e.to_str()), Some("jpg"));
+        assert_eq!(fs::read(&cached[0]).unwrap(), jpeg);
+
+        // The next request (relative path, same file) is served from the cache: swap the cached
+        // JPEG for a marker and expect the marker back.
+        let marker = encode_thumbnail(&png_bytes(8, 8)).unwrap();
+        fs::write(&cached[0], &marker).unwrap();
+        let (again, mime) = render_screenshot_thumbnail_in(&shots, &cache, "run_001.png").unwrap();
+        assert_eq!((again, mime), (marker, "image/jpeg"));
+
+        // A changed source re-renders under a new key; narrow images are never upscaled.
+        fs::write(&src, png_bytes(100, 50)).unwrap();
+        let (small, _) = render_screenshot_thumbnail_in(&shots, &cache, "run_001.png").unwrap();
+        let decoded = image::load_from_memory(&small).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (100, 50));
+        assert_eq!(cache_files(&cache).len(), 2);
+        assert!(cache_files(&cache).iter().all(|p| p.extension().and_then(|e| e.to_str()) == Some("jpg")), "no temp files left");
+
+        // The `path` query value is URL-decoded and a `v=` cache buster is ignored.
+        let query = format!("v=7&path={}", src.to_string_lossy().replace('\\', "%5C").replace(':', "%3A"));
+        let (status, mime, body) = thumb_reply_with(Some(&query), |p| render_screenshot_thumbnail_in(&shots, &cache, p));
+        assert_eq!((status, mime), (200, "image/jpeg"));
+        assert_eq!(body, small);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn thumbnail_refuses_paths_outside_the_screenshots_folder() {
+        let (base, shots, cache) = thumb_dirs("confine");
+        let outside = base.join("secret.png");
+        fs::write(&outside, png_bytes(4, 4)).unwrap();
+        let code = |p: &str| render_screenshot_thumbnail_in(&shots, &cache, p).map(|_| 200).unwrap_or_else(|(c, _)| c);
+
+        assert_eq!(code("../secret.png"), 403);
+        assert_eq!(code(r"..\secret.png"), 403);
+        assert_eq!(code(&format!(r"{}\..\secret.png", shots.display())), 403);
+        assert_eq!(code(outside.to_str().unwrap()), 403);
+        // Refusals outside the folder never depend on whether the target exists.
+        assert_eq!(code(r"..\missing.png"), 403);
+        assert_eq!(code(base.join("missing.png").to_str().unwrap()), 403);
+        assert_eq!(code(r"C:\Windows\win.ini"), 403);
+
+        assert_eq!(code("missing.png"), 404);
+        assert_eq!(code(""), 400);
+        assert_eq!(code("a\0b.png"), 400);
+        fs::write(shots.join("notes.txt"), b"hi").unwrap();
+        assert_eq!(code("notes.txt"), 415);
+        fs::write(shots.join("garbage.png"), b"definitely not an image").unwrap();
+        assert_eq!(code("garbage.png"), 415);
+        assert!(cache_files(&cache).is_empty());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn undecodable_but_recognised_image_is_returned_raw_and_never_cached() {
+        let (base, shots, cache) = thumb_dirs("raw");
+        let png = png_bytes(64, 64);
+        fs::write(shots.join("cut.png"), &png[..60]).unwrap();
+        let (bytes, mime) = render_screenshot_thumbnail_in(&shots, &cache, "cut.png").unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(bytes, &png[..60]);
+        assert!(cache_files(&cache).is_empty());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn decodes_query_values_strictly() {
+        assert_eq!(decode_query_value("C%3A%5Cshots%5Ca+b%2Bc.png").as_deref(), Some(r"C:\shots\a b+c.png"));
+        assert_eq!(decode_query_value("plain.png").as_deref(), Some("plain.png"));
+        for bad in ["%zz", "%4", "%", "%00", "%E9", "a%0"] {
+            assert!(decode_query_value(bad).is_none(), "{bad:?}");
+        }
+        let (status, _, body) = thumb_reply_with(Some("v=1"), |_| unreachable!());
+        assert_eq!(status, 400);
+        assert!(String::from_utf8(body).unwrap().contains("path"));
+        let (status, _, _) = thumb_reply_with(Some("path=%E9"), |_| unreachable!());
+        assert_eq!(status, 400);
+    }
+
+    #[test]
+    fn screenshot_thumb_requires_auth_and_the_query_token_unlocks_only_it() {
+        let target = "/api/screenshot-thumb?path=x.png";
+        let anon = get(target, "127.0.0.1:1422", "");
+        assert_eq!(status_of(&gate_request(&anon, TOKEN)), Some("401 Unauthorized"));
+        let wrong = get(&format!("{target}&token={}", &TOKEN[1..]), "127.0.0.1:1422", "");
+        assert_eq!(status_of(&gate_request(&wrong, TOKEN)), Some("401 Unauthorized"));
+
+        let query = get(&format!("{target}&token={TOKEN}"), "127.0.0.1:1422", "");
+        assert_eq!(gate_request(&query, TOKEN).decision, GateDecision::Api);
+        let bearer = get(target, "127.0.0.1:1422", &format!("Authorization: Bearer {TOKEN}\r\n"));
+        assert_eq!(gate_request(&bearer, TOKEN).decision, GateDecision::Api);
+        let header = get(target, "127.0.0.1:1422", &format!("X-Halcyon-Token: {TOKEN}\r\n"));
+        assert_eq!(gate_request(&header, TOKEN).decision, GateDecision::Api);
+
+        // The query token still unlocks nothing else.
+        let health = get(&format!("/api/health?token={TOKEN}"), "127.0.0.1:1422", "");
+        assert_eq!(status_of(&gate_request(&health, TOKEN)), Some("401 Unauthorized"));
+        let post_thumb = post(&format!("/api/screenshot-thumb?token={TOKEN}"), "Content-Type: application/json\r\n");
+        assert_eq!(status_of(&gate_request(&post_thumb, TOKEN)), Some("401 Unauthorized"));
+        // An empty expected token still denies.
+        let empty = get("/api/screenshot-thumb?path=x.png&token=", "127.0.0.1:1422", "");
+        assert_eq!(status_of(&gate_request(&empty, "")), Some("401 Unauthorized"));
+    }
+
+    #[test]
+    fn screenshot_thumb_over_http_is_401_without_token_and_403_on_traversal() {
+        let (ctx, dir) = test_context("thumb");
+        let request = |query: &str| format!("GET /api/screenshot-thumb?{query} HTTP/1.1\r\nHost: 127.0.0.1:1422\r\n\r\n");
+
+        let (raw, resp) = http_roundtrip(ctx.clone(), &request("path=..%5C..%5Csecret.png"));
+        assert!(raw.starts_with("HTTP/1.1 401 Unauthorized\r\n"), "{raw}");
+        assert_eq!(resp["ok"], json!(false));
+
+        let (raw, resp) = http_roundtrip(ctx.clone(), &request(&format!("path=..%5C..%5Csecret.png&v=2&token={TOKEN}")));
+        assert!(raw.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{raw}");
+        assert!(raw.contains("Cache-Control: no-store\r\n"), "{raw}");
+        assert_eq!(resp["ok"], json!(false));
+
+        let (raw, _) = http_roundtrip(ctx.clone(), &request(&format!("token={TOKEN}")));
+        assert!(raw.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{raw}");
+
+        drop(ctx);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bootstrap_app_state_is_routed_by_the_bridge() {
+        let (ctx, dir) = test_context("bootstrap");
+        let value = dispatch_command("bootstrap_app_state", json!({}), &ctx).expect("bootstrap routes");
+        for key in ["install_status", "ui_state", "environment", "run_history", "active_run", "webhook_config", "runtime_status", "pity_summary"] {
+            assert!(value.get(key).is_some(), "missing {key}: {value}");
+        }
+        drop(ctx);
+        let _ = fs::remove_dir_all(dir);
     }
 }

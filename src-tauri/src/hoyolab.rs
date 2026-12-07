@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::http_client::swr_cache;
+
 const HOYOLAB_OS_SALT: &str = "6s25p5ox5y14umn1p61aqyyvbvvl3lrt";
 const USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
@@ -427,6 +429,7 @@ pub fn save_hoyolab_cookie_sync(cookie: String) -> Result<HoyolabStatus, String>
         selected_uids: selected_uids.clone(),
     };
     save_stored(&stored).map_err(|e| format!("Failed to save HoYoLAB credentials: {e}"))?;
+    forget_snapshots();
 
     Ok(HoyolabStatus {
         connected: true,
@@ -452,6 +455,7 @@ pub fn set_hoyolab_account_sync(game: String, uid: String) -> Result<HoyolabStat
     stored.selected_uids = selected.clone();
 
     save_stored(&stored).map_err(|e| format!("Failed to save selected account: {e}"))?;
+    forget_snapshots();
 
     Ok(HoyolabStatus {
         connected: true,
@@ -466,6 +470,7 @@ pub fn disconnect_hoyolab_sync() -> Result<(), String> {
         fs::remove_file(&path)
             .map_err(|e| format!("Failed to remove HoYoLAB credentials: {e}"))?;
     }
+    forget_snapshots();
     Ok(())
 }
 
@@ -505,7 +510,16 @@ pub(crate) fn fetch_stamina_for_game_sync(game: &str) -> Result<(i32, i32, Strin
     }
 }
 
+/// Legacy entry point: always asks HoYoLAB (and refreshes the boot snapshot).
 pub fn fetch_hoyolab_notes_sync() -> HoyolabNotesResponse {
+    fetch_hoyolab_notes_cached_sync(Some(true))
+}
+
+/// Real-Time Notes for the selected accounts. Unless `force_refresh` is `Some(true)`, the
+/// first call of the process returns the last complete snapshot for these exact accounts
+/// when it is at most [`NOTES_SWR_FRESH_SECS`] old (stale-while-revalidate boot paint,
+/// carrying its original `fetched_at`); every later call reaches HoYoLAB exactly as before.
+pub fn fetch_hoyolab_notes_cached_sync(force_refresh: Option<bool>) -> HoyolabNotesResponse {
     let Some(stored) = load_stored() else {
         return HoyolabNotesResponse {
             connected: false,
@@ -516,10 +530,29 @@ pub fn fetch_hoyolab_notes_sync() -> HoyolabNotesResponse {
             error: None,
         };
     };
+    let key = snapshot_key(&stored);
+    // Spent by the first call even when forced, so a later call never paints older data.
+    let boot_call = NOTES_BOOT_GATE.take();
+    if boot_call && force_refresh != Some(true) {
+        if let Some(entry) = swr_cache::read::<HoyolabNotesResponse>(
+            NOTES_SWR,
+            &key,
+            Some(NOTES_SWR_FRESH_SECS),
+        ) {
+            return entry.data;
+        }
+    }
+    let fresh = fetch_notes_live(&stored);
+    if notes_worth_caching(&fresh) {
+        let _ = swr_cache::write(NOTES_SWR, &key, &fresh);
+    }
+    fresh
+}
 
-    let gi_acc = resolve_account(&stored, "GenshinImpact");
-    let hsr_acc = resolve_account(&stored, "StarRail");
-    let zzz_acc = resolve_account(&stored, "ZenlessZoneZero");
+fn fetch_notes_live(stored: &StoredHoyolab) -> HoyolabNotesResponse {
+    let gi_acc = resolve_account(stored, "GenshinImpact");
+    let hsr_acc = resolve_account(stored, "StarRail");
+    let zzz_acc = resolve_account(stored, "ZenlessZoneZero");
     let cookie = stored.cookie.as_str();
 
     let (gi_res, hsr_res, zzz_res) = thread::scope(|s| {
@@ -1181,7 +1214,14 @@ fn fetch_zzz_endgame(cookie: &str, acc: &HoyolabAccount) -> Vec<EndgameModeEntry
     modes
 }
 
+/// Legacy entry point: always asks HoYoLAB (and refreshes the boot snapshot).
 pub fn fetch_hoyolab_endgame_sync() -> EndgameSummaryResponse {
+    fetch_hoyolab_endgame_cached_sync(Some(true))
+}
+
+/// Endgame summary for the selected accounts, with the same once-per-process boot snapshot
+/// as [`fetch_hoyolab_notes_cached_sync`] (at most [`ENDGAME_SWR_FRESH_SECS`] old).
+pub fn fetch_hoyolab_endgame_cached_sync(force_refresh: Option<bool>) -> EndgameSummaryResponse {
     let Some(stored) = load_stored() else {
         return EndgameSummaryResponse {
             connected: false,
@@ -1189,11 +1229,31 @@ pub fn fetch_hoyolab_endgame_sync() -> EndgameSummaryResponse {
             modes: Vec::new(),
         };
     };
+    let key = snapshot_key(&stored);
+    let boot_call = ENDGAME_BOOT_GATE.take();
+    if boot_call && force_refresh != Some(true) {
+        if let Some(entry) = swr_cache::read::<EndgameSummaryResponse>(
+            ENDGAME_SWR,
+            &key,
+            Some(ENDGAME_SWR_FRESH_SECS),
+        ) {
+            return entry.data;
+        }
+    }
+    let (fresh, complete) = fetch_endgame_live(&stored);
+    if complete {
+        let _ = swr_cache::write(ENDGAME_SWR, &key, &fresh);
+    }
+    fresh
+}
 
+/// The live summary, and whether every resolved account contributed modes (a failed or
+/// empty per-game fetch is folded into an empty list, so only a complete answer is cached).
+fn fetch_endgame_live(stored: &StoredHoyolab) -> (EndgameSummaryResponse, bool) {
     let cookie = stored.cookie.as_str();
-    let gi = resolve_account(&stored, "GenshinImpact");
-    let hsr = resolve_account(&stored, "StarRail");
-    let zzz = resolve_account(&stored, "ZenlessZoneZero");
+    let gi = resolve_account(stored, "GenshinImpact");
+    let hsr = resolve_account(stored, "StarRail");
+    let zzz = resolve_account(stored, "ZenlessZoneZero");
 
     let (gi_modes, hsr_modes, zzz_modes) = thread::scope(|s| {
         let h1 = gi.map(|a| s.spawn(move || fetch_genshin_endgame(cookie, a)));
@@ -1206,16 +1266,69 @@ pub fn fetch_hoyolab_endgame_sync() -> EndgameSummaryResponse {
         )
     });
 
+    let complete = endgame_complete(&[
+        (gi.is_some(), gi_modes.len()),
+        (hsr.is_some(), hsr_modes.len()),
+        (zzz.is_some(), zzz_modes.len()),
+    ]);
+
     let mut modes = Vec::with_capacity(gi_modes.len() + hsr_modes.len() + zzz_modes.len());
     modes.extend(gi_modes);
     modes.extend(hsr_modes);
     modes.extend(zzz_modes);
 
-    EndgameSummaryResponse {
+    let summary = EndgameSummaryResponse {
         connected: true,
         fetched_at: crate::runner::now_iso_like(),
         modes,
-    }
+    };
+    (summary, complete)
+}
+
+/* ---------- Disk SWR snapshots (note / endgame data only; never the cookie) ---------- */
+
+const NOTES_SWR: &str = "hoyolab_notes";
+/// A boot snapshot older than this is not shown; the network answers instead.
+const NOTES_SWR_FRESH_SECS: u64 = 15 * 60;
+const ENDGAME_SWR: &str = "hoyolab_endgame";
+const ENDGAME_SWR_FRESH_SECS: u64 = 60 * 60;
+static NOTES_BOOT_GATE: swr_cache::BootGate = swr_cache::BootGate::new();
+static ENDGAME_BOOT_GATE: swr_cache::BootGate = swr_cache::BootGate::new();
+
+fn selected_uid<'a>(stored: &'a StoredHoyolab, game: &str) -> &'a str {
+    resolve_account(stored, game).map_or("", |a| a.uid.as_str())
+}
+
+/// Snapshot key: the account each game resolves to, so a changed selection (or another
+/// HoYoLAB login) never paints someone else's data. Uses UIDs only, never the cookie.
+fn snapshot_key(stored: &StoredHoyolab) -> String {
+    swr_cache::account_key(&[
+        "GenshinImpact",
+        selected_uid(stored, "GenshinImpact"),
+        "StarRail",
+        selected_uid(stored, "StarRail"),
+        "ZenlessZoneZero",
+        selected_uid(stored, "ZenlessZoneZero"),
+    ])
+}
+
+/// Only an error-free answer with at least one note is worth painting at boot.
+fn notes_worth_caching(r: &HoyolabNotesResponse) -> bool {
+    r.connected
+        && r.error.is_none()
+        && (r.genshin.is_some() || r.star_rail.is_some() || r.zzz.is_some())
+}
+
+/// `(account resolved, modes returned)` per game: complete when at least one account
+/// resolved and every resolved account returned modes.
+fn endgame_complete(per_game: &[(bool, usize)]) -> bool {
+    per_game.iter().any(|&(resolved, _)| resolved)
+        && per_game.iter().all(|&(resolved, n)| !resolved || n > 0)
+}
+
+fn forget_snapshots() {
+    swr_cache::remove(NOTES_SWR);
+    swr_cache::remove(ENDGAME_SWR);
 }
 
 /* ===========================
@@ -1400,4 +1513,173 @@ pub fn redeem_hoyolab_code_sync(game: String, code: String) -> Result<RedeemCode
     } else {
         msg
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account(game: &str, uid: &str, level: i32) -> HoyolabAccount {
+        HoyolabAccount {
+            game: game.to_string(),
+            uid: uid.to_string(),
+            nickname: "Traveler".to_string(),
+            region: "os_usa".to_string(),
+            region_name: "America".to_string(),
+            level,
+        }
+    }
+
+    fn stored(cookie: &str) -> StoredHoyolab {
+        StoredHoyolab {
+            cookie: cookie.to_string(),
+            accounts: vec![
+                account("GenshinImpact", "600000001", 60),
+                account("GenshinImpact", "600000002", 20),
+                account("StarRail", "700000001", 70),
+            ],
+            selected_uids: HashMap::new(),
+        }
+    }
+
+    fn notes(fetched_at: &str) -> HoyolabNotesResponse {
+        HoyolabNotesResponse {
+            connected: true,
+            fetched_at: fetched_at.to_string(),
+            genshin: Some(GenshinNote {
+                current_resin: 120,
+                max_resin: 200,
+                resin_recovery_time: 38_400,
+                finished_task_num: 4,
+                total_task_num: 4,
+                is_extra_task_reward_received: true,
+                current_home_coin: 900,
+                max_home_coin: 2400,
+                current_expedition_num: 5,
+                max_expedition_num: 5,
+                transformer_ready: false,
+            }),
+            star_rail: None,
+            zzz: None,
+            error: None,
+        }
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_hoyolab_swr_{tag}_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn snapshot_key_follows_the_selected_accounts_and_never_the_cookie() {
+        let a = stored("ltoken_v2=secret-one; ltuid_v2=1");
+        let b = stored("ltoken_v2=secret-two; ltuid_v2=1");
+        assert_eq!(snapshot_key(&a), snapshot_key(&b), "the cookie must not feed the key");
+
+        let mut switched = a.clone();
+        switched
+            .selected_uids
+            .insert("GenshinImpact".to_string(), "600000002".to_string());
+        assert_ne!(snapshot_key(&a), snapshot_key(&switched));
+
+        // A UID that moves between games is a different selection, not the same key.
+        let mut moved = a.clone();
+        moved.accounts = vec![account("StarRail", "600000001", 60)];
+        assert_ne!(snapshot_key(&a), snapshot_key(&moved));
+    }
+
+    #[test]
+    fn notes_snapshot_round_trips_with_its_original_fetch_time_and_no_secrets() {
+        let dir = scratch("notes");
+        let s = stored("ltoken_v2=super-secret-token; cookie_token_v2=also-secret");
+        let key = snapshot_key(&s);
+        let fresh = notes("1764806400");
+        assert!(notes_worth_caching(&fresh));
+        swr_cache::write_in(&dir, NOTES_SWR, &key, &fresh).unwrap();
+
+        let raw = fs::read_to_string(dir.join(format!("{NOTES_SWR}.json"))).unwrap();
+        assert!(!raw.contains("secret"), "a snapshot must never carry the cookie: {raw}");
+
+        let hit = swr_cache::read_in::<HoyolabNotesResponse>(
+            &dir,
+            NOTES_SWR,
+            &key,
+            Some(NOTES_SWR_FRESH_SECS),
+        )
+        .expect("fresh snapshot for the same accounts");
+        assert_eq!(hit.data.fetched_at, "1764806400");
+        assert_eq!(hit.data.genshin.as_ref().map(|g| g.current_resin), Some(120));
+
+        let mut other = s.clone();
+        other
+            .selected_uids
+            .insert("GenshinImpact".to_string(), "600000002".to_string());
+        assert!(
+            swr_cache::read_in::<HoyolabNotesResponse>(
+                &dir,
+                NOTES_SWR,
+                &snapshot_key(&other),
+                Some(NOTES_SWR_FRESH_SECS),
+            )
+            .is_none(),
+            "another account's snapshot is never served"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_complete_answers_are_cached() {
+        assert!(!notes_worth_caching(&HoyolabNotesResponse {
+            error: Some("retcode 10102".to_string()),
+            ..notes("1")
+        }));
+        assert!(!notes_worth_caching(&HoyolabNotesResponse {
+            genshin: None,
+            ..notes("1")
+        }));
+        assert!(!notes_worth_caching(&HoyolabNotesResponse {
+            connected: false,
+            ..notes("1")
+        }));
+
+        assert!(endgame_complete(&[(true, 3), (true, 2), (false, 0)]));
+        assert!(!endgame_complete(&[(true, 3), (true, 0), (false, 0)]), "a failed game");
+        assert!(!endgame_complete(&[(false, 0), (false, 0), (false, 0)]), "no accounts");
+    }
+
+    #[test]
+    fn endgame_snapshot_keeps_its_iso_fetch_time() {
+        let dir = scratch("endgame");
+        let key = snapshot_key(&stored("ltoken_v2=x"));
+        let summary = EndgameSummaryResponse {
+            connected: true,
+            fetched_at: "2026-12-04T09:00:00".to_string(),
+            modes: vec![EndgameModeEntry {
+                id: "gi_abyss".to_string(),
+                game: "GenshinImpact".to_string(),
+                name: "Spiral Abyss".to_string(),
+                progress: 33,
+                max_progress: 36,
+                progress_label: "Stars".to_string(),
+                detail: "Floor 12".to_string(),
+                end_time: 1_765_000_000,
+                cleared: false,
+            }],
+        };
+        swr_cache::write_in(&dir, ENDGAME_SWR, &key, &summary).unwrap();
+        let hit = swr_cache::read_in::<EndgameSummaryResponse>(
+            &dir,
+            ENDGAME_SWR,
+            &key,
+            Some(ENDGAME_SWR_FRESH_SECS),
+        )
+        .unwrap();
+        assert_eq!(hit.data.fetched_at, "2026-12-04T09:00:00");
+        assert_eq!(hit.data.modes.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

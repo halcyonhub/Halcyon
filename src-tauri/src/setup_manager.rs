@@ -493,12 +493,16 @@ pub fn set_workspace_root_sync(new_root: String, scaffold: bool) -> Result<Paths
     save_and_reload_paths_config_sync(cfg)
 }
 
+/// Current version marker embedded in `STARTER_RUNNER_SCRIPT`.
+pub const STARTER_RUNNER_VERSION: u32 = 2;
+
 /// Starter `run_gacha_dailies.ps1` template using `$PSScriptRoot` so any custom install folder
 /// (`C:\Halcyon`, `D:\Halcyon`, etc.) works out of the box with hidden bot windows.
 pub const STARTER_RUNNER_SCRIPT: &str = r#"<#
 .SYNOPSIS
     Halcyon modular gacha daily automation runner.
 #>
+# HALCYON-RUNNER-VERSION: 2
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
@@ -825,6 +829,64 @@ if ($Game -ieq "All") {
     $targets += $m
 }
 
+function Get-BotProcessNames([string]$GameKey) {
+    $names = @()
+    if ($BotExeNamesByGame.ContainsKey($GameKey)) {
+        foreach ($exe in $BotExeNamesByGame[$GameKey]) {
+            if ($exe) { $names += [System.IO.Path]::GetFileNameWithoutExtension($exe) }
+        }
+    }
+    return $names
+}
+
+function Test-BetterGiOneDragonConfigured([string]$BotExePath) {
+    try {
+        $botDir = Split-Path -Parent $BotExePath
+        $userDir = Join-Path $botDir "User"
+        $cfgPath = Join-Path $userDir "config.json"
+        $profileName = "默认配置"
+        if (Test-Path -LiteralPath $cfgPath) {
+            $cfgRaw = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8
+            $cfgObj = $cfgRaw | ConvertFrom-Json
+            if ($cfgObj.selectedOneDragonFlowConfigName -and "$($cfgObj.selectedOneDragonFlowConfigName)".Trim().Length -gt 0) {
+                $profileName = "$($cfgObj.selectedOneDragonFlowConfigName)".Trim()
+            }
+        }
+        $odPath = Join-Path (Join-Path $userDir "OneDragon") "${profileName}.json"
+        if (-not (Test-Path -LiteralPath $odPath)) {
+            return "BetterGI One-Dragon profile '$profileName' has not been configured yet. Open Genshin Impact -> Settings in Halcyon and enable at least one One-Dragon task."
+        }
+        $odRaw = Get-Content -LiteralPath $odPath -Raw -Encoding UTF8
+        $odObj = $odRaw | ConvertFrom-Json
+        $enabledCount = 0
+        if ($odObj.TaskEnabledList) {
+            foreach ($prop in $odObj.TaskEnabledList.PSObject.Properties) {
+                if ($prop.Value -eq $true) { $enabledCount++ }
+            }
+        }
+        if ($enabledCount -le 0) {
+            return "BetterGI One-Dragon profile '$profileName' has 0 enabled tasks. Open Genshin Impact -> Settings in Halcyon and enable at least one One-Dragon task."
+        }
+    } catch {
+        # Don't block launch if JSON parsing fails unexpectedly; let BetterGI run and report.
+    }
+    return $null
+}
+
+function Test-BetterGiZeroTasksInLog([string]$BotExePath, [datetime]$StartedAt) {
+    try {
+        $logDir = Join-Path (Split-Path -Parent $BotExePath) "log"
+        if (-not (Test-Path -LiteralPath $logDir)) { return $false }
+        $latestLog = Get-ChildItem -LiteralPath $logDir -Filter "*.log" -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if (-not $latestLog -or $latestLog.LastWriteTime -lt $StartedAt.AddSeconds(-2)) { return $false }
+        $tail = (Get-Content -LiteralPath $latestLog.FullName -Tail 25 -Encoding UTF8 -ErrorAction SilentlyContinue) -join "`n"
+        return ($tail -match "没有配置,退出执行!" -or $tail -match "启用任务总数量:\s*0")
+    } catch {
+        return $false
+    }
+}
+
 $results = @()
 $overallExit = 0
 foreach ($key in $targets) {
@@ -834,17 +896,28 @@ foreach ($key in $targets) {
     $exeToRun = $cfg.BotExe
     if (-not $exeToRun -or -not (Test-Path -LiteralPath $exeToRun)) {
         $status = "missing_executable"; $exitCode = 4; $errorMsg = "Executable not found: '$exeToRun'"; $overallExit = 1
+    } elseif ($key -eq "GenshinImpact" -and ($cfg.BotArgs -contains "startOneDragon") -and ($preflightErr = Test-BetterGiOneDragonConfigured $exeToRun)) {
+        $status = "config_incomplete"; $exitCode = 5; $errorMsg = $preflightErr; $overallExit = 1
     } else {
         try {
+            # Clear stale bot instances before launching so single-instance bots (e.g. BetterGI, MAA)
+            # cannot hand off via IPC to an already-open window and exit 0 immediately.
+            $botProcNames = Get-BotProcessNames $key
+            if (-not $SkipCleanup -and $botProcNames.Count -gt 0) {
+                $null = Stop-TargetProcesses $botProcNames
+                Start-Sleep -Milliseconds 350
+            }
+
             $startParams = @{ FilePath = $exeToRun; WorkingDirectory = (Split-Path -Parent $exeToRun); PassThru = $true }
             if ($cfg.BotArgs -and $cfg.BotArgs.Count -gt 0) { $startParams.ArgumentList = $cfg.BotArgs }
             if ($ShouldHideBotWindows) { $startParams.WindowStyle = 'Hidden' }
             $proc = Start-Process @startParams
             $timeoutMs = [int]($cfg.TimeoutMinutes * 60 * 1000)
-            if ($ShouldHideBotWindows -and ([System.Management.Automation.PSTypeName]'HalcyonBotWindowHider').Type) {
-                $extraBotExes = if ($BotExeNamesByGame.ContainsKey($key)) { [string[]]$BotExeNamesByGame[$key] } else { [string[]]@() }
-                $sw = [System.Diagnostics.Stopwatch]::StartNew()
-                $exited = $false
+            $extraBotExes = if ($BotExeNamesByGame.ContainsKey($key)) { [string[]]$BotExeNamesByGame[$key] } else { [string[]]@() }
+            $canHide = $ShouldHideBotWindows -and ([System.Management.Automation.PSTypeName]'HalcyonBotWindowHider').Type
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $exited = $false
+            if ($canHide) {
                 while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
                     try { [HalcyonBotWindowHider]::HideBotWindows($proc.Id, $extraBotExes, $NeverHideProcs) } catch {}
                     $sliceMs = if ($sw.ElapsedMilliseconds -lt 12000) { 60 } else { 220 }
@@ -853,6 +926,25 @@ foreach ($key in $targets) {
             } else {
                 $exited = $proc.WaitForExit($timeoutMs)
             }
+
+            # If the initial PID exited quickly with code 0 (e.g. UAC relaunch or launcher stub handoff),
+            # follow any live child/handoff bot processes matching this game until they finish.
+            if ($exited -and $proc.ExitCode -eq 0 -and $sw.ElapsedMilliseconds -lt 10000 -and $botProcNames.Count -gt 0) {
+                Start-Sleep -Milliseconds 1500
+                $handoffProcs = @(Get-Process -Name $botProcNames -ErrorAction SilentlyContinue)
+                if ($handoffProcs.Count -gt 0) {
+                    $exited = $false
+                    while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
+                        if ($canHide) {
+                            try { [HalcyonBotWindowHider]::HideBotWindows(0, $extraBotExes, $NeverHideProcs) } catch {}
+                        }
+                        $alive = @(Get-Process -Name $botProcNames -ErrorAction SilentlyContinue)
+                        if ($alive.Count -eq 0) { $exited = $true; break }
+                        Start-Sleep -Milliseconds 250
+                    }
+                }
+            }
+
             if (-not $exited) {
                 $status = "timeout"; $exitCode = 124; $errorMsg = "Timed out after $($cfg.TimeoutMinutes) minutes."; $overallExit = 1
                 try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {}
@@ -860,6 +952,15 @@ foreach ($key in $targets) {
                 $exitCode = $proc.ExitCode
                 if ($exitCode -ne 0) { $status = "bot_nonzero_exit"; $errorMsg = "Process exited with code $exitCode."; $overallExit = 1 }
             }
+
+            if ($status -eq "success" -and $key -eq "GenshinImpact" -and $sw.ElapsedMilliseconds -lt 15000) {
+                if (Test-BetterGiZeroTasksInLog $exeToRun $startedAt) {
+                    $status = "config_incomplete"; $exitCode = 5
+                    $errorMsg = "BetterGI reported 0 enabled One-Dragon tasks. Open Genshin Impact -> Settings in Halcyon and enable at least one One-Dragon task."
+                    $overallExit = 1
+                }
+            }
+
             if ($cfg.PostWaitSec -gt 0) { Start-Sleep -Seconds $cfg.PostWaitSec }
             if (-not $SkipScreenshot) {
                 $shotFile = Join-Path $ScreenshotDir "${key}_${timestamp}.png"
@@ -888,6 +989,19 @@ Write-Output $reportJson
 exit $overallExit
 "#;
 
+pub(crate) fn should_upgrade_runner_script(existing_contents: &str) -> bool {
+    if existing_contents.contains("# HALCYON-CUSTOM") {
+        return false;
+    }
+    let is_halcyon_starter =
+        existing_contents.contains("Halcyon modular gacha daily automation runner.");
+    if !is_halcyon_starter {
+        return false;
+    }
+    let current_marker = format!("# HALCYON-RUNNER-VERSION: {STARTER_RUNNER_VERSION}");
+    !existing_contents.contains(&current_marker)
+}
+
 pub fn ensure_workspace_scaffold(root: &Path) -> Result<(), String> {
     for sub in ["", "bots", "logs", "screenshots"] {
         let p = if sub.is_empty() {
@@ -899,9 +1013,16 @@ pub fn ensure_workspace_scaffold(root: &Path) -> Result<(), String> {
             .map_err(|e| format!("Failed to create {}: {e}", p.display()))?;
     }
     let runner_path = root.join("run_gacha_dailies.ps1");
-    if !runner_path.exists() {
-        fs::write(&runner_path, STARTER_RUNNER_SCRIPT)
-            .map_err(|e| format!("Failed to create {}: {e}", runner_path.display()))?;
+    let should_write = if !runner_path.exists() {
+        true
+    } else if let Ok(existing) = fs::read_to_string(&runner_path) {
+        should_upgrade_runner_script(&existing)
+    } else {
+        false
+    };
+    if should_write {
+        crate::http_client::atomic_write(&runner_path, STARTER_RUNNER_SCRIPT.as_bytes())
+            .map_err(|e| format!("Failed to write {}: {e}", runner_path.display()))?;
     }
     Ok(())
 }
@@ -2176,8 +2297,18 @@ pub fn install_dependency_sync(id: String, events: Option<EventSink>) -> Result<
             Ok(format!("Prepared workspace folders under {}", root.display()))
         }
         "bot_bettergi" => {
-            let _ = fs::create_dir_all(bots_dir().join("BetterGI").join("BetterGI"));
-            crate::runner::update_bot_silent_pub("GenshinImpact".to_string(), None, Some("bot_bettergi"), ev_ref)
+            let bgi_dir = bots_dir().join("BetterGI").join("BetterGI");
+            let _ = fs::create_dir_all(&bgi_dir);
+            let res = crate::runner::update_bot_silent_pub(
+                "GenshinImpact".to_string(),
+                None,
+                Some("bot_bettergi"),
+                ev_ref,
+            );
+            if res.is_ok() {
+                let _ = crate::bot_config::ensure_bettergi_one_dragon_defaults(&bgi_dir);
+            }
+            res
         }
         "bot_march7th" => {
             let _ = fs::create_dir_all(bots_dir().join("March7thAssistant").join("March7thAssistant_full"));
@@ -2489,5 +2620,18 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "no temp files left behind: {leftovers:?}");
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn runner_script_upgrade_respects_version_and_custom_opt_out() {
+        let legacy_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\nWrite-Host 'old'";
+        assert!(should_upgrade_runner_script(legacy_starter));
+        assert!(!should_upgrade_runner_script(STARTER_RUNNER_SCRIPT));
+
+        let custom_opt_out = format!("# HALCYON-CUSTOM\n{legacy_starter}");
+        assert!(!should_upgrade_runner_script(&custom_opt_out));
+
+        let foreign_script = "Write-Host 'custom user script'";
+        assert!(!should_upgrade_runner_script(foreign_script));
     }
 }

@@ -498,8 +498,213 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
       {gameId === "GenshinImpact" && (() => {
         const s = draft as BetterGiSettings;
         const patch = (p: Partial<BetterGiSettings>) => setDraft({ ...s, ...p });
+
+        const BUILTIN_ONE_DRAGON_TASKS: Array<{
+          taskType: string;
+          defaultId: string;
+          label: string;
+          info: string;
+          recommended?: boolean;
+        }> = [
+          {
+            taskType: "领取邮件",
+            defaultId: "dad289ad-be02-43ef-ae72-3bde02b17cd3",
+            label: "Claim mail",
+            info: "Opens the in-game mailbox and claims all unread rewards.",
+            recommended: true,
+          },
+          {
+            taskType: "合成树脂",
+            defaultId: "77d7ebfa-b203-4901-ac96-c2ab2642b1eb",
+            label: "Craft Condensed Resin",
+            info: "Teleports to the Crafting Bench and converts Original Resin into Condensed Resin.",
+            recommended: true,
+          },
+          {
+            taskType: "自动秘境",
+            defaultId: "43b6b5aa-b1bd-4097-8972-8e39e2a080f5",
+            label: "Auto Domain",
+            info: "Farms your selected target domain using your daily resin.",
+            recommended: true,
+          },
+          {
+            taskType: "自动地脉花",
+            defaultId: "8d1c7c6d-4b2a-4d7c-9c12-1f6b5a90e201",
+            label: "Auto Ley Line Blossom",
+            info: "Locates and farms Ley Line Blossoms for EXP books or Mora.",
+          },
+          {
+            taskType: "自动首领讨伐",
+            defaultId: "9a3e2f4b-7c1d-4e8a-b210-6c4d8e1f3a02",
+            label: "Auto Boss Hunt",
+            info: "Farms your configured world boss automatically.",
+          },
+          {
+            taskType: "领取每日奖励",
+            defaultId: "203d5e76-7d44-4464-a434-f6eceedbbfff",
+            label: "Claim daily rewards & expeditions",
+            info: "Claims Encounter Points, talks to Katheryne for commission rewards, and re-dispatches expeditions.",
+            recommended: true,
+          },
+          {
+            taskType: "领取尘歌壶奖励",
+            defaultId: "b52c91a4-3f6e-4a0b-8d55-9e7c2f4a8b03",
+            label: "Claim Serenitea Pot rewards",
+            info: "Enters the Serenitea Pot and collects Realm Currency and Companionship EXP.",
+          },
+          {
+            taskType: "领取纪行奖励",
+            defaultId: "c64d82b5-5a7f-4b1c-9e66-0f8d3a5b9c04",
+            label: "Claim Battle Pass rewards",
+            info: "Opens the Battle Pass menu and claims completed daily/weekly EXP and tier rewards.",
+          },
+        ];
+
+        const builtinByType = new Map(
+          BUILTIN_ONE_DRAGON_TASKS.map((t) => [t.taskType, t])
+        );
+        const currentTasks = s.one_dragon_tasks ?? [];
+        const enabledTaskCount = currentTasks.filter((t) => t.enabled).length;
+        const presentTypes = new Set(currentTasks.map((t) => t.task_type));
+        const missingBuiltins = BUILTIN_ONE_DRAGON_TASKS.filter(
+          (b) => !presentTypes.has(b.taskType)
+        );
+
+        const toggleExistingTask = (id: string) => {
+          patch({
+            one_dragon_tasks: currentTasks.map((t) =>
+              t.id === id ? { ...t, enabled: !t.enabled } : t
+            ),
+          });
+        };
+
+        const addAndEnableBuiltin = (taskType: string, defaultId: string) => {
+          patch({
+            one_dragon_tasks: [
+              ...currentTasks,
+              { id: defaultId, task_type: taskType, enabled: true },
+            ],
+          });
+        };
+
+        const enableRecommendedDailies = () => {
+          const next = [...currentTasks];
+          for (const b of BUILTIN_ONE_DRAGON_TASKS) {
+            if (!b.recommended) continue;
+            const idx = next.findIndex((t) => t.task_type === b.taskType);
+            if (idx >= 0) {
+              next[idx] = { ...next[idx], enabled: true };
+            } else {
+              next.push({
+                id: b.defaultId,
+                task_type: b.taskType,
+                enabled: true,
+              });
+            }
+          }
+          patch({
+            one_dragon_tasks: next,
+            one_dragon_completion_action:
+              !s.one_dragon_completion_action ||
+              s.one_dragon_completion_action === "无"
+                ? "关闭游戏和软件"
+                : s.one_dragon_completion_action,
+          });
+        };
+
         return (
           <div className="space-y-4">
+            <SectionCard title="One-Dragon routine" accent={meta.accent}>
+              {enabledTaskCount === 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#e3b978]/35 bg-[#e3b978]/10 px-3.5 py-2.5 text-[12px] text-[var(--text-primary)]">
+                  <div className="min-w-0 flex-1 leading-relaxed">
+                    <span className="font-medium text-[#e3b978]">
+                      No One-Dragon tasks are enabled.
+                    </span>{" "}
+                    BetterGI will exit immediately until at least one task is enabled below.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={enableRecommendedDailies}
+                    className="shrink-0 rounded-md border border-[#e3b978]/45 bg-[#e3b978]/15 px-2.5 py-1 text-[11.5px] font-medium text-[#e3b978] transition-colors hover:bg-[#e3b978]/25"
+                  >
+                    Enable recommended dailies
+                  </button>
+                </div>
+              )}
+
+              {(s.one_dragon_profiles?.length ?? 0) > 1 && (
+                <SelectRow
+                  title="Active One-Dragon profile"
+                  info="BetterGI One-Dragon profile executed when Halcyon runs Genshin Impact dailies."
+                  value={s.one_dragon_profile || "默认配置"}
+                  options={(s.one_dragon_profiles ?? ["默认配置"]).map((p) => ({
+                    value: p,
+                    label: p === "默认配置" ? "Default (默认配置)" : p,
+                  }))}
+                  onChange={(v) => patch({ one_dragon_profile: v })}
+                />
+              )}
+
+              {currentTasks.map((task) => {
+                const known = builtinByType.get(task.task_type);
+                return (
+                  <ToggleRow
+                    key={task.id}
+                    title={known?.label ?? task.task_type}
+                    info={
+                      known?.info ??
+                      `Custom BetterGI One-Dragon task (${task.task_type}).`
+                    }
+                    checked={task.enabled}
+                    onToggle={() => toggleExistingTask(task.id)}
+                  />
+                );
+              })}
+
+              {missingBuiltins.map((b) => (
+                <ToggleRow
+                  key={b.taskType}
+                  title={b.label}
+                  info={b.info}
+                  checked={false}
+                  onToggle={() => addAndEnableBuiltin(b.taskType, b.defaultId)}
+                />
+              ))}
+
+              <SelectRow
+                title="After One-Dragon finishes"
+                info="Close game & BetterGI is recommended so Halcyon knows when dailies finish instead of waiting until timeout."
+                value={s.one_dragon_completion_action || "关闭游戏和软件"}
+                options={[
+                  {
+                    value: "关闭游戏和软件",
+                    label: "Close game & BetterGI",
+                    sublabel: "Recommended · signals Halcyon immediately",
+                  },
+                  {
+                    value: "关闭软件",
+                    label: "Close BetterGI only",
+                    sublabel: "Leaves Genshin Impact running",
+                  },
+                  {
+                    value: "关闭游戏",
+                    label: "Close game only",
+                    sublabel: "Leaves BetterGI open",
+                  },
+                  {
+                    value: "无",
+                    label: "Do nothing",
+                    sublabel: "Leaves both open",
+                  },
+                  { value: "关机", label: "Shut down PC" },
+                  { value: "休眠", label: "Hibernate PC" },
+                  { value: "睡眠", label: "Sleep PC" },
+                ]}
+                onChange={(v) => patch({ one_dragon_completion_action: v })}
+              />
+            </SectionCard>
+
             <SectionCard title="Domains & resin" accent={meta.accent}>
               <DomainRow
                 title="Target domain"

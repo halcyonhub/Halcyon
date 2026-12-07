@@ -25,6 +25,7 @@ pub mod skport_nikke_profile;
 pub mod startup;
 pub mod ui_state;
 pub mod web_bridge;
+pub mod win32_native;
 pub mod wuwa_api;
 
 pub use events::{CoreEvent, EventSink};
@@ -122,6 +123,33 @@ fn set_window_size_preset(
     Ok(())
 }
 
+/// `halcyon-shot://localhost/thumb?path=<url-encoded>[&v=<cache buster>]` — loaded by the
+/// Windows webview as `http://halcyon-shot.localhost/thumb?path=...`. Same renderer, path
+/// confinement and status codes as the bridge's `GET /api/screenshot-thumb`.
+fn screenshot_protocol_response(path: &str, query: Option<&str>) -> tauri::http::Response<Vec<u8>> {
+    let (status, mime, body) = if path.trim_end_matches('/') == "/thumb" {
+        web_bridge::screenshot_thumb_reply(query)
+    } else {
+        (
+            404,
+            "application/json; charset=utf-8",
+            br#"{"ok":false,"error":"Unknown halcyon-shot resource"}"#.to_vec(),
+        )
+    };
+    let cache_control = if status == 200 { web_bridge::THUMB_CACHE_CONTROL } else { "no-store" };
+    tauri::http::Response::builder()
+        .status(status)
+        .header(tauri::http::header::CONTENT_TYPE, mime)
+        .header(tauri::http::header::CACHE_CONTROL, cache_control)
+        .header("X-Content-Type-Options", "nosniff")
+        .body(body)
+        .unwrap_or_else(|_| {
+            let mut resp = tauri::http::Response::new(Vec::new());
+            *resp.status_mut() = tauri::http::StatusCode::INTERNAL_SERVER_ERROR;
+            resp
+        })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let cli = CliOptions::parse_env();
@@ -160,6 +188,13 @@ pub fn run() {
         installer::wait_for_pid_exit(wait_pid, 5_000);
     }
 
+    // Auto-elevate when launched as the setup executable (e.g. Halcyon_*_x64-setup.exe)
+    // before initializing WebView2 or single-instance locks, while keeping installed
+    // Halcyon.exe launches standard (asInvoker) unless the user opts in.
+    if installer::maybe_elevate_setup_launch(&cli) {
+        return;
+    }
+
     let core = CoreServices::init();
 
     if cli.mode == StartupMode::HeadlessBridge {
@@ -171,6 +206,14 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .register_asynchronous_uri_scheme_protocol("halcyon-shot", |_ctx, request, responder| {
+            // Decode/resize on the blocking pool, never on the webview's protocol thread.
+            let path = request.uri().path().to_string();
+            let query = request.uri().query().map(str::to_string);
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(screenshot_protocol_response(&path, query.as_deref()));
+            });
+        })
         .manage(core.clone())
         .manage(cli)
         .manage(WindowBehaviorState::default())
@@ -524,6 +567,7 @@ pub fn run() {
             pause_bot_download,
             resume_bot_download,
             cancel_bot_download,
+            bootstrap_app_state,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -534,4 +578,34 @@ pub fn run() {
                 let _ = core.ui_state.flush();
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::screenshot_protocol_response;
+
+    fn header<'a>(resp: &'a tauri::http::Response<Vec<u8>>, name: &str) -> &'a str {
+        resp.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("")
+    }
+
+    #[test]
+    fn halcyon_shot_protocol_maps_thumb_errors_to_statuses_and_headers() {
+        let cases: [(&str, Option<&str>, u16); 6] = [
+            ("/thumb", None, 400),
+            ("/thumb", Some("v=3"), 400),
+            ("/thumb", Some("path=%E0%A4"), 400),
+            ("/thumb", Some("path=..%5C..%5CWindows%5Cwin.ini&v=1"), 403),
+            ("/thumb/", Some("path=C%3A%5CWindows%5Cwin.ini"), 403),
+            ("/full", Some("path=x.png"), 404),
+        ];
+        for (path, query, status) in cases {
+            let resp = screenshot_protocol_response(path, query);
+            assert_eq!(resp.status().as_u16(), status, "{path}?{query:?}");
+            assert_eq!(header(&resp, "cache-control"), "no-store", "errors are never cached");
+            assert_eq!(header(&resp, "x-content-type-options"), "nosniff");
+            assert!(header(&resp, "content-type").starts_with("application/json"));
+            let body: serde_json::Value = serde_json::from_slice(resp.body()).unwrap();
+            assert_eq!(body["ok"], false);
+        }
+    }
 }

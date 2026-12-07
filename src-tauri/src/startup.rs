@@ -46,6 +46,7 @@ pub struct CliOptions {
     pub wait_pid: Option<u32>,
     pub post_install_wait_pid: Option<u32>,
     pub update_game: Option<String>,
+    pub no_auto_elevate: bool,
 }
 
 impl CliOptions {
@@ -70,6 +71,7 @@ impl CliOptions {
         let mut wait_pid: Option<u32> = None;
         let mut post_install_wait_pid: Option<u32> = None;
         let mut update_game: Option<String> = None;
+        let mut no_auto_elevate = false;
 
         let mut i = 0;
         while i < items.len() {
@@ -78,6 +80,8 @@ impl CliOptions {
                 headless_bridge = true;
             } else if a == "--install" || a == "--setup" {
                 force_install_ui = true;
+            } else if a == "--no-auto-elevate" {
+                no_auto_elevate = true;
             } else if a == "--uninstall" {
                 uninstall = true;
             } else if a == "--quiet" || a == "/S" || a == "/s" {
@@ -168,6 +172,7 @@ impl CliOptions {
             wait_pid,
             post_install_wait_pid,
             update_game,
+            no_auto_elevate,
         }
     }
 

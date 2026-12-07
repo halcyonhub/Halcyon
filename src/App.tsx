@@ -78,6 +78,33 @@ import { TooltipLayer } from "./components/TooltipLayer";
 import { runTrackedActivity } from "./lib/activityToast";
 import { halcyonToast, installSonnerBridge } from "./lib/halcyonToast";
 import { useBackgroundDownloads } from "./lib/backgroundDownloads";
+import {
+  clearAppNotifications,
+  closeNotificationTray,
+  dismissAppNotification,
+  getPeekingScreen,
+  getShortcutsModalOpen,
+  pushAppNotification,
+  setCommandPaletteOpen,
+  setLightboxState,
+  setLiveRunDrawerOpen,
+  setLogModalState,
+  setPeekingScreenState,
+  setPowerCountdownState,
+  setShortcutsModalOpen,
+  toggleCommandPalette,
+  toggleNotificationTray,
+  useCommandPaletteOpen,
+  useLightboxState,
+  useLiveRunDrawerOpen,
+  useLogModalState,
+  useNotificationTrayOpen,
+  useNotificationTrayState,
+  usePeekingScreen,
+  usePowerCountdownState,
+  useShortcutsModalOpen,
+  useUnreadNotificationCount,
+} from "./lib/appStores";
 import type { OnboardingCompletePayload } from "./components/Onboarding";
 
 const SIDEBAR_PILL_SPRING = {
@@ -187,14 +214,216 @@ const GameHoverCard = lazy(() =>
 );
 
 /**
- * Isolated Titlebar leaf that subscribes to live background download progress
- * so high-frequency download ticks never re-render the root <App /> tree.
+ * Isolated Titlebar leaf that subscribes to high-churn external stores
+ * (downloads, notifications badge/open, screen peek) so updates never
+ * re-render the root <App /> tree.
  */
 const AppTitlebar = memo(function AppTitlebar(
-  props: Omit<ComponentProps<typeof Titlebar>, "activeDownloadCount">
+  props: Omit<
+    ComponentProps<typeof Titlebar>,
+    "activeDownloadCount" | "unreadNotifications" | "notificationsOpen" | "peekingScreen"
+  >
 ) {
   const { activeCount } = useBackgroundDownloads();
-  return <Titlebar {...props} activeDownloadCount={activeCount} />;
+  const unreadNotifications = useUnreadNotificationCount();
+  const notificationsOpen = useNotificationTrayOpen();
+  const peekingScreen = usePeekingScreen();
+  return (
+    <Titlebar
+      {...props}
+      activeDownloadCount={activeCount}
+      unreadNotifications={unreadNotifications}
+      notificationsOpen={notificationsOpen}
+      peekingScreen={peekingScreen}
+    />
+  );
+});
+
+const AppCommandPaletteHost = memo(function AppCommandPaletteHost({
+  onboarded,
+  enabledGames,
+  routines,
+  activeRunGame,
+  onNavigate,
+  onRun,
+  onRunRoutine,
+  onStop,
+  onCleanup,
+  onOpenFolder,
+  onReplayOnboarding,
+}: {
+  onboarded: boolean;
+  enabledGames: GameId[];
+  routines: RoutineDocument[];
+  activeRunGame: string | null;
+  onNavigate: (page: CommandPage) => void;
+  onRun: (target: "All" | GameId) => void;
+  onRunRoutine: (routineId: string) => void;
+  onStop: () => void;
+  onCleanup: () => void;
+  onOpenFolder: () => void;
+  onReplayOnboarding: () => void;
+}) {
+  const open = useCommandPaletteOpen();
+  if (!onboarded || !open) return null;
+  return (
+    <Suspense fallback={null}>
+      <CommandPalette
+        open={open}
+        onOpenChange={setCommandPaletteOpen}
+        enabledGames={enabledGames}
+        routines={routines}
+        activeRunGame={activeRunGame}
+        onNavigate={onNavigate}
+        onRun={onRun}
+        onRunRoutine={onRunRoutine}
+        onStop={onStop}
+        onCleanup={onCleanup}
+        onOpenFolder={onOpenFolder}
+        onReplayOnboarding={onReplayOnboarding}
+      />
+    </Suspense>
+  );
+});
+
+const AppLogViewerHost = memo(function AppLogViewerHost() {
+  const logModal = useLogModalState();
+  const handleClose = useCallback(() => setLogModalState(null), []);
+  if (!logModal) return null;
+  return (
+    <Suspense fallback={null}>
+      <LogViewerModal
+        title={logModal.title}
+        path={logModal.path}
+        content={logModal.content}
+        loading={logModal.loading}
+        onClose={handleClose}
+      />
+    </Suspense>
+  );
+});
+
+const AppLiveRunDrawerHost = memo(function AppLiveRunDrawerHost({
+  activeRunGame,
+  activeRoutine,
+  onPeekScreen,
+  onStop,
+}: {
+  activeRunGame: string | null;
+  activeRoutine: RoutineDocument | null;
+  onPeekScreen: () => void;
+  onStop: () => void;
+}) {
+  const open = useLiveRunDrawerOpen();
+  const peekingScreen = usePeekingScreen();
+  const handleClose = useCallback(() => setLiveRunDrawerOpen(false), []);
+  if (!open) return null;
+  return (
+    <Suspense fallback={null}>
+      <LiveRunDrawer
+        open={open}
+        activeRunGame={activeRunGame}
+        activeRoutine={activeRoutine}
+        peekingScreen={peekingScreen}
+        onPeekScreen={onPeekScreen}
+        onStop={onStop}
+        onClose={handleClose}
+      />
+    </Suspense>
+  );
+});
+
+const AppNotificationTrayHost = memo(function AppNotificationTrayHost({
+  onNavigateToGame,
+  onNavigateToUpdates,
+}: {
+  onNavigateToGame: (page: CommandPage) => void;
+  onNavigateToUpdates: () => void;
+}) {
+  const { items, open, everOpened } = useNotificationTrayState();
+  if (!everOpened && !open) return null;
+  return (
+    <Suspense fallback={null}>
+      <NotificationTray
+        open={open}
+        notifications={items}
+        onClose={closeNotificationTray}
+        onClearAll={clearAppNotifications}
+        onDismissOne={dismissAppNotification}
+        onNavigateToGame={onNavigateToGame}
+        onNavigateToUpdates={onNavigateToUpdates}
+      />
+    </Suspense>
+  );
+});
+
+const AppShortcutsModalHost = memo(function AppShortcutsModalHost({
+  shortcuts,
+  onChangeShortcut,
+  onResetDefaults,
+}: {
+  shortcuts: ShortcutMap;
+  onChangeShortcut: (id: ShortcutId, binding: ShortcutBinding) => void;
+  onResetDefaults: () => void;
+}) {
+  const open = useShortcutsModalOpen();
+  const handleClose = useCallback(() => setShortcutsModalOpen(false), []);
+  if (!open) return null;
+  return (
+    <Suspense fallback={null}>
+      <ShortcutsModal
+        open={open}
+        shortcuts={shortcuts}
+        onChangeShortcut={onChangeShortcut}
+        onResetDefaults={onResetDefaults}
+        onClose={handleClose}
+      />
+    </Suspense>
+  );
+});
+
+const AppPowerCountdownHost = memo(function AppPowerCountdownHost() {
+  const powerCountdown = usePowerCountdownState();
+  const handleDismiss = useCallback(() => setPowerCountdownState(null), []);
+  if (!powerCountdown?.active) return null;
+  return (
+    <Suspense fallback={null}>
+      <PowerCountdownModal event={powerCountdown} onDismiss={handleDismiss} />
+    </Suspense>
+  );
+});
+
+const AppLightboxHost = memo(function AppLightboxHost() {
+  const lightbox = useLightboxState();
+  const handleClose = useCallback(() => setLightboxState(null), []);
+  const handleRefreshLive = useCallback(async () => {
+    try {
+      return await captureDesktopScreenBase64();
+    } catch (err) {
+      halcyonToast.error("Could not refresh PC screen", {
+        category: "Screen Peek",
+        description:
+          typeof err === "string"
+            ? err
+            : "Live screen capture failed on this display session.",
+      });
+      return null;
+    }
+  }, []);
+  if (!lightbox) return null;
+  return (
+    <Suspense fallback={null}>
+      <ImageLightbox
+        src={lightbox.src}
+        label={lightbox.label}
+        filePath={lightbox.filePath}
+        items={lightbox.items}
+        initialIndex={lightbox.initialIndex}
+        onRefreshLive={lightbox.isLiveScreen ? handleRefreshLive : undefined}
+        onClose={handleClose}
+      />
+    </Suspense>
+  );
 });
 
 type ViewLoadingVariant =
@@ -567,6 +796,7 @@ function ViewLoadingFallback({
   );
 }
 import {
+  bootstrapAppState,
   captureDesktopScreenBase64,
   checkBotUpdates,
   checkHalcyonUpdate,
@@ -654,6 +884,7 @@ import {
   stopRoutine,
   syncPityFromWebcache,
   verifyArknightsEmailCode,
+  type AppBootstrapSnapshot,
   type ArknightsNotesResponse,
   type ArknightsStatus,
   type AutostartStatus,
@@ -676,7 +907,6 @@ import {
   type MorimensStatus,
   type NikkeNotesResponse,
   type NikkeStatus,
-  type PowerCountdownEvent,
   type RoutineDocument,
   type RunHistoryResponse,
   type RunRecord,
@@ -1881,9 +2111,6 @@ export default function App() {
     installSonnerBridge();
   }, []);
 
-  useEffect(() => {
-    refreshInstallStatus();
-  }, [refreshInstallStatus]);
   const [prefs, setPrefs] = useState<AppPreferences>(loadPrefs);
   const [dashboardArrive, setDashboardArrive] = useState(false);
   const [bootVeil, setBootVeil] = useState<"visible" | "fading" | "hidden">(() => {
@@ -2087,19 +2314,8 @@ export default function App() {
   routinesRef.current = routines;
   const [activeRoutineId, setActiveRoutineId] = useState<string | null>(null);
   const [activeRoutineGame, setActiveRoutineGame] = useState<GameId | null>(null);
-  const [powerCountdown, setPowerCountdown] =
-    useState<PowerCountdownEvent | null>(null);
 
-  const [notifications, setNotifications] = useState<AppNotification[]>([]);
-  const [notifOpen, setNotifOpen] = useState(false);
-  const [notifEverOpened, setNotifEverOpened] = useState(false);
-  useEffect(() => {
-    if (notifOpen && !notifEverOpened) {
-      setNotifEverOpened(true);
-    }
-  }, [notifOpen, notifEverOpened]);
   const [shortcuts, setShortcuts] = useState<ShortcutMap>(loadShortcuts);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const pushNotification = useCallback(
     (
@@ -2116,7 +2332,7 @@ export default function App() {
         timestamp: new Date().toISOString(),
         read: false,
       };
-      setNotifications((prev) => [entry, ...prev].slice(0, 50));
+      pushAppNotification(entry);
 
       if (notifDeliveryRef.current === "toast" || forceToast) {
         const opts = detail ? { description: detail } : undefined;
@@ -2197,7 +2413,6 @@ export default function App() {
     });
   }, []);
 
-  const [cmdOpen, setCmdOpen] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
 
   const [scan, setScan] = useState<EnvironmentScan | null>(null);
@@ -2215,8 +2430,6 @@ export default function App() {
   const [hoyolabCheckin, setHoyolabCheckin] = useState<HoyolabCheckinStatus | null>(null);
   const [claimingCheckinGame, setClaimingCheckinGame] = useState<string | null>(null);
   const [hoyolabSyncing, setHoyolabSyncing] = useState(false);
-  const [peekingScreen, setPeekingScreen] = useState(false);
-  const [liveRunDrawerOpen, setLiveRunDrawerOpen] = useState(false);
   const [halcyonUpdate, setHalcyonUpdate] = useState<HalcyonUpdateInfo | null>(null);
   const [pitySummary, setPitySummary] = useState<GamePitySummary[]>([]);
   const [syncingPityGame, setSyncingPityGame] = useState<string | null>(null);
@@ -2308,21 +2521,6 @@ export default function App() {
   const lastSavedUiStateRef = useRef<string | null>(null);
   const [updates, setUpdates] = useState<BotUpdateInfo[] | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
-
-  const [lightbox, setLightbox] = useState<{
-    src: string;
-    label: string;
-    filePath?: string | null;
-    items?: LightboxItem[];
-    initialIndex?: number;
-    isLiveScreen?: boolean;
-  } | null>(null);
-  const [logModal, setLogModal] = useState<{
-    title: string;
-    path: string;
-    content: string;
-    loading: boolean;
-  } | null>(null);
 
   useEffect(() => {
     document.documentElement.dataset.theme = "dark";
@@ -2815,7 +3013,7 @@ export default function App() {
   const refreshEndgameSummary = useCallback(async () => {
     setEndgameSyncing(true);
     try {
-      const eg = await fetchHoyolabEndgame();
+      const eg = await fetchHoyolabEndgame(true);
       setEndgameSummary(eg);
     } catch {
       // ignore endgame fetch errors
@@ -2838,9 +3036,9 @@ export default function App() {
     setHoyolabSyncing(true);
     try {
       const [res, ci, eg] = await Promise.all([
-        fetchHoyolabNotes(),
+        fetchHoyolabNotes(!silent),
         getHoyolabCheckinStatus().catch(() => null),
-        fetchHoyolabEndgame().catch(() => null),
+        fetchHoyolabEndgame(!silent).catch(() => null),
       ]);
       if (!profileSyncMountedRef.current || reqId !== hoyolabSyncReqIdRef.current) return;
       setHoyolabNotes(res);
@@ -2952,7 +3150,7 @@ export default function App() {
     setMorimensSyncing(true);
     try {
       const [res, latestStatus] = await Promise.all([
-        fetchMorimensProfile(),
+        fetchMorimensProfile(!silent),
         getMorimensStatus().catch(() => null),
       ]);
       if (!profileSyncMountedRef.current || reqId !== morimensSyncReqIdRef.current) return;
@@ -3220,11 +3418,9 @@ export default function App() {
   }, []);
 
   // Cross-device UI state sync (Desktop <-> Phone over Tailscale via %APPDATA%\Halcyon\ui_state.json)
-  useEffect(() => {
-    let active = true;
-    getUiState()
-      .then((saved) => {
-        if (!active) return;
+  // Hydrated from the single-round-trip bootstrap snapshot (with getUiState fallback).
+  const hydrateUiStateFromSaved = useCallback(
+    (saved: Record<string, unknown> | null | undefined) => {
         const mutated = userMutatedUiStateRef.current;
         const current = latestUiStateRef.current;
         let hydratedWidgets = current.overviewWidgets;
@@ -3474,47 +3670,45 @@ export default function App() {
         if (mutated.size > 0) {
           saveUiState(finalPayload).catch(() => {});
         }
-      })
-      .catch(() => {
-        if (!active) return;
-        uiStateHydratedRef.current = true;
-        if (userMutatedUiStateRef.current.size > 0) {
-          const current = latestUiStateRef.current;
-          const payload = {
-            widgets: current.overviewWidgets,
-            enabledGames: current.enabledGames,
-            theme: "dark",
-            prefs: current.prefs,
-            collapsedGroups: current.collapsedGroups,
-            shortcuts: current.shortcuts,
-            serverRegion: current.serverRegion,
-            quickNotes: serializeQuickNotesForSync(current.quickNotes),
-          };
-          lastSavedUiStateRef.current = JSON.stringify(payload);
-          saveUiState(payload).catch(() => {});
-        }
-      });
-    return () => {
-      active = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    },
+    []
+  );
+
+  const finalizeUiStateOnError = useCallback(() => {
+    uiStateHydratedRef.current = true;
+    if (userMutatedUiStateRef.current.size > 0) {
+      const current = latestUiStateRef.current;
+      const payload = {
+        widgets: current.overviewWidgets,
+        enabledGames: current.enabledGames,
+        theme: "dark",
+        prefs: current.prefs,
+        collapsedGroups: current.collapsedGroups,
+        shortcuts: current.shortcuts,
+        serverRegion: current.serverRegion,
+        quickNotes: serializeQuickNotesForSync(current.quickNotes),
+      };
+      lastSavedUiStateRef.current = JSON.stringify(payload);
+      saveUiState(payload).catch(() => {});
+    }
   }, []);
 
   useEffect(() => {
     if (!uiStateHydratedRef.current) return;
-    const payload = {
-      widgets: overviewWidgets,
-      enabledGames,
-      theme: "dark",
-      prefs,
-      collapsedGroups,
-      shortcuts,
-      serverRegion,
-      quickNotes: serializeQuickNotesForSync(quickNotes),
-    };
-    const serialized = JSON.stringify(payload);
-    if (serialized === lastSavedUiStateRef.current) return;
     const timer = window.setTimeout(() => {
+      const current = latestUiStateRef.current;
+      const payload = {
+        widgets: current.overviewWidgets,
+        enabledGames: current.enabledGames,
+        theme: "dark",
+        prefs: current.prefs,
+        collapsedGroups: current.collapsedGroups,
+        shortcuts: current.shortcuts,
+        serverRegion: current.serverRegion,
+        quickNotes: serializeQuickNotesForSync(current.quickNotes),
+      };
+      const serialized = JSON.stringify(payload);
+      if (serialized === lastSavedUiStateRef.current) return;
       lastSavedUiStateRef.current = serialized;
       saveUiState(payload).catch(() => {});
     }, 600);
@@ -3529,7 +3723,15 @@ export default function App() {
     quickNotes,
   ]);
 
-  const refreshData = useCallback(async () => {
+  const initialBootstrapPromiseRef = useRef<Promise<AppBootstrapSnapshot | null> | null>(null);
+  const getInitialBootstrap = useCallback(() => {
+    if (!initialBootstrapPromiseRef.current) {
+      initialBootstrapPromiseRef.current = bootstrapAppState().catch(() => null);
+    }
+    return initialBootstrapPromiseRef.current;
+  }, []);
+
+  const refreshData = useCallback(async (bootstrap?: AppBootstrapSnapshot | null) => {
     try {
       const [
         env,
@@ -3548,11 +3750,17 @@ export default function App() {
         routineList,
         activeRout,
       ] = await Promise.all([
-        scanEnvironment(),
-        getRunHistory(),
+        bootstrap?.environment != null
+          ? Promise.resolve(bootstrap.environment)
+          : scanEnvironment(),
+        bootstrap?.run_history != null
+          ? Promise.resolve(bootstrap.run_history)
+          : getRunHistory(),
         listScreenshots(),
         getSchedule(),
-        getRunnerStatus(),
+        bootstrap != null
+          ? Promise.resolve(bootstrap.active_run)
+          : getRunnerStatus(),
         getAutostartStatus(),
         getHoyolabStatus(),
         getEndfieldStatus(),
@@ -3583,9 +3791,13 @@ export default function App() {
       }
       setRoutines(routineList);
       setActiveRoutineId(activeRout?.routineId ?? null);
-      getPitySummary()
-        .then(setPitySummary)
-        .catch(() => {});
+      if (bootstrap?.pity_summary != null) {
+        setPitySummary(bootstrap.pity_summary);
+      } else {
+        getPitySummary()
+          .then(setPitySummary)
+          .catch(() => {});
+      }
       if (hoyoStatus.connected) {
         refreshHoyolabNotes(true);
       }
@@ -3918,6 +4130,7 @@ export default function App() {
     const claimed: string[] = [];
     const errors: string[] = [];
     try {
+      const tasks: Array<{ label: string; run: () => Promise<unknown> }> = [];
       const hoyoTargets: Array<{
         game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero";
         signed: boolean;
@@ -3942,24 +4155,41 @@ export default function App() {
 
       for (const t of hoyoTargets) {
         if (!t.present || t.signed) continue;
-        try {
-          await claimHoyolabCheckin(t.game);
-          claimed.push(GAMES[t.game].shortName);
-        } catch (err) {
-          errors.push(
-            `${GAMES[t.game].shortName}: ${typeof err === "string" ? err : "failed"}`
-          );
-        }
+        tasks.push({
+          label: GAMES[t.game].shortName,
+          run: () => claimHoyolabCheckin(t.game),
+        });
       }
 
-      if (endfieldNotes?.connected && endfieldNotes.note && !endfieldNotes.note.attendance_done) {
-        try {
-          await claimEndfieldAttendance();
-          claimed.push("Endfield");
-        } catch (err) {
-          errors.push(`Endfield: ${typeof err === "string" ? err : "failed"}`);
-        }
+      if (
+        endfieldNotes?.connected &&
+        endfieldNotes.note &&
+        !endfieldNotes.note.attendance_done
+      ) {
+        tasks.push({
+          label: "Endfield",
+          run: () => claimEndfieldAttendance(),
+        });
       }
+
+      const settled = await Promise.allSettled(tasks.map((task) => task.run()));
+      settled.forEach((result, idx) => {
+        const label = tasks[idx].label;
+        if (result.status === "fulfilled") {
+          claimed.push(label);
+        } else {
+          const err = result.reason;
+          errors.push(
+            `${label}: ${
+              err instanceof Error
+                ? err.message
+                : typeof err === "string"
+                ? err
+                : "failed"
+            }`
+          );
+        }
+      });
 
       if (claimed.length > 0) {
         halcyonToast.success("Claimed daily web check-ins", {
@@ -4019,30 +4249,33 @@ export default function App() {
     autoClaimingRef.current = true;
     localStorage.setItem("halcyon.autocheckin.date", todayKey);
     (async () => {
-      const done: string[] = [];
-      for (const g of pendingHoyo) {
-        try {
-          await claimHoyolabCheckin(g);
-          done.push(GAMES[g].shortName);
-        } catch {
-          // ignore silent background failure
-        }
-      }
+      const tasks: Array<{ label: string; run: () => Promise<unknown> }> =
+        pendingHoyo.map((g) => ({
+          label: GAMES[g].shortName,
+          run: () => claimHoyolabCheckin(g),
+        }));
       if (pendingEndfield) {
-        try {
-          await claimEndfieldAttendance();
-          done.push("Endfield");
-        } catch {
-          // ignore
-        }
+        tasks.push({
+          label: "Endfield",
+          run: () => claimEndfieldAttendance(),
+        });
       }
+      const settled = await Promise.allSettled(tasks.map((task) => task.run()));
+      const done: string[] = [];
+      settled.forEach((result, idx) => {
+        if (result.status === "fulfilled") {
+          done.push(tasks[idx].label);
+        }
+      });
       if (done.length > 0) {
         pushNotification(
           `Auto-claimed daily check-ins (${done.join(", ")})`,
           "success"
         );
-        if (pendingHoyo.length > 0) await refreshHoyolabCheckin();
-        if (pendingEndfield) refreshEndfieldNotes(true);
+        await Promise.all([
+          pendingHoyo.length > 0 ? refreshHoyolabCheckin() : Promise.resolve(),
+          pendingEndfield ? refreshEndfieldNotes(true) : Promise.resolve(),
+        ]);
       }
       autoClaimingRef.current = false;
     })();
@@ -4058,22 +4291,75 @@ export default function App() {
   // Keep WebhookConfig cached so stamina/endgame watchers respect cooldown, batching & muted games
   const [webhookCfg, setWebhookCfg] = useState<WebhookConfig | null>(null);
   useEffect(() => {
-    let active = true;
-    getWebhookConfig()
-      .then((c) => {
-        if (active) setWebhookCfg(c);
-      })
-      .catch(() => {});
     const onUpdated = (ev: Event) => {
       const detail = (ev as CustomEvent<WebhookConfig>).detail;
       if (detail) setWebhookCfg(detail);
     };
     window.addEventListener("halcyon:webhook-config-updated", onUpdated);
     return () => {
-      active = false;
       window.removeEventListener("halcyon:webhook-config-updated", onUpdated);
     };
   }, []);
+
+  // Single-round-trip cold-boot hydration (falls back cleanly to individual IPCs on failure)
+  useEffect(() => {
+    let active = true;
+    getInitialBootstrap().then((snap) => {
+      if (!active) return;
+      if (snap) {
+        setInstallStatus(snap.install_status);
+        if (
+          snap.install_status.is_installer_launch ||
+          snap.install_status.is_uninstall_launch
+        ) {
+          setBootVeil("hidden");
+        }
+        hydrateUiStateFromSaved(snap.ui_state);
+        setWebhookCfg(snap.webhook_config);
+        applyRuntimeSnapshot(snap.runtime_status.games);
+        if (snap.environment) {
+          setScan(snap.environment);
+        }
+        if (snap.run_history) {
+          setHistory(snap.run_history);
+        }
+        setActiveRunGame(snap.active_run?.game ?? null);
+        if (snap.pity_summary) {
+          setPitySummary(snap.pity_summary);
+        }
+        return;
+      }
+
+      // Graceful fallback if bootstrap_app_state is unavailable
+      refreshInstallStatus();
+      getUiState()
+        .then((saved) => {
+          if (active) hydrateUiStateFromSaved(saved);
+        })
+        .catch(() => {
+          if (active) finalizeUiStateOnError();
+        });
+      getWebhookConfig()
+        .then((c) => {
+          if (active) setWebhookCfg(c);
+        })
+        .catch(() => {});
+      getGameRuntimeStatus()
+        .then((rt) => {
+          if (active) applyRuntimeSnapshot(rt.games);
+        })
+        .catch(() => {});
+    });
+    return () => {
+      active = false;
+    };
+  }, [
+    getInitialBootstrap,
+    hydrateUiStateFromSaved,
+    finalizeUiStateOnError,
+    applyRuntimeSnapshot,
+    refreshInstallStatus,
+  ]);
 
   // Stamina / Sanity Overcap Alert watcher (persisted cooldown + optional digest bundling)
   useEffect(() => {
@@ -4389,8 +4675,8 @@ export default function App() {
   ]);
 
   const handlePeekScreen = useCallback(async () => {
-    if (peekingScreen) return;
-    setPeekingScreen(true);
+    if (getPeekingScreen()) return;
+    setPeekingScreenState(true);
     try {
       const src = await captureDesktopScreenBase64();
       const nowLabel = new Date().toLocaleTimeString([], {
@@ -4398,7 +4684,7 @@ export default function App() {
         minute: "2-digit",
         second: "2-digit",
       });
-      setLightbox({
+      setLightboxState({
         src,
         label: "Live PC Screen",
         items: [{ src, label: "Live PC Screen", timestamp: `Captured ${nowLabel}` }],
@@ -4414,9 +4700,9 @@ export default function App() {
             : "Desktop capture failed on this display session.",
       });
     } finally {
-      setPeekingScreen(false);
+      setPeekingScreenState(false);
     }
-  }, [peekingScreen]);
+  }, []);
 
   const handleConnectNikke = async (cookie: string) => {
     try {
@@ -4603,6 +4889,7 @@ export default function App() {
   };
 
   // Live game process watcher & playtime sync (push-first on desktop; visibility-aware resync)
+  // Initial snapshot is hydrated via bootstrapAppState() above.
   useEffect(() => {
     let mounted = true;
     let unlisten: (() => void) | null = null;
@@ -4611,10 +4898,6 @@ export default function App() {
       if (!mounted) return;
       applyRuntimeSnapshot(games);
     };
-
-    getGameRuntimeStatus()
-      .then((snap) => safeApply(snap.games))
-      .catch(() => {});
 
     onGameRuntime((snap) => safeApply(snap.games))
       .then((fn) => {
@@ -4714,17 +4997,29 @@ export default function App() {
   // Skip startup refreshData while Onboarding is mounted (Onboarding performs its own initial scan).
   // After finishing Onboarding, defer the full background refresh until the dashboardArrive entrance settles (~1080ms)
   // so 15+ IPC calls & cascading React re-renders never stall the entrance animation.
+  const usedBootstrapForInitialRefreshRef = useRef(false);
   useEffect(() => {
     if (!onboarded) return;
     if (deferRefreshAfterOnboardingRef.current) {
       deferRefreshAfterOnboardingRef.current = false;
       const timer = window.setTimeout(() => {
-        refreshData();
+        void refreshData();
       }, 1080);
       return () => window.clearTimeout(timer);
     }
-    refreshData();
-  }, [onboarded, refreshData]);
+    if (!usedBootstrapForInitialRefreshRef.current) {
+      let cancelled = false;
+      getInitialBootstrap().then((snap) => {
+        if (cancelled) return;
+        usedBootstrapForInitialRefreshRef.current = true;
+        void refreshData(snap);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    void refreshData();
+  }, [onboarded, refreshData, getInitialBootstrap]);
 
   useEffect(() => {
     let active = true;
@@ -4822,7 +5117,7 @@ export default function App() {
 
     onPowerCountdown((ev) => {
       if (!active) return;
-      setPowerCountdown(ev.active ? ev : null);
+      setPowerCountdownState(ev.active ? ev : null);
     })
       .then((fn) => {
         if (active) unlistenPower = fn;
@@ -5012,7 +5307,7 @@ export default function App() {
     [effectiveVisualPrefs.enableAnimations, setPage, triggerDashboardArrive]
   );
 
-  // Cold-launch boot veil: dissolves smoothly once initial scan settles (min 420ms, max 950ms)
+  // Cold-launch boot veil: dissolves immediately once initial scan settles (safety max 950ms)
   useEffect(() => {
     if (bootVeil !== "visible") return;
     const dismiss = () => {
@@ -5026,12 +5321,11 @@ export default function App() {
         setBootVeil("hidden");
       }, 320);
     };
-    const elapsed = Date.now() - bootMountedAtRef.current;
     if (!initialLoading) {
-      const wait = Math.max(0, 420 - elapsed);
-      const t = window.setTimeout(dismiss, wait);
-      return () => window.clearTimeout(t);
+      dismiss();
+      return;
     }
+    const elapsed = Date.now() - bootMountedAtRef.current;
     const maxTimer = window.setTimeout(dismiss, Math.max(120, 950 - elapsed));
     return () => window.clearTimeout(maxTimer);
   }, [bootVeil, initialLoading, triggerDashboardArrive]);
@@ -5135,19 +5429,13 @@ export default function App() {
   }, [activeRoutineId, pushNotification]);
 
   const handleOpenNotifications = useCallback(() => {
-    setNotifOpen((prev) => {
-      const next = !prev;
-      if (next) {
-        setNotifications((list) => list.map((n) => ({ ...n, read: true })));
-      }
-      return next;
-    });
+    toggleNotificationTray();
   }, []);
 
   // Editable global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (shortcutsOpen) return;
+      if (getShortcutsModalOpen()) return;
       if (e.altKey && e.key === "F4" && isTauriEnv()) {
         e.preventDefault();
         void quitApp();
@@ -5176,10 +5464,10 @@ export default function App() {
 
       if (matchesShortcut(e, shortcuts.commandPalette)) {
         e.preventDefault();
-        setCmdOpen((o) => !o);
+        toggleCommandPalette();
       } else if (matchesShortcut(e, shortcuts.openShortcuts)) {
         e.preventDefault();
-        setShortcutsOpen(true);
+        setShortcutsModalOpen(true);
       } else if (matchesShortcut(e, shortcuts.toggleNotifications)) {
         e.preventDefault();
         handleOpenNotifications();
@@ -5216,7 +5504,6 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
-    shortcutsOpen,
     prefs.shortcutsEnabled,
     shortcuts,
     activeRunGame,
@@ -5269,12 +5556,12 @@ export default function App() {
       run.timestamp ? new Date(run.timestamp).toLocaleString() : "Recent run"
     }`;
     if (run.log_file) {
-      setLogModal({ title, path: run.log_file, content: "", loading: true });
+      setLogModalState({ title, path: run.log_file, content: "", loading: true });
       try {
         const res = await readRunLog(run.log_file);
-        setLogModal({ title, path: res.path, content: res.content, loading: false });
+        setLogModalState({ title, path: res.path, content: res.content, loading: false });
       } catch (err) {
-        setLogModal({
+        setLogModalState({
           title,
           path: run.log_file,
           content: typeof err === "string" ? err : JSON.stringify(run, null, 2),
@@ -5282,7 +5569,7 @@ export default function App() {
         });
       }
     } else {
-      setLogModal({
+      setLogModalState({
         title,
         path: "C:\\Automation\\logs",
         content: JSON.stringify(run, null, 2),
@@ -5294,12 +5581,12 @@ export default function App() {
   const handleViewBotLog = useCallback(async (gameId: GameId) => {
     const meta = GAMES[gameId];
     const title = `${meta.name} · ${meta.botName} log`;
-    setLogModal({ title, path: "Loading...", content: "", loading: true });
+    setLogModalState({ title, path: "Loading...", content: "", loading: true });
     try {
       const res = await readBotLog(gameId);
-      setLogModal({ title, path: res.path, content: res.content, loading: false });
+      setLogModalState({ title, path: res.path, content: res.content, loading: false });
     } catch (err) {
-      setLogModal({
+      setLogModalState({
         title,
         path: "Not found",
         content: typeof err === "string" ? err : "Could not read bot log file.",
@@ -5315,7 +5602,7 @@ export default function App() {
       filePath?: string | null,
       gallery?: { items: LightboxItem[]; initialIndex: number }
     ) => {
-      setLightbox({
+      setLightboxState({
         src,
         label,
         filePath,
@@ -5326,7 +5613,18 @@ export default function App() {
     []
   );
 
-  const handleOpenCommandPalette = useCallback(() => setCmdOpen(true), []);
+  const handlePreviewContextImage = useCallback(
+    (src: string, meta?: { alt?: string; path?: string | null }) => {
+      setLightboxState({
+        src,
+        label: meta?.alt || "Image",
+        filePath: meta?.path ?? null,
+      });
+    },
+    []
+  );
+
+  const handleOpenCommandPalette = useCallback(() => setCommandPaletteOpen(true), []);
   const handleOpenRoutines = useCallback(() => setPage("routines"), [setPage]);
   const handleOpenHistory = useCallback(() => setPage("history"), [setPage]);
   const handleOpenUpdates = useCallback(() => setPage("updates"), [setPage]);
@@ -5430,10 +5728,25 @@ export default function App() {
     [updates]
   );
 
-  const unreadNotifications = useMemo(
-    () => notifications.filter((n) => !n.read).length,
-    [notifications]
+  const runningGamesKey = useMemo(
+    () =>
+      Object.entries(gameRuntimeMap)
+        .filter(([, entry]) => Boolean(entry?.running))
+        .map(([id]) => id)
+        .sort()
+        .join(","),
+    [gameRuntimeMap]
   );
+
+  const runningGamesMap = useMemo(() => {
+    const map: Record<string, boolean> = {};
+    if (runningGamesKey) {
+      for (const id of runningGamesKey.split(",")) {
+        map[id] = true;
+      }
+    }
+    return map;
+  }, [runningGamesKey]);
 
   const handleClickBrand = useCallback(() => {
     if (onboarded) setPage("overview");
@@ -5444,14 +5757,7 @@ export default function App() {
     setLiveRunDrawerOpen(true);
   }, [onboarded]);
 
-  const handleOpenShortcuts = useCallback(() => setShortcutsOpen(true), []);
-  const handleCloseShortcuts = useCallback(() => setShortcutsOpen(false), []);
-  const handleCloseNotifications = useCallback(() => setNotifOpen(false), []);
-  const handleClearAllNotifications = useCallback(() => setNotifications([]), []);
-  const handleDismissNotification = useCallback((id: string) => {
-    setNotifications((prev) => prev.filter((n) => n.id !== id));
-  }, []);
-  const handleCloseLiveRunDrawer = useCallback(() => setLiveRunDrawerOpen(false), []);
+  const handleOpenShortcuts = useCallback(() => setShortcutsModalOpen(true), []);
   const handleToggleLowPerf = useCallback(() => {
     handleChangePrefs({ lowPerformanceMode: !prefs.lowPerformanceMode });
   }, [handleChangePrefs, prefs.lowPerformanceMode]);
@@ -5532,14 +5838,11 @@ export default function App() {
             sidebarOpen={sidebarOpen}
             canGoBack={canGoBack}
             canGoForward={canGoForward}
-            unreadNotifications={unreadNotifications}
-            notificationsOpen={notifOpen}
             onToggleNotifications={handleOpenNotifications}
             onToggleSidebar={handleToggleSidebar}
             onGoBack={handleGoBack}
             onGoForward={handleGoForward}
             onPeekScreen={undefined}
-            peekingScreen={peekingScreen}
             onClickBrand={NOOP}
             onClickActivePill={NOOP}
           />
@@ -5569,14 +5872,11 @@ export default function App() {
             sidebarOpen={sidebarOpen}
             canGoBack={canGoBack}
             canGoForward={canGoForward}
-            unreadNotifications={unreadNotifications}
-            notificationsOpen={notifOpen}
             onToggleNotifications={handleOpenNotifications}
             onToggleSidebar={handleToggleSidebar}
             onGoBack={handleGoBack}
             onGoForward={handleGoForward}
             onPeekScreen={onboarded ? handlePeekScreen : undefined}
-            peekingScreen={peekingScreen}
             onClickBrand={handleClickBrand}
             onClickActivePill={handleClickActivePill}
           />
@@ -5970,37 +6270,22 @@ export default function App() {
       )}
 
       {/* Ctrl+K Command Palette */}
-      {onboarded && cmdOpen && (
-        <Suspense fallback={null}>
-          <CommandPalette
-            open={cmdOpen}
-            onOpenChange={setCmdOpen}
-            enabledGames={enabledGames}
-            routines={routines}
-            activeRunGame={activeRunGame}
-            onNavigate={setPage}
-            onRun={handleRun}
-            onRunRoutine={handleRunRoutine}
-            onStop={handleStop}
-            onCleanup={handleCleanup}
-            onOpenFolder={handleOpenFolder}
-            onReplayOnboarding={handleReplayOnboarding}
-          />
-        </Suspense>
-      )}
+      <AppCommandPaletteHost
+        onboarded={onboarded}
+        enabledGames={enabledGames}
+        routines={routines}
+        activeRunGame={activeRunGame}
+        onNavigate={setPage}
+        onRun={handleRun}
+        onRunRoutine={handleRunRoutine}
+        onStop={handleStop}
+        onCleanup={handleCleanup}
+        onOpenFolder={handleOpenFolder}
+        onReplayOnboarding={handleReplayOnboarding}
+      />
 
       {/* Log Viewer Modal */}
-      {logModal && (
-        <Suspense fallback={null}>
-          <LogViewerModal
-            title={logModal.title}
-            path={logModal.path}
-            content={logModal.content}
-            loading={logModal.loading}
-            onClose={() => setLogModal(null)}
-          />
-        </Suspense>
-      )}
+      <AppLogViewerHost />
 
       {/* Global In-House Tooltip Layer */}
       <TooltipLayer />
@@ -6014,12 +6299,7 @@ export default function App() {
           sidebarOpen={sidebarOpen}
           lowPerfMode={prefs.lowPerformanceMode}
           currentGameId={page in GAMES ? (page as GameId) : null}
-          runningGames={Object.fromEntries(
-            Object.entries(gameRuntimeMap).map(([id, entry]) => [
-              id,
-              Boolean(entry?.running),
-            ])
-          )}
+          runningGames={runningGamesMap}
           onGoBack={handleGoBack}
           onGoForward={handleGoForward}
           onRefresh={handleRefreshDashboard}
@@ -6038,100 +6318,36 @@ export default function App() {
           onStopGame={handleStopGame}
           onRunGame={handleRun}
           onCheckGameUpdates={handleOpenUpdates}
-          onPreviewImage={(src, meta) =>
-            setLightbox({
-              src,
-              label: meta?.alt || "Image",
-              filePath: meta?.path ?? null,
-            })
-          }
+          onPreviewImage={handlePreviewContextImage}
         />
       )}
 
       {/* Live Run Console Slide-over Drawer (Titlebar running pill) */}
-      {liveRunDrawerOpen && (
-        <Suspense fallback={null}>
-          <LiveRunDrawer
-            open={liveRunDrawerOpen}
-            activeRunGame={activeRunGame}
-            activeRoutine={activeRoutineDoc}
-            peekingScreen={peekingScreen}
-            onPeekScreen={handlePeekScreen}
-            onStop={handleStop}
-            onClose={handleCloseLiveRunDrawer}
-          />
-        </Suspense>
-      )}
+      <AppLiveRunDrawerHost
+        activeRunGame={activeRunGame}
+        activeRoutine={activeRoutineDoc}
+        onPeekScreen={handlePeekScreen}
+        onStop={handleStop}
+      />
 
       {/* Slide-over Notification Tray (lazy-mounted on first open) */}
-      {(notifEverOpened || notifOpen) && (
-        <Suspense fallback={null}>
-          <NotificationTray
-            open={notifOpen}
-            notifications={notifications}
-            onClose={handleCloseNotifications}
-            onClearAll={handleClearAllNotifications}
-            onDismissOne={handleDismissNotification}
-            onNavigateToGame={setPage}
-            onNavigateToUpdates={handleOpenUpdates}
-          />
-        </Suspense>
-      )}
+      <AppNotificationTrayHost
+        onNavigateToGame={setPage}
+        onNavigateToUpdates={handleOpenUpdates}
+      />
 
       {/* Editable Keyboard Shortcuts Modal */}
-      {shortcutsOpen && (
-        <Suspense fallback={null}>
-          <ShortcutsModal
-            open={shortcutsOpen}
-            shortcuts={shortcuts}
-            onChangeShortcut={handleChangeShortcut}
-            onResetDefaults={handleResetShortcuts}
-            onClose={handleCloseShortcuts}
-          />
-        </Suspense>
-      )}
+      <AppShortcutsModalHost
+        shortcuts={shortcuts}
+        onChangeShortcut={handleChangeShortcut}
+        onResetDefaults={handleResetShortcuts}
+      />
 
       {/* 30-second Cancelable Power Countdown Modal (Sleep / Shutdown) */}
-      {powerCountdown?.active && (
-        <Suspense fallback={null}>
-          <PowerCountdownModal
-            event={powerCountdown}
-            onDismiss={() => setPowerCountdown(null)}
-          />
-        </Suspense>
-      )}
+      <AppPowerCountdownHost />
 
       {/* Screenshot Lightbox Modal */}
-      {lightbox && (
-        <Suspense fallback={null}>
-          <ImageLightbox
-            src={lightbox.src}
-            label={lightbox.label}
-            filePath={lightbox.filePath}
-            items={lightbox.items}
-            initialIndex={lightbox.initialIndex}
-            onRefreshLive={
-              lightbox.isLiveScreen
-                ? async () => {
-                    try {
-                      return await captureDesktopScreenBase64();
-                    } catch (err) {
-                      halcyonToast.error("Could not refresh PC screen", {
-                        category: "Screen Peek",
-                        description:
-                          typeof err === "string"
-                            ? err
-                            : "Live screen capture failed on this display session.",
-                      });
-                      return null;
-                    }
-                  }
-                : undefined
-            }
-            onClose={() => setLightbox(null)}
-          />
-        </Suspense>
-      )}
+      <AppLightboxHost />
 
       {/* Cold-launch boot veil (brief Halcyon orbital pulse dissolving into the dashboard) */}
       {bootVeil !== "hidden" && (

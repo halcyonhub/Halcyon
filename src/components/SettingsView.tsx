@@ -57,6 +57,7 @@ import {
   getAdminModeStatus,
   importHalcyonBackup,
   isTauriEnv,
+  listRoutines,
   migrateLegacyInstall,
   pickFolder,
   relaunchAsAdmin,
@@ -72,6 +73,7 @@ import {
   type InstallStatus,
   type MorimensStatus,
   type NikkeStatus,
+  type RoutineDocument,
   type ScheduleInfo,
   type WuwaProfile,
   type WuwaStatus,
@@ -159,6 +161,11 @@ const SCHEDULE_MODE_OPTIONS = [
   { id: "daily", label: "Every day" },
   { id: "logon", label: "At sign-in" },
   { id: "manual", label: "Manual only" },
+] as const;
+
+const SCHEDULE_TARGET_OPTIONS = [
+  { id: "sequence", label: "Games in sequence" },
+  { id: "routine", label: "Specific routine" },
 ] as const;
 /* ===========================
    SETTINGS VIEW
@@ -446,6 +453,11 @@ export function SettingsView({
     schedule?.mode ?? "daily"
   );
   const [time, setTime] = useState(schedule?.time ?? "04:00");
+  const [targetKind, setTargetKind] = useState<"sequence" | "routine">(
+    schedule?.target_kind ?? "sequence"
+  );
+  const [routineId, setRoutineId] = useState<string>(schedule?.routine_id ?? "");
+  const [routines, setRoutines] = useState<RoutineDocument[]>([]);
   const [saving, setSaving] = useState(false);
   const [savingAutostart, setSavingAutostart] = useState(false);
   const [adminModeStatus, setAdminModeStatus] = useState<AdminModeStatus | null>(null);
@@ -527,25 +539,53 @@ export function SettingsView({
   }, [activeCategory]);
 
   useEffect(() => {
+    let active = true;
+    listRoutines()
+      .then((list) => {
+        if (!active) return;
+        setRoutines(list);
+        setRoutineId((prev) => prev || list[0]?.id || "");
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (schedule) {
       setMode(schedule.mode);
       if (schedule.time) setTime(schedule.time);
+      setTargetKind(schedule.target_kind ?? "sequence");
+      if (schedule.routine_id) setRoutineId(schedule.routine_id);
     }
   }, [schedule]);
+
+  const selectedRoutine = routines.find((r) => r.id === routineId) ?? null;
+  const routineMissing = mode !== "manual" && targetKind === "routine" && !routineId;
 
   const handleSaveSchedule = async () => {
     setSaving(true);
     try {
-      const updated = await setSchedule(mode, time);
+      const updated = await setSchedule(
+        mode,
+        time,
+        targetKind,
+        targetKind === "routine" ? routineId || null : null
+      );
       onScheduleUpdated(updated);
+      const targetDesc =
+        targetKind === "routine"
+          ? `routine "${selectedRoutine?.name ?? routineId}"`
+          : "configured games in sequence";
       halcyonToast.success("Schedule updated", {
         category: "Schedule",
         description:
           mode === "manual"
             ? "Switched to manual runs — automatic daily trigger cleared."
             : mode === "logon"
-            ? "Dailies will run automatically when you sign in to Windows."
-            : `Dailies scheduled to run automatically every day at ${time}.`,
+            ? `Will run ${targetDesc} automatically when you sign in to Windows.`
+            : `Scheduled to run ${targetDesc} every day at ${time}.`,
       });
     } catch (err) {
       halcyonToast.error("Could not update schedule", {
@@ -867,7 +907,7 @@ export function SettingsView({
     "remote access tailscale phone mobile safari web bridge https url"
   );
   const showScheduleSection = matches(
-    "behavior daily schedule windows task scheduler halcyon time logon manual automation"
+    "behavior daily schedule windows task scheduler halcyon time logon manual automation routine sequence"
   );
   const showBehaviorSection =
     matchedBehaviorItems.length > 0 ||
@@ -1617,10 +1657,55 @@ export function SettingsView({
                     </div>
                   </div>
 
+                  <div className="collapsible-grid" data-open={mode !== "manual"}>
+                    <div>
+                      <div className="mt-3 rounded-lg bg-[var(--bg-sidebar)] p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[12.5px] text-[var(--text-secondary)]">
+                            What to run
+                          </span>
+                          <SegmentedControl
+                            size="sm"
+                            variant="subtle"
+                            value={targetKind}
+                            onChange={setTargetKind}
+                            options={SCHEDULE_TARGET_OPTIONS}
+                          />
+                        </div>
+                        {targetKind === "sequence" ? (
+                          <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+                            Runs each enabled game bot one by one in sequence using its saved default config.
+                          </p>
+                        ) : routines.length > 0 ? (
+                          <div className="mt-2.5 flex items-center justify-between gap-3">
+                            <span className="text-[12px] text-[var(--text-muted)]">
+                              Routine
+                            </span>
+                            <select
+                              value={routineId}
+                              onChange={(e) => setRoutineId(e.target.value)}
+                              className="max-w-[260px] flex-1 truncate rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none transition-colors duration-150 focus:border-[var(--border-strong)]"
+                            >
+                              {routines.map((r) => (
+                                <option key={r.id} value={r.id}>
+                                  {r.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : (
+                          <p className="mt-2 text-[11.5px] text-[var(--text-muted)]">
+                            No saved routines yet. Create one in the Routines tab first.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
                   <div className="mt-4 flex justify-end">
                     <button
                       type="button"
-                      disabled={saving}
+                      disabled={saving || routineMissing}
                       onClick={handleSaveSchedule}
                       className="btn-press btn-tactile inline-flex h-8 items-center rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
                     >

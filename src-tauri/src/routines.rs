@@ -668,7 +668,13 @@ struct ActiveOverrideBackup {
 
 fn backup_files_for_game(game: &str) -> Result<Vec<PathBuf>, String> {
     match game {
-        "GenshinImpact" => Ok(vec![bettergi_config_path()]),
+        "GenshinImpact" => {
+            let mut paths = vec![bettergi_config_path()];
+            if let Some(od_path) = crate::bot_config::bettergi_active_one_dragon_profile_path() {
+                paths.push(od_path);
+            }
+            Ok(paths)
+        }
         "StarRail" => Ok(vec![march7th_config_path()]),
         "ZenlessZoneZero" => {
             let cfg_dir = resolve_onedragon_config_dir();
@@ -878,6 +884,29 @@ fn mutate_bot_config_with_overrides(
                 .map_err(|e| format!("Failed to serialize BetterGI config: {e}"))?;
             crate::http_client::atomic_write(path, out.as_bytes())
                 .map_err(|e| format!("Failed to write BetterGI config: {e}"))?;
+
+            // Keep active One-Dragon profile's DomainName / PartyName aligned when overridden.
+            let domain_override = overrides.get("domain_name").and_then(|x| x.as_str());
+            let party_override = overrides.get("party_name").and_then(|x| x.as_str());
+            if domain_override.is_some() || party_override.is_some() {
+                if let Some(od_path) = crate::bot_config::bettergi_active_one_dragon_profile_path() {
+                    if let Ok(od_raw) = fs::read_to_string(&od_path) {
+                        if let Ok(mut od_val) =
+                            serde_json::from_str::<Value>(od_raw.trim_start_matches('\u{feff}'))
+                        {
+                            if let Some(val) = domain_override {
+                                j_set(&mut od_val, &["DomainName"], json!(val));
+                            }
+                            if let Some(val) = party_override {
+                                j_set(&mut od_val, &["PartyName"], json!(val));
+                            }
+                            if let Ok(od_out) = serde_json::to_string_pretty(&od_val) {
+                                let _ = crate::http_client::atomic_write(&od_path, od_out.as_bytes());
+                            }
+                        }
+                    }
+                }
+            }
             Ok(())
         }
         "StarRail" => {
@@ -1181,7 +1210,7 @@ fn weekday_num_to_ps(d: u64) -> Option<&'static str> {
 
 /// Routine IDs are machine-generated (`routine-<base36>`, seeded slugs). Only IDs from
 /// this alphabet are interpolated into scheduled-task scripts and command lines.
-fn is_schedulable_routine_id(id: &str) -> bool {
+pub(crate) fn is_schedulable_routine_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
@@ -1371,10 +1400,10 @@ fn current_local_weekday() -> u8 {
     crate::runner::current_local_weekday_win()
 }
 
+/// Whether the on-disk runner script has `-SkipCleanup` (mtime-cached in the runner, shared
+/// with the `-HideBotWindows` check, so routine steps don't re-read the script each time).
 fn runner_supports_skip_cleanup() -> bool {
-    fs::read_to_string(runner_script_path())
-        .map(|s| s.to_lowercase().contains("skipcleanup"))
-        .unwrap_or(false)
+    crate::runner::runner_supports_skip_cleanup()
 }
 
 fn emit_log(events: &EventSink, game: &str, line: impl Into<String>, stream: &str) {

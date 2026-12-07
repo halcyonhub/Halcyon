@@ -36,6 +36,7 @@ use crate::{
     },
     CoreServices,
 };
+use serde::Serialize;
 use serde_json::Value;
 use std::sync::Arc;
 use tauri::State;
@@ -176,10 +177,17 @@ pub async fn get_schedule() -> Result<ScheduleInfo, String> {
 }
 
 #[tauri::command]
-pub async fn set_schedule(mode: String, time: String) -> Result<ScheduleInfo, String> {
-    tauri::async_runtime::spawn_blocking(move || runner::set_schedule_sync(mode, time))
-        .await
-        .map_err(|e| format!("Task failed: {e}"))?
+pub async fn set_schedule(
+    mode: String,
+    time: String,
+    target_kind: Option<String>,
+    routine_id: Option<String>,
+) -> Result<ScheduleInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        runner::set_schedule_sync(mode, time, target_kind, routine_id)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -455,8 +463,10 @@ pub async fn disconnect_hoyolab() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn fetch_hoyolab_notes() -> Result<HoyolabNotesResponse, String> {
-    tauri::async_runtime::spawn_blocking(hoyolab::fetch_hoyolab_notes_sync)
+pub async fn fetch_hoyolab_notes(
+    force_refresh: Option<bool>,
+) -> Result<HoyolabNotesResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || hoyolab::fetch_hoyolab_notes_cached_sync(force_refresh))
         .await
         .map_err(|e| format!("Task failed: {e}"))
 }
@@ -476,8 +486,10 @@ pub async fn claim_hoyolab_checkin(game: String) -> Result<HoyolabCheckinResult,
 }
 
 #[tauri::command]
-pub async fn fetch_hoyolab_endgame() -> Result<EndgameSummaryResponse, String> {
-    tauri::async_runtime::spawn_blocking(hoyolab::fetch_hoyolab_endgame_sync)
+pub async fn fetch_hoyolab_endgame(
+    force_refresh: Option<bool>,
+) -> Result<EndgameSummaryResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || hoyolab::fetch_hoyolab_endgame_cached_sync(force_refresh))
         .await
         .map_err(|e| format!("Task failed: {e}"))
 }
@@ -971,10 +983,14 @@ pub async fn disconnect_morimens() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn fetch_morimens_profile() -> Result<MorimensNotesResponse, String> {
-    tauri::async_runtime::spawn_blocking(morimens_api::fetch_morimens_profile_sync)
-        .await
-        .map_err(|e| format!("Task failed: {e}"))
+pub async fn fetch_morimens_profile(
+    force_refresh: Option<bool>,
+) -> Result<MorimensNotesResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        morimens_api::fetch_morimens_profile_cached_sync(force_refresh)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))
 }
 
 /* ===========================
@@ -1478,4 +1494,115 @@ pub fn resume_bot_download(key: String) {
 #[tauri::command]
 pub fn cancel_bot_download(key: String) {
     crate::http_client::cancel_download(&key);
+}
+
+/* ===========================
+   SINGLE-TRIP BOOT SNAPSHOT
+=========================== */
+
+/// Everything the shell needs to paint its first frame, in one IPC round-trip.
+#[derive(Debug, Clone, Serialize)]
+pub struct AppBootstrapSnapshot {
+    pub install_status: crate::installer::InstallStatus,
+    pub ui_state: serde_json::Value,
+    pub environment: Option<EnvironmentScan>,
+    pub run_history: Option<RunHistoryResponse>,
+    pub active_run: Option<ActiveRun>,
+    pub webhook_config: WebhookConfig,
+    pub runtime_status: GameRuntimeSnapshot,
+    pub pity_summary: Option<Vec<GamePitySummary>>,
+}
+
+/// Run the independent boot lookups concurrently. The disk/process-bound ones run on scoped
+/// threads while the required fields are computed on this thread, so the slowest lookup —
+/// not their sum — bounds boot latency. An optional field is `None` only if its lookup
+/// panicked. `ui_state` is what `get_ui_state` returns (`null` on first run, before any
+/// `ui_state.json` exists), or `null` if the store cannot be read.
+pub fn bootstrap_app_state_sync(
+    core: &CoreServices,
+    cli: &crate::startup::CliOptions,
+) -> AppBootstrapSnapshot {
+    std::thread::scope(|s| {
+        let environment = s.spawn(runner::scan_environment_sync);
+        let run_history = s.spawn(runner::get_run_history_sync);
+        let pity_summary = s.spawn(pity_tracker::get_pity_summary_sync);
+        let webhook_config = s.spawn(discord_webhook::load_config_sync);
+
+        let install_status = crate::installer::get_install_status_sync(cli);
+        let ui_state = core.ui_state.get_json_value().unwrap_or(Value::Null);
+        let runtime_status = core.game_tracker.snapshot();
+        let active_run = runner::get_runner_status_sync(&core.runner);
+
+        AppBootstrapSnapshot {
+            install_status,
+            ui_state,
+            environment: environment.join().ok(),
+            run_history: run_history.join().ok(),
+            active_run,
+            webhook_config: webhook_config.join().unwrap_or_default(),
+            runtime_status,
+            pity_summary: pity_summary.join().ok(),
+        }
+    })
+}
+
+#[tauri::command]
+pub async fn bootstrap_app_state(
+    core: State<'_, CoreServices>,
+    cli: State<'_, crate::startup::CliOptions>,
+) -> Result<AppBootstrapSnapshot, String> {
+    let core = core.inner().clone();
+    let cli = cli.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || bootstrap_app_state_sync(&core, &cli))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bootstrap_snapshot_returns_every_field_under_its_contract_key() {
+        let dir = std::env::temp_dir().join(format!("halcyon_bootstrap_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // In-memory services and a throwaway ui-state file — never `CoreServices::init()`.
+        let core = CoreServices {
+            runner: Arc::new(crate::runner::RunnerState::default()),
+            routines: Arc::new(crate::routines::RoutineState::default()),
+            discord_rpc: Arc::new(crate::discord_rpc::DiscordRpcState::default()),
+            game_tracker: Arc::new(crate::game_tracker::GameTrackerState::default()),
+            events: crate::events::EventSink::new(),
+            ui_state: crate::ui_state::UiStateStore::open(dir.join("ui_state.json")),
+        };
+        let cli = crate::startup::CliOptions::parse_args(["halcyon.exe"]);
+
+        let snap = bootstrap_app_state_sync(&core, &cli);
+        assert!(snap.environment.is_some());
+        assert!(snap.run_history.is_some());
+        assert!(snap.pity_summary.is_some());
+        assert!(snap.active_run.is_none(), "no run is active in a fresh RunnerState");
+        // Same value `get_ui_state` returns (`null` on first run, before any ui_state.json).
+        assert_eq!(snap.ui_state, core.ui_state.get_json_value().unwrap());
+
+        let json = serde_json::to_value(&snap).unwrap();
+        let mut keys: Vec<&str> = json.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "active_run",
+                "environment",
+                "install_status",
+                "pity_summary",
+                "run_history",
+                "runtime_status",
+                "ui_state",
+                "webhook_config",
+            ]
+        );
+        drop(core);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

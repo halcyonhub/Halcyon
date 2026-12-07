@@ -891,8 +891,37 @@ pub fn download_to_file_with_progress_controlled<F>(
     url: &str,
     headers: &[(&str, &str)],
     dest: &Path,
+    timeout_secs: u64,
+    control: Option<&DownloadControl>,
+    on_progress: F,
+) -> Result<u64, String>
+where
+    F: FnMut(u64, Option<u64>, u64),
+{
+    download_to_file_with_progress_hinted(url, headers, dest, timeout_secs, control, None, on_progress)
+}
+
+/// Whether the blocking `HEAD` probe can be skipped for a download whose size the caller
+/// already knows. A positive hint below [`PARALLEL_RANGE_MIN_BYTES`] proves the probe could
+/// only answer "single stream", so it is a pure round-trip. Larger hints keep the probe: it
+/// is what confirms `Accept-Ranges`, identity encoding and the final redirect target for the
+/// multi-stream path, and a wrong hint must never size a ranged download.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn hint_skips_range_probe(size_hint: Option<u64>) -> bool {
+    size_hint.is_some_and(|n| n > 0 && n < PARALLEL_RANGE_MIN_BYTES)
+}
+
+/// [`download_to_file_with_progress_controlled`] with an optional expected size (e.g. a
+/// GitHub release asset's `size`). A small positive hint goes straight to `GET` without the
+/// `HEAD` probe; progress totals use the `GET` response's `Content-Length`, falling back to
+/// the hint when the server omits it.
+pub fn download_to_file_with_progress_hinted<F>(
+    url: &str,
+    headers: &[(&str, &str)],
+    dest: &Path,
     _timeout_secs: u64,
     control: Option<&DownloadControl>,
+    size_hint: Option<u64>,
     mut on_progress: F,
 ) -> Result<u64, String>
 where
@@ -901,9 +930,16 @@ where
     if let Some(ctl) = control {
         ctl.checkpoint()?;
     }
+    let size_hint = size_hint.filter(|&n| n > 0);
 
     #[cfg(windows)]
-    if let Some((resolved_url, total_bytes)) = probe_parallel_range(url, headers) {
+    let probe = if hint_skips_range_probe(size_hint) {
+        None
+    } else {
+        probe_parallel_range(url, headers)
+    };
+    #[cfg(windows)]
+    if let Some((resolved_url, total_bytes)) = probe {
         match download_parallel_ranges(
             &resolved_url,
             headers,
@@ -949,7 +985,8 @@ where
         .get("content-length")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok())
-        .filter(|&n| n > 0);
+        .filter(|&n| n > 0)
+        .or(size_hint);
 
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)
@@ -1091,6 +1128,163 @@ pub fn atomic_write(path: &Path, content: &[u8]) -> Result<(), String> {
 }
 
 /* ===========================
+   DISK SWR CACHE (non-secret API snapshots)
+=========================== */
+
+/// Stale-while-revalidate snapshots of fetched, **non-secret** API responses (profiles,
+/// notes, endgame summaries) so a cold start can paint the last known data before the
+/// network answers. One file per namespace under `%APPDATA%\Halcyon\cache\`, tagged with an
+/// opaque account key so a snapshot is only ever served back to the account it came from.
+/// Callers must never pass cookies, tokens or other credentials as `data`.
+pub mod swr_cache {
+    use serde::de::DeserializeOwned;
+    use serde::{Deserialize, Serialize};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    const ENVELOPE_V: u32 = 1;
+    /// Entries stamped further than this in the future (clock moved back) are ignored.
+    const MAX_CLOCK_SKEW_SECS: u64 = 300;
+
+    #[derive(Serialize, Deserialize)]
+    struct Envelope<T> {
+        v: u32,
+        key: String,
+        fetched_at: u64,
+        data: T,
+    }
+
+    /// A snapshot read back from disk.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Entry<T> {
+        pub data: T,
+        /// Unix seconds when the snapshot was written.
+        pub fetched_at: u64,
+        pub age_secs: u64,
+    }
+
+    /// `%APPDATA%\Halcyon\cache`.
+    pub fn default_dir() -> PathBuf {
+        let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
+        PathBuf::from(base).join("Halcyon").join("cache")
+    }
+
+    fn now_secs() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+
+    /// Opaque cache key for an account identity (MD5 hex of the parts), so the file names the
+    /// account without storing raw identifiers next to the data.
+    pub fn account_key(parts: &[&str]) -> String {
+        let mut ctx = md5::Context::new();
+        for (i, p) in parts.iter().enumerate() {
+            if i > 0 {
+                ctx.consume([0x1f_u8]);
+            }
+            ctx.consume(p.trim().as_bytes());
+        }
+        format!("{:x}", ctx.compute())
+    }
+
+    fn file_in(dir: &Path, name: &str) -> Option<PathBuf> {
+        let valid = !name.is_empty()
+            && name.len() <= 64
+            && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        valid.then(|| dir.join(format!("{name}.json")))
+    }
+
+    /// Read namespace `name` from `dir` if it was written for `key` and is at most
+    /// `max_age_secs` old (`None` = any age).
+    pub fn read_in<T: DeserializeOwned>(
+        dir: &Path,
+        name: &str,
+        key: &str,
+        max_age_secs: Option<u64>,
+    ) -> Option<Entry<T>> {
+        let raw = fs::read(file_in(dir, name)?).ok()?;
+        let env: Envelope<T> = serde_json::from_slice(&raw).ok()?;
+        if env.v != ENVELOPE_V || key.is_empty() || env.key != key {
+            return None;
+        }
+        let now = now_secs();
+        if env.fetched_at > now.saturating_add(MAX_CLOCK_SKEW_SECS) {
+            return None;
+        }
+        let age_secs = now.saturating_sub(env.fetched_at);
+        if max_age_secs.is_some_and(|max| age_secs > max) {
+            return None;
+        }
+        Some(Entry { data: env.data, fetched_at: env.fetched_at, age_secs })
+    }
+
+    /// Atomically replace namespace `name` in `dir` with `data` for `key`, stamped now.
+    pub fn write_in<T: Serialize>(dir: &Path, name: &str, key: &str, data: &T) -> Result<(), String> {
+        write_at_in(dir, name, key, data, now_secs())
+    }
+
+    /// [`write_in`] with an explicit `fetched_at` (unix seconds).
+    pub fn write_at_in<T: Serialize>(
+        dir: &Path,
+        name: &str,
+        key: &str,
+        data: &T,
+        fetched_at: u64,
+    ) -> Result<(), String> {
+        let path = file_in(dir, name).ok_or_else(|| format!("Invalid cache namespace: {name}"))?;
+        if key.is_empty() {
+            return Err("Cache key must not be empty".to_string());
+        }
+        let env = Envelope { v: ENVELOPE_V, key: key.to_string(), fetched_at, data };
+        let bytes = serde_json::to_vec(&env).map_err(|e| format!("Failed to serialize cache: {e}"))?;
+        super::atomic_write(&path, &bytes)
+    }
+
+    /// Delete namespace `name` from `dir` (no-op if absent).
+    pub fn remove_in(dir: &Path, name: &str) {
+        if let Some(path) = file_in(dir, name) {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    /// Lets a caller serve its disk snapshot at most once per process — the cold boot read —
+    /// so later polls and refresh buttons always reach the network as before.
+    pub struct BootGate(std::sync::atomic::AtomicBool);
+
+    impl BootGate {
+        pub const fn new() -> Self {
+            Self(std::sync::atomic::AtomicBool::new(false))
+        }
+
+        /// `true` exactly once per process.
+        pub fn take(&self) -> bool {
+            !self.0.swap(true, std::sync::atomic::Ordering::AcqRel)
+        }
+    }
+
+    impl Default for BootGate {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    pub fn read<T: DeserializeOwned>(name: &str, key: &str, max_age_secs: Option<u64>) -> Option<Entry<T>> {
+        read_in(&default_dir(), name, key, max_age_secs)
+    }
+
+    pub fn write<T: Serialize>(name: &str, key: &str, data: &T) -> Result<(), String> {
+        write_in(&default_dir(), name, key, data)
+    }
+
+    pub fn remove(name: &str) {
+        remove_in(&default_dir(), name)
+    }
+}
+
+/* ===========================
    SHARED HOYOLAB CONCURRENCY GATE
 =========================== */
 
@@ -1172,5 +1366,114 @@ mod tests {
         drop(g2);
         drop(g1);
         assert!(current_download_control().is_none());
+    }
+
+    /// Loopback HTTP server that logs each request's method and answers every request with
+    /// `body` (`Content-Length`, no `Accept-Ranges`, `Connection: close`).
+    fn method_logging_server(body: Vec<u8>, requests: usize) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::BufRead;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/asset.bin", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut methods = Vec::new();
+            for _ in 0..requests {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let mut reader = io::BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let method = line.split_whitespace().next().unwrap_or("").to_string();
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim_end().is_empty() {
+                        break;
+                    }
+                }
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                if method != "HEAD" {
+                    stream.write_all(&body).unwrap();
+                }
+                stream.flush().unwrap();
+                methods.push(method);
+            }
+            methods
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn small_size_hint_skips_the_head_probe_and_reports_the_get_length() {
+        assert!(hint_skips_range_probe(Some(1)));
+        assert!(hint_skips_range_probe(Some(PARALLEL_RANGE_MIN_BYTES - 1)));
+        assert!(!hint_skips_range_probe(Some(PARALLEL_RANGE_MIN_BYTES)), "large hints keep the range probe");
+        assert!(!hint_skips_range_probe(Some(0)));
+        assert!(!hint_skips_range_probe(None));
+
+        let body: Vec<u8> = (0..50_000u32).map(|i| (i % 251) as u8).collect();
+        let dir = std::env::temp_dir().join(format!("halcyon_hint_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        let (url, server) = method_logging_server(body.clone(), 1);
+        let dest = dir.join("hinted.bin");
+        let mut totals = Vec::new();
+        let n = download_to_file_with_progress_hinted(&url, &[], &dest, 30, None, Some(body.len() as u64), |_, total, _| {
+            totals.push(total)
+        })
+        .expect("hinted download");
+        assert_eq!(n, body.len() as u64);
+        assert_eq!(fs::read(&dest).unwrap(), body);
+        assert_eq!(server.join().unwrap(), vec!["GET"], "a small hint must go straight to GET");
+        assert!(totals.iter().all(|t| *t == Some(body.len() as u64)), "{totals:?}");
+
+        // Without a hint the (Windows) range probe still runs first.
+        let expected: Vec<&str> = if cfg!(windows) { vec!["HEAD", "GET"] } else { vec!["GET"] };
+        let (url, server) = method_logging_server(body.clone(), expected.len());
+        let dest = dir.join("unhinted.bin");
+        download_to_file_with_progress_controlled(&url, &[], &dest, 30, None, |_, _, _| {}).expect("plain download");
+        assert_eq!(server.join().unwrap(), expected);
+        assert_eq!(fs::read(&dest).unwrap(), body);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn swr_cache_round_trips_and_rejects_other_accounts_and_stale_entries() {
+        use super::swr_cache;
+        #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+        struct Snapshot {
+            uid: String,
+            stamina: u32,
+        }
+        let dir = std::env::temp_dir().join(format!("halcyon_swr_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let key = swr_cache::account_key(&["123456789"]);
+        assert_eq!(key.len(), 32);
+        assert_ne!(key, swr_cache::account_key(&["987654321"]));
+        assert_ne!(swr_cache::account_key(&["ab", "c"]), swr_cache::account_key(&["a", "bc"]));
+
+        let snap = Snapshot { uid: "123456789".into(), stamina: 160 };
+        assert!(swr_cache::read_in::<Snapshot>(&dir, "wuwa_profile", &key, None).is_none());
+        swr_cache::write_in(&dir, "wuwa_profile", &key, &snap).unwrap();
+        let hit = swr_cache::read_in::<Snapshot>(&dir, "wuwa_profile", &key, Some(60)).expect("fresh hit");
+        assert_eq!(hit.data, snap);
+        assert!(hit.age_secs <= 2);
+
+        // Another account's key never reads this snapshot.
+        let other = swr_cache::account_key(&["987654321"]);
+        assert!(swr_cache::read_in::<Snapshot>(&dir, "wuwa_profile", &other, None).is_none());
+
+        // Too old for the caller's freshness window, but still readable as a stale fallback.
+        let old = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() - 3_600;
+        swr_cache::write_at_in(&dir, "wuwa_profile", &key, &snap, old).unwrap();
+        assert!(swr_cache::read_in::<Snapshot>(&dir, "wuwa_profile", &key, Some(600)).is_none());
+        let stale = swr_cache::read_in::<Snapshot>(&dir, "wuwa_profile", &key, None).expect("stale read");
+        assert_eq!(stale.fetched_at, old);
+
+        // Invalid namespaces are refused; removal deletes the file; no temp files are left.
+        assert!(swr_cache::write_in(&dir, "../escape", &key, &snap).is_err());
+        assert!(swr_cache::write_in(&dir, "wuwa_profile", "", &snap).is_err());
+        swr_cache::remove_in(&dir, "wuwa_profile");
+        assert!(swr_cache::read_in::<Snapshot>(&dir, "wuwa_profile", &key, None).is_none());
+        let leftovers: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
