@@ -14,12 +14,18 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 const AUTOSTART_TASK_NAME: &str = "HalcyonAutostart";
 
 pub(crate) fn bettergi_user_dir() -> PathBuf {
-    let custom_exe = crate::setup_manager::resolve_bot_exe("GenshinImpact");
-    let custom_path = PathBuf::from(&custom_exe);
-    if let Some(parent) = custom_path.parent() {
-        let user_dir = parent.join("User");
-        if user_dir.exists() || custom_path.exists() {
-            return user_dir;
+    if let Some(custom_exe) = crate::setup_manager::load_paths_config_sync()
+        .games
+        .get("GenshinImpact")
+        .map(|g| g.bot_exe.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        let custom_path = PathBuf::from(&custom_exe);
+        if let Some(parent) = custom_path.parent() {
+            let user_dir = parent.join("User");
+            if user_dir.exists() || custom_path.exists() {
+                return user_dir;
+            }
         }
     }
     crate::setup_manager::bots_dir()
