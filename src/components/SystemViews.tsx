@@ -1840,11 +1840,11 @@ export function UpdatesView({
 
         {/* Halcyon App status card (expandable patch notes just like bot cards) */}
         {(() => {
-          const halcyonVersion = halcyonUpdate?.current_version ?? "0.6.0";
+          const halcyonVersion = halcyonUpdate?.current_version ?? "0.6.1";
           const halcyonLatest = halcyonUpdate?.latest_version ?? halcyonVersion;
           const halcyonNotes =
             halcyonUpdate?.release_notes ||
-            "### Highlights\n- **Native Game Updater, File Verifier & Download Controls** — Built-in delta updates, integrity verification, and repair across HoYo (Sophon), Kuro (WuWa), Gryphline (Endfield), and Steam/platform launchers, with pause/resume/cancel controls.\n- **Flagship 9-Game Profiles & Full-Bleed Build Studios** — Rebuilt profiles across all 9 games with compact single-row Namecards, live Spotlights, Canvas LED Monthly Income Ledger, and bespoke Build Studios.\n- **Redesigned Game Overviews, Routines & Admin/Backup Controls** — Live Hero reset countdowns, 2-column hairline stamina & telemetry strips, level Row 1 + centered dock in Routines, FGO Friend Code masking, Run as Administrator, and full backup export.\n- **Startup & Runtime Performance Overhaul** — Lazy-split Settings, GameDetailView, optional Hub widgets, and NotificationTray (-50% eager JS, 0 chunk warnings), isolated FGO/WuWa live clocks, 0 Genshin backdrop-blur layers, and 1:1 skeletons.";
+            "### Highlights\n- **BetterGI One-Dragon Settings & Runner Hardening** — Configure BetterGI's One-Dragon daily task checklist, active profile, and post-run completion action directly in Genshin Impact Settings, plus pre-flight checks, stale bot cleanup, handoff process tracking, and auto-upgrading `run_gacha_dailies.ps1`.\n- **Flexible Daily Schedule Target** — Choose whether Halcyon's daily/sign-in schedule runs all enabled games in sequence using their saved configs or runs a specific visual Routine.\n- **Auto-Elevating Setup Installer & Native Win32 Engine** — `Halcyon_*_x64-setup.exe` now automatically prompts for UAC admin elevation on first launch while keeping installed `Halcyon.exe` launches standard `asInvoker`.\n- **Security & Reliability Hardening** — Hardened loopback bridge, DPAPI credential storage, and runner invariants backed by property-based and Stateright model-checking suites.";
           const halcyonExpanded =
             "__halcyon__" in expandedCards
               ? expandedCards["__halcyon__"]

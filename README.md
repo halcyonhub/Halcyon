@@ -5,11 +5,11 @@
 
   <p>
     <a href="https://github.com/halcyonhub/Halcyon/releases/latest">
-      <img src="https://img.shields.io/badge/release-v0.6.0-d7d0c5?style=flat-square&labelColor=1e1c22" alt="Release v0.6.0" />
+      <img src="https://img.shields.io/badge/release-v0.6.1-d7d0c5?style=flat-square&labelColor=1e1c22" alt="Release v0.6.1" />
     </a>
     <img src="https://img.shields.io/badge/Windows%2010%2F11-x64-7E97B8?style=flat-square&labelColor=1e1c22" alt="Windows 10/11 x64" />
     <a href="./docs/PERFORMANCE.md">
-      <img src="https://img.shields.io/badge/installer-14.5%20MB-a696d6?style=flat-square&labelColor=1e1c22" alt="14.5 MB native installer" />
+      <img src="https://img.shields.io/badge/installer-15.6%20MB-a696d6?style=flat-square&labelColor=1e1c22" alt="15.6 MB native installer" />
     </a>
     <a href="./LICENSE">
       <img src="https://img.shields.io/badge/license-AGPL--3.0-82be90?style=flat-square&labelColor=1e1c22" alt="AGPL-3.0 License" />
@@ -18,7 +18,7 @@
 
   <p>
     <strong>Wake up to finished gacha dailies.</strong><br />
-    A native Windows hub built with Tauri v2, Rust, and React 19 that brings scheduled community bots, visual routines, unified 9-game profiles, pre-launch graphics settings, playtime tracking, and Discord alerts into one 14.5 MB app.
+    A native Windows hub built with Tauri v2, Rust, and React 19 that brings scheduled community bots, visual routines, unified 9-game profiles, pre-launch graphics settings, playtime tracking, and Discord alerts into one 15.6 MB app.
   </p>
 </div>
 
@@ -27,12 +27,12 @@
 ## Quick start
 
 <p align="center">
-  <a href="https://github.com/halcyonhub/Halcyon/releases/latest/download/Halcyon_0.6.0_x64-setup.exe">
-    <img src="./.github/assets/btn-download-exe.svg" alt="Download Setup (.exe) v0.6.0 for Windows x64 (14.5 MB)" />
+  <a href="https://github.com/halcyonhub/Halcyon/releases/latest/download/Halcyon_0.6.1_x64-setup.exe">
+    <img src="./.github/assets/btn-download-exe.svg" alt="Download Setup (.exe) v0.6.1 for Windows x64 (15.6 MB)" />
   </a>
   &nbsp;
-  <a href="https://github.com/halcyonhub/Halcyon/releases/latest/download/Halcyon_0.6.0_x64_en-US.msi">
-    <img src="./.github/assets/btn-download-msi.svg" alt="MSI Installer (.msi) v0.6.0 for Windows x64 (7.4 MB)" />
+  <a href="https://github.com/halcyonhub/Halcyon/releases/latest/download/Halcyon_0.6.1_x64_en-US.msi">
+    <img src="./.github/assets/btn-download-msi.svg" alt="MSI Installer (.msi) v0.6.1 for Windows x64 (7.9 MB)" />
   </a>
   &nbsp;
   <a href="https://halcyonhub.github.io/">
@@ -159,9 +159,9 @@ View cohesive in-app dossiers across all nine games without hopping between HoYo
 
 Compiled natively with **Tauri v2 + Rust** (`lto = true`, `strip = true`, `opt-level = 3`) and **React 19 + Vite 8.3.8 (Rolldown)** using Windows' built-in Edge WebView2 instead of bundling Chromium:
 
-| Metric | Halcyon (`v0.6.0`) | Typical Electron hubs |
+| Metric | Halcyon (`v0.6.1`) | Typical Electron hubs |
 | :--- | :--- | :--- |
-| **Installer &amp; binary** | **14.5 MB** setup `.exe` (`halcyon.exe`), **7.4 MB** MSI (`7.36 MiB`) | 180–350 MB installed |
+| **Installer &amp; binary** | **15.6 MB** setup `.exe` (`halcyon.exe`), **7.9 MB** MSI (`7.87 MiB`) | 180–350 MB installed |
 | **Tray memory** | **~33 MB** working set (~4.3 MB private), **0 MB** when closed | 150–350+ MB in tray |
 | **Background load** | **~0%** idle CPU, **0** background services, **1** bot at a time | Persistent Chromium/Node tray |
 | **Frontend bundle &amp; builds** | **`326.68 kB`** (`87.76 kB` gzip) eager entry (`-61.2%` vs. peak) · **`200.55 kB`** (`28.61 kB` gzip) CSS · all chunks `< 330 kB` (`0` warnings) · lazy route/widget &amp; 9 profile chunks (`62.30–130.27 kB`) · **`1.96s`** clean `tsc && vite build` (`6,902` modules, `0` TS errors) | Monolithic bundled renderer |

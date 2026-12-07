@@ -5444,14 +5444,13 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.6.0";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.6.1";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Native Game Updater, File Verifier & Download Controls** — Built-in delta updates, integrity verification, hash caching, and file repair across HoYo (Sophon), Kuro (WuWa), Gryphline (Endfield), and Steam/platform launchers, with pause/resume/cancel controls for game and bot downloads.
-- **Flagship 9-Game Profiles & Full-Bleed Build Studios** — Rebuilt profiles across Genshin Impact, Honkai: Star Rail, Zenless Zone Zero (3.x Void Hunter & Wind attributes), Arknights (HD portraits + full-art lightbox), NIKKE (standing art + 2x2 Overload Gear matrix), Endfield, Morimens (multi-UID + Skill Deck), Fate/Grand Order (9-slot Support Lineup + Saint Graph Studio + JP glossary), and Wuthering Waves.
-- **Canvas LED Monthly Income Ledger** — Recessed dot-matrix monthly income bar for Genshin, Star Rail, and ZZZ with whole-column LED snapping, truthful 90-pull pity trough fill, hover-synced 2x2 breakdown legend, and replayable Scan sweep.
-- **Redesigned Game Overviews, Routines & Admin/Backup Controls** — Live Hero daily reset countdowns, 2-column hairline stamina & telemetry strips across all 9 games, auto-downloading onboarding packages, level Row 1 + centered dock in Routines, Stream-Safe FGO Friend Code masking, Run as Administrator toggle, full backup export, and clean uninstall.
-- **Startup & Runtime Performance Overhaul** — Split Settings, GameDetailView, optional Hub widgets, and NotificationTray into prefetched lazy chunks — cutting eager startup JS by 50% (326.68 kB / 87.76 kB gzip, 0 chunk warnings), isolating FGO/WuWa live clocks, removing 208+ Genshin backdrop-blur layers, and adding 1:1 geometry-matched loading skeletons."#;
+- **BetterGI One-Dragon Settings & Runner Hardening** — Configure BetterGI's One-Dragon daily task checklist, active profile, and post-run completion action directly in Genshin Impact Settings (with automatic defaults on fresh installs), plus pre-flight task checks, pre-launch stale bot cleanup, handoff process tracking, and auto-upgrading `run_gacha_dailies.ps1`.
+- **Flexible Daily Schedule Target** — Choose whether Halcyon's daily/sign-in schedule runs all enabled games in sequence using their saved configs or runs a specific visual Routine.
+- **Auto-Elevating Setup Installer & Native Win32 Engine** — `Halcyon_*_x64-setup.exe` now automatically prompts for UAC admin elevation on first launch (keeping installed `Halcyon.exe` launches standard `asInvoker`), backed by a native Win32 elevation and process-control layer.
+- **Security & Reliability Hardening** — Hardened loopback bridge, DPAPI credential storage, and runner invariants backed by property-based and Stateright model-checking suites."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HalcyonUpdateInfo {

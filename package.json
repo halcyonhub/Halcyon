@@ -1,7 +1,7 @@
 {
   "name": "halcyon",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.6.1",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
@@ -9,7 +9,15 @@
     "build": "tsc && vite build",
     "dev:site": "vite --config vite.site.config.ts",
     "build:site": "tsc -p tsconfig.site.json --noEmit && vite build --config vite.site.config.ts",
+    "dev:site-v2": "vite --config vite.site-v2.config.ts --port 4174",
+    "build:site-v2": "tsc -p tsconfig.site-v2.json --noEmit && vite build --config vite.site-v2.config.ts",
     "test": "vitest run",
+    "verify": "npm run check:invariants && npm run lint && npm run test && npm run typecheck && npm run check:rust",
+    "verify:site": "node scripts/verify-site-quality.mjs",
+    "check:invariants": "node scripts/check-invariants.mjs",
+    "lint": "oxlint src site site-v2 scripts",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.site.json --noEmit && tsc -p tsconfig.site-v2.json --noEmit",
+    "check:rust": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --quiet -- -A clippy::style -A clippy::complexity -A clippy::perf -D warnings",
     "preview": "vite preview",
     "tauri": "tauri",
     "build:setup": "tauri build && node -e \"const fs=require('fs'),p=require('./package.json'),d='src-tauri/target/release/bundle/setup';fs.mkdirSync(d,{recursive:true});fs.copyFileSync('src-tauri/target/release/halcyon.exe',d+'/Halcyon_'+p.version+'_x64-setup.exe');console.log('Packaged '+d+'/Halcyon_'+p.version+'_x64-setup.exe')\""
@@ -30,6 +38,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
+    "lenis": "^1.3.30",
     "motion": "^14.14.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
@@ -45,6 +54,7 @@
     "@vitejs/plugin-react": "^6.0.2",
     "fast-check": "^4.11.0",
     "jsdom": "^29.1.1",
+    "oxlint": "1.96.0",
     "typescript": "~6.0.3",
     "vite": "^8.0.16",
     "vitest": "^5.1.2"
