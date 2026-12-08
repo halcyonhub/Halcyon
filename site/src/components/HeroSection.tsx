@@ -261,7 +261,7 @@ export function HeroSection({ version, downloadUrl }: HeroSectionProps) {
             >
               <span>04:00 wake</span>
               <span className="opacity-40">/</span>
-              <span>33 MB idle</span>
+              <span>~11 MB idle</span>
               <span className="opacity-40">/</span>
               <span>9 worlds</span>
             </div>

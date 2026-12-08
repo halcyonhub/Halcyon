@@ -161,13 +161,13 @@ Compiled natively with **Tauri v2 + Rust** (`lto = true`, `strip = true`, `opt-l
 
 | Metric | Halcyon (`v0.6.4`) | Typical Electron hubs |
 | :--- | :--- | :--- |
-| **Installer &amp; binary** | **15.8 MB** setup `.exe` (`halcyon.exe`), **7.9 MB** MSI (`7.93 MiB`) | 180–350 MB installed |
-| **Tray memory** | **~33 MB** working set (~4.3 MB private), **0 MB** when closed | 150–350+ MB in tray |
-| **Background load** | **~0%** idle CPU, **0** background services, **1** bot at a time | Persistent Chromium/Node tray |
-| **Frontend bundle &amp; builds** | **`335.82 kB`** (`91.18 kB` gzip) eager entry (`-60.1%` vs. peak) · **`244.81 kB`** (`34.93 kB` gzip) CSS · lazy 9-game studio chunks (`23.77–100.40 kB`) · **`1.86s`** clean `tsc && vite build` (`6,932` modules, `0` TS errors) | Monolithic bundled renderer |
+| **Installer &amp; binary** | **15.8 MB** (`15.76 MiB`) standalone setup `.exe` (`halcyon.exe`), **7.9 MB** MSI (`7.93 MiB`) | 180–350 MB installed |
+| **Background &amp; active memory** | **`10.7 MiB`** working set (`2.0 MiB` private) headless Rust mode · **`~78 MiB`** active desktop host · **`0 MB`** when closed | 150–350+ MB in tray |
+| **Background load** | **`< 0.1%`** (`~0.02–0.06%`) idle CPU · **0** background services · **0** open ports when bridge is off · `< 5ms` Win32 COM Task Scheduler queries · **1** bot at a time | Persistent Chromium/Node tray |
+| **Frontend bundle &amp; builds** | **`335.82 kB`** (`91.17 kB` gzip) eager entry (`-60.1%` vs. peak) · **`244.81 kB`** (`34.93 kB` gzip) CSS · `-30.4%` slimmer lazy 9-game studio chunks (`23.77–100.40 kB`) · **`1.98s`** clean `tsc && vite build` (`6,932` modules, `0` TS errors) | Monolithic bundled renderer |
 | **Automated verification** | **382 passed, 0 failed** (`345` Rust unit/proptest/Stateright/IPC/ts-rs + `37` Vitest `fast-check`, `0` warnings) | — |
 
-> Measurements cover Halcyon's own desktop hub footprint (excluding games and optional community bots). See **[docs/PERFORMANCE.md](./docs/PERFORMANCE.md)** for the full architecture study, code-splitting progression (`842.18 kB → 737.29 kB → 326.68 kB`), runtime rendering optimizations, and methodology.
+> Measurements cover Halcyon's own desktop hub footprint (excluding games and optional community bots). See **[docs/PERFORMANCE.md](./docs/PERFORMANCE.md)** for the full architecture study, code-splitting progression (`842.18 kB → 737.29 kB → 326.68 kB → 335.82 kB`), `-30.4%` 9-game studio unification, Win32 COM / canvas optimizations, and methodology.
 
 ---
 

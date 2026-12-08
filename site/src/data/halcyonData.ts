@@ -326,18 +326,18 @@ export interface FootprintProfile {
 export const FOOTPRINT_PROFILES: readonly FootprintProfile[] = [
   {
     id: "tray",
-    shortLabel: "Halcyon tray idle",
-    title: "Halcyon minimized to system tray",
-    ramMb: 33,
-    ramRange: "~33 MB",
-    deltaLabel: "87% lighter than Electron",
-    pct: 14,
+    shortLabel: "Halcyon background (Rust)",
+    title: "Halcyon headless / background Rust mode",
+    ramMb: 11,
+    ramRange: "~11 MB",
+    deltaLabel: "96% lighter than Electron",
+    pct: 5,
     color: "var(--tone-success)",
     coldBoot: "Instant wake",
-    idleCpu: "0% idle CPU",
-    scheduler: "Notes & Discord live",
+    idleCpu: "< 0.1% idle CPU",
+    scheduler: "Zero WebView2",
     summary:
-      "Minimized to the system tray on native Rust and WebView2. Keeps stamina alerts and Discord live at ~33 MB.",
+      "Pure native Rust background mode with zero WebView2 (~11 MB working set, 2 MB private) and native Win32 COM scheduling.",
   },
   {
     id: "active",
@@ -352,7 +352,7 @@ export const FOOTPRINT_PROFILES: readonly FootprintProfile[] = [
     idleCpu: "Native Tauri v2",
     scheduler: "Live UI & widgets",
     summary:
-      "Full dashboard open with live stamina widgets, pity history, and visual routines. Still a fraction of bundled Chromium.",
+      "Full dashboard open with live stamina widgets, pity history, and visual routines (~78 MB host plus OS-shared WebView2).",
   },
   {
     id: "electron",
@@ -363,7 +363,7 @@ export const FOOTPRINT_PROFILES: readonly FootprintProfile[] = [
     deltaLabel: "Bundled Chromium baseline",
     pct: 100,
     color: "var(--text-muted)",
-    coldBoot: "3 to 6s cold boot",
+    coldBoot: "2 to 4s cold boot",
     idleCpu: "Bundled Chromium",
     scheduler: "Background renderer",
     summary:

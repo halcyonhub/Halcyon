@@ -209,7 +209,7 @@ export function LocalFirstPerformance() {
                       <span aria-hidden="true" className="opacity-40">
                         /
                       </span>{" "}
-                      ~14.5 MB installer
+                      15.8 MB installer
                     </p>
                   ))}
                   <div className="col-start-1 row-start-1">
@@ -230,7 +230,7 @@ export function LocalFirstPerformance() {
                         <span aria-hidden="true" className="opacity-40">
                           /
                         </span>{" "}
-                        ~14.5 MB installer
+                        15.8 MB installer
                       </motion.p>
                     </AnimatePresence>
                   </div>
