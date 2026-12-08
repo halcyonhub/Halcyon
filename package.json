@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "dev:site": "vite --config vite.site.config.ts",
-    "build:site": "tsc -p tsconfig.site.json --noEmit && vite build --config vite.site.config.ts",
+    "build:site": "tsc -p tsconfig.site-v2.json --noEmit && vite build --config vite.site.config.ts",
     "dev:site-v2": "vite --config vite.site-v2.config.ts --port 4174",
     "build:site-v2": "tsc -p tsconfig.site-v2.json --noEmit && vite build --config vite.site-v2.config.ts",
     "test": "vitest run",

@@ -1,0 +1,55 @@
+@import "../../site/src/index.css";
+@source "../../site/src";
+
+/* ============================================================================
+   Halcyon v2 — Authentic Halcyon WIP Aesthetic + Refined Architectural Layout
+   Max 1 surface depth (zero nested card-in-card shells), flush top hairline bar,
+   and crisp WCAG AA+ ink contrast across Dark and Light themes.
+   ============================================================================ */
+
+:root {
+  --v2-glass-border: rgba(186, 214, 245, 0.14);
+  --v2-hud-line: rgba(186, 214, 245, 0.1);
+  --v2-dock-bg: #090b10;
+  --v2-text-halo: rgba(7, 8, 12, 0.9);
+  --text-muted: #9aa7bc;
+  --text-subtle: #8493ab;
+  /* Crisp architectural shadows (cuts Skia Graphite Gaussian blur kernel area ~10x vs 100px blurs) */
+  --surface-shadow: 0 12px 28px -10px rgba(3, 5, 12, 0.56);
+  --hero-frame-shadow: 0 18px 40px -14px rgba(2, 4, 10, 0.62);
+}
+
+[data-theme="light"] {
+  --v2-glass-border: rgba(15, 23, 42, 0.12);
+  --v2-hud-line: rgba(15, 23, 42, 0.1);
+  --v2-dock-bg: #f5f7fb;
+  --v2-text-halo: rgba(245, 247, 251, 0.94);
+  --text-secondary: #334155;
+  --text-muted: #475569;
+  --text-subtle: #526178;
+  --surface-shadow: 0 10px 24px -10px rgba(15, 23, 42, 0.12);
+  --hero-frame-shadow: 0 16px 36px -14px rgba(15, 23, 42, 0.14);
+}
+
+/* Monumental hero display type matching Halcyon's Cabinet Grotesk rhythm */
+.obs-display-hero {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: -0.048em;
+  line-height: 0.96;
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+
+/* Lightweight readability halo over the site-wide 20-symbol ASCII aurora (avoids large blur raster cost) */
+.v2-readable-text,
+#games h2,
+#games p {
+  text-shadow: 0 1px 4px var(--v2-text-halo);
+}
+
+/* Isolate heavy interactive product slices so sibling updates never trigger whole-page repaint */
+.app-slice,
+.surface-card {
+  contain: layout style;
+}

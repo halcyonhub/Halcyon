@@ -1,0 +1,990 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Satoshi Fallback";
+  src: local("Segoe UI"), local("Arial");
+  font-weight: 400;
+  size-adjust: 102%;
+  ascent-override: 93%;
+  descent-override: 23%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Satoshi Fallback";
+  src: local("Segoe UI Semibold"), local("Segoe UI"), local("Arial");
+  font-weight: 500 700;
+  size-adjust: 102.5%;
+  ascent-override: 93%;
+  descent-override: 23%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Cabinet Fallback";
+  src: local("Segoe UI Semibold"), local("Arial Bold"), local("Segoe UI");
+  font-weight: 500 800;
+  size-adjust: 100%;
+  ascent-override: 91%;
+  descent-override: 22%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "IBM Plex Fallback";
+  src: local("Segoe UI"), local("Arial");
+  font-weight: 400;
+  size-adjust: 102.2%;
+  ascent-override: 94%;
+  descent-override: 24%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "IBM Plex Fallback";
+  src: local("Segoe UI Semibold"), local("Segoe UI"), local("Arial");
+  font-weight: 500 700;
+  size-adjust: 102.2%;
+  ascent-override: 94%;
+  descent-override: 24%;
+  line-gap-override: 0%;
+}
+
+/* ============================================================================
+   Semantic Theme Tokens: Dark Obsidian-Midnight (:root) & Light Daylight Paper
+   ============================================================================ */
+:root {
+  /* Obsidian-Midnight Surfaces + Night Halftone Celestial Light */
+  --bg-canvas: #090b10;
+  --bg-canvas-deep: #07080c;
+  --bg-surface: #12141b;
+  --bg-elevated: #191d28;
+  --bg-hover: #212636;
+  --bg-recessed: #0c0e15;
+  --bg-recessed-soft: rgba(11, 13, 20, 0.72);
+  --bg-card-active: #1a2135;
+  --band-recessed: rgba(7, 8, 12, 0.72);
+  --tone-mix-accent: 78%;
+
+  /* Authentic Discord preview surface tokens (Dark) */
+  --discord-bg: #1e1f22;
+  --discord-embed-bg: #2b2d31;
+  --discord-well-bg: #1e1f22;
+  --discord-border: rgba(255, 255, 255, 0.08);
+  --discord-text-hi: #f2f3f5;
+  --discord-text: #dbdee1;
+  --discord-text-muted: #b5bac1;
+  --discord-text-dim: #80848e;
+  --discord-chip-bg: rgba(255, 255, 255, 0.07);
+  --discord-chip-text: #b5bac1;
+  --discord-success: #82be90;
+  --discord-warn: #d6b46a;
+  --discord-err: #eba5ad;
+
+  /* Navigation & Glass Chrome */
+  --nav-surface: rgba(16, 19, 28, 0.88);
+  --nav-drawer: rgba(13, 16, 24, 0.98);
+  --nav-border: rgba(186, 214, 245, 0.14);
+  --nav-hover-pill: rgba(143, 211, 255, 0.1);
+  --nav-scrim: linear-gradient(
+    180deg,
+    rgba(9, 11, 16, 0.94) 0%,
+    rgba(9, 11, 16, 0.56) 56%,
+    rgba(9, 11, 16, 0) 100%
+  );
+  --nav-shadow:
+    0 18px 48px -14px rgba(3, 6, 16, 0.82),
+    inset 0 0.5px 0 rgba(230, 247, 255, 0.12);
+  --nav-mobile-shadow:
+    0 14px 38px -14px rgba(2, 6, 20, 0.52),
+    inset 0 0.5px 0 rgba(230, 247, 255, 0.1);
+  --drawer-scrim: rgba(5, 6, 10, 0.72);
+  --drawer-shadow:
+    0 24px 64px -16px rgba(2, 4, 10, 0.88),
+    inset 0 0.5px 0 rgba(230, 247, 255, 0.09);
+
+  /* Borders */
+  --border-hairline: rgba(186, 214, 245, 0.11);
+  --border-rail: rgba(186, 214, 245, 0.08);
+  --border-subtle: rgba(186, 214, 245, 0.075);
+  --border-strong: rgba(143, 211, 255, 0.28);
+
+  /* Text Hierarchy */
+  --text-primary: #eef4fb;
+  --text-secondary: #c5d2e3;
+  --text-muted: #96a7bf;
+  --text-subtle: #7f92ad;
+  --text-dim: #9ab0cc;
+
+  /* Buttons & Interactive Controls */
+  --btn-primary-bg: #eef6ff;
+  --btn-primary-text: #090b10;
+  --btn-primary-hover: #ffffff;
+  --btn-secondary-bg: #141722;
+  --btn-secondary-hover: #1c2233;
+
+  --seg-active-bg: #1e2740;
+
+  --switch-on-bg: #4fa376;
+  --switch-off-bg: rgba(186, 214, 245, 0.14);
+  --switch-thumb-on: #eef6ff;
+  --switch-thumb-off: #96a7bf;
+
+  --goo-knob-bg: #eef6ff;
+  --goo-num-color: #090b10;
+  --goo-track-bg: rgba(186, 214, 245, 0.14);
+  --wake-tick-idle: rgba(186, 214, 245, 0.17);
+
+  /* Status Tones */
+  --tone-success: #7fd19c;
+  --tone-warning: #e5bf6a;
+  --tone-error: #f29fa8;
+
+  /* Night Halftone Celestial Accents */
+  --accent-cobalt: #3b6be0;
+  --accent-planet: #8fd3ff;
+  --accent-planet-bright: #c8ebff;
+  --accent-planet-soft: rgba(143, 211, 255, 0.16);
+
+  /* Atmosphere, Elevation & Texture */
+  --surface-shadow:
+    inset 0 1px 0 rgba(238, 244, 251, 0.07),
+    0 24px 64px -24px rgba(2, 4, 10, 0.86);
+  --dot-grid: rgba(186, 214, 245, 0.08);
+  --img-outline: oklch(1 0 0 / 0.11);
+  --scrollbar-thumb: rgba(143, 211, 255, 0.28);
+  --scrollbar-thumb-hover: rgba(143, 211, 255, 0.48);
+  --selection-bg: rgba(59, 107, 224, 0.42);
+  --focus-ring: rgba(143, 211, 255, 0.85);
+
+  /* Ambient Sky Washes & Horizon */
+  --sky-wash-1: radial-gradient(
+    108% 72% at 50% 0%,
+    rgba(164, 178, 204, 0.11) 0%,
+    rgba(92, 106, 134, 0.07) 36%,
+    rgba(9, 11, 16, 0) 74%
+  );
+  --sky-wash-2:
+    radial-gradient(
+      76% 62% at 18% 50%,
+      rgba(154, 168, 194, 0.08) 0%,
+      rgba(88, 100, 126, 0.05) 42%,
+      rgba(9, 11, 16, 0) 74%
+    ),
+    radial-gradient(
+      62% 52% at 86% 36%,
+      rgba(196, 208, 226, 0.055) 0%,
+      rgba(9, 11, 16, 0) 68%
+    );
+  --sky-wash-3:
+    radial-gradient(
+      74% 60% at 82% 52%,
+      rgba(154, 168, 194, 0.085) 0%,
+      rgba(88, 100, 126, 0.05) 44%,
+      rgba(9, 11, 16, 0) 76%
+    ),
+    radial-gradient(
+      58% 48% at 16% 64%,
+      rgba(196, 208, 226, 0.05) 0%,
+      rgba(9, 11, 16, 0) 68%
+    );
+  --sky-wash-4: radial-gradient(
+    94% 70% at 50% 84%,
+    rgba(172, 186, 210, 0.11) 0%,
+    rgba(96, 110, 138, 0.065) 40%,
+    rgba(9, 11, 16, 0) 74%
+  );
+  --download-horizon-bg:
+    linear-gradient(
+      180deg,
+      rgba(7, 8, 12, 0) 0%,
+      rgba(7, 8, 12, 0) 58%,
+      rgba(7, 8, 12, 0.66) 82%,
+      #07080c 100%
+    ),
+    radial-gradient(
+      88% 58% at 50% 100%,
+      rgba(59, 107, 224, 0.36) 0%,
+      rgba(143, 211, 255, 0.14) 38%,
+      rgba(9, 11, 16, 0) 72%
+    );
+
+  /* Typography & Motion Curves */
+  --font-display: "Cabinet Grotesk", "Cabinet Fallback", "Satoshi", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Satoshi", "Satoshi Fallback", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-app: "IBM Plex Sans", "IBM Plex Fallback", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace;
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  /* Crisp Daylight Observatory / Alabaster Blueprint Paper */
+  --bg-canvas: #f5f7fb;
+  --bg-canvas-deep: #ebeff6;
+  --bg-surface: #ffffff;
+  --bg-elevated: #eef2f8;
+  --bg-hover: #e3e9f4;
+  --bg-recessed: #edf1f8;
+  --bg-recessed-soft: rgba(235, 240, 248, 0.85);
+  --bg-card-active: #e8f0fe;
+  --band-recessed: rgba(235, 239, 246, 0.82);
+  --tone-mix-accent: 42%;
+
+  /* Authentic Discord preview surface tokens (Light) */
+  --discord-bg: #f4f6fa;
+  --discord-embed-bg: #ffffff;
+  --discord-well-bg: #eef1f7;
+  --discord-border: rgba(15, 23, 42, 0.09);
+  --discord-text-hi: #111827;
+  --discord-text: #313338;
+  --discord-text-muted: #4e5058;
+  --discord-text-dim: #64748b;
+  --discord-chip-bg: rgba(15, 23, 42, 0.06);
+  --discord-chip-text: #4e5058;
+  --discord-success: #1b874f;
+  --discord-warn: #9a6206;
+  --discord-err: #be2b3d;
+
+  /* Navigation & Glass Chrome */
+  --nav-surface: rgba(255, 255, 255, 0.86);
+  --nav-drawer: rgba(255, 255, 255, 0.98);
+  --nav-border: rgba(15, 23, 42, 0.1);
+  --nav-hover-pill: rgba(40, 87, 200, 0.08);
+  --nav-scrim: linear-gradient(
+    180deg,
+    rgba(245, 247, 251, 0.94) 0%,
+    rgba(245, 247, 251, 0.58) 56%,
+    rgba(245, 247, 251, 0) 100%
+  );
+  --nav-shadow:
+    0 12px 34px -12px rgba(15, 23, 42, 0.12),
+    0 1px 2px rgba(15, 23, 42, 0.05);
+  --nav-mobile-shadow:
+    0 12px 32px -12px rgba(15, 23, 42, 0.14),
+    0 1px 2px rgba(15, 23, 42, 0.06);
+  --drawer-scrim: rgba(15, 23, 42, 0.26);
+  --drawer-shadow:
+    0 24px 56px -16px rgba(15, 23, 42, 0.18),
+    0 1px 3px rgba(15, 23, 42, 0.06);
+
+  /* Borders */
+  --border-hairline: rgba(15, 23, 42, 0.1);
+  --border-rail: rgba(15, 23, 42, 0.08);
+  --border-subtle: rgba(15, 23, 42, 0.07);
+  --border-strong: rgba(37, 82, 198, 0.28);
+
+  /* Text Hierarchy */
+  --text-primary: #0d1321;
+  --text-secondary: #334155;
+  --text-muted: #52627a;
+  --text-subtle: #64748b;
+  --text-dim: #54657d;
+
+  /* Buttons & Interactive Controls */
+  --btn-primary-bg: #0f172a;
+  --btn-primary-text: #f8fafc;
+  --btn-primary-hover: #1e293b;
+  --btn-secondary-bg: #ffffff;
+  --btn-secondary-hover: #eef2f8;
+
+  --seg-active-bg: #ffffff;
+
+  --switch-on-bg: #1e8f55;
+  --switch-off-bg: rgba(15, 23, 42, 0.16);
+  --switch-thumb-on: #ffffff;
+  --switch-thumb-off: #ffffff;
+
+  --goo-knob-bg: #0f172a;
+  --goo-num-color: #f8fafc;
+  --goo-track-bg: rgba(15, 23, 42, 0.12);
+  --wake-tick-idle: rgba(15, 23, 42, 0.16);
+
+  /* Status Tones */
+  --tone-success: #1b874f;
+  --tone-warning: #a86b08;
+  --tone-error: #c73244;
+
+  /* Daylight Blueprint Accents */
+  --accent-cobalt: #2956cc;
+  --accent-planet: #2857c8;
+  --accent-planet-bright: #1b43a8;
+  --accent-planet-soft: rgba(40, 87, 200, 0.12);
+
+  /* Atmosphere, Elevation & Texture */
+  --surface-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 18px 48px -22px rgba(15, 23, 42, 0.14);
+  --dot-grid: rgba(15, 23, 42, 0.09);
+  --img-outline: oklch(0 0 0 / 0.09);
+  --scrollbar-thumb: rgba(40, 87, 200, 0.28);
+  --scrollbar-thumb-hover: rgba(40, 87, 200, 0.48);
+  --selection-bg: rgba(41, 86, 204, 0.2);
+  --focus-ring: rgba(40, 87, 200, 0.85);
+
+  /* Ambient Daylight Sky Washes & Horizon */
+  --sky-wash-1: radial-gradient(
+    108% 72% at 50% 0%,
+    rgba(41, 86, 204, 0.075) 0%,
+    rgba(120, 152, 214, 0.045) 38%,
+    rgba(245, 247, 251, 0) 74%
+  );
+  --sky-wash-2:
+    radial-gradient(
+      76% 62% at 18% 50%,
+      rgba(41, 86, 204, 0.055) 0%,
+      rgba(120, 152, 214, 0.032) 42%,
+      rgba(245, 247, 251, 0) 74%
+    ),
+    radial-gradient(
+      62% 52% at 86% 36%,
+      rgba(96, 134, 210, 0.048) 0%,
+      rgba(245, 247, 251, 0) 68%
+    );
+  --sky-wash-3:
+    radial-gradient(
+      74% 60% at 82% 52%,
+      rgba(41, 86, 204, 0.055) 0%,
+      rgba(120, 152, 214, 0.032) 44%,
+      rgba(245, 247, 251, 0) 76%
+    ),
+    radial-gradient(
+      58% 48% at 16% 64%,
+      rgba(96, 134, 210, 0.045) 0%,
+      rgba(245, 247, 251, 0) 68%
+    );
+  --sky-wash-4: radial-gradient(
+    94% 70% at 50% 84%,
+    rgba(41, 86, 204, 0.08) 0%,
+    rgba(120, 152, 214, 0.045) 40%,
+    rgba(245, 247, 251, 0) 74%
+  );
+  --download-horizon-bg:
+    linear-gradient(
+      180deg,
+      rgba(235, 239, 246, 0) 0%,
+      rgba(235, 239, 246, 0) 58%,
+      rgba(235, 239, 246, 0.74) 82%,
+      #ebeff6 100%
+    ),
+    radial-gradient(
+      88% 58% at 50% 100%,
+      rgba(41, 86, 204, 0.13) 0%,
+      rgba(148, 174, 224, 0.14) 38%,
+      rgba(245, 247, 251, 0) 72%
+    );
+
+  color-scheme: light;
+}
+
+/* Instant crisp theme switch without smeared color transitions */
+[data-theme-switching],
+[data-theme-switching] *,
+[data-theme-switching] *::before,
+[data-theme-switching] *::after {
+  transition: none !important;
+}
+
+/* Circular View Transition reveal radiating cleanly from the clicked theme button */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+/* ============================================================================
+   Interactive App Slice Scope: Theme-adaptive surfaces & IBM Plex typography
+   ============================================================================ */
+.app-slice {
+  font-family: var(--font-app);
+  color: var(--text-primary);
+}
+
+.app-slice .font-display {
+  font-family: var(--font-display);
+}
+
+.surface-card,
+.app-slice .surface-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--surface-shadow);
+}
+
+html {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  scroll-behavior: smooth;
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+  scrollbar-color: var(--scrollbar-thumb) var(--bg-canvas-deep);
+  scrollbar-width: thin;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  overflow-x: clip;
+  min-height: 100vh;
+}
+
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-canvas-deep);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 9999px;
+  border: 2px solid var(--bg-canvas-deep);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+[id] {
+  scroll-margin-top: 112px;
+}
+
+::selection {
+  background-color: var(--selection-bg);
+  color: var(--text-primary);
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+[role="tab"]:focus-visible,
+[role="switch"]:focus-visible,
+[role="slider"]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+h1,
+h2,
+.font-display {
+  text-rendering: optimizeLegibility;
+}
+
+.font-mono-tech {
+  font-family: var(--font-mono);
+}
+
+/* ============================================================================
+   Unhurried, GPU-Composited Load Choreography
+   Pure GPU opacity + translate3d -> 0.00000 layout shift, zero blur raster stall
+   ============================================================================ */
+@keyframes riseBlur {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes stageIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 24px, 0) scale(0.986);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes navFadeIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.hero-rise {
+  animation: riseBlur 0.58s var(--ease-enter) var(--enter-delay, 0ms) backwards;
+}
+
+.hero-stage-in {
+  animation: stageIn 0.68s var(--ease-enter) var(--enter-delay, 320ms) backwards;
+}
+
+.nav-enter {
+  animation: navFadeIn 0.45s var(--ease-enter) 60ms backwards;
+}
+
+/* Tactile press & hover responsiveness across every interactable control */
+.pressable {
+  transition-property: transform, background-color, border-color, color, opacity, box-shadow;
+  transition-duration: 160ms;
+  transition-timing-function: var(--ease-out);
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-cta-lift:hover {
+    transform: translateY(-1.5px);
+    box-shadow: 0 18px 40px -14px rgba(59, 107, 224, 0.45);
+  }
+  [data-theme="light"] .btn-cta-lift:hover {
+    box-shadow: 0 14px 32px -12px rgba(15, 23, 42, 0.34);
+  }
+}
+
+.pressable:not(:disabled):active {
+  transform: scale(0.96);
+}
+
+/* ============================================================================
+   Subtle Bayer 4x4 corner & banner halftone textures matching Halcyon's app UI
+   ============================================================================ */
+.bayer-corner-dither {
+  background-image: radial-gradient(rgba(143, 211, 255, 0.32) 1px, transparent 1px);
+  background-size: 4px 4px;
+  mask-image: radial-gradient(ellipse 86% 84% at 100% 100%, #000 0%, rgba(0, 0, 0, 0.45) 48%, transparent 78%);
+  -webkit-mask-image: radial-gradient(ellipse 86% 84% at 100% 100%, #000 0%, rgba(0, 0, 0, 0.45) 48%, transparent 78%);
+}
+
+[data-theme="light"] .bayer-corner-dither {
+  background-image: radial-gradient(rgba(40, 87, 200, 0.24) 1px, transparent 1px);
+}
+
+.bayer-banner-screen {
+  background-image: radial-gradient(rgba(143, 211, 255, 0.32) 1px, transparent 1px);
+  background-size: 4px 4px;
+  mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.42) 48%, #000 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.42) 48%, #000 100%);
+}
+
+[data-theme="light"] .bayer-banner-screen {
+  background-image: radial-gradient(rgba(40, 87, 200, 0.22) 1px, transparent 1px);
+}
+
+/* Pure CSS opacity pulse for 3x3 PixelLoader (zero JS rAF) */
+@keyframes pixelPulse {
+  0%,
+  100% {
+    opacity: 0.22;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.pixel-loader-dot {
+  animation: pixelPulse 0.9s ease-in-out infinite both;
+}
+
+.marquee-mask {
+  mask-image: linear-gradient(to right, rgba(0, 0, 0, 0) 0%, rgb(0, 0, 0) 14px, rgb(0, 0, 0) calc(100% - 14px), rgba(0, 0, 0, 0) 100%);
+  -webkit-mask-image: linear-gradient(to right, rgba(0, 0, 0, 0) 0%, rgb(0, 0, 0) 14px, rgb(0, 0, 0) calc(100% - 14px), rgba(0, 0, 0, 0) 100%);
+}
+
+@media (min-width: 640px) {
+  .marquee-mask {
+    mask-image: linear-gradient(to right, rgba(0, 0, 0, 0) 0%, rgb(0, 0, 0) 84px, rgb(0, 0, 0) calc(100% - 84px), rgba(0, 0, 0, 0) 100%);
+    -webkit-mask-image: linear-gradient(to right, rgba(0, 0, 0, 0) 0%, rgb(0, 0, 0) 84px, rgb(0, 0, 0) calc(100% - 84px), rgba(0, 0, 0, 0) 100%);
+  }
+}
+
+/* Gallery sibling focus dimming for the Games marquee (hover-capable pointers only) */
+@media (hover: hover) and (pointer: fine) {
+  .marquee-gallery:hover .marquee-card:not(:hover) {
+    opacity: 0.72;
+  }
+  .marquee-gallery .marquee-card:hover {
+    transform: translateY(-4px);
+    border-color: var(--border-strong);
+    box-shadow: 0 26px 54px -20px rgba(3, 6, 16, 0.9), 0 0 0 1px rgba(143, 211, 255, 0.16);
+  }
+  [data-theme="light"] .marquee-gallery .marquee-card:hover {
+    box-shadow: 0 22px 44px -18px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(40, 87, 200, 0.22);
+  }
+}
+
+.marquee-gallery .marquee-card:active {
+  transform: scale(0.985);
+}
+
+/* Sculpted Hardware CTA (cta.gallery + Hushfall circular-well tactile capsule) */
+.tactile-cta {
+  position: relative;
+  transition:
+    transform 180ms var(--ease-out),
+    background-color 180ms var(--ease-out),
+    border-color 180ms var(--ease-out);
+}
+
+.tactile-cta__arrow-out,
+.tactile-cta__arrow-in {
+  transition: transform 280ms var(--ease-out), opacity 220ms var(--ease-out);
+}
+
+.tactile-cta__arrow-in {
+  transform: translateY(-130%);
+  opacity: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tactile-cta:hover {
+    transform: translateY(-1px);
+  }
+  .tactile-cta:hover .tactile-cta__arrow-out {
+    transform: translateY(130%);
+    opacity: 0;
+  }
+  .tactile-cta:hover .tactile-cta__arrow-in {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.tactile-cta:active {
+  transform: scale(0.975);
+}
+
+/* Precision architectural corner crosshair tick */
+.arch-tick {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  pointer-events: none;
+  color: var(--text-subtle);
+  opacity: 0.45;
+}
+
+.arch-tick::before,
+.arch-tick::after {
+  content: "";
+  position: absolute;
+  background-color: currentColor;
+}
+
+.arch-tick::before {
+  top: 4px;
+  left: 0;
+  width: 9px;
+  height: 1px;
+}
+
+.arch-tick::after {
+  top: 0;
+  left: 4px;
+  width: 1px;
+  height: 9px;
+}
+
+/* Subtle image outline (better-ui: pure white 10% in dark mode, ink 9% in light mode) */
+.img-outline {
+  outline: 1px solid var(--img-outline);
+  outline-offset: -1px;
+}
+
+/* ============================================================================
+   FabricKit-inspired Material Controls + 12-Word Tactile Craft
+   (Goo Slider, Leaning Drag Switch, Dithered Secret Veil, Impact Frame)
+   ============================================================================ */
+
+/* 1. Leaning / Drag-to-Toggle Switch with Coyote Time hit apron */
+.halcyon-switch {
+  --sw-w: 38px;
+  --sw-h: 22px;
+  --sw-pad: 3px;
+  --sw-knob: 16px;
+  --sw-stretch: 5px;
+  --sw-travel: calc(var(--sw-w) - var(--sw-knob) - var(--sw-pad) * 2);
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  width: var(--sw-w);
+  height: var(--sw-h);
+  border-radius: 9999px;
+  border: 1px solid var(--border-hairline);
+  background-color: var(--switch-off-bg);
+  cursor: pointer;
+  touch-action: pan-y;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 180ms ease-out, border-color 180ms ease-out, box-shadow 180ms ease-out;
+}
+
+/* Generous invisible Coyote Time hit apron around the compact switch */
+.halcyon-switch::before {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  border-radius: 9999px;
+}
+
+.halcyon-switch[aria-checked="true"] {
+  background-color: var(--switch-on-bg);
+  border-color: color-mix(in srgb, var(--tone-success) 48%, transparent);
+}
+
+.halcyon-switch[data-pressed] {
+  border-color: var(--border-strong);
+}
+
+.halcyon-switch[data-pressed][aria-checked="true"] {
+  border-color: color-mix(in srgb, var(--tone-success) 72%, transparent);
+}
+
+.halcyon-switch__knob {
+  position: absolute;
+  top: calc(var(--sw-pad) - 1px);
+  left: calc(var(--sw-pad) - 1px);
+  width: var(--sw-knob);
+  height: var(--sw-knob);
+  border-radius: 9999px;
+  background-color: var(--switch-thumb-off);
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+  transition:
+    transform 300ms cubic-bezier(0.32, 1.42, 0.62, 1),
+    width 170ms var(--ease-out),
+    background-color 180ms ease-out;
+}
+
+.halcyon-switch[aria-checked="true"] .halcyon-switch__knob {
+  transform: translate3d(var(--sw-travel), 0, 0);
+  background-color: var(--switch-thumb-on);
+}
+
+/* Leaning into the move while pressed */
+.halcyon-switch[data-pressed] .halcyon-switch__knob {
+  width: calc(var(--sw-knob) + var(--sw-stretch));
+}
+
+.halcyon-switch[data-pressed][aria-checked="true"] .halcyon-switch__knob {
+  transform: translate3d(calc(var(--sw-travel) - var(--sw-stretch)), 0, 0);
+}
+
+/* 1:1 follow while dragging sideways */
+.halcyon-switch[data-dragging] .halcyon-switch__knob {
+  transition: width 160ms var(--ease-out), background-color 160ms ease-out;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .halcyon-switch:not([aria-checked="true"]):hover,
+  [data-switch-row]:hover .halcyon-switch:not([aria-checked="true"]) {
+    background-color: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+}
+
+/* 2. FabricKit Goo Slider + Halcyon Wake Ticks */
+.halcyon-goo-slider {
+  position: relative;
+  height: 28px;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.halcyon-goo-slider[data-active] {
+  z-index: 25;
+}
+
+.halcyon-goo-track,
+.halcyon-goo-fill {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  height: 5px;
+  margin-top: -2.5px;
+  border-radius: 9999px;
+}
+
+.halcyon-goo-track {
+  right: 0;
+  background: var(--goo-track-bg);
+}
+
+.halcyon-goo-fill {
+  width: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
+  pointer-events: none;
+}
+
+.halcyon-goo-layer {
+  position: absolute;
+  left: -28px;
+  right: -28px;
+  bottom: -14px;
+  height: 98px;
+  pointer-events: none;
+}
+
+.halcyon-goo-layer[data-goo-live="true"] {
+  filter: url(#halcyon-goo);
+}
+
+.halcyon-goo-knob,
+.halcyon-goo-drop {
+  position: absolute;
+  left: 28px;
+  border-radius: 9999px;
+  background: var(--goo-knob-bg);
+  will-change: transform;
+}
+
+.halcyon-goo-knob {
+  width: 17px;
+  height: 17px;
+  bottom: 19.5px;
+  margin-left: -8.5px;
+}
+
+.halcyon-goo-drop {
+  width: 34px;
+  height: 34px;
+  bottom: 11px;
+  margin-left: -17px;
+}
+
+.halcyon-goo-num {
+  position: absolute;
+  left: 0;
+  bottom: -3px;
+  width: 34px;
+  height: 34px;
+  margin-left: -17px;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--goo-num-color);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.halcyon-goo-handle {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  border-radius: 9999px;
+  outline: none;
+  will-change: transform;
+}
+
+.halcyon-goo-handle::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  box-shadow: 0 0 0 4px var(--accent-planet-soft);
+  opacity: 0;
+  transform: scale(0.75);
+  transition: opacity 150ms ease-out, transform 200ms var(--ease-out);
+}
+
+.halcyon-goo-slider[data-active] .halcyon-goo-handle::before,
+.halcyon-goo-handle:focus-visible::before {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* 3. Dithered Secret Veil shimmer (FabricKit SecretReveal inspired) */
+@keyframes veilShimmer {
+  0% {
+    background-position: 0 0, 0 0;
+  }
+  100% {
+    background-position: 24px 0, 12px 12px;
+  }
+}
+
+.secret-veil-mask {
+  background-image:
+    radial-gradient(rgba(143, 211, 255, 0.24) 1px, transparent 1px),
+    radial-gradient(rgba(59, 107, 224, 0.14) 1px, transparent 1px);
+  background-size: 6px 6px, 6px 6px;
+  background-position: 0 0, 3px 3px;
+  transition: clip-path 320ms var(--ease-enter), opacity 260ms ease-out, transform 240ms var(--ease-out);
+}
+
+[data-theme="light"] .secret-veil-mask {
+  background-image:
+    radial-gradient(rgba(40, 87, 200, 0.18) 1px, transparent 1px),
+    radial-gradient(rgba(15, 23, 42, 0.09) 1px, transparent 1px);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .secret-veil-trigger:hover .secret-veil-mask {
+    animation: veilShimmer 1.6s linear infinite;
+    transform: translateY(-0.5px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .hero-rise,
+  .hero-stage-in,
+  .nav-enter,
+  .pixel-loader-dot,
+  .secret-veil-mask {
+    animation: none !important;
+  }
+  .tactile-cta,
+  .tactile-cta__arrow-out,
+  .tactile-cta__arrow-in {
+    transition: none !important;
+  }
+  .pixel-loader-dot {
+    opacity: 0.72;
+  }
+  .halcyon-switch,
+  .halcyon-switch__knob {
+    transition: none;
+  }
+  .halcyon-goo-drop,
+  .halcyon-goo-num {
+    display: none;
+  }
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none !important;
+  }
+}
