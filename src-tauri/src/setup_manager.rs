@@ -242,6 +242,7 @@ pub fn paths_config_generation() -> u64 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct GamePathOverride {
     #[serde(default)]
     pub game_exe: String,
@@ -250,10 +251,12 @@ pub struct GamePathOverride {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PathsConfig {
     pub automation_root: String,
     pub runner_script: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(type = "Record<string, GamePathOverride>"))]
     pub games: HashMap<String, GamePathOverride>,
 }
 
@@ -1604,9 +1607,11 @@ pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
 =========================== */
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DependencyItem {
     pub id: String,
     pub name: String,
+    #[cfg_attr(test, ts(type = "\"system\" | \"workspace\" | \"bot\""))]
     pub category: String, // "system" | "workspace" | "bot"
     pub installed: bool,
     pub version_or_path: Option<String>,
@@ -1615,6 +1620,7 @@ pub struct DependencyItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SystemSetupReport {
     pub winget_available: bool,
     pub items: Vec<DependencyItem>,
@@ -2346,16 +2352,384 @@ pub fn install_dependency_sync(id: String, events: Option<EventSink>) -> Result<
 }
 
 /* ===========================
-   BACKUP EXPORT & IMPORT (NO SECRETS)
+   BACKUP EXPORT & IMPORT (PLAINTEXT + AES-256-GCM ENCRYPTED)
 =========================== */
 
-pub fn export_halcyon_backup_sync() -> Result<String, String> {
-    let base = std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"))
-        .join("Halcyon");
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 
-    let paths_config = load_paths_config_sync();
+pub const ENCRYPTED_BACKUP_FORMAT: &str = "halcyon-encrypted-backup";
+const ENCRYPTED_BACKUP_VERSION: u32 = 1;
+const ENCRYPTED_BACKUP_KDF: &str = "pbkdf2-hmac-sha256";
+const PBKDF2_ITERATIONS: u32 = 200_000;
+const PBKDF2_MIN_ITERATIONS: u32 = 10_000;
+const PBKDF2_MAX_ITERATIONS: u32 = 5_000_000;
+const BACKUP_SALT_LEN: usize = 16;
+const BACKUP_NONCE_LEN: usize = 12;
+const BACKUP_KEY_LEN: usize = 32;
+const MIN_BACKUP_PASSPHRASE_LEN: usize = 6;
+
+const PASSPHRASE_REQUIRED_ERR: &str = "PASSPHRASE_REQUIRED: This backup is encrypted. Enter the backup passphrase to decrypt and import it.";
+const WRONG_PASSPHRASE_OR_CORRUPT_ERR: &str = "Wrong passphrase or corrupted encrypted backup.";
+
+/// Allowlisted account & webhook files in `%APPDATA%\Halcyon\` included in encrypted backups,
+/// paired with the top-level JSON fields sealed via Windows DPAPI on disk.
+const BACKUP_ACCOUNT_FILES: &[(&str, &[&str])] = &[
+    ("hoyolab.json", &["cookie"]),
+    ("arknights.json", &["token"]),
+    ("blablalink.json", &["cookie"]),
+    ("skport.json", &["account_token", "cred", "salt"]),
+    ("wuwa.json", &["auto_token", "access_token"]),
+    ("morimens.json", &[]),
+    ("fgo.json", &[]),
+    ("webhook.json", &["url"]),
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BackupExportFileResult {
+    /// Destination path written, or `None` if the user cancelled the Save As dialog.
+    pub path: Option<String>,
+    /// True when the backup was encrypted with AES-256-GCM.
+    pub encrypted: bool,
+    /// Number of saved account/webhook files embedded (always 0 for plaintext backups).
+    #[cfg_attr(test, ts(type = "number"))]
+    pub accounts_included: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BackupImportResult {
+    /// Human-readable summary (e.g. `"Restored paths, preferences & layout, 2 routines, 3 accounts."`).
+    pub summary: String,
+    /// True when the imported file was a passphrase-encrypted backup envelope.
+    pub encrypted: bool,
+    /// Individual restored section labels.
+    pub restored_sections: Vec<String>,
+    /// Number of account/webhook credential files restored and re-sealed with DPAPI.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub accounts_restored: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct EncryptedBackupEnvelope {
+    format: String,
+    version: u32,
+    kdf: String,
+    iterations: u32,
+    salt_b64: String,
+    nonce_b64: String,
+    ciphertext_b64: String,
+}
+
+fn hmac_sha256_pads(key: &[u8]) -> ([u8; 64], [u8; 64]) {
+    let mut key_block = [0u8; 64];
+    if key.len() > 64 {
+        let digest = crate::api_common::sha256(key);
+        key_block[..32].copy_from_slice(&digest);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+    (ipad, opad)
+}
+
+fn hmac_sha256_with_pads(ipad: &[u8; 64], opad: &[u8; 64], msg: &[u8]) -> [u8; 32] {
+    let inner_hash = if msg.len() == 32 {
+        let mut buf = [0u8; 96];
+        buf[..64].copy_from_slice(ipad);
+        buf[64..96].copy_from_slice(msg);
+        crate::api_common::sha256(&buf)
+    } else {
+        let mut inner = Vec::with_capacity(64 + msg.len());
+        inner.extend_from_slice(ipad);
+        inner.extend_from_slice(msg);
+        crate::api_common::sha256(&inner)
+    };
+
+    let mut outer = [0u8; 96];
+    outer[..64].copy_from_slice(opad);
+    outer[64..96].copy_from_slice(&inner_hash);
+    crate::api_common::sha256(&outer)
+}
+
+/// Pure-Rust PBKDF2-HMAC-SHA256 (RFC 8018 / RFC 7914) built on `crate::api_common::sha256`.
+fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, dk_len: usize) -> Vec<u8> {
+    assert!(iterations > 0, "PBKDF2 iterations must be >= 1");
+    let (ipad, opad) = hmac_sha256_pads(password);
+    let mut out = Vec::with_capacity(dk_len);
+    let mut block_index: u32 = 1;
+    let mut first_msg = Vec::with_capacity(salt.len() + 4);
+
+    while out.len() < dk_len {
+        first_msg.clear();
+        first_msg.extend_from_slice(salt);
+        first_msg.extend_from_slice(&block_index.to_be_bytes());
+
+        let mut u = hmac_sha256_with_pads(&ipad, &opad, &first_msg);
+        let mut t = u;
+        for _ in 1..iterations {
+            u = hmac_sha256_with_pads(&ipad, &opad, &u);
+            for (dst, src) in t.iter_mut().zip(u.iter()) {
+                *dst ^= *src;
+            }
+        }
+
+        let take = (dk_len - out.len()).min(t.len());
+        out.extend_from_slice(&t[..take]);
+        block_index = block_index
+            .checked_add(1)
+            .expect("PBKDF2 derived key length overflow");
+    }
+
+    out
+}
+
+fn pbkdf2_hmac_sha256_key(password: &[u8], salt: &[u8], iterations: u32) -> [u8; BACKUP_KEY_LEN] {
+    let derived = pbkdf2_hmac_sha256(password, salt, iterations, BACKUP_KEY_LEN);
+    let mut key = [0u8; BACKUP_KEY_LEN];
+    key.copy_from_slice(&derived);
+    key
+}
+
+#[cfg(windows)]
+fn fill_backup_random(buf: &mut [u8]) -> Result<(), String> {
+    use std::ffi::c_void;
+
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+
+    #[link(name = "bcrypt")]
+    unsafe extern "system" {
+        fn BCryptGenRandom(
+            h_algorithm: *mut c_void,
+            pb_buffer: *mut u8,
+            cb_buffer: u32,
+            dw_flags: u32,
+        ) -> i32;
+    }
+
+    let len = u32::try_from(buf.len()).map_err(|_| "Random buffer too large.".to_string())?;
+    // SAFETY: `buf` is a valid, writable slice of `len` bytes; a null algorithm handle selects
+    // the system-preferred CSPRNG per Microsoft documentation.
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            len,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status < 0 {
+        return Err(format!(
+            "Windows CSPRNG (BCryptGenRandom) failed with NTSTATUS 0x{:08X}",
+            status as u32
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn fill_backup_random(buf: &mut [u8]) -> Result<(), String> {
+    use std::io::Read;
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(buf))
+        .map_err(|e| format!("OS CSPRNG (/dev/urandom) failed: {e}"))
+}
+
+fn encrypted_backup_aad(
+    format: &str,
+    version: u32,
+    kdf: &str,
+    iterations: u32,
+    salt_b64: &str,
+) -> String {
+    format!("{format}:v{version}:{kdf}:{iterations}:{salt_b64}")
+}
+
+fn validate_export_passphrase(passphrase: &str) -> Result<(), String> {
+    if passphrase.trim().is_empty() || passphrase.chars().count() < MIN_BACKUP_PASSPHRASE_LEN {
+        return Err(format!(
+            "Backup passphrase must be at least {MIN_BACKUP_PASSPHRASE_LEN} characters long."
+        ));
+    }
+    Ok(())
+}
+
+fn encrypt_backup_payload(plaintext: &[u8], passphrase: &str) -> Result<String, String> {
+    validate_export_passphrase(passphrase)?;
+
+    let mut salt = [0u8; BACKUP_SALT_LEN];
+    let mut nonce_bytes = [0u8; BACKUP_NONCE_LEN];
+    fill_backup_random(&mut salt)?;
+    fill_backup_random(&mut nonce_bytes)?;
+
+    let salt_b64 = BASE64.encode(salt);
+    let nonce_b64 = BASE64.encode(nonce_bytes);
+    let aad = encrypted_backup_aad(
+        ENCRYPTED_BACKUP_FORMAT,
+        ENCRYPTED_BACKUP_VERSION,
+        ENCRYPTED_BACKUP_KDF,
+        PBKDF2_ITERATIONS,
+        &salt_b64,
+    );
+
+    let mut key = pbkdf2_hmac_sha256_key(passphrase.as_bytes(), &salt, PBKDF2_ITERATIONS);
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|_| "Failed to initialize AES-256-GCM cipher.".to_string())?;
+    let nonce = Nonce::from_slice(&nonce_bytes);
+    let ciphertext_res = cipher.encrypt(
+        nonce,
+        Payload {
+            msg: plaintext,
+            aad: aad.as_bytes(),
+        },
+    );
+    key.fill(0);
+    std::hint::black_box(&key);
+
+    let ciphertext =
+        ciphertext_res.map_err(|_| "Failed to encrypt Halcyon backup payload.".to_string())?;
+
+    let envelope = EncryptedBackupEnvelope {
+        format: ENCRYPTED_BACKUP_FORMAT.to_string(),
+        version: ENCRYPTED_BACKUP_VERSION,
+        kdf: ENCRYPTED_BACKUP_KDF.to_string(),
+        iterations: PBKDF2_ITERATIONS,
+        salt_b64,
+        nonce_b64,
+        ciphertext_b64: BASE64.encode(ciphertext),
+    };
+
+    serde_json::to_string_pretty(&envelope)
+        .map_err(|e| format!("Failed to serialize encrypted backup envelope: {e}"))
+}
+
+fn decrypt_backup_envelope(envelope_json: &str, passphrase: &str) -> Result<Vec<u8>, String> {
+    let envelope: EncryptedBackupEnvelope = serde_json::from_str(envelope_json.trim())
+        .map_err(|_| WRONG_PASSPHRASE_OR_CORRUPT_ERR.to_string())?;
+
+    if envelope.format != ENCRYPTED_BACKUP_FORMAT
+        || envelope.version != ENCRYPTED_BACKUP_VERSION
+        || envelope.kdf != ENCRYPTED_BACKUP_KDF
+        || !(PBKDF2_MIN_ITERATIONS..=PBKDF2_MAX_ITERATIONS).contains(&envelope.iterations)
+    {
+        return Err(WRONG_PASSPHRASE_OR_CORRUPT_ERR.to_string());
+    }
+
+    let salt = BASE64
+        .decode(envelope.salt_b64.trim())
+        .map_err(|_| WRONG_PASSPHRASE_OR_CORRUPT_ERR.to_string())?;
+    let nonce_bytes = BASE64
+        .decode(envelope.nonce_b64.trim())
+        .map_err(|_| WRONG_PASSPHRASE_OR_CORRUPT_ERR.to_string())?;
+    let ciphertext = BASE64
+        .decode(envelope.ciphertext_b64.trim())
+        .map_err(|_| WRONG_PASSPHRASE_OR_CORRUPT_ERR.to_string())?;
+
+    if salt.len() != BACKUP_SALT_LEN || nonce_bytes.len() != BACKUP_NONCE_LEN || ciphertext.len() < 16 {
+        return Err(WRONG_PASSPHRASE_OR_CORRUPT_ERR.to_string());
+    }
+
+    let aad = encrypted_backup_aad(
+        &envelope.format,
+        envelope.version,
+        &envelope.kdf,
+        envelope.iterations,
+        &envelope.salt_b64,
+    );
+
+    let mut key = pbkdf2_hmac_sha256_key(passphrase.as_bytes(), &salt, envelope.iterations);
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|_| WRONG_PASSPHRASE_OR_CORRUPT_ERR.to_string())?;
+    let nonce = Nonce::from_slice(&nonce_bytes);
+    let plaintext_res = cipher.decrypt(
+        nonce,
+        Payload {
+            msg: &ciphertext,
+            aad: aad.as_bytes(),
+        },
+    );
+    key.fill(0);
+    std::hint::black_box(&key);
+
+    plaintext_res.map_err(|_| WRONG_PASSPHRASE_OR_CORRUPT_ERR.to_string())
+}
+
+/// Returns `true` when `raw` is a JSON object identifying a Halcyon passphrase-encrypted backup
+/// envelope (`"format": "halcyon-encrypted-backup"`).
+pub fn is_encrypted_backup_json(raw: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(raw.trim())
+        .ok()
+        .and_then(|v| {
+            v.as_object()
+                .and_then(|obj| obj.get("format"))
+                .and_then(|f| f.as_str())
+                .map(|s| s == ENCRYPTED_BACKUP_FORMAT)
+        })
+        .unwrap_or(false)
+}
+
+/// Recursively decrypt any `dpapi:v1:...` string values inside a JSON tree so the exported
+/// backup is portable across Windows machines and reinstalls.
+fn unseal_dpapi_json_value(val: &mut serde_json::Value) -> Result<(), String> {
+    match val {
+        serde_json::Value::String(s) => {
+            if s.starts_with(crate::security::DPAPI_PREFIX) {
+                let (plain, _) = crate::security::dpapi_decrypt_or_plain(s)?;
+                *s = plain;
+            }
+            Ok(())
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                unseal_dpapi_json_value(item)?;
+            }
+            Ok(())
+        }
+        serde_json::Value::Object(map) => {
+            for (_, v) in map.iter_mut() {
+                unseal_dpapi_json_value(v)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn collect_decrypted_accounts(base: &Path) -> serde_json::Map<String, serde_json::Value> {
+    let mut accounts = serde_json::Map::new();
+    for (filename, _) in BACKUP_ACCOUNT_FILES {
+        let path = base.join(filename);
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        if let Err(e) = unseal_dpapi_json_value(&mut parsed) {
+            eprintln!("[Halcyon Backup] Skipping {filename}: {e}");
+            continue;
+        }
+        accounts.insert((*filename).to_string(), parsed);
+    }
+    accounts
+}
+
+fn build_backup_bundle_from_dir(
+    base: &Path,
+    include_paths: bool,
+    include_accounts: bool,
+) -> (serde_json::Value, usize) {
     let ui_state: serde_json::Value = fs::read_to_string(base.join("ui_state.json"))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -2365,17 +2739,118 @@ pub fn export_halcyon_backup_sync() -> Result<String, String> {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
 
-    let bundle = serde_json::json!({
-        "schema": "halcyon-backup-v1",
-        "version": env!("CARGO_PKG_VERSION"),
-        "exported_at": crate::runner::now_iso_like(),
-        "paths_config": paths_config,
-        "ui_state": ui_state,
-        "routines": routines,
-    });
+    let mut bundle = serde_json::Map::new();
+    bundle.insert(
+        "schema".to_string(),
+        serde_json::Value::String("halcyon-backup-v1".to_string()),
+    );
+    bundle.insert(
+        "version".to_string(),
+        serde_json::Value::String(env!("CARGO_PKG_VERSION").to_string()),
+    );
+    bundle.insert(
+        "exported_at".to_string(),
+        serde_json::Value::String(crate::runner::now_iso_like()),
+    );
+    if include_paths {
+        let paths_config = load_paths_config_sync();
+        if let Ok(pc_val) = serde_json::to_value(paths_config) {
+            bundle.insert("paths_config".to_string(), pc_val);
+        }
+    }
+    bundle.insert("ui_state".to_string(), ui_state);
+    bundle.insert("routines".to_string(), routines);
 
-    serde_json::to_string_pretty(&bundle)
-        .map_err(|e| format!("Failed to serialize backup: {e}"))
+    let accounts_included = if include_accounts {
+        let accounts = collect_decrypted_accounts(base);
+        let count = accounts.len();
+        bundle.insert(
+            "encrypted_accounts".to_string(),
+            serde_json::Value::Object(accounts),
+        );
+        count
+    } else {
+        0
+    };
+
+    (serde_json::Value::Object(bundle), accounts_included)
+}
+
+fn export_halcyon_backup_from_dir(
+    base: &Path,
+    passphrase: Option<&str>,
+    include_paths: bool,
+) -> Result<(String, bool, usize), String> {
+    let clean_pass = passphrase.filter(|p| !p.is_empty());
+    let Some(pass) = clean_pass else {
+        let (bundle, _) = build_backup_bundle_from_dir(base, include_paths, false);
+        let json = serde_json::to_string_pretty(&bundle)
+            .map_err(|e| format!("Failed to serialize backup: {e}"))?;
+        return Ok((json, false, 0));
+    };
+
+    validate_export_passphrase(pass)?;
+    let (bundle, accounts_included) = build_backup_bundle_from_dir(base, include_paths, true);
+    let payload_bytes = serde_json::to_vec(&bundle)
+        .map_err(|e| format!("Failed to serialize backup payload: {e}"))?;
+    let envelope_json = encrypt_backup_payload(&payload_bytes, pass)?;
+    Ok((envelope_json, true, accounts_included))
+}
+
+pub fn export_halcyon_backup_sync() -> Result<String, String> {
+    let base = halcyon_appdata_dir();
+    let (json, _, _) = export_halcyon_backup_from_dir(&base, None, true)?;
+    Ok(json)
+}
+
+/// Export a Halcyon backup JSON string.
+///
+/// - When `passphrase` is `None` or empty, exports the standard plaintext `halcyon-backup-v1`
+///   bundle (no credentials).
+/// - When `passphrase` is `Some(p)` (minimum 6 characters), embeds all DPAPI-decrypted account
+///   & webhook files under `"encrypted_accounts"` and encrypts the full bundle with AES-256-GCM
+///   using a PBKDF2-HMAC-SHA256 (200,000 iterations) key, returning a `"halcyon-encrypted-backup"`
+///   JSON envelope.
+pub fn export_halcyon_backup_with_passphrase_sync(
+    passphrase: Option<&str>,
+) -> Result<String, String> {
+    let clean_pass = passphrase.filter(|p| !p.is_empty());
+    if clean_pass.is_none() {
+        return export_halcyon_backup_sync();
+    }
+    let base = halcyon_appdata_dir();
+    let (json, _, _) = export_halcyon_backup_from_dir(&base, clean_pass, true)?;
+    Ok(json)
+}
+
+#[cfg(windows)]
+fn save_backup_json_with_dialog(
+    json: &str,
+    title: &str,
+    file_name: String,
+    owner_hwnd: Option<isize>,
+) -> Result<Option<String>, String> {
+    let initial_dir = std::env::var("USERPROFILE")
+        .ok()
+        .map(|p| PathBuf::from(p).join("Documents"))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(automation_root_dir)
+        .to_string_lossy()
+        .to_string();
+
+    let title_owned = title.to_string();
+    let chosen = std::thread::spawn(move || {
+        win_folder_dialog::pick_save_file(&title_owned, &file_name, &initial_dir, owner_hwnd)
+    })
+    .join()
+    .map_err(|_| "Save file dialog thread panicked".to_string())??;
+
+    let Some(dest) = chosen else {
+        return Ok(None);
+    };
+    crate::http_client::atomic_write(Path::new(&dest), json.as_bytes())
+        .map_err(|e| format!("Could not write backup to {dest}: {e}"))?;
+    Ok(Some(dest))
 }
 
 /// Open the native Windows Save As dialog and write the serialized Halcyon backup JSON
@@ -2396,34 +2871,7 @@ pub fn export_halcyon_backup_to_file_sync(
         let file_name = default_filename
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(fallback_name);
-        let initial_dir = std::env::var("USERPROFILE")
-            .ok()
-            .map(|p| PathBuf::from(p).join("Documents"))
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(automation_root_dir)
-            .to_string_lossy()
-            .to_string();
-
-        let chosen = std::thread::spawn(move || {
-            win_folder_dialog::pick_save_file(
-                "Export Halcyon backup",
-                &file_name,
-                &initial_dir,
-                owner_hwnd,
-            )
-        })
-        .join()
-        .map_err(|_| "Save file dialog thread panicked".to_string())??;
-
-        let Some(dest) = chosen else {
-            return Ok(None);
-        };
-        if let Some(parent) = Path::new(&dest).parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        fs::write(&dest, json.as_bytes())
-            .map_err(|e| format!("Could not write backup to {dest}: {e}"))?;
-        Ok(Some(dest))
+        save_backup_json_with_dialog(&json, "Export Halcyon backup", file_name, owner_hwnd)
     }
     #[cfg(not(windows))]
     {
@@ -2432,22 +2880,88 @@ pub fn export_halcyon_backup_to_file_sync(
     }
 }
 
+/// Open the native Windows Save As dialog and atomically write either a plaintext or
+/// AES-256-GCM passphrase-encrypted Halcyon backup JSON file.
+pub fn export_halcyon_backup_to_file_with_passphrase_sync(
+    passphrase: Option<&str>,
+) -> Result<BackupExportFileResult, String> {
+    export_halcyon_backup_to_file_with_passphrase_and_options_sync(None, None, passphrase)
+}
+
+/// Same as [`export_halcyon_backup_to_file_with_passphrase_sync`], allowing callers to supply a
+/// custom suggested filename and parent window HWND for the native Windows Save As dialog.
+pub fn export_halcyon_backup_to_file_with_passphrase_and_options_sync(
+    default_filename: Option<String>,
+    owner_hwnd: Option<isize>,
+    passphrase: Option<&str>,
+) -> Result<BackupExportFileResult, String> {
+    #[cfg(windows)]
+    {
+        let base = halcyon_appdata_dir();
+        let (json, encrypted, accounts_included) =
+            export_halcyon_backup_from_dir(&base, passphrase, true)?;
+        let fallback_name = if encrypted {
+            "halcyon-backup-encrypted.json".to_string()
+        } else {
+            format!(
+                "halcyon-backup-{}.json",
+                crate::runner::now_iso_like()
+                    .get(..10)
+                    .unwrap_or("export")
+            )
+        };
+        let file_name = default_filename
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(fallback_name);
+        let title = if encrypted {
+            "Export encrypted Halcyon backup"
+        } else {
+            "Export Halcyon backup"
+        };
+        let path = save_backup_json_with_dialog(&json, title, file_name, owner_hwnd)?;
+        Ok(BackupExportFileResult {
+            path,
+            encrypted,
+            accounts_included,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (default_filename, owner_hwnd, passphrase);
+        Err("Native save dialog is only supported on Windows.".to_string())
+    }
+}
+
 /// Import a `halcyon-backup-v1` JSON bundle (the file's text, as sent by the frontend).
 ///
 /// Writes `ui_state.json` straight to disk. A running app should call
-/// [`import_halcyon_backup_with_store`] instead, or its live `UiStateStore` will overwrite the
-/// restored preferences with its stale in-memory copy on the next save.
+/// [`import_halcyon_backup_with_store`] or [`import_halcyon_backup_with_passphrase_store`]
+/// instead, or its live `UiStateStore` will overwrite the restored preferences with its stale
+/// in-memory copy on the next save.
 pub fn import_halcyon_backup_sync(json_str: String) -> Result<String, String> {
-    import_halcyon_backup_inner(&json_str, None)
+    import_halcyon_backup_inner(&json_str, None, None).map(|r| r.summary)
 }
 
 /// Import a `halcyon-backup-v1` JSON bundle, applying the preferences section through the live
 /// `UiStateStore` (synchronous write-through) so memory and `ui_state.json` stay coherent.
+/// Delegates to [`import_halcyon_backup_with_passphrase_store`] so encrypted backups return a
+/// clear `PASSPHRASE_REQUIRED` error.
 pub fn import_halcyon_backup_with_store(
     json_str: String,
     ui_state: &crate::ui_state::UiStateStore,
 ) -> Result<String, String> {
-    import_halcyon_backup_inner(&json_str, Some(ui_state))
+    import_halcyon_backup_with_passphrase_store(&json_str, None, ui_state).map(|r| r.summary)
+}
+
+/// Import either a plaintext `halcyon-backup-v1` bundle or an AES-256-GCM passphrase-encrypted
+/// `"halcyon-encrypted-backup"` envelope, applying preferences through the live `UiStateStore`
+/// and re-sealing any restored account/webhook secrets with this machine's Windows DPAPI.
+pub fn import_halcyon_backup_with_passphrase_store(
+    json_str: &str,
+    passphrase: Option<&str>,
+    store: &crate::ui_state::UiStateStore,
+) -> Result<BackupImportResult, String> {
+    import_halcyon_backup_inner(json_str, passphrase, Some(store))
 }
 
 fn halcyon_appdata_dir() -> PathBuf {
@@ -2462,6 +2976,43 @@ struct BackupSections {
     paths: Option<PathsConfig>,
     ui: Option<crate::ui_state::UiState>,
     routines: Option<(Vec<u8>, usize)>,
+    accounts: Vec<(String, Vec<u8>)>,
+}
+
+fn prepare_sealed_accounts(
+    obj: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let Some(accounts_val) = obj.get("encrypted_accounts") else {
+        return Ok(Vec::new());
+    };
+    let Some(accounts_map) = accounts_val.as_object() else {
+        return Err("Backup accounts section is invalid (expected a JSON object).".to_string());
+    };
+
+    let mut prepared = Vec::new();
+    for (filename, secret_fields) in BACKUP_ACCOUNT_FILES {
+        let Some(raw_account) = accounts_map.get(*filename) else {
+            continue;
+        };
+        let mut account_val = raw_account.clone();
+        let Some(account_obj) = account_val.as_object_mut() else {
+            return Err(format!("Backup account section '{filename}' is invalid."));
+        };
+
+        for field in *secret_fields {
+            if let Some(serde_json::Value::String(secret)) = account_obj.get_mut(*field) {
+                if !secret.is_empty() && !secret.starts_with(crate::security::DPAPI_PREFIX) {
+                    *secret = crate::security::dpapi_encrypt_string(secret)?;
+                }
+            }
+        }
+
+        let bytes = serde_json::to_vec_pretty(&account_val)
+            .map_err(|e| format!("Failed to serialize account '{filename}': {e}"))?;
+        prepared.push(((*filename).to_string(), bytes));
+    }
+
+    Ok(prepared)
 }
 
 fn parse_backup_sections(json_str: &str) -> Result<BackupSections, String> {
@@ -2494,14 +3045,21 @@ fn parse_backup_sections(json_str: &str) -> Result<BackupSections, String> {
         },
         None => None,
     };
-    if paths.is_none() && ui.is_none() && routines.is_none() {
+    let accounts = prepare_sealed_accounts(obj)?;
+    if paths.is_none() && ui.is_none() && routines.is_none() && accounts.is_empty() {
         return Err("Backup file did not contain any restorable sections.".to_string());
     }
-    Ok(BackupSections { paths, ui, routines })
+    Ok(BackupSections {
+        paths,
+        ui,
+        routines,
+        accounts,
+    })
 }
 
-/// Write validated preferences and routines under `base`, the preferences either through the
-/// live store or atomically to `ui_state_file`. Returns the restored-section labels.
+/// Write validated preferences, routines, and DPAPI-sealed accounts under `base`, with
+/// preferences applied either through the live store or atomically to `ui_state_file`.
+/// Returns the restored-section labels.
 fn apply_backup_sections(
     sections: BackupSections,
     base: &Path,
@@ -2534,23 +3092,61 @@ fn apply_backup_sections(
             .map_err(|e| format!("Failed to write routines.json: {e}"))?;
         restored.push(format!("{count} routine{}", if count == 1 { "" } else { "s" }));
     }
+    if !sections.accounts.is_empty() {
+        let count = sections.accounts.len();
+        for (filename, bytes) in sections.accounts {
+            crate::http_client::atomic_write(&base.join(&filename), &bytes)
+                .map_err(|e| format!("Failed to write {filename}: {e}"))?;
+        }
+        restored.push(format!("{count} account{}", if count == 1 { "" } else { "s" }));
+    }
     Ok(restored)
+}
+
+fn import_halcyon_backup_in_dir(
+    json_str: &str,
+    passphrase: Option<&str>,
+    base: &Path,
+    ui_state_file: &Path,
+    store: Option<&crate::ui_state::UiStateStore>,
+) -> Result<BackupImportResult, String> {
+    let encrypted = is_encrypted_backup_json(json_str);
+    let inner_json = if encrypted {
+        let pass = passphrase
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| PASSPHRASE_REQUIRED_ERR.to_string())?;
+        let plain_bytes = decrypt_backup_envelope(json_str, pass)?;
+        String::from_utf8(plain_bytes)
+            .map_err(|_| WRONG_PASSPHRASE_OR_CORRUPT_ERR.to_string())?
+    } else {
+        json_str.to_string()
+    };
+
+    // Validate every section (and DPAPI-seal accounts) BEFORE writing anything to disk.
+    let sections = parse_backup_sections(&inner_json)?;
+    let accounts_restored = sections.accounts.len();
+    fs::create_dir_all(base)
+        .map_err(|e| format!("Could not prepare Halcyon config folder: {e}"))?;
+    let restored_sections = apply_backup_sections(sections, base, ui_state_file, store)?;
+    let summary = format!("Restored {}.", restored_sections.join(", "));
+    Ok(BackupImportResult {
+        summary,
+        encrypted,
+        restored_sections,
+        accounts_restored,
+    })
 }
 
 fn import_halcyon_backup_inner(
     json_str: &str,
+    passphrase: Option<&str>,
     store: Option<&crate::ui_state::UiStateStore>,
-) -> Result<String, String> {
-    // Validate every section first so a bad section never leaves a half-restored config.
-    let sections = parse_backup_sections(json_str)?;
+) -> Result<BackupImportResult, String> {
     let base = halcyon_appdata_dir();
-    fs::create_dir_all(&base)
-        .map_err(|e| format!("Could not prepare Halcyon config folder: {e}"))?;
     let ui_state_file = store
         .map(|s| s.path().to_path_buf())
         .unwrap_or_else(crate::ui_state::ui_state_path);
-    let restored = apply_backup_sections(sections, &base, &ui_state_file, store)?;
-    Ok(format!("Restored {}.", restored.join(", ")))
+    import_halcyon_backup_in_dir(json_str, passphrase, &base, &ui_state_file, store)
 }
 
 #[cfg(test)]
@@ -2672,5 +3268,364 @@ mod tests {
             "PowerShell 5.1 parse error in STARTER_RUNNER_SCRIPT:\n{}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    fn bytes_to_hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn pbkdf2_hmac_sha256_matches_rfc_test_vectors() {
+        // RFC 7914 Section 11 / draft-josefsson-pbkdf2-test-vectors (HMAC-SHA256)
+        assert_eq!(
+            bytes_to_hex(&pbkdf2_hmac_sha256(b"password", b"salt", 1, 32)),
+            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+        );
+        assert_eq!(
+            bytes_to_hex(&pbkdf2_hmac_sha256(b"password", b"salt", 2, 32)),
+            "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
+        );
+        assert_eq!(
+            bytes_to_hex(&pbkdf2_hmac_sha256(b"password", b"salt", 4096, 32)),
+            "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
+        );
+        // Multi-block derived key (> 32 bytes)
+        assert_eq!(
+            bytes_to_hex(&pbkdf2_hmac_sha256(
+                b"passwordPASSWORDpassword",
+                b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
+                4096,
+                40
+            )),
+            "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9"
+        );
+        // Embedded NUL bytes + truncated output
+        assert_eq!(
+            bytes_to_hex(&pbkdf2_hmac_sha256(b"pass\0word", b"sa\0lt", 4096, 16)),
+            "89b69d0516f829893c696226650a8687"
+        );
+    }
+
+    #[test]
+    fn aes_256_gcm_backup_round_trip_preserves_nested_json_and_unicode() {
+        let payload = serde_json::json!({
+            "schema": "halcyon-backup-v1",
+            "nested": {
+                "nickname": "星見雅 · テスト · 🌙",
+                "tags": ["genshin", "崩坏：星穹铁道", "ZZZ"],
+                "counts": [0, 42, -7]
+            },
+            "secret": "ltoken_v2=v2_super_secret_cookie; ltuid_v2=999999"
+        });
+        let raw_bytes = serde_json::to_vec(&payload).unwrap();
+        let passphrase = "cozy-passphrase-星!";
+
+        let env1_json = encrypt_backup_payload(&raw_bytes, passphrase).expect("encrypt 1");
+        let env2_json = encrypt_backup_payload(&raw_bytes, passphrase).expect("encrypt 2");
+
+        assert!(is_encrypted_backup_json(&env1_json));
+        assert!(!env1_json.contains("super_secret_cookie"));
+
+        let env1: EncryptedBackupEnvelope = serde_json::from_str(&env1_json).unwrap();
+        let env2: EncryptedBackupEnvelope = serde_json::from_str(&env2_json).unwrap();
+        assert_eq!(env1.format, "halcyon-encrypted-backup");
+        assert_eq!(env1.version, 1);
+        assert_eq!(env1.kdf, "pbkdf2-hmac-sha256");
+        assert_eq!(env1.iterations, 200_000);
+        assert_eq!(BASE64.decode(&env1.salt_b64).unwrap().len(), 16);
+        assert_eq!(BASE64.decode(&env1.nonce_b64).unwrap().len(), 12);
+        assert_ne!(env1.salt_b64, env2.salt_b64, "fresh CSPRNG salt per export");
+        assert_ne!(env1.nonce_b64, env2.nonce_b64, "fresh CSPRNG nonce per export");
+        assert_ne!(env1.ciphertext_b64, env2.ciphertext_b64);
+
+        let decrypted = decrypt_backup_envelope(&env1_json, passphrase).expect("decrypt");
+        let restored: serde_json::Value = serde_json::from_slice(&decrypted).unwrap();
+        assert_eq!(restored, payload);
+    }
+
+    #[test]
+    fn encrypted_backup_wrong_passphrase_fails_cleanly() {
+        let env_json = encrypt_backup_payload(br#"{"ok":true}"#, "correct-horse-battery").unwrap();
+        let err = decrypt_backup_envelope(&env_json, "wrong-passphrase")
+            .expect_err("wrong passphrase must fail");
+        assert_eq!(err, WRONG_PASSPHRASE_OR_CORRUPT_ERR);
+    }
+
+    #[test]
+    fn encrypted_backup_tampered_ciphertext_salt_or_nonce_fails_gcm_tag() {
+        let env_json = encrypt_backup_payload(br#"{"secret":"value"}"#, "valid-pass-123").unwrap();
+        let base_env: EncryptedBackupEnvelope = serde_json::from_str(&env_json).unwrap();
+
+        // 1. Flip a bit in ciphertext
+        let mut ct = BASE64.decode(&base_env.ciphertext_b64).unwrap();
+        ct[0] ^= 0x01;
+        let mut tampered_ct = base_env.clone();
+        tampered_ct.ciphertext_b64 = BASE64.encode(&ct);
+        let err = decrypt_backup_envelope(
+            &serde_json::to_string(&tampered_ct).unwrap(),
+            "valid-pass-123",
+        )
+        .expect_err("tampered ciphertext must fail");
+        assert_eq!(err, WRONG_PASSPHRASE_OR_CORRUPT_ERR);
+
+        // 2. Flip a bit in salt
+        let mut salt = BASE64.decode(&base_env.salt_b64).unwrap();
+        salt[0] ^= 0x80;
+        let mut tampered_salt = base_env.clone();
+        tampered_salt.salt_b64 = BASE64.encode(&salt);
+        let err = decrypt_backup_envelope(
+            &serde_json::to_string(&tampered_salt).unwrap(),
+            "valid-pass-123",
+        )
+        .expect_err("tampered salt must fail");
+        assert_eq!(err, WRONG_PASSPHRASE_OR_CORRUPT_ERR);
+
+        // 3. Flip a bit in nonce
+        let mut nonce = BASE64.decode(&base_env.nonce_b64).unwrap();
+        nonce[0] ^= 0x40;
+        let mut tampered_nonce = base_env.clone();
+        tampered_nonce.nonce_b64 = BASE64.encode(&nonce);
+        let err = decrypt_backup_envelope(
+            &serde_json::to_string(&tampered_nonce).unwrap(),
+            "valid-pass-123",
+        )
+        .expect_err("tampered nonce must fail");
+        assert_eq!(err, WRONG_PASSPHRASE_OR_CORRUPT_ERR);
+
+        // 4. Tamper with iterations header (bound in AAD + KDF)
+        let mut tampered_iter = base_env;
+        tampered_iter.iterations = 10_000;
+        let err = decrypt_backup_envelope(
+            &serde_json::to_string(&tampered_iter).unwrap(),
+            "valid-pass-123",
+        )
+        .expect_err("tampered iterations must fail");
+        assert_eq!(err, WRONG_PASSPHRASE_OR_CORRUPT_ERR);
+    }
+
+    #[test]
+    fn encrypted_backup_rejects_short_passphrase() {
+        for bad in ["1", "12345", "     ", "        ", "a b"] {
+            let err = encrypt_backup_payload(b"{}", bad)
+                .expect_err(&format!("passphrase {bad:?} should be rejected"));
+            assert!(
+                err.contains("at least 6"),
+                "unexpected error message for {bad:?}: {err}"
+            );
+        }
+        assert!(export_halcyon_backup_with_passphrase_sync(Some("short")).is_err());
+    }
+
+    #[test]
+    fn is_encrypted_backup_json_distinguishes_formats() {
+        assert!(is_encrypted_backup_json(
+            r#"{"format":"halcyon-encrypted-backup","version":1}"#
+        ));
+        assert!(is_encrypted_backup_json(
+            "  \n { \"format\": \"halcyon-encrypted-backup\" } \n "
+        ));
+        assert!(!is_encrypted_backup_json(
+            r#"{"schema":"halcyon-backup-v1","routines":[]}"#
+        ));
+        assert!(!is_encrypted_backup_json(
+            r#"{"format":"some-other-format"}"#
+        ));
+        assert!(!is_encrypted_backup_json("[]"));
+        assert!(!is_encrypted_backup_json("not valid json"));
+        assert!(!is_encrypted_backup_json(""));
+    }
+
+    #[test]
+    fn encrypted_backup_export_and_import_round_trip_accounts_and_dpapi() {
+        let src_dir = temp_base("enc_src");
+        let dst_dir = temp_base("enc_dst");
+
+        // Seed source dir with UI state, routines, DPAPI-sealed accounts, and non-secret account.
+        let src_ui = serde_json::json!({ "theme": "light", "onboarded": true });
+        fs::write(src_dir.join("ui_state.json"), src_ui.to_string()).unwrap();
+        fs::write(src_dir.join("routines.json"), r#"[{"id":"r_enc"}]"#).unwrap();
+
+        let raw_cookie = "ltoken_v2=secret_hoyo_token; ltuid_v2=42";
+        let sealed_cookie = crate::security::seal_secret(raw_cookie).unwrap();
+        fs::write(
+            src_dir.join("hoyolab.json"),
+            serde_json::json!({
+                "cookie": sealed_cookie,
+                "accounts": [],
+                "selected_uids": {}
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let raw_webhook = "https://discord.com/api/webhooks/123456/secret_hook_token";
+        let sealed_webhook = crate::security::seal_secret(raw_webhook).unwrap();
+        fs::write(
+            src_dir.join("webhook.json"),
+            serde_json::json!({
+                "enabled": true,
+                "url": sealed_webhook
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // skport.json with one populated secret and empty optional session fields
+        let raw_sk_token = "skport_account_token_xyz";
+        let sealed_sk_token = crate::security::seal_secret(raw_sk_token).unwrap();
+        fs::write(
+            src_dir.join("skport.json"),
+            serde_json::json!({
+                "account_token": sealed_sk_token,
+                "cred": "",
+                "salt": ""
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // fgo.json (non-secret)
+        fs::write(
+            src_dir.join("fgo.json"),
+            serde_json::json!({
+                "region": "NA",
+                "friend_code": "123456789"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let pass = "halcyon-pass-2026";
+        let (exported, was_encrypted, accounts_included) =
+            export_halcyon_backup_from_dir(&src_dir, Some(pass), false).unwrap();
+        assert!(was_encrypted);
+        assert_eq!(accounts_included, 4);
+        assert!(is_encrypted_backup_json(&exported));
+        assert!(!exported.contains("secret_hoyo_token"));
+        assert!(!exported.contains("secret_hook_token"));
+        assert!(!exported.contains("dpapi:v1:"));
+
+        // Verify decrypted inner payload carries portable plaintext (no DPAPI blobs).
+        let decrypted_bytes = decrypt_backup_envelope(&exported, pass).unwrap();
+        let decrypted_text = String::from_utf8(decrypted_bytes).unwrap();
+        assert!(decrypted_text.contains(raw_cookie));
+        assert!(decrypted_text.contains(raw_webhook));
+        assert!(!decrypted_text.contains(crate::security::DPAPI_PREFIX));
+
+        let dst_ui_path = dst_dir.join("ui_state.json");
+        let store = UiStateStore::open_with_debounce(dst_ui_path.clone(), Duration::from_millis(50));
+
+        // 1. Missing passphrase -> PASSPHRASE_REQUIRED, zero files written
+        let missing_err =
+            import_halcyon_backup_in_dir(&exported, None, &dst_dir, &dst_ui_path, Some(&store))
+                .expect_err("missing passphrase must fail");
+        assert!(missing_err.starts_with("PASSPHRASE_REQUIRED:"));
+        assert!(!dst_dir.join("hoyolab.json").exists());
+
+        // Legacy entry point must also surface PASSPHRASE_REQUIRED
+        let legacy_err = import_halcyon_backup_with_store(exported.clone(), &store)
+            .expect_err("legacy import of encrypted backup must require passphrase");
+        assert!(legacy_err.starts_with("PASSPHRASE_REQUIRED:"));
+
+        // 2. Wrong passphrase -> clear error, zero files written
+        let wrong_err = import_halcyon_backup_in_dir(
+            &exported,
+            Some("wrong-pass-999"),
+            &dst_dir,
+            &dst_ui_path,
+            Some(&store),
+        )
+        .expect_err("wrong passphrase must fail");
+        assert_eq!(wrong_err, WRONG_PASSPHRASE_OR_CORRUPT_ERR);
+        assert!(!dst_dir.join("hoyolab.json").exists());
+        assert!(!dst_dir.join("routines.json").exists());
+
+        // 3. Correct passphrase -> restores UI state, routines, and re-sealed accounts
+        let res = import_halcyon_backup_in_dir(
+            &exported,
+            Some(pass),
+            &dst_dir,
+            &dst_ui_path,
+            Some(&store),
+        )
+        .expect("import encrypted backup");
+        assert!(res.encrypted);
+        assert_eq!(res.accounts_restored, 4);
+        assert_eq!(store.get().theme, ThemePreference::Light);
+        assert!(store.get().onboarded);
+
+        let restored_hoyo: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dst_dir.join("hoyolab.json")).unwrap())
+                .unwrap();
+        let stored_cookie = restored_hoyo["cookie"].as_str().unwrap();
+        #[cfg(windows)]
+        assert!(
+            stored_cookie.starts_with(crate::security::DPAPI_PREFIX),
+            "restored hoyolab cookie must be DPAPI-sealed on Windows"
+        );
+        let (unsealed_cookie, _) = crate::security::dpapi_decrypt_or_plain(stored_cookie).unwrap();
+        assert_eq!(unsealed_cookie, raw_cookie);
+
+        let restored_webhook: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dst_dir.join("webhook.json")).unwrap())
+                .unwrap();
+        let stored_hook = restored_webhook["url"].as_str().unwrap();
+        #[cfg(windows)]
+        assert!(stored_hook.starts_with(crate::security::DPAPI_PREFIX));
+        let (unsealed_hook, _) = crate::security::dpapi_decrypt_or_plain(stored_hook).unwrap();
+        assert_eq!(unsealed_hook, raw_webhook);
+
+        let restored_sk: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dst_dir.join("skport.json")).unwrap())
+                .unwrap();
+        let (unsealed_sk, _) =
+            crate::security::dpapi_decrypt_or_plain(restored_sk["account_token"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(unsealed_sk, raw_sk_token);
+        assert_eq!(
+            restored_sk["cred"].as_str().unwrap(),
+            "",
+            "empty secret fields stay empty"
+        );
+        assert_eq!(restored_sk["salt"].as_str().unwrap(), "");
+
+        let restored_fgo: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dst_dir.join("fgo.json")).unwrap()).unwrap();
+        assert_eq!(restored_fgo["friend_code"], "123456789");
+
+        // 4. Plaintext export never embeds encrypted_accounts
+        let (plain_json, plain_encrypted, plain_accounts) =
+            export_halcyon_backup_from_dir(&src_dir, None, false).unwrap();
+        assert!(!plain_encrypted);
+        assert_eq!(plain_accounts, 0);
+        assert!(!is_encrypted_backup_json(&plain_json));
+        assert!(!plain_json.contains("encrypted_accounts"));
+        assert!(!plain_json.contains("secret_hoyo_token"));
+
+        drop(store);
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&dst_dir);
+    }
+
+    #[test]
+    fn encrypted_accounts_import_ignores_non_allowlisted_filenames() {
+        let base = temp_base("enc_allowlist");
+        let ui_path = base.join("ui_state.json");
+        let bundle = serde_json::json!({
+            "schema": "halcyon-backup-v1",
+            "encrypted_accounts": {
+                "../escape.json": { "evil": true },
+                "bridge_token": { "token": "bad" },
+                "fgo.json": { "region": "JP", "friend_code": "987654321" }
+            }
+        })
+        .to_string();
+
+        let res = import_halcyon_backup_in_dir(&bundle, None, &base, &ui_path, None).unwrap();
+        assert_eq!(res.accounts_restored, 1);
+        assert!(base.join("fgo.json").is_file());
+        assert!(!base.join("bridge_token").exists());
+        assert!(!base.parent().unwrap().join("escape.json").exists());
+        let _ = fs::remove_dir_all(&base);
     }
 }

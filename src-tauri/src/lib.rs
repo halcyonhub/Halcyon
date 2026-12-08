@@ -295,9 +295,9 @@ pub fn run() {
                 }
             });
 
-            // The loopback HTTP/SSE bridge (same CoreServices) only exists for remote access,
-            // so the desktop app opens it when Tailscale Serve is already proxying to it.
-            // Turning Serve on later must call `web_bridge::ensure_desktop_bridge_running()`.
+            // The loopback HTTP/SSE bridge (same CoreServices) auto-starts on desktop launch
+            // only when `bridge_enabled` is true; users who do not use Remote Access can turn
+            // it off so zero local port is opened. (`--headless-bridge` always starts above.)
             let asset_handle = app.handle().clone();
             let asset_resolver: AssetResolverFn = Arc::new(move |lookup: &str| {
                 asset_handle
@@ -306,11 +306,11 @@ pub fn run() {
                     .map(|asset| (asset.bytes.to_vec(), asset.mime_type.to_string()))
             });
             web_bridge::register_desktop_bridge(core.clone(), Some(asset_resolver));
-            std::thread::spawn(|| {
-                if crate::ui_state::query_remote_access_sync().tailscale_serve_active {
+            if core.ui_state.get().bridge_enabled {
+                std::thread::spawn(|| {
                     web_bridge::ensure_desktop_bridge_running();
-                }
-            });
+                });
+            }
 
             // If launched via Task Scheduler (`halcyon.exe --run-routine <id>`), start it automatically
             if let Some(routine_id) = cli_routine_id {
@@ -533,6 +533,7 @@ pub fn run() {
             save_ui_state,
             get_remote_access_status,
             set_tailscale_serve,
+            set_bridge_enabled,
             get_bridge_pairing_url,
             list_routines,
             dry_run_routine,

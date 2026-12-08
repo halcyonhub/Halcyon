@@ -18,14 +18,11 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-pub const AUTOMATION_ROOT: &str = crate::setup_manager::LEGACY_WORKSPACE_ROOT;
-pub const RUNNER_SCRIPT: &str = r"C:\Automation\run_gacha_dailies.ps1";
-pub const LOGS_DIR: &str = r"C:\Automation\logs";
-pub const SCREENSHOTS_DIR: &str = r"C:\Automation\screenshots";
 pub const TASK_NAME: &str = "HalcyonGachaDailies";
 const LEGACY_TASK_NAME: &str = "HermesGachaDailies";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ActiveRun {
     pub pid: u32,
     pub game: String,
@@ -40,7 +37,9 @@ pub struct RunnerState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct GameProbe {
+    #[cfg_attr(test, ts(type = "GameId"))]
     pub id: String,
     pub display_name: String,
     pub bot_name: String,
@@ -52,6 +51,7 @@ pub struct GameProbe {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct EnvironmentScan {
     pub automation_root: String,
     pub runner_script_found: bool,
@@ -59,6 +59,7 @@ pub struct EnvironmentScan {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct GameRunResult {
     pub game: String,
     pub display_name: Option<String>,
@@ -71,6 +72,7 @@ pub struct GameRunResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RunRecord {
     pub mode: Option<String>,
     pub timestamp: Option<String>,
@@ -78,23 +80,28 @@ pub struct RunRecord {
     #[serde(default)]
     pub results: Vec<GameRunResult>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub log_file: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RunHistoryResponse {
     pub latest: Option<RunRecord>,
     pub runs: Vec<RunRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RunnerLogEvent {
     pub line: String,
+    #[cfg_attr(test, ts(type = "\"stdout\" | \"stderr\""))]
     pub stream: String,
     pub game: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RunnerStateEvent {
     pub running: bool,
     pub game: Option<String>,
@@ -103,12 +110,15 @@ pub struct RunnerStateEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ScheduleInfo {
     pub exists: bool,
+    #[cfg_attr(test, ts(type = "\"daily\" | \"logon\" | \"manual\""))]
     pub mode: String,
     pub time: String,
     pub state: String,
     pub next_run: Option<String>,
+    #[cfg_attr(test, ts(type = "\"sequence\" | \"routine\""))]
     pub target_kind: String,
     pub routine_id: Option<String>,
 }
@@ -1374,6 +1384,7 @@ pub fn get_run_history_sync() -> RunHistoryResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LogFileContent {
     pub path: String,
     pub content: String,
@@ -1604,6 +1615,7 @@ pub fn read_bot_log_sync(game: String) -> Result<LogFileContent, String> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ScreenshotEntry {
     pub path: String,
     pub filename: String,
@@ -1612,6 +1624,7 @@ pub struct ScreenshotEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct BotUpdateInfo {
     pub id: String,
     pub game_name: String,
@@ -5379,6 +5392,7 @@ const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
 - **Flexible Daily Schedule Target & Auto-Elevating Setup** — Choose whether the daily schedule runs all enabled games in sequence or a specific Routine, with UAC auto-elevation on `Halcyon_*_x64-setup.exe`."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct HalcyonUpdateInfo {
     pub current_version: String,
     pub latest_version: Option<String>,

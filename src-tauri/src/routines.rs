@@ -31,43 +31,55 @@ use crate::ui_state::UiStateStore;
 =========================== */
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RoutinePosition {
     pub x: f64,
     pub y: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RoutineNode {
     pub id: String,
     #[serde(rename = "type")]
+    #[cfg_attr(test, ts(type = "RoutineNodeType"))]
     pub node_type: String,
     pub position: RoutinePosition,
     #[serde(default)]
+    #[cfg_attr(test, ts(type = "Record<string, unknown>"))]
     pub data: Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RoutineEdge {
     pub id: String,
     pub source: String,
     pub target: String,
     #[serde(rename = "sourceHandle", default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "sourceHandle", optional = nullable))]
     pub source_handle: Option<String>,
     #[serde(rename = "targetHandle", default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "targetHandle", optional = nullable))]
     pub target_handle: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RoutineDocument {
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub color: Option<String>,
     #[serde(rename = "isDefault", default)]
     pub is_default: bool,
@@ -80,17 +92,21 @@ pub struct RoutineDocument {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct NodeStateEvent {
     #[serde(rename = "routineId")]
     pub routine_id: String,
     #[serde(rename = "nodeId")]
     pub node_id: String,
+    #[cfg_attr(test, ts(type = "RoutineNodeStatus"))]
     pub status: String, // "pending" | "running" | "success" | "failed" | "skipped"
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RoutineStateEvent {
     pub running: bool,
     #[serde(rename = "routineId")]
@@ -100,12 +116,15 @@ pub struct RoutineStateEvent {
     #[serde(rename = "hadFailure")]
     pub had_failure: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PowerCountdownEvent {
     pub active: bool,
+    #[cfg_attr(test, ts(type = "\"sleep\" | \"shutdown\""))]
     pub action: String, // "sleep" | "shutdown"
     #[serde(rename = "secondsTotal")]
     pub seconds_total: u32,
@@ -114,6 +133,7 @@ pub struct PowerCountdownEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OverrideRecoveryReport {
     pub recovered: bool,
     pub games: Vec<String>,
@@ -121,6 +141,7 @@ pub struct OverrideRecoveryReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RoutineScheduleStatus {
     pub routine_id: String,
     pub task_name: String,
@@ -131,6 +152,7 @@ pub struct RoutineScheduleStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ActiveRoutineRun {
     #[serde(rename = "routineId")]
     pub routine_id: String,
@@ -139,10 +161,12 @@ pub struct ActiveRoutineRun {
     #[serde(rename = "startedAt")]
     pub started_at: String,
     #[serde(rename = "nodeStates")]
+    #[cfg_attr(test, ts(type = "Record<string, RoutineNodeStatus>"))]
     pub node_states: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DryRunNodeResult {
     #[serde(rename = "nodeId")]
     pub node_id: String,
@@ -151,6 +175,7 @@ pub struct DryRunNodeResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RoutineDryRunResult {
     pub nodes: Vec<DryRunNodeResult>,
     pub summary: String,
@@ -634,15 +659,30 @@ pub fn delete_routine_sync(id: String) -> Result<(), String> {
         }
     }
     write_routines_disk(&list)?;
-    // Run scheduled-task cleanup asynchronously so deleting a routine is instant (<2ms)
+    // Run scheduled-task cleanup asynchronously so deleting a routine is instant (<2ms).
+    // Check existence first via native schtasks so unscheduled routines never prompt UAC;
+    // try native delete before escalating via run_elevated_powershell for admin-owned tasks.
     let task_name = routine_task_name(&id);
     thread::spawn(move || {
+        if !crate::bot_config::schtasks_task_exists(&task_name) {
+            return;
+        }
+        if crate::bot_config::schtasks_delete_task(&task_name).is_ok() {
+            return;
+        }
         let script = format!(
-            r#"$t = Get-ScheduledTask -TaskName '{task_name}' -ErrorAction SilentlyContinue; if ($t) {{ Unregister-ScheduledTask -TaskName '{task_name}' -Confirm:$false -ErrorAction SilentlyContinue }}"#
+            r#"$ErrorActionPreference = 'Stop'
+$t = Get-ScheduledTask -TaskName '{task_name}' -ErrorAction SilentlyContinue
+if ($t) {{
+    Unregister-ScheduledTask -TaskName '{task_name}' -Confirm:$false
+}}
+"#
         );
-        let _ = hidden_cmd("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
-            .output();
+        let _ = run_elevated_powershell(
+            &script,
+            "halcyon_routine_del",
+            "Administrator approval was cancelled. Approve UAC to remove this routine's schedule.",
+        );
     });
     Ok(())
 }
@@ -1319,6 +1359,12 @@ pub fn sync_routine_schedule_sync(routine_id: String) -> Result<RoutineScheduleS
     let task_name = routine_task_name(&routine.id);
 
     if mode == "manual" {
+        if !crate::bot_config::schtasks_task_exists(&task_name) {
+            return Ok(query_routine_schedule_sync(&routine.id, "manual"));
+        }
+        if crate::bot_config::schtasks_delete_task(&task_name).is_ok() {
+            return Ok(query_routine_schedule_sync(&routine.id, "manual"));
+        }
         let script = format!(
             r#"$ErrorActionPreference = 'Stop'
 $t = Get-ScheduledTask -TaskName '{task_name}' -ErrorAction SilentlyContinue

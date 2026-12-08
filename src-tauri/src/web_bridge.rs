@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -76,14 +76,15 @@ use crate::runner::{
     set_schedule_sync, start_run_internal, stop_dailies_internal, SelfUpdateOutcome,
 };
 use crate::setup_manager::{
-    auto_detect_paths_sync, check_system_dependencies_sync, export_halcyon_backup_sync,
-    export_halcyon_backup_to_file_sync, import_halcyon_backup_with_store, install_dependency_sync,
-    load_paths_config_sync, pick_folder_sync, save_and_reload_paths_config_sync,
-    set_workspace_root_sync,
+    auto_detect_paths_sync, check_system_dependencies_sync,
+    export_halcyon_backup_to_file_with_passphrase_and_options_sync,
+    export_halcyon_backup_with_passphrase_sync, import_halcyon_backup_with_passphrase_store,
+    install_dependency_sync, load_paths_config_sync, pick_folder_sync,
+    save_and_reload_paths_config_sync, set_workspace_root_sync,
 };
 use crate::skport_nikke_profile::load_arknights_profile_cache;
 use crate::startup::CoreServices;
-use crate::ui_state::{query_remote_access_sync, set_tailscale_serve_sync};
+use crate::ui_state::{query_remote_access_with_store, set_tailscale_serve_with_store};
 use crate::wuwa_api::{
     disconnect_wuwa_sync, fetch_wuwa_profile_sync, get_wuwa_convene_cache_sync,
     get_wuwa_status_sync, sync_wuwa_convene_sync, wuwa_login_sync, WuwaGeetestResult,
@@ -116,6 +117,8 @@ const SINGLETON_HEADERS: &[&str] = &[
 static WEB_DIST_DIR_CACHE: OnceLock<Option<PathBuf>> = OnceLock::new();
 static BRIDGE_TOKEN: OnceLock<Arc<str>> = OnceLock::new();
 static DESKTOP_BRIDGE: OnceLock<DesktopBridge> = OnceLock::new();
+static DESKTOP_BRIDGE_RUNNING: AtomicBool = AtomicBool::new(false);
+static HEADLESS_BRIDGE_RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// The bridge's bearer token, loaded (or created) once per process.
 fn bridge_token() -> Arc<str> {
@@ -216,10 +219,16 @@ struct BridgeContext {
     token: Arc<str>,
     active_workers: Arc<AtomicUsize>,
     active_sse: Arc<AtomicUsize>,
+    shutdown: Arc<AtomicBool>,
 }
 
 impl BridgeContext {
-    fn new(core: CoreServices, asset_resolver: Option<AssetResolverFn>, desktop_embedded: bool) -> Self {
+    fn new(
+        core: CoreServices,
+        asset_resolver: Option<AssetResolverFn>,
+        desktop_embedded: bool,
+        shutdown: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             core,
             asset_resolver,
@@ -227,6 +236,7 @@ impl BridgeContext {
             token: bridge_token(),
             active_workers: Arc::new(AtomicUsize::new(0)),
             active_sse: Arc::new(AtomicUsize::new(0)),
+            shutdown,
         }
     }
 }
@@ -856,7 +866,12 @@ fn serve_static_asset(
     false
 }
 
-fn handle_sse_stream(mut stream: TcpStream, rx: EventSubscription, allow_origin: Option<&str>) {
+fn handle_sse_stream(
+    mut stream: TcpStream,
+    rx: EventSubscription,
+    allow_origin: Option<&str>,
+    shutdown: Arc<AtomicBool>,
+) {
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let mut headers = response_head(
         "200 OK",
@@ -872,9 +887,14 @@ fn handle_sse_stream(mut stream: TcpStream, rx: EventSubscription, allow_origin:
         return;
     }
 
+    let mut idle_secs = 0u8;
     loop {
-        match rx.recv_timeout(Duration::from_secs(15)) {
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(ev) => {
+                idle_secs = 0;
                 if let Ok(payload_json) = ev.payload_json() {
                     let frame = format_sse_frame(ev.event_name(), &payload_json);
                     if stream.write_all(frame.as_bytes()).is_err() || stream.flush().is_err() {
@@ -883,8 +903,12 @@ fn handle_sse_stream(mut stream: TcpStream, rx: EventSubscription, allow_origin:
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if stream.write_all(b": ping\n\n").is_err() || stream.flush().is_err() {
-                    break;
+                idle_secs += 1;
+                if idle_secs >= 15 {
+                    idle_secs = 0;
+                    if stream.write_all(b": ping\n\n").is_err() || stream.flush().is_err() {
+                        break;
+                    }
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -1293,15 +1317,31 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         "dry_run_routine" => to_json(dry_run_routine_sync(
             a.json::<RoutineDocument>("routine", "routine payload")?,
         )),
-        "export_halcyon_backup" => to_json(export_halcyon_backup_sync()),
-        "export_halcyon_backup_to_file" => to_json(export_halcyon_backup_to_file_sync(
-            a.opt_str(&["defaultFilename", "default_filename"]),
-            None,
-        )),
-        "import_halcyon_backup" => to_json(import_halcyon_backup_with_store(
-            a.str(&["jsonStr", "json_str"])?,
-            &ctx.core.ui_state,
-        )),
+        "export_halcyon_backup" => {
+            let passphrase = a.opt_str(&["passphrase"]);
+            to_json(export_halcyon_backup_with_passphrase_sync(
+                passphrase.as_deref(),
+            ))
+        }
+        "export_halcyon_backup_to_file" => {
+            let passphrase = a.opt_str(&["passphrase"]);
+            to_json(
+                export_halcyon_backup_to_file_with_passphrase_and_options_sync(
+                    a.opt_str(&["defaultFilename", "default_filename"]),
+                    None,
+                    passphrase.as_deref(),
+                ),
+            )
+        }
+        "import_halcyon_backup" => {
+            let json_str = a.str(&["jsonStr", "json_str", "json"])?;
+            let passphrase = a.opt_str(&["passphrase"]);
+            to_json(import_halcyon_backup_with_passphrase_store(
+                &json_str,
+                passphrase.as_deref(),
+                &ctx.core.ui_state,
+            ))
+        }
         "get_ui_state" => ctx.core.ui_state.get_json_value(),
         "save_ui_state" => {
             ctx.core
@@ -1309,8 +1349,18 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
                 .merge_json_value(args.get("state").cloned().unwrap_or(Value::Null))?;
             Ok(Value::Null)
         }
-        "get_remote_access_status" => val_json(query_remote_access_sync()),
-        "set_tailscale_serve" => to_json(set_tailscale_serve_sync(a.bool(&["enabled"])?)),
+        "get_remote_access_status" => val_json(query_remote_access_with_store(&ctx.core.ui_state)),
+        "set_tailscale_serve" => {
+            let enabled = a.bool(&["enabled"])?;
+            if enabled {
+                ctx.core.ui_state.update(|s| s.bridge_enabled = true);
+                let _ = ctx.core.ui_state.flush();
+            }
+            to_json(set_tailscale_serve_with_store(&ctx.core.ui_state, enabled))
+        }
+        // Desktop-only: remote browsers must not disable the local HTTP bridge and lock
+        // themselves out.
+        "set_bridge_enabled" => Err("Remote bridge toggle is desktop-only".to_string()),
         // Desktop-only: the pairing link embeds the bridge token, so the HTTP bridge must
         // never hand it out, not even to an already-authenticated client.
         "get_bridge_pairing_url" => desktop_only("Copying the bridge pairing link"),
@@ -1442,7 +1492,7 @@ fn handle_client(stream: TcpStream, ctx: BridgeContext) {
                     return;
                 };
                 let rx = ctx.core.events.subscribe();
-                handle_sse_stream(stream, rx, cors);
+                handle_sse_stream(stream, rx, cors, Arc::clone(&ctx.shutdown));
                 return;
             }
 
@@ -1491,33 +1541,83 @@ fn handle_client(stream: TcpStream, ctx: BridgeContext) {
 }
 
 fn serve_loop(listener: TcpListener, ctx: BridgeContext) {
-    for incoming in listener.incoming() {
-        let Ok(mut stream) = incoming else {
-            continue;
-        };
-        let Some(worker_guard) = try_acquire_slot(&ctx.active_workers, MAX_HTTP_WORKERS) else {
-            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-            write_json_response(
-                &mut stream,
-                "503 Service Unavailable",
-                &json!({ "ok": false, "error": "Halcyon bridge busy — try again shortly" }),
-                None,
-            );
-            continue;
-        };
-        let ctx_clone = ctx.clone();
-        thread::spawn(move || {
-            let _guard = worker_guard;
-            handle_client(stream, ctx_clone);
-        });
+    loop {
+        if ctx.shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                if ctx.shutdown.load(Ordering::Acquire) {
+                    drop(stream);
+                    break;
+                }
+                // On Windows, accepted sockets inherit the listener's non-blocking flag.
+                let _ = stream.set_nonblocking(false);
+                let Some(worker_guard) = try_acquire_slot(&ctx.active_workers, MAX_HTTP_WORKERS) else {
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                    write_json_response(
+                        &mut stream,
+                        "503 Service Unavailable",
+                        &json!({ "ok": false, "error": "Halcyon bridge busy — try again shortly" }),
+                        None,
+                    );
+                    continue;
+                };
+                let ctx_clone = ctx.clone();
+                thread::spawn(move || {
+                    let _guard = worker_guard;
+                    handle_client(stream, ctx_clone);
+                });
+            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => {
+                if ctx.shutdown.load(Ordering::Acquire) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+        }
+    }
+    drop(listener);
+}
+
+/// Running accept-loop handle that supports prompt shutdown and immediate port release.
+struct BridgeServerHandle {
+    addr: std::net::SocketAddr,
+    shutdown: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl BridgeServerHandle {
+    fn start(listener: TcpListener, ctx: BridgeContext) -> std::io::Result<Self> {
+        let addr = listener.local_addr()?;
+        listener.set_nonblocking(true)?;
+        let shutdown = Arc::clone(&ctx.shutdown);
+        let thread = thread::spawn(move || serve_loop(listener, ctx));
+        Ok(Self {
+            addr,
+            shutdown,
+            thread: Some(thread),
+        })
+    }
+
+    fn stop(mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        // Best-effort loopback poke to wake the loop promptly if needed.
+        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(25));
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
     }
 }
 
-/// Desktop-shell context kept until remote access needs the bridge.
+/// Desktop-shell context kept so the embedded bridge can be started and stopped cleanly.
 struct DesktopBridge {
     core: CoreServices,
     asset_resolver: Option<AssetResolverFn>,
-    running: Mutex<bool>,
+    handle: Mutex<Option<BridgeServerHandle>>,
 }
 
 /// Register the desktop GUI's services so the embedded bridge can be started on demand.
@@ -1526,21 +1626,20 @@ pub fn register_desktop_bridge(core: CoreServices, asset_resolver: Option<AssetR
     let _ = DESKTOP_BRIDGE.set(DesktopBridge {
         core,
         asset_resolver,
-        running: Mutex::new(false),
+        handle: Mutex::new(None),
     });
 }
 
-/// Idempotently start the desktop-embedded loopback bridge (used when Tailscale remote
-/// access is, or becomes, enabled). Returns `true` once this process is serving
-/// [`BRIDGE_ADDR`]. Returns `false` if the desktop context was never registered or the
-/// port is held by another process (e.g. a `--headless-bridge` instance, which then keeps
-/// serving remote clients itself).
-pub fn ensure_desktop_bridge_running() -> bool {
-    let Some(bridge) = DESKTOP_BRIDGE.get() else {
-        return false;
-    };
-    let mut running = bridge.running.lock().unwrap_or_else(|e| e.into_inner());
-    if *running {
+/// Returns `true` when this process is actively listening on the loopback HTTP/SSE bridge.
+pub fn is_bridge_running() -> bool {
+    DESKTOP_BRIDGE_RUNNING.load(Ordering::Acquire)
+        || HEADLESS_BRIDGE_RUNNING.load(Ordering::Acquire)
+}
+
+fn ensure_bridge_started(bridge: &DesktopBridge) -> bool {
+    let mut slot = bridge.handle.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_some() {
+        DESKTOP_BRIDGE_RUNNING.store(true, Ordering::Release);
         return true;
     }
     let listener = match TcpListener::bind(BRIDGE_ADDR) {
@@ -1550,9 +1649,50 @@ pub fn ensure_desktop_bridge_running() -> bool {
             return false;
         }
     };
-    let ctx = BridgeContext::new(bridge.core.clone(), bridge.asset_resolver.clone(), true);
-    thread::spawn(move || serve_loop(listener, ctx));
-    *running = true;
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let ctx = BridgeContext::new(
+        bridge.core.clone(),
+        bridge.asset_resolver.clone(),
+        true,
+        shutdown,
+    );
+    match BridgeServerHandle::start(listener, ctx) {
+        Ok(handle) => {
+            *slot = Some(handle);
+            DESKTOP_BRIDGE_RUNNING.store(true, Ordering::Release);
+            true
+        }
+        Err(e) => {
+            eprintln!("[Halcyon Bridge] Desktop bridge failed to start on {BRIDGE_ADDR}: {e}");
+            false
+        }
+    }
+}
+
+/// Idempotently start the desktop-embedded loopback bridge. Returns `true` once this
+/// process is serving [`BRIDGE_ADDR`]. Returns `false` if the desktop context was never
+/// registered or the port is held by another process (e.g. a `--headless-bridge` instance).
+pub fn ensure_desktop_bridge_running() -> bool {
+    let Some(bridge) = DESKTOP_BRIDGE.get() else {
+        return false;
+    };
+    ensure_bridge_started(bridge)
+}
+
+/// Cleanly stop the desktop-embedded loopback bridge and release [`BRIDGE_ADDR`] immediately.
+/// Returns `true` if a running desktop bridge was stopped.
+pub fn stop_bridge() -> bool {
+    let Some(bridge) = DESKTOP_BRIDGE.get() else {
+        DESKTOP_BRIDGE_RUNNING.store(false, Ordering::Release);
+        return false;
+    };
+    let mut slot = bridge.handle.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(handle) = slot.take() else {
+        DESKTOP_BRIDGE_RUNNING.store(false, Ordering::Release);
+        return false;
+    };
+    handle.stop();
+    DESKTOP_BRIDGE_RUNNING.store(false, Ordering::Release);
     true
 }
 
@@ -1566,6 +1706,8 @@ pub fn run_headless_server(core: CoreServices) {
             std::process::exit(1);
         }
     };
+    let _ = listener.set_nonblocking(true);
+    HEADLESS_BRIDGE_RUNNING.store(true, Ordering::Release);
 
     println!("[Halcyon Bridge] Listening on http://{BRIDGE_ADDR} (loopback-only)");
     match pairing_url(&format!("http://{BRIDGE_ADDR}")) {
@@ -1580,8 +1722,9 @@ pub fn run_headless_server(core: CoreServices) {
             "[Halcyon Bridge] No bridge token is available; every /api request will be refused."
         ),
     }
-    let ctx = BridgeContext::new(core, None, false);
+    let ctx = BridgeContext::new(core, None, false, Arc::new(AtomicBool::new(false)));
     serve_loop(listener, ctx);
+    HEADLESS_BRIDGE_RUNNING.store(false, Ordering::Release);
 }
 
 /* ===========================
@@ -2130,6 +2273,7 @@ mod tests {
             token: Arc::from(TOKEN),
             active_workers: Arc::new(AtomicUsize::new(0)),
             active_sse: Arc::new(AtomicUsize::new(0)),
+            shutdown: Arc::new(AtomicBool::new(false)),
         };
         (ctx, dir)
     }
@@ -2390,6 +2534,113 @@ mod tests {
         for key in ["install_status", "ui_state", "environment", "run_history", "active_run", "webhook_config", "runtime_status", "pity_summary"] {
             assert!(value.get(key).is_some(), "missing {key}: {value}");
         }
+        drop(ctx);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bridge_rejects_set_bridge_enabled_over_http() {
+        let (ctx, dir) = test_context("toggle_desktop_only");
+        let req = format!(
+            "POST /api/set_bridge_enabled HTTP/1.1\r\nHost: 127.0.0.1:1422\r\nAuthorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\nContent-Length: 17\r\n\r\n{{\"enabled\":false}}"
+        );
+        let (raw, resp) = http_roundtrip(ctx.clone(), &req);
+        assert!(raw.starts_with("HTTP/1.1 200 OK\r\n"), "{raw}");
+        assert_eq!(resp["ok"], json!(false), "{resp}");
+        assert_eq!(resp["error"], json!("Remote bridge toggle is desktop-only"));
+        drop(ctx);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bridge_start_and_stop_releases_port_cleanly() {
+        let (ctx, dir) = test_context("lifecycle");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+        let handle = BridgeServerHandle::start(listener, ctx.clone()).expect("start bridge");
+
+        // Verify the running accept loop serves real HTTP traffic.
+        let mut client = TcpStream::connect_timeout(&addr, Duration::from_secs(2))
+            .expect("connect to running bridge");
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let health_req = format!(
+            "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:1422\r\nAuthorization: Bearer {TOKEN}\r\n\r\n"
+        );
+        client.write_all(health_req.as_bytes()).unwrap();
+        let mut raw = String::new();
+        client.read_to_string(&mut raw).unwrap();
+        assert!(raw.starts_with("HTTP/1.1 200 OK\r\n"), "unexpected response: {raw}");
+        assert!(raw.contains("\"ok\":true"), "unexpected body: {raw}");
+
+        // Stop the bridge and verify it exits promptly and immediately releases the bound port.
+        let started_stop = std::time::Instant::now();
+        handle.stop();
+        let elapsed = started_stop.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "bridge stop took too long: {elapsed:?}"
+        );
+
+        let rebound = TcpListener::bind(addr);
+        assert!(
+            rebound.is_ok(),
+            "port {addr} should be immediately available after stop(): {:?}",
+            rebound.err()
+        );
+        drop(rebound);
+        drop(ctx);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn backup_commands_route_passphrase_and_never_echo_secret() {
+        let (ctx, dir) = test_context("backup_passphrase");
+
+        let short_err = dispatch_command(
+            "export_halcyon_backup",
+            json!({ "passphrase": "s3cr!" }),
+            &ctx,
+        )
+        .expect_err("short passphrase must be rejected");
+        assert!(
+            !short_err.contains("s3cr!"),
+            "passphrase must never appear in error: {short_err}"
+        );
+
+        let fake_envelope = json!({
+            "format": "halcyon-encrypted-backup",
+            "version": 1,
+            "kdf": "pbkdf2-hmac-sha256",
+            "iterations": 10000,
+            "salt_b64": "AAAAAAAAAAAAAAAAAAAAAA==",
+            "nonce_b64": "AAAAAAAAAAAAAAAA",
+            "ciphertext_b64": "AAAAAAAAAAAAAAAAAAAAAA=="
+        })
+        .to_string();
+
+        let missing_err = dispatch_command(
+            "import_halcyon_backup",
+            json!({ "jsonStr": fake_envelope }),
+            &ctx,
+        )
+        .expect_err("encrypted import without passphrase must fail");
+        assert!(
+            missing_err.starts_with("PASSPHRASE_REQUIRED:"),
+            "expected PASSPHRASE_REQUIRED prefix, got: {missing_err}"
+        );
+
+        let wrong_secret = "never-log-this-passphrase";
+        let wrong_err = dispatch_command(
+            "import_halcyon_backup",
+            json!({ "jsonStr": fake_envelope, "passphrase": wrong_secret }),
+            &ctx,
+        )
+        .expect_err("wrong passphrase must fail");
+        assert!(
+            !wrong_err.contains(wrong_secret),
+            "passphrase must never appear in error: {wrong_err}"
+        );
+
         drop(ctx);
         let _ = fs::remove_dir_all(dir);
     }

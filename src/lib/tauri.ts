@@ -1,335 +1,103 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { GameId } from "./utils";
+import type {
+  ActiveRoutineRun,
+  ActiveRun,
+  AutostartStatus,
+  BackupExportFileResult,
+  BackupImportResult,
+  BotUpdateInfo,
+  EnvironmentScan,
+  FgoBattlePlan,
+  FgoBattlePlanSummary,
+  GamePitySummary,
+  GameRuntimeSnapshot,
+  HalcyonUpdateInfo,
+  LogFileContent,
+  NodeStateEvent,
+  OverrideRecoveryReport,
+  PathsConfig,
+  PowerCountdownEvent,
+  RemoteAccessStatus,
+  RoutineDocument,
+  RoutineDryRunResult,
+  RoutineScheduleStatus,
+  RoutineStateEvent,
+  RunHistoryResponse,
+  RunnerLogEvent,
+  RunnerStateEvent,
+  ScheduleInfo,
+  ScreenshotEntry,
+  StaminaDigestEntry,
+  SystemSetupReport,
+  WebhookConfig,
+} from "./generated/ipc_types";
 
-export interface GameProbe {
-  id: GameId;
-  display_name: string;
-  bot_name: string;
-  game_exe: string;
-  game_detected: boolean;
-  bot_exe: string;
-  bot_detected: boolean;
-  latest_screenshot: string | null;
-}
-
-export interface EnvironmentScan {
-  automation_root: string;
-  runner_script_found: boolean;
-  games: GameProbe[];
-}
-
-export interface GameRunResult {
-  game: string;
-  display_name: string | null;
-  status: string;
-  exit_code: number | null;
-  duration_sec: number | null;
-  screenshot_path: string | null;
-  cleaned_procs: string | null;
-  error: string | null;
-}
-
-export interface RunRecord {
-  mode: string | null;
-  timestamp: string | null;
-  exit_code: number | null;
-  results: GameRunResult[];
-  log_file?: string | null;
-}
-
-export interface LogFileContent {
-  path: string;
-  content: string;
-}
-
-export interface ScreenshotEntry {
-  path: string;
-  filename: string;
-  game: string;
-  timestamp_label: string;
-}
-
-export interface BotUpdateInfo {
-  id: string;
-  game_name: string;
-  bot_name: string;
-  repo: string;
-  installed_version: string | null;
-  latest_version: string | null;
-  update_available: boolean;
-  release_url: string;
-  published_at: string | null;
-  notes: string | null;
-  notes_en: string | null;
-  error: string | null;
-}
-
-export interface RunHistoryResponse {
-  latest: RunRecord | null;
-  runs: RunRecord[];
-}
-
-export interface ActiveRun {
-  pid: number;
-  game: string;
-  started_at: string;
-}
-
-export interface RunnerLogEvent {
-  line: string;
-  stream: "stdout" | "stderr";
-  game: string;
-}
-
-export interface RunnerStateEvent {
-  running: boolean;
-  game: string | null;
-  exit_code: number | null;
-  message: string | null;
-}
-
-export interface ScheduleInfo {
-  exists: boolean;
-  mode: "daily" | "logon" | "manual";
-  time: string;
-  state: string;
-  next_run: string | null;
-  target_kind: "sequence" | "routine";
-  routine_id: string | null;
-}
-
-export interface BetterGiOneDragonTask {
-  id: string;
-  task_type: string;
-  enabled: boolean;
-}
-
-export interface BetterGiSettings {
-  auto_enter_game: boolean;
-  linked_start: boolean;
-  auto_disable_hdr: boolean;
-  install_path: string;
-  auto_skip_enabled: boolean;
-  auto_claim_daily_rewards: boolean;
-  auto_re_explore: boolean;
-  quick_skip_dialogue: boolean;
-  submit_goods: boolean;
-  close_popups: boolean;
-  auto_pick_enabled: boolean;
-  auto_pick_fast_mode: boolean;
-  pick_drops_after_fight: boolean;
-  kazuha_pickup: boolean;
-  fight_timeout: number;
-  domain_name: string;
-  party_name: string;
-  auto_artifact_salvage: boolean;
-  auto_eat: boolean;
-  specify_resin_use: boolean;
-  training_guide_calc_runs: boolean;
-  mask_enabled: boolean;
-  show_log_box: boolean;
-  uid_cover_enabled: boolean;
-  capture_mode: string;
-  auto_fix_win11_bitblt: boolean;
-  one_dragon_profile: string;
-  one_dragon_profiles: string[];
-  one_dragon_tasks: BetterGiOneDragonTask[];
-  one_dragon_completion_action: string;
-}
-
-export interface March7thSettings {
-  power_enable: boolean;
-  instance_type: string;
-  instance_name: string;
-  calyx_golden_preference: string;
-  use_reserved_trailblaze_power: boolean;
-  use_fuel: boolean;
-  echo_of_war_enable: boolean;
-  borrow_enable: boolean;
-  daily_enable: boolean;
-  daily_material_enable: boolean;
-  reward_enable: boolean;
-  reward_dispatch_enable: boolean;
-  reward_mail_enable: boolean;
-  reward_assist_enable: boolean;
-  reward_quest_enable: boolean;
-  reward_srpass_enable: boolean;
-  reward_redemption_code_enable: boolean;
-  activity_enable: boolean;
-  activity_dailycheckin_enable: boolean;
-  weekly_divergent_enable: boolean;
-  currencywars_enable: boolean;
-  forgottenhall_enable: boolean;
-  purefiction_enable: boolean;
-  apocalyptic_enable: boolean;
-  relic_bag_cleanup_enable: boolean;
-  break_down_level_four_relicset: boolean;
-  after_finish: string;
-  log_overlay_enable: boolean;
-  exit_after_failure: boolean;
-  check_update: boolean;
-  game_path: string;
-}
-
-export interface OneDragonAppToggle {
-  app_id: string;
-  enabled: boolean;
-}
-
-export interface OneDragonSettings {
-  game_language: string;
-  game_region: string;
-  game_path: string;
-  charge_plan_loop: boolean;
-  restore_charge: string;
-  charge_category: string;
-  charge_mission_type: string;
-  charge_mission_name: string;
-  apps: OneDragonAppToggle[];
-}
-
-export interface MaaEndSettings {
-  preset: string;
-  controller_mode: string;
-  game_path: string;
-  visit_friends: boolean;
-  dijiang_rewards: boolean;
-  credit_shopping: boolean;
-  delivery_jobs: boolean;
-  sell_product: boolean;
-  daily_rewards: boolean;
-  protocol_space: boolean;
-  protocol_space_runs: string;
-  auto_essence: boolean;
-  auto_check_in: boolean;
-  after_finish: string;
-}
-
-export interface MaaSettings {
-  server: string;
-  stage: string;
-  use_medicine: number;
-  use_stone: number;
-  startup_auto_fight: boolean;
-  auto_recruit: boolean;
-  recruit_expedite: boolean;
-  infra_auto_shift: boolean;
-  mall_credit_fight: boolean;
-  award_daily: boolean;
-  roguelike_enable: boolean;
-  roguelike_theme: string;
-  after_finish: string;
-  game_path: string;
-}
-
-export interface NkasSettings {
-  server: string;
-  outpost_reward: boolean;
-  outpost_dispatch: boolean;
-  shop_general: boolean;
-  shop_arena: boolean;
-  advise: boolean;
-  simulation_room: boolean;
-  tribe_tower: boolean;
-  rookie_arena: boolean;
-  interception: boolean;
-  daily_missions: boolean;
-  after_finish: string;
-  game_path: string;
-}
-
-export interface MaaFgoSettings {
-  preset: string;
-  resource_pack: string;
-  battle_mode: string;
-  chaldea_gate_type: string;
-  run_count: string;
-  apple_refill: string;
-  battle_plan: string;
-  card_strategy: string;
-  fill_priority: string;
-  preferred_dps_slot: string;
-  support_mode: string;
-  auto_cast_extra_skills: boolean;
-  auto_login: boolean;
-  free_fp_summon: boolean;
-  craft_blue_apples: boolean;
-  daily_battle: boolean;
-  claim_present_box: boolean;
-  stop_at_max_bond: boolean;
-  skip_story: boolean;
-  connect_method: string;
-  adb_address: string;
-  emulator_path: string;
-  after_finish: string;
-}
-
-export interface FgoPlanSlot {
-  svt_id: number | null;
-  name: string;
-  face_url: string | null;
-  support: boolean;
-}
-
-export type FgoPlanStep =
-  | {
-      kind: "servant_skill";
-      slot: number;
-      skill: number;
-      target: number | null;
-      enemy_target?: number | null;
-      np_type_choice?: number | null; // 1=Arts, 2=Buster, 3=Quick
-      skill_choice?: number | null;   // 1=Option 1, 2=Option 2, 3=Option 3
-    }
-  | {
-      kind: "master_skill";
-      skill: number;
-      target: number | null;
-      enemy_target?: number | null;
-    }
-  | { kind: "order_change"; front_slot: number; back_slot: number };
-
-export interface FgoPlanTurn {
-  steps: FgoPlanStep[];
-  np_slots: number[];
-  enemy_target?: number | null;
-}
-
-export interface FgoBattlePlan {
-  file_name: string;
-  name: string;
-  mystic_code_id: number;
-  slots: Array<FgoPlanSlot | null>;
-  turns: FgoPlanTurn[];
-  card_strategy: string;
-  fill_priority: string;
-  preferred_dps_slot: string;
-  auto_servant_skills: boolean;
-  max_turns: number;
-}
-
-export interface FgoBattlePlanSummary {
-  file_name: string;
-  name: string;
-  turns: number;
-  skills: number;
-  noble_phantasms: number;
-  card_strategy: string;
-  mystic_code_id: number;
-}
+export type {
+  ActiveRoutineRun,
+  ActiveRun,
+  AutostartStatus,
+  BackupExportFileResult,
+  BackupImportResult,
+  BannerPitySummary,
+  BetterGiOneDragonTask,
+  BetterGiSettings,
+  BotUpdateInfo,
+  DailyPlaytime,
+  DependencyItem,
+  DryRunNodeResult,
+  EnvironmentScan,
+  FgoBattlePlan,
+  FgoBattlePlanSummary,
+  FgoPlanSlot,
+  FgoPlanStep,
+  FgoPlanTurn,
+  FiveStarEntry,
+  GamePathOverride,
+  GamePitySummary,
+  GameProbe,
+  GameRunResult,
+  GameRuntimeEntry,
+  GameRuntimeSnapshot,
+  HalcyonUpdateInfo,
+  LogFileContent,
+  MaaEndSettings,
+  MaaFgoSettings,
+  MaaSettings,
+  March7thSettings,
+  NkasSettings,
+  NodeStateEvent,
+  OneDragonAppToggle,
+  OneDragonSettings,
+  OverrideRecoveryReport,
+  OverviewWidgetInstance,
+  PathsConfig,
+  PowerCountdownEvent,
+  RemoteAccessStatus,
+  RoutineDocument,
+  RoutineDryRunResult,
+  RoutineEdge,
+  RoutineNode,
+  RoutineNodeStatus,
+  RoutineNodeType,
+  RoutineScheduleStatus,
+  RoutineStateEvent,
+  RunHistoryResponse,
+  RunRecord,
+  RunnerLogEvent,
+  RunnerStateEvent,
+  ScheduleInfo,
+  ScreenshotEntry,
+  StaminaDigestEntry,
+  SystemSetupReport,
+  WebhookConfig,
+} from "./generated/ipc_types";
 
 export interface BotConfigResponse<T> {
   exists: boolean;
   path: string;
   settings: T | null;
-}
-
-export interface AutostartStatus {
-  enabled: boolean;
-  task_name: string;
-  exe_path: string;
-  state: string;
 }
 
 export interface HoyolabAccount {
@@ -432,16 +200,6 @@ export interface EndgameSummaryResponse {
   modes: EndgameModeEntry[];
 }
 
-export interface HalcyonUpdateInfo {
-  current_version: string;
-  latest_version: string | null;
-  update_available: boolean;
-  release_url: string;
-  release_notes: string | null;
-  published_at: string | null;
-  error: string | null;
-}
-
 export interface RedeemCodeEntry {
   code: string;
   game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero";
@@ -454,54 +212,6 @@ export interface RedeemCodeResult {
   success: boolean;
   already_claimed: boolean;
   message: string;
-}
-
-export interface DryRunNodeResult {
-  nodeId: string;
-  status: string;
-  detail: string;
-}
-
-export interface RoutineDryRunResult {
-  nodes: DryRunNodeResult[];
-  summary: string;
-}
-
-export interface FiveStarEntry {
-  name: string;
-  pity: number;
-  time: string;
-  is_standard: boolean;
-}
-
-export interface BannerPitySummary {
-  key: string;
-  label: string;
-  current_pity: number;
-  hard_pity: number;
-  four_star_pity: number;
-  total_pulls: number;
-  avg_pity: number | null;
-  guaranteed: boolean;
-  recent_five_stars: FiveStarEntry[];
-}
-
-export interface GamePitySummary {
-  game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero";
-  synced_at: string | null;
-  total_pulls: number;
-  banners: BannerPitySummary[];
-}
-
-export interface GamePathOverride {
-  game_exe: string;
-  bot_exe: string;
-}
-
-export interface PathsConfig {
-  automation_root: string;
-  runner_script: string;
-  games: Record<string, GamePathOverride>;
 }
 
 export interface InstallStatus {
@@ -550,21 +260,6 @@ export interface MigrationResult {
   updated_tasks: string[];
   cleaned_legacy_app: boolean;
   message: string;
-}
-
-export interface DependencyItem {
-  id: string;
-  name: string;
-  category: "system" | "workspace" | "bot";
-  installed: boolean;
-  version_or_path: string | null;
-  description: string;
-  installable: boolean;
-}
-
-export interface SystemSetupReport {
-  winget_available: boolean;
-  items: DependencyItem[];
 }
 
 export interface EndfieldAccount {
@@ -772,30 +467,6 @@ export interface MorimensNotesResponse {
   error: string | null;
 }
 
-export interface DailyPlaytime {
-  date: string;
-  seconds: number;
-}
-
-export interface GameRuntimeEntry {
-  game: GameId;
-  running: boolean;
-  pids: number[];
-  session_started_at: number | null;
-  current_session_secs: number;
-  total_seconds: number;
-  today_seconds: number;
-  week_seconds: number;
-  last_played_at: number | null;
-  sessions: number;
-  recent_days?: DailyPlaytime[];
-}
-
-export interface GameRuntimeSnapshot {
-  updated_at: number;
-  games: Record<string, GameRuntimeEntry>;
-}
-
 export interface ArknightsAccount {
   uid: string;
   channel_uid: string;
@@ -849,54 +520,6 @@ export type WebhookPreviewKind =
   | "failure"
   | "stamina"
   | "endgame";
-
-export interface WebhookConfig {
-  enabled: boolean;
-  url: string;
-  notify_on_run_complete: boolean;
-  notify_on_routine_complete: boolean;
-  notify_on_failure: boolean;
-  mention_on_failure: string;
-  include_screenshot: boolean;
-  stamina_cooldown_hours: number;
-  batch_stamina_alerts: boolean;
-  suppress_notifications: boolean;
-  compact_mode: boolean;
-  quiet_hours_enabled: boolean;
-  quiet_start: string;
-  quiet_end: string;
-  muted_games: string[];
-}
-
-export interface StaminaDigestEntry {
-  game_id: string;
-  game: string;
-  resource_name: string;
-  current: number;
-  max: number;
-  recovery_sec: number;
-}
-
-export interface OverviewWidgetInstance {
-  id: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  config?: Record<string, unknown>;
-}
-
-export interface RemoteAccessStatus {
-  bridge_running: boolean;
-  bridge_url: string;
-  tailscale_installed: boolean;
-  tailscale_online: boolean;
-  tailscale_serve_active: boolean;
-  tailscale_dns: string | null;
-  tailscale_ip: string | null;
-  https_url: string | null;
-  http_ip_url: string | null;
-}
 
 export interface GenshinGraphicsSettings {
   gamma: number;
@@ -987,91 +610,6 @@ export interface FullGameSettings {
   endfield_graphics: EndfieldGraphicsSettings | null;
   arknights_graphics: ArknightsGraphicsSettings | null;
   morimens_graphics: MorimensGraphicsSettings | null;
-}
-
-/* ===========================
-   PHASE 3: VISUAL ROUTINES
-=========================== */
-
-export type RoutineNodeType = "trigger" | "condition" | "game" | "action";
-
-export interface RoutineNode {
-  id: string;
-  type: RoutineNodeType;
-  position: { x: number; y: number };
-  data: Record<string, unknown>;
-}
-
-export interface RoutineEdge {
-  id: string;
-  source: string;
-  target: string;
-  sourceHandle?: string | null;
-  targetHandle?: string | null;
-  label?: string | null;
-}
-
-export interface RoutineDocument {
-  id: string;
-  name: string;
-  description?: string | null;
-  icon?: string | null;
-  color?: string | null;
-  isDefault?: boolean;
-  updatedAt: string;
-  nodes: RoutineNode[];
-  edges: RoutineEdge[];
-}
-
-export type RoutineNodeStatus =
-  | "pending"
-  | "running"
-  | "success"
-  | "failed"
-  | "skipped";
-
-export interface NodeStateEvent {
-  routineId: string;
-  nodeId: string;
-  status: RoutineNodeStatus;
-  detail?: string | null;
-}
-
-export interface RoutineStateEvent {
-  running: boolean;
-  routineId: string | null;
-  routineName: string | null;
-  hadFailure: boolean;
-  message?: string | null;
-}
-
-export interface PowerCountdownEvent {
-  active: boolean;
-  action: "sleep" | "shutdown";
-  secondsTotal: number;
-  routineName: string;
-}
-
-export interface OverrideRecoveryReport {
-  recovered: boolean;
-  games: string[];
-  message: string | null;
-}
-
-export interface RoutineScheduleStatus {
-  routine_id: string;
-  task_name: string;
-  registered: boolean;
-  mode: string;
-  state: string;
-  next_run: string | null;
-}
-
-export interface ActiveRoutineRun {
-  routineId: string;
-  routineName: string;
-  startedAt: string;
-  nodeStates: Record<string, RoutineNodeStatus>;
 }
 
 export interface GameDisplayLangSettings {
@@ -2124,20 +1662,33 @@ export async function installHalcyonUpdate(): Promise<string> {
   return callBackend<string>("install_halcyon_update");
 }
 
-export async function exportHalcyonBackup(): Promise<string> {
-  return callBackend<string>("export_halcyon_backup");
+export async function exportHalcyonBackup(
+  passphrase?: string
+): Promise<string> {
+  return callBackend<string>(
+    "export_halcyon_backup",
+    passphrase ? { passphrase } : undefined
+  );
 }
 
 export async function exportHalcyonBackupToFile(
-  defaultFilename?: string
-): Promise<string | null> {
-  return callBackend<string | null>("export_halcyon_backup_to_file", {
+  defaultFilename?: string,
+  passphrase?: string
+): Promise<BackupExportFileResult> {
+  return callBackend<BackupExportFileResult>("export_halcyon_backup_to_file", {
     defaultFilename,
+    ...(passphrase ? { passphrase } : {}),
   });
 }
 
-export async function importHalcyonBackup(jsonStr: string): Promise<string> {
-  return callBackend<string>("import_halcyon_backup", { jsonStr });
+export async function importHalcyonBackup(
+  jsonStr: string,
+  passphrase?: string
+): Promise<BackupImportResult> {
+  return callBackend<BackupImportResult>("import_halcyon_backup", {
+    jsonStr,
+    ...(passphrase ? { passphrase } : {}),
+  });
 }
 
 export async function sendStaminaAlert(params: {
@@ -2444,6 +1995,12 @@ export async function setTailscaleServe(
   enabled: boolean
 ): Promise<RemoteAccessStatus> {
   return callBackend<RemoteAccessStatus>("set_tailscale_serve", { enabled });
+}
+
+export async function setBridgeEnabled(
+  enabled: boolean
+): Promise<RemoteAccessStatus> {
+  return callBackend<RemoteAccessStatus>("set_bridge_enabled", { enabled });
 }
 
 export async function getBridgePairingUrl(baseUrl?: string): Promise<string> {

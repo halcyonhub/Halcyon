@@ -21,6 +21,7 @@ static AVATAR_PATCH_BODY: OnceLock<String> = OnceLock::new();
 static AVATAR_SYNC_COOLDOWNS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WebhookConfig {
     pub enabled: bool,
     pub url: String,
@@ -56,12 +57,14 @@ pub struct WebhookConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct StaminaDigestEntry {
     pub game_id: String,
     pub game: String,
     pub resource_name: String,
     pub current: i32,
     pub max: i32,
+    #[cfg_attr(test, ts(type = "number"))]
     pub recovery_sec: i64,
 }
 

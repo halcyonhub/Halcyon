@@ -1,6 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Popover } from "@base-ui/react/popover";
-import { AnimatePresence, motion } from "motion/react";
+import { motion } from "motion/react";
 import {
   ArrowUpRight,
   Check,
@@ -32,11 +39,7 @@ import {
 } from "../lib/tauri";
 import { halcyonToast } from "../lib/halcyonToast";
 import { cn } from "../lib/utils";
-import {
-  collapseRevealVariants,
-  instantTransition,
-  snappySpring,
-} from "../lib/motion";
+import { snappySpring } from "../lib/motion";
 import { useVisualPrefs } from "../lib/preferences";
 import { MaskedUid, formatMaskedUid } from "./AccountConnectPrimitives";
 import { DotMatrixBar } from "./DotMatrixBar";
@@ -47,6 +50,7 @@ import {
   CORNER_DITHER_BR_MASK,
   CORNER_DITHER_TR_MASK,
   DossierMetricValue,
+  EndgameClearDrawer,
   EndgameResetPill,
   EndgameSquadStrip,
   PortraitFrame,
@@ -80,11 +84,14 @@ import {
   SpotlightActionFooter,
   SpotlightSelectorButton,
   StudioMetaDot,
+  formatErrorMessage,
+  toggleStringInList,
   useCopyBuildSummary,
   useStudioKeyboardNav,
 } from "./profiles/ProfileStudioShell";
 
 const MORIMENS_ACCENT = "var(--tone-morimens)";
+const OVER_EXALT_GOLD = "#efd28d";
 
 type MorimensSubTab = "summary" | "awakeners" | "chronicle";
 const MORIMENS_TAB_ORDER: readonly MorimensSubTab[] = [
@@ -104,43 +111,40 @@ const MORIMENS_SORT_OPTIONS: SelectOption[] = [
 const MORIMENS_ENLIGHT_OPTIONS = [
   { id: "e0", label: "E0" },
   { id: "e1-e2", label: "E1–E2" },
-  { id: "e3+", label: "E3+", accent: "var(--tone-morimens)" },
-  { id: "over-exalt", label: "Over-Exalt", accent: "#efd28d" },
+  { id: "e3+", label: "E3+", accent: MORIMENS_ACCENT },
+  { id: "over-exalt", label: "Over-Exalt", accent: OVER_EXALT_GOLD },
 ] as const;
 
+const RARITY_RANK: Record<string, number> = {
+  genesis: 4,
+  ssr: 3,
+  sr: 2,
+  r: 1,
+};
+
 function getRarityRank(rarity: string): number {
-  switch (rarity.trim().toLowerCase()) {
-    case "genesis":
-      return 4;
-    case "ssr":
-      return 3;
-    case "sr":
-      return 2;
-    case "r":
-      return 1;
-    default:
-      return 0;
-  }
+  return RARITY_RANK[rarity.trim().toLowerCase()] ?? 0;
 }
 
 function getEffectiveEnlightenment(unit: MorimensAwakener): number {
   return Math.max(unit.potency_level, unit.enlight_unlocked);
 }
 
+const ENLIGHT_FILTER_PREDICATES: Record<
+  string,
+  (unit: MorimensAwakener) => boolean
+> = {
+  e0: (u) => getEffectiveEnlightenment(u) <= 0,
+  "e1-e2": (u) => {
+    const eff = getEffectiveEnlightenment(u);
+    return eff >= 1 && eff <= 2;
+  },
+  "e3+": (u) => getEffectiveEnlightenment(u) >= 3,
+  "over-exalt": (u) => u.potency_level > 3,
+};
+
 function matchesEnlightFilter(unit: MorimensAwakener, bucket: string): boolean {
-  const eff = getEffectiveEnlightenment(unit);
-  switch (bucket) {
-    case "e0":
-      return eff <= 0;
-    case "e1-e2":
-      return eff >= 1 && eff <= 2;
-    case "e3+":
-      return eff >= 3;
-    case "over-exalt":
-      return unit.potency_level > 3;
-    default:
-      return true;
-  }
+  return ENLIGHT_FILTER_PREDICATES[bucket]?.(unit) ?? true;
 }
 
 interface RealmPalette {
@@ -150,60 +154,66 @@ interface RealmPalette {
   bright: string;
 }
 
+const DEFAULT_REALM_PALETTE: RealmPalette = {
+  cssVar: MORIMENS_ACCENT,
+  bright: MORIMENS_ACCENT,
+};
+
+const REALM_PALETTES: Record<string, RealmPalette> = {
+  chaos: { cssVar: "var(--realm-chaos)", bright: "#d6b46a" },
+  aequor: { cssVar: "var(--realm-aequor)", bright: "#75a3cf" },
+  caro: { cssVar: "var(--realm-caro)", bright: "#cf7d84" },
+  ultra: { cssVar: "var(--realm-ultra)", bright: "#a696d6" },
+};
+
+const CHALLENGE_ACCENT_RULES: readonly {
+  match: RegExp;
+  palette: RealmPalette;
+}[] = [
+  { match: /dzone|tide/, palette: REALM_PALETTES.chaos },
+  { match: /dive|pdive/, palette: REALM_PALETTES.aequor },
+  { match: /rail/, palette: REALM_PALETTES.ultra },
+];
+
 function getRealmPalette(realm: string): RealmPalette {
-  switch (realm.toLowerCase()) {
-    case "chaos":
-      return { cssVar: "var(--realm-chaos)", bright: "#d6b46a" };
-    case "aequor":
-      return { cssVar: "var(--realm-aequor)", bright: "#75a3cf" };
-    case "caro":
-      return { cssVar: "var(--realm-caro)", bright: "#cf7d84" };
-    case "ultra":
-      return { cssVar: "var(--realm-ultra)", bright: "#a696d6" };
-    default:
-      return { cssVar: "var(--tone-morimens)", bright: MORIMENS_ACCENT };
-  }
+  return REALM_PALETTES[realm.toLowerCase()] ?? DEFAULT_REALM_PALETTE;
 }
 
 function getChallengeAccent(id: string): RealmPalette {
   const low = id.toLowerCase();
-  if (low.includes("dzone") || low.includes("tide")) {
-    return { cssVar: "var(--realm-chaos)", bright: "#d6b46a" };
-  }
-  if (low.includes("dive") || low.includes("pdive")) {
-    return { cssVar: "var(--realm-aequor)", bright: "#75a3cf" };
-  }
-  if (low.includes("rail")) {
-    return { cssVar: "var(--realm-ultra)", bright: "#a696d6" };
-  }
-  return { cssVar: "var(--tone-morimens)", bright: MORIMENS_ACCENT };
+  return (
+    CHALLENGE_ACCENT_RULES.find((rule) => rule.match.test(low))?.palette ??
+    DEFAULT_REALM_PALETTE
+  );
 }
 
-function formatRarityTone(rarity: string): {
+interface RarityTone {
   text: string;
   bg: string;
   adaptiveColor: string;
-} {
-  switch (rarity.toLowerCase()) {
-    case "genesis":
-      return {
-        text: "#e6c77e",
-        bg: "rgba(214, 180, 106, 0.2)",
-        adaptiveColor: "var(--realm-chaos)",
-      };
-    case "ssr":
-      return {
-        text: "#c7b6ec",
-        bg: "rgba(166, 150, 214, 0.2)",
-        adaptiveColor: "var(--realm-ultra)",
-      };
-    default:
-      return {
-        text: "#c5beb4",
-        bg: "rgba(158, 152, 144, 0.16)",
-        adaptiveColor: "var(--text-secondary)",
-      };
-  }
+}
+
+const DEFAULT_RARITY_TONE: RarityTone = {
+  text: "#c5beb4",
+  bg: "rgba(158, 152, 144, 0.16)",
+  adaptiveColor: "var(--text-secondary)",
+};
+
+const RARITY_TONES: Record<string, RarityTone> = {
+  genesis: {
+    text: "#e6c77e",
+    bg: "rgba(214, 180, 106, 0.2)",
+    adaptiveColor: "var(--realm-chaos)",
+  },
+  ssr: {
+    text: "#c7b6ec",
+    bg: "rgba(166, 150, 214, 0.2)",
+    adaptiveColor: "var(--realm-ultra)",
+  },
+};
+
+function formatRarityTone(rarity: string): RarityTone {
+  return RARITY_TONES[rarity.toLowerCase()] ?? DEFAULT_RARITY_TONE;
 }
 
 function formatEnlightenmentBadge(potency: number): string {
@@ -214,32 +224,26 @@ function formatEnlightenmentBadge(potency: number): string {
 
 const TALENT_ORDER = ["unique", "madness", "soulforge", "gnostic", "gnosis"] as const;
 
+const TALENT_LABELS: Record<string, string> = {
+  unique: "Unique",
+  madness: "Madness",
+  soulforge: "Soulforge",
+  gnostic: "Gnosis",
+  gnosis: "Gnosis",
+};
+
 function formatTalentKind(kind: string): string {
-  switch (kind.toLowerCase()) {
-    case "unique":
-      return "Unique";
-    case "madness":
-      return "Madness";
-    case "soulforge":
-      return "Soulforge";
-    case "gnostic":
-    case "gnosis":
-      return "Gnosis";
-    default:
-      return kind;
-  }
+  return TALENT_LABELS[kind.toLowerCase()] ?? kind;
 }
 
 function sortAwakenerTalents(talents: MorimensTalent[]): MorimensTalent[] {
-  return [...talents].sort((a, b) => {
-    const ai = TALENT_ORDER.indexOf(
-      a.kind.toLowerCase() as (typeof TALENT_ORDER)[number]
+  const rankOf = (kind: string) => {
+    const idx = TALENT_ORDER.indexOf(
+      kind.toLowerCase() as (typeof TALENT_ORDER)[number]
     );
-    const bi = TALENT_ORDER.indexOf(
-      b.kind.toLowerCase() as (typeof TALENT_ORDER)[number]
-    );
-    return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
-  });
+    return idx === -1 ? 99 : idx;
+  };
+  return [...talents].sort((a, b) => rankOf(a.kind) - rankOf(b.kind));
 }
 
 interface MorimensOptionalGear {
@@ -261,6 +265,41 @@ function getAwakenerOptionalGear(unit: MorimensAwakener): MorimensOptionalGear {
     wheel: extended.wheel ?? null,
     covenant: extended.covenant ?? null,
   };
+}
+
+function formatAwakenerTitle(unit: MorimensAwakener): string {
+  return `${unit.name} · ${unit.realm}${unit.role ? ` · ${unit.role}` : ""} · Lv. ${unit.level} · ${formatEnlightenmentBadge(unit.potency_level)}`;
+}
+
+function formatChallengeClearCount(stageCount: number): string {
+  return stageCount > 0
+    ? `${stageCount} recorded clear${stageCount === 1 ? "" : "s"}`
+    : "Latest team";
+}
+
+function normalizeMorimensAccounts(
+  status: MorimensStatus | null | undefined
+): MorimensAccount[] {
+  const raw = status?.accounts ?? [];
+  if (raw.length > 0) return raw;
+  return status?.account ? [status.account] : [];
+}
+
+async function readUidFromClipboard(onPaste: (uid: string) => void): Promise<void> {
+  try {
+    const text = await navigator.clipboard.readText();
+    const trimmed = text.trim();
+    if (!trimmed) {
+      halcyonToast.info("Your clipboard is empty", { category: "Profiles" });
+      return;
+    }
+    onPaste(trimmed);
+  } catch {
+    halcyonToast.error("Couldn't read clipboard", {
+      category: "Profiles",
+      description: "Press Ctrl+V to paste your UID instead.",
+    });
+  }
 }
 
 function buildAwakenerSummaryText(unit: MorimensAwakener): string {
@@ -303,17 +342,10 @@ function buildAwakenerSummaryText(unit: MorimensAwakener): string {
 
 function formatLastOnline(unixSec: number): string | null {
   if (!unixSec || unixSec <= 0) return null;
-  const nowSec = Math.floor(Date.now() / 1000);
-  const diff = nowSec - unixSec;
+  const diff = Math.floor(Date.now() / 1000) - unixSec;
   if (diff < 0) return "Recently active";
-  if (diff < 3600) {
-    const mins = Math.max(1, Math.floor(diff / 60));
-    return `Active ${mins}m ago`;
-  }
-  if (diff < 86400) {
-    const hrs = Math.floor(diff / 3600);
-    return `Active ${hrs}h ago`;
-  }
+  if (diff < 3600) return `Active ${Math.max(1, Math.floor(diff / 60))}m ago`;
+  if (diff < 86400) return `Active ${Math.floor(diff / 3600)}h ago`;
   const days = Math.floor(diff / 86400);
   return days === 1 ? "Active yesterday" : `Active ${days}d ago`;
 }
@@ -322,6 +354,125 @@ function classifyCard(card: MorimensCardSlot): "exalt" | "basic" | "command" {
   if (card.cost !== null && card.cost >= 50) return "exalt";
   if (card.cost === 1 && /strike|defen[cs]e/i.test(card.name)) return "basic";
   return "command";
+}
+
+function layoutDetailedDeckCards(cards: MorimensCardSlot[]) {
+  let curRow = 0;
+  let curCol = 0;
+  return cards.map((card, idx) => {
+    const isBasic = classifyCard(card) === "basic";
+    const nextIsBasic =
+      idx + 1 < cards.length && classifyCard(cards[idx + 1]) === "basic";
+    const isFullWidth = !isBasic || (curCol === 0 && !nextIsBasic);
+    if (isFullWidth && curCol === 1) {
+      curRow += 1;
+      curCol = 0;
+    }
+    const itemRow = curRow;
+    const itemCol = curCol;
+    if (isFullWidth || curCol === 1) {
+      curRow += 1;
+      curCol = 0;
+    } else {
+      curCol = 1;
+    }
+    return { card, idx, isBasic, isFullWidth, itemRow, itemCol };
+  });
+}
+
+function toastProfileError(title: string, err: unknown, fallback: string) {
+  halcyonToast.error(title, {
+    category: "Profiles",
+    description: formatErrorMessage(err, fallback),
+  });
+}
+
+function useMorimensAccountActions({
+  activeUid,
+  accounts,
+  onStatusChange,
+  onDisconnect,
+  onRefresh,
+}: {
+  activeUid: string;
+  accounts: MorimensAccount[];
+  onStatusChange: (status: MorimensStatus) => void;
+  onDisconnect: () => Promise<void>;
+  onRefresh: () => void;
+}) {
+  const handleSelectProfile = useCallback(
+    async (uid: string) => {
+      if (!uid || uid === activeUid) return;
+      try {
+        const st = await selectMorimensUid(uid);
+        onStatusChange(st);
+        halcyonToast.success("Switched Morimens profile", {
+          category: "Profiles",
+          description: st.account?.name
+            ? `Now viewing Keeper ${st.account.name}.`
+            : `Switched to saved UID ${formatMaskedUid(uid)}.`,
+        });
+        onRefresh();
+      } catch (err) {
+        toastProfileError("Could not switch Morimens profile", err, "Please try again.");
+      }
+    },
+    [activeUid, onStatusChange, onRefresh]
+  );
+
+  const handleAddProfile = useCallback(
+    async (rawUid: string): Promise<boolean> => {
+      const trimmed = rawUid.trim();
+      if (!trimmed) return false;
+      try {
+        const st = await saveMorimensUid(trimmed);
+        onStatusChange(st);
+        halcyonToast.success("Added Morimens profile", {
+          category: "Profiles",
+          description: st.account?.name
+            ? `Saved and switched to Keeper ${st.account.name}.`
+            : "Saved Keeper UID via Eremora.",
+        });
+        onRefresh();
+        return true;
+      } catch (err) {
+        toastProfileError(
+          "Could not add Morimens UID",
+          err,
+          "Check the UID or Eremora URL and try again."
+        );
+        return false;
+      }
+    },
+    [onStatusChange, onRefresh]
+  );
+
+  const handleRemoveProfile = useCallback(
+    async (uid: string) => {
+      const target = accounts.find((a) => a.uid === uid);
+      const wasActive = uid === activeUid;
+      try {
+        const st = await removeMorimensUid(uid);
+        onStatusChange(st);
+        if (!st.connected) {
+          await onDisconnect();
+          return;
+        }
+        halcyonToast.info("Removed Morimens profile", {
+          category: "Profiles",
+          description: target?.name
+            ? `Removed ${target.name} from saved profiles.`
+            : `Removed UID ${formatMaskedUid(uid)}.`,
+        });
+        if (wasActive) onRefresh();
+      } catch (err) {
+        toastProfileError("Could not remove Morimens profile", err, "Please try again.");
+      }
+    },
+    [accounts, activeUid, onStatusChange, onDisconnect, onRefresh]
+  );
+
+  return { handleSelectProfile, handleAddProfile, handleRemoveProfile };
 }
 
 /* ===========================
@@ -474,6 +625,352 @@ function getMorimensPortraitFraming(
 const MORIMENS_REALMS = ["Chaos", "Aequor", "Caro", "Ultra"] as const;
 
 /* ===========================
+   FILE-LOCAL UI PRIMITIVES
+=========================== */
+
+function CornerDither({ seed, corner, className }: { seed: string; corner: "tr" | "br"; className: string }) {
+  const mask = corner === "tr" ? CORNER_DITHER_TR_MASK : CORNER_DITHER_BR_MASK;
+  return (
+    <ProfileDitherOverlay
+      className={className}
+      style={{ maskImage: mask, WebkitMaskImage: mask, backgroundPosition: hashProfileDitherOffset(seed) }}
+    />
+  );
+}
+
+function StudioColumnHeader({ title, right }: { title: string; right: ReactNode }) {
+  return (
+    <div className="relative z-10 flex items-center justify-between gap-2 px-5 py-3">
+      <span className="text-[12px] font-medium text-[var(--text-secondary)]">{title}</span>
+      {right}
+    </div>
+  );
+}
+
+function SyncActionButton({
+  syncing,
+  idleLabel,
+  onClick,
+  className,
+}: { syncing: boolean; idleLabel: string; onClick: () => void; className: string }) {
+  const { enableAnimations } = useVisualPrefs();
+  return (
+    <motion.button
+      type="button"
+      whileTap={enableAnimations ? { scale: 0.97 } : undefined}
+      transition={snappySpring}
+      disabled={syncing}
+      onClick={onClick}
+      className={className}
+    >
+      {syncing ? <PixelLoader variant="verifying" size={12} /> : <RefreshCw aria-hidden="true" className="h-3 w-3" />}
+      <span>{syncing ? "Syncing…" : idleLabel}</span>
+    </motion.button>
+  );
+}
+
+function UidLinkRow({
+  value,
+  onChange,
+  onSubmit,
+  submitting,
+  submittingLabel,
+  placeholder,
+  showPaste = false,
+  className,
+  inputClassName,
+  buttonClassName,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  onSubmit: () => void;
+  submitting: boolean;
+  submittingLabel: string;
+  placeholder: string;
+  showPaste?: boolean;
+  className?: string;
+  inputClassName?: string;
+  buttonClassName?: string;
+}) {
+  return (
+    <div className={cn("flex flex-wrap items-center gap-2", className)}>
+      <input
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") onSubmit();
+        }}
+        aria-label="Morimens UID or Eremora URL"
+        placeholder={placeholder}
+        className={cn(
+          "font-mono-tech h-9 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]",
+          inputClassName
+        )}
+      />
+      {showPaste && (
+        <button
+          type="button"
+          onClick={() => readUidFromClipboard(onChange)}
+          title="Paste from clipboard"
+          className="btn-press inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+        >
+          <ClipboardPaste aria-hidden="true" className="h-3.5 w-3.5" />
+          <span>Paste</span>
+        </button>
+      )}
+      <button
+        type="button"
+        disabled={submitting || !value.trim()}
+        onClick={onSubmit}
+        className={cn(
+          "btn-press btn-tactile inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40",
+          buttonClassName
+        )}
+      >
+        <Link2 aria-hidden="true" className="h-3.5 w-3.5" />
+        <span>{submitting ? submittingLabel : "Link UID"}</span>
+      </button>
+    </div>
+  );
+}
+
+function FramedAwakenerPortrait({
+  unit,
+  slot,
+  accentColor,
+  hoverScale,
+  wrapperClassName = "h-full w-full",
+  frameClassName = "!absolute inset-0 h-full w-full !bg-transparent",
+}: {
+  unit: MorimensAwakener;
+  slot: MorimensPortraitSlot;
+  accentColor: string;
+  hoverScale?: boolean;
+  wrapperClassName?: string;
+  frameClassName?: string;
+}) {
+  const framing = getMorimensPortraitFraming(unit, slot);
+  return (
+    <div
+      className={wrapperClassName}
+      style={
+        framing.scale > 1.005
+          ? { transform: `scale(${framing.scale})`, transformOrigin: framing.transformOrigin }
+          : undefined
+      }
+    >
+      <PortraitFrame
+        src={unit.image_url || unit.mini_url}
+        fallbackSrc={unit.mini_url}
+        alt={unit.name}
+        variant="bust"
+        focalPosition={framing.focalPosition}
+        scrim={false}
+        accentColor={accentColor}
+        hoverScale={hoverScale}
+        className={frameClassName}
+      />
+    </div>
+  );
+}
+
+function RealmDotLabel({
+  realm,
+  color,
+  className,
+  labelClassName,
+}: { realm: string; color: string; className?: string; labelClassName?: string }) {
+  return (
+    <span className={cn("inline-flex items-center gap-1.5", className)}>
+      <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+      <span className={labelClassName} style={labelClassName ? undefined : { color }}>
+        {realm}
+      </span>
+    </span>
+  );
+}
+
+function GoldDiamondTag({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <span className={cn("inline-flex shrink-0 items-center text-[#efd28d]", className)}>
+      <span aria-hidden="true" className="h-1.5 w-1.5 rotate-45 rounded-[0.5px] bg-[#efd28d]" />
+      <span>{children}</span>
+    </span>
+  );
+}
+
+function AwakenerMetaItems({
+  unit,
+  realm,
+  rarity,
+  showRarity = false,
+  roleClassName,
+}: { unit: MorimensAwakener; realm: RealmPalette; rarity: RarityTone; showRarity?: boolean; roleClassName?: string }) {
+  return (
+    <>
+      <RealmDotLabel realm={unit.realm} color={realm.cssVar} className="font-medium" />
+      {unit.role && (
+        <>
+          <StudioMetaDot />
+          <span className={roleClassName}>{unit.role}</span>
+        </>
+      )}
+      {showRarity && (
+        <>
+          <StudioMetaDot />
+          <span className="font-medium" style={{ color: rarity.adaptiveColor }}>
+            {unit.rarity || "SSR"}
+          </span>
+        </>
+      )}
+      <StudioMetaDot />
+      <span className="tabular-nums-ui font-medium text-[var(--text-secondary)]">Lv. {unit.level}</span>
+      <StudioMetaDot />
+      <EnlightenmentPips
+        unlocked={unit.enlight_unlocked}
+        total={unit.enlight_total}
+        potency={unit.potency_level}
+        color={realm.cssVar}
+        compact
+      />
+    </>
+  );
+}
+
+function AwakenerTalentsSection({ talents, variant }: { talents: MorimensTalent[]; variant: "spotlight" | "rail" }) {
+  if (talents.length === 0) return null;
+  const isRail = variant === "rail";
+  const grid = (
+    <div
+      className={
+        isRail
+          ? "mt-2.5 grid grid-cols-2 border-t border-white/[0.06]"
+          : "relative z-10 grid grid-cols-2 sm:grid-cols-4 gap-y-2.5 sm:divide-x sm:divide-white/[0.06]"
+      }
+    >
+      {talents.map((t, idx) => (
+        <div
+          key={t.kind}
+          className={cn(
+            "min-w-0",
+            isRail
+              ? ["py-2", idx % 2 === 0 ? "pr-3 border-r border-white/[0.06]" : "pl-3", idx >= 2 && "border-t border-white/[0.06]"]
+              : [idx > 0 && "sm:pl-4", idx < talents.length - 1 && "sm:pr-3"]
+          )}
+        >
+          <div className={cn("text-[var(--text-subtle)] truncate", isRail ? "text-[10.5px]" : "text-[11px] font-medium")}>
+            {formatTalentKind(t.kind)}
+          </div>
+          <div
+            className={cn(
+              "font-display tabular-nums-ui font-semibold text-[var(--text-primary)]",
+              isRail ? "mt-0.5 text-[15px] leading-tight" : "mt-1 text-[19px] leading-none tracking-[-0.02em] whitespace-nowrap"
+            )}
+          >
+            {isRail ? `Lv. ${t.level}` : <DossierMetricValue value={`Lv. ${t.level}`} />}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+
+  if (!isRail) return grid;
+  return (
+    <div className="px-4 py-3.5">
+      <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-subtle)]">
+        <span>Talents</span>
+        <span className="tabular-nums-ui">{talents.length}</span>
+      </div>
+      {grid}
+    </div>
+  );
+}
+
+function AwakenerGearBlock({ gear, layout }: { gear: MorimensOptionalGear; layout: "inline" | "stacked" }) {
+  const isStacked = layout === "stacked";
+  const entries = [
+    gear.wheel && {
+      label: isStacked ? "Wheel of Destiny" : "Wheel",
+      name: gear.wheel.name,
+      badge: gear.wheel.enlightenment !== undefined ? `+${gear.wheel.enlightenment}` : null,
+      primary: isStacked,
+    },
+    gear.covenant && { label: "Covenant", name: gear.covenant.name, badge: null, primary: false },
+  ].filter((x): x is { label: string; name: string; badge: string | null; primary: boolean } => Boolean(x));
+
+  if (entries.length === 0) return null;
+
+  return (
+    <div
+      className={
+        isStacked
+          ? "px-4 py-3 space-y-2 text-[11.5px]"
+          : "flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--text-muted)]"
+      }
+    >
+      {entries.map((item) =>
+        isStacked ? (
+          <div key={item.label} className="min-w-0">
+            <div className="text-[10.5px] text-[var(--text-subtle)]">{item.label}</div>
+            <div className={cn("mt-0.5", item.badge && "flex items-baseline justify-between gap-2")}>
+              <span className={cn("font-medium truncate block", item.primary ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]")}>
+                {item.name}
+              </span>
+              {item.badge && <span className="tabular-nums-ui shrink-0 text-[11px] font-semibold text-[#efd28d]">{item.badge}</span>}
+            </div>
+          </div>
+        ) : (
+          <span key={item.label} className="inline-flex items-baseline gap-1 min-w-0">
+            <span className="text-[var(--text-subtle)]">{item.label}</span>
+            <span className="font-medium text-[var(--text-secondary)] truncate">{item.name}</span>
+            {item.badge && <span className="tabular-nums-ui font-semibold text-[#efd28d]">{item.badge}</span>}
+          </span>
+        )
+      )}
+    </div>
+  );
+}
+
+function SkillCardHeader({
+  card,
+  accent,
+  isBasic,
+  fullWidth = false,
+  compact = false,
+}: { card: MorimensCardSlot; accent: string; isBasic: boolean; fullWidth?: boolean; compact?: boolean }) {
+  return (
+    <div className={cn("flex justify-between gap-2", compact ? "items-center" : "items-start")}>
+      <div className="flex items-center gap-2 min-w-0">
+        <ArithmeticaCostBadge cost={card.cost} accent={accent} isBasic={isBasic} />
+        <span
+          className={cn(
+            "font-medium text-[var(--text-primary)]",
+            compact ? "truncate text-[12px]" : cn("text-[12.5px]", fullWidth ? "leading-snug" : "truncate")
+          )}
+        >
+          {card.name}
+        </span>
+      </div>
+      <span className={cn("tabular-nums-ui shrink-0 text-[10.5px] text-[var(--text-muted)]", !compact && "pt-0.5")}>
+        Lv. {card.level}
+      </span>
+    </div>
+  );
+}
+
+function PosseTag({ skill }: { skill?: string | null }) {
+  if (!skill) return null;
+  return (
+    <div className="flex items-baseline gap-1.5 text-[11px] text-[var(--text-muted)]">
+      <span className="text-[var(--text-subtle)]">Posse</span>
+      <StudioMetaDot className="text-[var(--text-subtle)]/70" />
+      <span className="font-medium text-[var(--text-secondary)]">{skill}</span>
+    </div>
+  );
+}
+
+/* ===========================
    SETTINGS CONNECT CARD
 =========================== */
 
@@ -490,7 +987,6 @@ export function MorimensConnectCard({
   onDisconnect: () => Promise<void>;
   onRefresh: () => void;
 }) {
-  const { enableAnimations } = useVisualPrefs();
   const [uidInput, setUidInput] = useState("");
   const [saving, setSaving] = useState(false);
   const [localStatus, setLocalStatus] = useState<MorimensStatus | null>(status);
@@ -502,11 +998,10 @@ export function MorimensConnectCard({
   const effectiveStatus = localStatus ?? status;
   const connected = Boolean(effectiveStatus?.connected);
   const activeAccount = effectiveStatus?.account ?? null;
-  const savedAccounts = useMemo<MorimensAccount[]>(() => {
-    const raw = effectiveStatus?.accounts ?? [];
-    if (raw.length > 0) return raw;
-    return activeAccount ? [activeAccount] : [];
-  }, [effectiveStatus?.accounts, activeAccount]);
+  const savedAccounts = useMemo(
+    () => normalizeMorimensAccounts(effectiveStatus),
+    [effectiveStatus]
+  );
 
   const handleSave = async () => {
     const trimmed = uidInput.trim();
@@ -520,99 +1015,14 @@ export function MorimensConnectCard({
     }
   };
 
-  const handleSelectProfile = useCallback(
-    async (uid: string) => {
-      if (!uid || uid === activeAccount?.uid) return;
-      try {
-        const st = await selectMorimensUid(uid);
-        setLocalStatus(st);
-        halcyonToast.success("Switched Morimens profile", {
-          category: "Profiles",
-          description: st.account?.name
-            ? `Now viewing Keeper ${st.account.name}.`
-            : `Switched to saved UID ${formatMaskedUid(uid)}.`,
-        });
-        onRefresh();
-      } catch (err) {
-        halcyonToast.error("Could not switch Morimens profile", {
-          category: "Profiles",
-          description:
-            err instanceof Error
-              ? err.message
-              : typeof err === "string"
-              ? err
-              : "Please try again.",
-        });
-      }
-    },
-    [activeAccount?.uid, onRefresh]
-  );
-
-  const handleAddProfile = useCallback(
-    async (rawUid: string): Promise<boolean> => {
-      const trimmed = rawUid.trim();
-      if (!trimmed) return false;
-      try {
-        const st = await saveMorimensUid(trimmed);
-        setLocalStatus(st);
-        halcyonToast.success("Added Morimens profile", {
-          category: "Profiles",
-          description: st.account?.name
-            ? `Saved and switched to Keeper ${st.account.name}.`
-            : "Saved Keeper UID via Eremora.",
-        });
-        onRefresh();
-        return true;
-      } catch (err) {
-        halcyonToast.error("Could not add Morimens UID", {
-          category: "Profiles",
-          description:
-            err instanceof Error
-              ? err.message
-              : typeof err === "string"
-              ? err
-              : "Check the UID or Eremora URL and try again.",
-        });
-        return false;
-      }
-    },
-    [onRefresh]
-  );
-
-  const handleRemoveProfile = useCallback(
-    async (uid: string) => {
-      const target = savedAccounts.find((a) => a.uid === uid);
-      const wasActive = uid === activeAccount?.uid;
-      try {
-        const st = await removeMorimensUid(uid);
-        setLocalStatus(st);
-        if (!st.connected) {
-          await onDisconnect();
-          return;
-        }
-        halcyonToast.info("Removed Morimens profile", {
-          category: "Profiles",
-          description: target?.name
-            ? `Removed ${target.name} from saved profiles.`
-            : `Removed UID ${formatMaskedUid(uid)}.`,
-        });
-        if (wasActive) {
-          onRefresh();
-        }
-      } catch (err) {
-        halcyonToast.error("Could not remove Morimens profile", {
-          category: "Profiles",
-          description:
-            err instanceof Error
-              ? err.message
-              : typeof err === "string"
-              ? err
-              : "Please try again.",
-        });
-      }
-    },
-    [savedAccounts, activeAccount?.uid, onDisconnect, onRefresh]
-  );
+  const { handleSelectProfile, handleAddProfile, handleRemoveProfile } =
+    useMorimensAccountActions({
+      activeUid: activeAccount?.uid ?? "",
+      accounts: savedAccounts,
+      onStatusChange: setLocalStatus,
+      onDisconnect,
+      onRefresh,
+    });
 
   return (
     <section className="surface-card rounded-xl overflow-hidden">
@@ -632,21 +1042,12 @@ export function MorimensConnectCard({
 
         {connected && (
           <div className="flex items-center gap-1.5">
-            <motion.button
-              type="button"
-              whileTap={enableAnimations ? { scale: 0.97 } : undefined}
-              transition={snappySpring}
-              disabled={syncing}
+            <SyncActionButton
+              syncing={syncing}
+              idleLabel="Refresh"
               onClick={onRefresh}
               className="inline-flex h-7 items-center gap-1.5 rounded-md border border-transparent px-2.5 text-[11.5px] text-[var(--text-muted)] transition-colors hover:border-white/[0.06] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-            >
-              {syncing ? (
-                <PixelLoader variant="verifying" size={12} />
-              ) : (
-                <RefreshCw aria-hidden="true" className="h-3 w-3" />
-              )}
-              <span>{syncing ? "Syncing…" : "Refresh"}</span>
-            </motion.button>
+            />
             <button
               type="button"
               onClick={() => onDisconnect()}
@@ -668,7 +1069,7 @@ export function MorimensConnectCard({
               fallbackText="MR"
               variant="avatar"
               isCroppedFace
-              accentColor="var(--tone-morimens)"
+              accentColor={MORIMENS_ACCENT}
               className="h-9 w-9 shrink-0 rounded-lg"
             />
             <div className="min-w-0">
@@ -682,9 +1083,7 @@ export function MorimensConnectCard({
                 >
                   Lv. {activeAccount.level}
                 </span>
-                <span aria-hidden="true" className="mx-1.5 text-[var(--text-subtle)]/70">
-                  ·
-                </span>
+                <StudioMetaDot className="mx-1.5 text-[var(--text-subtle)]/70" />
                 <MaskedUid
                   uid={activeAccount.uid}
                   prefix="UID"
@@ -717,53 +1116,18 @@ export function MorimensConnectCard({
         </div>
       ) : (
         <div className="p-5 space-y-2.5">
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-            <input
-              type="text"
-              value={uidInput}
-              onChange={(e) => setUidInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") handleSave();
-              }}
-              aria-label="Morimens UID or Eremora URL"
-              placeholder="Morimens UID (e.g. 101498467) or eremora.com/u/…"
-              className="font-mono-tech h-9 flex-1 min-w-[200px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
-            />
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  const text = await navigator.clipboard.readText();
-                  if (!text.trim()) {
-                    halcyonToast.info("Your clipboard is empty", {
-                      category: "Profiles",
-                    });
-                    return;
-                  }
-                  setUidInput(text.trim());
-                } catch {
-                  halcyonToast.error("Couldn't read clipboard", {
-                    category: "Profiles",
-                    description: "Press Ctrl+V to paste your UID instead.",
-                  });
-                }
-              }}
-              title="Paste from clipboard"
-              className="btn-press inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-            >
-              <ClipboardPaste aria-hidden="true" className="h-3.5 w-3.5" />
-              <span>Paste</span>
-            </button>
-            <button
-              type="button"
-              disabled={saving || !uidInput.trim()}
-              onClick={handleSave}
-              className="btn-press btn-tactile inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
-            >
-              <Link2 aria-hidden="true" className="h-3.5 w-3.5" />
-              <span>{saving ? "Linking…" : "Link UID"}</span>
-            </button>
-          </div>
+          <UidLinkRow
+            value={uidInput}
+            onChange={setUidInput}
+            onSubmit={handleSave}
+            submitting={saving}
+            submittingLabel="Linking…"
+            placeholder="Morimens UID (e.g. 101498467) or eremora.com/u/…"
+            showPaste
+            className="sm:flex-nowrap"
+            inputClassName="min-w-[200px] text-[12px]"
+            buttonClassName="px-3.5 text-[12px]"
+          />
           <p className="m-0 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
             <span>Find your numeric UID on your in-game profile card.</span>
             <button
@@ -805,10 +1169,7 @@ function EnlightenmentPips({
   const overPotency = potency > 3 ? potency : 0;
   return (
     <span
-      className={cn(
-        "inline-flex items-center",
-        compact ? "gap-1.5" : "gap-2"
-      )}
+      className={cn("inline-flex items-center", compact ? "gap-1.5" : "gap-2")}
       title={
         overPotency > 0
           ? `Enlightenment E3 · Over-Exalt Potency +${overPotency}`
@@ -847,7 +1208,7 @@ function EnlightenmentPips({
           "tabular-nums-ui font-semibold leading-none",
           compact ? "text-[10px]" : "text-[11px]"
         )}
-        style={{ color: overPotency > 0 ? "#efd28d" : color }}
+        style={{ color: overPotency > 0 ? OVER_EXALT_GOLD : color }}
       >
         {overPotency > 0 ? `+${overPotency}` : formatEnlightenmentBadge(potency)}
       </span>
@@ -886,58 +1247,54 @@ function KeeperProfileSwapper({
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const addInputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    if (!open) {
-      setAdding(false);
-      setNewUidInput("");
-      return;
-    }
-  }, [open]);
+  const resetAddForm = useCallback(() => {
+    setAdding(false);
+    setNewUidInput("");
+  }, []);
 
   useEffect(() => {
-    if (open && adding) {
-      const raf = window.requestAnimationFrame(() => {
-        addInputRef.current?.focus();
-      });
-      return () => window.cancelAnimationFrame(raf);
-    }
+    if (!open) resetAddForm();
+  }, [open, resetAddForm]);
+
+  useEffect(() => {
+    if (!open || !adding) return;
+    const raf = window.requestAnimationFrame(() => addInputRef.current?.focus());
+    return () => window.cancelAnimationFrame(raf);
   }, [open, adding]);
+
+  const runWithBusyUid = async (uid: string, action: () => Promise<void>) => {
+    setBusyUid(uid);
+    try {
+      await action();
+    } finally {
+      setBusyUid(null);
+    }
+  };
 
   const handleSelect = async (uid: string) => {
     if (uid === activeUid) {
       setOpen(false);
       return;
     }
-    setBusyUid(uid);
-    try {
+    await runWithBusyUid(uid, async () => {
       await onSelectProfile(uid);
       setOpen(false);
-    } finally {
-      setBusyUid(null);
-    }
+    });
   };
 
-  const handleRemove = async (uid: string) => {
-    setBusyUid(uid);
-    try {
+  const handleRemove = (uid: string) =>
+    runWithBusyUid(uid, async () => {
       await onRemoveProfile(uid);
-      if (accounts.length <= 1) {
-        setOpen(false);
-      }
-    } finally {
-      setBusyUid(null);
-    }
-  };
+      if (accounts.length <= 1) setOpen(false);
+    });
 
   const handleAddSubmit = async () => {
     const trimmed = newUidInput.trim();
     if (!trimmed || submittingAdd) return;
     setSubmittingAdd(true);
     try {
-      const ok = await onAddProfile(trimmed);
-      if (ok) {
-        setNewUidInput("");
-        setAdding(false);
+      if (await onAddProfile(trimmed)) {
+        resetAddForm();
         setOpen(false);
       }
     } finally {
@@ -945,24 +1302,11 @@ function KeeperProfileSwapper({
     }
   };
 
-  const handlePasteUid = async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      if (!text.trim()) {
-        halcyonToast.info("Your clipboard is empty", {
-          category: "Profiles",
-        });
-        return;
-      }
-      setNewUidInput(text.trim());
+  const handlePasteUid = () =>
+    readUidFromClipboard((text) => {
+      setNewUidInput(text);
       addInputRef.current?.focus();
-    } catch {
-      halcyonToast.error("Couldn't read clipboard", {
-        category: "Profiles",
-        description: "Press Ctrl+V to paste your UID instead.",
-      });
-    }
-  };
+    });
 
   const savedCount = accounts.length;
 
@@ -1141,8 +1485,7 @@ function KeeperProfileSwapper({
                       } else if (e.key === "Escape") {
                         e.preventDefault();
                         e.stopPropagation();
-                        setAdding(false);
-                        setNewUidInput("");
+                        resetAddForm();
                       }
                     }}
                     aria-label="Add Morimens UID or Eremora URL"
@@ -1165,10 +1508,7 @@ function KeeperProfileSwapper({
                       <button
                         type="button"
                         disabled={submittingAdd}
-                        onClick={() => {
-                          setAdding(false);
-                          setNewUidInput("");
-                        }}
+                        onClick={resetAddForm}
                         className="btn-press inline-flex h-7 items-center rounded-md px-2 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
                       >
                         Cancel
@@ -1387,7 +1727,6 @@ function LiveAwakenerSpotlight({
   const unit = activeEntry.unit;
   const realm = getRealmPalette(unit.realm);
   const rarity = formatRarityTone(unit.rarity);
-  const framing = getMorimensPortraitFraming(unit, "spotlight");
   const orderedTalents = useMemo(() => sortAwakenerTalents(unit.talents), [unit.talents]);
   const exaltCard = useMemo(
     () => unit.cards.find((c) => classifyCard(c) === "exalt") ?? unit.cards[0] ?? null,
@@ -1430,28 +1769,11 @@ function LiveAwakenerSpotlight({
             bottomScrim={SPOTLIGHT_BOTTOM_SCRIM}
             bottomScrimClassName="h-20 md:h-16"
           >
-            <div
-              className="h-full w-full"
-              style={
-                framing.scale > 1.005
-                  ? {
-                      transform: `scale(${framing.scale})`,
-                      transformOrigin: framing.transformOrigin,
-                    }
-                  : undefined
-              }
-            >
-              <PortraitFrame
-                src={unit.image_url || unit.mini_url}
-                fallbackSrc={unit.mini_url}
-                alt={unit.name}
-                variant="bust"
-                focalPosition={framing.focalPosition}
-                scrim={false}
-                accentColor={realm.bright}
-                className="!absolute inset-0 h-full w-full !bg-transparent"
-              />
-            </div>
+            <FramedAwakenerPortrait
+              unit={unit}
+              slot="spotlight"
+              accentColor={realm.bright}
+            />
           </DirectionalArtPlate>
 
           {/* Right Spotlight Sheet — Crisp Directional Glide */}
@@ -1464,7 +1786,6 @@ function LiveAwakenerSpotlight({
             asciiClassName="absolute right-6 bottom-[56px] hidden sm:block text-right opacity-85"
             className="md:col-span-8 z-20 px-6 py-4.5 flex flex-col justify-between gap-3.5"
           >
-
             {/* Header: Awakener Name + Realm / Class / Level / Diamond Enlightenment Pips */}
             <div className="relative z-10 space-y-1.5">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -1475,9 +1796,7 @@ function LiveAwakenerSpotlight({
                   <span style={{ color: rarity.adaptiveColor }}>
                     {unit.rarity || "SSR"}
                   </span>
-                  <span aria-hidden="true" className="text-[var(--text-subtle)]/60">
-                    ·
-                  </span>
+                  <StudioMetaDot className="text-[var(--text-subtle)]/60" />
                   <span className="text-[var(--text-subtle)]">
                     {activeEntry.label}
                   </span>
@@ -1485,65 +1804,17 @@ function LiveAwakenerSpotlight({
               </div>
 
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[var(--text-muted)]">
-                <span className="inline-flex items-center gap-1.5">
-                  <span
-                    aria-hidden="true"
-                    className="h-1.5 w-1.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: realm.cssVar }}
-                  />
-                  <span className="font-medium" style={{ color: realm.cssVar }}>
-                    {unit.realm}
-                  </span>
-                </span>
-                {unit.role && (
-                  <>
-                    <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                      ·
-                    </span>
-                    <span className="text-[var(--text-secondary)]">{unit.role}</span>
-                  </>
-                )}
-                <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                  ·
-                </span>
-                <span className="tabular-nums-ui font-medium text-[var(--text-secondary)]">
-                  Lv. {unit.level}
-                </span>
-                <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                  ·
-                </span>
-                <EnlightenmentPips
-                  unlocked={unit.enlight_unlocked}
-                  total={unit.enlight_total}
-                  potency={unit.potency_level}
-                  color={realm.cssVar}
-                  compact
+                <AwakenerMetaItems
+                  unit={unit}
+                  realm={realm}
+                  rarity={rarity}
+                  roleClassName="text-[var(--text-secondary)]"
                 />
               </div>
             </div>
 
-            {/* Band A — Hairline 4-Column Talents Summary (Unique / Madness / Soulforge / Gnosis) */}
-            {orderedTalents.length > 0 && (
-              <div className="relative z-10 grid grid-cols-2 sm:grid-cols-4 gap-y-2.5 sm:divide-x sm:divide-white/[0.06]">
-                {orderedTalents.map((t, idx) => (
-                  <div
-                    key={t.kind}
-                    className={cn(
-                      "min-w-0",
-                      idx > 0 && "sm:pl-4",
-                      idx < orderedTalents.length - 1 && "sm:pr-3"
-                    )}
-                  >
-                    <div className="text-[11px] font-medium text-[var(--text-subtle)] truncate">
-                      {formatTalentKind(t.kind)}
-                    </div>
-                    <div className="mt-1 font-display tabular-nums-ui text-[19px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)] whitespace-nowrap">
-                      <DossierMetricValue value={`Lv. ${t.level}`} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+            {/* Band A — Hairline 4-Column Talents Summary */}
+            <AwakenerTalentsSection talents={orderedTalents} variant="spotlight" />
 
             {/* Band B — Signature Exalt / Wheel & Covenant Summary */}
             {(exaltCard || optionalGear.wheel || optionalGear.covenant) && (
@@ -1553,13 +1824,9 @@ function LiveAwakenerSpotlight({
                     <div className="flex flex-wrap items-baseline justify-between gap-2">
                       <div className="flex items-baseline gap-2 min-w-0">
                         {exaltCard.cost !== null && exaltCard.cost >= 50 && (
-                          <span className="tabular-nums-ui inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-[#efd28d]">
-                            <span
-                              aria-hidden="true"
-                              className="h-1.5 w-1.5 rotate-45 rounded-[0.5px] bg-[#efd28d]"
-                            />
-                            <span>{exaltCard.cost} Aliemus</span>
-                          </span>
+                          <GoldDiamondTag className="tabular-nums-ui gap-1 text-[11px] font-semibold">
+                            {exaltCard.cost} Aliemus
+                          </GoldDiamondTag>
                         )}
                         <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
                           {exaltCard.name}
@@ -1578,31 +1845,7 @@ function LiveAwakenerSpotlight({
                   </div>
                 )}
 
-                {(optionalGear.wheel || optionalGear.covenant) && (
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--text-muted)]">
-                    {optionalGear.wheel && (
-                      <span className="inline-flex items-baseline gap-1 min-w-0">
-                        <span className="text-[var(--text-subtle)]">Wheel</span>
-                        <span className="font-medium text-[var(--text-secondary)] truncate">
-                          {optionalGear.wheel.name}
-                        </span>
-                        {optionalGear.wheel.enlightenment !== undefined && (
-                          <span className="tabular-nums-ui font-semibold text-[#efd28d]">
-                            +{optionalGear.wheel.enlightenment}
-                          </span>
-                        )}
-                      </span>
-                    )}
-                    {optionalGear.covenant && (
-                      <span className="inline-flex items-baseline gap-1 min-w-0">
-                        <span className="text-[var(--text-subtle)]">Covenant</span>
-                        <span className="font-medium text-[var(--text-secondary)] truncate">
-                          {optionalGear.covenant.name}
-                        </span>
-                      </span>
-                    )}
-                  </div>
-                )}
+                <AwakenerGearBlock gear={optionalGear} layout="inline" />
               </div>
             )}
 
@@ -1637,7 +1880,7 @@ function LiveAwakenerSpotlight({
                 active={isActive}
                 accentColor={pal.cssVar}
                 layoutId="morimens-spotlight-active-frame"
-                title={`${entry.unit.name} · ${entry.unit.realm}${entry.unit.role ? ` · ${entry.unit.role}` : ""} · Lv. ${entry.unit.level} · ${enlightBadge}`}
+                title={formatAwakenerTitle(entry.unit)}
                 onClick={() => onSelectEntry(entry.key)}
                 className="flex items-center gap-2 px-2 py-2 text-left"
               >
@@ -1667,7 +1910,7 @@ function LiveAwakenerSpotlight({
                   <div className="mt-1 flex items-baseline gap-1.5 tabular-nums-ui whitespace-nowrap text-[11px] leading-none">
                     <span
                       className="font-semibold"
-                      style={{ color: isOverExalt ? "#efd28d" : pal.cssVar }}
+                      style={{ color: isOverExalt ? OVER_EXALT_GOLD : pal.cssVar }}
                     >
                       {enlightBadge}
                     </span>
@@ -1699,15 +1942,12 @@ function TeamAwakenerCard({
 }) {
   const realm = getRealmPalette(unit.realm);
   const rarity = formatRarityTone(unit.rarity);
-  const portraitSrc = unit.image_url || unit.mini_url;
-  const framing = getMorimensPortraitFraming(unit, "roster");
-  const enlightBadge = formatEnlightenmentBadge(unit.potency_level);
 
   return (
     <button
       type="button"
       aria-pressed={isSelected}
-      title={`${unit.name} · ${unit.realm}${unit.role ? ` · ${unit.role}` : ""} · Lv. ${unit.level} · ${enlightBadge}`}
+      title={formatAwakenerTitle(unit)}
       onClick={onSelect}
       style={getInteractiveCardStyle(realm.cssVar, isSelected)}
       className="surface-card btn-press group relative flex flex-col overflow-hidden rounded-xl text-left"
@@ -1719,29 +1959,14 @@ function TeamAwakenerCard({
           background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${realm.bright} 20%, transparent), #131215 76%)`,
         }}
       >
-        <div
-          className="relative z-10 h-full w-full"
-          style={
-            framing.scale > 1.005
-              ? {
-                  transform: `scale(${framing.scale})`,
-                  transformOrigin: framing.transformOrigin,
-                }
-              : undefined
-          }
-        >
-          <PortraitFrame
-            src={portraitSrc}
-            fallbackSrc={unit.mini_url}
-            alt={unit.name}
-            variant="bust"
-            focalPosition={framing.focalPosition}
-            scrim={false}
-            accentColor={realm.bright}
-            hoverScale
-            className="h-full w-full !bg-transparent"
-          />
-        </div>
+        <FramedAwakenerPortrait
+          unit={unit}
+          slot="roster"
+          accentColor={realm.bright}
+          hoverScale
+          wrapperClassName="relative z-10 h-full w-full"
+          frameClassName="h-full w-full !bg-transparent"
+        />
 
         {/* Soft top-corner readability gradient + clean rarity & enlightenment markers */}
         <div
@@ -1782,14 +2007,12 @@ function TeamAwakenerCard({
           </span>
         </div>
         <div className="flex items-center justify-between gap-1.5 min-w-0 text-[10.5px]">
-          <span className="inline-flex items-center gap-1.5 min-w-0 text-[var(--text-muted)]">
-            <span
-              aria-hidden="true"
-              className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={{ backgroundColor: realm.cssVar }}
-            />
-            <span className="truncate">{unit.realm}</span>
-          </span>
+          <RealmDotLabel
+            realm={unit.realm}
+            color={realm.cssVar}
+            className="min-w-0 text-[var(--text-muted)]"
+            labelClassName="truncate"
+          />
           <span className="truncate text-[var(--text-subtle)]">
             {unit.role || slotLabel}
           </span>
@@ -1884,8 +2107,7 @@ function AwakenerBuildStudio({
 
   const realm = getRealmPalette(unit.realm);
   const rarity = formatRarityTone(unit.rarity);
-  const heroPortrait = unit.image_url || unit.mini_url;
-  const inspectorFraming = getMorimensPortraitFraming(unit, "inspector");
+  const hasHeroPortrait = Boolean(unit.image_url || unit.mini_url);
   const exaltCards = useMemo(
     () => unit.cards.filter((c) => classifyCard(c) === "exalt"),
     [unit.cards]
@@ -1894,8 +2116,11 @@ function AwakenerBuildStudio({
     () => unit.cards.filter((c) => classifyCard(c) !== "exalt"),
     [unit.cards]
   );
-  const detailedDeckCards = useMemo(
-    () => deckCards.filter((c) => Boolean(c.desc && c.desc.trim().length > 0)),
+  const laidOutDetailedCards = useMemo(
+    () =>
+      layoutDetailedDeckCards(
+        deckCards.filter((c) => Boolean(c.desc && c.desc.trim().length > 0))
+      ),
     [deckCards]
   );
   const compactDeckCards = useMemo(
@@ -1915,40 +2140,12 @@ function AwakenerBuildStudio({
         onBack={onBack}
         title={unit.name}
         meta={
-          <>
-            <span className="inline-flex items-center gap-1.5">
-              <span
-                aria-hidden="true"
-                className="h-1.5 w-1.5 shrink-0 rounded-full"
-                style={{ backgroundColor: realm.cssVar }}
-              />
-              <span className="font-medium" style={{ color: realm.cssVar }}>
-                {unit.realm}
-              </span>
-            </span>
-            {unit.role && (
-              <>
-                <StudioMetaDot />
-                <span>{unit.role}</span>
-              </>
-            )}
-            <StudioMetaDot />
-            <span className="font-medium" style={{ color: rarity.adaptiveColor }}>
-              {unit.rarity || "SSR"}
-            </span>
-            <StudioMetaDot />
-            <span className="tabular-nums-ui font-medium text-[var(--text-secondary)]">
-              Lv. {unit.level}
-            </span>
-            <StudioMetaDot />
-            <EnlightenmentPips
-              unlocked={unit.enlight_unlocked}
-              total={unit.enlight_total}
-              potency={unit.potency_level}
-              color={realm.cssVar}
-              compact
-            />
-          </>
+          <AwakenerMetaItems
+            unit={unit}
+            realm={realm}
+            rarity={rarity}
+            showRarity
+          />
         }
         pagerIndex={pagerIndex}
         pagerTotal={pagerTotal}
@@ -2008,93 +2205,20 @@ function AwakenerBuildStudio({
               </>
             }
           >
-            {heroPortrait && (
-              <div
-                className="h-full w-full"
-                style={
-                  inspectorFraming.scale > 1.005
-                    ? {
-                        transform: `scale(${inspectorFraming.scale})`,
-                        transformOrigin: inspectorFraming.transformOrigin,
-                      }
-                    : undefined
-                }
-              >
-                <PortraitFrame
-                  src={heroPortrait}
-                  fallbackSrc={unit.mini_url}
-                  alt={unit.name}
-                  variant="bust"
-                  scrim={false}
-                  focalPosition={inspectorFraming.focalPosition}
-                  accentColor={realm.bright}
-                  className="!absolute inset-0 h-full w-full !bg-transparent"
-                />
-              </div>
+            {hasHeroPortrait && (
+              <FramedAwakenerPortrait
+                unit={unit}
+                slot="inspector"
+                accentColor={realm.bright}
+              />
             )}
           </DirectionalArtPlate>
 
           {/* Hairline Talents Rail (Unique / Madness / Soulforge / Gnosis) */}
-          {orderedTalents.length > 0 && (
-            <div className="px-4 py-3.5">
-              <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-subtle)]">
-                <span>Talents</span>
-                <span className="tabular-nums-ui">{orderedTalents.length}</span>
-              </div>
-              <div className="mt-2.5 grid grid-cols-2 border-t border-white/[0.06]">
-                {orderedTalents.map((t, idx) => (
-                  <div
-                    key={t.kind}
-                    className={cn(
-                      "py-2 min-w-0",
-                      idx % 2 === 0 ? "pr-3 border-r border-white/[0.06]" : "pl-3",
-                      idx >= 2 && "border-t border-white/[0.06]"
-                    )}
-                  >
-                    <div className="text-[10.5px] text-[var(--text-subtle)] truncate">
-                      {formatTalentKind(t.kind)}
-                    </div>
-                    <div className="font-display tabular-nums-ui mt-0.5 text-[15px] font-semibold leading-tight text-[var(--text-primary)]">
-                      Lv. {t.level}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          <AwakenerTalentsSection talents={orderedTalents} variant="rail" />
 
           {/* Optional Wheel of Destiny & Covenant Hairline Rail */}
-          {(optionalGear.wheel || optionalGear.covenant) && (
-            <div className="px-4 py-3 space-y-2 text-[11.5px]">
-              {optionalGear.wheel && (
-                <div className="min-w-0">
-                  <div className="text-[10.5px] text-[var(--text-subtle)]">
-                    Wheel of Destiny
-                  </div>
-                  <div className="mt-0.5 flex items-baseline justify-between gap-2">
-                    <span className="font-medium text-[var(--text-primary)] truncate">
-                      {optionalGear.wheel.name}
-                    </span>
-                    {optionalGear.wheel.enlightenment !== undefined && (
-                      <span className="tabular-nums-ui shrink-0 text-[11px] font-semibold text-[#efd28d]">
-                        +{optionalGear.wheel.enlightenment}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-              {optionalGear.covenant && (
-                <div className="min-w-0">
-                  <div className="text-[10.5px] text-[var(--text-subtle)]">
-                    Covenant
-                  </div>
-                  <div className="mt-0.5 font-medium text-[var(--text-secondary)] truncate">
-                    {optionalGear.covenant.name}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+          <AwakenerGearBlock gear={optionalGear} layout="stacked" />
         </div>
 
         {/* Center Column — Editorial Skill Deck (Warm Gold Aliemus Exalt + Hairline 2-Col Card List) */}
@@ -2106,15 +2230,14 @@ function AwakenerBuildStudio({
           ditherClassName="right-0 top-0 h-24 w-48 max-w-[48%] opacity-[0.20]"
           className="lg:col-span-5 z-10 flex flex-col divide-y divide-white/[0.06] lg:border-l lg:border-white/[0.06]"
         >
-
-          <div className="relative z-10 flex items-center justify-between gap-2 px-5 py-3">
-            <span className="text-[12px] font-medium text-[var(--text-secondary)]">
-              Skill deck
-            </span>
-            <span className="tabular-nums-ui text-[11px] text-[var(--text-muted)]">
-              {unit.cards.length} {unit.cards.length === 1 ? "card" : "cards"}
-            </span>
-          </div>
+          <StudioColumnHeader
+            title="Skill deck"
+            right={
+              <span className="tabular-nums-ui text-[11px] text-[var(--text-muted)]">
+                {unit.cards.length} {unit.cards.length === 1 ? "card" : "cards"}
+              </span>
+            }
+          />
 
           {unit.cards.length === 0 ? (
             <div className="relative z-10 px-5 py-6 text-[12px] text-[var(--text-muted)]">
@@ -2122,7 +2245,7 @@ function AwakenerBuildStudio({
             </div>
           ) : (
             <>
-              {/* Rouse / Exalt Highlight Band — Clean Warm Gold Aliemus Header (No Box-in-Box Border) */}
+              {/* Rouse / Exalt Highlight Band — Clean Warm Gold Aliemus Header */}
               {exaltCards.map((card, idx) => (
                 <div
                   key={`exalt-${card.name}-${idx}`}
@@ -2133,16 +2256,10 @@ function AwakenerBuildStudio({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-                      <span className="tabular-nums-ui inline-flex shrink-0 items-center gap-1.5 text-[11px] font-semibold tracking-wide text-[#efd28d]">
-                        <span
-                          aria-hidden="true"
-                          className="h-1.5 w-1.5 rotate-45 rounded-[0.5px] bg-[#efd28d]"
-                        />
-                        <span>{card.cost} Aliemus</span>
-                      </span>
-                      <span aria-hidden="true" className="text-[var(--text-subtle)]/55">
-                        ·
-                      </span>
+                      <GoldDiamondTag className="tabular-nums-ui gap-1.5 text-[11px] font-semibold tracking-wide">
+                        {card.cost} Aliemus
+                      </GoldDiamondTag>
+                      <StudioMetaDot className="text-[var(--text-subtle)]/55" />
                       <span className="font-display truncate text-[15px] font-semibold text-[var(--text-primary)]">
                         {card.name}
                       </span>
@@ -2161,76 +2278,32 @@ function AwakenerBuildStudio({
               ))}
 
               {/* Hairline Skill Card Grid — Basic Cards Side-by-Side (2-Col), Non-Basic Full Width */}
-              {detailedDeckCards.length > 0 && (
+              {laidOutDetailedCards.length > 0 && (
                 <div className="relative z-10 grid grid-cols-1 sm:grid-cols-2 flex-1">
-                  {(() => {
-                    let curRow = 0;
-                    let curCol = 0;
-                    return detailedDeckCards.map((card, idx) => {
-                      const kind = classifyCard(card);
-                      const isBasic = kind === "basic";
-                      const nextIsBasic =
-                        idx + 1 < detailedDeckCards.length &&
-                        classifyCard(detailedDeckCards[idx + 1]) === "basic";
-                      const isFullWidth =
-                        !isBasic || (curCol === 0 && !nextIsBasic);
-
-                      if (isFullWidth && curCol === 1) {
-                        curRow += 1;
-                        curCol = 0;
-                      }
-
-                      const itemRow = curRow;
-                      const itemCol = curCol;
-
-                      if (isFullWidth) {
-                        curRow += 1;
-                        curCol = 0;
-                      } else if (curCol === 0) {
-                        curCol = 1;
-                      } else {
-                        curRow += 1;
-                        curCol = 0;
-                      }
-
-                      return (
-                        <div
-                          key={`card-${card.name}-${idx}`}
-                          className={cn(
-                            "flex flex-col px-4 py-3 border-white/[0.06]",
-                            isFullWidth && "sm:col-span-2",
-                            !isFullWidth && itemCol === 0 && "sm:border-r",
-                            idx > 0 && "border-t",
-                            itemRow === 0 ? "sm:border-t-0" : "sm:border-t"
-                          )}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <ArithmeticaCostBadge
-                                cost={card.cost}
-                                accent={realm.cssVar}
-                                isBasic={isBasic}
-                              />
-                              <span
-                                className={cn(
-                                  "text-[12.5px] font-medium text-[var(--text-primary)]",
-                                  isFullWidth ? "leading-snug" : "truncate"
-                                )}
-                              >
-                                {card.name}
-                              </span>
-                            </div>
-                            <span className="tabular-nums-ui shrink-0 text-[10.5px] text-[var(--text-muted)] pt-0.5">
-                              Lv. {card.level}
-                            </span>
-                          </div>
-                          <p className="mt-2 text-[11.5px] leading-[1.52] text-[var(--text-secondary)]">
-                            {card.desc}
-                          </p>
-                        </div>
-                      );
-                    });
-                  })()}
+                  {laidOutDetailedCards.map(
+                    ({ card, idx, isBasic, isFullWidth, itemRow, itemCol }) => (
+                      <div
+                        key={`card-${card.name}-${idx}`}
+                        className={cn(
+                          "flex flex-col px-4 py-3 border-white/[0.06]",
+                          isFullWidth && "sm:col-span-2",
+                          !isFullWidth && itemCol === 0 && "sm:border-r",
+                          idx > 0 && "border-t",
+                          itemRow === 0 ? "sm:border-t-0" : "sm:border-t"
+                        )}
+                      >
+                        <SkillCardHeader
+                          card={card}
+                          accent={realm.cssVar}
+                          isBasic={isBasic}
+                          fullWidth={isFullWidth}
+                        />
+                        <p className="mt-2 text-[11.5px] leading-[1.52] text-[var(--text-secondary)]">
+                          {card.desc}
+                        </p>
+                      </div>
+                    )
+                  )}
                 </div>
               )}
 
@@ -2241,29 +2314,16 @@ function AwakenerBuildStudio({
                     Passives &amp; tokens
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 divide-y sm:divide-y-0 divide-white/[0.05]">
-                    {compactDeckCards.map((card, idx) => {
-                      const kind = classifyCard(card);
-                      return (
-                        <div
-                          key={`compact-${card.name}-${idx}`}
-                          className="flex items-center justify-between gap-2 py-1.5"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <ArithmeticaCostBadge
-                              cost={card.cost}
-                              accent={realm.cssVar}
-                              isBasic={kind === "basic"}
-                            />
-                            <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
-                              {card.name}
-                            </span>
-                          </div>
-                          <span className="tabular-nums-ui shrink-0 text-[10.5px] text-[var(--text-muted)]">
-                            Lv. {card.level}
-                          </span>
-                        </div>
-                      );
-                    })}
+                    {compactDeckCards.map((card, idx) => (
+                      <div key={`compact-${card.name}-${idx}`} className="py-1.5">
+                        <SkillCardHeader
+                          card={card}
+                          accent={realm.cssVar}
+                          isBasic={classifyCard(card) === "basic"}
+                          compact
+                        />
+                      </div>
+                    ))}
                   </div>
                 </div>
               )}
@@ -2280,26 +2340,25 @@ function AwakenerBuildStudio({
           asciiClassName="absolute right-4 bottom-3 hidden sm:block text-right opacity-75"
           className="lg:col-span-4 z-10 flex flex-col divide-y divide-white/[0.06] lg:border-l lg:border-white/[0.06]"
         >
-
-          <div className="relative z-10 flex items-center justify-between gap-2 px-5 py-3">
-            <span className="text-[12px] font-medium text-[var(--text-secondary)]">
-              Enlightenment
-            </span>
-            <div className="flex items-center gap-2">
-              <EnlightenmentPips
-                unlocked={unit.enlight_unlocked}
-                total={unit.enlight_total}
-                potency={unit.potency_level}
-                color={realm.cssVar}
-                compact
-              />
-              {unit.enlight_total > 0 && (
-                <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-                  {unit.enlight_unlocked}/{unit.enlight_total}
-                </span>
-              )}
-            </div>
-          </div>
+          <StudioColumnHeader
+            title="Enlightenment"
+            right={
+              <div className="flex items-center gap-2">
+                <EnlightenmentPips
+                  unlocked={unit.enlight_unlocked}
+                  total={unit.enlight_total}
+                  potency={unit.potency_level}
+                  color={realm.cssVar}
+                  compact
+                />
+                {unit.enlight_total > 0 && (
+                  <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+                    {unit.enlight_unlocked}/{unit.enlight_total}
+                  </span>
+                )}
+              </div>
+            }
+          />
 
           <div className="relative z-10 flex-1 px-5 py-3.5">
             {unit.enlightenment.length > 0 ? (
@@ -2312,7 +2371,7 @@ function AwakenerBuildStudio({
                 <div className="divide-y divide-white/[0.05]">
                   {unit.enlightenment.map((node, idx) => {
                     const isOverNode = idx >= 3;
-                    const pipColor = isOverNode ? "#efd28d" : realm.cssVar;
+                    const pipColor = isOverNode ? OVER_EXALT_GOLD : realm.cssVar;
                     return (
                       <div
                         key={`${node.name}-${idx}`}
@@ -2385,13 +2444,9 @@ function AwakenerBuildStudio({
           {/* Over-Exalt Potency Footer when Potency > 3 */}
           {unit.potency_level > 3 && (
             <div className="relative z-10 flex items-center justify-between gap-2 px-5 py-2.5 text-[11.5px]">
-              <span className="inline-flex items-center gap-1.5 font-medium text-[#efd28d]">
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 rotate-45 rounded-[0.5px] bg-[#efd28d]"
-                />
-                <span>Over-Exalt active</span>
-              </span>
+              <GoldDiamondTag className="gap-1.5 font-medium">
+                Over-Exalt active
+              </GoldDiamondTag>
               <span className="tabular-nums-ui font-semibold text-[#efd28d]">
                 Potency +{unit.potency_level}
               </span>
@@ -2450,13 +2505,10 @@ function ChallengeCard({
         showDitherTextures && "surface-dot-grid"
       )}
     >
-      <ProfileDitherOverlay
+      <CornerDither
+        seed={`morimens-ch:${challenge.id}`}
+        corner="br"
         className="right-0 bottom-0 h-20 w-36 max-w-[55%] opacity-[0.16]"
-        style={{
-          maskImage: CORNER_DITHER_BR_MASK,
-          WebkitMaskImage: CORNER_DITHER_BR_MASK,
-          backgroundPosition: hashProfileDitherOffset(`morimens-ch:${challenge.id}`),
-        }}
       />
       <div className="relative z-10 p-4 flex flex-col gap-3">
         {/* Title + reset pill */}
@@ -2550,11 +2602,7 @@ function ChallengeCard({
               : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           )}
         >
-          <span>
-            {challenge.stages.length > 0
-              ? `${challenge.stages.length} recorded clear${challenge.stages.length === 1 ? "" : "s"}`
-              : "Latest team"}
-          </span>
+          <span>{formatChallengeClearCount(challenge.stages.length)}</span>
           <ChevronDown
             aria-hidden="true"
             style={expanded ? { color: modeAccent.cssVar } : undefined}
@@ -2569,159 +2617,92 @@ function ChallengeCard({
   );
 }
 
-function ChallengeClearDrawer({
+function ChallengeClearBody({
   challenge,
   rosterMap,
   teamAvatars,
-  onClose,
 }: {
   challenge: MorimensChallengeCycle;
   rosterMap: Map<string, MorimensAwakener>;
   teamAvatars?: Record<string, string>;
-  onClose: () => void;
 }) {
-  const { showDitherTextures, enableAnimations } = useVisualPrefs();
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (e.defaultPrevented || document.querySelector('[role="dialog"]')) return;
-      onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   const modeAccent = getChallengeAccent(challenge.id);
   const toSquadMembers = (names: string[]): EndgameSquadMember[] =>
     names.map((name) => {
       const key = name.trim().toLowerCase();
       const match = rosterMap.get(key);
-      const iconUrl = match?.mini_url || teamAvatars?.[key] || match?.image_url || null;
-      const accentColor = match
-        ? getRealmPalette(match.realm).cssVar
-        : modeAccent.cssVar;
       return {
         name,
-        iconUrl,
-        accentColor,
+        iconUrl: match?.mini_url || teamAvatars?.[key] || match?.image_url || null,
+        accentColor: match ? getRealmPalette(match.realm).cssVar : modeAccent.cssVar,
       };
     });
+
+  if (challenge.stages.length === 0) {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-canvas)]/26 px-4 py-3">
+        <div className="flex-1 min-w-[260px]">
+          <EndgameSquadStrip
+            members={toSquadMembers(challenge.latest_team)}
+            columns={4}
+            compact
+          />
+        </div>
+        <PosseTag skill={challenge.keeper_skill} />
+      </div>
+    );
+  }
+
+  const isCardLayout =
+    challenge.stages.length === 3 || challenge.stages.length === 1;
 
   return (
     <div
       className={cn(
-        "surface-card-lifted rounded-2xl border border-white/[0.07] overflow-hidden",
-        showDitherTextures && "surface-dot-grid"
+        challenge.stages.length === 3
+          ? "grid grid-cols-1 md:grid-cols-3 gap-3 bg-[var(--bg-recessed)] p-3.5"
+          : challenge.stages.length === 1
+          ? "grid grid-cols-1 bg-[var(--bg-recessed)] p-3.5"
+          : "grid grid-cols-1 md:grid-cols-2 gap-px bg-[var(--border-hairline)]"
       )}
     >
-      <div className="relative z-10 flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2.5">
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className="h-2 w-2 shrink-0 rounded-full"
-            style={{ backgroundColor: modeAccent.cssVar }}
-          />
-          <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
-            {challenge.name} —{" "}
-            {challenge.stages.length > 0
-              ? `${challenge.stages.length} recorded clear${challenge.stages.length === 1 ? "" : "s"}`
-              : "Latest team"}
-          </span>
-        </div>
-        <motion.button
-          type="button"
-          whileTap={enableAnimations ? { scale: 0.96 } : undefined}
-          transition={snappySpring}
-          onClick={onClose}
-          className="inline-flex h-6 items-center gap-1 rounded-md border border-transparent px-2 text-[11px] text-[var(--text-muted)] transition-colors hover:border-white/[0.06] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <X aria-hidden="true" className="h-3 w-3" />
-          <span>Hide</span>
-        </motion.button>
-      </div>
-
-      {challenge.stages.length > 0 ? (
+      {challenge.stages.map((st, idx) => (
         <div
+          key={`${st.name}-${idx}`}
           className={cn(
-            "relative z-10",
-            challenge.stages.length === 3
-              ? "grid grid-cols-1 md:grid-cols-3 gap-3 bg-[var(--bg-recessed)] p-3.5"
-              : challenge.stages.length === 1
-              ? "grid grid-cols-1 bg-[var(--bg-recessed)] p-3.5"
-              : "grid grid-cols-1 md:grid-cols-2 gap-px bg-[var(--border-hairline)]"
+            "bg-[var(--bg-surface)] p-3.5 space-y-2.5",
+            isCardLayout && "rounded-xl border border-white/[0.06]"
           )}
         >
-          {challenge.stages.map((st, idx) => (
-            <div
-              key={`${st.name}-${idx}`}
-              className={cn(
-                "bg-[var(--bg-surface)] p-3.5 space-y-2.5",
-                (challenge.stages.length === 3 || challenge.stages.length === 1) &&
-                  "rounded-xl border border-white/[0.06]"
-              )}
-            >
-              <div className="flex items-baseline justify-between gap-2 text-[12px]">
-                <div className="flex items-baseline gap-1.5 min-w-0">
-                  <span className="font-medium text-[var(--text-primary)] truncate">
-                    {st.name}
-                  </span>
-                  {st.rec_level !== null && st.rec_level > 0 && (
-                    <span className="tabular-nums-ui shrink-0 text-[10.5px] text-[var(--text-subtle)]">
-                      Lv. {st.rec_level}
-                    </span>
-                  )}
-                </div>
-                <span
-                  className="tabular-nums-ui shrink-0 font-semibold"
-                  style={{ color: modeAccent.cssVar }}
-                >
-                  {st.score.toLocaleString()} pts
+          <div className="flex items-baseline justify-between gap-2 text-[12px]">
+            <div className="flex items-baseline gap-1.5 min-w-0">
+              <span className="font-medium text-[var(--text-primary)] truncate">
+                {st.name}
+              </span>
+              {st.rec_level !== null && st.rec_level > 0 && (
+                <span className="tabular-nums-ui shrink-0 text-[10.5px] text-[var(--text-subtle)]">
+                  Lv. {st.rec_level}
                 </span>
-              </div>
-              {st.keeper_skill && (
-                <div className="flex items-baseline gap-1.5 text-[11px] text-[var(--text-muted)]">
-                  <span className="text-[var(--text-subtle)]">Posse</span>
-                  <span aria-hidden="true" className="text-[var(--text-subtle)]/70">
-                    ·
-                  </span>
-                  <span className="font-medium text-[var(--text-secondary)]">
-                    {st.keeper_skill}
-                  </span>
-                </div>
-              )}
-              {st.team.length > 0 && (
-                <EndgameSquadStrip
-                  members={toSquadMembers(st.team)}
-                  layout={challenge.stages.length === 3 ? "row" : "tile"}
-                  columns={4}
-                  compact
-                />
               )}
             </div>
-          ))}
-        </div>
-      ) : (
-        <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-canvas)]/26 px-4 py-3">
-          <div className="flex-1 min-w-[260px]">
+            <span
+              className="tabular-nums-ui shrink-0 font-semibold"
+              style={{ color: modeAccent.cssVar }}
+            >
+              {st.score.toLocaleString()} pts
+            </span>
+          </div>
+          <PosseTag skill={st.keeper_skill} />
+          {st.team.length > 0 && (
             <EndgameSquadStrip
-              members={toSquadMembers(challenge.latest_team)}
+              members={toSquadMembers(st.team)}
+              layout={challenge.stages.length === 3 ? "row" : "tile"}
               columns={4}
               compact
             />
-          </div>
-          {challenge.keeper_skill && (
-            <div className="flex items-baseline gap-1.5 text-[11px] text-[var(--text-muted)]">
-              <span className="text-[var(--text-subtle)]">Posse</span>
-              <span aria-hidden="true" className="text-[var(--text-subtle)]/70">
-                ·
-              </span>
-              <span className="font-medium text-[var(--text-secondary)]">
-                {challenge.keeper_skill}
-              </span>
-            </div>
           )}
         </div>
-      )}
+      ))}
     </div>
   );
 }
@@ -2749,15 +2730,10 @@ function ChronicleCareerSection({ profile }: { profile: MorimensProfile }) {
           showDitherTextures && "surface-dot-grid"
         )}
       >
-        <ProfileDitherOverlay
+        <CornerDither
+          seed={`morimens-chronicle:${profile.uid || profile.name}`}
+          corner="tr"
           className="right-0 top-0 h-24 w-48 max-w-[45%] opacity-[0.18]"
-          style={{
-            maskImage: CORNER_DITHER_TR_MASK,
-            WebkitMaskImage: CORNER_DITHER_TR_MASK,
-            backgroundPosition: hashProfileDitherOffset(
-              `morimens-chronicle:${profile.uid || profile.name}`
-            ),
-          }}
         />
         <AsciiHalftoneAccent
           variant="corner"
@@ -2947,17 +2923,26 @@ function KeeperInvestmentSnapshot({
       label: "E3+ enlightened",
       value: e3Count,
       sub: roster.length > 0 ? `of ${roster.length} displayed` : undefined,
-      accent: e3Count > 0 ? "var(--tone-morimens)" : undefined,
+      accent: e3Count > 0 ? MORIMENS_ACCENT : undefined,
     },
     {
       key: "over-exalt",
       label: "Over-Exalt unlocked",
       value: overExaltCount,
       sub: overExaltCount > 0 ? "Potency +4 and above" : "None in displayed roster",
-      accent: overExaltCount > 0 ? "#efd28d" : undefined,
+      accent: overExaltCount > 0 ? OVER_EXALT_GOLD : undefined,
     },
     fourthCell,
   ];
+
+  const headerStats = [
+    profile.visitors > 0 && fourthCell.key !== "visitors"
+      ? { label: "Visitors", value: profile.visitors }
+      : null,
+    wheelEntry && fourthCell.key !== "wheels"
+      ? { label: "Wheels", value: wheelEntry.value }
+      : null,
+  ].filter((item): item is { label: string; value: number } => item !== null);
 
   return (
     <section aria-label="Keeper overview and D-Zone" className="space-y-2.5">
@@ -2966,22 +2951,14 @@ function KeeperInvestmentSnapshot({
           Keeper overview &amp; D-Zone
         </h3>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--text-muted)]">
-          {profile.visitors > 0 && fourthCell.key !== "visitors" && (
-            <span className="tabular-nums-ui">
-              <span className="text-[var(--text-subtle)]">Visitors </span>
+          {headerStats.map((stat) => (
+            <span key={stat.label} className="tabular-nums-ui">
+              <span className="text-[var(--text-subtle)]">{stat.label} </span>
               <span className="font-medium text-[var(--text-secondary)]">
-                {profile.visitors.toLocaleString()}
+                {stat.value.toLocaleString()}
               </span>
             </span>
-          )}
-          {wheelEntry && fourthCell.key !== "wheels" && (
-            <span className="tabular-nums-ui">
-              <span className="text-[var(--text-subtle)]">Wheels </span>
-              <span className="font-medium text-[var(--text-secondary)]">
-                {wheelEntry.value.toLocaleString()}
-              </span>
-            </span>
-          )}
+          ))}
           {onOpenRoster && roster.length > 0 && (
             <button
               type="button"
@@ -3012,6 +2989,28 @@ function KeeperInvestmentSnapshot({
    MAIN MORIMENS PROFILE VIEW
 =========================== */
 
+const CHALLENGE_GRID_COLS = [
+  "grid-cols-1",
+  "grid-cols-1",
+  "grid-cols-1 md:grid-cols-2",
+  "grid-cols-1 md:grid-cols-3",
+  "grid-cols-1 sm:grid-cols-2",
+] as const;
+
+const MORIMENS_SORT_COMPARATORS: Record<
+  MorimensSortKey,
+  (a: MorimensAwakener, b: MorimensAwakener) => number
+> = {
+  level: (a, b) => b.level - a.level || b.potency_level - a.potency_level,
+  enlightenment: (a, b) =>
+    b.potency_level - a.potency_level ||
+    getEffectiveEnlightenment(b) - getEffectiveEnlightenment(a) ||
+    b.level - a.level,
+  rarity: (a, b) =>
+    getRarityRank(b.rarity) - getRarityRank(a.rarity) || b.level - a.level,
+  name: (a, b) => a.name.localeCompare(b.name),
+};
+
 export function MorimensProfileView({
   notes,
   accountConnected = null,
@@ -3027,7 +3026,6 @@ export function MorimensProfileView({
   onDisconnect: () => Promise<void>;
   onRefresh: () => void;
 }) {
-  const { enableAnimations } = useVisualPrefs();
   const [subTab, setSubTab] = useState<MorimensSubTab>("summary");
   const tabDirection = useTabDirection(subTab, MORIMENS_TAB_ORDER);
 
@@ -3063,13 +3061,7 @@ export function MorimensProfileView({
   );
 
   const applyMorimensStatus = useCallback((st: MorimensStatus) => {
-    const nextAccounts =
-      st.accounts && st.accounts.length > 0
-        ? st.accounts
-        : st.account
-        ? [st.account]
-        : [];
-    setSavedAccounts(nextAccounts);
+    setSavedAccounts(normalizeMorimensAccounts(st));
     setActiveStatusUid(st.account?.uid ?? "");
   }, []);
 
@@ -3077,9 +3069,7 @@ export function MorimensProfileView({
     let cancelled = false;
     getMorimensStatus()
       .then((st) => {
-        if (!cancelled) {
-          applyMorimensStatus(st);
-        }
+        if (!cancelled) applyMorimensStatus(st);
       })
       .catch(() => {
         // Non-fatal: profile header still renders cleanly from live notes
@@ -3119,9 +3109,7 @@ export function MorimensProfileView({
       note: profile.note,
       avatar_url: profile.avatar_url,
     };
-    if (savedAccounts.length === 0) {
-      return [liveEntry];
-    }
+    if (savedAccounts.length === 0) return [liveEntry];
     let matched = false;
     const merged = savedAccounts.map((acc) => {
       if (acc.uid === profile.uid) {
@@ -3149,106 +3137,14 @@ export function MorimensProfileView({
     }
   };
 
-  const handleSelectProfile = useCallback(
-    async (uid: string) => {
-      if (!uid || uid === (profile?.uid ?? activeStatusUid)) return;
-      try {
-        const st = await selectMorimensUid(uid);
-        applyMorimensStatus(st);
-        halcyonToast.success("Switched Morimens profile", {
-          category: "Profiles",
-          description: st.account?.name
-            ? `Now viewing Keeper ${st.account.name}.`
-            : `Switched to saved UID ${formatMaskedUid(uid)}.`,
-        });
-        onRefresh();
-      } catch (err) {
-        halcyonToast.error("Could not switch Morimens profile", {
-          category: "Profiles",
-          description:
-            err instanceof Error
-              ? err.message
-              : typeof err === "string"
-              ? err
-              : "Please try again.",
-        });
-      }
-    },
-    [profile?.uid, activeStatusUid, applyMorimensStatus, onRefresh]
-  );
-
-  const handleAddProfile = useCallback(
-    async (rawUid: string): Promise<boolean> => {
-      const trimmed = rawUid.trim();
-      if (!trimmed) return false;
-      try {
-        const st = await saveMorimensUid(trimmed);
-        applyMorimensStatus(st);
-        halcyonToast.success("Added Morimens profile", {
-          category: "Profiles",
-          description: st.account?.name
-            ? `Saved and switched to Keeper ${st.account.name}.`
-            : "Saved Keeper UID via Eremora.",
-        });
-        onRefresh();
-        return true;
-      } catch (err) {
-        halcyonToast.error("Could not add Morimens UID", {
-          category: "Profiles",
-          description:
-            err instanceof Error
-              ? err.message
-              : typeof err === "string"
-              ? err
-              : "Check the UID or Eremora URL and try again.",
-        });
-        return false;
-      }
-    },
-    [applyMorimensStatus, onRefresh]
-  );
-
-  const handleRemoveProfile = useCallback(
-    async (uid: string) => {
-      const target = displayAccounts.find((a) => a.uid === uid);
-      const wasActive = uid === (profile?.uid ?? activeStatusUid);
-      try {
-        const st = await removeMorimensUid(uid);
-        applyMorimensStatus(st);
-        if (!st.connected) {
-          await onDisconnect();
-          return;
-        }
-        halcyonToast.info("Removed Morimens profile", {
-          category: "Profiles",
-          description: target?.name
-            ? `Removed ${target.name} from saved profiles.`
-            : `Removed UID ${formatMaskedUid(uid)}.`,
-        });
-        if (wasActive) {
-          onRefresh();
-        }
-      } catch (err) {
-        halcyonToast.error("Could not remove Morimens profile", {
-          category: "Profiles",
-          description:
-            err instanceof Error
-              ? err.message
-              : typeof err === "string"
-              ? err
-              : "Please try again.",
-        });
-      }
-    },
-    [
-      displayAccounts,
-      profile?.uid,
-      activeStatusUid,
-      applyMorimensStatus,
+  const { handleSelectProfile, handleAddProfile, handleRemoveProfile } =
+    useMorimensAccountActions({
+      activeUid: profile?.uid ?? activeStatusUid,
+      accounts: displayAccounts,
+      onStatusChange: applyMorimensStatus,
       onDisconnect,
       onRefresh,
-    ]
-  );
+    });
 
   const handleDisconnectAll = useCallback(async () => {
     await onDisconnect();
@@ -3266,29 +3162,25 @@ export function MorimensProfileView({
         unit: profile.showcase,
       });
     }
-    if (profile?.teams) {
-      profile.teams.forEach((unit, idx) => {
-        list.push({
-          key: `team-${idx}-${unit.id}`,
-          label: `Team ${idx + 1}`,
-          isShowcase: false,
-          unit,
-        });
+    profile?.teams.forEach((unit, idx) => {
+      list.push({
+        key: `team-${idx}-${unit.id}`,
+        label: `Team ${idx + 1}`,
+        isShowcase: false,
+        unit,
       });
-    }
+    });
     return list;
   }, [profile]);
 
   // Unique Awakeners for the full Awakeners Roster tab & investment metrics
   const uniqueRosterEntries = useMemo<AwakenerEntry[]>(() => {
     const seen = new Set<number>();
-    const list: AwakenerEntry[] = [];
-    for (const entry of displayedAwakeners) {
-      if (seen.has(entry.unit.id)) continue;
+    return displayedAwakeners.filter((entry) => {
+      if (seen.has(entry.unit.id)) return false;
       seen.add(entry.unit.id);
-      list.push(entry);
-    }
-    return list;
+      return true;
+    });
   }, [displayedAwakeners]);
 
   const uniqueRosterUnits = useMemo(
@@ -3305,39 +3197,27 @@ export function MorimensProfileView({
     return map;
   }, [displayedAwakeners]);
 
-  const showcaseEntry = displayedAwakeners.find((a) => a.isShowcase) ?? null;
-  const teamEntries = displayedAwakeners.filter((a) => !a.isShowcase);
-
   // Featured Spotlight pool for Summary Band 1 (Showcase first + top 4 unique team Awakeners = 5-across selector)
   const spotlightEntries = useMemo<AwakenerEntry[]>(() => {
-    const showcaseId = showcaseEntry?.unit.id ?? null;
-    const candidates = teamEntries.filter(
-      (e) => showcaseId === null || e.unit.id !== showcaseId
-    );
-    const seen = new Set<number>(showcaseId !== null ? [showcaseId] : []);
-    const deduped: AwakenerEntry[] = [];
-    for (const c of candidates) {
-      if (seen.has(c.unit.id)) continue;
-      seen.add(c.unit.id);
-      deduped.push(c);
-    }
-    const sorted = [...deduped].sort((a, b) => {
-      if (b.unit.level !== a.unit.level) return b.unit.level - a.unit.level;
-      const eDiff =
-        getEffectiveEnlightenment(b.unit) - getEffectiveEnlightenment(a.unit);
-      if (eDiff !== 0) return eDiff;
-      return getRarityRank(b.unit.rarity) - getRarityRank(a.unit.rarity);
-    });
-    const combined = showcaseEntry ? [showcaseEntry, ...sorted] : sorted;
-    return combined.slice(0, 5);
-  }, [teamEntries, showcaseEntry]);
+    const showcase = uniqueRosterEntries.find((a) => a.isShowcase) ?? null;
+    const sortedTeams = uniqueRosterEntries
+      .filter((e) => !e.isShowcase)
+      .sort(
+        (a, b) =>
+          b.unit.level - a.unit.level ||
+          getEffectiveEnlightenment(b.unit) - getEffectiveEnlightenment(a.unit) ||
+          getRarityRank(b.unit.rarity) - getRarityRank(a.unit.rarity)
+      );
+    return (showcase ? [showcase, ...sortedTeams] : sortedTeams).slice(0, 5);
+  }, [uniqueRosterEntries]);
 
-  const activeSpotlightEntry = useMemo<AwakenerEntry | null>(() => {
-    if (spotlightEntries.length === 0) return null;
-    return (
-      spotlightEntries.find((e) => e.key === spotlightKey) ?? spotlightEntries[0]
-    );
-  }, [spotlightEntries, spotlightKey]);
+  const activeSpotlightEntry = useMemo<AwakenerEntry | null>(
+    () =>
+      spotlightEntries.find((e) => e.key === spotlightKey) ??
+      spotlightEntries[0] ??
+      null,
+    [spotlightEntries, spotlightKey]
+  );
 
   const selectSpotlight = useCallback(
     (nextKey: string) => {
@@ -3351,17 +3231,15 @@ export function MorimensProfileView({
     [spotlightEntries, activeSpotlightEntry?.key]
   );
 
-  const toggleRealm = useCallback((id: string) => {
-    setSelectedRealms((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-    );
-  }, []);
+  const toggleRealm = useCallback(
+    (id: string) => setSelectedRealms((prev) => toggleStringInList(prev, id)),
+    []
+  );
 
-  const toggleEnlight = useCallback((id: string) => {
-    setSelectedEnlights((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-    );
-  }, []);
+  const toggleEnlight = useCallback(
+    (id: string) => setSelectedEnlights((prev) => toggleStringInList(prev, id)),
+    []
+  );
 
   const clearRosterFilters = useCallback(() => {
     setRosterSearch("");
@@ -3406,56 +3284,34 @@ export function MorimensProfileView({
 
   const filteredRosterEntries = useMemo(() => {
     const q = rosterSearch.trim().toLowerCase();
-    const filtered = uniqueRosterEntries.filter(({ unit }) => {
-      if (
-        selectedRealms.length > 0 &&
-        !selectedRealms.some(
-          (r) => unit.realm.trim().toLowerCase() === r.toLowerCase()
-        )
-      ) {
-        return false;
-      }
-      if (
-        selectedEnlights.length > 0 &&
-        !selectedEnlights.some((bucket) => matchesEnlightFilter(unit, bucket))
-      ) {
-        return false;
-      }
-      if (
-        q &&
-        !unit.name.toLowerCase().includes(q) &&
-        !unit.realm.toLowerCase().includes(q) &&
-        !unit.role.toLowerCase().includes(q)
-      ) {
-        return false;
-      }
-      return true;
-    });
-
-    return [...filtered].sort((a, b) => {
-      switch (rosterSort) {
-        case "enlightenment": {
-          const potDiff = b.unit.potency_level - a.unit.potency_level;
-          if (potDiff !== 0) return potDiff;
-          const eDiff =
-            getEffectiveEnlightenment(b.unit) - getEffectiveEnlightenment(a.unit);
-          if (eDiff !== 0) return eDiff;
-          return b.unit.level - a.unit.level;
+    const comparator = MORIMENS_SORT_COMPARATORS[rosterSort];
+    return uniqueRosterEntries
+      .filter(({ unit }) => {
+        if (
+          selectedRealms.length > 0 &&
+          !selectedRealms.some(
+            (r) => unit.realm.trim().toLowerCase() === r.toLowerCase()
+          )
+        ) {
+          return false;
         }
-        case "rarity": {
-          const rDiff = getRarityRank(b.unit.rarity) - getRarityRank(a.unit.rarity);
-          if (rDiff !== 0) return rDiff;
-          return b.unit.level - a.unit.level;
+        if (
+          selectedEnlights.length > 0 &&
+          !selectedEnlights.some((bucket) => matchesEnlightFilter(unit, bucket))
+        ) {
+          return false;
         }
-        case "name":
-          return a.unit.name.localeCompare(b.unit.name);
-        case "level":
-        default: {
-          if (b.unit.level !== a.unit.level) return b.unit.level - a.unit.level;
-          return b.unit.potency_level - a.unit.potency_level;
+        if (
+          q &&
+          !unit.name.toLowerCase().includes(q) &&
+          !unit.realm.toLowerCase().includes(q) &&
+          !unit.role.toLowerCase().includes(q)
+        ) {
+          return false;
         }
-      }
-    });
+        return true;
+      })
+      .sort((a, b) => comparator(a.unit, b.unit));
   }, [
     uniqueRosterEntries,
     rosterSearch,
@@ -3547,21 +3403,23 @@ export function MorimensProfileView({
         count: uniqueRosterEntries.length > 0 ? uniqueRosterEntries.length : undefined,
       },
     ];
-    if (hasChronicle) {
-      opts.push({ id: "chronicle", label: "Chronicle" });
-    }
+    if (hasChronicle) opts.push({ id: "chronicle", label: "Chronicle" });
     return opts;
   }, [uniqueRosterEntries.length, hasChronicle]);
 
-  // Zero-orphan challenge grid column layout
-  const challengeGridCols = useMemo(() => {
-    const n = profile?.challenges.length ?? 0;
-    if (n <= 1) return "grid-cols-1";
-    if (n === 2) return "grid-cols-1 md:grid-cols-2";
-    if (n === 3) return "grid-cols-1 md:grid-cols-3";
-    if (n === 4) return "grid-cols-1 sm:grid-cols-2";
-    return "grid-cols-1 md:grid-cols-2 lg:grid-cols-3";
-  }, [profile?.challenges.length]);
+  const challengeGridCols =
+    CHALLENGE_GRID_COLS[profile?.challenges.length ?? 0] ??
+    "grid-cols-1 md:grid-cols-2 lg:grid-cols-3";
+
+  const activeChallenge = useMemo(
+    () =>
+      profile?.challenges.find(
+        (c) =>
+          c.id === expandedChallengeId &&
+          (c.stages.length > 0 || c.latest_team.length > 0)
+      ) ?? null,
+    [profile?.challenges, expandedChallengeId]
+  );
 
   return (
     <div className="mt-2 space-y-4 pb-6">
@@ -3594,28 +3452,17 @@ export function MorimensProfileView({
             )}
           </div>
 
-          <div className="mt-3.5 flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={uidInput}
-              onChange={(e) => setUidInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") handleLink();
-              }}
-              aria-label="Morimens UID or Eremora URL"
-              placeholder="e.g. 101498467 or https://eremora.com/u/101498467"
-              className="font-mono-tech h-9 flex-1 min-w-[240px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] focus:border-[var(--border-strong)]"
-            />
-            <button
-              type="button"
-              disabled={linking || !uidInput.trim()}
-              onClick={handleLink}
-              className="btn-press btn-tactile inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[12.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
-            >
-              <Link2 aria-hidden="true" className="h-3.5 w-3.5" />
-              <span>{linking ? "Fetching…" : "Link UID"}</span>
-            </button>
-          </div>
+          <UidLinkRow
+            value={uidInput}
+            onChange={setUidInput}
+            onSubmit={handleLink}
+            submitting={linking}
+            submittingLabel="Fetching…"
+            placeholder="e.g. 101498467 or https://eremora.com/u/101498467"
+            className="mt-3.5"
+            inputClassName="min-w-[240px] text-[12.5px]"
+            buttonClassName="px-4 text-[12.5px]"
+          />
         </section>
       )}
 
@@ -3642,21 +3489,12 @@ export function MorimensProfileView({
                 onRemoveProfile={handleRemoveProfile}
               />
             )}
-            <motion.button
-              type="button"
-              whileTap={enableAnimations ? { scale: 0.97 } : undefined}
-              transition={snappySpring}
-              disabled={syncing}
+            <SyncActionButton
+              syncing={syncing}
+              idleLabel="Retry"
               onClick={onRefresh}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.06] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-primary)] transition-colors hover:border-white/[0.12] hover:bg-[var(--bg-hover)] disabled:opacity-40"
-            >
-              {syncing ? (
-                <PixelLoader variant="verifying" size={12} />
-              ) : (
-                <RefreshCw aria-hidden="true" className="h-3 w-3" />
-              )}
-              <span>{syncing ? "Syncing…" : "Retry"}</span>
-            </motion.button>
+            />
             <button
               type="button"
               onClick={() => setEditingUid(true)}
@@ -3683,7 +3521,7 @@ export function MorimensProfileView({
             onSelectProfile={handleSelectProfile}
             onAddProfile={handleAddProfile}
             onRemoveProfile={handleRemoveProfile}
-            onDisconnect={() => handleDisconnectAll()}
+            onDisconnect={handleDisconnectAll}
           />
 
           {/* Full-Bleed Morimens Build Studio OR Tabbed Profile Body (Fluid View Swap) */}
@@ -3711,9 +3549,7 @@ export function MorimensProfileView({
                 <ProfileTabs
                   value={subTab}
                   options={tabOptions}
-                  onChange={(next) => {
-                    setSubTab(next);
-                  }}
+                  onChange={setSubTab}
                   accentColor={dossierAccent}
                 />
 
@@ -3724,7 +3560,7 @@ export function MorimensProfileView({
                     direction={tabDirection}
                     className="space-y-5"
                   >
-                    {/* BAND 1 — Full-Width Live Awakener Spotlight + Compact Selector Strip (Fits Cleanly Above the Fold) */}
+                    {/* BAND 1 — Full-Width Live Awakener Spotlight + Compact Selector Strip */}
                     {activeSpotlightEntry ? (
                       <LiveAwakenerSpotlight
                         entries={spotlightEntries}
@@ -3785,35 +3621,30 @@ export function MorimensProfileView({
                           ))}
                         </div>
 
-                        <AnimatePresence initial={false}>
-                          {(() => {
-                            const activeChallenge = profile.challenges.find(
-                              (c) =>
-                                c.id === expandedChallengeId &&
-                                (c.stages.length > 0 || c.latest_team.length > 0)
-                            );
-                            return activeChallenge ? (
-                              <motion.div
-                                key={activeChallenge.id}
-                                variants={collapseRevealVariants}
-                                initial={enableAnimations ? "initial" : false}
-                                animate="animate"
-                                exit={enableAnimations ? "exit" : undefined}
-                                transition={
-                                  enableAnimations ? undefined : instantTransition
-                                }
-                                className="overflow-hidden"
-                              >
-                                <ChallengeClearDrawer
-                                  challenge={activeChallenge}
-                                  rosterMap={rosterMap}
-                                  teamAvatars={profile.team_avatars}
-                                  onClose={() => setExpandedChallengeId(null)}
-                                />
-                              </motion.div>
-                            ) : null;
-                          })()}
-                        </AnimatePresence>
+                        <EndgameClearDrawer
+                          open={Boolean(activeChallenge)}
+                          title={
+                            activeChallenge
+                              ? `${activeChallenge.name} — ${formatChallengeClearCount(
+                                  activeChallenge.stages.length
+                                )}`
+                              : ""
+                          }
+                          accentColor={
+                            activeChallenge
+                              ? getChallengeAccent(activeChallenge.id).cssVar
+                              : MORIMENS_ACCENT
+                          }
+                          onClose={() => setExpandedChallengeId(null)}
+                        >
+                          {activeChallenge && (
+                            <ChallengeClearBody
+                              challenge={activeChallenge}
+                              rosterMap={rosterMap}
+                              teamAvatars={profile.team_avatars}
+                            />
+                          )}
+                        </EndgameClearDrawer>
                       </section>
                     )}
                   </ProfileTabPanel>
@@ -3875,7 +3706,7 @@ export function MorimensProfileView({
         </>
       )}
 
-      {/* 5. Quiet Bottom Colophon Footnote (keeps above-the-fold focused on Keeper dossier) */}
+      {/* 5. Quiet Bottom Colophon Footnote */}
       <ProfileColophonFooter
         notice="Launcher & profile viewer only — automated runners are disabled to respect Morimens' anti-script policy."
         right={

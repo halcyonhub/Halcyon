@@ -108,6 +108,7 @@ pub(crate) fn resolve_onedragon_config_dir() -> PathBuf {
 =========================== */
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct BetterGiOneDragonTask {
     pub id: String,
     pub task_type: String,
@@ -123,6 +124,7 @@ fn default_one_dragon_completion_action() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct BetterGiSettings {
     pub auto_enter_game: bool,
     pub linked_start: bool,
@@ -138,6 +140,7 @@ pub struct BetterGiSettings {
     pub auto_pick_fast_mode: bool,
     pub pick_drops_after_fight: bool,
     pub kazuha_pickup: bool,
+    #[cfg_attr(test, ts(type = "number"))]
     pub fight_timeout: i64,
     pub domain_name: String,
     pub party_name: String,
@@ -791,6 +794,7 @@ pub fn yaml_set_keys(content: &str, updates: &[(&str, String)]) -> String {
 =========================== */
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct March7thSettings {
     pub power_enable: bool,
     pub instance_type: String,
@@ -1008,12 +1012,14 @@ fn save_march7th_sync(settings_val: Value) -> Result<(), String> {
 =========================== */
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OneDragonAppToggle {
     pub app_id: String,
     pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OneDragonSettings {
     pub game_language: String,
     pub game_region: String,
@@ -1421,6 +1427,7 @@ fn save_onedragon_sync(settings_val: Value) -> Result<(), String> {
 =========================== */
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct MaaEndSettings {
     pub preset: String,
     pub controller_mode: String,
@@ -1500,6 +1507,7 @@ fn save_maaend_sync(settings_val: Value) -> Result<(), String> {
 =========================== */
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct MaaSettings {
     pub server: String,
     pub stage: String,
@@ -1578,6 +1586,7 @@ fn save_maa_sync(settings_val: Value) -> Result<(), String> {
 =========================== */
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct NkasSettings {
     pub server: String,
     pub outpost_reward: bool,
@@ -1654,6 +1663,7 @@ fn save_nkas_sync(settings_val: Value) -> Result<(), String> {
 =========================== */
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct MaaFgoSettings {
     pub preset: String,
@@ -2017,7 +2027,9 @@ fn save_maafgo_sync(settings_val: Value) -> Result<(), String> {
 =========================== */
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FgoPlanSlot {
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub svt_id: Option<u64>,
     pub name: String,
     pub face_url: Option<String>,
@@ -2026,6 +2038,7 @@ pub struct FgoPlanSlot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FgoPlanStep {
     ServantSkill {
@@ -2033,18 +2046,22 @@ pub enum FgoPlanStep {
         skill: u8,               // 1..=3
         target: Option<u8>,      // 1..=3 ally target
         #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
         enemy_target: Option<u8>, // 1..=3 on-screen left-to-right
         /// NP card color change choice (1=Arts, 2=Buster, 3=Quick) -> delegate.tdTypeChanges
         #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
         np_type_choice: Option<u8>,
         /// Sub-choice menu option (1=Option 1, 2=Option 2, 3=Option 3) -> delegate.skillActSelectSelections (0-based)
         #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
         skill_choice: Option<u8>,
     },
     MasterSkill {
         skill: u8,               // 1..=3
         target: Option<u8>,      // 1..=3 ally target
         #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
         enemy_target: Option<u8>, // 1..=3 on-screen left-to-right
     },
     OrderChange {
@@ -2054,16 +2071,19 @@ pub enum FgoPlanStep {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FgoPlanTurn {
     pub steps: Vec<FgoPlanStep>,
     /// Frontline slot numbers (1..=3) whose Noble Phantasms fire in order this turn
     pub np_slots: Vec<u8>,
     /// On-screen enemy target (1=Left, 2=Center, 3=Right) for this turn's attack phase
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub enemy_target: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FgoBattlePlan {
     pub file_name: String,
     pub name: String,
@@ -2078,11 +2098,15 @@ pub struct FgoBattlePlan {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FgoBattlePlanSummary {
     pub file_name: String,
     pub name: String,
+    #[cfg_attr(test, ts(type = "number"))]
     pub turns: usize,
+    #[cfg_attr(test, ts(type = "number"))]
     pub skills: usize,
+    #[cfg_attr(test, ts(type = "number"))]
     pub noble_phantasms: usize,
     pub card_strategy: String,
     pub mystic_code_id: u32,
@@ -2705,6 +2729,7 @@ pub fn save_bot_config_sync(game: &str, settings: Value) -> Result<(), String> {
 =========================== */
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct AutostartStatus {
     pub enabled: bool,
     pub task_name: String,
@@ -2731,6 +2756,9 @@ pub(crate) fn xml_escape(s: &str) -> String {
 }
 
 pub(crate) fn schtasks_query_xml(task_name: &str) -> Option<String> {
+    if let Ok(xml) = crate::win32_native::query_scheduled_task_xml_com(task_name) {
+        return xml;
+    }
     let out = hidden_cmd("schtasks.exe")
         .args(["/Query", "/TN", task_name, "/XML"])
         .output()
@@ -2747,6 +2775,9 @@ pub(crate) fn schtasks_query_xml(task_name: &str) -> Option<String> {
 }
 
 pub(crate) fn schtasks_task_exists(task_name: &str) -> bool {
+    if let Ok(opt) = crate::win32_native::query_scheduled_task_xml_com(task_name) {
+        return opt.is_some();
+    }
     hidden_cmd("schtasks.exe")
         .args(["/Query", "/TN", task_name])
         .output()

@@ -24,6 +24,7 @@ import {
   Download,
   Upload,
   ShieldCheck,
+  Lock,
 } from "./icons";
 import {
   useVisualPrefs,
@@ -31,6 +32,7 @@ import {
   type WindowSizePreset,
 } from "../lib/preferences";
 import { AboutHalcyonSection } from "./AboutHalcyonSection";
+import { SecretField } from "./SecretField";
 import { SegmentedControl } from "./SegmentedControl";
 import {
   SetupDeckCard,
@@ -464,6 +466,266 @@ export function SettingsView({
   const [savingAdminMode, setSavingAdminMode] = useState(false);
   const [relaunchingAdmin, setRelaunchingAdmin] = useState(false);
   const [exportingBackup, setExportingBackup] = useState(false);
+  const [encryptBackup, setEncryptBackup] = useState(false);
+  const [exportPassphrase, setExportPassphrase] = useState("");
+  const [exportConfirmPassphrase, setExportConfirmPassphrase] = useState("");
+  const [exportPassphraseError, setExportPassphraseError] = useState<string | null>(null);
+  const [pendingEncryptedImport, setPendingEncryptedImport] = useState<{
+    json: string;
+    fileName: string;
+  } | null>(null);
+  const [importPassphrase, setImportPassphrase] = useState("");
+  const [importPassphraseError, setImportPassphraseError] = useState<string | null>(null);
+  const [importingBackup, setImportingBackup] = useState(false);
+
+  const clearExportPassphrases = () => {
+    setExportPassphrase("");
+    setExportConfirmPassphrase("");
+    setExportPassphraseError(null);
+  };
+
+  const clearPendingEncryptedImport = () => {
+    setPendingEncryptedImport(null);
+    setImportPassphrase("");
+    setImportPassphraseError(null);
+  };
+
+  const isEncryptedBackupJson = (text: string): boolean => {
+    try {
+      const parsed = JSON.parse(text) as { format?: unknown };
+      return parsed?.format === "halcyon-encrypted-backup";
+    } catch {
+      return false;
+    }
+  };
+
+  const extractBackupError = (err: unknown, fallback: string): string => {
+    if (typeof err === "string" && err.trim().length > 0) return err;
+    if (err instanceof Error && err.message.trim().length > 0) return err.message;
+    return fallback;
+  };
+
+  const formatEncryptedAccountsCount = (count: number): string => {
+    if (count === 0) return "0 account credential sets encrypted";
+    return `${count} account credential ${count === 1 ? "set" : "sets"} encrypted`;
+  };
+
+  const exportPassphraseTooShort =
+    encryptBackup && exportPassphrase.length > 0 && exportPassphrase.length < 6;
+  const exportPassphraseMismatch =
+    encryptBackup &&
+    exportConfirmPassphrase.length > 0 &&
+    exportPassphrase !== exportConfirmPassphrase;
+  const exportPassphraseReady =
+    !encryptBackup ||
+    (exportPassphrase.length >= 6 &&
+      exportPassphrase === exportConfirmPassphrase);
+
+  const handleExportBackup = async () => {
+    if (encryptBackup) {
+      if (exportPassphrase.length < 6) {
+        setExportPassphraseError("Passphrase must be at least 6 characters.");
+        return;
+      }
+      if (exportPassphrase !== exportConfirmPassphrase) {
+        setExportPassphraseError("Passphrases do not match.");
+        return;
+      }
+    }
+    setExportPassphraseError(null);
+
+    const passphraseToUse = encryptBackup ? exportPassphrase : undefined;
+    const now = new Date();
+    const dateStr = `${now.getFullYear()}-${String(
+      now.getMonth() + 1
+    ).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const suggestedName = encryptBackup
+      ? `halcyon-backup-encrypted-${dateStr}.json`
+      : `halcyon-backup-${dateStr}.json`;
+
+    setExportingBackup(true);
+    try {
+      if (isTauriEnv()) {
+        const result = await exportHalcyonBackupToFile(
+          suggestedName,
+          passphraseToUse
+        );
+        if (result.path) {
+          if (result.encrypted) {
+            clearExportPassphrases();
+            halcyonToast.success("Exported encrypted Halcyon backup", {
+              category: "Workspace",
+              description: `AES-256-GCM · ${formatEncryptedAccountsCount(
+                result.accounts_included
+              )} · ${result.path}`,
+            });
+          } else {
+            halcyonToast.success("Exported Halcyon backup", {
+              category: "Workspace",
+              description: result.path,
+            });
+          }
+        }
+        return;
+      }
+
+      const text = await exportHalcyonBackup(passphraseToUse);
+      const picker = (
+        window as unknown as {
+          showSaveFilePicker?: (opts?: {
+            suggestedName?: string;
+            types?: Array<{
+              description?: string;
+              accept: Record<string, string[]>;
+            }>;
+          }) => Promise<{
+            createWritable: () => Promise<{
+              write: (data: string) => Promise<void>;
+              close: () => Promise<void>;
+            }>;
+            name?: string;
+          }>;
+        }
+      ).showSaveFilePicker;
+
+      if (typeof picker === "function") {
+        try {
+          const handle = await picker({
+            suggestedName,
+            types: [
+              {
+                description: "Halcyon backup JSON",
+                accept: { "application/json": [".json"] },
+              },
+            ],
+          });
+          const writable = await handle.createWritable();
+          await writable.write(text);
+          await writable.close();
+          if (encryptBackup) {
+            clearExportPassphrases();
+            halcyonToast.success("Exported encrypted Halcyon backup", {
+              category: "Workspace",
+              description: `AES-256-GCM encrypted with saved accounts · ${
+                handle.name || suggestedName
+              }`,
+            });
+          } else {
+            halcyonToast.success("Exported Halcyon backup", {
+              category: "Workspace",
+              description: handle.name || suggestedName,
+            });
+          }
+          return;
+        } catch (pickerErr) {
+          if (
+            pickerErr instanceof DOMException &&
+            pickerErr.name === "AbortError"
+          ) {
+            return;
+          }
+        }
+      }
+
+      const blob = new Blob([text], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = suggestedName;
+      a.click();
+      URL.revokeObjectURL(url);
+      if (encryptBackup) {
+        clearExportPassphrases();
+        halcyonToast.success("Exported encrypted Halcyon backup", {
+          category: "Workspace",
+          description: `AES-256-GCM encrypted with saved accounts · Downloaded ${suggestedName}.`,
+        });
+      } else {
+        halcyonToast.success("Exported Halcyon backup", {
+          category: "Workspace",
+          description: `Downloaded ${suggestedName}.`,
+        });
+      }
+    } catch (err) {
+      halcyonToast.error("Could not export backup", {
+        category: "Workspace",
+        description: extractBackupError(err, "Failed to save backup JSON."),
+      });
+    } finally {
+      setExportingBackup(false);
+    }
+  };
+
+  const handleSelectImportFile = async (file: File) => {
+    setImportPassphraseError(null);
+    let text = "";
+    try {
+      text = await file.text();
+      if (isEncryptedBackupJson(text)) {
+        setPendingEncryptedImport({ json: text, fileName: file.name });
+        setImportPassphrase("");
+        setImportPassphraseError(null);
+        return;
+      }
+      setImportingBackup(true);
+      const result = await importHalcyonBackup(text);
+      clearPendingEncryptedImport();
+      halcyonToast.success("Backup restored", {
+        category: "Workspace",
+        description: `${result.summary} Reloading Halcyon…`,
+      });
+      window.setTimeout(() => window.location.reload(), 650);
+    } catch (err) {
+      const msg = extractBackupError(
+        err,
+        "The selected file is not a valid Halcyon backup JSON."
+      );
+      if (msg.startsWith("PASSPHRASE_REQUIRED:") && text) {
+        setPendingEncryptedImport({ json: text, fileName: file.name });
+        setImportPassphrase("");
+        setImportPassphraseError(null);
+        return;
+      }
+      halcyonToast.error("Could not import backup", {
+        category: "Workspace",
+        description: msg,
+      });
+    } finally {
+      setImportingBackup(false);
+    }
+  };
+
+  const handleDecryptAndImport = async () => {
+    if (!pendingEncryptedImport) return;
+    if (!importPassphrase) {
+      setImportPassphraseError("Enter the backup passphrase to continue.");
+      return;
+    }
+    setImportingBackup(true);
+    setImportPassphraseError(null);
+    try {
+      const result = await importHalcyonBackup(
+        pendingEncryptedImport.json,
+        importPassphrase
+      );
+      clearPendingEncryptedImport();
+      halcyonToast.success("Encrypted backup restored", {
+        category: "Workspace",
+        description: `${result.summary} Reloading Halcyon…`,
+      });
+      window.setTimeout(() => window.location.reload(), 650);
+    } catch (err) {
+      const rawMsg = extractBackupError(
+        err,
+        "Wrong passphrase or corrupted encrypted backup."
+      );
+      setImportPassphraseError(rawMsg.replace(/^PASSPHRASE_REQUIRED:\s*/, ""));
+    } finally {
+      setImportingBackup(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -2708,156 +2970,262 @@ export function SettingsView({
               )}
 
               {(!isSearching ||
-                matches("backup export import restore json routines settings migrate")) && (
-                <div className="p-5 flex flex-wrap items-center justify-between gap-4">
-                  <div className="min-w-0 flex-1">
-                    <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
-                      Backup &amp; restore
-                    </h2>
-                    <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                      Export or restore routines, custom paths, widget layout, and preferences as JSON (excludes login tokens and webhooks).
-                    </p>
+                matches("backup export import restore json routines settings migrate encrypt passphrase accounts aes")) && (
+                <div className="p-5 space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="min-w-0 flex-1">
+                      <h2 className="text-[14px] font-medium text-[var(--text-primary)]">
+                        Backup &amp; restore
+                      </h2>
+                      <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                        {encryptBackup
+                          ? "Encrypted export bundles routines, custom paths, widget layout, preferences, and saved account credentials with AES-256-GCM."
+                          : "Export or restore routines, custom paths, widget layout, and preferences as JSON (excludes login tokens and webhooks by default)."}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={exportingBackup || (encryptBackup && !exportPassphraseReady)}
+                        onClick={() => void handleExportBackup()}
+                        className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                      >
+                        {exportingBackup ? (
+                          <PixelLoader variant="downloading" size={13} color="currentColor" />
+                        ) : encryptBackup ? (
+                          <Lock className="h-3.5 w-3.5 text-[#d6b46a]" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {exportingBackup
+                            ? "Exporting…"
+                            : encryptBackup
+                            ? "Export encrypted"
+                            : "Export"}
+                        </span>
+                      </button>
+                      <label
+                        className={cn(
+                          "btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)]",
+                          importingBackup ? "pointer-events-none opacity-50" : "cursor-pointer"
+                        )}
+                      >
+                        {importingBackup ? (
+                          <PixelLoader variant="downloading" size={13} color="currentColor" />
+                        ) : (
+                          <Upload className="h-3.5 w-3.5" />
+                        )}
+                        <span>{importingBackup ? "Importing…" : "Import"}</span>
+                        <input
+                          type="file"
+                          accept=".json,application/json"
+                          className="hidden"
+                          disabled={importingBackup}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = "";
+                            if (!file) return;
+                            void handleSelectImportFile(file);
+                          }}
+                        />
+                      </label>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={exportingBackup}
-                      onClick={async () => {
-                        const now = new Date();
-                        const dateStr = `${now.getFullYear()}-${String(
-                          now.getMonth() + 1
-                        ).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-                        const suggestedName = `halcyon-backup-${dateStr}.json`;
-                        setExportingBackup(true);
-                        try {
-                          if (isTauriEnv()) {
-                            const savedPath =
-                              await exportHalcyonBackupToFile(suggestedName);
-                            if (savedPath) {
-                              halcyonToast.success("Exported Halcyon backup", {
-                                category: "Workspace",
-                                description: savedPath,
-                              });
-                            }
-                            return;
-                          }
 
-                          const text = await exportHalcyonBackup();
-                          const picker = (
-                            window as unknown as {
-                              showSaveFilePicker?: (opts?: {
-                                suggestedName?: string;
-                                types?: Array<{
-                                  description?: string;
-                                  accept: Record<string, string[]>;
-                                }>;
-                              }) => Promise<{
-                                createWritable: () => Promise<{
-                                  write: (data: string) => Promise<void>;
-                                  close: () => Promise<void>;
-                                }>;
-                                name?: string;
-                              }>;
-                            }
-                          ).showSaveFilePicker;
-
-                          if (typeof picker === "function") {
-                            try {
-                              const handle = await picker({
-                                suggestedName,
-                                types: [
-                                  {
-                                    description: "Halcyon backup JSON",
-                                    accept: { "application/json": [".json"] },
-                                  },
-                                ],
-                              });
-                              const writable = await handle.createWritable();
-                              await writable.write(text);
-                              await writable.close();
-                              halcyonToast.success("Exported Halcyon backup", {
-                                category: "Workspace",
-                                description: handle.name || suggestedName,
-                              });
-                              return;
-                            } catch (pickerErr) {
-                              if (
-                                pickerErr instanceof DOMException &&
-                                pickerErr.name === "AbortError"
-                              ) {
-                                return;
-                              }
-                            }
-                          }
-
-                          const blob = new Blob([text], {
-                            type: "application/json",
-                          });
-                          const url = URL.createObjectURL(blob);
-                          const a = document.createElement("a");
-                          a.href = url;
-                          a.download = suggestedName;
-                          a.click();
-                          URL.revokeObjectURL(url);
-                          halcyonToast.success("Exported Halcyon backup", {
-                            category: "Workspace",
-                            description: `Downloaded ${suggestedName}.`,
-                          });
-                        } catch (err) {
-                          halcyonToast.error("Could not export backup", {
-                            category: "Workspace",
-                            description:
-                              typeof err === "string"
-                                ? err
-                                : err instanceof Error
-                                ? err.message
-                                : "Failed to save backup JSON.",
-                          });
-                        } finally {
-                          setExportingBackup(false);
-                        }
-                      }}
-                      className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                    >
-                      {exportingBackup ? (
-                        <PixelLoader variant="downloading" size={13} color="currentColor" />
-                      ) : (
-                        <Download className="h-3.5 w-3.5" />
-                      )}
-                      <span>{exportingBackup ? "Exporting…" : "Export"}</span>
-                    </button>
-                    <label className="btn-press inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)]">
-                      <Upload className="h-3.5 w-3.5" />
-                      <span>Import</span>
-                      <input
-                        type="file"
-                        accept=".json,application/json"
-                        className="hidden"
-                        onChange={async (e) => {
-                          const file = e.target.files?.[0];
-                          e.target.value = "";
-                          if (!file) return;
-                          try {
-                            const text = await file.text();
-                            const msg = await importHalcyonBackup(text);
-                            halcyonToast.success("Backup restored", {
-                              category: "Workspace",
-                              description: `${msg} Reloading Halcyon…`,
-                            });
-                            window.setTimeout(() => window.location.reload(), 650);
-                          } catch (err) {
-                            halcyonToast.error("Could not import backup", {
-                              category: "Workspace",
-                              description:
-                                typeof err === "string"
-                                  ? err
-                                  : "The selected file is not a valid Halcyon backup JSON.",
-                            });
+                  {/* Optional encrypted backup toggle & passphrase inputs */}
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45 px-3.5 py-3">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-primary)]">
+                          <Lock
+                            className={cn(
+                              "h-3.5 w-3.5 shrink-0 transition-colors duration-150",
+                              encryptBackup ? "text-[#d6b46a]" : "text-[var(--text-subtle)]"
+                            )}
+                          />
+                          <span>Encrypt &amp; include saved accounts (AES-256-GCM)</span>
+                        </div>
+                        <p className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                          Protects connected game credentials and Discord webhook URLs with your passphrase for safe migration to another PC.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={encryptBackup}
+                        aria-label="Encrypt and include saved accounts (AES-256-GCM)"
+                        onClick={() => {
+                          const next = !encryptBackup;
+                          setEncryptBackup(next);
+                          if (!next) {
+                            clearExportPassphrases();
                           }
                         }}
-                      />
-                    </label>
+                        className={cn(
+                          "btn-press group/sw relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150",
+                          encryptBackup
+                            ? "border-[var(--switch-on-bg)] bg-[var(--switch-on-bg)] hover:brightness-105"
+                            : "border-[var(--border-strong)] bg-[var(--bg-sidebar)] hover:border-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "switch-thumb inline-block h-3.5 w-3.5 rounded-full group-hover/sw:scale-105",
+                            encryptBackup
+                              ? "translate-x-[18px] bg-[var(--switch-thumb-on)]"
+                              : "translate-x-[2px] bg-[var(--text-subtle)] group-hover/sw:bg-[var(--text-secondary)]"
+                          )}
+                        />
+                      </button>
+                    </div>
+
+                    <div className="collapsible-grid" data-open={encryptBackup}>
+                      <div>
+                        <div className="mt-3 border-t border-[var(--border-subtle)] pt-3 space-y-2.5">
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                            <div className="space-y-1">
+                              <label className="block text-[11.5px] text-[var(--text-secondary)]">
+                                Backup passphrase
+                              </label>
+                              <SecretField
+                                kind="token"
+                                size="sm"
+                                value={exportPassphrase}
+                                onChange={(next) => {
+                                  setExportPassphrase(next);
+                                  if (exportPassphraseError) setExportPassphraseError(null);
+                                }}
+                                placeholder="Minimum 6 characters"
+                                ariaLabel="Backup encryption passphrase"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label className="block text-[11.5px] text-[var(--text-secondary)]">
+                                Confirm passphrase
+                              </label>
+                              <SecretField
+                                kind="token"
+                                size="sm"
+                                value={exportConfirmPassphrase}
+                                onChange={(next) => {
+                                  setExportConfirmPassphrase(next);
+                                  if (exportPassphraseError) setExportPassphraseError(null);
+                                }}
+                                placeholder="Re-enter passphrase"
+                                ariaLabel="Confirm backup encryption passphrase"
+                              />
+                            </div>
+                          </div>
+
+                          {exportPassphraseTooShort ? (
+                            <p className="text-[11.5px] text-[#ebb0b5]">
+                              Passphrase must be at least 6 characters.
+                            </p>
+                          ) : exportPassphraseMismatch ? (
+                            <p className="text-[11.5px] text-[#ebb0b5]">
+                              Passphrases do not match.
+                            </p>
+                          ) : exportPassphraseError ? (
+                            <p className="text-[11.5px] text-[#ebb0b5]">
+                              {exportPassphraseError}
+                            </p>
+                          ) : (
+                            <p className="text-[11.5px] text-[var(--text-subtle)]">
+                              Enter and confirm a passphrase (6+ characters). Halcyon never stores this passphrase and cannot recover encrypted backups without it.
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
                   </div>
+
+                  {/* Inline passphrase prompt when importing an encrypted backup */}
+                  <AnimatePresence initial={false}>
+                    {pendingEncryptedImport && (
+                      <motion.form
+                        key="encrypted-import-prompt"
+                        initial={enableAnimations ? { opacity: 0, y: -4 } : false}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={enableAnimations ? { opacity: 0, y: -4 } : undefined}
+                        transition={{ duration: 0.16, ease: gentleEase }}
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleDecryptAndImport();
+                        }}
+                        className="rounded-xl border border-[#d6b46a]/30 bg-[var(--bg-canvas)]/75 p-3.5 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Lock className="h-3.5 w-3.5 shrink-0 text-[#d6b46a]" />
+                              <span className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                                Encrypted backup detected
+                              </span>
+                              <span className="font-mono-tech truncate rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
+                                {pendingEncryptedImport.fileName}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-[11.5px] text-[var(--text-muted)]">
+                              Enter the backup passphrase to decrypt and restore your settings, routines, and saved accounts onto this PC.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={importingBackup}
+                            onClick={clearPendingEncryptedImport}
+                            aria-label="Cancel encrypted import"
+                            className="btn-press inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                          <SecretField
+                            kind="token"
+                            size="sm"
+                            value={importPassphrase}
+                            onChange={(next) => {
+                              setImportPassphrase(next);
+                              if (importPassphraseError) setImportPassphraseError(null);
+                            }}
+                            placeholder="Enter backup passphrase"
+                            ariaLabel="Backup decryption passphrase"
+                            className="flex-1"
+                          />
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="submit"
+                              disabled={importingBackup || importPassphrase.length === 0}
+                              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#d6b46a]/35 bg-[#d6b46a]/15 px-3 text-[12px] font-medium text-[#e9d39c] hover:bg-[#d6b46a]/22 disabled:opacity-50"
+                            >
+                              {importingBackup ? (
+                                <PixelLoader variant="downloading" size={13} color="currentColor" />
+                              ) : (
+                                <Lock className="h-3.5 w-3.5" />
+                              )}
+                              <span>{importingBackup ? "Decrypting…" : "Decrypt & import"}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={importingBackup}
+                              onClick={clearPendingEncryptedImport}
+                              className="btn-press inline-flex h-8 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+
+                        {importPassphraseError && (
+                          <p className="rounded-lg border border-[#c96a6a]/30 bg-[#c96a6a]/10 px-2.5 py-1.5 text-[11.5px] text-[#ebb0b5]">
+                            {importPassphraseError}
+                          </p>
+                        )}
+                      </motion.form>
+                    )}
+                  </AnimatePresence>
                 </div>
               )}
 

@@ -26,7 +26,7 @@ use crate::{
         self, ActiveRun, BotUpdateInfo, EnvironmentScan, HalcyonUpdateInfo, LogFileContent,
         RunHistoryResponse, ScheduleInfo, ScreenshotEntry,
     },
-    setup_manager::{self, PathsConfig, SystemSetupReport},
+    setup_manager::{self, BackupExportFileResult, BackupImportResult, PathsConfig, SystemSetupReport},
     skport_nikke_profile::{
         self, ArknightsProfile, ArknightsProfileResponse, EndfieldProfileResponse,
         NikkeCharacterDetailResponse, NikkeProfileResponse,
@@ -454,12 +454,20 @@ blocking_cmd! {
             setup_manager::install_dependency_sync(id, Some(events))
         }
     };
-    pub fn export_halcyon_backup() -> Result<String, String> => setup_manager::export_halcyon_backup_sync();
-    pub fn import_halcyon_backup(core: State<'_, CoreServices>, json_str: String) -> Result<String, String> {
+    pub fn export_halcyon_backup(passphrase: Option<String>) -> Result<String, String> => setup_manager::export_halcyon_backup_with_passphrase_sync(passphrase.as_deref());
+    pub fn import_halcyon_backup(
+        core: State<'_, CoreServices>,
+        json_str: String,
+        passphrase: Option<String>,
+    ) -> Result<BackupImportResult, String> {
         // Import through the live store so the in-memory UI state is replaced too; otherwise
         // the next flush (or app exit) would write the pre-import state back over the backup.
         let store = core.ui_state.clone();
-        => setup_manager::import_halcyon_backup_with_store(json_str, &store)
+        => setup_manager::import_halcyon_backup_with_passphrase_store(
+            &json_str,
+            passphrase.as_deref(),
+            &store,
+        )
     };
 }
 
@@ -467,10 +475,15 @@ blocking_cmd! {
 pub async fn export_halcyon_backup_to_file(
     window: tauri::WebviewWindow,
     default_filename: Option<String>,
-) -> Result<Option<String>, String> {
+    passphrase: Option<String>,
+) -> Result<BackupExportFileResult, String> {
     let owner_hwnd = webview_owner_hwnd(&window);
     run_blocking("Task failed", move || {
-        setup_manager::export_halcyon_backup_to_file_sync(default_filename, owner_hwnd)
+        setup_manager::export_halcyon_backup_to_file_with_passphrase_and_options_sync(
+            default_filename,
+            owner_hwnd,
+            passphrase.as_deref(),
+        )
     })
     .await
 }
@@ -491,25 +504,50 @@ blocking_cmd! {
             Ok(())
         }
     };
-    pub fn get_remote_access_status() -> RemoteAccessStatus => ui_state::query_remote_access_sync(), fallback RemoteAccessStatus {
-        bridge_running: false,
-        bridge_url: format!("http://{}", crate::web_bridge::BRIDGE_ADDR),
-        tailscale_installed: false,
-        tailscale_online: false,
-        tailscale_serve_active: false,
-        tailscale_dns: None,
-        tailscale_ip: None,
-        https_url: None,
-        http_ip_url: None,
+    pub fn get_remote_access_status(core: State<'_, CoreServices>) -> ok RemoteAccessStatus {
+        let store = core.ui_state.clone();
+        => ui_state::query_remote_access_with_store(&store)
     };
-    pub fn set_tailscale_serve(enabled: bool) -> Result<RemoteAccessStatus, String> => {
-        // Serve proxies to the loopback bridge, which the desktop shell only opens on
-        // demand: start it first so remote clients work immediately and the returned
-        // status reports it as running.
-        if enabled {
-            crate::web_bridge::ensure_desktop_bridge_running();
+    pub fn set_tailscale_serve(core: State<'_, CoreServices>, enabled: bool) -> Result<RemoteAccessStatus, String> {
+        let store = core.ui_state.clone();
+        => {
+            // Serve proxies to the loopback bridge: turning Serve on automatically
+            // enables and starts the bridge so remote clients work immediately.
+            if enabled {
+                store.update(|s| s.bridge_enabled = true);
+                let _ = store.flush();
+                crate::web_bridge::ensure_desktop_bridge_running();
+            }
+            ui_state::set_tailscale_serve_with_store(&store, enabled)
         }
-        ui_state::set_tailscale_serve_sync(enabled)
+    };
+    /// Desktop-only toggle for the loopback HTTP/SSE bridge (`127.0.0.1:1422`).
+    /// Disabling it closes the local listener immediately and turns off Tailscale Serve
+    /// if it was actively proxying to port 1422.
+    pub fn set_bridge_enabled(core: State<'_, CoreServices>, enabled: bool) -> Result<RemoteAccessStatus, String> {
+        let store = core.ui_state.clone();
+        => {
+            store.update(|s| s.bridge_enabled = enabled);
+            let _ = store.flush();
+            if enabled {
+                if !crate::web_bridge::ensure_desktop_bridge_running()
+                    && !crate::web_bridge::is_bridge_running()
+                {
+                    let status = ui_state::query_remote_access_with_store(&store);
+                    if !status.bridge_running {
+                        return Err(format!(
+                            "Could not start the local HTTP bridge on {} (port may already be in use).",
+                            crate::web_bridge::BRIDGE_ADDR
+                        ));
+                    }
+                    return Ok(status);
+                }
+            } else {
+                ui_state::disable_tailscale_serve_if_active();
+                crate::web_bridge::stop_bridge();
+            }
+            Ok(ui_state::query_remote_access_with_store(&store))
+        }
     };
     /// The browser pairing link (`<base>/#token=<bridge token>`). Desktop-window only: the
     /// HTTP bridge refuses this command so the token is never served over the network.
@@ -517,22 +555,32 @@ blocking_cmd! {
     /// `base_url`, when given, must be one of this bridge's own addresses (see
     /// [`crate::web_bridge::validate_pairing_base_url`]); otherwise the best remote address is
     /// used: Tailscale HTTPS, then the Tailscale IP, then the loopback bridge.
-    pub fn get_bridge_pairing_url(base_url: Option<String>) -> Result<String, String> => {
-        let base = match base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(custom) => crate::web_bridge::validate_pairing_base_url(custom)?,
-            None => {
-                let status = ui_state::query_remote_access_sync();
-                status
-                    .https_url
-                    .or(status.http_ip_url)
-                    .unwrap_or(status.bridge_url)
+    pub fn get_bridge_pairing_url(core: State<'_, CoreServices>, base_url: Option<String>) -> Result<String, String> {
+        let store = core.ui_state.clone();
+        => {
+            let bridge_enabled = store.get().bridge_enabled;
+            if !bridge_enabled && !crate::web_bridge::is_bridge_running() {
+                return Err(
+                    "The local HTTP bridge is disabled. Enable Local HTTP bridge first to generate a pairing link or QR code."
+                        .to_string(),
+                );
             }
-        };
-        // The desktop shell opens the loopback bridge on demand; make sure a copied link
-        // has something listening behind it.
-        crate::web_bridge::ensure_desktop_bridge_running();
-        crate::web_bridge::pairing_url(&base)
-            .ok_or_else(|| "Bridge pairing token is unavailable.".to_string())
+            let base = match base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(custom) => crate::web_bridge::validate_pairing_base_url(custom)?,
+                None => {
+                    let status = ui_state::query_remote_access_with_store(&store);
+                    status
+                        .https_url
+                        .or(status.http_ip_url)
+                        .unwrap_or(status.bridge_url)
+                }
+            };
+            if bridge_enabled {
+                crate::web_bridge::ensure_desktop_bridge_running();
+            }
+            crate::web_bridge::pairing_url(&base)
+                .ok_or_else(|| "Bridge pairing token is unavailable.".to_string())
+        }
     };
 }
 

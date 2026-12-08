@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   frontend:
-    name: Frontend (Build & Property Tests)
+    name: Frontend (Invariants, Lint, Tests, Typecheck & Build)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -31,14 +31,33 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Check repo invariants
+        run: npm run check:invariants
+
+      - name: Lint
+        shell: pwsh
+        run: |
+          $targets = @('src', 'scripts')
+          if (Test-Path 'site') { $targets += 'site' }
+          if (Test-Path 'site-v2') { $targets += 'site-v2' }
+          npx oxlint @targets
+
+      - name: Run frontend tests
+        run: npm run test
+
+      - name: Typecheck
+        shell: pwsh
+        run: |
+          npx tsc --noEmit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path 'tsconfig.site.json') { npx tsc -p tsconfig.site.json --noEmit; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+          if (Test-Path 'tsconfig.site-v2.json') { npx tsc -p tsconfig.site-v2.json --noEmit; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+
       - name: Build frontend
         run: npm run build
 
-      - name: Run frontend tests
-        run: npm test
-
   rust-backend:
-    name: Rust Backend (Check & Tests)
+    name: Rust Backend (Check, Clippy & Tests)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -46,6 +65,8 @@ jobs:
 
       - name: Setup Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
@@ -59,8 +80,42 @@ jobs:
       - name: Cargo check (including test targets)
         run: cargo check --manifest-path src-tauri/Cargo.toml --tests
 
+      - name: Cargo clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -A clippy::style -A clippy::complexity -A clippy::perf -D warnings
+
       - name: Cargo test
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  kani-proofs:
+    name: Kani Formal Proofs (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Tauri v2 Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            patchelf \
+            pkg-config \
+            build-essential
+
+      - name: Ensure dist directory exists for Tauri context macro
+        run: mkdir -p dist
+
+      - name: Run Kani bounded proofs
+        uses: model-checking/kani-github-action@v1
+        with:
+          working-directory: src-tauri
+          command: cargo-kani
+          args: --tests --output-format=terse
 
   security-guardrails:
     name: Security Guardrails

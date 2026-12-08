@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
+import { create as createQrCode } from "qrcode";
 import {
   BellOff,
   Check,
@@ -29,6 +31,7 @@ import {
   getWebhookConfig,
   isTauriEnv,
   saveWebhookConfig,
+  setBridgeEnabled,
   setTailscaleServe,
   testDiscordWebhook,
   type ArknightsStatus,
@@ -2552,14 +2555,63 @@ export function DiscordRpcPreview({
    REMOTE ACCESS (TAILSCALE) CARD
 =========================== */
 
+function QrCodeIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <rect x="2" y="2" width="4.5" height="4.5" rx="0.75" />
+      <rect x="9.5" y="2" width="4.5" height="4.5" rx="0.75" />
+      <rect x="2" y="9.5" width="4.5" height="4.5" rx="0.75" />
+      <path d="M9.5 9.5h1.5v1.5H9.5zM12.5 9.5H14M12.5 12.5H14V14h-1.5M9.5 12.5V14" />
+    </svg>
+  );
+}
+
+interface PairingQrModalData {
+  baseUrl: string;
+  label: string;
+  pathData: string;
+  viewBoxSize: number;
+}
+
+function buildQrSvgMatrix(pairingUrl: string): { pathData: string; viewBoxSize: number } {
+  const qr = createQrCode(pairingUrl, { errorCorrectionLevel: "M" });
+  const size = qr.modules.size;
+  const quietZone = 4;
+  const segments: string[] = [];
+  for (let row = 0; row < size; row++) {
+    for (let col = 0; col < size; col++) {
+      if (qr.modules.get(row, col)) {
+        segments.push(`M${col + quietZone},${row + quietZone}h1v1h-1z`);
+      }
+    }
+  }
+  return {
+    pathData: segments.join(""),
+    viewBoxSize: size + quietZone * 2,
+  };
+}
+
 export function RemoteAccessCard() {
   const { showDitherTextures, enableAnimations } = useVisualPrefs();
   const isDesktop = isTauriEnv();
+  const qrTitleId = useId();
   const [status, setStatus] = useState<RemoteAccessStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [toggling, setToggling] = useState(false);
+  const [togglingBridge, setTogglingBridge] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copyingPairingKey, setCopyingPairingKey] = useState<string | null>(null);
+  const [loadingQrKey, setLoadingQrKey] = useState<string | null>(null);
+  const [qrModal, setQrModal] = useState<PairingQrModalData | null>(null);
   const mountedRef = useRef(true);
   const reqIdRef = useRef(0);
   const copyTimerRef = useRef<number | null>(null);
@@ -2574,6 +2626,17 @@ export function RemoteAccessCard() {
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!qrModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setQrModal(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [qrModal]);
 
   const refresh = async (force = false) => {
     const reqId = ++reqIdRef.current;
@@ -2599,6 +2662,43 @@ export function RemoteAccessCard() {
   useEffect(() => {
     void refresh(false);
   }, []);
+
+  const bridgeEnabled = status ? (status.bridge_enabled ?? true) : true;
+  const bridgeAvailable = Boolean(status && (status.bridge_running || bridgeEnabled));
+
+  const handleToggleBridge = async () => {
+    if (!isDesktop || !status || togglingBridge) return;
+    const nextEnabled = !bridgeEnabled;
+    setTogglingBridge(true);
+    if (!nextEnabled) {
+      setQrModal(null);
+    }
+    try {
+      const next = await setBridgeEnabled(nextEnabled);
+      primeCache("ops:remote-access", next, 30_000);
+      if (!mountedRef.current) return;
+      setStatus(next);
+      const disabledServeToo = !nextEnabled && status.tailscale_serve_active && !next.tailscale_serve_active;
+      halcyonToast.success(
+        nextEnabled ? "Local HTTP bridge enabled" : "Local HTTP bridge disabled",
+        {
+          category: "Integrations",
+          description: nextEnabled
+            ? "Halcyon is listening on 127.0.0.1:1422 (loopback only) for remote access."
+            : disabledServeToo
+              ? "Closed 127.0.0.1:1422 and turned off Tailscale Serve."
+              : "Closed 127.0.0.1:1422 — no local HTTP port is open.",
+        }
+      );
+    } catch (err) {
+      halcyonToast.error("Could not update local HTTP bridge", {
+        category: "Integrations",
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (mountedRef.current) setTogglingBridge(false);
+    }
+  };
 
   const handleToggleServe = async () => {
     if (!status) return;
@@ -2686,6 +2786,26 @@ export function RemoteAccessCard() {
     }
   };
 
+  const handleShowQrCode = async (baseUrl: string, label: string, key: string) => {
+    if (!isDesktop || loadingQrKey !== null) return;
+    setLoadingQrKey(key);
+    try {
+      const pairingUrl = await getBridgePairingUrl(baseUrl);
+      const { pathData, viewBoxSize } = buildQrSvgMatrix(pairingUrl);
+      if (!mountedRef.current) return;
+      setQrModal({ baseUrl, label, pathData, viewBoxSize });
+    } catch (err) {
+      halcyonToast.error("Could not generate pairing QR code", {
+        category: "Integrations",
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (mountedRef.current) setLoadingQrKey(null);
+    }
+  };
+
+  const closeQrModal = () => setQrModal(null);
+
   const showTailscalePanel =
     Boolean(status?.https_url) ||
     Boolean(status?.tailscale_serve_active && status?.http_ip_url);
@@ -2703,16 +2823,21 @@ export function RemoteAccessCard() {
               {status.https_url}
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex flex-wrap shrink-0 items-center gap-1.5">
             {isDesktop && (
               <motion.button
                 type="button"
                 whileTap={enableAnimations ? { scale: 0.96 } : undefined}
-                disabled={copyingPairingKey !== null}
+                disabled={copyingPairingKey !== null || !bridgeAvailable}
+                title={
+                  bridgeAvailable
+                    ? "Copy one-time pairing link to clipboard"
+                    : "Enable the local HTTP bridge first"
+                }
                 onClick={() =>
                   void handleCopyPairingLink(status.https_url!, "pairing-https")
                 }
-                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[#7E97B8]/30 bg-[#7E97B8]/12 px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[#7E97B8]/45 hover:bg-[#7E97B8]/20 disabled:opacity-50"
+                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[#7E97B8]/30 bg-[#7E97B8]/12 px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[#7E97B8]/45 hover:bg-[#7E97B8]/20 disabled:opacity-45"
               >
                 {copyingPairingKey === "pairing-https" ? (
                   <PixelLoader variant="verifying" size={12} />
@@ -2726,6 +2851,28 @@ export function RemoteAccessCard() {
                     ? "Copied link"
                     : "Copy pairing link"}
                 </span>
+              </motion.button>
+            )}
+            {isDesktop && bridgeAvailable && (
+              <motion.button
+                type="button"
+                whileTap={enableAnimations ? { scale: 0.96 } : undefined}
+                disabled={loadingQrKey !== null}
+                onClick={() =>
+                  void handleShowQrCode(
+                    status.https_url!,
+                    "Private Tailscale HTTPS",
+                    "qr-https"
+                  )
+                }
+                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-white/[0.09] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-white/[0.16] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+              >
+                {loadingQrKey === "qr-https" ? (
+                  <PixelLoader variant="verifying" size={12} />
+                ) : (
+                  <QrCodeIcon className="h-3.5 w-3.5 text-[#7E97B8]" />
+                )}
+                <span>Show QR code</span>
               </motion.button>
             )}
             <motion.button
@@ -2757,11 +2904,16 @@ export function RemoteAccessCard() {
             {isDesktop && (
               <button
                 type="button"
-                disabled={copyingPairingKey !== null}
+                disabled={copyingPairingKey !== null || !bridgeAvailable}
+                title={
+                  bridgeAvailable
+                    ? "Copy one-time IP pairing link"
+                    : "Enable the local HTTP bridge first"
+                }
                 onClick={() =>
                   void handleCopyPairingLink(status.http_ip_url!, "pairing-ip")
                 }
-                className="btn-press inline-flex items-center gap-1 text-[11px] font-medium text-[#7E97B8] transition-colors hover:text-[var(--text-primary)] disabled:opacity-50"
+                className="btn-press inline-flex items-center gap-1 text-[11px] font-medium text-[#7E97B8] transition-colors hover:text-[var(--text-primary)] disabled:opacity-45"
               >
                 {copyingPairingKey === "pairing-ip" ? (
                   <PixelLoader variant="verifying" size={11} />
@@ -2777,6 +2929,27 @@ export function RemoteAccessCard() {
                 </span>
               </button>
             )}
+            {isDesktop && bridgeAvailable && (
+              <button
+                type="button"
+                disabled={loadingQrKey !== null}
+                onClick={() =>
+                  void handleShowQrCode(
+                    status.http_ip_url!,
+                    "Direct Tailscale IP fallback",
+                    "qr-ip"
+                  )
+                }
+                className="btn-press inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] disabled:opacity-45"
+              >
+                {loadingQrKey === "qr-ip" ? (
+                  <PixelLoader variant="verifying" size={11} />
+                ) : (
+                  <QrCodeIcon className="h-3 w-3 text-[#7E97B8]" />
+                )}
+                <span>QR</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void handleCopy(status.http_ip_url!, "plain-ip")}
@@ -2790,11 +2963,116 @@ export function RemoteAccessCard() {
 
       {isDesktop && (
         <p className="px-1 pt-0.5 text-[11px] text-[var(--text-subtle)]">
-          New devices need the pairing link once to authenticate with Halcyon's local bridge; already-paired browsers can use the plain URL.
+          New devices need the pairing link or QR code once to authenticate with Halcyon's local bridge; already-paired browsers can use the plain URL.
         </p>
       )}
     </div>
   ) : null;
+
+  const qrModalOverlay =
+    qrModal && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#131215]/75 backdrop-blur-sm p-4"
+            onClick={closeQrModal}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby={qrTitleId}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-[348px] rounded-2xl border border-white/[0.1] bg-[var(--bg-surface)] p-5 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-[var(--bg-elevated)] text-[#7E97B8]">
+                    <QrCodeIcon className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h3
+                      id={qrTitleId}
+                      className="text-[13.5px] font-medium text-[var(--text-primary)]"
+                    >
+                      Scan to pair device
+                    </h3>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      {qrModal.label}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeQrModal}
+                  aria-label="Close QR pairing dialog"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div className="mt-4 flex flex-col items-center">
+                <div className="rounded-xl border border-white/[0.12] bg-[#ece7df] p-2.5 shadow-inner">
+                  <svg
+                    viewBox={`0 0 ${qrModal.viewBoxSize} ${qrModal.viewBoxSize}`}
+                    role="img"
+                    aria-label="Halcyon remote access pairing QR code"
+                    shapeRendering="crispEdges"
+                    className="block h-[216px] w-[216px]"
+                  >
+                    <rect
+                      x="0"
+                      y="0"
+                      width={qrModal.viewBoxSize}
+                      height={qrModal.viewBoxSize}
+                      fill="#ece7df"
+                    />
+                    <path d={qrModal.pathData} fill="#131215" />
+                  </svg>
+                </div>
+
+                <div className="mt-3 w-full rounded-lg border border-white/[0.06] bg-[var(--bg-elevated)]/80 px-3 py-2 text-center">
+                  <div className="font-mono-tech text-[11.5px] text-[var(--text-primary)] truncate">
+                    {qrModal.baseUrl}
+                  </div>
+                  <p className="mt-1 text-[11px] text-[var(--text-subtle)]">
+                    Point your phone camera here to open and pair Halcyon automatically. Keep this code private — it embeds your local access token.
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-4 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={copyingPairingKey !== null}
+                  onClick={() =>
+                    void handleCopyPairingLink(qrModal.baseUrl, "pairing-modal")
+                  }
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)] disabled:opacity-45"
+                >
+                  {copyingPairingKey === "pairing-modal" ? (
+                    <PixelLoader variant="verifying" size={12} />
+                  ) : copiedKey === "pairing-modal" ? (
+                    <Check className="h-3.5 w-3.5 text-[#82be90]" />
+                  ) : (
+                    <Link2 className="h-3.5 w-3.5 text-[#7E97B8]" />
+                  )}
+                  <span>
+                    {copiedKey === "pairing-modal" ? "Copied link" : "Copy link"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={closeQrModal}
+                  className="inline-flex h-8 items-center rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)]"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
 
   return (
     <section className="surface-card rounded-xl border border-white/[0.07] overflow-hidden">
@@ -2830,6 +3108,44 @@ export function RemoteAccessCard() {
       </div>
 
       <div>
+        {isDesktop && (
+          <div className="flex items-center justify-between gap-4 border-b border-white/[0.07] px-5 py-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[13px] font-medium text-[var(--text-primary)]">
+                  Local HTTP bridge
+                </span>
+                <span className="font-mono-tech rounded border border-white/[0.07] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-subtle)]">
+                  127.0.0.1:1422
+                </span>
+                {status && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-subtle)]">
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full",
+                        status.bridge_running
+                          ? "bg-[#82be90]"
+                          : "bg-[var(--text-subtle)]/45"
+                      )}
+                    />
+                    <span>{status.bridge_running ? "Listening" : "Stopped"}</span>
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                {bridgeEnabled
+                  ? "Serves Halcyon locally on loopback for Tailscale remote access and browser pairing."
+                  : "Stopped — no local HTTP port is open. Turning Tailscale Serve on will re-enable it automatically."}
+              </div>
+            </div>
+            <InlineSwitch
+              checked={bridgeEnabled}
+              disabled={togglingBridge || toggling || !status}
+              onToggle={handleToggleBridge}
+            />
+          </div>
+        )}
+
         <div className="flex items-center justify-between gap-4 px-5 py-3">
           <div>
             <div className="text-[13px] font-medium text-[var(--text-primary)]">
@@ -2845,7 +3161,7 @@ export function RemoteAccessCard() {
           </div>
           <InlineSwitch
             checked={Boolean(status?.tailscale_serve_active)}
-            disabled={toggling || !status?.tailscale_installed || !status?.tailscale_online}
+            disabled={toggling || togglingBridge || !status?.tailscale_installed || !status?.tailscale_online}
             onToggle={handleToggleServe}
           />
         </div>
@@ -2869,6 +3185,7 @@ export function RemoteAccessCard() {
           tailscaleUrlPanel
         )}
       </div>
+      {qrModalOverlay}
     </section>
   );
 }

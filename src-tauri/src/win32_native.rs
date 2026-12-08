@@ -543,6 +543,24 @@ pub(crate) fn shell_execute_runas(
     }
 }
 
+/// Query a Windows Scheduled Task's XML definition directly via Task Scheduler 2.0 COM
+/// (`ITaskService`), avoiding the `schtasks.exe` subprocess spawn (~1-3 ms vs ~40-80 ms).
+///
+/// Returns `Ok(Some(xml))` if the task exists, `Ok(None)` if the task or its folder does
+/// not exist (`ERROR_FILE_NOT_FOUND` / `ERROR_PATH_NOT_FOUND`), or `Err` on COM / access
+/// errors so callers can fall back to `schtasks.exe`.
+pub fn query_scheduled_task_xml_com(task_name: &str) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        sys::query_scheduled_task_xml_com(task_name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = task_name;
+        Err("COM unavailable".into())
+    }
+}
+
 #[cfg(windows)]
 pub(crate) use sys::{spawn_bot_window_hider, BotWindowHider};
 
@@ -593,8 +611,16 @@ mod sys {
     pub const SW_HIDE: i32 = 0;
     pub const SW_SHOWNORMAL: i32 = 1;
 
+    const COINIT_MULTITHREADED: u32 = 0x0;
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+    const CLSCTX_INPROC_SERVER: u32 = 0x1;
+    const S_OK: i32 = 0;
+    const S_FALSE: i32 = 1;
+    const RPC_E_CHANGED_MODE: i32 = 0x8001_0106_u32 as i32;
+    const HRESULT_ERROR_FILE_NOT_FOUND: i32 = 0x8007_0002_u32 as i32;
+    const HRESULT_ERROR_PATH_NOT_FOUND: i32 = 0x8007_0003_u32 as i32;
+    const VT_EMPTY: u16 = 0;
 
     pub const EVENT_OBJECT_SHOW: u32 = 0x8002;
     pub const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
@@ -694,6 +720,60 @@ mod sys {
         }
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Guid {
+        pub data1: u32,
+        pub data2: u16,
+        pub data3: u16,
+        pub data4: [u8; 8],
+    }
+
+    /// `CLSID_TaskScheduler = {0f87369f-a4e5-4cfc-bd3e-73e6154572dd}`
+    const CLSID_TASK_SCHEDULER: Guid = Guid {
+        data1: 0x0f87_369f,
+        data2: 0xa4e5,
+        data3: 0x4cfc,
+        data4: [0xbd, 0x3e, 0x73, 0xe6, 0x15, 0x45, 0x72, 0xdd],
+    };
+
+    /// `IID_ITaskService = {2faba4c7-4da9-4013-9697-20cc3fd40f85}`
+    const IID_ITASK_SERVICE: Guid = Guid {
+        data1: 0x2fab_a4c7,
+        data2: 0x4da9,
+        data3: 0x4013,
+        data4: [0x96, 0x97, 0x20, 0xcc, 0x3f, 0xd4, 0x0f, 0x85],
+    };
+
+    /// Win32 `VARIANT` (24 bytes on x86_64, 16 bytes on x86).
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Variant {
+        pub vt: u16,
+        pub reserved1: u16,
+        pub reserved2: u16,
+        pub reserved3: u16,
+        #[cfg(target_pointer_width = "64")]
+        pub data: [u64; 2],
+        #[cfg(target_pointer_width = "32")]
+        pub data: [u64; 1],
+    }
+
+    impl Variant {
+        pub const fn empty() -> Self {
+            Self {
+                vt: VT_EMPTY,
+                reserved1: 0,
+                reserved2: 0,
+                reserved3: 0,
+                #[cfg(target_pointer_width = "64")]
+                data: [0; 2],
+                #[cfg(target_pointer_width = "32")]
+                data: [0; 1],
+            }
+        }
+    }
+
     pub type WinEventProc = unsafe extern "system" fn(Handle, u32, Hwnd, i32, i32, u32, u32);
     type WndEnumProc = unsafe extern "system" fn(Hwnd, isize) -> i32;
     type SetThreadDpiAwarenessContextFn = unsafe extern "system" fn(isize) -> isize;
@@ -783,6 +863,20 @@ mod sys {
     unsafe extern "system" {
         fn CoInitializeEx(reserved: *mut c_void, co_init: u32) -> i32;
         fn CoUninitialize();
+        fn CoCreateInstance(
+            rclsid: *const Guid,
+            p_unk_outer: *mut c_void,
+            dw_cls_context: u32,
+            riid: *const Guid,
+            ppv: *mut *mut c_void,
+        ) -> i32;
+    }
+
+    #[link(name = "oleaut32")]
+    unsafe extern "system" {
+        fn SysAllocString(psz: *const u16) -> *mut u16;
+        fn SysFreeString(bstr: *mut u16);
+        fn SysStringLen(bstr: *const u16) -> u32;
     }
 
     fn last_error() -> u32 {
@@ -955,6 +1049,110 @@ mod sys {
             if self.0 {
                 unsafe {
                     CoUninitialize();
+                }
+            }
+        }
+    }
+
+    /// Multithreaded COM apartment guard for Task Scheduler COM calls; calls
+    /// `CoUninitialize` on drop only if `CoInitializeEx` returned `S_OK` or `S_FALSE`.
+    /// Tolerates `RPC_E_CHANGED_MODE` (thread already initialized as STA) without calling
+    /// `CoUninitialize`.
+    struct ComInitGuard {
+        should_uninit: bool,
+    }
+
+    impl ComInitGuard {
+        fn init_mta() -> Result<Self, String> {
+            let hr = unsafe { CoInitializeEx(null_mut(), COINIT_MULTITHREADED) };
+            if hr == S_OK || hr == S_FALSE {
+                Ok(Self { should_uninit: true })
+            } else if hr == RPC_E_CHANGED_MODE {
+                Ok(Self { should_uninit: false })
+            } else {
+                Err(format!("CoInitializeEx(MTA) failed: 0x{:08X}", hr as u32))
+            }
+        }
+    }
+
+    impl Drop for ComInitGuard {
+        fn drop(&mut self) {
+            if self.should_uninit {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    /// Owning COM interface pointer; invokes `IUnknown::Release` (vtable slot 2) on drop.
+    struct ComPtr(*mut c_void);
+
+    impl ComPtr {
+        fn from_raw(ptr: *mut c_void) -> Option<Self> {
+            (!ptr.is_null()).then_some(Self(ptr))
+        }
+
+        fn as_ptr(&self) -> *mut c_void {
+            self.0
+        }
+
+        /// Safety: `self.0` must point to a valid COM interface whose vtable contains `index`.
+        unsafe fn vtable_slot(&self, index: usize) -> *const c_void {
+            let vtbl = unsafe { *(self.0 as *const *const *const c_void) };
+            unsafe { *vtbl.add(index) }
+        }
+    }
+
+    impl Drop for ComPtr {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
+                    let release: ReleaseFn = std::mem::transmute(self.vtable_slot(2));
+                    release(self.0);
+                }
+            }
+        }
+    }
+
+    /// Owning `BSTR` allocated by `SysAllocString` or returned by COM; freed with
+    /// `SysFreeString` on drop.
+    struct BStr(*mut u16);
+
+    impl BStr {
+        fn new(s: &str) -> Result<Self, String> {
+            let wide = to_wide_null(s);
+            let ptr = unsafe { SysAllocString(wide.as_ptr()) };
+            if ptr.is_null() {
+                return Err("SysAllocString returned null".to_string());
+            }
+            Ok(Self(ptr))
+        }
+
+        fn from_raw(ptr: *mut u16) -> Option<Self> {
+            (!ptr.is_null()).then_some(Self(ptr))
+        }
+
+        fn as_ptr(&self) -> *mut u16 {
+            self.0
+        }
+
+        fn to_string_lossy(&self) -> String {
+            let len = unsafe { SysStringLen(self.0) } as usize;
+            if len == 0 {
+                return String::new();
+            }
+            let slice = unsafe { std::slice::from_raw_parts(self.0, len) };
+            String::from_utf16_lossy(slice)
+        }
+    }
+
+    impl Drop for BStr {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    SysFreeString(self.0);
                 }
             }
         }
@@ -1467,6 +1665,118 @@ mod sys {
             handle: Some(handle),
         })
     }
+
+    /* ---------- 5. Task Scheduler 2.0 COM query ---------- */
+
+    /// Query a registered task's XML via `ITaskService` -> `ITaskFolder` -> `IRegisteredTask`.
+    ///
+    /// Vtable indices verified against Windows SDK `taskschd.h` (`IUnknown` 0..2, `IDispatch` 3..6):
+    /// - `ITaskService::GetFolder` = 7
+    /// - `ITaskService::Connect` = 10
+    /// - `ITaskFolder::GetTask` = 13
+    /// - `IRegisteredTask::get_Xml` = 20
+    pub fn query_scheduled_task_xml_com(task_name: &str) -> Result<Option<String>, String> {
+        let trimmed = task_name.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+
+        // Declaration order ensures all COM interfaces are Released before CoUninitialize runs.
+        let _com = ComInitGuard::init_mta()?;
+
+        let mut service_raw: *mut c_void = null_mut();
+        let hr = unsafe {
+            CoCreateInstance(
+                &CLSID_TASK_SCHEDULER,
+                null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_ITASK_SERVICE,
+                &mut service_raw,
+            )
+        };
+        if hr < 0 {
+            return Err(format!(
+                "CoCreateInstance(TaskScheduler) failed: 0x{:08X}",
+                hr as u32
+            ));
+        }
+        let service = ComPtr::from_raw(service_raw)
+            .ok_or_else(|| "CoCreateInstance(TaskScheduler) returned null".to_string())?;
+
+        // ITaskService::Connect(VT_EMPTY, VT_EMPTY, VT_EMPTY, VT_EMPTY) — slot 10
+        type ConnectFn =
+            unsafe extern "system" fn(*mut c_void, Variant, Variant, Variant, Variant) -> i32;
+        let empty = Variant::empty();
+        let hr = unsafe {
+            let connect: ConnectFn = std::mem::transmute(service.vtable_slot(10));
+            connect(service.as_ptr(), empty, empty, empty, empty)
+        };
+        if hr < 0 {
+            return Err(format!("ITaskService::Connect failed: 0x{:08X}", hr as u32));
+        }
+
+        // ITaskService::GetFolder("\\") — slot 7
+        type GetFolderFn =
+            unsafe extern "system" fn(*mut c_void, *mut u16, *mut *mut c_void) -> i32;
+        let root_bstr = BStr::new("\\")?;
+        let mut folder_raw: *mut c_void = null_mut();
+        let hr = unsafe {
+            let get_folder: GetFolderFn = std::mem::transmute(service.vtable_slot(7));
+            get_folder(service.as_ptr(), root_bstr.as_ptr(), &mut folder_raw)
+        };
+        if hr < 0 {
+            return Err(format!(
+                "ITaskService::GetFolder(\\) failed: 0x{:08X}",
+                hr as u32
+            ));
+        }
+        let folder = ComPtr::from_raw(folder_raw)
+            .ok_or_else(|| "ITaskService::GetFolder(\\) returned null".to_string())?;
+
+        // ITaskFolder::GetTask(task_name) — slot 13
+        type GetTaskFn =
+            unsafe extern "system" fn(*mut c_void, *mut u16, *mut *mut c_void) -> i32;
+        let task_bstr = BStr::new(trimmed)?;
+        let mut task_raw: *mut c_void = null_mut();
+        let hr = unsafe {
+            let get_task: GetTaskFn = std::mem::transmute(folder.vtable_slot(13));
+            get_task(folder.as_ptr(), task_bstr.as_ptr(), &mut task_raw)
+        };
+        if hr == HRESULT_ERROR_FILE_NOT_FOUND || hr == HRESULT_ERROR_PATH_NOT_FOUND {
+            return Ok(None);
+        }
+        if hr < 0 {
+            return Err(format!(
+                "ITaskFolder::GetTask({trimmed}) failed: 0x{:08X}",
+                hr as u32
+            ));
+        }
+        let task = ComPtr::from_raw(task_raw)
+            .ok_or_else(|| format!("ITaskFolder::GetTask({trimmed}) returned null"))?;
+
+        // IRegisteredTask::get_Xml(&mut xml_bstr) — slot 20
+        type GetXmlFn = unsafe extern "system" fn(*mut c_void, *mut *mut u16) -> i32;
+        let mut xml_raw: *mut u16 = null_mut();
+        let hr = unsafe {
+            let get_xml: GetXmlFn = std::mem::transmute(task.vtable_slot(20));
+            get_xml(task.as_ptr(), &mut xml_raw)
+        };
+        if hr < 0 {
+            return Err(format!(
+                "IRegisteredTask::get_Xml({trimmed}) failed: 0x{:08X}",
+                hr as u32
+            ));
+        }
+        let Some(xml_bstr) = BStr::from_raw(xml_raw) else {
+            return Ok(None);
+        };
+        let xml = xml_bstr.to_string_lossy();
+        if xml.trim().is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(xml))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1766,15 +2076,18 @@ mod tests {
     fn ffi_struct_layouts_match_the_windows_abi() {
         use std::mem::size_of;
         assert_eq!(size_of::<sys::BitmapInfoHeader>(), 40);
+        assert_eq!(size_of::<sys::Guid>(), 16);
         #[cfg(target_pointer_width = "64")]
         {
             assert_eq!(size_of::<sys::ShellExecuteInfoW>(), 112);
             assert_eq!(size_of::<sys::Msg>(), 48);
+            assert_eq!(size_of::<sys::Variant>(), 24);
         }
         #[cfg(target_pointer_width = "32")]
         {
             assert_eq!(size_of::<sys::ShellExecuteInfoW>(), 60);
             assert_eq!(size_of::<sys::Msg>(), 28);
+            assert_eq!(size_of::<sys::Variant>(), 16);
         }
     }
 
@@ -2168,6 +2481,102 @@ mod tests {
         assert!(
             hidden_after < Duration::from_millis(150),
             "hidden only after {hidden_after:?} (fallback-sweep speed, not event-driven)"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn com_task_scheduler_returns_none_quickly_for_nonexistent_task() {
+        // Warm COM/taskschd.dll on this thread once, then measure the steady-state probe.
+        let first = query_scheduled_task_xml_com("HalcyonNonExistentComProbe_99999");
+        assert_eq!(first, Ok(None));
+
+        let started = std::time::Instant::now();
+        let res = query_scheduled_task_xml_com("HalcyonNonExistentComProbe_99999");
+        let elapsed = started.elapsed();
+        assert_eq!(res, Ok(None));
+        assert!(
+            elapsed < std::time::Duration::from_millis(50),
+            "COM nonexistent task probe took {elapsed:?} (expected <50ms)"
+        );
+
+        // Missing nested subfolder must also map ERROR_PATH_NOT_FOUND -> Ok(None).
+        let nested = query_scheduled_task_xml_com(
+            r"\HalcyonNonExistentFolder_99999\HalcyonNonExistentComProbe_99999",
+        );
+        assert_eq!(nested, Ok(None));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn com_task_scheduler_queries_real_windows_task_and_matches_schtasks() {
+        // Built-in Windows tasks readable without elevation across Windows 10/11.
+        let candidates = [
+            r"\Microsoft\Windows\Time Synchronization\SynchronizeTime",
+            r"\Microsoft\Windows\Defrag\ScheduledDefrag",
+            r"\Microsoft\Windows\Windows Error Reporting\QueueReporting",
+        ];
+
+        let mut matched_any = false;
+        for task in candidates {
+            let cli = std::process::Command::new("schtasks.exe")
+                .args(["/Query", "/TN", task, "/XML"])
+                .output()
+                .expect("schtasks.exe runnable");
+            if !cli.status.success() {
+                continue;
+            }
+            let cli_xml = String::from_utf8_lossy(&cli.stdout).to_string();
+            let com_xml = query_scheduled_task_xml_com(task)
+                .unwrap_or_else(|e| panic!("COM query failed for {task}: {e}"))
+                .unwrap_or_else(|| panic!("COM returned None for existing task {task}"));
+
+            // Relative path (without leading backslash) must resolve identically from root `\`.
+            let rel_task = task.trim_start_matches('\\');
+            let rel_xml = query_scheduled_task_xml_com(rel_task)
+                .unwrap_or_else(|e| panic!("COM query failed for {rel_task}: {e}"))
+                .unwrap_or_else(|| panic!("COM returned None for relative path {rel_task}"));
+            assert_eq!(rel_xml, com_xml);
+
+            assert!(
+                com_xml.contains("<Task") && com_xml.contains("</Task>"),
+                "unexpected COM XML for {task}: {com_xml}"
+            );
+            assert_eq!(
+                crate::bot_config::is_task_xml_enabled(&com_xml),
+                crate::bot_config::is_task_xml_enabled(&cli_xml),
+                "enabled state mismatch between COM and schtasks.exe for {task}"
+            );
+
+            // Also verify STA-initialized thread handles RPC_E_CHANGED_MODE safely.
+            let task_owned = task.to_string();
+            let sta_res = std::thread::spawn(move || {
+                // Initialize STA first so ComInitGuard::init_mta hits RPC_E_CHANGED_MODE.
+                #[link(name = "ole32")]
+                unsafe extern "system" {
+                    fn CoInitializeEx(reserved: *mut std::ffi::c_void, co_init: u32) -> i32;
+                    fn CoUninitialize();
+                }
+                let hr = unsafe { CoInitializeEx(std::ptr::null_mut(), 0x2) };
+                let out = query_scheduled_task_xml_com(&task_owned);
+                if hr >= 0 {
+                    unsafe { CoUninitialize() };
+                }
+                out
+            })
+            .join()
+            .expect("STA test thread joined");
+            let sta_xml = sta_res
+                .expect("COM query on STA thread succeeded")
+                .expect("STA thread found existing task");
+            assert_eq!(sta_xml, com_xml);
+
+            matched_any = true;
+            break;
+        }
+        assert!(
+            matched_any,
+            "none of the standard built-in Windows tasks were readable via schtasks.exe"
         );
     }
 }

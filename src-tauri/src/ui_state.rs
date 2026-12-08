@@ -177,6 +177,7 @@ pub fn default_shortcuts() -> BTreeMap<String, ShortcutBinding> {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum ThemePreference {
     #[default]
@@ -186,6 +187,7 @@ pub enum ThemePreference {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct OverviewWidgetInstance {
     pub id: String,
@@ -194,6 +196,7 @@ pub struct OverviewWidgetInstance {
     pub w: i32,
     pub h: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional, type = "Record<string, unknown>"))]
     pub config: Option<serde_json::Value>,
 }
 
@@ -211,6 +214,7 @@ impl Default for OverviewWidgetInstance {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct ShortcutBinding {
     #[serde(default)]
@@ -224,14 +228,17 @@ pub struct ShortcutBinding {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct ChecklistItem {
     pub id: String,
     pub text: String,
     pub done: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub game: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub weekly: Option<bool>,
 }
 
@@ -406,6 +413,8 @@ pub struct UiState {
     pub quick_notes: Vec<ChecklistItem>,
     #[serde(default)]
     pub redeemed_codes: Vec<String>,
+    #[serde(default = "default_true")]
+    pub bridge_enabled: bool,
 
     /// Preserves any unknown top-level keys from older/newer UI builds.
     #[serde(flatten, default)]
@@ -427,6 +436,7 @@ impl Default for UiState {
             server_region: default_server_region(),
             quick_notes: default_quick_notes(),
             redeemed_codes: Vec::new(),
+            bridge_enabled: true,
             extra: Map::new(),
         }
     }
@@ -966,7 +976,10 @@ impl UiStateStore {
 =========================== */
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RemoteAccessStatus {
+    #[serde(default = "default_true")]
+    pub bridge_enabled: bool,
     pub bridge_running: bool,
     pub bridge_url: String,
     pub tailscale_installed: bool,
@@ -1002,16 +1015,26 @@ fn find_tailscale_exe() -> Option<String> {
     None
 }
 
+pub fn query_remote_access_with_store(store: &UiStateStore) -> RemoteAccessStatus {
+    query_remote_access_with_flag(store.get().bridge_enabled)
+}
+
 pub fn query_remote_access_sync() -> RemoteAccessStatus {
-    let bridge_running = BRIDGE_ADDR
-        .parse::<std::net::SocketAddr>()
-        .ok()
-        .and_then(|addr| std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok())
-        .is_some();
+    query_remote_access_with_flag(true)
+}
+
+fn query_remote_access_with_flag(bridge_enabled: bool) -> RemoteAccessStatus {
+    let bridge_running = crate::web_bridge::is_bridge_running()
+        || BRIDGE_ADDR
+            .parse::<std::net::SocketAddr>()
+            .ok()
+            .and_then(|addr| std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok())
+            .is_some();
     let bridge_url = format!("http://{BRIDGE_ADDR}");
 
     let Some(ts_exe) = find_tailscale_exe() else {
         return RemoteAccessStatus {
+            bridge_enabled,
             bridge_running,
             bridge_url,
             tailscale_installed: false,
@@ -1070,6 +1093,7 @@ pub fn query_remote_access_sync() -> RemoteAccessStatus {
     let http_ip_url = tailscale_ip.as_ref().map(|ip| format!("http://{ip}"));
 
     RemoteAccessStatus {
+        bridge_enabled,
         bridge_running,
         bridge_url,
         tailscale_installed: true,
@@ -1082,7 +1106,7 @@ pub fn query_remote_access_sync() -> RemoteAccessStatus {
     }
 }
 
-pub fn set_tailscale_serve_sync(enabled: bool) -> Result<RemoteAccessStatus, String> {
+fn run_tailscale_serve_toggle(enabled: bool) -> Result<(), String> {
     let ts_exe = find_tailscale_exe()
         .ok_or_else(|| "Tailscale is not installed on this PC.".to_string())?;
 
@@ -1122,6 +1146,45 @@ pub fn set_tailscale_serve_sync(enabled: bool) -> Result<RemoteAccessStatus, Str
             .output();
     }
 
+    Ok(())
+}
+
+/// Best-effort cleanup when the local HTTP bridge is disabled: turns Tailscale Serve off
+/// only if Tailscale is installed and currently proxying to port 1422.
+pub fn disable_tailscale_serve_if_active() {
+    let Some(ts_exe) = find_tailscale_exe() else {
+        return;
+    };
+    let active = hidden_cmd(&ts_exe)
+        .args(["serve", "status"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| {
+            let text = String::from_utf8_lossy(&out.stdout);
+            text.contains("127.0.0.1:1422") || text.contains("localhost:1422")
+        })
+        .unwrap_or(false);
+    if active {
+        let _ = hidden_cmd(&ts_exe)
+            .args(["serve", "--https=443", "off"])
+            .output();
+        let _ = hidden_cmd(&ts_exe)
+            .args(["serve", "--http=80", "off"])
+            .output();
+    }
+}
+
+pub fn set_tailscale_serve_with_store(
+    store: &UiStateStore,
+    enabled: bool,
+) -> Result<RemoteAccessStatus, String> {
+    run_tailscale_serve_toggle(enabled)?;
+    Ok(query_remote_access_with_store(store))
+}
+
+pub fn set_tailscale_serve_sync(enabled: bool) -> Result<RemoteAccessStatus, String> {
+    run_tailscale_serve_toggle(enabled)?;
     Ok(query_remote_access_sync())
 }
 
@@ -1425,5 +1488,206 @@ mod tests {
         drop(g);
         drop(store);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bridge_enabled_defaults_true_and_survives_partial_merges() {
+        let legacy: UiState = serde_json::from_str(r#"{"theme":"dark"}"#).expect("legacy parses");
+        assert!(legacy.bridge_enabled, "existing configs default bridge_enabled to true");
+
+        let path = temp_state_path("bridge_enabled");
+        let store = UiStateStore::open_with_debounce(path.clone(), Duration::from_millis(20));
+        assert!(store.get().bridge_enabled);
+
+        store.update(|s| s.bridge_enabled = false);
+        store.flush().expect("flush succeeds");
+
+        // Frontend prefs patches must not reset top-level bridge_enabled.
+        store
+            .merge_json_value(json!({ "prefs": { "lowPerformanceMode": true } }))
+            .expect("merge prefs succeeds");
+        store.flush().expect("flush after merge succeeds");
+
+        let reloaded = UiStateStore::open(path.clone());
+        assert!(!reloaded.get().bridge_enabled);
+        assert!(reloaded.get().prefs.low_performance_mode);
+
+        drop(reloaded);
+        drop(store);
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
+    }
+}
+
+#[cfg(test)]
+mod ts_bindings_codegen {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use ts_rs::TS;
+
+    fn register<T: TS>(out: &mut BTreeMap<String, String>) {
+        let name = T::name();
+        let decl: String = T::decl()
+            .replace("\r\n", "\n")
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_string();
+        let exported = if decl.starts_with("export ") {
+            decl
+        } else {
+            format!("export {decl}")
+        };
+        let prev = out.insert(name.clone(), exported);
+        assert!(prev.is_none(), "duplicate ts-rs export name: {name}");
+    }
+
+    pub(crate) fn render_ipc_types_ts() -> String {
+        let mut decls: BTreeMap<String, String> = BTreeMap::new();
+
+        // ui_state.rs
+        register::<crate::ui_state::ThemePreference>(&mut decls);
+        register::<crate::ui_state::OverviewWidgetInstance>(&mut decls);
+        register::<crate::ui_state::ShortcutBinding>(&mut decls);
+        register::<crate::ui_state::ChecklistItem>(&mut decls);
+        register::<crate::ui_state::RemoteAccessStatus>(&mut decls);
+
+        // discord_webhook.rs
+        register::<crate::discord_webhook::WebhookConfig>(&mut decls);
+        register::<crate::discord_webhook::StaminaDigestEntry>(&mut decls);
+
+        // game_tracker.rs
+        register::<crate::game_tracker::DailyPlaytime>(&mut decls);
+        register::<crate::game_tracker::GameRuntimeEntry>(&mut decls);
+        register::<crate::game_tracker::GameRuntimeSnapshot>(&mut decls);
+
+        // pity_tracker.rs
+        register::<crate::pity_tracker::PullRecord>(&mut decls);
+        register::<crate::pity_tracker::FiveStarEntry>(&mut decls);
+        register::<crate::pity_tracker::BannerPitySummary>(&mut decls);
+        register::<crate::pity_tracker::GamePitySummary>(&mut decls);
+
+        // routines.rs
+        register::<crate::routines::RoutinePosition>(&mut decls);
+        register::<crate::routines::RoutineNode>(&mut decls);
+        register::<crate::routines::RoutineEdge>(&mut decls);
+        register::<crate::routines::RoutineDocument>(&mut decls);
+        register::<crate::routines::NodeStateEvent>(&mut decls);
+        register::<crate::routines::RoutineStateEvent>(&mut decls);
+        register::<crate::routines::PowerCountdownEvent>(&mut decls);
+        register::<crate::routines::OverrideRecoveryReport>(&mut decls);
+        register::<crate::routines::RoutineScheduleStatus>(&mut decls);
+        register::<crate::routines::ActiveRoutineRun>(&mut decls);
+        register::<crate::routines::DryRunNodeResult>(&mut decls);
+        register::<crate::routines::RoutineDryRunResult>(&mut decls);
+
+        // runner.rs
+        register::<crate::runner::ActiveRun>(&mut decls);
+        register::<crate::runner::GameProbe>(&mut decls);
+        register::<crate::runner::EnvironmentScan>(&mut decls);
+        register::<crate::runner::GameRunResult>(&mut decls);
+        register::<crate::runner::RunRecord>(&mut decls);
+        register::<crate::runner::RunHistoryResponse>(&mut decls);
+        register::<crate::runner::RunnerLogEvent>(&mut decls);
+        register::<crate::runner::RunnerStateEvent>(&mut decls);
+        register::<crate::runner::ScheduleInfo>(&mut decls);
+        register::<crate::runner::LogFileContent>(&mut decls);
+        register::<crate::runner::ScreenshotEntry>(&mut decls);
+        register::<crate::runner::BotUpdateInfo>(&mut decls);
+        register::<crate::runner::HalcyonUpdateInfo>(&mut decls);
+
+        // setup_manager.rs
+        register::<crate::setup_manager::GamePathOverride>(&mut decls);
+        register::<crate::setup_manager::PathsConfig>(&mut decls);
+        register::<crate::setup_manager::DependencyItem>(&mut decls);
+        register::<crate::setup_manager::SystemSetupReport>(&mut decls);
+        register::<crate::setup_manager::BackupExportFileResult>(&mut decls);
+        register::<crate::setup_manager::BackupImportResult>(&mut decls);
+
+        // bot_config.rs
+        register::<crate::bot_config::BetterGiOneDragonTask>(&mut decls);
+        register::<crate::bot_config::BetterGiSettings>(&mut decls);
+        register::<crate::bot_config::March7thSettings>(&mut decls);
+        register::<crate::bot_config::OneDragonAppToggle>(&mut decls);
+        register::<crate::bot_config::OneDragonSettings>(&mut decls);
+        register::<crate::bot_config::MaaEndSettings>(&mut decls);
+        register::<crate::bot_config::MaaSettings>(&mut decls);
+        register::<crate::bot_config::NkasSettings>(&mut decls);
+        register::<crate::bot_config::MaaFgoSettings>(&mut decls);
+        register::<crate::bot_config::FgoPlanSlot>(&mut decls);
+        register::<crate::bot_config::FgoPlanStep>(&mut decls);
+        register::<crate::bot_config::FgoPlanTurn>(&mut decls);
+        register::<crate::bot_config::FgoBattlePlan>(&mut decls);
+        register::<crate::bot_config::FgoBattlePlanSummary>(&mut decls);
+        register::<crate::bot_config::AutostartStatus>(&mut decls);
+
+        let mut out = String::new();
+        out.push_str(
+            "// Auto-generated by `HALCYON_UPDATE_TS_BINDINGS=1 cargo test --manifest-path src-tauri/Cargo.toml --lib ts_bindings` — DO NOT EDIT.\n",
+        );
+        out.push_str(
+            "// Source of truth: Rust IPC DTOs annotated with `#[cfg_attr(test, derive(ts_rs::TS))]`.\n\n",
+        );
+        out.push_str("import type { GameId } from \"../utils\";\n\n");
+        out.push_str(
+            "export type RoutineNodeType = \"trigger\" | \"condition\" | \"game\" | \"action\";\n\n",
+        );
+        out.push_str(
+            "export type RoutineNodeStatus =\n  | \"pending\"\n  | \"running\"\n  | \"success\"\n  | \"failed\"\n  | \"skipped\";\n",
+        );
+
+        for decl in decls.values() {
+            out.push('\n');
+            out.push_str(decl);
+            out.push('\n');
+        }
+
+        out
+    }
+
+    #[test]
+    fn ts_bindings_match_rust_dtos() {
+        let rendered = render_ipc_types_ts();
+        assert!(
+            !rendered.contains("bigint"),
+            "generated TypeScript bindings must never emit `bigint`; annotate u64/i64/usize/isize fields with `#[cfg_attr(test, ts(type = \"number\"))]`"
+        );
+        assert!(
+            !rendered.contains('\r'),
+            "generated TypeScript bindings must use LF newlines"
+        );
+
+        let target = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("src")
+            .join("lib")
+            .join("generated")
+            .join("ipc_types.ts");
+
+        if std::env::var("HALCYON_UPDATE_TS_BINDINGS").as_deref() == Ok("1") {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .expect("failed to create src/lib/generated directory");
+            }
+            crate::http_client::atomic_write(&target, rendered.as_bytes())
+                .expect("failed to write src/lib/generated/ipc_types.ts");
+            return;
+        }
+
+        let on_disk = std::fs::read_to_string(&target).unwrap_or_else(|e| {
+            panic!(
+                "missing {}: {e}\nRun HALCYON_UPDATE_TS_BINDINGS=1 cargo test --manifest-path src-tauri/Cargo.toml --lib ts_bindings",
+                target.display()
+            )
+        });
+
+        assert_eq!(
+            on_disk,
+            rendered,
+            "src/lib/generated/ipc_types.ts has drifted from the Rust IPC DTOs.\nRegenerate with: HALCYON_UPDATE_TS_BINDINGS=1 cargo test --manifest-path src-tauri/Cargo.toml --lib ts_bindings"
+        );
     }
 }

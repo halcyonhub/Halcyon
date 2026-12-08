@@ -222,18 +222,114 @@ $updated -join "`n"
     )
 }
 
-/// Script removing Halcyon's scheduled tasks, shortcuts, Run key and Uninstall entry.
+/// Fixed root-level Task Scheduler names created by Halcyon (and legacy Hermes).
+#[cfg_attr(not(windows), allow(dead_code))]
+const HALCYON_FIXED_TASKS: &[&str] = &[
+    "HalcyonAutostart",
+    "HalcyonGachaDailies",
+    "HermesGachaDailies",
+];
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_halcyon_scheduled_task_name(name: &str) -> bool {
+    HALCYON_FIXED_TASKS
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case(name))
+        || name
+            .get(..15)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("HalcyonRoutine_"))
+}
+
+/// Extract unique root-level Halcyon task names from `schtasks.exe /Query /FO CSV /NH` output.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_halcyon_tasks_from_schtasks_csv(csv: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in csv.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix('"') else {
+            continue;
+        };
+        let Some(end) = rest.find('"') else {
+            continue;
+        };
+        let raw_path = &rest[..end];
+        let Some(name) = raw_path.strip_prefix('\\') else {
+            continue;
+        };
+        // Halcyon only registers tasks in the root folder (`\TaskName`, no nested `\`).
+        if name.contains('\\') || !is_halcyon_scheduled_task_name(name) {
+            continue;
+        }
+        if !found
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(name))
+        {
+            found.push(name.to_string());
+        }
+    }
+    found
+}
+
+/// Remove Halcyon's scheduled tasks during uninstall without unnecessary UAC prompts:
+/// skip immediately if none exist, try native `schtasks.exe /Delete` first, and only
+/// escalate via `run_elevated_powershell` if elevated (`-RunLevel Highest`) tasks remain.
+#[cfg(windows)]
+fn remove_halcyon_scheduled_tasks() {
+    let mut tasks = hidden_cmd("schtasks.exe")
+        .args(["/Query", "/FO", "CSV", "/NH"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_halcyon_tasks_from_schtasks_csv(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+
+    for &fixed in HALCYON_FIXED_TASKS {
+        if !tasks.iter().any(|t| t.eq_ignore_ascii_case(fixed))
+            && crate::bot_config::schtasks_task_exists(fixed)
+        {
+            tasks.push(fixed.to_string());
+        }
+    }
+
+    if tasks.is_empty() {
+        return;
+    }
+
+    let mut remaining = Vec::new();
+    for name in tasks {
+        if crate::bot_config::schtasks_delete_task(&name).is_err() {
+            remaining.push(name);
+        }
+    }
+
+    if remaining.is_empty() {
+        return;
+    }
+
+    let script = r#"$ErrorActionPreference = 'SilentlyContinue'
+foreach ($t in @('HalcyonAutostart', 'HalcyonGachaDailies', 'HermesGachaDailies')) {
+    $existing = Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
+    if ($existing) {
+        Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue
+    }
+}
+Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'HalcyonRoutine_*' } | ForEach-Object {
+    Unregister-ScheduledTask -TaskName $_.TaskName -Confirm:$false -ErrorAction SilentlyContinue
+}
+"#;
+    let _ = crate::bot_config::run_elevated_powershell(
+        script,
+        "halcyon_uninstall_tasks",
+        "Administrator approval was cancelled. Some elevated Halcyon scheduled tasks may remain.",
+    );
+}
+
+/// Script removing Halcyon's per-user shortcuts, Run key and Uninstall entry.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn uninstall_registrations_script() -> String {
     let reg = ps_single_quoted(UNINSTALL_REG_PATH);
     format!(
         r#"$ErrorActionPreference = 'SilentlyContinue'
-foreach ($t in @('HalcyonAutostart', 'HalcyonGachaDailies', 'HermesGachaDailies')) {{
-    Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue
-}}
-Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {{ $_.TaskName -like 'HalcyonRoutine_*' }} | ForEach-Object {{
-    Unregister-ScheduledTask -TaskName $_.TaskName -Confirm:$false -ErrorAction SilentlyContinue
-}}
 Remove-Item -LiteralPath (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Halcyon.lnk') -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Halcyon.lnk') -Force -ErrorAction SilentlyContinue
 Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Halcyon' -Force -ErrorAction SilentlyContinue
@@ -1208,6 +1304,7 @@ pub fn uninstall_halcyon_sync(
         let _ = hidden_cmd("powershell.exe")
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
             .output();
+        remove_halcyon_scheduled_tasks();
     }
 
     // 2. Remove %APPDATA%\Halcyon if user checked "Remove settings, routines & logins"
@@ -1803,5 +1900,41 @@ foreach ($f in $args) {
         assert_eq!(quote_win_arg("hello world"), "\"hello world\"");
         assert_eq!(quote_win_arg(r#"C:\My Path\"#), r#""C:\My Path\\""#);
         assert_eq!(quote_win_arg(r#"a"b"#), r#""a\"b""#);
+    }
+
+    #[test]
+    fn parse_halcyon_tasks_from_schtasks_csv_filters_dedupes_and_ignores_subfolders() {
+        let csv = concat!(
+            "\"\\HalcyonAutostart\",\"N/A\",\"Ready\"\r\n",
+            "\"\\HalcyonAutostart\",\"N/A\",\"Ready\"\r\n",
+            "\"\\HalcyonGachaDailies\",\"4/12/2026 4:00:00 AM\",\"Ready\"\r\n",
+            "\"\\HermesGachaDailies\",\"N/A\",\"Disabled\"\r\n",
+            "\"\\HalcyonRoutine_daily_fast\",\"4/12/2026 4:00:00 AM\",\"Ready\"\r\n",
+            "\"\\halcyonroutine_weekly\",\"4/12/2026 5:00:00 AM\",\"Ready\"\r\n",
+            "\"\\Microsoft\\Windows\\HalcyonAutostart\",\"N/A\",\"Ready\"\r\n",
+            "\"\\OtherAppTask\",\"N/A\",\"Ready\"\r\n",
+            "\"\\HalcyonOther\",\"N/A\",\"Ready\"\r\n",
+        );
+        let found = parse_halcyon_tasks_from_schtasks_csv(csv);
+        assert_eq!(
+            found,
+            vec![
+                "HalcyonAutostart",
+                "HalcyonGachaDailies",
+                "HermesGachaDailies",
+                "HalcyonRoutine_daily_fast",
+                "halcyonroutine_weekly",
+            ]
+        );
+        assert!(parse_halcyon_tasks_from_schtasks_csv("").is_empty());
+        assert!(parse_halcyon_tasks_from_schtasks_csv("\"\\OtherTask\",\"N/A\",\"Ready\"\n").is_empty());
+    }
+
+    #[test]
+    fn uninstall_registrations_script_keeps_per_user_cleanup_separate_from_tasks() {
+        let ps = uninstall_registrations_script();
+        assert!(ps.contains("Start Menu\\Programs\\Halcyon.lnk"));
+        assert!(ps.contains("HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"));
+        assert!(!ps.contains("ScheduledTask"));
     }
 }

@@ -79,30 +79,44 @@ struct ActiveSession {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DailyPlaytime {
     pub date: String,
+    #[cfg_attr(test, ts(type = "number"))]
     pub seconds: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct GameRuntimeEntry {
+    #[cfg_attr(test, ts(type = "GameId"))]
     pub game: String,
     pub running: bool,
     pub pids: Vec<u32>,
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub session_started_at: Option<u64>,
+    #[cfg_attr(test, ts(type = "number"))]
     pub current_session_secs: u64,
+    #[cfg_attr(test, ts(type = "number"))]
     pub total_seconds: u64,
+    #[cfg_attr(test, ts(type = "number"))]
     pub today_seconds: u64,
+    #[cfg_attr(test, ts(type = "number"))]
     pub week_seconds: u64,
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub last_played_at: Option<u64>,
+    #[cfg_attr(test, ts(type = "number"))]
     pub sessions: u64,
     #[serde(default)]
     pub recent_days: Vec<DailyPlaytime>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct GameRuntimeSnapshot {
+    #[cfg_attr(test, ts(type = "number"))]
     pub updated_at: u64,
+    #[cfg_attr(test, ts(type = "Record<string, GameRuntimeEntry>"))]
     pub games: HashMap<String, GameRuntimeEntry>,
 }
 

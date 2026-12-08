@@ -3,7 +3,6 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -187,13 +186,24 @@ const SERVANT_INDEX_VIEW_OPTIONS: { id: ServantIndexViewMode; label: string }[] 
   { id: "compact", label: "Compact" },
 ];
 
+const FGO_INPUT_CLASS =
+  "h-9 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] focus:border-[var(--border-strong)]";
+const FGO_OUTLINE_BTN_CLASS =
+  "btn-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]";
+const FGO_PRIMARY_BTN_CLASS =
+  "btn-tactile inline-flex items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-45";
+const FGO_GHOST_BTN_CLASS =
+  "btn-press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]";
+
+const FGO_NATURAL_LEVEL_CAPS: Record<number, number> = {
+  4: 80,
+  3: 70,
+  2: 65,
+  1: 60,
+};
+
 function getFgoNaturalLevelCap(rarity: number): number {
-  if (rarity >= 5) return 90;
-  if (rarity === 4) return 80;
-  if (rarity === 3) return 70;
-  if (rarity === 2) return 65;
-  if (rarity === 1) return 60;
-  return 65;
+  return rarity >= 5 ? 90 : (FGO_NATURAL_LEVEL_CAPS[rarity] ?? 65);
 }
 
 const SERVANT_INDEX_PAGE_SIZE = 48;
@@ -245,68 +255,60 @@ function parseRayshiftRegion(input: string): FgoRegion | null {
   return normalizeRegion(m[1]);
 }
 
+const FGO_CLASS_LABELS: Record<string, string> = {
+  all: "All",
+  saber: "Saber",
+  archer: "Archer",
+  lancer: "Lancer",
+  rider: "Rider",
+  caster: "Caster",
+  assassin: "Assassin",
+  berserker: "Berserker",
+  shielder: "Shielder",
+  ruler: "Ruler",
+  avenger: "Avenger",
+  mooncancer: "Moon Cancer",
+  alterego: "Alter Ego",
+  foreigner: "Foreigner",
+  pretender: "Pretender",
+  extra: "Extra I",
+  extra1: "Extra I",
+  extra2: "Extra II",
+  mix: "All Classes",
+  any: "All Classes",
+};
+
+const FGO_ARTS_CLASSES = new Set(["saber", "archer", "lancer"]);
+const FGO_QUICK_CLASSES = new Set(["rider", "caster", "assassin"]);
+const FGO_EXTRA_CLASSES = new Set([
+  "ruler",
+  "avenger",
+  "alterego",
+  "mooncancer",
+  "foreigner",
+  "pretender",
+  "shielder",
+]);
+
 function formatClassName(raw: string): string {
   const cleaned = (raw ?? "").trim();
   if (!cleaned) return "Unknown";
   const lower = cleaned.toLowerCase().replace(/[\s_-]+/g, "");
   if (lower.startsWith("unbeast")) return "Unbeast";
   if (lower.startsWith("beast")) return "Beast";
-  switch (lower) {
-    case "all":
-      return "All";
-    case "saber":
-      return "Saber";
-    case "archer":
-      return "Archer";
-    case "lancer":
-      return "Lancer";
-    case "rider":
-      return "Rider";
-    case "caster":
-      return "Caster";
-    case "assassin":
-      return "Assassin";
-    case "berserker":
-      return "Berserker";
-    case "shielder":
-      return "Shielder";
-    case "ruler":
-      return "Ruler";
-    case "avenger":
-      return "Avenger";
-    case "mooncancer":
-      return "Moon Cancer";
-    case "alterego":
-      return "Alter Ego";
-    case "foreigner":
-      return "Foreigner";
-    case "pretender":
-      return "Pretender";
-    case "extra":
-    case "extra1":
-      return "Extra I";
-    case "extra2":
-      return "Extra II";
-    case "mix":
-    case "any":
-      return "All Classes";
-    default: {
-      if (lower.startsWith("grand") && lower.length > 5) {
-        const sub = formatClassName(lower.slice(5));
-        return `Grand ${sub}`;
-      }
-      return cleaned
-        .replace(/[_-]+/g, " ")
-        .replace(/([a-z])([A-Z])/g, "$1 $2")
-        .replace(/\b\w/g, (c) => c.toUpperCase());
-    }
+  if (lower in FGO_CLASS_LABELS) return FGO_CLASS_LABELS[lower];
+  if (lower.startsWith("grand") && lower.length > 5) {
+    return `Grand ${formatClassName(lower.slice(5))}`;
   }
+  return cleaned
+    .replace(/[_-]+/g, " ")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 function formatAttribute(raw: string): string {
   const c = (raw ?? "").trim();
-  if (!c) return "";
-  return c.charAt(0).toUpperCase() + c.slice(1).toLowerCase();
+  return c ? c.charAt(0).toUpperCase() + c.slice(1).toLowerCase() : "";
 }
 
 function getRarityColor(rarity: number): { cssVar: string; bright: string } {
@@ -316,37 +318,21 @@ function getRarityColor(rarity: number): { cssVar: string; bright: string } {
   return { cssVar: "#b09679", bright: "#b09679" };
 }
 
-function getCardPalette(card: string): {
-  label: string;
-  short: string;
-  color: string;
-} {
+function getCardPalette(card: string): { label: string; short: string; color: string } {
   const k = (card ?? "").trim().toLowerCase();
-  if (k.includes("arts") || k === "a") {
-    return { label: "Arts", short: "A", color: FGO_ARTS };
-  }
-  if (k.includes("buster") || k === "b") {
-    return { label: "Buster", short: "B", color: FGO_BUSTER };
-  }
-  if (k.includes("quick") || k === "q") {
-    return { label: "Quick", short: "Q", color: FGO_QUICK };
-  }
+  if (k.includes("arts") || k === "a") return { label: "Arts", short: "A", color: FGO_ARTS };
+  if (k.includes("buster") || k === "b") return { label: "Buster", short: "B", color: FGO_BUSTER };
+  if (k.includes("quick") || k === "q") return { label: "Quick", short: "Q", color: FGO_QUICK };
   return { label: card || "Extra", short: "E", color: FGO_EXTRA };
 }
 
 function getClassColor(className: string): string {
   const k = (className ?? "").toLowerCase().replace(/[\s_-]+/g, "");
-  if (k === "saber" || k === "archer" || k === "lancer") return FGO_ARTS;
-  if (k === "rider" || k === "caster" || k === "assassin") return FGO_QUICK;
+  if (FGO_ARTS_CLASSES.has(k)) return FGO_ARTS;
+  if (FGO_QUICK_CLASSES.has(k)) return FGO_QUICK;
   if (k === "berserker") return FGO_BUSTER;
   if (
-    k === "ruler" ||
-    k === "avenger" ||
-    k === "alterego" ||
-    k === "mooncancer" ||
-    k === "foreigner" ||
-    k === "pretender" ||
-    k === "shielder" ||
+    FGO_EXTRA_CLASSES.has(k) ||
     k.startsWith("beast") ||
     k.startsWith("unbeast") ||
     k.startsWith("extra")
@@ -389,26 +375,23 @@ function formatResetLocalTime(
   return `${weekday} ${clock}`;
 }
 
+function toUnixSec(ts: number): number {
+  return ts > 1_000_000_000_000 ? Math.floor(ts / 1000) : ts;
+}
+
 function formatUnixShortDate(unixSec: number): string | null {
   if (!unixSec || unixSec <= 0) return null;
-  const ms = unixSec > 1_000_000_000_000 ? unixSec : unixSec * 1000;
-  const dt = new Date(ms);
+  const dt = new Date(toUnixSec(unixSec) * 1000);
   if (Number.isNaN(dt.getTime())) return null;
-  return dt.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
+  return dt.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 function formatEventCountdown(
   endUnix: number,
   nowMs: number
 ): { label: string; tier: EndgameCountdownTier } {
-  if (!endUnix || endUnix <= 0) {
-    return { label: "Ongoing", tier: "calm" };
-  }
-  const endSec = endUnix > 1_000_000_000_000 ? Math.floor(endUnix / 1000) : endUnix;
-  const diff = Math.max(0, endSec - Math.floor(nowMs / 1000));
+  if (!endUnix || endUnix <= 0) return { label: "Ongoing", tier: "calm" };
+  const diff = Math.max(0, toUnixSec(endUnix) - Math.floor(nowMs / 1000));
   if (diff <= 0) return { label: "Ending", tier: "critical" };
   const tier: EndgameCountdownTier =
     diff <= 6 * 3600
@@ -429,14 +412,11 @@ function formatStartsIn(
 ): string {
   let diff = 0;
   if (startUnix > 0) {
-    const startSec =
-      startUnix > 1_000_000_000_000 ? Math.floor(startUnix / 1000) : startUnix;
-    diff = Math.max(0, startSec - Math.floor(nowMs / 1000));
+    diff = Math.max(0, toUnixSec(startUnix) - Math.floor(nowMs / 1000));
   } else if (fallbackSecs > 0) {
     diff = Math.max(0, fallbackSecs - elapsedSinceFetch);
   }
-  if (diff <= 0) return "Starting soon";
-  return `Starts in ${formatDurationShort(diff)}`;
+  return diff <= 0 ? "Starting soon" : `Starts in ${formatDurationShort(diff)}`;
 }
 
 /** Isolated 1-second leaf clock for Daily / Weekly server reset timers. */
@@ -537,14 +517,37 @@ function getFeaturedServant(decks: FgoSupportDeck[]): FgoSupportServant | null {
   }, allServants[0]);
 }
 
-function formatSkillLevels(levels: number[]): string {
-  if (!levels || levels.length === 0) return "—";
-  return levels.slice(0, 3).join(" / ");
+function formatSkillLevels(levels: number[], sep = " / "): string {
+  return levels && levels.length > 0 ? levels.slice(0, 3).join(sep) : "—";
 }
 
-function formatSkillLevelsCompact(levels: number[]): string {
-  if (!levels || levels.length === 0) return "—";
-  return levels.slice(0, 3).join("/");
+function isServantGrailed(level: number, rarity: number): boolean {
+  return level > getFgoNaturalLevelCap(rarity);
+}
+
+function areSkillsMaxed(levels: number[]): boolean {
+  return levels.length >= 3 && levels.slice(0, 3).every((lv) => lv >= 10);
+}
+
+function getActiveCeEffect(ce: SupportCeItem): string {
+  return ce.mlb && ce.mlb_effect ? ce.mlb_effect : ce.effect;
+}
+
+function getMissionProgress(
+  group: FgoMasterMissionGroup | null | undefined,
+  checkedIds: number[]
+) {
+  const total = group?.missions.length ?? 0;
+  const done = group
+    ? group.missions.filter((m) => checkedIds.includes(m.id)).length
+    : 0;
+  const allDone = total > 0 && done >= total;
+  const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+  return { total, done, allDone, pct };
+}
+
+function wrapIndex(index: number, delta: number, length: number): number {
+  return (((index + delta) % length) + length) % length;
 }
 
 function getSupportServantKey(deckKey: string, sv: FgoSupportServant): string {
@@ -574,25 +577,23 @@ function computeDeckInvestment(
   servants: FgoSupportServant[]
 ): DeckInvestmentSummary | null {
   if (!servants.length) return null;
-  const totalLv = servants.reduce((sum, sv) => sum + (sv.level || 0), 0);
-  const avgLv = totalLv / servants.length;
-  const grailed = servants.filter(
-    (sv) => sv.level > getFgoNaturalLevelCap(sv.rarity)
-  ).length;
-  const np5 = servants.filter((sv) => sv.np_level >= 5).length;
-  const maxedSkills = servants.filter(
-    (sv) =>
-      sv.skill_levels.length >= 3 &&
-      sv.skill_levels.slice(0, 3).every((lv) => lv >= 10)
-  ).length;
-  const engravedCcs = servants.reduce(
-    (sum, sv) => sum + (sv.command_codes?.length ?? 0),
-    0
-  );
-  const mlbCes = servants.filter((sv) => Boolean(sv.ce?.mlb)).length;
+  let totalLv = 0;
+  let grailed = 0;
+  let np5 = 0;
+  let maxedSkills = 0;
+  let engravedCcs = 0;
+  let mlbCes = 0;
+  for (const sv of servants) {
+    totalLv += sv.level || 0;
+    if (isServantGrailed(sv.level, sv.rarity)) grailed++;
+    if (sv.np_level >= 5) np5++;
+    if (areSkillsMaxed(sv.skill_levels)) maxedSkills++;
+    engravedCcs += sv.command_codes?.length ?? 0;
+    if (sv.ce?.mlb) mlbCes++;
+  }
   return {
     count: servants.length,
-    avgLv,
+    avgLv: totalLv / servants.length,
     grailed,
     np5,
     maxedSkills,
@@ -666,144 +667,15 @@ function mapCommandCodesToCards(
   return map;
 }
 
-const FGO_TEXT_FIXES: readonly [RegExp, string][] = [
-  [/Odile Call/gi, "Ordeal Call"],
-  [/Audile Call/gi, "Ordeal Call"],
-  [/\bfree quests\b/gi, "Free Quests"],
-  [/\bfree quest\b/gi, "Free Quest"],
-  [/\bmaster missions\b/gi, "Master Missions"],
-  [/\bmaster mission\b/gi, "Master Mission"],
-  [/\bcraft essence\b/gi, "Craft Essence"],
-  [/\bsaint quartz\b/gi, "Saint Quartz"],
-  [/\b(?:disabled|invalid)\s+for\s+1\s+horse\b/gi, "disabled if only 1 Servant"],
-  [/\bfor\s+1\s+horse\b/gi, "if only 1 Servant"],
-  [/\b1\s+horse\b/gi, "1 Servant"],
-  [/\banti-(?:military|army|team)\s+treasure\b/gi, "Anti-Army Noble Phantasm"],
-  [/\banti-personnel\s+treasure\b/gi, "Anti-Unit Noble Phantasm"],
-  [/\banti-fortress\s+treasure\b/gi, "Anti-Fortress Noble Phantasm"],
-  [/\banti-world\s+treasure\b/gi, "Anti-World Noble Phantasm"],
-  [/\btreasure\s+(?:phantom|tool)\b/gi, "Noble Phantasm"],
-  [/\btreasure\s+power\b/gi, "NP Strength"],
-  [/\btreasure\s+gauge\b/gi, "NP Gauge"],
-  [/\bnoble\s+phantasm\b/gi, "Noble Phantasm"],
-  [/\bspecial\s+attack\s+attack\b/gi, "Special ATK"],
-  [/\bspecial\s+attack\b/gi, "Special ATK"],
-  [/\[(?:Disadvantages?|Demerit)\]/gi, "(Demerit)"],
-  [
-    /\[(?:(?:At\s+the\s+|During\s+the\s+)?Time\s+of\s+the\s+|(?:At\s+the\s+|During\s+the\s+)?)?(?:first\s+and\s+second\s+comings?|1st\s+and\s+2nd\s+Ascensions?)\]/gi,
-    "[Ascension 1–2]",
-  ],
-  [
-    /\[(?:(?:At\s+the\s+|During\s+the\s+)?Time\s+of\s+the\s+|(?:At\s+the\s+|During\s+the\s+)?)?(?:Third|3rd)\s+(?:Ascension|coming)\]/gi,
-    "[Ascension 3]",
-  ],
-  [
-    /\[(?:(?:At\s+the\s+|During\s+the\s+)?Time\s+of\s+the\s+)?First\s+(?:Ascension|coming)\]/gi,
-    "[Ascension 1]",
-  ],
-  [
-    /\[(?:(?:At\s+the\s+|During\s+the\s+)?Time\s+of\s+the\s+)?Second\s+(?:Ascension|coming)\]/gi,
-    "[Ascension 2]",
-  ],
-];
-
+// Rust `fgo_api.rs` already sanitizes JP/EN names and descriptions on cache-write;
+// keep only lightweight display whitespace & CJK bracket normalization here.
 function sanitizeFgoText(raw?: string | null): string {
-  let out = (raw ?? "")
+  return (raw ?? "")
     .replace(/\u00a0/g, " ")
-    .replace(/〔/g, "[")
-    .replace(/〕/g, "]")
-    .replace(/【/g, "[")
-    .replace(/】/g, "]")
+    .replace(/[〔【]/g, "[")
+    .replace(/[〕】]/g, "]")
+    .replace(/[ \t]{2,}/g, " ")
     .trim();
-  if (!out) return "";
-  for (const [re, rep] of FGO_TEXT_FIXES) {
-    out = out.replace(re, rep);
-  }
-  return out.replace(/[ \t]{2,}/g, " ").trim();
-}
-
-const FGO_SMALL_WORDS = new Set([
-  "a",
-  "an",
-  "and",
-  "as",
-  "at",
-  "by",
-  "de",
-  "del",
-  "der",
-  "du",
-  "for",
-  "from",
-  "in",
-  "la",
-  "le",
-  "no",
-  "nor",
-  "of",
-  "on",
-  "or",
-  "per",
-  "the",
-  "to",
-  "van",
-  "von",
-  "vs",
-  "vs.",
-  "with",
-]);
-
-const FGO_ROMAN_OR_RANK_RE =
-  /^(?:I|II|III|IV|V|VI|VII|VIII|IX|X|EX|NP|HP|ATK|DEF|CE|CC|[A-E][+\-~A-E]*)$/;
-
-function titleCaseFgoSegment(seg: string, forceCap: boolean): string {
-  if (!seg) return seg;
-  const bare = seg.replace(/^[^A-Za-z0-9+~-]+|[^A-Za-z0-9+~-]+$/g, "");
-  if (FGO_ROMAN_OR_RANK_RE.test(bare)) return seg;
-  // Preserve intentional internal capitals (e.g. McCoy, BB, PhantasmalOS)
-  if (/[A-Z]/.test(seg.slice(1))) return seg;
-
-  const alphaIdx = seg.search(/[A-Za-z]/);
-  if (alphaIdx === -1) return seg;
-  const prefix = seg.slice(0, alphaIdx);
-  const rest = seg.slice(alphaIdx);
-  const coreLower = rest.toLowerCase().replace(/[^a-z0-9.]+$/g, "");
-  if (!forceCap && FGO_SMALL_WORDS.has(coreLower)) return seg;
-  if (/^[a-z]/.test(rest)) {
-    return `${prefix}${rest.charAt(0).toUpperCase()}${rest.slice(1)}`;
-  }
-  return seg;
-}
-
-function sanitizeFgoName(raw?: string | null): string {
-  const cleaned = sanitizeFgoText(raw);
-  if (!cleaned) return "";
-  // Don't touch untranslated CJK strings
-  if (/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(cleaned)) return cleaned;
-
-  const words = cleaned.split(/\s+/);
-  let forceNext = true;
-  const out = words.map((word, idx) => {
-    const forceCap = forceNext || idx === 0 || idx === words.length - 1;
-    let formatted: string;
-    if (word.includes("-") && !FGO_ROMAN_OR_RANK_RE.test(word)) {
-      formatted = word
-        .split("-")
-        .map((part, pIdx) => titleCaseFgoSegment(part, forceCap || pIdx > 0))
-        .join("-");
-    } else if (word.includes("/") && !FGO_ROMAN_OR_RANK_RE.test(word)) {
-      formatted = word
-        .split("/")
-        .map((part) => titleCaseFgoSegment(part, true))
-        .join("/");
-    } else {
-      formatted = titleCaseFgoSegment(word, forceCap);
-    }
-    forceNext = /[:—–-]$/.test(word);
-    return formatted;
-  });
-
-  return out.join(" ");
 }
 
 const APPEND_EXTRA_VALS = [30, 32, 34, 36, 38, 40, 42, 44, 46, 50];
@@ -1067,6 +939,215 @@ function writeMissionChecklist(storageKey: string, ids: number[]): void {
 }
 
 /* ===========================
+   SHARED MICRO-PRIMITIVES
+=========================== */
+
+function FgoExternalButton({ url, label, icon = "external", className, title }: {
+  url: string;
+  label: string;
+  icon?: "external" | "arrow";
+  className?: string;
+  title?: string;
+}) {
+  const Icon = icon === "arrow" ? ArrowUpRight : ExternalLink;
+  return (
+    <button type="button" onClick={() => openProfileExternal(url)} title={title} className={className}>
+      <span>{label}</span>
+      <Icon aria-hidden="true" className="h-3 w-3" />
+    </button>
+  );
+}
+
+function FgoCollapseMotion({ open, motionKey, duration = 0.15, children }: {
+  open: boolean;
+  motionKey?: string;
+  duration?: number;
+  children: ReactNode;
+}) {
+  const { enableAnimations } = useVisualPrefs();
+  return (
+    <AnimatePresence initial={false}>
+      {open && (
+        <motion.div
+          key={motionKey}
+          initial={enableAnimations ? { height: 0, opacity: 0 } : false}
+          animate={{ height: "auto", opacity: 1 }}
+          exit={enableAnimations ? { height: 0, opacity: 0 } : undefined}
+          transition={enableAnimations ? { duration, ease: [0.22, 1, 0.36, 1] } : instantTransition}
+          className="overflow-hidden"
+        >
+          {children}
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+function FgoRarityText({ rarity, className, ariaLabel }: {
+  rarity: number;
+  className?: string;
+  ariaLabel?: boolean;
+}) {
+  return (
+    <span
+      aria-label={ariaLabel ? `${rarity} star` : undefined}
+      className={cn("tabular-nums-ui font-semibold", className)}
+      style={{ color: getRarityColor(rarity).cssVar }}
+    >
+      {rarity}★
+    </span>
+  );
+}
+
+function FgoNpText({ level, baseColor = FGO_ACCENT, className }: {
+  level: number;
+  baseColor?: string;
+  className?: string;
+}) {
+  return (
+    <span
+      className={cn("tabular-nums-ui font-semibold", className)}
+      style={{ color: level >= 5 ? FGO_GOLD : baseColor }}
+    >
+      NP{level}
+    </span>
+  );
+}
+
+function FgoMlbBadge({ pill = false, className }: { pill?: boolean; className?: string }) {
+  return (
+    <span
+      className={cn("font-semibold", pill && "shrink-0 rounded px-1 py-0.5 text-[9px] leading-none", className)}
+      style={{
+        color: FGO_GOLD,
+        ...(pill
+          ? { backgroundColor: "color-mix(in srgb, var(--fgo-gold, #d6b46a) 18%, transparent)" }
+          : undefined),
+      }}
+    >
+      MLB
+    </span>
+  );
+}
+
+function FgoClassDot({ className: clsName, bold = false }: { className: string; bold?: boolean }) {
+  const color = getClassColor(clsName);
+  return (
+    <span
+      className={cn("inline-flex items-center gap-1.5 text-[11.5px]", bold ? "font-semibold" : "font-medium")}
+      style={{ color }}
+    >
+      <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+      <span>{formatClassName(clsName)}</span>
+    </span>
+  );
+}
+
+function FgoSectionHeader({ title, trailing, compact = false }: {
+  title: string;
+  trailing?: ReactNode;
+  compact?: boolean;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <span className={cn("font-medium", compact ? "text-[11px] text-[var(--text-muted)]" : "text-[12px] text-[var(--text-secondary)]")}>
+        {title}
+      </span>
+      {trailing}
+    </div>
+  );
+}
+
+function FgoCardSectionHeader({ icon, dotColor, title, right }: {
+  icon?: ReactNode;
+  dotColor?: string;
+  title: string;
+  right?: ReactNode;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 sm:px-5 py-3">
+      <div className="inline-flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
+        {dotColor && <span aria-hidden="true" className="h-2 w-2 rounded-full" style={{ backgroundColor: dotColor }} />}
+        {icon}
+        <span>{title}</span>
+      </div>
+      {right}
+    </div>
+  );
+}
+
+interface StudioKeyValueItem {
+  label: string;
+  value: ReactNode;
+  valueClassName?: string;
+  valueColor?: string;
+  title?: string;
+  span2?: boolean;
+}
+
+function StudioKeyValueGrid({ title, headerRight, items }: {
+  title: string;
+  headerRight?: ReactNode;
+  items: readonly StudioKeyValueItem[];
+}) {
+  return (
+    <div className="space-y-2">
+      <FgoSectionHeader title={title} trailing={headerRight} compact />
+      <dl className="m-0 grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
+        {items.map((item) => (
+          <div key={item.label} className={item.span2 ? "col-span-2 pt-0.5" : undefined}>
+            <dt className="text-[10px] text-[var(--text-subtle)]">{item.label}</dt>
+            <dd
+              title={item.title}
+              className={cn("m-0 font-medium text-[var(--text-secondary)]", item.valueClassName)}
+              style={item.valueColor ? { color: item.valueColor } : undefined}
+            >
+              {item.value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+function buildSupportStatMetrics(sv: FgoSupportServant): {
+  level: CombatMetricItem;
+  atk: CombatMetricItem;
+  hp: CombatMetricItem;
+} {
+  return {
+    level: {
+      label: "Level",
+      value: <DossierMetricValue value={`Lv. ${sv.level}`} />,
+      sub: isServantGrailed(sv.level, sv.rarity) ? (
+        <span className="text-[10.5px] font-semibold shrink-0" style={{ color: FGO_GOLD }}>
+          Grailed
+        </span>
+      ) : undefined,
+    },
+    atk: {
+      label: "ATK",
+      value: <DossierMetricValue value={sv.atk} />,
+      sub: sv.fou_atk > 0 ? (
+        <span className="text-[10.5px] font-semibold whitespace-nowrap" style={{ color: FGO_GOLD }}>
+          +{sv.fou_atk.toLocaleString()} Fou
+        </span>
+      ) : undefined,
+    },
+    hp: {
+      label: "HP",
+      value: <DossierMetricValue value={sv.hp} />,
+      sub: sv.fou_hp > 0 ? (
+        <span className="text-[10.5px] font-semibold whitespace-nowrap" style={{ color: FGO_QUICK }}>
+          +{sv.fou_hp.toLocaleString()} Fou
+        </span>
+      ) : undefined,
+    },
+  };
+}
+
+/* ===========================
    1. CHALDEA LINK CARD
 =========================== */
 
@@ -1214,14 +1295,11 @@ function ChaldeaLinkCard({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => openProfileExternal("https://rayshift.io/lookup")}
-            className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-          >
-            <span>Open Rayshift Lookup</span>
-            <ExternalLink aria-hidden="true" className="h-3 w-3" />
-          </button>
+          <FgoExternalButton
+            url="https://rayshift.io/lookup"
+            label="Open Rayshift Lookup"
+            className={cn(FGO_OUTLINE_BTN_CLASS, "h-8")}
+          />
           {isEditing && onCancel && (
             <button
               type="button"
@@ -1272,13 +1350,13 @@ function ChaldeaLinkCard({
               value={friendCode}
               onChange={(e) => handleFriendCodeChange(e.target.value)}
               placeholder="031,902,622 or https://rayshift.io/na/031902622"
-              className="font-mono-tech h-9 flex-1 min-w-[220px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] focus:border-[var(--border-strong)]"
+              className={cn("font-mono-tech flex-1 min-w-[220px]", FGO_INPUT_CLASS)}
             />
             <button
               type="button"
               onClick={handlePaste}
               title="Paste from clipboard"
-              className="btn-press inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              className={cn(FGO_OUTLINE_BTN_CLASS, "h-9")}
             >
               <ClipboardPaste aria-hidden="true" className="h-3.5 w-3.5" />
               <span>Paste</span>
@@ -1304,7 +1382,7 @@ function ChaldeaLinkCard({
               value={masterName}
               onChange={(e) => setMasterName(e.target.value)}
               placeholder="e.g. Fujimaru"
-              className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] focus:border-[var(--border-strong)]"
+              className={cn("w-full", FGO_INPUT_CLASS)}
             />
           </div>
 
@@ -1324,7 +1402,7 @@ function ChaldeaLinkCard({
               value={masterLevel}
               onChange={(e) => setMasterLevel(e.target.value)}
               placeholder="e.g. 160"
-              className="tabular-nums-ui h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] focus:border-[var(--border-strong)]"
+              className={cn("tabular-nums-ui w-full", FGO_INPUT_CLASS)}
             />
           </div>
         </div>
@@ -1349,7 +1427,7 @@ function ChaldeaLinkCard({
             whileTap={enableAnimations ? { scale: 0.97 } : undefined}
             transition={snappySpring}
             disabled={submitting || !friendCode.trim()}
-            className="btn-tactile inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-4 text-[12.5px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
+            className={cn(FGO_PRIMARY_BTN_CLASS, "h-9 shrink-0 px-4 text-[12.5px]")}
           >
             {submitting ? (
               <PixelLoader variant="verifying" size={13} />
@@ -1543,114 +1621,84 @@ function MultiplierDisclosure({
         />
       </button>
 
-      <AnimatePresence initial={false}>
-        {open && (
-          <motion.div
-            initial={enableAnimations ? { height: 0, opacity: 0 } : false}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={enableAnimations ? { height: 0, opacity: 0 } : undefined}
-            transition={
-              enableAnimations
-                ? { duration: 0.15, ease: [0.22, 1, 0.36, 1] }
-                : instantTransition
-            }
-            className="overflow-hidden"
-          >
-            <div className="mt-1.5 space-y-2">
-              {groups.map(([scaling, rows]) => {
-                const maxCols = Math.max(...rows.map((r) => r.values.length));
-                const colHeaders = Array.from({ length: maxCols }, (_, i) => {
-                  if (scaling === "np") return `NP${i + 1}`;
-                  if (scaling === "oc") return `${(i + 1) * 100}%`;
-                  return `${i + 1}`;
-                });
-                const activeColIdx =
-                  showActiveLevel &&
-                  activeLevel &&
-                  activeLevel > 0 &&
-                  (scaling === "lv" || scaling === "np")
-                    ? Math.min(activeLevel, maxCols) - 1
-                    : -1;
-                const rowHeaderLabel =
-                  scaling === "oc" ? "Overcharge" : scaling === "np" ? "NP Lv." : "Lv.";
+      <FgoCollapseMotion open={open} duration={0.15}>
+        <div className="mt-1.5 space-y-2">
+          {groups.map(([scaling, rows]) => {
+            const maxCols = Math.max(...rows.map((r) => r.values.length));
+            const colHeaders = Array.from({ length: maxCols }, (_, i) =>
+              scaling === "np" ? `NP${i + 1}` : scaling === "oc" ? `${(i + 1) * 100}%` : `${i + 1}`
+            );
+            const activeColIdx =
+              showActiveLevel &&
+              activeLevel &&
+              activeLevel > 0 &&
+              (scaling === "lv" || scaling === "np")
+                ? Math.min(activeLevel, maxCols) - 1
+                : -1;
+            const rowHeaderLabel =
+              scaling === "oc" ? "Overcharge" : scaling === "np" ? "NP Lv." : "Lv.";
+            const cellHighlight = (colIdx: number, pct: number) =>
+              colIdx === activeColIdx
+                ? {
+                    color: accentColor,
+                    backgroundColor: `color-mix(in srgb, ${accentColor} ${pct}%, transparent)`,
+                  }
+                : undefined;
 
-                return (
-                  <div
-                    key={scaling}
-                    className="overflow-x-auto rounded-lg bg-[var(--bg-recessed)]/75 ring-1 ring-[var(--border-hairline)]"
-                  >
-                    <table className="w-full border-collapse text-left tabular-nums-ui text-[10.5px]">
-                      <thead>
-                        <tr className="border-b border-[var(--border-hairline)] text-[var(--text-subtle)]">
-                          <th className="whitespace-nowrap px-2.5 py-1 font-medium">
-                            {rowHeaderLabel}
-                          </th>
-                          {colHeaders.map((h, colIdx) => {
-                            const isActiveCol = colIdx === activeColIdx;
-                            return (
-                              <th
-                                key={h}
-                                className={cn(
-                                  "whitespace-nowrap px-1.5 py-1 text-center font-medium",
-                                  isActiveCol && "font-semibold"
-                                )}
-                                style={
-                                  isActiveCol
-                                    ? {
-                                        color: accentColor,
-                                        backgroundColor: `color-mix(in srgb, ${accentColor} 14%, transparent)`,
-                                      }
-                                    : undefined
-                                }
-                              >
-                                {h}
-                              </th>
-                            );
-                          })}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[var(--border-hairline)]/60">
-                        {rows.map((row, rIdx) => (
-                          <tr key={`${row.label}-${rIdx}`}>
-                            <td className="whitespace-nowrap px-2.5 py-1 font-medium text-[var(--text-secondary)]">
-                              {sanitizeFgoName(row.label)}
-                            </td>
-                            {colHeaders.map((_, colIdx) => {
-                              const isActiveCol = colIdx === activeColIdx;
-                              const val = row.values[colIdx] ?? "—";
-                              return (
-                                <td
-                                  key={colIdx}
-                                  className={cn(
-                                    "whitespace-nowrap px-1.5 py-1 text-center",
-                                    isActiveCol
-                                      ? "font-semibold"
-                                      : "text-[var(--text-muted)]"
-                                  )}
-                                  style={
-                                    isActiveCol
-                                      ? {
-                                          color: accentColor,
-                                          backgroundColor: `color-mix(in srgb, ${accentColor} 12%, transparent)`,
-                                        }
-                                      : undefined
-                                  }
-                                >
-                                  {val}
-                                </td>
-                              );
-                            })}
-                          </tr>
+            return (
+              <div
+                key={scaling}
+                className="overflow-x-auto rounded-lg bg-[var(--bg-recessed)]/75 ring-1 ring-[var(--border-hairline)]"
+              >
+                <table className="w-full border-collapse text-left tabular-nums-ui text-[10.5px]">
+                  <thead>
+                    <tr className="border-b border-[var(--border-hairline)] text-[var(--text-subtle)]">
+                      <th className="whitespace-nowrap px-2.5 py-1 font-medium">
+                        {rowHeaderLabel}
+                      </th>
+                      {colHeaders.map((h, colIdx) => (
+                        <th
+                          key={h}
+                          className={cn(
+                            "whitespace-nowrap px-1.5 py-1 text-center font-medium",
+                            colIdx === activeColIdx && "font-semibold"
+                          )}
+                          style={cellHighlight(colIdx, 14)}
+                        >
+                          {h}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-hairline)]/60">
+                    {rows.map((row, rIdx) => (
+                      <tr key={`${row.label}-${rIdx}`}>
+                        <td className="whitespace-nowrap px-2.5 py-1 font-medium text-[var(--text-secondary)]">
+                          {sanitizeFgoText(row.label)}
+                        </td>
+                        {colHeaders.map((_, colIdx) => (
+                          <td
+                            key={colIdx}
+                            className={cn(
+                              "whitespace-nowrap px-1.5 py-1 text-center",
+                              colIdx === activeColIdx
+                                ? "font-semibold"
+                                : "text-[var(--text-muted)]"
+                            )}
+                            style={cellHighlight(colIdx, 12)}
+                          >
+                            {row.values[colIdx] ?? "—"}
+                          </td>
                         ))}
-                      </tbody>
-                    </table>
-                  </div>
-                );
-              })}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })}
+        </div>
+      </FgoCollapseMotion>
     </div>
   );
 }
@@ -1676,16 +1724,17 @@ function CommandDeckStrip({
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-medium text-[var(--text-muted)]">
-          Command deck
-        </span>
-        {deckRatio && (
-          <span className="tabular-nums-ui text-[10.5px] text-[var(--text-subtle)]">
-            {deckRatio}
-          </span>
-        )}
-      </div>
+      <FgoSectionHeader
+        title="Command deck"
+        compact
+        trailing={
+          deckRatio && (
+            <span className="tabular-nums-ui text-[10.5px] text-[var(--text-subtle)]">
+              {deckRatio}
+            </span>
+          )
+        }
+      />
 
       <div className="grid grid-cols-5 gap-1.5">
         {cards.slice(0, 5).map((card, idx) => {
@@ -2103,21 +2152,18 @@ function RayshiftSyncActions({
   const { enableAnimations } = useVisualPrefs();
   return (
     <div className="flex items-center gap-2 shrink-0">
-      <button
-        type="button"
-        onClick={() => openProfileExternal("https://rayshift.io/lookup")}
-        className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-      >
-        <span>{lookupLabel}</span>
-        <ExternalLink aria-hidden="true" className="h-3 w-3" />
-      </button>
+      <FgoExternalButton
+        url="https://rayshift.io/lookup"
+        label={lookupLabel}
+        className={cn(FGO_OUTLINE_BTN_CLASS, "h-8")}
+      />
       <motion.button
         type="button"
         whileTap={enableAnimations ? { scale: 0.97 } : undefined}
         transition={snappySpring}
         disabled={syncing}
         onClick={() => onRefresh(true)}
-        className="btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
+        className={cn(FGO_PRIMARY_BTN_CLASS, "h-8 px-3 text-[12px]")}
       >
         {syncing ? (
           <PixelLoader variant="verifying" size={12} />
@@ -2139,24 +2185,24 @@ function EquippedCeCompactCard({
   onOpenLightbox: (state: LightboxState) => void;
   onInspectFull: () => void;
 }) {
-  const activeEffect = ce.mlb && ce.mlb_effect ? ce.mlb_effect : ce.effect;
+  const activeEffect = getActiveCeEffect(ce);
   const summary = useMemo(() => summarizeFgoEffect(activeEffect), [activeEffect]);
-  const rarityPal = getRarityColor(ce.rarity);
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-medium text-[var(--text-muted)]">
-          Craft Essence
-        </span>
-        <button
-          type="button"
-          onClick={onInspectFull}
-          className="btn-press text-[10.5px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-primary)]"
-        >
-          Details
-        </button>
-      </div>
+      <FgoSectionHeader
+        title="Craft Essence"
+        compact
+        trailing={
+          <button
+            type="button"
+            onClick={onInspectFull}
+            className="btn-press text-[10.5px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-primary)]"
+          >
+            Details
+          </button>
+        }
+      />
 
       <div className="flex items-start gap-2.5">
         <CeArtThumbButton
@@ -2167,23 +2213,21 @@ function EquippedCeCompactCard({
 
         <div className="min-w-0 flex-1 space-y-0.5">
           <div
-            title={sanitizeFgoName(ce.name)}
+            title={sanitizeFgoText(ce.name)}
             className="truncate text-[12px] font-semibold leading-snug text-[var(--text-primary)]"
           >
-            {sanitizeFgoName(ce.name)}
+            {sanitizeFgoText(ce.name)}
           </div>
           <div className="tabular-nums-ui flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10.5px] text-[var(--text-muted)]">
             <span className="font-medium text-[var(--text-secondary)]">
               Lv. {ce.level}
             </span>
             <StudioMetaDot />
-            <span style={{ color: rarityPal.cssVar }}>{ce.rarity}★</span>
+            <FgoRarityText rarity={ce.rarity} className="font-normal" />
             {ce.mlb && (
               <>
                 <StudioMetaDot />
-                <span className="font-semibold" style={{ color: FGO_GOLD }}>
-                  MLB
-                </span>
+                <FgoMlbBadge />
               </>
             )}
           </div>
@@ -2217,8 +2261,8 @@ function NoblePhantasmCard({
   resetKey?: string | number;
 }) {
   const cardPal = getCardPalette(np.card);
-  const displayName = sanitizeFgoName(np.name);
-  const displayType = np.np_type ? sanitizeFgoName(np.np_type) : "";
+  const displayName = sanitizeFgoText(np.name);
+  const displayType = np.np_type ? sanitizeFgoText(np.np_type) : "";
 
   return (
     <div
@@ -2229,10 +2273,7 @@ function NoblePhantasmCard({
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <span
-            className="text-[11px] font-semibold"
-            style={{ color: cardPal.color }}
-          >
+          <span className="text-[11px] font-semibold" style={{ color: cardPal.color }}>
             {cardPal.label} NP
           </span>
           <span className="font-display text-[14.5px] font-semibold text-[var(--text-primary)]">
@@ -2252,14 +2293,11 @@ function NoblePhantasmCard({
         </div>
 
         {showLevel && np.level > 0 && (
-          <span
-            className="font-display tabular-nums-ui shrink-0 text-[12.5px] font-semibold"
-            style={{
-              color: np.level >= 5 ? FGO_GOLD : cardPal.color,
-            }}
-          >
-            NP{np.level}
-          </span>
+          <FgoNpText
+            level={np.level}
+            baseColor={cardPal.color}
+            className="font-display shrink-0 text-[12.5px]"
+          />
         )}
       </div>
 
@@ -2363,7 +2401,7 @@ function ActiveSkillsAccordion({
       {skills.map((sk) => {
         const isOpen = expandedNums.includes(sk.num);
         const isMaxed = showLevel && sk.level >= 10;
-        const displayName = sanitizeFgoName(sk.name);
+        const displayName = sanitizeFgoText(sk.name);
         const preview = summarizeFgoEffect(sk.detail);
         const hasLevelOrCd = (showLevel && sk.level > 0) || sk.cooldown > 0;
 
@@ -2460,42 +2498,33 @@ function ActiveSkillsAccordion({
                 </button>
               )}
 
-              <AnimatePresence initial={false}>
-                {isOpen &&
-                  (sk.detail || (sk.multipliers && sk.multipliers.length > 0)) && (
-                    <motion.div
-                      key={`sk-body-${sk.num}`}
-                      initial={enableAnimations ? { height: 0, opacity: 0 } : false}
-                      animate={{ height: "auto", opacity: 1 }}
-                      exit={enableAnimations ? { height: 0, opacity: 0 } : undefined}
-                      transition={
-                        enableAnimations
-                          ? { duration: 0.16, ease: [0.22, 1, 0.36, 1] }
-                          : instantTransition
-                      }
-                      className="overflow-hidden"
-                    >
-                      <div className="mt-1.5 space-y-1.5">
-                        {sk.detail && (
-                          <ParsedEffectList
-                            detail={sk.detail}
-                            dotColor={accentColor}
-                            activeStageIdx={activeStageIdx}
-                          />
-                        )}
-                        {sk.multipliers && sk.multipliers.length > 0 && (
-                          <MultiplierDisclosure
-                            multipliers={sk.multipliers}
-                            accentColor={accentColor}
-                            activeLevel={sk.level}
-                            showActiveLevel={showLevel}
-                            resetKey={`${resetKey}-s${sk.num}`}
-                          />
-                        )}
-                      </div>
-                    </motion.div>
+              <FgoCollapseMotion
+                open={Boolean(
+                  isOpen &&
+                    (sk.detail || (sk.multipliers && sk.multipliers.length > 0))
+                )}
+                motionKey={`sk-body-${sk.num}`}
+                duration={0.16}
+              >
+                <div className="mt-1.5 space-y-1.5">
+                  {sk.detail && (
+                    <ParsedEffectList
+                      detail={sk.detail}
+                      dotColor={accentColor}
+                      activeStageIdx={activeStageIdx}
+                    />
                   )}
-              </AnimatePresence>
+                  {sk.multipliers && sk.multipliers.length > 0 && (
+                    <MultiplierDisclosure
+                      multipliers={sk.multipliers}
+                      accentColor={accentColor}
+                      activeLevel={sk.level}
+                      showActiveLevel={showLevel}
+                      resetKey={`${resetKey}-s${sk.num}`}
+                    />
+                  )}
+                </div>
+              </FgoCollapseMotion>
             </div>
           </div>
         );
@@ -2535,14 +2564,14 @@ function PassivesAndAppendsPanel({
     <div className="divide-y divide-[var(--border-hairline)]">
       {hasPassives && passives && (
         <div className="px-4 py-3.5 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] font-medium text-[var(--text-secondary)]">
-              Class passives
-            </span>
-            <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-              {passives.length} passive{passives.length === 1 ? "" : "s"}
-            </span>
-          </div>
+          <FgoSectionHeader
+            title="Class passives"
+            trailing={
+              <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+                {passives.length} passive{passives.length === 1 ? "" : "s"}
+              </span>
+            }
+          />
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {passives.map((ps) => (
@@ -2551,7 +2580,7 @@ function PassivesAndAppendsPanel({
                 iconUrl={ps.icon_url}
                 iconAlt={ps.name}
                 fallbackText="P"
-                title={sanitizeFgoName(ps.name)}
+                title={sanitizeFgoText(ps.name)}
                 detail={ps.detail}
                 dotColor={accentColor}
               />
@@ -2562,18 +2591,18 @@ function PassivesAndAppendsPanel({
 
       {(hasRichAppends || hasFallbackAppends) && (
         <div className="px-4 py-3.5 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] font-medium text-[var(--text-secondary)]">
-              Append skills
-            </span>
-            {hasRichAppends && (
-              <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-                {showAppendLevel
-                  ? `${appends.filter((a) => a.level > 0).length}/${appends.length} unlocked`
-                  : `${appends.length} appends`}
-              </span>
-            )}
-          </div>
+          <FgoSectionHeader
+            title="Append skills"
+            trailing={
+              hasRichAppends && (
+                <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+                  {showAppendLevel
+                    ? `${appends.filter((a) => a.level > 0).length}/${appends.length} unlocked`
+                    : `${appends.length} appends`}
+                </span>
+              )
+            }
+          />
 
           {hasRichAppends ? (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -2585,7 +2614,7 @@ function PassivesAndAppendsPanel({
                     iconUrl={ap.icon_url}
                     iconAlt={ap.name}
                     fallbackText={`A${ap.num}`}
-                    title={sanitizeFgoName(ap.name)}
+                    title={sanitizeFgoText(ap.name)}
                     dimmed={!unlocked}
                     trailing={
                       showAppendLevel ? (
@@ -2668,7 +2697,7 @@ function EquipmentDetailsPanel({
     return out;
   }, [codeMap, cards]);
 
-  const activeCeEffect = ce ? (ce.mlb && ce.mlb_effect ? ce.mlb_effect : ce.effect) : "";
+  const activeCeEffect = ce ? getActiveCeEffect(ce) : "";
   const ceRarityPal = ce ? getRarityColor(ce.rarity) : null;
 
   return (
@@ -2686,42 +2715,24 @@ function EquipmentDetailsPanel({
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
                   <span className="font-display text-[14px] font-semibold text-[var(--text-primary)]">
-                    {sanitizeFgoName(ce.name)}
+                    {sanitizeFgoText(ce.name)}
                   </span>
-                  <span
-                    className="tabular-nums-ui text-[11.5px] font-semibold"
-                    style={{ color: ceRarityPal.cssVar }}
-                  >
-                    {ce.rarity}★
-                  </span>
-                  {ce.mlb && (
-                    <span
-                      className="text-[11px] font-semibold"
-                      style={{ color: FGO_GOLD }}
-                    >
-                      MLB
-                    </span>
-                  )}
+                  <FgoRarityText rarity={ce.rarity} className="text-[11.5px]" />
+                  {ce.mlb && <FgoMlbBadge className="text-[11px]" />}
                 </div>
 
                 {ce.atlas_url && (
-                  <button
-                    type="button"
-                    onClick={() => openProfileExternal(ce.atlas_url)}
+                  <FgoExternalButton
+                    url={ce.atlas_url}
+                    label="Atlas Academy"
                     className="btn-press inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  >
-                    <span>Atlas Academy</span>
-                    <ExternalLink aria-hidden="true" className="h-3 w-3" />
-                  </button>
+                  />
                 )}
               </div>
 
               <div className="tabular-nums-ui flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--text-muted)]">
                 <span>
-                  Lv.{" "}
-                  <strong className="font-medium text-[var(--text-primary)]">
-                    {ce.level}
-                  </strong>
+                  Lv. <strong className="font-medium text-[var(--text-primary)]">{ce.level}</strong>
                 </span>
                 {ce.atk > 0 && (
                   <span>
@@ -2742,10 +2753,7 @@ function EquipmentDetailsPanel({
               </div>
 
               {activeCeEffect && (
-                <ParsedEffectList
-                  detail={activeCeEffect}
-                  dotColor={ceRarityPal.cssVar}
-                />
+                <ParsedEffectList detail={activeCeEffect} dotColor={ceRarityPal.cssVar} />
               )}
             </div>
           </div>
@@ -2754,14 +2762,14 @@ function EquipmentDetailsPanel({
 
       {commandCodes.length > 0 && (
         <div className="px-4 py-3.5 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] font-medium text-[var(--text-secondary)]">
-              Engraved command codes
-            </span>
-            <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-              {commandCodes.length} engraved
-            </span>
-          </div>
+          <FgoSectionHeader
+            title="Engraved command codes"
+            trailing={
+              <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+                {commandCodes.length} engraved
+              </span>
+            }
+          />
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {commandCodes.map((cc, idx) => {
@@ -2773,7 +2781,7 @@ function EquipmentDetailsPanel({
                   iconUrl={cc.icon_url}
                   iconAlt={cc.name}
                   fallbackText="CC"
-                  title={sanitizeFgoName(cc.name)}
+                  title={sanitizeFgoText(cc.name)}
                   trailing={
                     cardPal ? (
                       <span
@@ -2807,89 +2815,84 @@ function DeckInvestmentRail({
   investment: DeckInvestmentSummary;
   label?: string;
 }) {
+  const avgStr = Number.isInteger(investment.avgLv)
+    ? investment.avgLv
+    : investment.avgLv.toFixed(1);
+  const metrics: {
+    key: string;
+    prefix?: string;
+    value: string | number;
+    suffix?: string;
+    color?: string;
+    valueClass?: string;
+  }[] = [
+    {
+      key: "avg",
+      prefix: "Avg Lv. ",
+      value: avgStr,
+      color: investment.avgLv >= 90 ? FGO_GOLD : "var(--text-primary)",
+    },
+    {
+      key: "grailed",
+      value: investment.grailed,
+      suffix: " Grailed",
+      color: investment.grailed > 0 ? FGO_GOLD : "var(--text-secondary)",
+    },
+    {
+      key: "np5",
+      value: investment.np5,
+      suffix: " NP5",
+      color: investment.np5 > 0 ? FGO_GOLD : "var(--text-secondary)",
+    },
+    {
+      key: "skills",
+      value: investment.maxedSkills,
+      suffix: " 10/10/10",
+      color:
+        investment.maxedSkills > 0 ? "var(--tone-success)" : "var(--text-secondary)",
+    },
+    {
+      key: "ccs",
+      value: investment.engravedCcs,
+      suffix: ` Engraved CC${investment.engravedCcs === 1 ? "" : "s"}`,
+      valueClass: "text-[var(--text-primary)]",
+    },
+    ...(investment.mlbCes > 0
+      ? [
+          {
+            key: "mlb",
+            value: investment.mlbCes,
+            suffix: ` MLB CE${investment.mlbCes === 1 ? "" : "s"}`,
+            valueClass: "text-[var(--text-secondary)]",
+          },
+        ]
+      : []),
+  ];
+
   return (
     <div className="tabular-nums-ui flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-y border-white/[0.06] py-2 text-[11.5px] text-[var(--text-muted)]">
       <div className="flex flex-wrap items-center gap-y-1">
         {label && (
-          <>
-            <span className="font-medium text-[var(--text-secondary)]">
-              {label}
-            </span>
+          <span className="inline-flex items-center">
+            <span className="font-medium text-[var(--text-secondary)]">{label}</span>
             <StudioMetaDot className="mx-2" />
-          </>
+          </span>
         )}
-        <span>
-          Avg Lv.{" "}
-          <strong
-            className="font-semibold"
-            style={{
-              color:
-                investment.avgLv >= 90 ? FGO_GOLD : "var(--text-primary)",
-            }}
-          >
-            {Number.isInteger(investment.avgLv)
-              ? investment.avgLv
-              : investment.avgLv.toFixed(1)}
-          </strong>
-        </span>
-        <StudioMetaDot className="mx-2" />
-        <span>
-          <strong
-            className="font-semibold"
-            style={{
-              color:
-                investment.grailed > 0 ? FGO_GOLD : "var(--text-secondary)",
-            }}
-          >
-            {investment.grailed}
-          </strong>{" "}
-          Grailed
-        </span>
-        <StudioMetaDot className="mx-2" />
-        <span>
-          <strong
-            className="font-semibold"
-            style={{
-              color: investment.np5 > 0 ? FGO_GOLD : "var(--text-secondary)",
-            }}
-          >
-            {investment.np5}
-          </strong>{" "}
-          NP5
-        </span>
-        <StudioMetaDot className="mx-2" />
-        <span>
-          <strong
-            className="font-semibold"
-            style={{
-              color:
-                investment.maxedSkills > 0
-                  ? "var(--tone-success)"
-                  : "var(--text-secondary)",
-            }}
-          >
-            {investment.maxedSkills}
-          </strong>{" "}
-          10/10/10
-        </span>
-        <StudioMetaDot className="mx-2" />
-        <span>
-          <strong className="font-semibold text-[var(--text-primary)]">
-            {investment.engravedCcs}
-          </strong>{" "}
-          Engraved CC{investment.engravedCcs === 1 ? "" : "s"}
-        </span>
-        {investment.mlbCes > 0 && (
-          <>
-            <StudioMetaDot className="mx-2" />
+        {metrics.map((m, idx) => (
+          <span key={m.key} className="inline-flex items-center">
+            {idx > 0 && <StudioMetaDot className="mx-2" />}
             <span>
-              <strong className="font-semibold text-[var(--text-secondary)]">
-                {investment.mlbCes}
-              </strong>{" "}
-              MLB CE{investment.mlbCes === 1 ? "" : "s"}
+              {m.prefix}
+              <strong
+                className={cn("font-semibold", m.valueClass)}
+                style={m.color ? { color: m.color } : undefined}
+              >
+                {m.value}
+              </strong>
+              {m.suffix}
             </span>
-          </>
-        )}
+          </span>
+        ))}
       </div>
       <span className="text-[11px] text-[var(--text-subtle)]">
         {investment.count} slot{investment.count === 1 ? "" : "s"} assigned
@@ -2940,8 +2943,8 @@ function SaintGraphBuildStudio({
   const isSupport = Boolean(supportServant);
 
   const displayName = supportServant
-    ? sanitizeFgoName(supportServant.name)
-    : sanitizeFgoName(compendiumDossier?.name ?? compendiumEntry?.name ?? "");
+    ? sanitizeFgoText(supportServant.name)
+    : sanitizeFgoText(compendiumDossier?.name ?? compendiumEntry?.name ?? "");
   const rawName =
     supportServant?.name ?? compendiumDossier?.name ?? compendiumEntry?.name ?? "";
   const rarity =
@@ -3082,10 +3085,6 @@ function SaintGraphBuildStudio({
   const attr = formatAttribute(attribute);
   const cards = supportServant?.cards ?? compendiumDossier?.cards ?? [];
   const commandCodes = supportServant?.command_codes;
-  const isGrailed = Boolean(
-    supportServant &&
-      supportServant.level > getFgoNaturalLevelCap(supportServant.rarity)
-  );
 
   const genderLabel = compendiumDossier?.gender
     ? formatAttribute(compendiumDossier.gender)
@@ -3097,19 +3096,9 @@ function SaintGraphBuildStudio({
 
   const studioMetrics = useMemo<CombatMetricItem[]>(() => {
     if (isSupport && supportServant) {
+      const { level, atk, hp } = buildSupportStatMetrics(supportServant);
       return [
-        {
-          label: "Level",
-          value: <DossierMetricValue value={`Lv. ${supportServant.level}`} />,
-          sub: isGrailed ? (
-            <span
-              className="text-[10.5px] font-semibold shrink-0"
-              style={{ color: FGO_GOLD }}
-            >
-              Grailed
-            </span>
-          ) : undefined,
-        },
+        level,
         {
           label: "Noble Phantasm",
           value: (
@@ -3120,32 +3109,8 @@ function SaintGraphBuildStudio({
           ),
           valueColor: supportServant.np_level >= 5 ? FGO_GOLD : FGO_ACCENT,
         },
-        {
-          label: "ATK",
-          value: <DossierMetricValue value={supportServant.atk} />,
-          sub:
-            supportServant.fou_atk > 0 ? (
-              <span
-                className="text-[10.5px] font-semibold whitespace-nowrap"
-                style={{ color: FGO_GOLD }}
-              >
-                +{supportServant.fou_atk.toLocaleString()} Fou
-              </span>
-            ) : undefined,
-        },
-        {
-          label: "HP",
-          value: <DossierMetricValue value={supportServant.hp} />,
-          sub:
-            supportServant.fou_hp > 0 ? (
-              <span
-                className="text-[10.5px] font-semibold whitespace-nowrap"
-                style={{ color: FGO_QUICK }}
-              >
-                +{supportServant.fou_hp.toLocaleString()} Fou
-              </span>
-            ) : undefined,
-        },
+        atk,
+        hp,
       ];
     }
 
@@ -3154,9 +3119,7 @@ function SaintGraphBuildStudio({
         label: "Max level",
         value: (
           <DossierMetricValue
-            value={`Lv. ${
-              compendiumDossier?.lv_max ?? getFgoNaturalLevelCap(rarity)
-            }`}
+            value={`Lv. ${compendiumDossier?.lv_max ?? getFgoNaturalLevelCap(rarity)}`}
           />
         ),
       },
@@ -3173,9 +3136,7 @@ function SaintGraphBuildStudio({
         label: "Max ATK",
         value: (
           <DossierMetricValue
-            value={
-              compendiumDossier?.atk_max ?? compendiumEntry?.atk_max ?? 0
-            }
+            value={compendiumDossier?.atk_max ?? compendiumEntry?.atk_max ?? 0}
           />
         ),
         sub: compendiumDossier ? (
@@ -3198,7 +3159,7 @@ function SaintGraphBuildStudio({
         ) : undefined,
       },
     ];
-  }, [isSupport, supportServant, isGrailed, compendiumDossier, compendiumEntry, rarity]);
+  }, [isSupport, supportServant, compendiumDossier, compendiumEntry, rarity]);
 
   const kitSource = supportServant ?? compendiumDossier;
   const kitResetKey = supportServant
@@ -3234,13 +3195,7 @@ function SaintGraphBuildStudio({
               {formattedClass}
             </span>
             <StudioMetaDot />
-            <span
-              aria-label={`${rarity} star`}
-              className="tabular-nums-ui font-semibold"
-              style={{ color: rarityPal.cssVar }}
-            >
-              {rarity}★
-            </span>
+            <FgoRarityText rarity={rarity} ariaLabel />
 
             {supportServant ? (
               <>
@@ -3249,14 +3204,7 @@ function SaintGraphBuildStudio({
                   Lv. {supportServant.level}
                 </span>
                 <StudioMetaDot />
-                <span
-                  className="tabular-nums-ui font-semibold"
-                  style={{
-                    color: supportServant.np_level >= 5 ? FGO_GOLD : FGO_ACCENT,
-                  }}
-                >
-                  NP{supportServant.np_level}
-                </span>
+                <FgoNpText level={supportServant.np_level} />
                 {(supportDeckLabel || formattedSlot) && (
                   <>
                     <StudioMetaDot />
@@ -3297,14 +3245,12 @@ function SaintGraphBuildStudio({
               <PixelLoader variant="verifying" size={12} color={FGO_ACCENT} />
             )}
             {atlasUrl && (
-              <button
-                type="button"
-                onClick={() => openProfileExternal(atlasUrl)}
+              <FgoExternalButton
+                url={atlasUrl}
+                label="Atlas Academy"
+                icon="arrow"
                 className="btn-press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium text-[var(--text-muted)] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
-              >
-                <span>Atlas Academy</span>
-                <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
-              </button>
+              />
             )}
           </>
         }
@@ -3342,111 +3288,71 @@ function SaintGraphBuildStudio({
                   onInspectFull={() => setActiveTab("equipment")}
                 />
               ) : (
-                <div className="space-y-2">
-                  <div className="text-[11px] font-medium text-[var(--text-muted)]">
-                    Support details
-                  </div>
-                  <dl className="m-0 grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
-                    <div>
-                      <dt className="text-[10px] text-[var(--text-subtle)]">
-                        Active skills
-                      </dt>
-                      <dd className="tabular-nums-ui m-0 font-medium text-[var(--text-secondary)]">
-                        {formatSkillLevels(supportServant.skill_levels)}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-[10px] text-[var(--text-subtle)]">
-                        Fou bonus
-                      </dt>
-                      <dd className="tabular-nums-ui m-0 font-medium text-[var(--text-secondary)]">
-                        {supportServant.fou_atk > 0 || supportServant.fou_hp > 0
+                <StudioKeyValueGrid
+                  title="Support details"
+                  items={[
+                    {
+                      label: "Active skills",
+                      value: formatSkillLevels(supportServant.skill_levels),
+                      valueClassName: "tabular-nums-ui",
+                    },
+                    {
+                      label: "Fou bonus",
+                      value:
+                        supportServant.fou_atk > 0 || supportServant.fou_hp > 0
                           ? `+${supportServant.fou_atk.toLocaleString()} / +${supportServant.fou_hp.toLocaleString()}`
-                          : "None"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-[10px] text-[var(--text-subtle)]">
-                        Craft Essence
-                      </dt>
-                      <dd className="m-0 text-[var(--text-muted)]">
-                        None equipped
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-[10px] text-[var(--text-subtle)]">
-                        Saint Graph
-                      </dt>
-                      <dd className="m-0 font-medium text-[var(--text-secondary)]">
-                        {activeStage?.label ?? "Portrait"}
-                      </dd>
-                    </div>
-                  </dl>
-                </div>
+                          : "None",
+                      valueClassName: "tabular-nums-ui",
+                    },
+                    {
+                      label: "Craft Essence",
+                      value: "None equipped",
+                      valueClassName: "font-normal text-[var(--text-muted)]",
+                    },
+                    {
+                      label: "Saint Graph",
+                      value: activeStage?.label ?? "Portrait",
+                    },
+                  ]}
+                />
               )
             ) : (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium text-[var(--text-muted)]">
-                    Saint Graph
-                  </span>
+              <StudioKeyValueGrid
+                title="Saint Graph"
+                headerRight={
                   <span className="tabular-nums-ui text-[10.5px] text-[var(--text-subtle)]">
                     {activeStage?.label ?? "Portrait"}
                   </span>
-                </div>
-                <dl className="m-0 grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
-                  <div>
-                    <dt className="text-[10px] text-[var(--text-subtle)]">
-                      Class
-                    </dt>
-                    <dd
-                      className="m-0 font-medium truncate"
-                      style={{ color: classColor }}
-                    >
-                      {formattedClass}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-[10px] text-[var(--text-subtle)]">
-                      Attribute
-                    </dt>
-                    <dd className="m-0 font-medium text-[var(--text-secondary)]">
-                      {attr || "—"}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-[10px] text-[var(--text-subtle)]">
-                      Gender
-                    </dt>
-                    <dd className="m-0 font-medium text-[var(--text-secondary)]">
-                      {genderLabel || "—"}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-[10px] text-[var(--text-subtle)]">
-                      Base stats
-                    </dt>
-                    <dd className="tabular-nums-ui m-0 font-medium text-[var(--text-secondary)]">
-                      {compendiumDossier
-                        ? `${compendiumDossier.atk_base.toLocaleString()} / ${compendiumDossier.hp_base.toLocaleString()}`
-                        : "—"}
-                    </dd>
-                  </div>
-                  {distinctOriginal && (
-                    <div className="col-span-2 pt-0.5">
-                      <dt className="text-[10px] text-[var(--text-subtle)]">
-                        Original name
-                      </dt>
-                      <dd
-                        title={distinctOriginal}
-                        className="m-0 truncate text-[11px] text-[var(--text-muted)]"
-                      >
-                        {distinctOriginal}
-                      </dd>
-                    </div>
-                  )}
-                </dl>
-              </div>
+                }
+                items={[
+                  {
+                    label: "Class",
+                    value: formattedClass,
+                    valueClassName: "truncate",
+                    valueColor: classColor,
+                  },
+                  { label: "Attribute", value: attr || "—" },
+                  { label: "Gender", value: genderLabel || "—" },
+                  {
+                    label: "Base stats",
+                    value: compendiumDossier
+                      ? `${compendiumDossier.atk_base.toLocaleString()} / ${compendiumDossier.hp_base.toLocaleString()}`
+                      : "—",
+                    valueClassName: "tabular-nums-ui",
+                  },
+                  ...(distinctOriginal
+                    ? [
+                        {
+                          label: "Original name",
+                          value: distinctOriginal,
+                          title: distinctOriginal,
+                          valueClassName: "truncate font-normal text-[var(--text-muted)]",
+                          span2: true,
+                        },
+                      ]
+                    : []),
+                ]}
+              />
             )
           }
         />
@@ -3660,12 +3566,8 @@ function SummaryTab({
   }, [data.active_events, data.active_campaigns]);
 
   const weeklyGroup = data.weekly_missions;
-  const weeklyTotal = weeklyGroup?.missions.length ?? 0;
-  const weeklyDone = weeklyGroup
-    ? weeklyGroup.missions.filter((m) => weeklyCheckedIds.includes(m.id)).length
-    : 0;
-  const weeklyPct =
-    weeklyTotal > 0 ? Math.min(100, Math.round((weeklyDone / weeklyTotal) * 100)) : 0;
+  const { total: weeklyTotal, done: weeklyDone, allDone: weeklyAllDone, pct: weeklyPct } =
+    getMissionProgress(weeklyGroup, weeklyCheckedIds);
 
   const spotlightRarityPal = spotlightServant
     ? getRarityColor(spotlightServant.rarity)
@@ -3677,65 +3579,21 @@ function SummaryTab({
     firstDeck && spotlightServant
       ? getSupportServantKey(firstDeck.key, spotlightServant)
       : "none";
-  const spotlightIsGrailed = Boolean(
-    spotlightServant &&
-      spotlightServant.level > getFgoNaturalLevelCap(spotlightServant.rarity)
-  );
   const spotlightAllSkillsMax = Boolean(
-    spotlightServant &&
-      spotlightServant.skill_levels.length >= 3 &&
-      spotlightServant.skill_levels.slice(0, 3).every((lv) => lv >= 10)
+    spotlightServant && areSkillsMaxed(spotlightServant.skill_levels)
   );
-  const spotlightCeSummary = useMemo(() => {
-    if (!spotlightServant?.ce) return "";
-    const active =
-      spotlightServant.ce.mlb && spotlightServant.ce.mlb_effect
-        ? spotlightServant.ce.mlb_effect
-        : spotlightServant.ce.effect;
-    return summarizeFgoEffect(active);
-  }, [spotlightServant]);
+  const spotlightCeSummary = useMemo(
+    () => (spotlightServant?.ce ? summarizeFgoEffect(getActiveCeEffect(spotlightServant.ce)) : ""),
+    [spotlightServant]
+  );
 
   const spotlightMetrics = useMemo<CombatMetricItem[]>(() => {
     if (!spotlightServant) return [];
+    const { level, atk, hp } = buildSupportStatMetrics(spotlightServant);
     return [
-      {
-        label: "Level",
-        value: <DossierMetricValue value={`Lv. ${spotlightServant.level}`} />,
-        sub: spotlightIsGrailed ? (
-          <span
-            className="text-[10.5px] font-semibold shrink-0"
-            style={{ color: FGO_GOLD }}
-          >
-            Grailed
-          </span>
-        ) : undefined,
-      },
-      {
-        label: "ATK",
-        value: <DossierMetricValue value={spotlightServant.atk} />,
-        sub:
-          spotlightServant.fou_atk > 0 ? (
-            <span
-              className="text-[10.5px] font-semibold whitespace-nowrap"
-              style={{ color: FGO_GOLD }}
-            >
-              +{spotlightServant.fou_atk.toLocaleString()} Fou
-            </span>
-          ) : undefined,
-      },
-      {
-        label: "HP",
-        value: <DossierMetricValue value={spotlightServant.hp} />,
-        sub:
-          spotlightServant.fou_hp > 0 ? (
-            <span
-              className="text-[10.5px] font-semibold whitespace-nowrap"
-              style={{ color: FGO_QUICK }}
-            >
-              +{spotlightServant.fou_hp.toLocaleString()} Fou
-            </span>
-          ) : undefined,
-      },
+      level,
+      atk,
+      hp,
       {
         label: "Active skills",
         value: formatSkillLevels(spotlightServant.skill_levels),
@@ -3743,7 +3601,7 @@ function SummaryTab({
         valueColor: spotlightAllSkillsMax ? FGO_GOLD : "var(--text-primary)",
       },
     ];
-  }, [spotlightServant, spotlightIsGrailed, spotlightAllSkillsMax]);
+  }, [spotlightServant, spotlightAllSkillsMax]);
 
   return (
     <div className="space-y-5">
@@ -3796,7 +3654,7 @@ function SummaryTab({
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
                     <h2 className="font-display text-[22px] font-semibold tracking-[-0.02em] leading-tight text-[var(--text-primary)] truncate">
-                      {sanitizeFgoName(spotlightServant.name)}
+                      {sanitizeFgoText(spotlightServant.name)}
                     </h2>
                     <span className="shrink-0 text-[11px] font-medium text-[var(--text-subtle)]">
                       {firstDeck.label} ·{" "}
@@ -3808,36 +3666,17 @@ function SummaryTab({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-[var(--text-muted)]">
-                    <span
-                      className="font-medium"
-                      style={{ color: spotlightClassColor }}
-                    >
+                    <span className="font-medium" style={{ color: spotlightClassColor }}>
                       {formatClassName(spotlightServant.class_name)}
                     </span>
                     <StudioMetaDot />
-                    <span
-                      aria-label={`${spotlightServant.rarity} star`}
-                      className="tabular-nums-ui font-semibold"
-                      style={{ color: spotlightRarityPal.cssVar }}
-                    >
-                      {spotlightServant.rarity}★
-                    </span>
+                    <FgoRarityText rarity={spotlightServant.rarity} ariaLabel />
                     <StudioMetaDot />
                     <span className="tabular-nums-ui font-medium text-[var(--text-secondary)]">
                       Lv. {spotlightServant.level}
                     </span>
                     <StudioMetaDot />
-                    <span
-                      className="tabular-nums-ui font-semibold"
-                      style={{
-                        color:
-                          spotlightServant.np_level >= 5
-                            ? FGO_GOLD
-                            : FGO_ACCENT,
-                      }}
-                    >
-                      NP{spotlightServant.np_level}
-                    </span>
+                    <FgoNpText level={spotlightServant.np_level} />
                     {spotlightServant.attribute && (
                       <>
                         <StudioMetaDot />
@@ -3871,21 +3710,14 @@ function SummaryTab({
                         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                           <span
                             className="text-[12.5px] font-medium text-[var(--text-primary)] truncate"
-                            title={sanitizeFgoName(spotlightServant.ce.name)}
+                            title={sanitizeFgoText(spotlightServant.ce.name)}
                           >
-                            {sanitizeFgoName(spotlightServant.ce.name)}
+                            {sanitizeFgoText(spotlightServant.ce.name)}
                           </span>
                           <span className="tabular-nums-ui shrink-0 text-[11px] font-medium text-[var(--text-secondary)]">
                             Lv. {spotlightServant.ce.level} ·{" "}
                             {spotlightServant.ce.rarity}★
-                            {spotlightServant.ce.mlb && (
-                              <span
-                                className="ml-1.5 font-semibold"
-                                style={{ color: FGO_GOLD }}
-                              >
-                                MLB
-                              </span>
-                            )}
+                            {spotlightServant.ce.mlb && <FgoMlbBadge className="ml-1.5" />}
                           </span>
                         </div>
                         {spotlightCeSummary && (
@@ -3982,7 +3814,7 @@ function SummaryTab({
                     accentColor={cColor}
                     layoutId="fgo-spotlight-active-frame"
                     onClick={() => selectSpotlightSlot(idx)}
-                    title={`${sanitizeFgoName(sv.name)} · ${slotLabel} · Lv. ${sv.level} · NP${sv.np_level} · ${formatSkillLevelsCompact(sv.skill_levels)}`}
+                    title={`${sanitizeFgoText(sv.name)} · ${slotLabel} · Lv. ${sv.level} · NP${sv.np_level} · ${formatSkillLevels(sv.skill_levels, "/")}`}
                     className="flex flex-col items-center gap-1.5 px-1.5 py-2 text-center"
                   >
                     <span
@@ -4008,19 +3840,12 @@ function SummaryTab({
 
                     <div className="relative z-10 w-full min-w-0 space-y-0.5">
                       <div className="line-clamp-2 min-h-[24px] text-[10.5px] font-medium leading-[1.15] text-[var(--text-primary)]">
-                        {sanitizeFgoName(sv.name)}
+                        {sanitizeFgoText(sv.name)}
                       </div>
                       <div className="tabular-nums-ui flex items-center justify-center gap-1 text-[9.5px] leading-none text-[var(--text-muted)]">
                         <span>Lv.{sv.level}</span>
                         <StudioMetaDot className="text-[var(--text-subtle)]/50" />
-                        <span
-                          className="font-semibold"
-                          style={{
-                            color: sv.np_level >= 5 ? FGO_GOLD : FGO_ACCENT,
-                          }}
-                        >
-                          NP{sv.np_level}
-                        </span>
+                        <FgoNpText level={sv.np_level} />
                       </div>
                     </div>
                   </SpotlightSelectorButton>
@@ -4092,28 +3917,36 @@ function SummaryTab({
           </div>
 
           <div className="grid grid-cols-2 divide-x divide-white/[0.06]">
-            <div className="pr-4">
-              <div className="text-[11px] font-medium text-[var(--text-subtle)]">
-                Daily login reset
+            {(
+              [
+                {
+                  label: "Daily login reset",
+                  initialSecs: data.daily_gate.daily_reset_in_secs,
+                  periodSecs: 86400,
+                  mode: "daily",
+                  pad: "pr-4",
+                },
+                {
+                  label: "Weekly mission reset",
+                  initialSecs: data.daily_gate.weekly_reset_in_secs,
+                  periodSecs: 604800,
+                  mode: "weekly",
+                  pad: "pl-4",
+                },
+              ] as const
+            ).map((item) => (
+              <div key={item.mode} className={item.pad}>
+                <div className="text-[11px] font-medium text-[var(--text-subtle)]">
+                  {item.label}
+                </div>
+                <LiveFgoResetValue
+                  initialSecs={item.initialSecs}
+                  periodSecs={item.periodSecs}
+                  fetchedAnchorMs={fetchedAnchorMs}
+                  mode={item.mode}
+                />
               </div>
-              <LiveFgoResetValue
-                initialSecs={data.daily_gate.daily_reset_in_secs}
-                periodSecs={86400}
-                fetchedAnchorMs={fetchedAnchorMs}
-                mode="daily"
-              />
-            </div>
-            <div className="pl-4">
-              <div className="text-[11px] font-medium text-[var(--text-subtle)]">
-                Weekly mission reset
-              </div>
-              <LiveFgoResetValue
-                initialSecs={data.daily_gate.weekly_reset_in_secs}
-                periodSecs={604800}
-                fetchedAnchorMs={fetchedAnchorMs}
-                mode="weekly"
-              />
-            </div>
+            ))}
           </div>
         </div>
 
@@ -4135,32 +3968,14 @@ function SummaryTab({
               <span className="text-[var(--text-muted)]">Ember Gathering</span>
               <div className="flex flex-wrap items-center justify-end gap-y-1">
                 {data.daily_gate.ember_classes.length > 0 ? (
-                  data.daily_gate.ember_classes.map((cls, idx) => {
-                    const cColor = getClassColor(cls);
-                    return (
-                      <span key={cls} className="inline-flex items-center">
-                        {idx > 0 && (
-                          <span
-                            aria-hidden="true"
-                            className="mx-1.5 text-[var(--text-subtle)]/70 select-none"
-                          >
-                            ·
-                          </span>
-                        )}
-                        <span
-                          className="inline-flex items-center gap-1.5 text-[11.5px] font-medium"
-                          style={{ color: cColor }}
-                        >
-                          <span
-                            aria-hidden="true"
-                            className="h-1.5 w-1.5 shrink-0 rounded-full"
-                            style={{ backgroundColor: cColor }}
-                          />
-                          <span>{formatClassName(cls)}</span>
-                        </span>
-                      </span>
-                    );
-                  })
+                  data.daily_gate.ember_classes.map((cls, idx) => (
+                    <span key={cls} className="inline-flex items-center">
+                      {idx > 0 && (
+                        <StudioMetaDot className="mx-1.5 text-[var(--text-subtle)]/70" />
+                      )}
+                      <FgoClassDot className={cls} />
+                    </span>
+                  ))
                 ) : (
                   <span className="text-[var(--text-subtle)]">—</span>
                 )}
@@ -4169,23 +3984,7 @@ function SummaryTab({
 
             <div className="flex flex-wrap items-baseline justify-between gap-2 py-1.5 last:pb-0 text-[12px]">
               <span className="text-[var(--text-muted)]">Training Ground</span>
-              <span
-                className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold"
-                style={{
-                  color: getClassColor(data.daily_gate.training_class),
-                }}
-              >
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{
-                    backgroundColor: getClassColor(
-                      data.daily_gate.training_class
-                    ),
-                  }}
-                />
-                <span>{formatClassName(data.daily_gate.training_class)}</span>
-              </span>
+              <FgoClassDot className={data.daily_gate.training_class} bold />
             </div>
           </div>
         </div>
@@ -4195,60 +3994,31 @@ function SummaryTab({
       <section className="surface-card rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
         {/* Left: Live Events & Campaigns */}
         <div className="lg:col-span-7 flex flex-col">
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 sm:px-5 py-3">
-            <span className="inline-flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
-              <Trophy
-                aria-hidden="true"
-                className="h-3.5 w-3.5 shrink-0"
-                style={{ color: FGO_GOLD }}
-              />
-              <span>Live events &amp; campaigns</span>
-            </span>
-            <button
-              type="button"
-              onClick={onJumpToEvents}
-              className="btn-press inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            >
-              <span>View all</span>
-              <ChevronRight aria-hidden="true" className="h-3.5 w-3.5" />
-            </button>
-          </div>
+          <FgoCardSectionHeader
+            icon={<Trophy aria-hidden="true" className="h-3.5 w-3.5 shrink-0" style={{ color: FGO_GOLD }} />}
+            title="Live events & campaigns"
+            right={
+              <button
+                type="button"
+                onClick={onJumpToEvents}
+                className="btn-press inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <span>View all</span>
+                <ChevronRight aria-hidden="true" className="h-3.5 w-3.5" />
+              </button>
+            }
+          />
 
           {topEvents.length > 0 ? (
             <div className="divide-y divide-[var(--border-hairline)]">
               {topEvents.map((ev) => (
-                <div
+                <FgoEventRow
                   key={ev.id}
-                  className="px-4 sm:px-5 py-3"
-                >
-                  <EventBannerRibbon
-                    bannerUrl={ev.banner_url}
-                    name={ev.name}
-                    compact
-                    onOpenLightbox={onOpenLightbox}
-                  />
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <button
-                        type="button"
-                        onClick={() => openProfileExternal(ev.atlas_url)}
-                        className="text-left text-[12.5px] font-medium text-[var(--text-primary)] hover:underline underline-offset-2 truncate block max-w-full"
-                      >
-                        {ev.name}
-                      </button>
-                      <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                        <span>{ev.category || ev.event_type || "Event"}</span>
-                        {formatUnixShortDate(ev.ended_at) && (
-                          <>
-                            <span className="text-[var(--text-subtle)]">·</span>
-                            <span>Ends {formatUnixShortDate(ev.ended_at)}</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    <LiveFgoEventCountdown endedAt={ev.ended_at} />
-                  </div>
-                </div>
+                  ev={ev}
+                  variant="compact"
+                  fetchedAnchorMs={fetchedAnchorMs}
+                  onOpenLightbox={onOpenLightbox}
+                />
               ))}
             </div>
           ) : (
@@ -4260,29 +4030,26 @@ function SummaryTab({
 
         {/* Right: Weekly Master Missions Glance */}
         <div className="lg:col-span-5 flex flex-col bg-[var(--bg-recessed)]/45">
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 sm:px-5 py-3">
-            <span className="inline-flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
+          <FgoCardSectionHeader
+            icon={
               <CalendarCheck
                 aria-hidden="true"
                 className="h-3.5 w-3.5 shrink-0"
-                style={{
-                  color:
-                    weeklyTotal > 0 && weeklyDone >= weeklyTotal
-                      ? "var(--tone-success)"
-                      : FGO_ACCENT,
-                }}
+                style={{ color: weeklyAllDone ? "var(--tone-success)" : FGO_ACCENT }}
               />
-              <span>Weekly Master Missions</span>
-            </span>
-            <button
-              type="button"
-              onClick={onJumpToEvents}
-              className="btn-press inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            >
-              <span>Checklist</span>
-              <ChevronRight aria-hidden="true" className="h-3.5 w-3.5" />
-            </button>
-          </div>
+            }
+            title="Weekly Master Missions"
+            right={
+              <button
+                type="button"
+                onClick={onJumpToEvents}
+                className="btn-press inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <span>Checklist</span>
+                <ChevronRight aria-hidden="true" className="h-3.5 w-3.5" />
+              </button>
+            }
+          />
 
           {weeklyGroup ? (
             <div className="flex-1 flex flex-col">
@@ -4292,10 +4059,7 @@ function SummaryTab({
                     <span
                       className="font-display text-[22px] font-semibold leading-none"
                       style={{
-                        color:
-                          weeklyTotal > 0 && weeklyDone >= weeklyTotal
-                            ? "var(--tone-success)"
-                            : "var(--text-primary)",
+                        color: weeklyAllDone ? "var(--tone-success)" : "var(--text-primary)",
                       }}
                     >
                       <DossierMetricValue value={weeklyDone} />
@@ -4306,16 +4070,12 @@ function SummaryTab({
                   </div>
                   <EndgameResetPill
                     {...formatEndgameCountdown(weeklyGroup.ended_at)}
-                    cleared={weeklyTotal > 0 && weeklyDone >= weeklyTotal}
+                    cleared={weeklyAllDone}
                   />
                 </div>
                 <DotMatrixBar
                   percent={weeklyPct}
-                  color={
-                    weeklyTotal > 0 && weeklyDone >= weeklyTotal
-                      ? "var(--tone-success)"
-                      : FGO_ACCENT
-                  }
+                  color={weeklyAllDone ? "var(--tone-success)" : FGO_ACCENT}
                   size="xs"
                   ariaLabel="Weekly Master Missions"
                 />
@@ -4444,24 +4204,18 @@ function SupportSetupTab({
                   label: `${data.account.master_name || "Chaldea"} — ${activeDeck.label}`,
                 })
               }
-              className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11.5px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className={cn(FGO_GHOST_BTN_CLASS, "gap-1.5")}
             >
               <Image aria-hidden="true" className="h-3.5 w-3.5" />
               <span>View Deck Card</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() =>
-              openProfileExternal(
-                data.account.rayshift_url || "https://rayshift.io/lookup"
-              )
-            }
-            className="btn-press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <span>Rayshift</span>
-            <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
-          </button>
+          <FgoExternalButton
+            url={data.account.rayshift_url || "https://rayshift.io/lookup"}
+            label="Rayshift"
+            icon="arrow"
+            className={FGO_GHOST_BTN_CLASS}
+          />
         </div>
       </div>
 
@@ -4510,10 +4264,10 @@ function SupportSetupTab({
                     <div className="space-y-1">
                       <div className="flex items-center justify-between gap-1.5 min-w-0">
                         <span
-                          title={sanitizeFgoName(sv.name)}
+                          title={sanitizeFgoText(sv.name)}
                           className="text-[12px] font-semibold leading-tight text-[var(--text-primary)] truncate"
                         >
-                          {sanitizeFgoName(sv.name)}
+                          {sanitizeFgoText(sv.name)}
                         </span>
                         <span className="tabular-nums-ui shrink-0 text-[10.5px] font-medium text-[var(--text-secondary)]">
                           Lv. {sv.level}
@@ -4521,14 +4275,9 @@ function SupportSetupTab({
                       </div>
 
                       <div className="tabular-nums-ui flex items-center justify-between gap-1.5 text-[10.5px]">
-                        <span
-                          className="font-semibold"
-                          style={{ color: rarityPal.cssVar }}
-                        >
-                          {sv.rarity}★
-                        </span>
+                        <FgoRarityText rarity={sv.rarity} />
                         <span className="text-[var(--text-muted)]">
-                          {formatSkillLevelsCompact(sv.skill_levels)}
+                          {formatSkillLevels(sv.skill_levels, "/")}
                         </span>
                       </div>
                     </div>
@@ -4544,23 +4293,12 @@ function SupportSetupTab({
                           className="h-4.5 w-4.5 shrink-0 rounded-sm"
                         />
                         <span
-                          title={sanitizeFgoName(sv.ce.name)}
+                          title={sanitizeFgoText(sv.ce.name)}
                           className="text-[10.5px] text-[var(--text-muted)] truncate flex-1"
                         >
-                          {sanitizeFgoName(sv.ce.name)}
+                          {sanitizeFgoText(sv.ce.name)}
                         </span>
-                        {sv.ce.mlb && (
-                          <span
-                            className="shrink-0 rounded px-1 py-0.5 text-[9px] font-semibold leading-none"
-                            style={{
-                              color: FGO_GOLD,
-                              backgroundColor:
-                                "color-mix(in srgb, var(--fgo-gold, #d6b46a) 18%, transparent)",
-                            }}
-                          >
-                            MLB
-                          </span>
-                        )}
+                        {sv.ce.mlb && <FgoMlbBadge pill />}
                       </div>
                     ) : (
                       <div className="border-t border-[var(--border-hairline)] pt-1.5 text-[10.5px] text-[var(--text-subtle)]">
@@ -4607,12 +4345,7 @@ function MissionChecklistGroup({
 }) {
   const { enableAnimations } = useVisualPrefs();
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const total = group.missions.length;
-  const completed = group.missions.filter((m) =>
-    checkedIds.includes(m.id)
-  ).length;
-  const allDone = total > 0 && completed >= total;
-  const pct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0;
+  const { total, done: completed, allDone, pct } = getMissionProgress(group, checkedIds);
   const timer = formatEndgameCountdown(group.ended_at);
 
   return (
@@ -4728,12 +4461,47 @@ function FgoEventRow({
   onOpenLightbox,
 }: {
   ev: FgoEventItem;
-  variant: "active" | "upcoming";
+  variant: "active" | "upcoming" | "compact";
   fetchedAnchorMs: number;
   onOpenLightbox: (state: LightboxState) => void;
 }) {
   const startLabel = formatUnixShortDate(ev.started_at);
   const endLabel = formatUnixShortDate(ev.ended_at);
+
+  if (variant === "compact") {
+    return (
+      <div className="px-4 sm:px-5 py-3">
+        <EventBannerRibbon
+          bannerUrl={ev.banner_url}
+          name={ev.name}
+          compact
+          onOpenLightbox={onOpenLightbox}
+        />
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => openProfileExternal(ev.atlas_url)}
+              className="text-left text-[12.5px] font-medium text-[var(--text-primary)] hover:underline underline-offset-2 truncate block max-w-full"
+            >
+              {ev.name}
+            </button>
+            <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+              <span>{ev.category || ev.event_type || "Event"}</span>
+              {endLabel && (
+                <>
+                  <span className="text-[var(--text-subtle)]">·</span>
+                  <span>Ends {endLabel}</span>
+                </>
+              )}
+            </div>
+          </div>
+          <LiveFgoEventCountdown endedAt={ev.ended_at} />
+        </div>
+      </div>
+    );
+  }
+
   const dateLabel =
     variant === "upcoming"
       ? startLabel
@@ -4791,6 +4559,60 @@ function FgoEventRow({
   );
 }
 
+function FgoEventListSection({
+  title,
+  items,
+  variant = "active",
+  dotColor,
+  icon,
+  countSuffix = "active",
+  emptyText,
+  fetchedAnchorMs,
+  onOpenLightbox,
+}: {
+  title: string;
+  items: FgoEventItem[];
+  variant?: "active" | "upcoming";
+  dotColor?: string;
+  icon?: ReactNode;
+  countSuffix?: string;
+  emptyText?: string;
+  fetchedAnchorMs: number;
+  onOpenLightbox: (state: LightboxState) => void;
+}) {
+  return (
+    <section className="surface-card rounded-xl overflow-hidden">
+      <FgoCardSectionHeader
+        dotColor={dotColor}
+        icon={icon}
+        title={title}
+        right={
+          <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+            {items.length} {countSuffix}
+          </span>
+        }
+      />
+      {items.length > 0 ? (
+        <div className="divide-y divide-[var(--border-hairline)]">
+          {items.map((ev) => (
+            <FgoEventRow
+              key={ev.id}
+              ev={ev}
+              variant={variant}
+              fetchedAnchorMs={fetchedAnchorMs}
+              onOpenLightbox={onOpenLightbox}
+            />
+          ))}
+        </div>
+      ) : emptyText ? (
+        <div className="px-5 py-5 text-[12px] text-[var(--text-muted)]">
+          {emptyText}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 function EventsMissionsTab({
   data,
   fetchedAnchorMs,
@@ -4806,27 +4628,21 @@ function EventsMissionsTab({
   onSetWeeklyIds: (ids: number[]) => void;
   onOpenLightbox: (state: LightboxState) => void;
 }) {
-  const [campaignChecks, setCampaignChecks] = useState<Record<number, number[]>>(
-    () => {
-      const init: Record<number, number[]> = {};
-      for (const grp of data.campaign_missions) {
-        init[grp.id] = readMissionChecklist(
-          `halcyon.fgo.campaign_missions.${grp.id}`
-        );
-      }
-      return init;
+  const readCampaignMap = useCallback((groups: FgoMasterMissionGroup[]) => {
+    const out: Record<number, number[]> = {};
+    for (const grp of groups) {
+      out[grp.id] = readMissionChecklist(`halcyon.fgo.campaign_missions.${grp.id}`);
     }
+    return out;
+  }, []);
+
+  const [campaignChecks, setCampaignChecks] = useState<Record<number, number[]>>(() =>
+    readCampaignMap(data.campaign_missions)
   );
 
   useEffect(() => {
-    const next: Record<number, number[]> = {};
-    for (const grp of data.campaign_missions) {
-      next[grp.id] = readMissionChecklist(
-        `halcyon.fgo.campaign_missions.${grp.id}`
-      );
-    }
-    setCampaignChecks(next);
-  }, [data.campaign_missions]);
+    setCampaignChecks(readCampaignMap(data.campaign_missions));
+  }, [data.campaign_missions, readCampaignMap]);
 
   const updateCampaignGroup = (groupId: number, ids: number[]) => {
     setCampaignChecks((prev) => ({ ...prev, [groupId]: ids }));
@@ -4835,54 +4651,13 @@ function EventsMissionsTab({
 
   const toggleCampaignMission = (groupId: number, missionId: number) => {
     const current = campaignChecks[groupId] ?? [];
-    const next = current.includes(missionId)
-      ? current.filter((x) => x !== missionId)
-      : [...current, missionId];
-    updateCampaignGroup(groupId, next);
+    updateCampaignGroup(
+      groupId,
+      current.includes(missionId)
+        ? current.filter((x) => x !== missionId)
+        : [...current, missionId]
+    );
   };
-
-  const renderEventList = (
-    title: string,
-    items: FgoEventItem[],
-    accent: string,
-    emptyText: string
-  ) => (
-    <section className="surface-card rounded-xl overflow-hidden">
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 sm:px-5 py-3">
-        <div className="flex items-center gap-2">
-          <span
-            aria-hidden="true"
-            className="h-2 w-2 rounded-full"
-            style={{ backgroundColor: accent }}
-          />
-          <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-            {title}
-          </h3>
-        </div>
-        <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-          {items.length} active
-        </span>
-      </div>
-
-      {items.length > 0 ? (
-        <div className="divide-y divide-[var(--border-hairline)]">
-          {items.map((ev) => (
-            <FgoEventRow
-              key={ev.id}
-              ev={ev}
-              variant="active"
-              fetchedAnchorMs={fetchedAnchorMs}
-              onOpenLightbox={onOpenLightbox}
-            />
-          ))}
-        </div>
-      ) : (
-        <div className="px-5 py-5 text-[12px] text-[var(--text-muted)]">
-          {emptyText}
-        </div>
-      )}
-    </section>
-  );
 
   return (
     <div className="space-y-4">
@@ -4906,18 +4681,22 @@ function EventsMissionsTab({
 
       {/* Active Events & Active Campaigns */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-        {renderEventList(
-          "Active events",
-          data.active_events,
-          FGO_GOLD,
-          `No limited-time events currently running on ${data.account.region}.`
-        )}
-        {renderEventList(
-          "Active campaigns",
-          data.active_campaigns,
-          FGO_ACCENT,
-          `No special campaigns currently running on ${data.account.region}.`
-        )}
+        <FgoEventListSection
+          title="Active events"
+          items={data.active_events}
+          dotColor={FGO_GOLD}
+          emptyText={`No limited-time events currently running on ${data.account.region}.`}
+          fetchedAnchorMs={fetchedAnchorMs}
+          onOpenLightbox={onOpenLightbox}
+        />
+        <FgoEventListSection
+          title="Active campaigns"
+          items={data.active_campaigns}
+          dotColor={FGO_ACCENT}
+          emptyText={`No special campaigns currently running on ${data.account.region}.`}
+          fetchedAnchorMs={fetchedAnchorMs}
+          onOpenLightbox={onOpenLightbox}
+        />
       </div>
 
       {/* Limited-Time Campaign Missions */}
@@ -4955,34 +4734,21 @@ function EventsMissionsTab({
 
       {/* Upcoming Events Radar */}
       {data.upcoming_events.length > 0 && (
-        <section className="surface-card rounded-xl overflow-hidden">
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 sm:px-5 py-3">
-            <div className="flex items-center gap-2">
-              <Timer
-                aria-hidden="true"
-                className="h-3.5 w-3.5 shrink-0"
-                style={{ color: FGO_EXTRA }}
-              />
-              <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
-                Upcoming events radar
-              </h3>
-            </div>
-            <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-              {data.upcoming_events.length} scheduled
-            </span>
-          </div>
-          <div className="divide-y divide-[var(--border-hairline)]">
-            {data.upcoming_events.map((ev) => (
-              <FgoEventRow
-                key={ev.id}
-                ev={ev}
-                variant="upcoming"
-                fetchedAnchorMs={fetchedAnchorMs}
-                onOpenLightbox={onOpenLightbox}
-              />
-            ))}
-          </div>
-        </section>
+        <FgoEventListSection
+          title="Upcoming events radar"
+          items={data.upcoming_events}
+          variant="upcoming"
+          icon={
+            <Timer
+              aria-hidden="true"
+              className="h-3.5 w-3.5 shrink-0"
+              style={{ color: FGO_EXTRA }}
+            />
+          }
+          countSuffix="scheduled"
+          fetchedAnchorMs={fetchedAnchorMs}
+          onOpenLightbox={onOpenLightbox}
+        />
       )}
     </div>
   );
@@ -5025,8 +4791,6 @@ const ServantIndexPortraitCard = memo(function ServantIndexPortraitCard({
   classLabel,
   region,
   index,
-  isSelected,
-  enableAnimations,
   onSelectIndex,
 }: {
   entry: FgoServantIndexEntry;
@@ -5034,58 +4798,17 @@ const ServantIndexPortraitCard = memo(function ServantIndexPortraitCard({
   classLabel: string;
   region: string;
   index: number;
-  isSelected: boolean;
-  enableAnimations: boolean;
   onSelectIndex: (index: number) => void;
 }) {
-  const primarySrc = getServantCharaGraphUrl(entry, region);
-  const fallbackSrc = entry.face_url || null;
-  const [failedPrimary, setFailedPrimary] = useState<string | null>(null);
-  const [failedFallback, setFailedFallback] = useState<string | null>(null);
-  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
-  const imgRef = useRef<HTMLImageElement | null>(null);
-
-  const usingFallback = Boolean(
-    failedPrimary === primarySrc && fallbackSrc && failedFallback !== fallbackSrc
-  );
-  const activeSrc =
-    failedPrimary !== primarySrc
-      ? primarySrc
-      : fallbackSrc && failedFallback !== fallbackSrc
-      ? fallbackSrc
-      : null;
-
-  useLayoutEffect(() => {
-    const el = imgRef.current;
-    if (el && activeSrc && el.complete && el.naturalWidth > 0) {
-      setLoadedSrc(activeSrc);
-    }
-  }, [activeSrc]);
-
-  const isLoaded = activeSrc !== null && loadedSrc === activeSrc;
   const rPal = getRarityColor(entry.rarity);
   const cColor = getClassColor(entry.class_name);
-  const initials = cleanName
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((w) => w.charAt(0).toUpperCase())
-    .join("");
-
-  const handleImgError = () => {
-    if (activeSrc === primarySrc) {
-      setFailedPrimary(primarySrc);
-    } else if (activeSrc === fallbackSrc) {
-      setFailedFallback(fallbackSrc);
-    }
-  };
 
   return (
     <button
       type="button"
-      aria-pressed={isSelected}
       title={`${cleanName} — ${classLabel} (No. ${entry.collection_no})`}
       onClick={() => onSelectIndex(index)}
-      style={getInteractiveCardStyle(rPal.cssVar, isSelected)}
+      style={getInteractiveCardStyle(rPal.cssVar, false)}
       className="surface-card btn-press group relative flex flex-col overflow-hidden rounded-xl text-left"
     >
       {/* Vertical Saint Graph Artwork Bay */}
@@ -5095,35 +4818,17 @@ const ServantIndexPortraitCard = memo(function ServantIndexPortraitCard({
           background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${rPal.bright} 16%, transparent), #131215 76%)`,
         }}
       >
-        {activeSrc ? (
-          <img
-            ref={imgRef}
-            src={activeSrc}
-            alt={cleanName}
-            loading="lazy"
-            decoding="async"
-            referrerPolicy="no-referrer"
-            onLoad={() => setLoadedSrc(activeSrc)}
-            onError={handleImgError}
-            className={cn(
-              "h-full w-full object-cover",
-              usingFallback ? "object-center" : "object-top",
-              enableAnimations && "img-fade-in portrait-hover-scale",
-              enableAnimations
-                ? isLoaded
-                  ? "opacity-100"
-                  : "opacity-0"
-                : "opacity-100"
-            )}
-          />
-        ) : (
-          <div
-            className="flex h-full w-full items-center justify-center text-[15px] font-semibold tracking-tight"
-            style={{ color: rPal.bright }}
-          >
-            {initials || "?"}
-          </div>
-        )}
+        <PortraitFrame
+          src={getServantCharaGraphUrl(entry, region)}
+          fallbackSrc={entry.face_url || null}
+          alt={cleanName}
+          variant="bust"
+          focalPosition="50% 0%"
+          scrim={false}
+          accentColor={rPal.bright}
+          hoverScale
+          className="h-full w-full !bg-transparent"
+        />
 
         {/* Quiet Top Readability Feather */}
         <div
@@ -5131,40 +4836,23 @@ const ServantIndexPortraitCard = memo(function ServantIndexPortraitCard({
           className="pointer-events-none absolute inset-x-0 top-0 z-10 h-11 bg-gradient-to-b from-[#131215]/70 via-[#131215]/25 to-transparent"
         />
 
-        {/* Quiet Top-Left Collection No. & Top-Right Rarity / Inspecting */}
+        {/* Quiet Top-Left Collection No. & Top-Right Rarity */}
         <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1">
           <span className="tabular-nums-ui text-[10px] font-medium leading-none text-[#ece7df]/85 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
             No. {entry.collection_no}
           </span>
-          {isSelected ? (
-            <span
-              className="rounded-[5px] px-1.5 py-0.5 text-[9.5px] font-semibold leading-none"
-              style={{
-                color: "#131215",
-                backgroundColor: rPal.bright,
-              }}
-            >
-              Inspecting
-            </span>
-          ) : (
-            <span
-              className="tabular-nums-ui text-[10.5px] font-semibold leading-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
-              style={{ color: rPal.bright }}
-            >
-              {entry.rarity}★
-            </span>
-          )}
+          <span
+            className="tabular-nums-ui text-[10.5px] font-semibold leading-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
+            style={{ color: rPal.bright }}
+          >
+            {entry.rarity}★
+          </span>
         </div>
 
         {/* Clean Bottom Gradient Vignette */}
         <div
           aria-hidden="true"
-          className={cn(
-            "pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[46%] bg-gradient-to-t to-transparent",
-            isSelected
-              ? "from-[var(--bg-elevated)] via-[var(--bg-elevated)]/45"
-              : "from-[var(--bg-surface)] via-[var(--bg-surface)]/45"
-          )}
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[46%] bg-gradient-to-t from-[var(--bg-surface)] via-[var(--bg-surface)]/45 to-transparent"
         />
 
         {/* Servant Name & Class anchored in the Vignette */}
@@ -5172,10 +4860,7 @@ const ServantIndexPortraitCard = memo(function ServantIndexPortraitCard({
           <div className="text-[12.5px] font-semibold leading-tight text-[var(--text-primary)] truncate">
             {cleanName}
           </div>
-          <div
-            className="mt-0.5 text-[10.5px] font-medium leading-tight truncate"
-            style={{ color: cColor }}
-          >
+          <div className="mt-0.5 text-[10.5px] font-medium leading-tight truncate" style={{ color: cColor }}>
             {classLabel}
           </div>
         </div>
@@ -5282,7 +4967,7 @@ function ServantIndexTab({
   const indexedCatalog = useMemo<IndexedFgoServant[]>(
     () =>
       catalog.map((entry) => {
-        const cleanName = sanitizeFgoName(entry.name);
+        const cleanName = sanitizeFgoText(entry.name);
         const classLabel = formatClassName(entry.class_name);
         const normClass = entry.class_name.trim().toLowerCase();
         const isExtra = !FGO_STANDARD_CLASS_SET.has(normClass);
@@ -5406,10 +5091,19 @@ function ServantIndexTab({
     [onInspectCompendium, resultEntries]
   );
 
-  const setQuery = useCallback(
-    (next: string) =>
-      onChangeFilterState((prev) => ({ ...prev, query: next, indexPage: 0 })),
+  const patchFilter = useCallback(
+    (patch: Partial<ServantIndexFilterState>, resetPage = true) =>
+      onChangeFilterState((prev) => ({
+        ...prev,
+        ...patch,
+        ...(resetPage ? { indexPage: 0 } : undefined),
+      })),
     [onChangeFilterState]
+  );
+
+  const setQuery = useCallback(
+    (query: string) => patchFilter({ query }),
+    [patchFilter]
   );
 
   const toggleRarity = useCallback(
@@ -5432,15 +5126,10 @@ function ServantIndexTab({
     [onChangeFilterState]
   );
 
-  const clearAllFilters = useCallback(() => {
-    onChangeFilterState((prev) => ({
-      ...prev,
-      query: "",
-      selectedRarities: [],
-      selectedClasses: [],
-      indexPage: 0,
-    }));
-  }, [onChangeFilterState]);
+  const clearAllFilters = useCallback(
+    () => patchFilter({ query: "", selectedRarities: [], selectedClasses: [] }),
+    [patchFilter]
+  );
 
   const hasFilters =
     query.trim().length > 0 ||
@@ -5459,12 +5148,7 @@ function ServantIndexTab({
         })),
         selected: selectedRarities,
         onToggle: toggleRarity,
-        onClear: () =>
-          onChangeFilterState((prev) => ({
-            ...prev,
-            selectedRarities: [],
-            indexPage: 0,
-          })),
+        onClear: () => patchFilter({ selectedRarities: [] }),
       },
       {
         id: "class",
@@ -5476,21 +5160,10 @@ function ServantIndexTab({
         })),
         selected: selectedClasses,
         onToggle: toggleClass,
-        onClear: () =>
-          onChangeFilterState((prev) => ({
-            ...prev,
-            selectedClasses: [],
-            indexPage: 0,
-          })),
+        onClear: () => patchFilter({ selectedClasses: [] }),
       },
     ],
-    [
-      selectedRarities,
-      selectedClasses,
-      toggleRarity,
-      toggleClass,
-      onChangeFilterState,
-    ]
+    [selectedRarities, selectedClasses, toggleRarity, toggleClass, patchFilter]
   );
 
   const indexPageCount = Math.max(
@@ -5513,21 +5186,12 @@ function ServantIndexTab({
         searchPlaceholder={`Search ${totalInRegion > 0 ? totalInRegion.toLocaleString() : ""} ${region} Servants by name, #No., or class…`}
         sortValue={sortBy}
         sortOptions={SERVANT_INDEX_SORT_OPTIONS}
-        onSortChange={(val) =>
-          onChangeFilterState((prev) => ({
-            ...prev,
-            sortBy: val as ServantIndexSortKey,
-            indexPage: 0,
-          }))
-        }
+        onSortChange={(val) => patchFilter({ sortBy: val as ServantIndexSortKey })}
         filterGroups={filterGroups}
         viewMode={viewMode}
         viewModeOptions={SERVANT_INDEX_VIEW_OPTIONS}
         onViewModeChange={(val) =>
-          onChangeFilterState((prev) => ({
-            ...prev,
-            viewMode: val as ServantIndexViewMode,
-          }))
+          patchFilter({ viewMode: val as ServantIndexViewMode }, false)
         }
         totalCount={
           catalog.length > 0
@@ -5567,8 +5231,6 @@ function ServantIndexTab({
                   classLabel={item.classLabel}
                   region={region}
                   index={pageOffset + idx}
-                  isSelected={false}
-                  enableAnimations={enableAnimations}
                   onSelectIndex={handleSelectResultIndex}
                 />
               ))}
@@ -5610,12 +5272,7 @@ function ServantIndexTab({
                           {item.cleanName}
                         </div>
                         <div className="flex items-center gap-1.5 text-[10.5px]">
-                          <span
-                            className="tabular-nums-ui font-semibold"
-                            style={{ color: rPal.cssVar }}
-                          >
-                            {sv.rarity}★
-                          </span>
+                          <FgoRarityText rarity={sv.rarity} />
                           <span className="truncate" style={{ color: cColor }}>
                             {item.classLabel}
                           </span>
@@ -5640,9 +5297,7 @@ function ServantIndexTab({
             page={safeIndexPage}
             pageSize={SERVANT_INDEX_PAGE_SIZE}
             totalCount={results.length}
-            onPageChange={(nextPage) =>
-              onChangeFilterState((prev) => ({ ...prev, indexPage: nextPage }))
-            }
+            onPageChange={(nextPage) => patchFilter({ indexPage: nextPage }, false)}
           />
         </>
       ) : !searching ? (
@@ -5866,7 +5521,7 @@ export function FgoProfileView({
         setCompendiumError(
           formatErrorMessage(
             err,
-            `Could not load Servant dossier for ${sanitizeFgoName(activeCompendiumEntry.name)}.`
+            `Could not load Servant dossier for ${sanitizeFgoText(activeCompendiumEntry.name)}.`
           )
         );
       })
@@ -5909,13 +5564,14 @@ export function FgoProfileView({
           data?.decks.find((d) => d.key === studioState.deckKey) ??
           data?.decks[0];
         if (!deck || deck.servants.length <= 1) return;
-        const len = deck.servants.length;
-        const nextIdx = (((studioState.index + delta) % len) + len) % len;
-        setStudioState({ ...studioState, index: nextIdx });
+        setStudioState({
+          ...studioState,
+          index: wrapIndex(studioState.index, delta, deck.servants.length),
+        });
       } else {
         const len = studioState.list.length;
         if (len <= 1) return;
-        const nextIdx = (((studioState.index + delta) % len) + len) % len;
+        const nextIdx = wrapIndex(studioState.index, delta, len);
         setStudioState({ ...studioState, index: nextIdx });
         setIndexFilterState((prev) => ({
           ...prev,
@@ -5946,13 +5602,7 @@ export function FgoProfileView({
     if (!data) return [];
     const totalActiveEvents =
       data.active_events.length + data.active_campaigns.length;
-    const weeklyTotal = data.weekly_missions?.missions.length ?? 0;
-    const weeklyDone = data.weekly_missions
-      ? data.weekly_missions.missions.filter((m) =>
-          weeklyCheckedIds.includes(m.id)
-        ).length
-      : 0;
-    const weeklyComplete = weeklyTotal > 0 && weeklyDone >= weeklyTotal;
+    const weekly = getMissionProgress(data.weekly_missions, weeklyCheckedIds);
 
     return [
       {
@@ -5972,8 +5622,8 @@ export function FgoProfileView({
       },
       {
         label: "Weekly missions",
-        value: weeklyTotal > 0 ? `${weeklyDone} / ${weeklyTotal}` : "—",
-        accent: weeklyComplete ? "var(--tone-success)" : undefined,
+        value: weekly.total > 0 ? `${weekly.done} / ${weekly.total}` : "—",
+        accent: weekly.allDone ? "var(--tone-success)" : undefined,
       },
     ];
   }, [data, weeklyCheckedIds]);
@@ -6029,6 +5679,15 @@ export function FgoProfileView({
       ((studioState.mode === "support" && studioSupportContext) ||
         (studioState.mode === "compendium" && activeCompendiumEntry))
   );
+
+  const commonStudioProps = {
+    returnLabel: studioReturnLabel,
+    onBack: closeStudio,
+    onPrev: handlePrevStudio,
+    onNext: handleNextStudio,
+    direction: studioDir,
+    onOpenLightbox: setLightbox,
+  };
 
   return (
     <div className="mt-4 space-y-5 pb-6">
@@ -6206,33 +5865,23 @@ export function FgoProfileView({
             studioContent={
               studioState?.mode === "support" && studioSupportContext ? (
                 <SaintGraphBuildStudio
+                  {...commonStudioProps}
                   supportServant={studioSupportContext.servant}
                   supportDeckLabel={studioSupportContext.deck.label}
-                  returnLabel={studioReturnLabel}
-                  onBack={closeStudio}
                   pagerIndex={studioSupportContext.index}
                   pagerTotal={studioSupportContext.total}
-                  onPrev={handlePrevStudio}
-                  onNext={handleNextStudio}
-                  direction={studioDir}
-                  onOpenLightbox={setLightbox}
                 />
               ) : studioState?.mode === "compendium" &&
                 activeCompendiumEntry ? (
                 <SaintGraphBuildStudio
+                  {...commonStudioProps}
                   compendiumEntry={activeCompendiumEntry}
                   compendiumDossier={compendiumDossier}
                   compendiumRegion={data.account.region}
                   loadingCompendium={loadingCompendium}
                   compendiumError={compendiumError}
-                  returnLabel={studioReturnLabel}
-                  onBack={closeStudio}
                   pagerIndex={studioState.index}
                   pagerTotal={studioState.list.length}
-                  onPrev={handlePrevStudio}
-                  onNext={handleNextStudio}
-                  direction={studioDir}
-                  onOpenLightbox={setLightbox}
                 />
               ) : null
             }
@@ -6311,23 +5960,17 @@ export function FgoProfileView({
         notice="Read-only Chaldea companion — no account login, cookies, or transfer codes ever leave your device."
         right={
           <div className="flex items-center gap-3 text-[var(--text-muted)]">
-            <button
-              type="button"
-              onClick={() => openProfileExternal("https://rayshift.io")}
+            <FgoExternalButton
+              url="https://rayshift.io"
+              label="Rayshift.io"
               className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
-            >
-              <span>Rayshift.io</span>
-              <ExternalLink aria-hidden="true" className="h-3 w-3" />
-            </button>
+            />
             <StudioMetaDot className="text-[var(--border-strong)]" />
-            <button
-              type="button"
-              onClick={() => openProfileExternal("https://apps.atlasacademy.io/db")}
+            <FgoExternalButton
+              url="https://apps.atlasacademy.io/db"
+              label="Atlas Academy DB"
               className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
-            >
-              <span>Atlas Academy DB</span>
-              <ExternalLink aria-hidden="true" className="h-3 w-3" />
-            </button>
+            />
           </div>
         }
       />

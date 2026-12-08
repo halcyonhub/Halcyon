@@ -275,7 +275,7 @@ pub fn unseal_secret(field: &mut String) -> Result<bool, String> {
 pub fn bridge_token_path() -> PathBuf {
     let base = std::env::var("APPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"));
+        .unwrap_or_else(|_| crate::setup_manager::automation_root_dir());
     base.join("Halcyon").join(BRIDGE_TOKEN_FILE)
 }
 
@@ -571,5 +571,15 @@ mod tests {
     #[test]
     fn hex_encode_is_lowercase_and_padded() {
         assert_eq!(hex_encode(&[0x00, 0x0f, 0xa0, 0xff]), "000fa0ff");
+    }
+
+    #[test]
+    fn bridge_token_path_ends_with_halcyon_bridge_token() {
+        let p = bridge_token_path();
+        assert_eq!(p.file_name().and_then(|n| n.to_str()), Some(BRIDGE_TOKEN_FILE));
+        assert_eq!(
+            p.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()),
+            Some("Halcyon")
+        );
     }
 }

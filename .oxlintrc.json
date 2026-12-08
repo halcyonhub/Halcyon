@@ -1,0 +1,41 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "categories": {
+    "correctness": "error"
+  },
+  "ignorePatterns": ["dist/**", "site/dist/**", "src-tauri/**", "target/**"],
+  "overrides": [
+    {
+      "files": ["src/components/DotMatrixBar.tsx"],
+      "rules": { "oxc/erasing-op": "off", "unicorn/no-new-array": "off" }
+    },
+    {
+      "files": ["src/components/WuwaProfileView.tsx", "src/components/RoutinesView.tsx"],
+      "rules": { "unicorn/no-new-array": "off" }
+    },
+    {
+      "files": ["src/components/RoutinesView.tsx"],
+      "rules": { "unicorn/no-useless-fallback-in-spread": "off" }
+    },
+    {
+      "files": ["src/components/profiles/ProfilePrimitives.tsx"],
+      "rules": { "unicorn/no-useless-spread": "off" }
+    },
+    {
+      "files": ["src/lib/activityToast.tsx"],
+      "rules": { "no-control-regex": "off" }
+    },
+    {
+      "files": ["src/components/widgets/NewOverviewWidgets.tsx"],
+      "rules": { "oxc/const-comparisons": "off" }
+    },
+    {
+      "files": ["src/components/profiles/GenshinProfileView.tsx", "src/components/profiles/ZzzProfileView.tsx"],
+      "rules": { "unicorn/no-useless-length-check": "off" }
+    },
+    {
+      "files": ["src/components/LogViewerModal.tsx"],
+      "rules": { "no-useless-escape": "off" }
+    }
+  ]
+}

@@ -16,6 +16,7 @@ const USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PullRecord {
     pub id: String,
     pub name: String,
@@ -26,6 +27,7 @@ pub struct PullRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FiveStarEntry {
     pub name: String,
     pub pity: i32,
@@ -34,6 +36,7 @@ pub struct FiveStarEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct BannerPitySummary {
     pub key: String,
     pub label: String,
@@ -47,7 +50,9 @@ pub struct BannerPitySummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct GamePitySummary {
+    #[cfg_attr(test, ts(type = "\"GenshinImpact\" | \"StarRail\" | \"ZenlessZoneZero\""))]
     pub game: String,
     pub synced_at: Option<String>,
     pub total_pulls: i32,
