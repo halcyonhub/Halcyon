@@ -5384,12 +5384,14 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.6.3";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.6.4";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **OneDragon Complete Package & Version Tracking Fix** — Downloads the official `WithRuntime-Full.zip` integrated launcher package (including recognition models), tracks installed release tags via `.halcyon_version` so archive updates never stay stuck on stale folder/git versions, and prefers `OneDragon-RuntimeLauncher.exe` across auto-detection, updates, and launcher startup.
-- **Windows PowerShell 5.1 Runner Hotfix (v3)** — Keeps `run_gacha_dailies.ps1` pure ASCII so Windows PowerShell 5.1 parses it cleanly without a UTF-8 BOM.
-- **Flexible Daily Schedule Target & Auto-Elevating Setup** — Choose whether the daily schedule runs all enabled games in sequence or a specific Routine, with UAC auto-elevation on `Halcyon_*_x64-setup.exe`."#;
+- **Passphrase-Encrypted Portable Backups (AES-256-GCM)** — Export settings and saved game accounts encrypted with PBKDF2-HMAC-SHA256 (200k iterations) and restore cleanly across PCs with automatic Windows DPAPI re-sealing.
+- **QR Code Pairing & Local Bridge Toggle** — Pair phones over Tailscale via a scannable Cozy Dark QR code, a built-in HTTP 401 browser pairing gate, and a desktop toggle to shut down `127.0.0.1:1422` when Remote Access is off.
+- **Native Win32 COM Scheduler & Cleaner Task Cleanup** — Replaced `schtasks.exe` startup queries with native `ITaskService` COM (`<5ms`), elevated scheduled-task removal only when tasks exist, and removed all remaining legacy workspace-root fallbacks.
+- **Unified Profile Studios & UI Polish** — Consolidated all 9 game profile views onto shared studio shells with 100% visual parity and restored the animated rolling daily reset countdown on game overviews.
+- **Hardened Engineering & Codegen** — Auto-generated Rust-to-TypeScript IPC DTOs (`ts-rs`), 382 automated unit/property/Stateright tests, and synced GitHub Actions CI with Linux `cargo kani` formal proofs."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]

@@ -1840,11 +1840,11 @@ export function UpdatesView({
 
         {/* Halcyon App status card (expandable patch notes just like bot cards) */}
         {(() => {
-          const halcyonVersion = halcyonUpdate?.current_version ?? "0.6.3";
+          const halcyonVersion = halcyonUpdate?.current_version ?? "0.6.4";
           const halcyonLatest = halcyonUpdate?.latest_version ?? halcyonVersion;
           const halcyonNotes =
             halcyonUpdate?.release_notes ||
-            "### Highlights\n- **OneDragon Complete Package & Version Tracking Fix** — Downloads the official `WithRuntime-Full.zip` integrated launcher package (including recognition models), tracks installed release tags via `.halcyon_version` so archive updates never stay stuck on stale folder/git versions, and prefers `OneDragon-RuntimeLauncher.exe` across auto-detection, updates, and launcher startup.\n- **Windows PowerShell 5.1 Runner Hotfix (v3)** — Keeps `run_gacha_dailies.ps1` pure ASCII so Windows PowerShell 5.1 parses it cleanly without a UTF-8 BOM.\n- **Flexible Daily Schedule Target & Auto-Elevating Setup** — Choose whether the daily schedule runs all enabled games in sequence or a specific Routine, with UAC auto-elevation on `Halcyon_*_x64-setup.exe`.";
+            "### Highlights\n- **Passphrase-Encrypted Portable Backups (AES-256-GCM)** — Export settings and saved game accounts encrypted with PBKDF2-HMAC-SHA256 (200k iterations) and restore cleanly across PCs with automatic Windows DPAPI re-sealing.\n- **QR Code Pairing & Local Bridge Toggle** — Pair phones over Tailscale via a scannable Cozy Dark QR code, a built-in HTTP 401 browser pairing gate, and a desktop toggle to shut down `127.0.0.1:1422` when Remote Access is off.\n- **Native Win32 COM Scheduler & Cleaner Task Cleanup** — Replaced `schtasks.exe` startup queries with native `ITaskService` COM (`<5ms`), elevated scheduled-task removal only when tasks exist, and removed all remaining legacy workspace-root fallbacks.\n- **Unified Profile Studios & UI Polish** — Consolidated all 9 game profile views onto shared studio shells with 100% visual parity and restored the animated rolling daily reset countdown on game overviews.\n- **Hardened Engineering & Codegen** — Auto-generated Rust-to-TypeScript IPC DTOs (`ts-rs`), 382 automated unit/property/Stateright tests, and synced GitHub Actions CI with Linux `cargo kani` formal proofs.";
           const halcyonExpanded =
             "__halcyon__" in expandedCards
               ? expandedCards["__halcyon__"]
