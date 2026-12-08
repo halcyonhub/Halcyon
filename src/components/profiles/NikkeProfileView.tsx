@@ -7,28 +7,10 @@ import {
   useState,
 } from "react";
 import NumberFlow from "@number-flow/react";
-import { AnimatePresence, motion } from "motion/react";
-import {
-  ArrowLeft,
-  ArrowUpRight,
-  Building,
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  Copy,
-  Layers,
-  RefreshCw,
-  Shield,
-} from "../icons";
+import { motion } from "motion/react";
+import { Building, Layers, RefreshCw, Shield } from "../icons";
 import { cn } from "../../lib/utils";
-import { halcyonToast } from "../../lib/halcyonToast";
-import {
-  deckSpring,
-  gentleEase,
-  instantTransition,
-  pillSpring,
-  snappySpring,
-} from "../../lib/motion";
+import { snappySpring } from "../../lib/motion";
 import { useVisualPrefs } from "../../lib/preferences";
 import {
   fetchNikkeCharacterDetail,
@@ -43,22 +25,38 @@ import { SegmentedControl } from "../SegmentedControl";
 import {
   AsciiHalftoneAccent,
   CORNER_DITHER_BR_MASK,
-  CORNER_DITHER_TR_MASK,
   DossierMetricValue,
   FAST_NUMBER_SPIN_TIMING,
-  InspectorPagerControls,
   PortraitFrame,
   ProfileDitherOverlay,
   ProfileTabPanel,
   ProfileTabs,
   RosterToolbar,
-  getInteractiveCardStyle,
   getNikkeManufacturerPalette,
   hashProfileDitherOffset,
   useTabDirection,
   type ProfileTabOption,
   type RosterFilterGroup,
 } from "./ProfilePrimitives";
+import {
+  BuildStudioTopBar,
+  DirectionalArtPlate,
+  DirectionalSheetPanel,
+  HairlineSummaryStrip,
+  ProfileHeroHeader,
+  ProfileMetaRail,
+  ProfileStudioViewSwitch,
+  RosterEmptyFilterStrip,
+  RosterPaginationBar,
+  RosterPortraitCardShell,
+  SPOTLIGHT_BOTTOM_SCRIM,
+  SpotlightActionFooter,
+  SpotlightSelectorButton,
+  StudioMetaDot,
+  toggleStringInList,
+  useCopyBuildSummary,
+  useStudioKeyboardNav,
+} from "./ProfileStudioShell";
 
 const NIKKE_MANUF_OPTIONS = [
   { id: "Elysion", label: "Elysion", accent: "var(--nikke-elysion)" },
@@ -428,8 +426,6 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
   // Live Squad Spotlight state
   const [spotlightCode, setSpotlightCode] = useState<number | null>(null);
   const [spotlightDir, setSpotlightDir] = useState<1 | -1>(1);
-  const [spotlightCopied, setSpotlightCopied] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
 
   // Full-Bleed NIKKE Build Studio state
   const [studioCode, setStudioCode] = useState<number | null>(null);
@@ -447,9 +443,6 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
   const deferredRosterSearch = useDeferredValue(rosterSearch);
   const [rosterPage, setRosterPage] = useState(0);
 
-  // Header right-side portrait backdrop fallback state
-  const [failedBannerUrl, setFailedBannerUrl] = useState<string | null>(null);
-
   // Lazy BlaBlaLink detail hydration cache
   const [detailCache, setDetailCache] = useState<
     Record<number, NikkeUnitDetailPatch>
@@ -464,25 +457,11 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
 
   const tabDir = useTabDirection(activeTab, NIKKE_TAB_ORDER);
 
-  useEffect(() => {
-    setFailedBannerUrl(null);
-  }, [profile.game_uid]);
-
   const headerBannerUrl = (
     profile.top_squad[0]?.portrait_url ||
     profile.pinned_squad?.[0]?.portrait_url ||
     ""
   ).trim();
-  const showHeaderBanner =
-    Boolean(headerBannerUrl) && failedBannerUrl !== headerBannerUrl;
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
 
   const loadUnitDetail = useCallback(async (code: number) => {
     setLoadingDetailCode(code);
@@ -595,7 +574,6 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
       const nextIdx = displayedSquad.findIndex((u) => u.name_code === nextCode);
       setSpotlightDir(nextIdx >= curIdx ? 1 : -1);
       setSpotlightCode(nextCode);
-      setSpotlightCopied(false);
     },
     [displayedSquad, spotlightUnit]
   );
@@ -608,37 +586,27 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
   );
 
   const toggleBurst = useCallback((id: string) => {
-    setSelectedBursts((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+    setSelectedBursts((prev) => toggleStringInList(prev, id));
     setRosterPage(0);
   }, []);
 
   const toggleManuf = useCallback((id: string) => {
-    setSelectedManufs((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+    setSelectedManufs((prev) => toggleStringInList(prev, id));
     setRosterPage(0);
   }, []);
 
   const toggleElement = useCallback((id: string) => {
-    setSelectedElements((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+    setSelectedElements((prev) => toggleStringInList(prev, id));
     setRosterPage(0);
   }, []);
 
   const toggleWeapon = useCallback((id: string) => {
-    setSelectedWeapons((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+    setSelectedWeapons((prev) => toggleStringInList(prev, id));
     setRosterPage(0);
   }, []);
 
   const toggleOlStatus = useCallback((id: string) => {
-    setSelectedOlStatuses((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+    setSelectedOlStatuses((prev) => toggleStringInList(prev, id));
     setRosterPage(0);
   }, []);
 
@@ -912,19 +880,7 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
     setActiveTab(returnTab);
   }, [returnTab]);
 
-  useEffect(() => {
-    if (studioCode === null) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (e.defaultPrevented || document.querySelector('[role="dialog"]')) {
-        return;
-      }
-      e.preventDefault();
-      closeStudio();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [studioCode, closeStudio]);
+  useStudioKeyboardNav(studioCode !== null, closeStudio);
 
   const studioUnit: NikkeUnit | null = useMemo(() => {
     if (studioCode === null) return null;
@@ -1280,29 +1236,10 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
   const isSpotlightLoading =
     spotlightUnit !== null && loadingDetailCode === spotlightUnit.name_code;
 
-  const handleCopySpotlightBuild = useCallback(async () => {
-    if (!spotlightBuildSummary) return;
-    try {
-      await navigator.clipboard.writeText(spotlightBuildSummary);
-      setSpotlightCopied(true);
-      halcyonToast.success("Build summary copied", {
-        category: "Profiles",
-        description: "Ready to paste into Discord or notes.",
-      });
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = window.setTimeout(
-        () => setSpotlightCopied(false),
-        1600
-      );
-    } catch {
-      halcyonToast.error("Could not copy build", {
-        category: "Profiles",
-        description: "Clipboard access was blocked by the system.",
-      });
-    }
-  }, [spotlightBuildSummary]);
+  const { copied: spotlightCopied, copy: handleCopySpotlightBuild } =
+    useCopyBuildSummary(spotlightBuildSummary, {
+      resetKey: `${squadView}:${spotlightUnit?.name_code ?? ""}`,
+    });
 
   /* ===========================
      FULL-BLEED NIKKE BUILD STUDIO
@@ -1340,30 +1277,14 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
 
     return (
       <section aria-label={`${studioUnit.name} build studio`} className="pt-0.5">
-        {/* Top Studio Header Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.07]">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 min-w-0">
-            <button
-              type="button"
-              onClick={closeStudio}
-              className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md px-2 -ml-2 text-[12px] font-medium text-[var(--text-muted)] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
-            >
-              <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />
-              <span>
-                {returnTab === "roster" ? "Back to Roster" : "Back to Summary"}
-              </span>
-            </button>
-
-            <span
-              aria-hidden="true"
-              className="h-4 w-px shrink-0 bg-white/[0.09]"
-            />
-
-            <h2 className="font-display text-[20px] font-semibold tracking-[-0.02em] leading-none text-[var(--text-primary)] truncate">
-              {studioUnit.name}
-            </h2>
-
-            <div className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px] text-[var(--text-muted)]">
+        <BuildStudioTopBar
+          backLabel={
+            returnTab === "roster" ? "Back to Roster" : "Back to Summary"
+          }
+          onBack={closeStudio}
+          title={studioUnit.name}
+          meta={
+            <div className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
               <span
                 className="font-medium"
                 style={{ color: studioPal.cssVar }}
@@ -1372,12 +1293,7 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
               </span>
               {studioUnit.burst && (
                 <>
-                  <span
-                    aria-hidden="true"
-                    className="text-[var(--text-subtle)]/65"
-                  >
-                    ·
-                  </span>
+                  <StudioMetaDot />
                   <span className="font-semibold text-[var(--nikke-accent)]">
                     Burst {studioUnit.burst}
                   </span>
@@ -1385,12 +1301,7 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
               )}
               {studioUnit.element && (
                 <>
-                  <span
-                    aria-hidden="true"
-                    className="text-[var(--text-subtle)]/65"
-                  >
-                    ·
-                  </span>
+                  <StudioMetaDot />
                   <span className="inline-flex items-center gap-1.5">
                     <span
                       aria-hidden="true"
@@ -1407,168 +1318,92 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
               )}
               {studioUnit.weapon_type && (
                 <>
-                  <span
-                    aria-hidden="true"
-                    className="text-[var(--text-subtle)]/65"
-                  >
-                    ·
-                  </span>
+                  <StudioMetaDot />
                   <span>{studioUnit.weapon_type}</span>
                 </>
               )}
               {studioUnit.class_name && (
                 <>
-                  <span
-                    aria-hidden="true"
-                    className="hidden xl:inline text-[var(--text-subtle)]/65"
-                  >
-                    ·
-                  </span>
+                  <StudioMetaDot className="hidden xl:inline" />
                   <span className="hidden xl:inline">
                     {studioUnit.class_name}
                   </span>
                 </>
               )}
-              <span
-                aria-hidden="true"
-                className="text-[var(--text-subtle)]/65"
-              >
-                ·
-              </span>
+              <StudioMetaDot />
               <span className="tabular-nums-ui font-medium text-[var(--text-secondary)]">
                 Lv. {studioUnit.level}
               </span>
               {studioUnit.rarity && (
                 <>
-                  <span
-                    aria-hidden="true"
-                    className="text-[var(--text-subtle)]/65"
-                  >
-                    ·
-                  </span>
+                  <StudioMetaDot />
                   <span>{studioUnit.rarity}</span>
                 </>
               )}
             </div>
-          </div>
-
-          <InspectorPagerControls
-            index={studioNavIndex >= 0 ? studioNavIndex : 0}
-            total={studioNavIndex >= 0 ? studioNavList.length : 1}
-            onPrev={handlePrevStudioUnit}
-            onNext={handleNextStudioUnit}
-            buildSummaryText={studioBuildSummary}
-          />
-        </div>
+          }
+          pagerIndex={studioNavIndex >= 0 ? studioNavIndex : 0}
+          pagerTotal={studioNavIndex >= 0 ? studioNavList.length : 1}
+          onPrev={handlePrevStudioUnit}
+          onNext={handleNextStudioUnit}
+          buildSummaryText={studioBuildSummary}
+        />
 
         {/* Full-Bleed NIKKE Editorial Build Canvas — Full-Height Portrait Stage (4) | Unified Combat, Skills & 2×2 Overload Sheet (8) */}
         <div className="mt-3.5 surface-card-lifted rounded-2xl border border-white/[0.07] overflow-hidden grid grid-cols-1 lg:grid-cols-12">
           {/* Left Portrait Stage — Full-Height Vertical Standing Art with Overlapped Directional Slide */}
-          <div
-            className="relative min-h-[280px] lg:min-h-[488px] lg:col-span-4 overflow-hidden bg-[var(--bg-notes-card)] transition-[background] duration-300"
+          <DirectionalArtPlate
+            artKey={studioUnit.name_code}
+            direction={studioDir}
+            className="min-h-[280px] lg:min-h-[488px] lg:col-span-4 bg-[var(--bg-notes-card)] transition-[background] duration-300"
             style={{
               background: `radial-gradient(circle at 46% 24%, color-mix(in srgb, ${studioPal.bright} 20%, transparent), var(--bg-notes-card) 78%)`,
             }}
-          >
-            <AnimatePresence initial={false} custom={studioDir}>
-              <motion.div
-                key={studioUnit.name_code}
-                custom={studioDir}
-                initial={
-                  enableAnimations
-                    ? { opacity: 0, x: studioDir * 30, scale: 1.03 }
-                    : false
-                }
-                animate={{ opacity: 1, x: 0, scale: 1 }}
-                exit={
-                  enableAnimations
-                    ? { opacity: 0, x: studioDir * -24, scale: 0.975 }
-                    : undefined
-                }
-                transition={enableAnimations ? deckSpring : instantTransition}
-                className="absolute inset-0 z-10"
-              >
-                <PortraitFrame
-                  src={studioUnit.portrait_url || studioUnit.avatar_url}
-                  fallbackSrc={studioUnit.avatar_url}
-                  alt={studioUnit.name}
-                  variant="bust"
-                  focalPosition={
-                    studioUnit.portrait_url ? "50% 12%" : "50% 50%"
-                  }
-                  scrim={false}
-                  accentColor={studioPal.bright}
-                  className="!absolute inset-0 h-full w-full !bg-transparent"
-                />
-              </motion.div>
-            </AnimatePresence>
-
-            {/* Soft right-edge dissolve into --bg-notes-card */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 z-20 hidden lg:block"
-              style={{
-                background:
-                  "linear-gradient(to right, transparent 62%, color-mix(in srgb, var(--bg-notes-card) 58%, transparent) 86%, var(--bg-notes-card) 100%)",
-              }}
-            />
-            {/* Soft bottom vignette */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-24"
-              style={{
-                background:
-                  "linear-gradient(to top, var(--bg-notes-card) 0%, color-mix(in srgb, var(--bg-notes-card) 72%, transparent) 48%, transparent 100%)",
-              }}
-            />
-            {/* Quiet translucent bottom-left manufacturer / outfit watermark */}
-            <div className="pointer-events-none absolute bottom-3 left-4 right-4 z-30 flex flex-col gap-0.5 select-none">
-              <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]/90">
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 rounded-full shrink-0"
-                  style={{ backgroundColor: studioPal.bright }}
-                />
-                <span className="truncate">
-                  {studioUnit.manufacturer}
-                  {studioUnit.class_name ? ` · ${studioUnit.class_name}` : ""}
-                </span>
-              </div>
-              {studioUnit.equipped_costume && (
-                <div className="text-[10.5px] leading-snug text-[var(--text-muted)]/85 truncate">
-                  {studioUnit.equipped_costume}
+            rightScrim="linear-gradient(to right, transparent 62%, color-mix(in srgb, var(--bg-notes-card) 58%, transparent) 86%, var(--bg-notes-card) 100%)"
+            bottomScrim="linear-gradient(to top, var(--bg-notes-card) 0%, color-mix(in srgb, var(--bg-notes-card) 72%, transparent) 48%, transparent 100%)"
+            bottomScrimClassName="h-24"
+            overlay={
+              <div className="pointer-events-none absolute bottom-3 left-4 right-4 z-30 flex flex-col gap-0.5 select-none">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]/90">
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: studioPal.bright }}
+                  />
+                  <span className="truncate">
+                    {studioUnit.manufacturer}
+                    {studioUnit.class_name ? ` · ${studioUnit.class_name}` : ""}
+                  </span>
                 </div>
-              )}
-            </div>
-          </div>
+                {studioUnit.equipped_costume && (
+                  <div className="text-[10.5px] leading-snug text-[var(--text-muted)]/85 truncate">
+                    {studioUnit.equipped_costume}
+                  </div>
+                )}
+              </div>
+            }
+          >
+            <PortraitFrame
+              src={studioUnit.portrait_url || studioUnit.avatar_url}
+              fallbackSrc={studioUnit.avatar_url}
+              alt={studioUnit.name}
+              variant="bust"
+              focalPosition={studioUnit.portrait_url ? "50% 12%" : "50% 50%"}
+              scrim={false}
+              accentColor={studioPal.bright}
+              className="!absolute inset-0 h-full w-full !bg-transparent"
+            />
+          </DirectionalArtPlate>
 
           {/* Right Telemetry & Overload Sheet — Clean Hairline Divisions, Zero Dead Space */}
-          <motion.div
-            key={`nikke-studio-sheet-${studioUnit.name_code}`}
-            initial={
-              enableAnimations ? { opacity: 0, x: studioDir * 14 } : false
-            }
-            animate={{ opacity: 1, x: 0 }}
-            transition={
-              enableAnimations
-                ? { duration: 0.22, ease: gentleEase }
-                : instantTransition
-            }
-            className={cn(
-              "lg:col-span-8 relative z-10 flex flex-col divide-y divide-white/[0.06] overflow-hidden",
-              showDitherTextures && "surface-dot-grid"
-            )}
+          <DirectionalSheetPanel
+            sheetKey={`nikke-studio-sheet-${studioUnit.name_code}`}
+            direction={studioDir}
+            duration={0.22}
+            ditherSeed={`nikke-studio:${studioUnit.name_code}`}
+            ditherClassName="right-0 top-0 h-24 w-48 max-w-[42%] opacity-[0.20]"
+            className="lg:col-span-8 z-10 flex flex-col divide-y divide-white/[0.06]"
           >
-              <ProfileDitherOverlay
-                className="right-0 top-0 h-24 w-48 max-w-[42%] opacity-[0.20]"
-                style={{
-                  maskImage: CORNER_DITHER_TR_MASK,
-                  WebkitMaskImage: CORNER_DITHER_TR_MASK,
-                  backgroundPosition: hashProfileDitherOffset(
-                    `nikke-studio:${studioUnit.name_code}`
-                  ),
-                }}
-              />
 
               {isLoading && (
                 <div className="relative z-10 flex items-center gap-2 bg-black/20 px-5 py-2 text-[11.5px] text-[var(--text-muted)]">
@@ -2149,7 +1984,7 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
               </div>
             )}
               </div>
-          </motion.div>
+          </DirectionalSheetPanel>
         </div>
       </section>
     );
@@ -2158,210 +1993,60 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
   return (
     <div className="mt-2 space-y-4">
       {/* 1. Compact Single-Row Framed Ark Commander Namecard Header */}
-      <header className="surface-card-lifted relative overflow-hidden rounded-2xl border border-white/[0.07] px-5 py-3.5">
-        {/* Soft left atmospheric tint + whisper dither grain */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0"
-          style={{
-            background:
-              "radial-gradient(380px 140px at 14% 50%, color-mix(in srgb, var(--nikke-accent) 12%, transparent), transparent 74%)",
-          }}
-        />
-        <ProfileDitherOverlay
-          className="inset-y-0 left-0 w-44 opacity-[0.22]"
-          style={{
-            maskImage:
-              "linear-gradient(to right, black 0%, rgba(0,0,0,0.45) 48%, transparent 100%)",
-            WebkitMaskImage:
-              "linear-gradient(to right, black 0%, rgba(0,0,0,0.45) 48%, transparent 100%)",
-            backgroundPosition: hashProfileDitherOffset(
-              `nikke-hdr:${profile.game_uid || profile.nickname}`
-            ),
-          }}
-        />
-        {/* Right-side faded squad lead portrait backdrop (-inset-y-px -right-px eliminates 1px DPI slivers) */}
-        {showHeaderBanner ? (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -inset-y-px -right-px w-[52%] overflow-hidden"
-            style={{
-              maskImage:
-                "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.14) 18%, rgba(0,0,0,0.62) 48%, rgba(0,0,0,0.9) 78%, black 100%)",
-              WebkitMaskImage:
-                "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.14) 18%, rgba(0,0,0,0.62) 48%, rgba(0,0,0,0.9) 78%, black 100%)",
-            }}
-          >
-            <img
-              src={headerBannerUrl}
-              alt=""
-              loading="lazy"
-              decoding="async"
-              referrerPolicy="no-referrer"
-              onError={() => setFailedBannerUrl(headerBannerUrl)}
-              className="h-full w-full object-cover object-[50%_18%] opacity-[0.38]"
-            />
-            <div
-              className="absolute inset-0"
-              style={{
-                background:
-                  "linear-gradient(to left, rgba(16,15,20,0.88) 0%, rgba(16,15,20,0.68) 48%, rgba(16,15,20,0.28) 78%, transparent 100%)",
-              }}
-            />
-          </div>
-        ) : (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -inset-y-px -right-px w-[58%] overflow-hidden"
-            style={{
-              background:
-                "radial-gradient(420px 160px at 92% 42%, color-mix(in srgb, var(--nikke-pilgrim) 11%, transparent), transparent 74%), linear-gradient(to left, color-mix(in srgb, var(--nikke-accent) 7%, transparent) 0%, transparent 64%)",
-            }}
-          >
-            <ProfileDitherOverlay
-              className="right-0 top-0 h-full w-56 opacity-[0.22]"
-              style={{
-                maskImage: CORNER_DITHER_TR_MASK,
-                WebkitMaskImage: CORNER_DITHER_TR_MASK,
-                backgroundPosition: hashProfileDitherOffset(
-                  `nikke-hdr-r:${profile.game_uid || profile.nickname}`
-                ),
-              }}
-            />
-          </div>
-        )}
-
-        <div className="relative z-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-          {/* Left Commander Identity */}
-          <div className="flex items-center gap-3.5 min-w-0 flex-1">
-            <PortraitFrame
-              src={profile.avatar_url || profile.top_squad[0]?.avatar_url}
-              fallbackSrc={profile.top_squad[0]?.avatar_url}
-              alt={profile.nickname}
-              fallbackText={profile.nickname || "NK"}
-              variant="avatar"
-              shape="rounded"
-              isCroppedFace
-              focalPosition="50% 20%"
-              accentColor="var(--nikke-accent)"
-              className="h-[52px] w-[52px] shrink-0 rounded-xl border border-white/[0.12] bg-[#161519]"
-            />
-
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-                <h1 className="font-display text-[24px] font-semibold tracking-[-0.02em] leading-tight text-[var(--text-primary)] truncate">
-                  {profile.nickname}
-                </h1>
-              </div>
-
-              {/* Clean inline dot-separated metadata rail */}
-              <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px] text-[var(--text-muted)] [text-shadow:0_1px_6px_rgba(12,11,14,0.85)]">
-                <span className="tabular-nums-ui font-medium text-[var(--nikke-accent)] whitespace-nowrap">
-                  Commander Lv. {profile.commander_level}
+      <ProfileHeroHeader
+        accentColor="var(--nikke-accent)"
+        ditherSeed={`nikke-hdr:${profile.game_uid || profile.nickname}`}
+        bannerUrl={headerBannerUrl}
+        bannerResetKey={profile.game_uid}
+        bannerWidthClass="w-[52%]"
+        bannerObjectPosition="50% 18%"
+        bannerOpacityClass="opacity-[0.38]"
+        bannerMask="linear-gradient(to right, transparent 0%, rgba(0,0,0,0.14) 18%, rgba(0,0,0,0.62) 48%, rgba(0,0,0,0.9) 78%, black 100%)"
+        fallbackRightBackground="radial-gradient(420px 160px at 92% 42%, color-mix(in srgb, var(--nikke-pilgrim) 11%, transparent), transparent 74%), linear-gradient(to left, color-mix(in srgb, var(--nikke-accent) 7%, transparent) 0%, transparent 64%)"
+        fallbackRightDitherSeed={`nikke-hdr-r:${profile.game_uid || profile.nickname}`}
+        avatar={{
+          src: profile.avatar_url || profile.top_squad[0]?.avatar_url,
+          fallbackSrc: profile.top_squad[0]?.avatar_url,
+          alt: profile.nickname,
+          fallbackText: profile.nickname || "NK",
+          focalPosition: "50% 20%",
+          accentColor: "var(--nikke-accent)",
+        }}
+        title={profile.nickname}
+        metaRail={
+          <ProfileMetaRail
+            items={[
+              <span className="tabular-nums-ui font-medium text-[var(--nikke-accent)]">
+                Commander Lv. {profile.commander_level}
+              </span>,
+              profile.union_name ? (
+                <span className="tabular-nums-ui text-[var(--text-secondary)]">
+                  {profile.union_name}
+                  {profile.union_level ? ` Lv. ${profile.union_level}` : ""}
                 </span>
-                {profile.union_name && (
-                  <span className="whitespace-nowrap inline-flex items-center gap-1.5">
-                    <span
-                      aria-hidden="true"
-                      className="text-[var(--text-subtle)]/65"
-                    >
-                      ·
-                    </span>
-                    <span className="tabular-nums-ui text-[var(--text-secondary)]">
-                      {profile.union_name}
-                      {profile.union_level ? ` Lv. ${profile.union_level}` : ""}
-                    </span>
-                  </span>
-                )}
-                {profile.server_name && (
-                  <span className="whitespace-nowrap inline-flex items-center gap-1.5">
-                    <span
-                      aria-hidden="true"
-                      className="text-[var(--text-subtle)]/65"
-                    >
-                      ·
-                    </span>
-                    <span>{profile.server_name}</span>
-                  </span>
-                )}
-                {profile.game_uid && (
-                  <span className="whitespace-nowrap inline-flex items-center gap-1.5">
-                    <span
-                      aria-hidden="true"
-                      className="text-[var(--text-subtle)]/65"
-                    >
-                      ·
-                    </span>
-                    <MaskedUid
-                      uid={profile.game_uid}
-                      prefix="UID"
-                      copyLabel="NIKKE UID"
-                    />
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Right Borderless Inline 4-Metric Readout */}
-          {headerMetrics.length > 0 && (
-            <div className="flex items-center divide-x divide-white/[0.1] shrink-0 [text-shadow:0_1px_8px_rgba(12,11,14,0.9)]">
-              {headerMetrics.map((m) => (
-                <div
-                  key={m.label}
-                  className="px-3 first:pl-0 last:pr-0 text-left"
-                >
-                  <div className="text-[10.5px] font-medium leading-none text-[var(--text-secondary)]/85 whitespace-nowrap">
-                    {m.label}
-                  </div>
-                  <div
-                    className="mt-1 font-display tabular-nums-ui text-[17px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)] whitespace-nowrap"
-                    style={m.accent ? { color: m.accent } : undefined}
-                  >
-                    <DossierMetricValue value={m.value} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </header>
+              ) : null,
+              profile.server_name ? <span>{profile.server_name}</span> : null,
+              profile.game_uid ? (
+                <MaskedUid
+                  uid={profile.game_uid}
+                  prefix="UID"
+                  copyLabel="NIKKE UID"
+                />
+              ) : null,
+            ]}
+          />
+        }
+        metrics={headerMetrics}
+      />
 
       {/* Full-Bleed NIKKE Build Studio OR Tabbed Profile Body */}
-      <AnimatePresence mode="wait" initial={false}>
-        {studioUnit ? (
-          <motion.div
-            key="nikke-build-studio"
-            initial={
-              enableAnimations ? { opacity: 0, y: 10, scale: 0.99 } : false
-            }
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={
-              enableAnimations
-                ? { opacity: 0, y: -6, scale: 0.992 }
-                : undefined
-            }
-            transition={
-              enableAnimations
-                ? { duration: 0.22, ease: gentleEase }
-                : instantTransition
-            }
-          >
-            {renderUnitBuildStudio()}
-          </motion.div>
-        ) : (
-          <motion.div
-            key="nikke-tabbed-body"
-            initial={enableAnimations ? { opacity: 0, y: 6 } : false}
-            animate={{ opacity: 1, y: 0 }}
-            exit={enableAnimations ? { opacity: 0, y: -6 } : undefined}
-            transition={
-              enableAnimations
-                ? { duration: 0.18, ease: gentleEase }
-                : instantTransition
-            }
-            className="space-y-4"
-          >
+      <ProfileStudioViewSwitch
+        studioActive={Boolean(studioUnit)}
+        studioKey="nikke-build-studio"
+        bodyKey="nikke-tabbed-body"
+        studioContent={renderUnitBuildStudio()}
+        bodyContent={
+          <>
             {/* Gliding Underline Sub-Navigation */}
             {profile.roster.length > 0 && (
               <ProfileTabs
@@ -2419,7 +2104,6 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
                                 setSquadView(next);
                                 setSpotlightDir(next === "top" ? 1 : -1);
                                 setSpotlightCode(null);
-                                setSpotlightCopied(false);
                               }}
                             />
                           )}
@@ -2444,114 +2128,44 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
                       >
                         <div className="flex flex-col md:flex-row min-h-[286px]">
                           {/* Left Portrait Stage — Portrait-Proportioned, Overlapped Simultaneous Directional Slide */}
-                          <div className="relative min-h-[244px] md:min-h-[294px] md:w-[228px] lg:w-[244px] shrink-0 overflow-hidden bg-[#131215]">
-                            <AnimatePresence
-                              initial={false}
-                              custom={spotlightDir}
-                            >
-                              <motion.div
-                                key={spotlightUnit.name_code}
-                                custom={spotlightDir}
-                                initial={
-                                  enableAnimations
-                                    ? {
-                                        opacity: 0,
-                                        x: spotlightDir * 30,
-                                        scale: 1.035,
-                                      }
-                                    : false
-                                }
-                                animate={{ opacity: 1, x: 0, scale: 1 }}
-                                exit={
-                                  enableAnimations
-                                    ? {
-                                        opacity: 0,
-                                        x: spotlightDir * -24,
-                                        scale: 0.975,
-                                      }
-                                    : undefined
-                                }
-                                transition={
-                                  enableAnimations
-                                    ? deckSpring
-                                    : instantTransition
-                                }
-                                className="absolute inset-0 z-10"
-                              >
-                                <PortraitFrame
-                                  src={
-                                    spotlightUnit.portrait_url ||
-                                    spotlightUnit.avatar_url
-                                  }
-                                  fallbackSrc={spotlightUnit.avatar_url}
-                                  alt={spotlightUnit.name}
-                                  variant="bust"
-                                  focalPosition={
-                                    spotlightUnit.portrait_url
-                                      ? "50% 14%"
-                                      : "50% 50%"
-                                  }
-                                  scrim={false}
-                                  accentColor={spotlightPal.bright}
-                                  className="!absolute inset-0 h-full w-full !bg-transparent"
-                                />
-                              </motion.div>
-                            </AnimatePresence>
-
-                            {/* Smooth right-edge gradient dissolve into --bg-surface */}
-                            <div
-                              aria-hidden="true"
-                              className="pointer-events-none absolute inset-0 z-20 hidden md:block"
-                              style={{
-                                background:
-                                  "linear-gradient(to right, transparent 58%, color-mix(in srgb, var(--bg-surface) 54%, transparent) 84%, var(--bg-surface) 99%)",
-                              }}
+                          <DirectionalArtPlate
+                            artKey={spotlightUnit.name_code}
+                            direction={spotlightDir}
+                            className="min-h-[244px] md:min-h-[294px] md:w-[228px] lg:w-[244px] shrink-0 bg-[#131215]"
+                            rightScrimBreakpoint="md"
+                            rightScrim="linear-gradient(to right, transparent 58%, color-mix(in srgb, var(--bg-surface) 54%, transparent) 84%, var(--bg-surface) 99%)"
+                            bottomScrim={SPOTLIGHT_BOTTOM_SCRIM}
+                            bottomScrimClassName="h-16"
+                          >
+                            <PortraitFrame
+                              src={
+                                spotlightUnit.portrait_url ||
+                                spotlightUnit.avatar_url
+                              }
+                              fallbackSrc={spotlightUnit.avatar_url}
+                              alt={spotlightUnit.name}
+                              variant="bust"
+                              focalPosition={
+                                spotlightUnit.portrait_url
+                                  ? "50% 14%"
+                                  : "50% 50%"
+                              }
+                              scrim={false}
+                              accentColor={spotlightPal.bright}
+                              className="!absolute inset-0 h-full w-full !bg-transparent"
                             />
-                            {/* Soft bottom fade */}
-                            <div
-                              aria-hidden="true"
-                              className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-16"
-                              style={{
-                                background:
-                                  "linear-gradient(to top, var(--bg-surface) 0%, color-mix(in srgb, var(--bg-surface) 58%, transparent) 46%, transparent 100%)",
-                              }}
-                            />
-                          </div>
+                          </DirectionalArtPlate>
 
                           {/* Right Spotlight Build Sheet */}
-                          <motion.div
-                            key={`nikke-spotlight-sheet-${spotlightUnit.name_code}`}
-                            initial={
-                              enableAnimations
-                                ? { opacity: 0, x: spotlightDir * 14 }
-                                : false
-                            }
-                            animate={{ opacity: 1, x: 0 }}
-                            transition={
-                              enableAnimations
-                                ? { duration: 0.21, ease: gentleEase }
-                                : instantTransition
-                            }
-                            className={cn(
-                              "flex-1 min-w-0 relative z-20 px-6 py-4.5 flex flex-col justify-between gap-3.5 overflow-hidden",
-                              showDitherTextures && "surface-dot-grid"
-                            )}
+                          <DirectionalSheetPanel
+                            sheetKey={`nikke-spotlight-sheet-${spotlightUnit.name_code}`}
+                            direction={spotlightDir}
+                            ditherSeed={`nikke-spot:${spotlightUnit.name_code}`}
+                            ditherClassName="right-0 top-0 h-28 w-52 max-w-[46%] opacity-[0.22]"
+                            asciiVariant="corner"
+                            asciiClassName="absolute right-6 bottom-[54px] hidden sm:block text-right opacity-85"
+                            className="flex-1 min-w-0 z-20 px-6 py-4.5 flex flex-col justify-between gap-3.5"
                           >
-                            {/* Subtle Halcyon dither bloom + whisper ASCII halftone strictly in open negative space */}
-                            <ProfileDitherOverlay
-                              className="right-0 top-0 h-28 w-52 max-w-[46%] opacity-[0.22]"
-                              style={{
-                                maskImage: CORNER_DITHER_TR_MASK,
-                                WebkitMaskImage: CORNER_DITHER_TR_MASK,
-                                backgroundPosition: hashProfileDitherOffset(
-                                  `nikke-spot:${spotlightUnit.name_code}`
-                                ),
-                              }}
-                            />
-                            <AsciiHalftoneAccent
-                              variant="corner"
-                              className="absolute right-6 bottom-[54px] hidden sm:block text-right opacity-85"
-                            />
 
                             {/* Identity Header */}
                             <div className="relative z-10 space-y-1">
@@ -2936,46 +2550,16 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
                             </div>
 
                             {/* Action Footer */}
-                            <div className="relative z-10 border-t border-white/[0.06] pt-2.5 flex flex-wrap items-center justify-between gap-2">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openStudio(spotlightUnit, "overview")
-                                }
-                                className="btn-tactile btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)]"
-                              >
-                                <span>Inspect full build</span>
-                                <ArrowUpRight
-                                  aria-hidden="true"
-                                  className="h-3.5 w-3.5"
-                                />
-                              </button>
-
-                              {spotlightBuildSummary && (
-                                <button
-                                  type="button"
-                                  onClick={handleCopySpotlightBuild}
-                                  title="Copy concise build summary to clipboard"
-                                  className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--text-muted)] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
-                                >
-                                  {spotlightCopied ? (
-                                    <Check
-                                      aria-hidden="true"
-                                      className="h-3.5 w-3.5 text-[var(--tone-success)]"
-                                    />
-                                  ) : (
-                                    <Copy
-                                      aria-hidden="true"
-                                      className="h-3.5 w-3.5"
-                                    />
-                                  )}
-                                  <span>
-                                    {spotlightCopied ? "Copied" : "Copy build"}
-                                  </span>
-                                </button>
-                              )}
-                            </div>
-                          </motion.div>
+                            <SpotlightActionFooter
+                              onInspect={() =>
+                                openStudio(spotlightUnit, "overview")
+                              }
+                              copySummary={spotlightBuildSummary}
+                              copied={spotlightCopied}
+                              onCopy={handleCopySpotlightBuild}
+                              className="pt-2.5"
+                            />
+                          </DirectionalSheetPanel>
                         </div>
                       </div>
 
@@ -3001,57 +2585,19 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
                               u.detail_loaded || u.equipments.length > 0;
 
                             return (
-                              <motion.button
+                              <SpotlightSelectorButton
                                 key={u.name_code}
-                                type="button"
-                                role="option"
-                                aria-selected={isActive}
-                                whileHover={
-                                  enableAnimations ? { y: -1.5 } : undefined
-                                }
-                                whileTap={
-                                  enableAnimations
-                                    ? { scale: 0.985 }
-                                    : undefined
-                                }
-                                transition={snappySpring}
+                                active={isActive}
+                                accentColor={pal.cssVar}
+                                layoutId="nikke-spotlight-active-frame"
                                 title={`${u.name} · ${u.manufacturer} · Burst ${
                                   u.burst
                                 } · ${u.combat.toLocaleString()} CP${
                                   hasEquipData ? ` · OL ${olCount}/4` : ""
                                 }`}
                                 onClick={() => selectSpotlight(u.name_code)}
-                                style={
-                                  isActive
-                                    ? {
-                                        backgroundColor: `color-mix(in srgb, ${pal.cssVar} 11%, var(--bg-elevated))`,
-                                      }
-                                    : undefined
-                                }
-                                className={cn(
-                                  "group relative flex items-center gap-2 rounded-xl border px-2 py-2 text-left transition-[background-color,border-color,color] duration-200",
-                                  isActive
-                                    ? "z-20 border-transparent text-[var(--text-primary)]"
-                                    : "z-0 border-white/[0.06] bg-[var(--bg-surface)]/80 text-[var(--text-secondary)] hover:border-white/[0.14] hover:bg-[var(--bg-elevated)]"
-                                )}
+                                className="flex items-center gap-2 px-2 py-2 text-left"
                               >
-                                {isActive && (
-                                  <motion.span
-                                    layoutId="nikke-spotlight-active-frame"
-                                    aria-hidden="true"
-                                    transition={
-                                      enableAnimations
-                                        ? pillSpring
-                                        : instantTransition
-                                    }
-                                    style={{
-                                      backgroundColor: "transparent",
-                                      boxShadow: `inset 0 0 0 1.5px color-mix(in srgb, ${pal.cssVar} 76%, transparent), 0 0 16px -4px color-mix(in srgb, ${pal.cssVar} 34%, transparent)`,
-                                    }}
-                                    className="pointer-events-none absolute inset-0 z-20 rounded-xl"
-                                  />
-                                )}
-
                                 <div className="relative z-10 h-9 w-9 shrink-0 overflow-hidden rounded-lg">
                                   <PortraitFrame
                                     src={u.avatar_url || u.portrait_url}
@@ -3073,12 +2619,7 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
                                     <span className="font-medium text-[var(--text-subtle)]">
                                       {slotNum}
                                     </span>
-                                    <span
-                                      aria-hidden="true"
-                                      className="text-[var(--text-subtle)]/50"
-                                    >
-                                      ·
-                                    </span>
+                                    <StudioMetaDot className="text-[var(--text-subtle)]/50" />
                                     {u.burst && (
                                       <>
                                         <span
@@ -3087,12 +2628,7 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
                                         >
                                           B{u.burst}
                                         </span>
-                                        <span
-                                          aria-hidden="true"
-                                          className="text-[var(--text-subtle)]/50"
-                                        >
-                                          ·
-                                        </span>
+                                        <StudioMetaDot className="text-[var(--text-subtle)]/50" />
                                       </>
                                     )}
                                     <span className="text-[var(--text-muted)]">
@@ -3100,7 +2636,7 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
                                     </span>
                                   </div>
                                 </div>
-                              </motion.button>
+                              </SpotlightSelectorButton>
                             );
                           })}
                         </div>
@@ -3113,60 +2649,19 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
                   )}
 
                   {/* BAND 2 — De-Boxed Campaign & Commander Progression Hairline Strip */}
-                  {campaignProgressionCells.length > 0 && (
-                    <section
-                      aria-label="Campaign and progression summary"
-                      className="surface-card relative rounded-2xl border border-white/[0.06] overflow-hidden"
-                    >
-                      <ProfileDitherOverlay
-                        className="right-0 bottom-0 h-16 w-40 opacity-[0.18]"
-                        style={{
-                          maskImage: CORNER_DITHER_BR_MASK,
-                          WebkitMaskImage: CORNER_DITHER_BR_MASK,
-                          backgroundPosition: hashProfileDitherOffset(
-                            `nikke-prog:${profile.game_uid || profile.nickname}`
-                          ),
-                        }}
-                      />
-                      <div
-                        className={cn(
-                          "relative z-10 grid grid-cols-2 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.06]",
-                          campaignProgressionCells.length >= 6
-                            ? "lg:grid-cols-6"
-                            : campaignProgressionCells.length === 5
-                            ? "lg:grid-cols-5"
-                            : "lg:grid-cols-4"
-                        )}
-                      >
-                        {campaignProgressionCells.map((cell) => (
-                          <div
-                            key={cell.label}
-                            title={cell.title}
-                            className="px-4 py-3 min-w-0"
-                          >
-                            <div className="text-[11px] font-medium text-[var(--text-subtle)] truncate">
-                              {cell.label}
-                            </div>
-                            <div
-                              className="mt-1 font-display tabular-nums-ui text-[17px] font-semibold leading-tight tracking-[-0.015em] text-[var(--text-primary)] truncate"
-                              style={
-                                cell.accent
-                                  ? { color: cell.accent }
-                                  : undefined
-                              }
-                            >
-                              <DossierMetricValue value={cell.value} />
-                            </div>
-                            {cell.sub && (
-                              <div className="mt-0.5 tabular-nums-ui text-[10.5px] leading-snug text-[var(--text-muted)] truncate">
-                                {cell.sub}
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </section>
-                  )}
+                  <HairlineSummaryStrip
+                    ariaLabel="Campaign and progression summary"
+                    ditherSeed={`nikke-prog:${profile.game_uid || profile.nickname}`}
+                    cells={campaignProgressionCells}
+                    gridClassName={cn(
+                      "grid-cols-2 sm:grid-cols-3",
+                      campaignProgressionCells.length >= 6
+                        ? "lg:grid-cols-6"
+                        : campaignProgressionCells.length === 5
+                        ? "lg:grid-cols-5"
+                        : "lg:grid-cols-4"
+                    )}
+                  />
 
                   {/* BAND 3 — Ark Progression: Towers, Simulation Room Overclock, Outpost & Recycling Room */}
                   {hasProgressionSection && (
@@ -3571,187 +3066,112 @@ export function NikkeProfileView({ profile }: { profile: NikkeProfile }) {
                           const hasProgression =
                             u.core_level > 0 || u.limit_break > 0;
                           return (
-                            <button
+                            <RosterPortraitCardShell
                               key={u.name_code}
-                              type="button"
+                              accentCssVar={pal.cssVar}
+                              accentBright={pal.bright}
                               title={`${u.name} · ${u.manufacturer} · CP ${u.combat.toLocaleString()}${
                                 olCount > 0 ? ` · OL ${olCount}/4` : ""
                               }`}
                               onClick={() => openStudio(u, "roster")}
-                              style={getInteractiveCardStyle(pal.cssVar, false)}
-                              className="surface-card btn-press group relative flex flex-col overflow-hidden rounded-xl border-white/[0.06] text-left"
-                            >
-                              <div
-                                className="relative aspect-[3/3.5] w-full overflow-hidden bg-[#131215]"
-                                style={{
-                                  background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${pal.bright} 20%, transparent), #131215 76%)`,
-                                }}
-                              >
-                                <PortraitFrame
-                                  src={u.portrait_url || u.avatar_url}
-                                  fallbackSrc={u.avatar_url}
-                                  alt={u.name}
-                                  variant="bust"
-                                  focalPosition={
-                                    u.portrait_url ? "50% 6%" : "50% 50%"
-                                  }
-                                  scrim={false}
-                                  accentColor={pal.bright}
-                                  hoverScale
-                                  className="relative z-10 h-full w-full !bg-transparent"
-                                />
-                                <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1">
-                                  {u.burst ? (
-                                    <span className="tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none tracking-wide text-[#ece7df] ring-1 ring-white/12">
-                                      B{u.burst}
+                              src={u.portrait_url || u.avatar_url}
+                              fallbackSrc={u.avatar_url}
+                              alt={u.name}
+                              focalPosition={
+                                u.portrait_url ? "50% 6%" : "50% 50%"
+                              }
+                              topLeftBadge={
+                                u.burst ? (
+                                  <span className="tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none tracking-wide text-[#ece7df] ring-1 ring-white/12">
+                                    B{u.burst}
+                                  </span>
+                                ) : undefined
+                              }
+                              topRightBadge={
+                                <span className="tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#ece7df] ring-1 ring-white/10">
+                                  Lv. {u.level}
+                                </span>
+                              }
+                              footer={
+                                <>
+                                  <div className="flex items-center justify-between gap-1.5 min-w-0">
+                                    <span
+                                      title={u.name}
+                                      className="text-[12px] font-semibold text-[var(--text-primary)] truncate"
+                                    >
+                                      {u.name}
                                     </span>
-                                  ) : (
-                                    <span />
-                                  )}
-                                  <span className="tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#ece7df] ring-1 ring-white/10">
-                                    Lv. {u.level}
-                                  </span>
-                                </div>
-                              </div>
-
-                              <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2.5 py-2 space-y-1">
-                                <div className="flex items-center justify-between gap-1.5 min-w-0">
-                                  <span
-                                    title={u.name}
-                                    className="text-[12px] font-semibold text-[var(--text-primary)] truncate"
-                                  >
-                                    {u.name}
-                                  </span>
-                                  {(coreBadge || olCount > 0) && (
-                                    <span className="tabular-nums-ui shrink-0 inline-flex items-center gap-1 text-[10.5px] font-bold leading-none">
-                                      {olCount > 0 && (
-                                        <span
-                                          className={
-                                            olCount >= 4
-                                              ? "text-[#efd28d]"
-                                              : "text-[var(--nikke-accent)]"
-                                          }
-                                        >
-                                          OL{olCount}
-                                        </span>
-                                      )}
-                                      {olCount > 0 && coreBadge && (
-                                        <span
-                                          aria-hidden="true"
-                                          className="text-[var(--text-subtle)]/70 font-normal"
-                                        >
-                                          ·
-                                        </span>
-                                      )}
-                                      {coreBadge && (
-                                        <span
-                                          className={cn(
-                                            !hasProgression &&
-                                              "text-[var(--text-muted)]"
-                                          )}
-                                          style={
-                                            hasProgression
-                                              ? { color: pal.cssVar }
-                                              : undefined
-                                          }
-                                        >
-                                          {coreBadge}
-                                        </span>
-                                      )}
+                                    {(coreBadge || olCount > 0) && (
+                                      <span className="tabular-nums-ui shrink-0 inline-flex items-center gap-1 text-[10.5px] font-bold leading-none">
+                                        {olCount > 0 && (
+                                          <span
+                                            className={
+                                              olCount >= 4
+                                                ? "text-[#efd28d]"
+                                                : "text-[var(--nikke-accent)]"
+                                            }
+                                          >
+                                            OL{olCount}
+                                          </span>
+                                        )}
+                                        {olCount > 0 && coreBadge && (
+                                          <StudioMetaDot className="text-[var(--text-subtle)]/70 font-normal" />
+                                        )}
+                                        {coreBadge && (
+                                          <span
+                                            className={cn(
+                                              !hasProgression &&
+                                                "text-[var(--text-muted)]"
+                                            )}
+                                            style={
+                                              hasProgression
+                                                ? { color: pal.cssVar }
+                                                : undefined
+                                            }
+                                          >
+                                            {coreBadge}
+                                          </span>
+                                        )}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="tabular-nums-ui flex items-center justify-between gap-1.5 text-[10.5px] min-w-0">
+                                    <span
+                                      style={{ color: pal.cssVar }}
+                                      className="truncate"
+                                    >
+                                      {u.manufacturer}
                                     </span>
-                                  )}
-                                </div>
-                                <div className="tabular-nums-ui flex items-center justify-between gap-1.5 text-[10.5px] min-w-0">
-                                  <span
-                                    style={{ color: pal.cssVar }}
-                                    className="truncate"
-                                  >
-                                    {u.manufacturer}
-                                  </span>
-                                  <span className="shrink-0 text-[var(--text-secondary)]">
-                                    {u.combat.toLocaleString()}
-                                  </span>
-                                </div>
-                              </div>
-                            </button>
+                                    <span className="shrink-0 text-[var(--text-secondary)]">
+                                      {u.combat.toLocaleString()}
+                                    </span>
+                                  </div>
+                                </>
+                              }
+                            />
                           );
                         })}
                       </div>
 
-                      {rosterPageCount > 1 && (
-                        <div className="flex items-center justify-between pt-1 text-[11.5px] text-[var(--text-muted)]">
-                          <span className="tabular-nums-ui">
-                            Showing {safeRosterPage * ROSTER_PAGE_SIZE + 1}–
-                            {Math.min(
-                              (safeRosterPage + 1) * ROSTER_PAGE_SIZE,
-                              filteredRoster.length
-                            )}{" "}
-                            of {filteredRoster.length}
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <motion.button
-                              type="button"
-                              whileTap={
-                                enableAnimations ? { scale: 0.97 } : undefined
-                              }
-                              transition={snappySpring}
-                              disabled={safeRosterPage === 0}
-                              onClick={() =>
-                                setRosterPage((p) => Math.max(0, p - 1))
-                              }
-                              className="inline-flex h-7 items-center gap-1 rounded-md border border-white/[0.06] bg-[var(--bg-surface)] px-2 text-[11px] transition-colors disabled:opacity-40 hover:border-white/[0.12] hover:text-[var(--text-primary)]"
-                            >
-                              <ChevronLeft
-                                aria-hidden="true"
-                                className="h-3.5 w-3.5"
-                              />
-                              <span>Prev</span>
-                            </motion.button>
-                            <span className="tabular-nums-ui px-1.5 text-[11px]">
-                              {safeRosterPage + 1} / {rosterPageCount}
-                            </span>
-                            <motion.button
-                              type="button"
-                              whileTap={
-                                enableAnimations ? { scale: 0.97 } : undefined
-                              }
-                              transition={snappySpring}
-                              disabled={safeRosterPage >= rosterPageCount - 1}
-                              onClick={() =>
-                                setRosterPage((p) =>
-                                  Math.min(rosterPageCount - 1, p + 1)
-                                )
-                              }
-                              className="inline-flex h-7 items-center gap-1 rounded-md border border-white/[0.06] bg-[var(--bg-surface)] px-2 text-[11px] transition-colors disabled:opacity-40 hover:border-white/[0.12] hover:text-[var(--text-primary)]"
-                            >
-                              <span>Next</span>
-                              <ChevronRight
-                                aria-hidden="true"
-                                className="h-3.5 w-3.5"
-                              />
-                            </motion.button>
-                          </div>
-                        </div>
-                      )}
+                      <RosterPaginationBar
+                        page={safeRosterPage}
+                        pageSize={ROSTER_PAGE_SIZE}
+                        totalCount={filteredRoster.length}
+                        onPageChange={setRosterPage}
+                      />
                     </>
                   ) : (
-                    <div className="surface-strip flex items-center justify-between rounded-xl px-4 py-5 text-[12px] text-[var(--text-muted)]">
-                      <span>No NIKKEs match the active filters.</span>
-                      <button
-                        type="button"
-                        onClick={clearRosterFilters}
-                        className="btn-press text-[var(--text-primary)] hover:underline"
-                      >
-                        Clear filters
-                      </button>
-                    </div>
+                    <RosterEmptyFilterStrip
+                      message="No NIKKEs match the active filters."
+                      onClear={clearRosterFilters}
+                    />
                   )}
                 </section>
               )}
             </ProfileTabPanel>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </>
+        }
+      />
     </div>
   );
 }

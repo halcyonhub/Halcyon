@@ -18,7 +18,7 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-pub const AUTOMATION_ROOT: &str = r"C:\Automation";
+pub const AUTOMATION_ROOT: &str = crate::setup_manager::LEGACY_WORKSPACE_ROOT;
 pub const RUNNER_SCRIPT: &str = r"C:\Automation\run_gacha_dailies.ps1";
 pub const LOGS_DIR: &str = r"C:\Automation\logs";
 pub const SCREENSHOTS_DIR: &str = r"C:\Automation\screenshots";
@@ -991,30 +991,7 @@ pub(crate) struct BotWindowHiderGuard {
 
 #[cfg(windows)]
 fn bot_exes_for_game(game: &str) -> &'static [&'static str] {
-    match game {
-        "GenshinImpact" => &["bettergi.exe"],
-        "StarRail" => &["m7a.exe", "march7th assistant.exe", "march7th launcher.exe"],
-        "ZenlessZoneZero" => &["onedragon-runtimelauncher.exe", "onedragon-launcher.exe"],
-        "Arknights" => &["maa.exe"],
-        "Endfield" => &["maaend.exe"],
-        "Nikke" => &["nkas.exe"],
-        "FateGrandOrder" => &["maafgo.exe", "mxu.exe"],
-        "WutheringWaves" => &["ok-ww.exe"],
-        _ => &[
-            "bettergi.exe",
-            "m7a.exe",
-            "march7th assistant.exe",
-            "march7th launcher.exe",
-            "onedragon-runtimelauncher.exe",
-            "onedragon-launcher.exe",
-            "maa.exe",
-            "maaend.exe",
-            "nkas.exe",
-            "maafgo.exe",
-            "mxu.exe",
-            "ok-ww.exe",
-        ],
-    }
+    crate::game_meta::bot_exes_for_game(game)
 }
 
 /// Hide the bot's windows while a run is active: a `SetWinEventHook(EVENT_OBJECT_SHOW)`
@@ -1222,105 +1199,25 @@ fn scan_environment_uncached() -> EnvironmentScan {
     let custom_paths = crate::setup_manager::load_paths_config_sync();
     let root_path = PathBuf::from(&custom_paths.automation_root);
     let shots_dir = root_path.join("screenshots");
-    let defs: [(&str, &str, &str, &str, String, String); 9] = [
-        (
-            "GenshinImpact",
-            "Genshin Impact",
-            "BetterGI",
-            r"D:\Collapse\GIGlb\Genshin Impact game\GenshinImpact.exe",
-            crate::setup_manager::default_bot_exe_for_root(&root_path, "GenshinImpact"),
-            shots_dir
-                .join("latest_GenshinImpact.png")
-                .to_string_lossy()
-                .to_string(),
-        ),
-        (
-            "StarRail",
-            "Honkai: Star Rail",
-            "March7thAssistant",
-            r"D:\Collapse\SRGlb\Games\StarRail.exe",
-            crate::setup_manager::default_bot_exe_for_root(&root_path, "StarRail"),
-            shots_dir
-                .join("latest_StarRail.png")
-                .to_string_lossy()
-                .to_string(),
-        ),
-        (
-            "ZenlessZoneZero",
-            "Zenless Zone Zero",
-            "OneDragon",
-            r"D:\Collapse\ZZZGlb\ZenlessZoneZero Game\ZenlessZoneZero.exe",
-            crate::setup_manager::default_bot_exe_for_root(&root_path, "ZenlessZoneZero"),
-            shots_dir
-                .join("latest_ZenlessZoneZero.png")
-                .to_string_lossy()
-                .to_string(),
-        ),
-        (
-            "Endfield",
-            "Arknights: Endfield",
-            "MaaEnd",
-            r"D:\GRYPHLINK\games\EndField Game\Endfield.exe",
-            crate::setup_manager::default_bot_exe_for_root(&root_path, "Endfield"),
-            shots_dir
-                .join("latest_Endfield.png")
-                .to_string_lossy()
-                .to_string(),
-        ),
-        (
-            "Arknights",
-            "Arknights",
-            "MAA",
-            r"D:\YostarGames\Arknights_EN\Arknights.exe",
-            crate::setup_manager::default_bot_exe_for_root(&root_path, "Arknights"),
-            shots_dir
-                .join("latest_Arknights.png")
-                .to_string_lossy()
-                .to_string(),
-        ),
-        (
-            "Nikke",
-            "Goddess of Victory: NIKKE",
-            "NIKKEAutoScript",
-            r"D:\NIKKE\NIKKE\game\nikke.exe",
-            crate::setup_manager::default_bot_exe_for_root(&root_path, "Nikke"),
-            shots_dir
-                .join("latest_Nikke.png")
-                .to_string_lossy()
-                .to_string(),
-        ),
-        (
-            "Morimens",
-            "Morimens",
-            "Launcher",
-            r"D:\SteamLibrary\steamapps\common\Morimens\Morimens.exe",
-            String::new(),
-            String::new(),
-        ),
-        (
-            "WutheringWaves",
-            "Wuthering Waves",
-            "Launcher",
-            r"C:\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
-            String::new(),
-            String::new(),
-        ),
-        (
-            "FateGrandOrder",
-            "Fate/Grand Order",
-            "MaaFgo",
-            "",
-            crate::setup_manager::default_bot_exe_for_root(&root_path, "FateGrandOrder"),
-            shots_dir
-                .join("latest_FateGrandOrder.png")
-                .to_string_lossy()
-                .to_string(),
-        ),
-    ];
 
-    let games = defs
-        .into_iter()
-        .map(|(id, display_name, bot_name, default_game_exe, default_bot_exe, latest_shot)| {
+    let games = crate::game_meta::GAMES
+        .iter()
+        .map(|g| {
+            let id = g.id;
+            let display_name = g.display_name;
+            let bot_name = g.bot_name.unwrap_or("Launcher");
+            let default_game_exe = g.default_game_exe;
+            let (default_bot_exe, latest_shot) = if g.bot_name.is_some() {
+                (
+                    crate::setup_manager::default_bot_exe_for_root(&root_path, id),
+                    shots_dir
+                        .join(format!("latest_{id}.png"))
+                        .to_string_lossy()
+                        .to_string(),
+                )
+            } else {
+                (String::new(), String::new())
+            };
             let override_entry = custom_paths.games.get(id);
             let mut game_exe = override_entry
                 .map(|o| o.game_exe.trim())
@@ -1752,14 +1649,21 @@ fn find_seven_zip() -> Option<String> {
     if dynamic_m7a.exists() {
         return Some(dynamic_m7a.to_string_lossy().to_string());
     }
+    let legacy_m7a = Path::new(crate::setup_manager::LEGACY_WORKSPACE_ROOT)
+        .join("bots")
+        .join("March7thAssistant")
+        .join("March7thAssistant_full")
+        .join("assets")
+        .join("binary")
+        .join("7za.exe");
     let candidates = [
-        r"C:\Program Files\7-Zip\7z.exe",
-        r"C:\Program Files (x86)\7-Zip\7z.exe",
-        r"C:\Automation\bots\March7thAssistant\March7thAssistant_full\assets\binary\7za.exe",
+        PathBuf::from(r"C:\Program Files\7-Zip\7z.exe"),
+        PathBuf::from(r"C:\Program Files (x86)\7-Zip\7z.exe"),
+        legacy_m7a,
     ];
     for c in candidates {
-        if Path::new(c).exists() {
-            return Some(c.to_string());
+        if c.exists() {
+            return Some(c.to_string_lossy().to_string());
         }
     }
     None
@@ -2711,12 +2615,13 @@ fn update_from_7z_release_ranked(
         0,
     );
 
-    crate::http_client::download_to_file_with_progress_controlled(
+    crate::http_client::download_to_file_with_progress_hinted(
         &download_url,
         &[("User-Agent", "Halcyon-App")],
         &archive_path,
         600,
         control,
+        asset_size_hint,
         |downloaded, content_len, speed_bps| {
             let total = content_len.or(asset_size_hint);
             let pct = match total.filter(|&t| t > 0) {
@@ -2909,16 +2814,7 @@ fn update_from_7z_release_ranked(
 }
 
 fn bot_display_name_for_game(game: &str) -> &'static str {
-    match game {
-        "ZenlessZoneZero" => "OneDragon",
-        "StarRail" => "March7thAssistant",
-        "GenshinImpact" => "BetterGI",
-        "Endfield" => "MaaEnd",
-        "Arknights" => "MAA",
-        "Nikke" => "NIKKEAutoScript",
-        "FateGrandOrder" => "MaaFgo",
-        _ => "Bot",
-    }
+    crate::game_meta::bot_display_name(game)
 }
 
 fn format_friendly_updater_error(bot_name: &str, raw_err: &str) -> String {
@@ -4010,10 +3906,7 @@ struct CachedBotRelease {
 const BOT_UPDATE_CACHE_TTL_SECS: u64 = 600; // 10 minutes
 
 fn bot_updates_cache_path() -> PathBuf {
-    let base = std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(AUTOMATION_ROOT));
-    base.join("Halcyon").join("bot_updates_cache.json")
+    crate::api_common::halcyon_data_dir().join("bot_updates_cache.json")
 }
 
 fn load_bot_updates_cache() -> HashMap<String, CachedBotRelease> {
@@ -4234,57 +4127,13 @@ fn friendly_github_error(stderr: &str) -> String {
 }
 
 pub fn check_bot_updates_sync() -> Vec<BotUpdateInfo> {
-    let bots = [
-        (
-            "GenshinImpact",
-            "Genshin Impact",
-            "BetterGI",
-            "babalae/better-genshin-impact",
-        ),
-        (
-            "StarRail",
-            "Honkai: Star Rail",
-            "March7thAssistant",
-            "moesnow/March7thAssistant",
-        ),
-        (
-            "ZenlessZoneZero",
-            "Zenless Zone Zero",
-            "OneDragon",
-            "OneDragon-Anything/ZenlessZoneZero-OneDragon",
-        ),
-        (
-            "Endfield",
-            "Arknights: Endfield",
-            "MaaEnd",
-            "MaaEnd/MaaEnd",
-        ),
-        (
-            "Arknights",
-            "Arknights",
-            "MAA",
-            "MaaAssistantArknights/MaaAssistantArknights",
-        ),
-        (
-            "Nikke",
-            "Goddess of Victory: NIKKE",
-            "NIKKEAutoScript",
-            "megumiss/NIKKEAutoScript",
-        ),
-        (
-            "FateGrandOrder",
-            "Fate/Grand Order",
-            "MaaFgo",
-            "xlxyvergil/MaaFgo",
-        ),
-    ];
-
     let existing_cache = load_bot_updates_cache();
     let now = now_unix_secs_runner();
 
     // Run all 7 bot release checks + translations concurrently
-    let handles: Vec<_> = bots
-        .into_iter()
+    let handles: Vec<_> = crate::game_meta::GAMES
+        .iter()
+        .filter_map(|g| Some((g.id, g.display_name, g.bot_name?, g.bot_repo?)))
         .map(|(id, game_name, bot_name, repo)| {
             let cached_entry = existing_cache.get(repo).cloned();
             thread::spawn(move || {
@@ -6185,12 +6034,13 @@ pub fn install_halcyon_update_sync(
         );
     };
 
-    let bytes_written = match crate::http_client::download_to_file_with_progress_controlled(
+    let bytes_written = match crate::http_client::download_to_file_with_progress_hinted(
         &asset_url,
         &headers,
         &installer_path,
         300,
         control,
+        asset_size_hint,
         &mut on_progress,
     ) {
         Ok(n) => n,
@@ -6227,12 +6077,13 @@ pub fn install_halcyon_update_sync(
                     ("Accept", "application/octet-stream"),
                     ("Authorization", auth_header.as_str()),
                 ];
-                crate::http_client::download_to_file_with_progress_controlled(
+                crate::http_client::download_to_file_with_progress_hinted(
                     api_url,
                     &auth_headers,
                     &installer_path,
                     300,
                     control,
+                    asset_size_hint,
                     &mut on_progress,
                 )
             } else {

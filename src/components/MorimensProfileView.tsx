@@ -2,27 +2,22 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  ArrowLeft,
   ArrowUpRight,
   Check,
   ChevronDown,
   ChevronRight,
   ClipboardPaste,
-  Copy,
   ExternalLink,
   Link2,
   Plus,
   RefreshCw,
-  ShieldAlert,
   Trash2,
   Unlink,
   Users,
   X,
 } from "./icons";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   getMorimensStatus,
-  isTauriEnv,
   removeMorimensUid,
   saveMorimensUid,
   selectMorimensUid,
@@ -39,10 +34,7 @@ import { halcyonToast } from "../lib/halcyonToast";
 import { cn } from "../lib/utils";
 import {
   collapseRevealVariants,
-  deckSpring,
-  gentleEase,
   instantTransition,
-  pillSpring,
   snappySpring,
 } from "../lib/motion";
 import { useVisualPrefs } from "../lib/preferences";
@@ -57,7 +49,6 @@ import {
   DossierMetricValue,
   EndgameResetPill,
   EndgameSquadStrip,
-  InspectorPagerControls,
   PortraitFrame,
   ProfileDitherOverlay,
   ProfileSkeleton,
@@ -69,11 +60,29 @@ import {
   getInteractiveCardStyle,
   getSelectedCardStyle,
   hashProfileDitherOffset,
+  openProfileExternal,
   useTabDirection,
   type EndgameSquadMember,
   type ProfileTabOption,
   type RosterFilterGroup,
 } from "./profiles/ProfilePrimitives";
+import {
+  BuildStudioTopBar,
+  DirectionalArtPlate,
+  DirectionalSheetPanel,
+  HairlineSummaryStrip,
+  ProfileColophonFooter,
+  ProfileHeroHeader,
+  ProfileMetaRail,
+  ProfileStudioViewSwitch,
+  RosterEmptyFilterStrip,
+  SPOTLIGHT_BOTTOM_SCRIM,
+  SpotlightActionFooter,
+  SpotlightSelectorButton,
+  StudioMetaDot,
+  useCopyBuildSummary,
+  useStudioKeyboardNav,
+} from "./profiles/ProfileStudioShell";
 
 const MORIMENS_ACCENT = "var(--tone-morimens)";
 
@@ -131,14 +140,6 @@ function matchesEnlightFilter(unit: MorimensAwakener, bucket: string): boolean {
       return unit.potency_level > 3;
     default:
       return true;
-  }
-}
-
-function openExternal(url: string) {
-  if (isTauriEnv()) {
-    openUrl(url).catch(() => window.open(url, "_blank", "noopener,noreferrer"));
-  } else {
-    window.open(url, "_blank", "noopener,noreferrer");
   }
 }
 
@@ -706,7 +707,7 @@ export function MorimensConnectCard({
             />
             <button
               type="button"
-              onClick={() => openExternal(`https://eremora.com/u/${activeAccount.uid}`)}
+              onClick={() => openProfileExternal(`https://eremora.com/u/${activeAccount.uid}`)}
               className="btn-press inline-flex h-7.5 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
             >
               <span>Open on Eremora</span>
@@ -767,7 +768,7 @@ export function MorimensConnectCard({
             <span>Find your numeric UID on your in-game profile card.</span>
             <button
               type="button"
-              onClick={() => openExternal("https://eremora.com")}
+              onClick={() => openProfileExternal("https://eremora.com")}
               className="inline-flex items-center gap-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               <span>Browse eremora.com</span>
@@ -1225,7 +1226,6 @@ function KeeperHeaderCard({
   onDisconnect: () => void;
 }) {
   const [failedFrameUrl, setFailedFrameUrl] = useState<string | null>(null);
-  const [failedBannerUrl, setFailedBannerUrl] = useState<string | null>(null);
 
   const frameBroken = Boolean(
     profile.frame_url && failedFrameUrl === profile.frame_url
@@ -1234,7 +1234,6 @@ function KeeperHeaderCard({
   const bannerUnit = profile.showcase ?? profile.teams[0] ?? null;
   const dossierPalette = getRealmPalette(bannerUnit?.realm ?? "");
   const bannerSrc = bannerUnit?.image_url || bannerUnit?.mini_url || "";
-  const showHeaderBanner = Boolean(bannerSrc && failedBannerUrl !== bannerSrc);
   const bannerFraming = useMemo(
     () =>
       bannerUnit
@@ -1254,216 +1253,110 @@ function KeeperHeaderCard({
   ];
 
   return (
-    <header className="surface-card-lifted relative overflow-hidden rounded-2xl border border-white/[0.07] px-5 py-3.5">
-      {/* Soft left atmospheric realm tint + whisper left-edge dither */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0"
-        style={{
-          background: `radial-gradient(380px 140px at 14% 50%, color-mix(in srgb, ${dossierPalette.cssVar} 12%, transparent), transparent 74%)`,
-        }}
-      />
-      <ProfileDitherOverlay
-        className="inset-y-0 left-0 w-44 opacity-[0.22]"
-        style={{
-          maskImage:
-            "linear-gradient(to right, black 0%, rgba(0,0,0,0.45) 48%, transparent 100%)",
-          WebkitMaskImage:
-            "linear-gradient(to right, black 0%, rgba(0,0,0,0.45) 48%, transparent 100%)",
-          backgroundPosition: hashProfileDitherOffset(
-            `morimens-hdr:${profile.uid || profile.name}`
-          ),
-        }}
-      />
-
-      {/* Right-side faded Awakener art flush to card edge (-inset-y-px -right-px eliminates 1px DPI sliver) */}
-      {showHeaderBanner && bannerUnit && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -inset-y-px -right-px w-[54%] overflow-hidden"
-          style={{
-            maskImage:
-              "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.16) 16%, rgba(0,0,0,0.65) 44%, rgba(0,0,0,0.92) 76%, black 100%)",
-            WebkitMaskImage:
-              "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.16) 16%, rgba(0,0,0,0.65) 44%, rgba(0,0,0,0.92) 76%, black 100%)",
-          }}
-        >
-          <div
-            className="h-full w-full"
-            style={
-              bannerFraming.scale > 1.005
-                ? {
-                    transform: `scale(${bannerFraming.scale})`,
-                    transformOrigin: bannerFraming.transformOrigin,
-                  }
-                : undefined
-            }
-          >
+    <ProfileHeroHeader
+      accentColor={dossierPalette.cssVar}
+      ditherSeed={`morimens-hdr:${profile.uid || profile.name}`}
+      bannerUrl={bannerUnit ? bannerSrc : null}
+      bannerResetKey={profile.uid}
+      bannerObjectPosition={bannerFraming.focalPosition}
+      bannerScale={bannerFraming.scale}
+      bannerTransformOrigin={bannerFraming.transformOrigin}
+      avatarNode={
+        <div className={cn("relative shrink-0", hasCustomFrame ? "h-[54px] w-[54px]" : "")}>
+          <PortraitFrame
+            src={profile.avatar_url}
+            alt={profile.name}
+            fallbackText={profile.name}
+            variant="avatar"
+            shape="rounded"
+            isCroppedFace
+            accentColor={dossierPalette.cssVar}
+            className={cn(
+              hasCustomFrame
+                ? "h-full w-full border-0"
+                : "h-[52px] w-[52px] shrink-0 rounded-xl border border-white/[0.12] bg-[#161519]"
+            )}
+          />
+          {hasCustomFrame && (
             <img
-              src={bannerSrc}
+              src={profile.frame_url}
               alt=""
-              loading="lazy"
+              aria-hidden="true"
               decoding="async"
               referrerPolicy="no-referrer"
-              onError={() => setFailedBannerUrl(bannerSrc)}
-              style={{ objectPosition: bannerFraming.focalPosition }}
-              className="h-full w-full object-cover opacity-[0.40]"
+              onError={() => setFailedFrameUrl(profile.frame_url ?? null)}
+              className="pointer-events-none absolute -inset-[4px] h-[calc(100%+8px)] w-[calc(100%+8px)] object-contain"
             />
-          </div>
-          {/* Strong right-side readability scrim behind metadata & 4 compact stat numbers */}
-          <div
-            className="absolute inset-0"
-            style={{
-              background:
-                "linear-gradient(to left, rgba(16,15,20,0.88) 0%, rgba(16,15,20,0.68) 48%, rgba(16,15,20,0.28) 78%, transparent 100%)",
-            }}
+          )}
+        </div>
+      }
+      title={profile.name}
+      titleClassName="text-[23px]"
+      titleStyle={safeNameColor ? { color: safeNameColor } : undefined}
+      titleExtra={
+        <div className="inline-flex items-center gap-1 shrink-0">
+          <KeeperProfileSwapper
+            activeUid={profile.uid}
+            accounts={savedAccounts}
+            accentColor={dossierPalette.cssVar}
+            syncing={syncing}
+            compact
+            onSelectProfile={onSelectProfile}
+            onAddProfile={onAddProfile}
+            onRemoveProfile={onRemoveProfile}
           />
+          <button
+            type="button"
+            onClick={() => openProfileExternal(profile.eremora_url)}
+            title="Open profile on Eremora"
+            className="btn-press inline-flex h-6.5 items-center gap-0.5 rounded-md px-1.5 text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
+          >
+            <span>Eremora</span>
+            <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            onClick={onDisconnect}
+            aria-label="Disconnect all Morimens profiles"
+            title="Disconnect Morimens profiles"
+            className="btn-press inline-flex h-6.5 w-6.5 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--danger-bg)] hover:text-[var(--danger-text)]"
+          >
+            <Unlink aria-hidden="true" className="h-3 w-3" />
+          </button>
         </div>
-      )}
-
-      <div className="relative z-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-        {/* Left Identity */}
-        <div className="flex items-center gap-3.5 min-w-0 flex-1">
-          <div className={cn("relative shrink-0", hasCustomFrame ? "h-[54px] w-[54px]" : "")}>
-            <PortraitFrame
-              src={profile.avatar_url}
-              alt={profile.name}
-              fallbackText={profile.name}
-              variant="avatar"
-              shape="rounded"
-              isCroppedFace
-              accentColor={dossierPalette.cssVar}
-              className={cn(
-                hasCustomFrame
-                  ? "h-full w-full border-0"
-                  : "h-[52px] w-[52px] shrink-0 rounded-xl border border-white/[0.12] bg-[#161519]"
-              )}
-            />
-            {hasCustomFrame && (
-              <img
-                src={profile.frame_url}
-                alt=""
-                aria-hidden="true"
-                decoding="async"
-                referrerPolicy="no-referrer"
-                onError={() => setFailedFrameUrl(profile.frame_url ?? null)}
-                className="pointer-events-none absolute -inset-[4px] h-[calc(100%+8px)] w-[calc(100%+8px)] object-contain"
-              />
-            )}
-          </div>
-
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <h1
-                className="font-display text-[23px] font-semibold tracking-[-0.02em] leading-tight text-[var(--text-primary)] truncate"
-                style={safeNameColor ? { color: safeNameColor } : undefined}
-              >
-                {profile.name}
-              </h1>
-
-              {/* Compact inline Keeper Swapper + Eremora / Unlink controls */}
-              <div className="inline-flex items-center gap-1 shrink-0">
-                <KeeperProfileSwapper
-                  activeUid={profile.uid}
-                  accounts={savedAccounts}
-                  accentColor={dossierPalette.cssVar}
-                  syncing={syncing}
-                  compact
-                  onSelectProfile={onSelectProfile}
-                  onAddProfile={onAddProfile}
-                  onRemoveProfile={onRemoveProfile}
-                />
-                <button
-                  type="button"
-                  onClick={() => openExternal(profile.eremora_url)}
-                  title="Open profile on Eremora"
-                  className="btn-press inline-flex h-6.5 items-center gap-0.5 rounded-md px-1.5 text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
-                >
-                  <span>Eremora</span>
-                  <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={onDisconnect}
-                  aria-label="Disconnect all Morimens profiles"
-                  title="Disconnect Morimens profiles"
-                  className="btn-press inline-flex h-6.5 w-6.5 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--danger-bg)] hover:text-[var(--danger-text)]"
-                >
-                  <Unlink aria-hidden="true" className="h-3 w-3" />
-                </button>
-              </div>
-            </div>
-
-            {/* Clean dot-separated metadata rail (middot paired with token so it never dangles) */}
-            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] text-[var(--text-muted)] [text-shadow:0_1px_6px_rgba(12,11,14,0.85)]">
-              <span
-                className="tabular-nums-ui font-medium whitespace-nowrap"
-                style={{ color: dossierPalette.cssVar }}
-              >
-                Lv. {profile.level}
+      }
+      metaRail={
+        <ProfileMetaRail
+          className="text-[11.5px]"
+          items={[
+            <span
+              className="tabular-nums-ui font-medium"
+              style={{ color: dossierPalette.cssVar }}
+            >
+              Lv. {profile.level}
+            </span>,
+            profile.frame_name ? (
+              <span className="text-[var(--text-secondary)] truncate max-w-[160px]">
+                {profile.frame_name}
               </span>
-              {profile.frame_name && (
-                <span className="inline-flex items-center gap-1.5 min-w-0">
-                  <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                    ·
-                  </span>
-                  <span className="text-[var(--text-secondary)] truncate max-w-[160px]">
-                    {profile.frame_name}
-                  </span>
-                </span>
-              )}
-              {profile.birthday && (
-                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                  <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                    ·
-                  </span>
-                  <span className="tabular-nums-ui">Birthday {profile.birthday}</span>
-                </span>
-              )}
-              {lastOnlineLabel && (
-                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                  <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                    ·
-                  </span>
-                  <span>{lastOnlineLabel}</span>
-                </span>
-              )}
-              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                  ·
-                </span>
-                <MaskedUid
-                  uid={profile.uid}
-                  prefix="UID"
-                  copyLabel="Morimens UID"
-                  className="font-mono-tech text-[11.5px]"
-                />
-              </span>
-            </div>
-
-            {profile.note?.trim() && (
-              <p className="mt-1 max-w-xl truncate text-[12px] italic text-[var(--text-muted)]/90">
-                “{profile.note.trim()}”
-              </p>
-            )}
-          </div>
-        </div>
-
-        {/* Right Compact Inline 4-Metric Readout */}
-        <div className="flex items-center divide-x divide-white/[0.1] shrink-0 [text-shadow:0_1px_8px_rgba(12,11,14,0.9)]">
-          {headerMetrics.map((m) => (
-            <div key={m.label} className="px-3 first:pl-0 last:pr-0 text-left">
-              <div className="text-[10.5px] font-medium leading-none text-[var(--text-secondary)]/85 whitespace-nowrap">
-                {m.label}
-              </div>
-              <div className="mt-1 font-display tabular-nums-ui text-[17px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)] whitespace-nowrap">
-                <DossierMetricValue value={m.value} />
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-    </header>
+            ) : null,
+            profile.birthday ? (
+              <span className="tabular-nums-ui">Birthday {profile.birthday}</span>
+            ) : null,
+            lastOnlineLabel ? <span>{lastOnlineLabel}</span> : null,
+            <MaskedUid
+              uid={profile.uid}
+              prefix="UID"
+              copyLabel="Morimens UID"
+              className="font-mono-tech text-[11.5px]"
+            />,
+          ]}
+        />
+      }
+      quote={profile.note}
+      quoteClassName="max-w-xl"
+      metrics={headerMetrics}
+    />
   );
 }
 
@@ -1491,9 +1384,6 @@ function LiveAwakenerSpotlight({
   onSelectEntry: (key: string) => void;
   onInspectStudio: (key: string) => void;
 }) {
-  const { enableAnimations, showDitherTextures } = useVisualPrefs();
-  const [copied, setCopied] = useState(false);
-
   const unit = activeEntry.unit;
   const realm = getRealmPalette(unit.realm);
   const rarity = formatRarityTone(unit.rarity);
@@ -1506,25 +1396,12 @@ function LiveAwakenerSpotlight({
   const optionalGear = useMemo(() => getAwakenerOptionalGear(unit), [unit]);
   const buildSummary = useMemo(() => buildAwakenerSummaryText(unit), [unit]);
 
-  useEffect(() => {
-    setCopied(false);
-  }, [unit.id]);
-
-  const handleCopyBuild = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(buildSummary);
-      setCopied(true);
-      halcyonToast.success("Build copied to clipboard", {
-        category: "Profiles",
-        description: unit.name,
-      });
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      halcyonToast.error("Could not copy build", {
-        category: "Profiles",
-      });
-    }
-  }, [buildSummary, unit.name]);
+  const { copied, copy: handleCopyBuild } = useCopyBuildSummary(buildSummary, {
+    resetKey: unit.id,
+    successTitle: "Build copied to clipboard",
+    successDescription: unit.name,
+    timeoutMs: 1800,
+  });
 
   const selectorGridCols =
     entries.length >= 5
@@ -1544,100 +1421,49 @@ function LiveAwakenerSpotlight({
       >
         <div className="grid grid-cols-1 md:grid-cols-12 min-h-[288px]">
           {/* Left Art Plate — Overlapped Simultaneous Directional Slide (Zero Blank Flash) */}
-          <div className="relative min-h-[240px] md:min-h-[296px] md:col-span-4 overflow-hidden">
-            <AnimatePresence initial={false} custom={direction}>
-              <motion.div
-                key={activeEntry.key}
-                custom={direction}
-                initial={
-                  enableAnimations
-                    ? { opacity: 0, x: direction * 30, scale: 1.035 }
-                    : false
-                }
-                animate={{ opacity: 1, x: 0, scale: 1 }}
-                exit={
-                  enableAnimations
-                    ? { opacity: 0, x: direction * -24, scale: 0.975 }
-                    : undefined
-                }
-                transition={enableAnimations ? deckSpring : instantTransition}
-                className="absolute inset-0 z-10"
-              >
-                <div
-                  className="h-full w-full"
-                  style={
-                    framing.scale > 1.005
-                      ? {
-                          transform: `scale(${framing.scale})`,
-                          transformOrigin: framing.transformOrigin,
-                        }
-                      : undefined
-                  }
-                >
-                  <PortraitFrame
-                    src={unit.image_url || unit.mini_url}
-                    fallbackSrc={unit.mini_url}
-                    alt={unit.name}
-                    variant="bust"
-                    focalPosition={framing.focalPosition}
-                    scrim={false}
-                    accentColor={realm.bright}
-                    className="!absolute inset-0 h-full w-full !bg-transparent"
-                  />
-                </div>
-              </motion.div>
-            </AnimatePresence>
-
-            {/* Smooth right-edge gradient dissolve into --bg-surface */}
+          <DirectionalArtPlate
+            artKey={activeEntry.key}
+            direction={direction}
+            className="min-h-[240px] md:min-h-[296px] md:col-span-4"
+            rightScrimBreakpoint="md"
+            rightScrim="linear-gradient(to right, transparent 36%, color-mix(in srgb, var(--bg-surface) 54%, transparent) 72%, var(--bg-surface) 98%)"
+            bottomScrim={SPOTLIGHT_BOTTOM_SCRIM}
+            bottomScrimClassName="h-20 md:h-16"
+          >
             <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 z-20 hidden md:block"
-              style={{
-                background:
-                  "linear-gradient(to right, transparent 36%, color-mix(in srgb, var(--bg-surface) 54%, transparent) 72%, var(--bg-surface) 98%)",
-              }}
-            />
-            {/* Soft bottom fade */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-20 md:h-16"
-              style={{
-                background:
-                  "linear-gradient(to top, var(--bg-surface) 0%, color-mix(in srgb, var(--bg-surface) 58%, transparent) 44%, transparent 100%)",
-              }}
-            />
-          </div>
+              className="h-full w-full"
+              style={
+                framing.scale > 1.005
+                  ? {
+                      transform: `scale(${framing.scale})`,
+                      transformOrigin: framing.transformOrigin,
+                    }
+                  : undefined
+              }
+            >
+              <PortraitFrame
+                src={unit.image_url || unit.mini_url}
+                fallbackSrc={unit.mini_url}
+                alt={unit.name}
+                variant="bust"
+                focalPosition={framing.focalPosition}
+                scrim={false}
+                accentColor={realm.bright}
+                className="!absolute inset-0 h-full w-full !bg-transparent"
+              />
+            </div>
+          </DirectionalArtPlate>
 
           {/* Right Spotlight Sheet — Crisp Directional Glide */}
-          <motion.div
-            key={`morimens-spotlight-sheet-${activeEntry.key}`}
-            initial={enableAnimations ? { opacity: 0, x: direction * 14 } : false}
-            animate={{ opacity: 1, x: 0 }}
-            transition={
-              enableAnimations
-                ? { duration: 0.21, ease: gentleEase }
-                : instantTransition
-            }
-            className={cn(
-              "md:col-span-8 relative z-20 px-6 py-4.5 flex flex-col justify-between gap-3.5 overflow-hidden",
-              showDitherTextures && "surface-dot-grid"
-            )}
+          <DirectionalSheetPanel
+            sheetKey={`morimens-spotlight-sheet-${activeEntry.key}`}
+            direction={direction}
+            ditherSeed={`morimens-spot:${unit.id}:${unit.name}`}
+            ditherClassName="right-0 top-0 h-28 w-52 max-w-[50%] opacity-[0.24]"
+            asciiVariant="corner"
+            asciiClassName="absolute right-6 bottom-[56px] hidden sm:block text-right opacity-85"
+            className="md:col-span-8 z-20 px-6 py-4.5 flex flex-col justify-between gap-3.5"
           >
-            {/* Subtle Halcyon dither bloom + whisper ASCII halftone strictly in open negative space */}
-            <ProfileDitherOverlay
-              className="right-0 top-0 h-28 w-52 max-w-[50%] opacity-[0.24]"
-              style={{
-                maskImage: CORNER_DITHER_TR_MASK,
-                WebkitMaskImage: CORNER_DITHER_TR_MASK,
-                backgroundPosition: hashProfileDitherOffset(
-                  `morimens-spot:${unit.id}:${unit.name}`
-                ),
-              }}
-            />
-            <AsciiHalftoneAccent
-              variant="corner"
-              className="absolute right-6 bottom-[56px] hidden sm:block text-right opacity-85"
-            />
 
             {/* Header: Awakener Name + Realm / Class / Level / Diamond Enlightenment Pips */}
             <div className="relative z-10 space-y-1.5">
@@ -1781,34 +1607,14 @@ function LiveAwakenerSpotlight({
             )}
 
             {/* Action Footer */}
-            <div className="relative z-10 border-t border-white/[0.06] pt-3 flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => onInspectStudio(activeEntry.key)}
-                className="btn-tactile btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)]"
-              >
-                <span>Inspect deck &amp; build</span>
-                <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={handleCopyBuild}
-                title="Copy concise build summary to clipboard"
-                className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--text-muted)] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
-              >
-                {copied ? (
-                  <Check
-                    aria-hidden="true"
-                    className="h-3.5 w-3.5 text-[var(--tone-success)]"
-                  />
-                ) : (
-                  <Copy aria-hidden="true" className="h-3.5 w-3.5" />
-                )}
-                <span>{copied ? "Copied" : "Copy build"}</span>
-              </button>
-            </div>
-          </motion.div>
+            <SpotlightActionFooter
+              inspectLabel="Inspect deck & build"
+              onInspect={() => onInspectStudio(activeEntry.key)}
+              copySummary={buildSummary}
+              copied={copied}
+              onCopy={handleCopyBuild}
+            />
+          </DirectionalSheetPanel>
         </div>
       </section>
 
@@ -1826,43 +1632,15 @@ function LiveAwakenerSpotlight({
             const isOverExalt = entry.unit.potency_level > 3;
 
             return (
-              <motion.button
+              <SpotlightSelectorButton
                 key={entry.key}
-                type="button"
-                role="option"
-                aria-selected={isActive}
-                whileHover={enableAnimations ? { y: -1.5 } : undefined}
-                whileTap={enableAnimations ? { scale: 0.985 } : undefined}
-                transition={snappySpring}
+                active={isActive}
+                accentColor={pal.cssVar}
+                layoutId="morimens-spotlight-active-frame"
                 title={`${entry.unit.name} · ${entry.unit.realm}${entry.unit.role ? ` · ${entry.unit.role}` : ""} · Lv. ${entry.unit.level} · ${enlightBadge}`}
                 onClick={() => onSelectEntry(entry.key)}
-                style={
-                  isActive
-                    ? {
-                        backgroundColor: `color-mix(in srgb, ${pal.cssVar} 11%, var(--bg-elevated))`,
-                      }
-                    : undefined
-                }
-                className={cn(
-                  "group relative flex items-center gap-2 rounded-xl border px-2 py-2 text-left transition-[background-color,border-color,color] duration-200",
-                  isActive
-                    ? "z-20 border-transparent text-[var(--text-primary)]"
-                    : "z-0 border-white/[0.06] bg-[var(--bg-surface)]/80 text-[var(--text-secondary)] hover:border-white/[0.14] hover:bg-[var(--bg-elevated)]"
-                )}
+                className="flex items-center gap-2 px-2 py-2 text-left"
               >
-                {isActive && (
-                  <motion.span
-                    layoutId="morimens-spotlight-active-frame"
-                    aria-hidden="true"
-                    transition={enableAnimations ? pillSpring : instantTransition}
-                    style={{
-                      backgroundColor: "transparent",
-                      boxShadow: `inset 0 0 0 1.5px color-mix(in srgb, ${pal.cssVar} 76%, transparent), 0 0 16px -4px color-mix(in srgb, ${pal.cssVar} 34%, transparent)`,
-                    }}
-                    className="pointer-events-none absolute inset-0 z-20 rounded-xl"
-                  />
-                )}
-
                 <div className="relative z-10 h-9 w-9 shrink-0 overflow-hidden rounded-lg">
                   <PortraitFrame
                     src={entry.unit.mini_url || entry.unit.image_url}
@@ -1893,15 +1671,13 @@ function LiveAwakenerSpotlight({
                     >
                       {enlightBadge}
                     </span>
-                    <span aria-hidden="true" className="text-[var(--text-subtle)]/50">
-                      ·
-                    </span>
+                    <StudioMetaDot className="text-[var(--text-subtle)]/50" />
                     <span className="font-medium text-[var(--text-subtle)]">
                       Lv. {entry.unit.level}
                     </span>
                   </div>
                 </div>
-              </motion.button>
+              </SpotlightSelectorButton>
             );
           })}
         </div>
@@ -2102,35 +1878,9 @@ function AwakenerBuildStudio({
   onNext: () => void;
   onBack: () => void;
 }) {
-  const { enableAnimations, showDitherTextures } = useVisualPrefs();
   const unit = entry.unit;
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || document.querySelector('[role="dialog"]')) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onBack();
-      } else if (e.key === "ArrowLeft" && pagerTotal > 1) {
-        e.preventDefault();
-        onPrev();
-      } else if (e.key === "ArrowRight" && pagerTotal > 1) {
-        e.preventDefault();
-        onNext();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onBack, onPrev, onNext, pagerTotal]);
+  useStudioKeyboardNav(true, onBack, { onPrev, onNext, pagerTotal });
 
   const realm = getRealmPalette(unit.realm);
   const rarity = formatRarityTone(unit.rarity);
@@ -2158,27 +1908,14 @@ function AwakenerBuildStudio({
 
   return (
     <section aria-label={`${unit.name} deck and build studio`} className="pt-0.5">
-      {/* Top Studio Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.07]">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 min-w-0">
-          <button
-            type="button"
-            onClick={onBack}
-            className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md px-2 -ml-2 text-[12px] font-medium text-[var(--text-muted)] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
-          >
-            <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />
-            <span>
-              {returnTab === "awakeners" ? "Back to Awakeners" : "Back to Summary"}
-            </span>
-          </button>
-
-          <span aria-hidden="true" className="h-4 w-px shrink-0 bg-white/[0.09]" />
-
-          <h2 className="font-display text-[20px] font-semibold tracking-[-0.02em] leading-none text-[var(--text-primary)] truncate">
-            {unit.name}
-          </h2>
-
-          <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[var(--text-muted)]">
+      <BuildStudioTopBar
+        backLabel={
+          returnTab === "awakeners" ? "Back to Awakeners" : "Back to Summary"
+        }
+        onBack={onBack}
+        title={unit.name}
+        meta={
+          <>
             <span className="inline-flex items-center gap-1.5">
               <span
                 aria-hidden="true"
@@ -2191,27 +1928,19 @@ function AwakenerBuildStudio({
             </span>
             {unit.role && (
               <>
-                <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                  ·
-                </span>
+                <StudioMetaDot />
                 <span>{unit.role}</span>
               </>
             )}
-            <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-              ·
-            </span>
+            <StudioMetaDot />
             <span className="font-medium" style={{ color: rarity.adaptiveColor }}>
               {unit.rarity || "SSR"}
             </span>
-            <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-              ·
-            </span>
+            <StudioMetaDot />
             <span className="tabular-nums-ui font-medium text-[var(--text-secondary)]">
               Lv. {unit.level}
             </span>
-            <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-              ·
-            </span>
+            <StudioMetaDot />
             <EnlightenmentPips
               unlocked={unit.enlight_unlocked}
               total={unit.enlight_total}
@@ -2219,120 +1948,91 @@ function AwakenerBuildStudio({
               color={realm.cssVar}
               compact
             />
-          </div>
-        </div>
-
-        <InspectorPagerControls
-          index={pagerIndex}
-          total={pagerTotal}
-          onPrev={onPrev}
-          onNext={onNext}
-          buildSummaryText={buildSummaryText}
-        />
-      </div>
+          </>
+        }
+        pagerIndex={pagerIndex}
+        pagerTotal={pagerTotal}
+        onPrev={onPrev}
+        onNext={onNext}
+        buildSummaryText={buildSummaryText}
+      />
 
       {/* Full-Width 12-Col Editorial Studio Canvas: Portrait & Talents (3) | Skill Deck (5) | Enlightenment (4) */}
       <div className="mt-4 surface-card-lifted rounded-2xl border border-white/[0.07] overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[500px]">
         {/* Left Rail — Full-Bleed Awakener Portrait + Hairline Talents (+ Wheel & Covenant if present) */}
         <div className="lg:col-span-3 flex flex-col divide-y divide-white/[0.06] bg-[var(--bg-notes-card)]">
           {/* Full-Bleed Portrait Plate with Overlapped Directional Slide — Proportioned 3:4 so Awakener face & upper art stay centered above Talents */}
-          <div
-            className="relative aspect-[3/4] max-h-[340px] w-full shrink-0 overflow-hidden transition-[background] duration-300"
+          <DirectionalArtPlate
+            artKey={entry.key}
+            direction={direction}
+            className="aspect-[3/4] max-h-[340px] w-full shrink-0 transition-[background] duration-300"
             style={{
               background: `radial-gradient(circle at 48% 28%, color-mix(in srgb, ${realm.bright} 24%, transparent), var(--bg-notes-card) 76%)`,
             }}
+            bottomScrim="linear-gradient(to top, var(--bg-notes-card) 0%, color-mix(in srgb, var(--bg-notes-card) 74%, transparent) 42%, transparent 100%)"
+            bottomScrimClassName="h-28"
+            overlay={
+              <>
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-3 top-3 z-30 h-2.5 w-2.5 border-l border-t"
+                  style={{ borderColor: `${realm.bright}66` }}
+                />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-3 top-3 z-30 h-2.5 w-2.5 border-r border-t"
+                  style={{ borderColor: `${realm.bright}66` }}
+                />
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between gap-2 px-4 pb-3.5 select-none">
+                  <div className="min-w-0">
+                    <div className="text-[10.5px] font-medium text-[var(--text-muted)]">
+                      <span style={{ color: rarity.text }}>{unit.rarity || "SSR"}</span>
+                      <span aria-hidden="true" className="mx-1.5 opacity-55">
+                        ·
+                      </span>
+                      <span>{entry.label}</span>
+                    </div>
+                    <div className="font-display tabular-nums-ui mt-0.5 text-[20px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)]">
+                      Lv. {unit.level}
+                    </div>
+                  </div>
+                  <EnlightenmentPips
+                    unlocked={unit.enlight_unlocked}
+                    total={unit.enlight_total}
+                    potency={unit.potency_level}
+                    color={realm.bright}
+                    onPhoto
+                    compact
+                  />
+                </div>
+              </>
+            }
           >
-            {/* Subtle occult corner hairlines */}
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute left-3 top-3 z-30 h-2.5 w-2.5 border-l border-t"
-              style={{ borderColor: `${realm.bright}66` }}
-            />
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute right-3 top-3 z-30 h-2.5 w-2.5 border-r border-t"
-              style={{ borderColor: `${realm.bright}66` }}
-            />
-
-            <AnimatePresence initial={false} custom={direction}>
-              <motion.div
-                key={entry.key}
-                custom={direction}
-                initial={
-                  enableAnimations
-                    ? { opacity: 0, x: direction * 28, scale: 1.035 }
-                    : false
-                }
-                animate={{ opacity: 1, x: 0, scale: 1 }}
-                exit={
-                  enableAnimations
-                    ? { opacity: 0, x: direction * -22, scale: 0.975 }
+            {heroPortrait && (
+              <div
+                className="h-full w-full"
+                style={
+                  inspectorFraming.scale > 1.005
+                    ? {
+                        transform: `scale(${inspectorFraming.scale})`,
+                        transformOrigin: inspectorFraming.transformOrigin,
+                      }
                     : undefined
                 }
-                transition={enableAnimations ? deckSpring : instantTransition}
-                className="absolute inset-0 z-10"
               >
-                {heroPortrait && (
-                  <div
-                    className="h-full w-full"
-                    style={
-                      inspectorFraming.scale > 1.005
-                        ? {
-                            transform: `scale(${inspectorFraming.scale})`,
-                            transformOrigin: inspectorFraming.transformOrigin,
-                          }
-                        : undefined
-                    }
-                  >
-                    <PortraitFrame
-                      src={heroPortrait}
-                      fallbackSrc={unit.mini_url}
-                      alt={unit.name}
-                      variant="bust"
-                      scrim={false}
-                      focalPosition={inspectorFraming.focalPosition}
-                      accentColor={realm.bright}
-                      className="!absolute inset-0 h-full w-full !bg-transparent"
-                    />
-                  </div>
-                )}
-              </motion.div>
-            </AnimatePresence>
-
-            {/* Soft bottom fade into rail surface */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-28"
-              style={{
-                background:
-                  "linear-gradient(to top, var(--bg-notes-card) 0%, color-mix(in srgb, var(--bg-notes-card) 74%, transparent) 42%, transparent 100%)",
-              }}
-            />
-
-            {/* Bottom editorial poster footer */}
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between gap-2 px-4 pb-3.5 select-none">
-              <div className="min-w-0">
-                <div className="text-[10.5px] font-medium text-[var(--text-muted)]">
-                  <span style={{ color: rarity.text }}>{unit.rarity || "SSR"}</span>
-                  <span aria-hidden="true" className="mx-1.5 opacity-55">
-                    ·
-                  </span>
-                  <span>{entry.label}</span>
-                </div>
-                <div className="font-display tabular-nums-ui mt-0.5 text-[20px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)]">
-                  Lv. {unit.level}
-                </div>
+                <PortraitFrame
+                  src={heroPortrait}
+                  fallbackSrc={unit.mini_url}
+                  alt={unit.name}
+                  variant="bust"
+                  scrim={false}
+                  focalPosition={inspectorFraming.focalPosition}
+                  accentColor={realm.bright}
+                  className="!absolute inset-0 h-full w-full !bg-transparent"
+                />
               </div>
-              <EnlightenmentPips
-                unlocked={unit.enlight_unlocked}
-                total={unit.enlight_total}
-                potency={unit.potency_level}
-                color={realm.bright}
-                onPhoto
-                compact
-              />
-            </div>
-          </div>
+            )}
+          </DirectionalArtPlate>
 
           {/* Hairline Talents Rail (Unique / Madness / Soulforge / Gnosis) */}
           {orderedTalents.length > 0 && (
@@ -2398,28 +2098,14 @@ function AwakenerBuildStudio({
         </div>
 
         {/* Center Column — Editorial Skill Deck (Warm Gold Aliemus Exalt + Hairline 2-Col Card List) */}
-        <motion.div
-          key={`studio-deck-${entry.key}`}
-          initial={enableAnimations ? { opacity: 0, x: direction * 12 } : false}
-          animate={{ opacity: 1, x: 0 }}
-          transition={
-            enableAnimations
-              ? { duration: 0.22, ease: gentleEase }
-              : instantTransition
-          }
-          className={cn(
-            "lg:col-span-5 relative z-10 flex flex-col divide-y divide-white/[0.06] lg:border-l lg:border-white/[0.06] overflow-hidden",
-            showDitherTextures && "surface-dot-grid"
-          )}
+        <DirectionalSheetPanel
+          sheetKey={`studio-deck-${entry.key}`}
+          direction={direction}
+          duration={0.22}
+          ditherSeed={`studio-deck:${unit.id}`}
+          ditherClassName="right-0 top-0 h-24 w-48 max-w-[48%] opacity-[0.20]"
+          className="lg:col-span-5 z-10 flex flex-col divide-y divide-white/[0.06] lg:border-l lg:border-white/[0.06]"
         >
-          <ProfileDitherOverlay
-            className="right-0 top-0 h-24 w-48 max-w-[48%] opacity-[0.20]"
-            style={{
-              maskImage: CORNER_DITHER_TR_MASK,
-              WebkitMaskImage: CORNER_DITHER_TR_MASK,
-              backgroundPosition: hashProfileDitherOffset(`studio-deck:${unit.id}`),
-            }}
-          />
 
           <div className="relative z-10 flex items-center justify-between gap-2 px-5 py-3">
             <span className="text-[12px] font-medium text-[var(--text-secondary)]">
@@ -2583,24 +2269,17 @@ function AwakenerBuildStudio({
               )}
             </>
           )}
-        </motion.div>
+        </DirectionalSheetPanel>
 
         {/* Right Rail — Enlightenment (E1–E3 / Over-Exalt) Tarot Spine */}
-        <motion.div
-          key={`studio-enlight-${entry.key}`}
-          initial={enableAnimations ? { opacity: 0, x: direction * 12 } : false}
-          animate={{ opacity: 1, x: 0 }}
-          transition={
-            enableAnimations
-              ? { duration: 0.22, ease: gentleEase }
-              : instantTransition
-          }
-          className="lg:col-span-4 relative z-10 flex flex-col divide-y divide-white/[0.06] lg:border-l lg:border-white/[0.06] overflow-hidden"
+        <DirectionalSheetPanel
+          sheetKey={`studio-enlight-${entry.key}`}
+          direction={direction}
+          duration={0.22}
+          asciiVariant="corner"
+          asciiClassName="absolute right-4 bottom-3 hidden sm:block text-right opacity-75"
+          className="lg:col-span-4 z-10 flex flex-col divide-y divide-white/[0.06] lg:border-l lg:border-white/[0.06]"
         >
-          <AsciiHalftoneAccent
-            variant="corner"
-            className="absolute right-4 bottom-3 hidden sm:block text-right opacity-75"
-          />
 
           <div className="relative z-10 flex items-center justify-between gap-2 px-5 py-3">
             <span className="text-[12px] font-medium text-[var(--text-secondary)]">
@@ -2718,7 +2397,7 @@ function AwakenerBuildStudio({
               </span>
             </div>
           )}
-        </motion.div>
+        </DirectionalSheetPanel>
       </div>
     </section>
   );
@@ -3201,7 +2880,6 @@ function KeeperInvestmentSnapshot({
   accentColor: string;
   onOpenRoster?: () => void;
 }) {
-  const { showDitherTextures } = useVisualPrefs();
   const e3Count = roster.filter((u) => getEffectiveEnlightenment(u) >= 3).length;
   const overExaltCount = roster.filter((u) => u.potency_level > 3).length;
 
@@ -3253,13 +2931,7 @@ function KeeperInvestmentSnapshot({
               : undefined,
         };
 
-  const cells: Array<{
-    key: string;
-    label: string;
-    value: number | string;
-    sub?: string;
-    accent?: string;
-  }> = [
+  const cells = [
     {
       key: "owned",
       label: profile.collection_count > 0 ? "Collection score" : "Awakeners owned",
@@ -3323,43 +2995,15 @@ function KeeperInvestmentSnapshot({
         </div>
       </div>
 
-      <div
-        className={cn(
-          "surface-card relative overflow-hidden rounded-2xl border border-white/[0.07]",
-          showDitherTextures && "surface-dot-grid"
-        )}
-      >
-        <ProfileDitherOverlay
-          className="right-0 bottom-0 h-20 w-44 max-w-[45%] opacity-[0.16]"
-          style={{
-            maskImage: CORNER_DITHER_BR_MASK,
-            WebkitMaskImage: CORNER_DITHER_BR_MASK,
-            backgroundPosition: hashProfileDitherOffset(
-              `morimens-overview:${profile.uid || profile.name}`
-            ),
-          }}
-        />
-        <div className="relative z-10 grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.06]">
-          {cells.map((cell) => (
-            <div key={cell.key} className="min-w-0 px-4 py-3.5">
-              <div className="text-[11px] font-medium text-[var(--text-subtle)] truncate">
-                {cell.label}
-              </div>
-              <div
-                className="font-display tabular-nums-ui mt-1 text-[20px] font-semibold leading-none tracking-[-0.02em]"
-                style={{ color: cell.accent || "var(--text-primary)" }}
-              >
-                <DossierMetricValue value={cell.value} />
-              </div>
-              {cell.sub && (
-                <div className="tabular-nums-ui mt-1.5 text-[10.5px] text-[var(--text-muted)] truncate">
-                  {cell.sub}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      </div>
+      <HairlineSummaryStrip
+        ariaLabel="Keeper overview metrics"
+        ditherSeed={`morimens-overview:${profile.uid || profile.name}`}
+        cells={cells}
+        gridClassName="grid-cols-2 lg:grid-cols-4"
+        valueClassName="text-[20px]"
+        dotGrid
+        className="border-white/[0.07]"
+      />
     </section>
   );
 }
@@ -4043,25 +3687,12 @@ export function MorimensProfileView({
           />
 
           {/* Full-Bleed Morimens Build Studio OR Tabbed Profile Body (Fluid View Swap) */}
-          <AnimatePresence mode="wait" initial={false}>
-            {studioEntry ? (
-              <motion.div
-                key="morimens-build-studio"
-                initial={
-                  enableAnimations ? { opacity: 0, y: 10, scale: 0.99 } : false
-                }
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={
-                  enableAnimations
-                    ? { opacity: 0, y: -6, scale: 0.992 }
-                    : undefined
-                }
-                transition={
-                  enableAnimations
-                    ? { duration: 0.22, ease: gentleEase }
-                    : instantTransition
-                }
-              >
+          <ProfileStudioViewSwitch
+            studioActive={Boolean(studioEntry)}
+            studioKey="morimens-build-studio"
+            bodyKey="morimens-tabbed-body"
+            studioContent={
+              studioEntry ? (
                 <AwakenerBuildStudio
                   entry={studioEntry}
                   direction={studioDir}
@@ -4072,20 +3703,10 @@ export function MorimensProfileView({
                   onNext={handleNextStudio}
                   onBack={closeStudio}
                 />
-              </motion.div>
-            ) : (
-              <motion.div
-                key="morimens-tabbed-body"
-                initial={enableAnimations ? { opacity: 0, y: 6 } : false}
-                animate={{ opacity: 1, y: 0 }}
-                exit={enableAnimations ? { opacity: 0, y: -6 } : undefined}
-                transition={
-                  enableAnimations
-                    ? { duration: 0.18, ease: gentleEase }
-                    : instantTransition
-                }
-                className="space-y-4"
-              >
+              ) : null
+            }
+            bodyContent={
+              <>
                 {/* Gliding Underline Sub-Navigation */}
                 <ProfileTabs
                   value={subTab}
@@ -4140,7 +3761,7 @@ export function MorimensProfileView({
                           <button
                             type="button"
                             onClick={() =>
-                              openExternal(`${profile.eremora_url}/challenges/dzone`)
+                              openProfileExternal(`${profile.eremora_url}/challenges/dzone`)
                             }
                             className="btn-press inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
                           >
@@ -4233,16 +3854,11 @@ export function MorimensProfileView({
                         ))}
                       </div>
                     ) : (
-                      <div className="surface-strip flex items-center justify-between rounded-xl px-4 py-4 text-[12px] text-[var(--text-muted)]">
-                        <span>No Awakeners match the current filters.</span>
-                        <button
-                          type="button"
-                          onClick={clearRosterFilters}
-                          className="btn-press text-[var(--text-primary)] underline-offset-2 hover:underline"
-                        >
-                          Clear filters
-                        </button>
-                      </div>
+                      <RosterEmptyFilterStrip
+                        message="No Awakeners match the current filters."
+                        onClear={clearRosterFilters}
+                        className="py-4"
+                      />
                     )}
                   </ProfileTabPanel>
                 )}
@@ -4253,29 +3869,26 @@ export function MorimensProfileView({
                     <ChronicleCareerSection profile={profile} />
                   </ProfileTabPanel>
                 )}
-              </motion.div>
-            )}
-          </AnimatePresence>
+              </>
+            }
+          />
         </>
       )}
 
       {/* 5. Quiet Bottom Colophon Footnote (keeps above-the-fold focused on Keeper dossier) */}
-      <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-3 text-[11.5px] text-[var(--text-subtle)]">
-        <span className="inline-flex items-center gap-2">
-          <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-          <span>
-            Launcher &amp; profile viewer only — automated runners are disabled to respect Morimens&apos; anti-script policy.
-          </span>
-        </span>
-        <button
-          type="button"
-          onClick={() => openExternal("https://eremora.com")}
-          className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-        >
-          <span>Read-only UID data via Eremora</span>
-          <ExternalLink className="h-3 w-3" />
-        </button>
-      </footer>
+      <ProfileColophonFooter
+        notice="Launcher & profile viewer only — automated runners are disabled to respect Morimens' anti-script policy."
+        right={
+          <button
+            type="button"
+            onClick={() => openProfileExternal("https://eremora.com")}
+            className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          >
+            <span>Read-only UID data via Eremora</span>
+            <ExternalLink className="h-3 w-3" />
+          </button>
+        }
+      />
     </div>
   );
 }

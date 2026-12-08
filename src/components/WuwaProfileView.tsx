@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import NumberFlow from "@number-flow/react";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -16,7 +24,6 @@ import {
   Package,
   RefreshCw,
   Rocket,
-  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Swords,
@@ -52,8 +59,11 @@ import {
   type WuwaProfile,
   type WuwaStatus,
 } from "../lib/tauri";
-import { useVisibleInterval } from "../lib/liveStores";
-import { cn, formatRelativeTimestamp } from "../lib/utils";
+import {
+  cn,
+  computeWuwaWaveplatesLive,
+  formatRelativeTimestamp,
+} from "../lib/utils";
 import { GameEnergyIcon } from "./GameEnergyIcon";
 import { HalcyonSelect, type SelectOption } from "./HalcyonSelect";
 import { RollingCounter } from "./OverviewWidgets";
@@ -67,7 +77,6 @@ import {
   FAST_NUMBER_SPIN_TIMING,
   InspectorDrawer,
   InspectorPagerControls,
-  PortraitFrame,
   ProfileDitherOverlay,
   ProfileEmptyState,
   ProfileSkeleton,
@@ -78,6 +87,17 @@ import {
   useTabDirection,
   type ProfileTabOption,
 } from "./profiles/ProfilePrimitives";
+import {
+  ProfileColophonFooter,
+  ProfileHeroHeader,
+  ProfileMetaRail,
+  ProfileWarningBanner,
+  StudioMetaDot,
+  formatDurationShort,
+  formatErrorMessage,
+  useLiveClockMs,
+  type ProfileHeaderMetric,
+} from "./profiles/ProfileStudioShell";
 
 const WUWA_ACCENT = "var(--wuwa-accent)";
 const WUWA_ACCENT_HEX = "#6db8ae";
@@ -157,6 +177,12 @@ const WAVEPLATE_REGEN_SEC = 360; // 1 Waveplate every 6 minutes
 const STORED_WAVEPLATE_REGEN_SEC = 720; // 1 Crystal Solvent overflow every 12 minutes
 const WEEKLY_CHALLENGE_MAX = 3;
 
+const WUWA_HEADER_BANNER_MASK =
+  "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.14) 18%, rgba(0,0,0,0.62) 48%, rgba(0,0,0,0.9) 78%, black 100%)";
+
+const WUWA_HEADER_BANNER_SCRIM =
+  "linear-gradient(to left, rgba(16,15,20,0.74) 0%, rgba(16,15,20,0.36) 40%, rgba(16,15,20,0.08) 70%, transparent 100%)";
+
 type WuwaSubTab = "overview" | "convene";
 const WUWA_TAB_ORDER: readonly WuwaSubTab[] = ["overview", "convene"];
 
@@ -164,26 +190,21 @@ const WUWA_TAB_ORDER: readonly WuwaSubTab[] = ["overview", "convene"];
    HELPERS
 =========================== */
 
-function formatErrorMessage(err: unknown, fallback: string): string {
-  if (err instanceof Error && err.message.trim()) return err.message.trim();
-  if (typeof err === "string" && err.trim()) return err.trim();
-  return fallback;
-}
-
 function isCancelledError(msg: string): boolean {
   const low = msg.toLowerCase();
   return low.includes("cancel") || low.includes("closed");
 }
 
-function formatDurationShort(totalSeconds: number): string {
-  const s = Math.max(0, Math.floor(totalSeconds));
-  if (s <= 0) return "Full";
-  const hrs = Math.floor(s / 3600);
-  const mins = Math.floor((s % 3600) / 60);
-  const secs = s % 60;
-  if (hrs > 0) return `${hrs}h ${String(mins).padStart(2, "0")}m`;
-  if (mins > 0) return `${mins}m ${String(secs).padStart(2, "0")}s`;
-  return `${secs}s`;
+function createDisconnectedWuwaStatus(hasConveneCache: boolean): WuwaStatus {
+  return {
+    connected: false,
+    uid: null,
+    name: null,
+    region: null,
+    level: null,
+    last_synced: null,
+    has_convene_cache: hasConveneCache,
+  };
 }
 
 function formatFullAtClock(remainingSec: number, nowMs: number): string | null {
@@ -214,69 +235,46 @@ function formatJoinDate(createTime: number): string | null {
   });
 }
 
-function computeRemainingSec(
-  recoverTs: number,
-  fetchedAtIso: string,
+function computeStoredWaveplates(
+  profile: WuwaProfile,
   nowMs: number
-): number {
-  if (!recoverTs || recoverTs <= 0) return 0;
-  const nowSec = Math.floor(nowMs / 1000);
-  // Support Unix timestamp (seconds or ms) as well as relative duration seconds
-  if (recoverTs > 1_000_000_000_000) {
-    return Math.max(0, Math.floor((recoverTs - nowMs) / 1000));
+): { current: number; max: number; remainingSec: number } {
+  const max =
+    profile.max_stored_waveplates > 0 ? profile.max_stored_waveplates : 480;
+  if (profile.stored_waveplates >= max) {
+    return { current: max, max, remainingSec: 0 };
   }
-  if (recoverTs > 1_000_000_000) {
-    return Math.max(0, recoverTs - nowSec);
+  const ts = profile.stored_waveplates_recover_ts;
+  let remainingSec = 0;
+  if (ts > 1_000_000_000_000) {
+    remainingSec = Math.max(0, Math.floor((ts - nowMs) / 1000));
+  } else if (ts > 1_000_000_000) {
+    remainingSec = Math.max(0, ts - Math.floor(nowMs / 1000));
+  } else {
+    const fetchedMs = Date.parse(profile.fetched_at);
+    const elapsed = Number.isNaN(fetchedMs)
+      ? 0
+      : Math.max(0, Math.floor((nowMs - fetchedMs) / 1000));
+    remainingSec =
+      ts > 0
+        ? Math.max(0, ts - elapsed)
+        : Math.max(
+            0,
+            (max - profile.stored_waveplates) * STORED_WAVEPLATE_REGEN_SEC -
+              elapsed
+          );
   }
-  const fetchedMs = Date.parse(fetchedAtIso);
-  const elapsedSec = Number.isNaN(fetchedMs)
-    ? 0
-    : Math.max(0, Math.floor((nowMs - fetchedMs) / 1000));
-  return Math.max(0, recoverTs - elapsedSec);
-}
-
-function computeLiveEnergy(
-  baseCurrent: number,
-  maxEnergy: number,
-  recoverTs: number,
-  fetchedAtIso: string,
-  regenStepSec: number,
-  nowMs: number
-): { current: number; remainingSec: number; nextPointSec: number } {
-  const safeMax = Math.max(1, maxEnergy);
-  if (baseCurrent >= safeMax) {
-    return { current: safeMax, remainingSec: 0, nextPointSec: 0 };
-  }
-  const remainingSec = computeRemainingSec(recoverTs, fetchedAtIso, nowMs);
-  if (recoverTs > 0) {
-    if (remainingSec <= 0) {
-      return { current: safeMax, remainingSec: 0, nextPointSec: 0 };
-    }
-    const missing = Math.ceil(remainingSec / regenStepSec);
-    const projected = Math.max(baseCurrent, Math.min(safeMax, safeMax - missing));
-    const nextPointSec = remainingSec % regenStepSec || regenStepSec;
-    return { current: projected, remainingSec, nextPointSec };
-  }
-
-  // Fallback projection using elapsed time since fetch
-  const fetchedMs = Date.parse(fetchedAtIso);
-  const elapsedSec = Number.isNaN(fetchedMs)
-    ? 0
-    : Math.max(0, Math.floor((nowMs - fetchedMs) / 1000));
-  const gained = Math.floor(elapsedSec / regenStepSec);
-  const projected = Math.min(safeMax, baseCurrent + gained);
-  const stillMissing = Math.max(0, safeMax - projected);
-  const estRemaining =
-    stillMissing > 0
-      ? stillMissing * regenStepSec - (elapsedSec % regenStepSec)
-      : 0;
-  const nextPointSec =
-    stillMissing > 0 ? regenStepSec - (elapsedSec % regenStepSec) : 0;
-  return {
-    current: projected,
-    remainingSec: Math.max(0, estRemaining),
-    nextPointSec: Math.max(0, nextPointSec),
-  };
+  const current =
+    remainingSec <= 0
+      ? max
+      : Math.max(
+          profile.stored_waveplates,
+          Math.min(
+            max,
+            max - Math.ceil(remainingSec / STORED_WAVEPLATE_REGEN_SEC)
+          )
+        );
+  return { current, max, remainingSec };
 }
 
 interface RarityTierRow {
@@ -311,19 +309,24 @@ function sumCountMap(map?: Record<string, number> | null): number {
   return total;
 }
 
-function buildChestRows(
-  chests?: Record<string, number> | null,
-  basicChests?: Record<string, number> | null
+function buildTierRows(
+  ...sources: (Record<string, number> | null | undefined)[]
 ): RarityTierRow[] {
-  const merged = new Map<string, { label: string; order: number; color: string; count: number }>();
+  const merged = new Map<
+    string,
+    { label: string; order: number; color: string; count: number }
+  >();
 
-  const ingest = (source?: Record<string, number> | null, prefixFallback?: string) => {
-    if (!source || typeof source !== "object") return;
+  for (const source of sources) {
+    if (!source || typeof source !== "object") continue;
     for (const [rawKey, rawVal] of Object.entries(source)) {
-      const count = typeof rawVal === "number" && Number.isFinite(rawVal) ? Math.max(0, rawVal) : 0;
+      const count =
+        typeof rawVal === "number" && Number.isFinite(rawVal)
+          ? Math.max(0, rawVal)
+          : 0;
       const norm = rawKey.trim().toLowerCase();
       const meta = CHEST_TIER_META[norm];
-      const label = meta ? meta.label : prefixFallback ? `${prefixFallback} ${rawKey}` : rawKey;
+      const label = meta ? meta.label : rawKey;
       const key = meta ? meta.label.toLowerCase() : norm;
       const prev = merged.get(key);
       if (prev) {
@@ -337,10 +340,7 @@ function buildChestRows(
         });
       }
     }
-  };
-
-  ingest(chests);
-  ingest(basicChests);
+  }
 
   return Array.from(merged.entries())
     .sort((a, b) => a[1].order - b[1].order || a[1].label.localeCompare(b[1].label))
@@ -352,45 +352,89 @@ function buildChestRows(
     }));
 }
 
-function buildTidalRows(map?: Record<string, number> | null): RarityTierRow[] {
-  if (!map || typeof map !== "object") return [];
-  return Object.entries(map)
-    .map(([rawKey, rawVal]) => {
-      const norm = rawKey.trim().toLowerCase();
-      const meta = CHEST_TIER_META[norm];
-      const count = typeof rawVal === "number" && Number.isFinite(rawVal) ? Math.max(0, rawVal) : 0;
-      return {
-        key: rawKey,
-        label: meta ? meta.label : rawKey,
-        order: meta?.order ?? 10,
-        color: meta?.color ?? WUWA_ACCENT,
-        count,
-      };
-    })
-    .sort((a, b) => a.order - b.order || a.label.localeCompare(b.label))
-    .map(({ key, label, count, color }) => ({ key, label, count, color }));
+interface WuwaBannerMeta {
+  label: string;
+  shortLabel: string;
+  color: string;
 }
 
-function getBannerBadge(poolType: number): { label: string; color: string } {
-  switch (poolType) {
-    case 1:
-      return { label: "Featured Resonator", color: WUWA_GOLD };
-    case 2:
-      return { label: "Featured Weapon", color: WUWA_ACCENT };
-    case 3:
-      return { label: "Standard Resonator", color: WUWA_PURPLE };
-    case 4:
-      return { label: "Standard Weapon", color: "var(--tone-info)" };
-    case 5:
-      return { label: "Novice", color: "var(--text-muted)" };
-    case 6:
-      return { label: "Choice", color: "var(--text-muted)" };
-    default:
-      return { label: `Pool ${poolType}`, color: "var(--text-muted)" };
-  }
+const WUWA_BANNER_META: Record<number, WuwaBannerMeta> = {
+  1: { label: "Featured Resonator", shortLabel: "Featured", color: WUWA_GOLD },
+  2: { label: "Featured Weapon", shortLabel: "Weapon", color: WUWA_ACCENT },
+  3: { label: "Standard Resonator", shortLabel: "Std Res.", color: WUWA_PURPLE },
+  4: { label: "Standard Weapon", shortLabel: "Std Wpn", color: "var(--tone-info)" },
+  5: { label: "Novice", shortLabel: "Novice", color: "var(--text-muted)" },
+  6: { label: "Choice", shortLabel: "Choice", color: "var(--text-muted)" },
+};
+
+function getBannerMeta(poolType: number): WuwaBannerMeta {
+  return (
+    WUWA_BANNER_META[poolType] ?? {
+      label: `Pool ${poolType}`,
+      shortLabel: `Pool ${poolType}`,
+      color: "var(--text-muted)",
+    }
+  );
 }
 
 type WuwaFiftyFiftyOutcome = "won" | "lost" | "guaranteed";
+
+const WUWA_OUTCOME_META: Record<
+  WuwaFiftyFiftyOutcome,
+  { label: string; shortLabel: string; letter: string; color: string }
+> = {
+  won: {
+    label: "50/50 Won",
+    shortLabel: "Won",
+    letter: "W",
+    color: "var(--tone-success)",
+  },
+  lost: {
+    label: "50/50 Lost",
+    shortLabel: "Lost",
+    letter: "L",
+    color: "var(--tone-error)",
+  },
+  guaranteed: {
+    label: "Guaranteed",
+    shortLabel: "Guar.",
+    letter: "G",
+    color: "var(--wuwa-accent)",
+  },
+};
+
+function FiftyFiftyStatusBadge({
+  state,
+  label,
+  title,
+  className = "gap-1 text-[10.5px]",
+}: {
+  state: "guaranteed" | "fifty_fifty";
+  label: string;
+  title?: string;
+  className?: string;
+}) {
+  const isGuaranteed = state === "guaranteed";
+  return (
+    <span
+      title={title}
+      className={cn(
+        "inline-flex shrink-0 items-center font-semibold",
+        isGuaranteed ? "text-[var(--tone-success)]" : "text-[var(--wuwa-gold)]",
+        className
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          "h-1.5 w-1.5 shrink-0 rounded-full",
+          isGuaranteed ? "bg-[var(--tone-success)]" : "bg-[var(--wuwa-gold)]"
+        )}
+      />
+      <span>{label}</span>
+    </span>
+  );
+}
 
 interface WuwaAnnotatedFiveStar {
   name: string;
@@ -449,25 +493,6 @@ function normalCdf(z: number): number {
       t) *
       Math.exp(-x * x);
   return 0.5 * (1 + sign * erf);
-}
-
-function getBannerShortLabel(poolType: number): string {
-  switch (poolType) {
-    case 1:
-      return "Featured";
-    case 2:
-      return "Weapon";
-    case 3:
-      return "Std Res.";
-    case 4:
-      return "Std Wpn";
-    case 5:
-      return "Novice";
-    case 6:
-      return "Choice";
-    default:
-      return `Pool ${poolType}`;
-  }
 }
 
 function formatShortPullDate(timeStr: string): string {
@@ -536,8 +561,7 @@ function computeWuwaConveneAnalytics(
   let bestWinStreak = 0;
 
   for (const banner of banners) {
-    const badge = getBannerBadge(banner.pool_type);
-    const shortLabel = getBannerShortLabel(banner.pool_type);
+    const meta = getBannerMeta(banner.pool_type);
     const fiveStars = banner.five_stars ?? [];
     let poolOutcomes: (WuwaFiftyFiftyOutcome | null)[];
 
@@ -559,9 +583,9 @@ function computeWuwaConveneAnalytics(
       const annotated: WuwaAnnotatedFiveStar = {
         ...pull,
         poolType: banner.pool_type,
-        bannerLabel: banner.name || badge.label,
-        bannerShort: shortLabel,
-        bannerColor: badge.color,
+        bannerLabel: banner.name || meta.label,
+        bannerShort: meta.shortLabel,
+        bannerColor: meta.color,
         outcome,
       };
 
@@ -793,15 +817,9 @@ export function WuwaConnectCard({
         await disconnectWuwa();
       }
       if (!mountedRef.current) return;
-      const cleared: WuwaStatus = {
-        connected: false,
-        uid: null,
-        name: null,
-        region: null,
-        level: null,
-        last_synced: null,
-        has_convene_cache: effectiveStatus?.has_convene_cache ?? false,
-      };
+      const cleared = createDisconnectedWuwaStatus(
+        effectiveStatus?.has_convene_cache ?? false
+      );
       setLocalStatus(cleared);
       onStatusChange?.(cleared, null);
       halcyonToast.success("Disconnected Kuro Pass account", {
@@ -1049,42 +1067,26 @@ function WaveplatesCard({
   profile: WuwaProfile;
 }) {
   const { showDitherTextures } = useVisualPrefs();
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
-
-  useEffect(() => {
-    setNowMs(Date.now());
-  }, [profile.fetched_at, profile.waveplates, profile.stored_waveplates]);
-
   // Visibility-aware 15s regen ticker scoped strictly to mounted WaveplatesCard
-  useVisibleInterval(
-    () => {
-      setNowMs(Date.now());
-    },
+  const nowMs = useLiveClockMs(
     15_000,
-    true
+    true,
+    `${profile.fetched_at}:${profile.waveplates}:${profile.stored_waveplates}`
   );
 
-  const maxPrimary = profile.max_waveplates > 0 ? profile.max_waveplates : 240;
-  const maxStored =
-    profile.max_stored_waveplates > 0 ? profile.max_stored_waveplates : 480;
+  const primaryLive = computeWuwaWaveplatesLive(profile, nowMs);
+  const maxPrimary = primaryLive.max;
+  const primary = {
+    current: primaryLive.cur,
+    remainingSec: primaryLive.recoverySec,
+    nextPointSec:
+      primaryLive.recoverySec > 0
+        ? primaryLive.recoverySec % WAVEPLATE_REGEN_SEC || WAVEPLATE_REGEN_SEC
+        : 0,
+  };
 
-  const primary = computeLiveEnergy(
-    profile.waveplates,
-    maxPrimary,
-    profile.waveplates_recover_ts,
-    profile.fetched_at,
-    WAVEPLATE_REGEN_SEC,
-    nowMs
-  );
-
-  const stored = computeLiveEnergy(
-    profile.stored_waveplates,
-    maxStored,
-    profile.stored_waveplates_recover_ts,
-    profile.fetched_at,
-    STORED_WAVEPLATE_REGEN_SEC,
-    nowMs
-  );
+  const stored = computeStoredWaveplates(profile, nowMs);
+  const maxStored = stored.max;
 
   const primaryPct = Math.min(100, Math.round((primary.current / maxPrimary) * 100));
   const storedPct = Math.min(100, Math.round((stored.current / maxStored) * 100));
@@ -1167,7 +1169,7 @@ function WaveplatesCard({
                 <span>Capped (overflowing)</span>
               ) : (
                 <RollingCounter
-                  value={`Full in ${formatDurationShort(primary.remainingSec)}`}
+                  value={`Full in ${formatDurationShort(primary.remainingSec, "Full")}`}
                 />
               )}
             </span>
@@ -1194,7 +1196,7 @@ function WaveplatesCard({
                   fullAtLabel
                 ) : (
                   <RollingCounter
-                    value={`+1 in ${formatDurationShort(primary.nextPointSec)}`}
+                    value={`+1 in ${formatDurationShort(primary.nextPointSec, "Full")}`}
                   />
                 )}
               </div>
@@ -1243,7 +1245,7 @@ function WaveplatesCard({
                   "Reserve full"
                 ) : isFull && stored.remainingSec > 0 ? (
                   <RollingCounter
-                    value={`Full in ${formatDurationShort(stored.remainingSec)}`}
+                    value={`Full in ${formatDurationShort(stored.remainingSec, "Full")}`}
                   />
                 ) : (
                   "Accumulates when capped"
@@ -1481,10 +1483,75 @@ function TelemetryStrip({ profile }: { profile: WuwaProfile }) {
    4. SOLARIS-3 EXPLORATION & COLLECTION DOSSIER
 =========================== */
 
+function RarityBreakdownColumn({
+  title,
+  icon,
+  rows,
+  total,
+  emptyText,
+}: {
+  title: string;
+  icon?: ReactNode;
+  rows: readonly RarityTierRow[];
+  total: number;
+  emptyText: string;
+}) {
+  return (
+    <div className="lg:col-span-4 p-4 sm:p-5 space-y-3">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-muted)]">
+          {icon}
+          <span>{title}</span>
+        </span>
+        <span className="font-display tabular-nums-ui text-[14px] font-semibold text-[var(--text-primary)]">
+          <DossierMetricValue value={total} />
+        </span>
+      </div>
+
+      {rows.length > 0 ? (
+        <div className="space-y-2">
+          {rows.map((row) => {
+            const share =
+              total > 0 ? Math.round((row.count / total) * 100) : 0;
+            return (
+              <div key={row.key} className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[12px]">
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span
+                      aria-hidden="true"
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: row.color }}
+                    />
+                    <span className="text-[var(--text-secondary)] truncate">
+                      {row.label}
+                    </span>
+                  </span>
+                  <span className="tabular-nums-ui font-medium text-[var(--text-primary)] shrink-0">
+                    {row.count.toLocaleString()}
+                  </span>
+                </div>
+                <DotMatrixBar
+                  percent={Math.max(row.count > 0 ? 3 : 0, share)}
+                  color={row.color}
+                  size="xs"
+                  simpleHeightClass="h-1"
+                  ariaLabel={`${row.label} ${row.count}`}
+                />
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="m-0 text-[12px] text-[var(--text-muted)]">{emptyText}</p>
+      )}
+    </div>
+  );
+}
+
 function ExplorationDossier({ profile }: { profile: WuwaProfile }) {
   const { showDitherTextures, enableAnimations } = useVisualPrefs();
   const chestRows = useMemo(
-    () => buildChestRows(profile.chests, profile.basic_chests),
+    () => buildTierRows(profile.chests, profile.basic_chests),
     [profile.chests, profile.basic_chests]
   );
   const totalChests = useMemo(
@@ -1493,7 +1560,7 @@ function ExplorationDossier({ profile }: { profile: WuwaProfile }) {
   );
 
   const tidalRows = useMemo(
-    () => buildTidalRows(profile.tidal_heritages),
+    () => buildTierRows(profile.tidal_heritages),
     [profile.tidal_heritages]
   );
   const totalTidal = useMemo(
@@ -1594,107 +1661,21 @@ function ExplorationDossier({ profile }: { profile: WuwaProfile }) {
         </div>
 
         {/* Supply Chests by Rarity */}
-        <div className="lg:col-span-4 p-4 sm:p-5 space-y-3">
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-muted)]">
-              <Package className="h-3 w-3 shrink-0" />
-              <span>Supply Chests</span>
-            </span>
-            <span className="font-display tabular-nums-ui text-[14px] font-semibold text-[var(--text-primary)]">
-              <DossierMetricValue value={totalChests} />
-            </span>
-          </div>
-
-          {chestRows.length > 0 ? (
-            <div className="space-y-2">
-              {chestRows.map((row) => {
-                const share =
-                  totalChests > 0 ? Math.round((row.count / totalChests) * 100) : 0;
-                return (
-                  <div key={row.key} className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-[12px]">
-                      <span className="flex items-center gap-2 min-w-0">
-                        <span
-                          aria-hidden="true"
-                          className="h-2 w-2 shrink-0 rounded-full"
-                          style={{ backgroundColor: row.color }}
-                        />
-                        <span className="text-[var(--text-secondary)] truncate">
-                          {row.label}
-                        </span>
-                      </span>
-                      <span className="tabular-nums-ui font-medium text-[var(--text-primary)] shrink-0">
-                        {row.count.toLocaleString()}
-                      </span>
-                    </div>
-                    <DotMatrixBar
-                      percent={Math.max(row.count > 0 ? 3 : 0, share)}
-                      color={row.color}
-                      size="xs"
-                      simpleHeightClass="h-1"
-                      ariaLabel={`${row.label} ${row.count}`}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="m-0 text-[12px] text-[var(--text-muted)]">
-              No supply chest breakdown reported yet.
-            </p>
-          )}
-        </div>
+        <RarityBreakdownColumn
+          title="Supply Chests"
+          icon={<Package className="h-3 w-3 shrink-0" />}
+          rows={chestRows}
+          total={totalChests}
+          emptyText="No supply chest breakdown reported yet."
+        />
 
         {/* Tidal Heritages */}
-        <div className="lg:col-span-4 p-4 sm:p-5 space-y-3">
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-[11.5px] font-medium text-[var(--text-muted)]">
-              Tidal Heritages
-            </span>
-            <span className="font-display tabular-nums-ui text-[14px] font-semibold text-[var(--text-primary)]">
-              <DossierMetricValue value={totalTidal} />
-            </span>
-          </div>
-
-          {tidalRows.length > 0 ? (
-            <div className="space-y-2">
-              {tidalRows.map((row) => {
-                const share =
-                  totalTidal > 0 ? Math.round((row.count / totalTidal) * 100) : 0;
-                return (
-                  <div key={row.key} className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-[12px]">
-                      <span className="flex items-center gap-2 min-w-0">
-                        <span
-                          aria-hidden="true"
-                          className="h-2 w-2 shrink-0 rounded-full"
-                          style={{ backgroundColor: row.color }}
-                        />
-                        <span className="text-[var(--text-secondary)] truncate">
-                          {row.label}
-                        </span>
-                      </span>
-                      <span className="tabular-nums-ui font-medium text-[var(--text-primary)] shrink-0">
-                        {row.count.toLocaleString()}
-                      </span>
-                    </div>
-                    <DotMatrixBar
-                      percent={Math.max(row.count > 0 ? 3 : 0, share)}
-                      color={row.color}
-                      size="xs"
-                      simpleHeightClass="h-1"
-                      ariaLabel={`${row.label} ${row.count}`}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="m-0 text-[12px] text-[var(--text-muted)]">
-              No Tidal Heritage records reported yet.
-            </p>
-          )}
-        </div>
+        <RarityBreakdownColumn
+          title="Tidal Heritages"
+          rows={tidalRows}
+          total={totalTidal}
+          emptyText="No Tidal Heritage records reported yet."
+        />
       </div>
     </section>
   );
@@ -1703,6 +1684,89 @@ function ExplorationDossier({ profile }: { profile: WuwaProfile }) {
 /* ===========================
    5. CONVENE COMMAND CENTER & PITY TRACKER
 =========================== */
+
+function ForecastBannerCell({
+  label,
+  banner,
+  accentColor,
+  cellPad,
+  onSelectPool,
+}: {
+  label: string;
+  banner: WuwaConveneBanner | null;
+  accentColor: string;
+  cellPad: string;
+  onSelectPool?: (poolType: number) => void;
+}) {
+  const ff = banner ? getWuwaFiftyFiftyStatus(banner) : null;
+  const hardPity = banner && banner.hard_pity > 0 ? banner.hard_pity : 80;
+  const pct = banner ? Math.min(100, Math.round((banner.pity_5 / hardPity) * 100)) : 0;
+  const softPct = Math.min(98, Math.max(2, (WUWA_SOFT_PITY / hardPity) * 100));
+  const inSoft = Boolean(banner && banner.pity_5 >= WUWA_SOFT_PITY);
+
+  return (
+    <button
+      type="button"
+      disabled={!onSelectPool || !banner}
+      onClick={() => banner && onSelectPool?.(banner.pool_type)}
+      className={cn(
+        cellPad,
+        "min-w-0 flex flex-col justify-between gap-1.5 text-left transition-colors",
+        onSelectPool && banner
+          ? "cursor-pointer hover:bg-white/[0.03]"
+          : "cursor-default"
+      )}
+    >
+      <div className="flex items-center justify-between gap-1.5 text-[11px] text-[var(--text-muted)]">
+        <span className="truncate">{label}</span>
+        {ff && <FiftyFiftyStatusBadge state={ff.state} label={ff.label} />}
+      </div>
+      <div className="space-y-1.5">
+        <div className="flex items-baseline gap-1">
+          <span
+            className={cn(
+              "font-display tabular-nums-ui text-[19px] font-semibold leading-none tracking-[-0.025em]",
+              inSoft
+                ? "text-[var(--tone-warning)]"
+                : "text-[var(--text-primary)]"
+            )}
+          >
+            {banner ? banner.pity_5 : "—"}
+          </span>
+          {banner && (
+            <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
+              / {hardPity} pity
+            </span>
+          )}
+        </div>
+        {banner && (
+          <DotMatrixBar
+            percent={pct}
+            color={inSoft ? "var(--tone-warning)" : accentColor}
+            size="xs"
+            ticks={[softPct]}
+            simpleHeightClass="h-1"
+            ariaLabel={`${label} pity ${banner.pity_5} of ${hardPity}`}
+          />
+        )}
+      </div>
+      <div
+        className={cn(
+          "tabular-nums-ui text-[10.5px] truncate",
+          inSoft
+            ? "font-medium text-[var(--tone-warning)]"
+            : "text-[var(--text-subtle)]"
+        )}
+      >
+        {banner
+          ? inSoft
+            ? `In Soft Pity (${Math.max(0, hardPity - banner.pity_5)} to Hard)`
+            : `${Math.max(0, WUWA_SOFT_PITY - banner.pity_5)} to Soft (${WUWA_SOFT_PITY}+)`
+          : "No pulls synced"}
+      </div>
+    </button>
+  );
+}
 
 function ConveneForecastHeroStrip({
   analytics,
@@ -1714,17 +1778,6 @@ function ConveneForecastHeroStrip({
   compact?: boolean;
 }) {
   const { showDitherTextures } = useVisualPrefs();
-  const resBanner = analytics.featuredResonator;
-  const wpnBanner = analytics.featuredWeapon;
-  const resFF = resBanner ? getWuwaFiftyFiftyStatus(resBanner) : null;
-  const resHard = resBanner && resBanner.hard_pity > 0 ? resBanner.hard_pity : 80;
-  const wpnHard = wpnBanner && wpnBanner.hard_pity > 0 ? wpnBanner.hard_pity : 80;
-  const resPct = resBanner ? Math.min(100, Math.round((resBanner.pity_5 / resHard) * 100)) : 0;
-  const wpnPct = wpnBanner ? Math.min(100, Math.round((wpnBanner.pity_5 / wpnHard) * 100)) : 0;
-  const resSoftPct = Math.min(98, Math.max(2, (WUWA_SOFT_PITY / resHard) * 100));
-  const wpnSoftPct = Math.min(98, Math.max(2, (WUWA_SOFT_PITY / wpnHard) * 100));
-  const resInSoft = Boolean(resBanner && resBanner.pity_5 >= WUWA_SOFT_PITY);
-  const wpnInSoft = Boolean(wpnBanner && wpnBanner.pity_5 >= WUWA_SOFT_PITY);
 
   const luckSubline = useMemo(() => {
     const bits: string[] = [];
@@ -1867,156 +1920,22 @@ function ConveneForecastHeroStrip({
         </div>
 
         {/* 3. Featured Resonator Status */}
-        <button
-          type="button"
-          disabled={!onSelectPool || !resBanner}
-          onClick={() => resBanner && onSelectPool?.(resBanner.pool_type)}
-          className={cn(
-            cellPad,
-            "min-w-0 flex flex-col justify-between gap-1.5 text-left transition-colors",
-            onSelectPool && resBanner
-              ? "cursor-pointer hover:bg-white/[0.03]"
-              : "cursor-default"
-          )}
-        >
-          <div className="flex items-center justify-between gap-1.5 text-[11px] text-[var(--text-muted)]">
-            <span className="truncate">Featured Resonator</span>
-            {resFF && (
-              <span
-                className={cn(
-                  "inline-flex shrink-0 items-center gap-1 text-[10.5px] font-semibold",
-                  resFF.state === "guaranteed"
-                    ? "text-[var(--tone-success)]"
-                    : "text-[var(--wuwa-gold)]"
-                )}
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "h-1.5 w-1.5 rounded-full",
-                    resFF.state === "guaranteed"
-                      ? "bg-[var(--tone-success)]"
-                      : "bg-[var(--wuwa-gold)]"
-                  )}
-                />
-                <span>{resFF.label}</span>
-              </span>
-            )}
-          </div>
-          <div className="space-y-1.5">
-            <div className="flex items-baseline gap-1">
-              <span
-                className={cn(
-                  "font-display tabular-nums-ui text-[19px] font-semibold leading-none tracking-[-0.025em]",
-                  resInSoft
-                    ? "text-[var(--tone-warning)]"
-                    : "text-[var(--text-primary)]"
-                )}
-              >
-                {resBanner ? resBanner.pity_5 : "—"}
-              </span>
-              {resBanner && (
-                <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-                  / {resHard} pity
-                </span>
-              )}
-            </div>
-            {resBanner && (
-              <DotMatrixBar
-                percent={resPct}
-                color={resInSoft ? "var(--tone-warning)" : WUWA_GOLD}
-                size="xs"
-                ticks={[resSoftPct]}
-                simpleHeightClass="h-1"
-                ariaLabel={`Featured Resonator pity ${resBanner.pity_5} of ${resHard}`}
-              />
-            )}
-          </div>
-          <div
-            className={cn(
-              "tabular-nums-ui text-[10.5px] truncate",
-              resInSoft
-                ? "font-medium text-[var(--tone-warning)]"
-                : "text-[var(--text-subtle)]"
-            )}
-          >
-            {resBanner
-              ? resInSoft
-                ? `In Soft Pity (${Math.max(0, resHard - resBanner.pity_5)} to Hard)`
-                : `${Math.max(0, WUWA_SOFT_PITY - resBanner.pity_5)} to Soft (${WUWA_SOFT_PITY}+)`
-              : "No pulls synced"}
-          </div>
-        </button>
+        <ForecastBannerCell
+          label="Featured Resonator"
+          banner={analytics.featuredResonator}
+          accentColor={WUWA_GOLD}
+          cellPad={cellPad}
+          onSelectPool={onSelectPool}
+        />
 
         {/* 4. Featured Weapon Status */}
-        <button
-          type="button"
-          disabled={!onSelectPool || !wpnBanner}
-          onClick={() => wpnBanner && onSelectPool?.(wpnBanner.pool_type)}
-          className={cn(
-            cellPad,
-            "min-w-0 flex flex-col justify-between gap-1.5 text-left transition-colors",
-            onSelectPool && wpnBanner
-              ? "cursor-pointer hover:bg-white/[0.03]"
-              : "cursor-default"
-          )}
-        >
-          <div className="flex items-center justify-between gap-1.5 text-[11px] text-[var(--text-muted)]">
-            <span className="truncate">Featured Weapon</span>
-            {wpnBanner && (
-              <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-semibold text-[var(--tone-success)]">
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 rounded-full bg-[var(--tone-success)]"
-                />
-                <span>Guaranteed</span>
-              </span>
-            )}
-          </div>
-          <div className="space-y-1.5">
-            <div className="flex items-baseline gap-1">
-              <span
-                className={cn(
-                  "font-display tabular-nums-ui text-[19px] font-semibold leading-none tracking-[-0.025em]",
-                  wpnInSoft
-                    ? "text-[var(--tone-warning)]"
-                    : "text-[var(--text-primary)]"
-                )}
-              >
-                {wpnBanner ? wpnBanner.pity_5 : "—"}
-              </span>
-              {wpnBanner && (
-                <span className="tabular-nums-ui text-[11px] text-[var(--text-subtle)]">
-                  / {wpnHard} pity
-                </span>
-              )}
-            </div>
-            {wpnBanner && (
-              <DotMatrixBar
-                percent={wpnPct}
-                color={wpnInSoft ? "var(--tone-warning)" : WUWA_ACCENT}
-                size="xs"
-                ticks={[wpnSoftPct]}
-                simpleHeightClass="h-1"
-                ariaLabel={`Featured Weapon pity ${wpnBanner.pity_5} of ${wpnHard}`}
-              />
-            )}
-          </div>
-          <div
-            className={cn(
-              "tabular-nums-ui text-[10.5px] truncate",
-              wpnInSoft
-                ? "font-medium text-[var(--tone-warning)]"
-                : "text-[var(--text-subtle)]"
-            )}
-          >
-            {wpnBanner
-              ? wpnInSoft
-                ? `In Soft Pity (${Math.max(0, wpnHard - wpnBanner.pity_5)} to Hard)`
-                : `${Math.max(0, WUWA_SOFT_PITY - wpnBanner.pity_5)} to Soft (${WUWA_SOFT_PITY}+)`
-              : "No pulls synced"}
-          </div>
-        </button>
+        <ForecastBannerCell
+          label="Featured Weapon"
+          banner={analytics.featuredWeapon}
+          accentColor={WUWA_ACCENT}
+          cellPad={cellPad}
+          onSelectPool={onSelectPool}
+        />
 
         {/* 5. Total Astrite Equivalent Spent & Best Pull */}
         <div
@@ -2100,32 +2019,10 @@ function FiveStarLuckTimeline({
             const pityColor = getWuwaPityColor(pull.pity);
             const isEarly = pull.pity > 0 && pull.pity <= 35;
             const barPct = Math.min(100, Math.max(6, Math.round((pull.pity / 80) * 100)));
-            const outcomeLabel =
-              pull.outcome === "won"
-                ? "50/50 Won"
-                : pull.outcome === "lost"
-                ? "50/50 Lost"
-                : pull.outcome === "guaranteed"
-                ? "Guaranteed"
-                : null;
-            const outcomeShort =
-              pull.outcome === "won"
-                ? "Won"
-                : pull.outcome === "lost"
-                ? "Lost"
-                : pull.outcome === "guaranteed"
-                ? "Guar."
-                : isEarly
-                ? "Early"
-                : null;
-            const outcomeColor =
-              pull.outcome === "won"
-                ? "var(--tone-success)"
-                : pull.outcome === "lost"
-                ? "var(--tone-error)"
-                : pull.outcome === "guaranteed"
-                ? "var(--wuwa-accent)"
-                : "var(--tone-success)";
+            const outcomeMeta = pull.outcome ? WUWA_OUTCOME_META[pull.outcome] : null;
+            const outcomeLabel = outcomeMeta?.label ?? null;
+            const outcomeShort = outcomeMeta?.shortLabel ?? (isEarly ? "Early" : null);
+            const outcomeColor = outcomeMeta?.color ?? "var(--tone-success)";
             const shortDate = formatShortPullDate(pull.time);
             const InteractiveTag = onSelectPool ? "button" : "div";
 
@@ -2242,7 +2139,7 @@ function ConveneBannerCard({
   const inSoftPity = banner.pity_5 >= WUWA_SOFT_PITY;
   const pullsToSoft = Math.max(0, WUWA_SOFT_PITY - banner.pity_5);
   const pullsToHard = Math.max(0, hardPity - banner.pity_5);
-  const badge = getBannerBadge(banner.pool_type);
+  const badge = getBannerMeta(banner.pool_type);
   const accent = inSoftPity ? "var(--tone-warning)" : badge.color;
   const fiftyFifty = getWuwaFiftyFiftyStatus(banner);
   const fiveStars = banner.five_stars ?? [];
@@ -2300,26 +2197,12 @@ function ConveneBannerCard({
 
           <div className="shrink-0 flex flex-col items-end gap-0.5 text-right">
             {fiftyFifty ? (
-              <span
+              <FiftyFiftyStatusBadge
+                state={fiftyFifty.state}
+                label={fiftyFifty.label}
                 title={fiftyFifty.detail}
-                className={cn(
-                  "inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-tight",
-                  fiftyFifty.state === "guaranteed"
-                    ? "text-[var(--tone-success)]"
-                    : "text-[var(--wuwa-gold)]"
-                )}
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "h-1.5 w-1.5 shrink-0 rounded-full",
-                    fiftyFifty.state === "guaranteed"
-                      ? "bg-[var(--tone-success)]"
-                      : "bg-[var(--wuwa-gold)]"
-                  )}
-                />
-                <span>{fiftyFifty.label}</span>
-              </span>
+                className="gap-1.5 text-[11px] tracking-tight"
+              />
             ) : (
               <span
                 className="text-[11px] font-medium"
@@ -2402,14 +2285,8 @@ function ConveneBannerCard({
             {fiveStars.slice(0, 4).map((pull, idx) => {
               const pityColor = getWuwaPityColor(pull.pity);
               const outcome = outcomes?.[idx] ?? null;
-              const outcomeTitle =
-                outcome === "won"
-                  ? " · 50/50 Won"
-                  : outcome === "lost"
-                  ? " · 50/50 Lost"
-                  : outcome === "guaranteed"
-                  ? " · Guaranteed"
-                  : "";
+              const outcomeMeta = outcome ? WUWA_OUTCOME_META[outcome] : null;
+              const outcomeTitle = outcomeMeta ? ` · ${outcomeMeta.label}` : "";
               return (
                 <span
                   key={`${pull.resource_id}-${pull.time}-${idx}`}
@@ -2430,19 +2307,12 @@ function ConveneBannerCard({
                   >
                     {pull.pity}
                   </span>
-                  {banner.pool_type === 1 && outcome && (
+                  {banner.pool_type === 1 && outcomeMeta && (
                     <span
                       className="text-[9.5px] font-semibold leading-none shrink-0"
-                      style={{
-                        color:
-                          outcome === "won"
-                            ? "var(--tone-success)"
-                            : outcome === "lost"
-                            ? "var(--tone-error)"
-                            : "var(--wuwa-accent)",
-                      }}
+                      style={{ color: outcomeMeta.color }}
                     >
-                      {outcome === "won" ? "W" : outcome === "lost" ? "L" : "G"}
+                      {outcomeMeta.letter}
                     </span>
                   )}
                 </span>
@@ -2502,15 +2372,14 @@ function ConveneTabSection({
 
   const selectedBannerTimeline = useMemo<WuwaAnnotatedFiveStar[]>(() => {
     if (!selectedBanner) return [];
-    const badge = getBannerBadge(selectedBanner.pool_type);
-    const shortLabel = getBannerShortLabel(selectedBanner.pool_type);
+    const meta = getBannerMeta(selectedBanner.pool_type);
     const outcomes = analytics?.outcomesByPool.get(selectedBanner.pool_type);
     return (selectedBanner.five_stars ?? []).map((pull, idx) => ({
       ...pull,
       poolType: selectedBanner.pool_type,
-      bannerLabel: selectedBanner.name || badge.label,
-      bannerShort: shortLabel,
-      bannerColor: badge.color,
+      bannerLabel: selectedBanner.name || meta.label,
+      bannerShort: meta.shortLabel,
+      bannerColor: meta.color,
       outcome: outcomes?.[idx] ?? null,
     }));
   }, [selectedBanner, analytics]);
@@ -2533,7 +2402,7 @@ function ConveneTabSection({
   const selectedBannerCopyText = useMemo(() => {
     if (!selectedBanner) return null;
     const hardPity = selectedBanner.hard_pity > 0 ? selectedBanner.hard_pity : 80;
-    const badge = getBannerBadge(selectedBanner.pool_type);
+    const badge = getBannerMeta(selectedBanner.pool_type);
     const ff = getWuwaFiftyFiftyStatus(selectedBanner);
     const parts: string[] = [
       `WuWa ${selectedBanner.name || badge.label}`,
@@ -2623,43 +2492,35 @@ function ConveneTabSection({
                 className="hidden sm:block opacity-75"
               />
             </div>
-            <div className="tabular-nums-ui mt-1 flex flex-wrap items-center gap-y-0.5 text-[12px] text-[var(--text-muted)]">
-              {convene?.synced_at ? (
-                <>
-                  <span>
-                    {convene.total_pulls.toLocaleString()} total pulls
-                  </span>
-                  {convene.region && (
-                    <>
-                      <span aria-hidden="true" className="mx-2 text-[var(--text-subtle)]/70">
-                        ·
-                      </span>
-                      <span className="text-[var(--text-secondary)]">{convene.region}</span>
-                    </>
-                  )}
-                  {convene.player_id && (
-                    <>
-                      <span aria-hidden="true" className="mx-2 text-[var(--text-subtle)]/70">
-                        ·
-                      </span>
-                      <MaskedUid
-                        uid={convene.player_id}
-                        prefix="UID"
-                        copyLabel="Wuthering Waves UID"
-                      />
-                    </>
-                  )}
-                  <span aria-hidden="true" className="mx-2 text-[var(--text-subtle)]/70">
-                    ·
-                  </span>
-                  <span>Synced {formatRelativeTimestamp(convene.synced_at)}</span>
-                </>
-              ) : (
-                <span>
-                  Reads your local <span className="font-mono-tech text-[var(--text-secondary)]">Client.log</span> — works standalone even without signing into Kuro Pass.
-                </span>
-              )}
-            </div>
+            {convene?.synced_at ? (
+              <ProfileMetaRail
+                className="tabular-nums-ui mt-1 gap-x-2 [text-shadow:none]"
+                items={[
+                  <span>{convene.total_pulls.toLocaleString()} total pulls</span>,
+                  convene.region ? (
+                    <span className="text-[var(--text-secondary)]">
+                      {convene.region}
+                    </span>
+                  ) : null,
+                  convene.player_id ? (
+                    <MaskedUid
+                      uid={convene.player_id}
+                      prefix="UID"
+                      copyLabel="Wuthering Waves UID"
+                    />
+                  ) : null,
+                  <span>Synced {formatRelativeTimestamp(convene.synced_at)}</span>,
+                ]}
+              />
+            ) : (
+              <div className="tabular-nums-ui mt-1 text-[12px] text-[var(--text-muted)]">
+                Reads your local{" "}
+                <span className="font-mono-tech text-[var(--text-secondary)]">
+                  Client.log
+                </span>{" "}
+                — works standalone even without signing into Kuro Pass.
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -2795,7 +2656,7 @@ function ConveneTabSection({
 
           {(() => {
             const b = selectedBanner;
-            const badge = b ? getBannerBadge(b.pool_type) : null;
+            const badge = b ? getBannerMeta(b.pool_type) : null;
             const ff = b ? getWuwaFiftyFiftyStatus(b) : null;
             const hardPity = b && b.hard_pity > 0 ? b.hard_pity : 80;
             const inSoft = b ? b.pity_5 >= WUWA_SOFT_PITY : false;
@@ -2830,25 +2691,11 @@ function ConveneTabSection({
                 }
                 badge={
                   b && ff ? (
-                    <span
-                      className={cn(
-                        "inline-flex items-center gap-1.5 text-[11px] font-semibold",
-                        ff.state === "guaranteed"
-                          ? "text-[var(--tone-success)]"
-                          : "text-[var(--wuwa-gold)]"
-                      )}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={cn(
-                          "h-1.5 w-1.5 rounded-full",
-                          ff.state === "guaranteed"
-                            ? "bg-[var(--tone-success)]"
-                            : "bg-[var(--wuwa-gold)]"
-                        )}
-                      />
-                      <span>{ff.label}</span>
-                    </span>
+                    <FiftyFiftyStatusBadge
+                      state={ff.state}
+                      label={ff.label}
+                      className="gap-1.5 text-[11px]"
+                    />
                   ) : undefined
                 }
                 onClose={() => onSelectPoolType(null)}
@@ -2938,6 +2785,9 @@ function ConveneTabSection({
                           <div className="grid grid-cols-1 md:grid-cols-2 divide-y divide-white/[0.05] md:divide-x">
                             {b.five_stars.map((pull, idx) => {
                               const outcome = poolOutcomes?.[idx] ?? null;
+                              const outcomeMeta = outcome
+                                ? WUWA_OUTCOME_META[outcome]
+                                : null;
                               const pityColor = getWuwaPityColor(pull.pity);
                               const barPct = Math.min(
                                 100,
@@ -2960,23 +2810,12 @@ function ConveneTabSection({
                                         <span className="font-medium text-[var(--text-primary)] truncate">
                                           {pull.name}
                                         </span>
-                                        {b.pool_type === 1 && outcome ? (
+                                        {b.pool_type === 1 && outcomeMeta ? (
                                           <span
                                             className="shrink-0 text-[10.5px] font-medium"
-                                            style={{
-                                              color:
-                                                outcome === "won"
-                                                  ? "var(--tone-success)"
-                                                  : outcome === "lost"
-                                                  ? "var(--tone-error)"
-                                                  : "var(--wuwa-accent)",
-                                            }}
+                                            style={{ color: outcomeMeta.color }}
                                           >
-                                            {outcome === "won"
-                                              ? "50/50 Won"
-                                              : outcome === "lost"
-                                              ? "50/50 Lost"
-                                              : "Guaranteed"}
+                                            {outcomeMeta.label}
                                           </span>
                                         ) : isEarly ? (
                                           <span className="shrink-0 text-[10.5px] font-medium text-[var(--tone-success)]">
@@ -3162,7 +3001,6 @@ export function WuwaProfileView({
   const [convene, setConvene] = useState<WuwaConveneSummary | null>(null);
   const [syncingConvene, setSyncingConvene] = useState(false);
   const [selectedConvenePool, setSelectedConvenePool] = useState<number | null>(null);
-  const [failedBannerUrl, setFailedBannerUrl] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
   const profileReqIdRef = useRef(0);
@@ -3275,15 +3113,7 @@ export function WuwaProfileView({
         await disconnectWuwa();
       }
       if (!mountedRef.current) return;
-      const cleared: WuwaStatus = {
-        connected: false,
-        uid: null,
-        name: null,
-        region: null,
-        level: null,
-        last_synced: null,
-        has_convene_cache: Boolean(convene),
-      };
+      const cleared = createDisconnectedWuwaStatus(Boolean(convene));
       setLocalStatus(cleared);
       setLocalProfile(null);
       setProfileError(null);
@@ -3353,9 +3183,7 @@ export function WuwaProfileView({
     return WUWA_ACCENT;
   }, [effectiveProfile?.avatar_element_id]);
 
-  const headerMetrics = useMemo<
-    { label: string; value: number | string; accent?: string }[]
-  >(() => {
+  const headerMetrics = useMemo<ProfileHeaderMetric[]>(() => {
     if (isConnected && effectiveProfile) {
       const totalChests =
         sumCountMap(effectiveProfile.chests) +
@@ -3416,9 +3244,6 @@ export function WuwaProfileView({
     isConnected && effectiveProfile?.banner_portrait_url
       ? effectiveProfile.banner_portrait_url
       : null;
-  const showHeaderBanner = Boolean(
-    headerBannerUrl && headerBannerUrl !== failedBannerUrl
-  );
 
   const showRoverHeader = Boolean(
     (isConnected && effectiveProfile) || (!isConnected && convene && conveneAnalytics)
@@ -3460,248 +3285,120 @@ export function WuwaProfileView({
     <div className="mt-2 space-y-4 pb-6">
       {/* 1. Compact Single-Row Framed Rover Namecard Header */}
       {showRoverHeader && (
-        <header className="surface-card-lifted relative overflow-hidden rounded-2xl border border-white/[0.07] px-5 py-3.5">
-          {/* Soft left atmospheric tint + whisper dither grain */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0"
-            style={{
-              background: `radial-gradient(380px 140px at 14% 50%, color-mix(in srgb, ${roverAccent} 12%, transparent), transparent 74%)`,
-            }}
-          />
-          <ProfileDitherOverlay
-            className="inset-y-0 left-0 w-44 opacity-[0.22]"
-            style={{
-              maskImage:
-                "linear-gradient(to right, black 0%, rgba(0,0,0,0.45) 48%, transparent 100%)",
-              WebkitMaskImage:
-                "linear-gradient(to right, black 0%, rgba(0,0,0,0.45) 48%, transparent 100%)",
-              backgroundPosition: hashProfileDitherOffset(
-                `wuwa-hdr:${roverUid || roverDisplayName}`
-              ),
-            }}
-          />
-
-          {/* Right-side faded banner portrait or Solaris-3 wash flush to right/top/bottom (-inset-y-px -right-px prevents 1px sliver at 125% DPI) */}
-          {showHeaderBanner && headerBannerUrl ? (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute -inset-y-px -right-px w-[64%] overflow-hidden"
-              style={{
-                maskImage:
-                  "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.14) 18%, rgba(0,0,0,0.62) 48%, rgba(0,0,0,0.9) 78%, black 100%)",
-                WebkitMaskImage:
-                  "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.14) 18%, rgba(0,0,0,0.62) 48%, rgba(0,0,0,0.9) 78%, black 100%)",
-              }}
-            >
-              <img
-                src={headerBannerUrl}
-                alt=""
-                loading="lazy"
-                decoding="async"
-                referrerPolicy="no-referrer"
-                onError={() => setFailedBannerUrl(headerBannerUrl)}
-                className="h-full w-full object-cover object-[50%_18%] opacity-[0.54]"
-              />
-              <div
-                className="absolute inset-0"
-                style={{
-                  background:
-                    "linear-gradient(to left, rgba(16,15,20,0.74) 0%, rgba(16,15,20,0.36) 40%, rgba(16,15,20,0.08) 70%, transparent 100%)",
-                }}
-              />
-            </div>
-          ) : (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute -inset-y-px -right-px w-[58%] overflow-hidden"
-              style={{
-                background: `radial-gradient(360px 140px at 88% 40%, color-mix(in srgb, ${WUWA_GOLD} 10%, transparent), transparent 72%)`,
-              }}
-            >
-              <ProfileDitherOverlay
-                className="right-0 top-0 h-full w-56 opacity-[0.22]"
-                style={{
-                  maskImage: CORNER_DITHER_TR_MASK,
-                  WebkitMaskImage: CORNER_DITHER_TR_MASK,
-                  backgroundPosition: hashProfileDitherOffset(
-                    `wuwa-hdr-r:${roverUid || "sol3"}`
-                  ),
-                }}
-              />
-            </div>
-          )}
-
-          <div className="relative z-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-            {/* Left Rover Identity */}
-            <div className="flex items-center gap-3.5 min-w-0 flex-1">
-              <PortraitFrame
-                src={isConnected ? effectiveProfile?.avatar_url : null}
-                alt={roverDisplayName}
-                fallbackText={roverDisplayName || "RV"}
-                variant="avatar"
-                shape="circle"
-                isCroppedFace
-                accentColor={roverAccent}
-                className="h-[52px] w-[52px] shrink-0 rounded-full border-0 ring-1 ring-white/[0.12]"
-              />
-
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-                  <h1 className="font-display text-[24px] font-semibold tracking-[-0.02em] leading-tight text-[var(--text-primary)] truncate">
-                    {roverDisplayName}
-                  </h1>
-                  {isConnected && effectiveProfile?.stale && (
-                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--tone-warning)]">
-                      <span
-                        aria-hidden="true"
-                        className="h-1.5 w-1.5 rounded-full bg-[var(--tone-warning)]"
-                      />
-                      <span>Cached</span>
-                    </span>
-                  )}
-                </div>
-
-                {/* Clean dot-separated metadata & inline utility rail */}
-                <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px] text-[var(--text-muted)]">
-                  {isConnected && effectiveProfile && effectiveProfile.level > 0 ? (
-                    <span
-                      className="tabular-nums-ui font-medium"
-                      style={{ color: roverAccent }}
-                    >
-                      Union Lv. {effectiveProfile.level}
-                    </span>
-                  ) : (
-                    <span className="font-medium text-[var(--wuwa-accent)]">
-                      Convene Ledger
-                    </span>
-                  )}
-
-                  {isConnected && effectiveProfile && effectiveProfile.world_level > 0 && (
-                    <>
-                      <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                        ·
-                      </span>
-                      <span className="tabular-nums-ui text-[var(--text-secondary)]">
-                        SOL3 Phase {effectiveProfile.world_level}
-                      </span>
-                    </>
-                  )}
-
-                  {roverRegion && (
-                    <>
-                      <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                        ·
-                      </span>
-                      <span>{roverRegion}</span>
-                    </>
-                  )}
-
-                  {isConnected && effectiveProfile && effectiveProfile.active_days > 0 && (
-                    <>
-                      <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                        ·
-                      </span>
-                      <span className="tabular-nums-ui">
-                        Active {effectiveProfile.active_days.toLocaleString()}d
-                      </span>
-                    </>
-                  )}
-
-                  {roverUid && (
-                    <>
-                      <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                        ·
-                      </span>
-                      <MaskedUid
-                        uid={roverUid}
-                        prefix="UID"
-                        copyLabel="Wuthering Waves UID"
-                      />
-                    </>
-                  )}
-
-                  {isConnected && effectiveProfile?.fetched_at ? (
-                    <>
-                      <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                        ·
-                      </span>
-                      <span className="tabular-nums-ui text-[var(--text-subtle)]">
-                        Synced {formatRelativeTimestamp(effectiveProfile.fetched_at)}
-                      </span>
-                    </>
-                  ) : !isConnected && convene?.synced_at ? (
-                    <>
-                      <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                        ·
-                      </span>
-                      <span className="tabular-nums-ui text-[var(--text-subtle)]">
-                        Synced {formatRelativeTimestamp(convene.synced_at)}
-                      </span>
-                    </>
-                  ) : null}
-
-                  {isConnected && effectiveProfile && (
-                    <>
-                      <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                        ·
-                      </span>
-                      <button
-                        type="button"
-                        disabled={isSyncingProfile}
-                        onClick={() => void handleRefresh()}
-                        className="btn-press inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] disabled:opacity-45"
-                      >
-                        {isSyncingProfile ? (
-                          <PixelLoader variant="verifying" size={11} />
-                        ) : (
-                          <RefreshCw aria-hidden="true" className="h-3 w-3" />
-                        )}
-                        <span>{isSyncingProfile ? "Syncing…" : "Refresh"}</span>
-                      </button>
-                      <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                        ·
-                      </span>
-                      <button
-                        type="button"
-                        disabled={disconnecting}
-                        onClick={() => void handleDisconnect()}
-                        title="Disconnect Kuro Pass"
-                        aria-label="Disconnect Kuro Pass"
-                        className="btn-press inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-subtle)] transition-colors hover:text-[var(--danger-text)] disabled:opacity-45"
-                      >
-                        <Unlink aria-hidden="true" className="h-3 w-3" />
-                        <span>{disconnecting ? "Disconnecting…" : "Disconnect"}</span>
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Right Compact Inline 4-Metric Architectural Readout */}
-            {headerMetrics.length > 0 && (
-              <div className="flex items-center divide-x divide-white/[0.1] shrink-0 [text-shadow:0_1px_8px_rgba(12,11,14,0.9)]">
-                {headerMetrics.map((m) => (
-                  <div
-                    key={m.label}
-                    className="px-3 first:pl-0 last:pr-0 text-left"
+        <ProfileHeroHeader
+          accentColor={roverAccent}
+          ditherSeed={`wuwa-hdr:${roverUid || roverDisplayName}`}
+          bannerUrl={headerBannerUrl}
+          bannerResetKey={roverUid}
+          bannerWidthClass="w-[64%]"
+          bannerObjectPosition="50% 18%"
+          bannerOpacityClass="opacity-[0.54]"
+          bannerMask={WUWA_HEADER_BANNER_MASK}
+          bannerScrim={WUWA_HEADER_BANNER_SCRIM}
+          fallbackRightBackground={`radial-gradient(360px 140px at 88% 40%, color-mix(in srgb, ${WUWA_GOLD} 10%, transparent), transparent 72%)`}
+          fallbackRightDitherSeed={`wuwa-hdr-r:${roverUid || "sol3"}`}
+          avatar={{
+            src: isConnected ? effectiveProfile?.avatar_url : null,
+            alt: roverDisplayName,
+            fallbackText: roverDisplayName || "RV",
+            shape: "circle",
+            accentColor: roverAccent,
+            className:
+              "h-[52px] w-[52px] shrink-0 rounded-full border-0 ring-1 ring-white/[0.12]",
+          }}
+          title={roverDisplayName}
+          titleExtra={
+            isConnected && effectiveProfile?.stale ? (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--tone-warning)]">
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 rounded-full bg-[var(--tone-warning)]"
+                />
+                <span>Cached</span>
+              </span>
+            ) : undefined
+          }
+          metaRail={
+            <ProfileMetaRail
+              items={[
+                isConnected && effectiveProfile && effectiveProfile.level > 0 ? (
+                  <span
+                    className="tabular-nums-ui font-medium"
+                    style={{ color: roverAccent }}
                   >
-                    <div className="text-[10.5px] font-medium leading-none text-[var(--text-secondary)]/85 whitespace-nowrap">
-                      {m.label}
-                    </div>
-                    <div
-                      className="mt-1 font-display tabular-nums-ui text-[17px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)] whitespace-nowrap"
-                      style={m.accent ? { color: m.accent } : undefined}
-                    >
-                      <DossierMetricValue value={m.value} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </header>
+                    Union Lv. {effectiveProfile.level}
+                  </span>
+                ) : (
+                  <span className="font-medium text-[var(--wuwa-accent)]">
+                    Convene Ledger
+                  </span>
+                ),
+                isConnected &&
+                effectiveProfile &&
+                effectiveProfile.world_level > 0 ? (
+                  <span className="tabular-nums-ui text-[var(--text-secondary)]">
+                    SOL3 Phase {effectiveProfile.world_level}
+                  </span>
+                ) : null,
+                roverRegion ? <span>{roverRegion}</span> : null,
+                isConnected &&
+                effectiveProfile &&
+                effectiveProfile.active_days > 0 ? (
+                  <span className="tabular-nums-ui">
+                    Active {effectiveProfile.active_days.toLocaleString()}d
+                  </span>
+                ) : null,
+                roverUid ? (
+                  <MaskedUid
+                    uid={roverUid}
+                    prefix="UID"
+                    copyLabel="Wuthering Waves UID"
+                  />
+                ) : null,
+                isConnected && effectiveProfile?.fetched_at ? (
+                  <span className="tabular-nums-ui text-[var(--text-subtle)]">
+                    Synced {formatRelativeTimestamp(effectiveProfile.fetched_at)}
+                  </span>
+                ) : !isConnected && convene?.synced_at ? (
+                  <span className="tabular-nums-ui text-[var(--text-subtle)]">
+                    Synced {formatRelativeTimestamp(convene.synced_at)}
+                  </span>
+                ) : null,
+                isConnected && effectiveProfile ? (
+                  <button
+                    type="button"
+                    disabled={isSyncingProfile}
+                    onClick={() => void handleRefresh()}
+                    className="btn-press inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] disabled:opacity-45"
+                  >
+                    {isSyncingProfile ? (
+                      <PixelLoader variant="verifying" size={11} />
+                    ) : (
+                      <RefreshCw aria-hidden="true" className="h-3 w-3" />
+                    )}
+                    <span>{isSyncingProfile ? "Syncing…" : "Refresh"}</span>
+                  </button>
+                ) : null,
+                isConnected && effectiveProfile ? (
+                  <button
+                    type="button"
+                    disabled={disconnecting}
+                    onClick={() => void handleDisconnect()}
+                    title="Disconnect Kuro Pass"
+                    aria-label="Disconnect Kuro Pass"
+                    className="btn-press inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-subtle)] transition-colors hover:text-[var(--danger-text)] disabled:opacity-45"
+                  >
+                    <Unlink aria-hidden="true" className="h-3 w-3" />
+                    <span>
+                      {disconnecting ? "Disconnecting…" : "Disconnect"}
+                    </span>
+                  </button>
+                ) : null,
+              ]}
+            />
+          }
+          metrics={headerMetrics}
+        />
       )}
 
       {/* 2. Gliding Underline Profile Tabs (Fixed position below header — zero vertical/diagonal underline jump) */}
@@ -3784,9 +3481,9 @@ export function WuwaProfileView({
           ) : (
             <div className="space-y-4">
               {effectiveProfile.error && (
-                <div className="rounded-xl border border-[var(--tone-warning)]/25 bg-[var(--tone-warning)]/10 px-4 py-2.5 text-[12px] text-[var(--tone-warning)]">
+                <ProfileWarningBanner>
                   Showing cached data — {effectiveProfile.error}
-                </div>
+                </ProfileWarningBanner>
               )}
 
               {conveneAnalytics && (
@@ -3868,9 +3565,7 @@ export function WuwaProfileView({
                             </strong>{" "}
                             skin{effectiveProfile.bike.skins_count === 1 ? "" : "s"}
                           </span>
-                          <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                            ·
-                          </span>
+                          <StudioMetaDot />
                           <span className="tabular-nums-ui">
                             <strong className="font-medium text-[var(--text-primary)]">
                               {effectiveProfile.bike.stickers_count}
@@ -3881,56 +3576,53 @@ export function WuwaProfileView({
                       </div>
                     )}
 
-                    {effectiveProfile.music && (
-                      <div className="p-4 sm:px-5 space-y-3">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[var(--text-primary)]">
-                            <Disc3 className="h-3.5 w-3.5" style={{ color: WUWA_PURPLE }} />
-                            <span>Melody Box</span>
-                          </span>
-                          <span className="tabular-nums-ui text-[11.5px] font-medium text-[var(--text-secondary)]">
-                            <DossierMetricValue
-                              value={`${effectiveProfile.music.completed_albums} / ${effectiveProfile.music.total_albums} albums`}
-                            />
-                          </span>
-                        </div>
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                            <span>Tracks collected</span>
-                            <span className="tabular-nums-ui text-[var(--text-secondary)]">
-                              {effectiveProfile.music.collected_tracks} /{" "}
-                              {effectiveProfile.music.total_tracks} (
-                              {Math.round(
-                                (effectiveProfile.music.collected_tracks /
-                                  Math.max(1, effectiveProfile.music.total_tracks)) *
-                                  100
-                              )}
-                              %)
+                    {effectiveProfile.music && (() => {
+                      const music = effectiveProfile.music;
+                      const trackPct = Math.min(
+                        100,
+                        Math.round(
+                          (music.collected_tracks /
+                            Math.max(1, music.total_tracks)) *
+                            100
+                        )
+                      );
+                      return (
+                        <div className="p-4 sm:px-5 space-y-3">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[var(--text-primary)]">
+                              <Disc3 className="h-3.5 w-3.5" style={{ color: WUWA_PURPLE }} />
+                              <span>Melody Box</span>
+                            </span>
+                            <span className="tabular-nums-ui text-[11.5px] font-medium text-[var(--text-secondary)]">
+                              <DossierMetricValue
+                                value={`${music.completed_albums} / ${music.total_albums} albums`}
+                              />
                             </span>
                           </div>
-                          <DotMatrixBar
-                            percent={Math.min(
-                              100,
-                              Math.round(
-                                (effectiveProfile.music.collected_tracks /
-                                  Math.max(1, effectiveProfile.music.total_tracks)) *
-                                  100
-                              )
-                            )}
-                            color="var(--wuwa-purple)"
-                            size="xs"
-                            ariaLabel="Tracks collected"
-                          />
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                              <span>Tracks collected</span>
+                              <span className="tabular-nums-ui text-[var(--text-secondary)]">
+                                {music.collected_tracks} / {music.total_tracks} ({trackPct}%)
+                              </span>
+                            </div>
+                            <DotMatrixBar
+                              percent={trackPct}
+                              color="var(--wuwa-purple)"
+                              size="xs"
+                              ariaLabel="Tracks collected"
+                            />
+                          </div>
+                          <div className="text-[11.5px] text-[var(--text-muted)]">
+                            Solaris-3 soundtrack records unlocked across{" "}
+                            <span className="tabular-nums-ui font-medium text-[var(--text-secondary)]">
+                              {music.total_albums}
+                            </span>{" "}
+                            albums
+                          </div>
                         </div>
-                        <div className="text-[11.5px] text-[var(--text-muted)]">
-                          Solaris-3 soundtrack records unlocked across{" "}
-                          <span className="tabular-nums-ui font-medium text-[var(--text-secondary)]">
-                            {effectiveProfile.music.total_albums}
-                          </span>{" "}
-                          albums
-                        </div>
-                      </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 </section>
               )}
@@ -3949,18 +3641,15 @@ export function WuwaProfileView({
       </ProfileTabPanel>
 
       {/* Quiet bottom colophon footnote (matching Morimens' anti-script policy notice) */}
-      <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-3 text-[11.5px] text-[var(--text-subtle)]">
-        <span className="inline-flex items-center gap-2">
-          <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-          <span>
-            Launcher &amp; companion viewer only — automated runners are disabled to respect Kuro Games&apos; Wuthering Waves Fair Play Policy and protect your account from bans.
+      <ProfileColophonFooter
+        notice="Launcher & companion viewer only — automated runners are disabled to respect Kuro Games' Wuthering Waves Fair Play Policy and protect your account from bans."
+        right={
+          <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
+            <Info aria-hidden="true" className="h-3 w-3 shrink-0 opacity-80" />
+            <span>Read-only Global Launcher API &amp; local Client.log</span>
           </span>
-        </span>
-        <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
-          <Info className="h-3 w-3 shrink-0 opacity-80" />
-          <span>Read-only Global Launcher API &amp; local Client.log</span>
-        </span>
-      </footer>
+        }
+      />
     </div>
   );
 }

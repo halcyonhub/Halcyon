@@ -11,9 +11,16 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::http_client::{self, atomic_write, swr_cache};
+use crate::api_common::{
+    halcyon_data_file, jbool as json_bool, ji64 as json_i64, jstr as json_str, ju32 as json_u32,
+    load_json_file, percent_decode as raw_percent_decode, percent_encode_form as encode_form_component,
+    remove_file_quiet, save_json_pretty, TimedCache,
+};
+#[cfg(test)]
+use crate::http_client::atomic_write;
+use crate::http_client::{self, swr_cache};
 use crate::runner::now_iso_like;
 use crate::setup_manager::load_paths_config_sync;
 
@@ -293,36 +300,28 @@ struct WuwaAvatarCatalog {
     roles_by_skin: HashMap<i64, AvatarAssets>,
 }
 
-static PROFILE_MEM_CACHE: OnceLock<Mutex<Option<(Instant, WuwaProfile)>>> = OnceLock::new();
+static PROFILE_MEM_CACHE: TimedCache<WuwaProfile> = TimedCache::new();
 static PENDING_DEVICE_ID: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static AVATAR_CATALOG: OnceLock<Mutex<Option<WuwaAvatarCatalog>>> = OnceLock::new();
 static UUID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-fn halcyon_dir() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
-    PathBuf::from(base).join("Halcyon")
-}
-
 fn config_path() -> PathBuf {
-    halcyon_dir().join("wuwa.json")
+    halcyon_data_file("wuwa.json")
 }
 
 fn profile_cache_path() -> PathBuf {
-    halcyon_dir().join("wuwa_profile.json")
+    halcyon_data_file("wuwa_profile.json")
 }
 
 fn convene_cache_path() -> PathBuf {
-    halcyon_dir().join("wuwa_convene.json")
+    halcyon_data_file("wuwa_convene.json")
 }
 
 /// Load the Kuro session with `auto_token`/`access_token` decrypted. Legacy plaintext
 /// tokens are re-saved sealed; tokens this Windows user cannot decrypt are blanked
 /// (the account then reads as disconnected).
 fn load_stored_config() -> StoredWuwaConfig {
-    let Some(mut cfg) = fs::read_to_string(config_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<StoredWuwaConfig>(&s).ok())
-    else {
+    let Some(mut cfg) = load_json_file::<StoredWuwaConfig>(&config_path()) else {
         return StoredWuwaConfig::default();
     };
     let mut migrate = false;
@@ -348,9 +347,7 @@ fn save_stored_config(cfg: &StoredWuwaConfig) -> Result<(), String> {
     let mut sealed = cfg.clone();
     sealed.auto_token = crate::security::seal_secret(&cfg.auto_token)?;
     sealed.access_token = crate::security::seal_secret(&cfg.access_token)?;
-    let text = serde_json::to_string_pretty(&sealed)
-        .map_err(|e| format!("Failed to serialize Wuthering Waves config: {e}"))?;
-    atomic_write(&config_path(), text.as_bytes())
+    save_json_pretty(&config_path(), &sealed)
         .map_err(|e| format!("Failed to write Wuthering Waves config: {e}"))
 }
 
@@ -388,59 +385,32 @@ fn remember_profile_in(dir: &Path, profile: &WuwaProfile) -> Result<(), String> 
 /// Last good profile for the error fallback: the keyed snapshot, then the pre-SWR
 /// `wuwa_profile.json` an older build may have left behind.
 fn load_profile_disk_cache(uid: &str) -> Option<WuwaProfile> {
-    profile_snapshot_in(&swr_cache::default_dir(), uid, None).or_else(|| {
-        fs::read_to_string(profile_cache_path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-    })
+    profile_snapshot_in(&swr_cache::default_dir(), uid, None)
+        .or_else(|| load_json_file(&profile_cache_path()))
 }
 
 fn save_profile_cache(profile: &WuwaProfile) {
     // Live data now exists in this process: never paint an older disk snapshot after it.
     let _ = PROFILE_BOOT_GATE.take();
-    if let Ok(mut guard) = PROFILE_MEM_CACHE
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-    {
-        *guard = Some((Instant::now(), profile.clone()));
-    }
+    PROFILE_MEM_CACHE.set(profile.clone());
     if remember_profile_in(&swr_cache::default_dir(), profile).is_ok() {
         // Superseded by the keyed snapshot.
-        let _ = fs::remove_file(profile_cache_path());
+        remove_file_quiet(&profile_cache_path());
     }
 }
 
 fn clear_profile_cache() {
-    if let Ok(mut guard) = PROFILE_MEM_CACHE
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-    {
-        *guard = None;
-    }
+    PROFILE_MEM_CACHE.clear();
     swr_cache::remove(PROFILE_SWR);
-    let p = profile_cache_path();
-    if p.exists() {
-        let _ = fs::remove_file(p);
-    }
+    remove_file_quiet(&profile_cache_path());
 }
 
 fn get_fresh_mem_profile() -> Option<WuwaProfile> {
-    let guard = PROFILE_MEM_CACHE
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .ok()?;
-    let (ts, profile) = guard.as_ref()?;
-    if ts.elapsed() < Duration::from_secs(PROFILE_CACHE_TTL_SECS) {
-        Some(profile.clone())
-    } else {
-        None
-    }
+    PROFILE_MEM_CACHE.get(Duration::from_secs(PROFILE_CACHE_TTL_SECS))
 }
 
 fn save_convene_cache(summary: &WuwaConveneSummary) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(summary)
-        .map_err(|e| format!("Failed to serialize Convene cache: {e}"))?;
-    atomic_write(&convene_cache_path(), text.as_bytes())
+    save_json_pretty(&convene_cache_path(), summary)
         .map_err(|e| format!("Failed to write Convene cache: {e}"))
 }
 
@@ -584,63 +554,8 @@ fn generate_uuid_v4_uppercase() -> String {
    HTTP & ENCODING HELPERS
 =========================== */
 
-fn encode_form_component(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            b' ' => out.push('+'),
-            other => {
-                out.push('%');
-                let hi = other >> 4;
-                let lo = other & 0x0f;
-                out.push(hex_upper(hi));
-                out.push(hex_upper(lo));
-            }
-        }
-    }
-    out
-}
-
-fn hex_upper(nibble: u8) -> char {
-    match nibble {
-        0..=9 => (b'0' + nibble) as char,
-        10..=15 => (b'A' + (nibble - 10)) as char,
-        _ => '0',
-    }
-}
-
 fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (from_hex(bytes[i + 1]), from_hex(bytes[i + 2])) {
-                out.push((hi << 4) | lo);
-                i += 3;
-                continue;
-            }
-        } else if bytes[i] == b'+' {
-            out.push(b' ');
-            i += 1;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn from_hex(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
+    raw_percent_decode(input, true)
 }
 
 fn encode_form_body(fields: &BTreeMap<String, String>) -> String {
@@ -698,38 +613,6 @@ fn post_kuro_json(url: &str, payload: &Value) -> Result<Value, String> {
     let text = resp.text_lossy();
     serde_json::from_str::<Value>(&text)
         .map_err(|e| format!("Invalid JSON response from Kuro API: {e}"))
-}
-
-fn json_str(val: Option<&Value>) -> String {
-    match val {
-        Some(Value::String(s)) => s.trim().to_string(),
-        Some(Value::Number(n)) => n.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn json_i64(val: Option<&Value>) -> i64 {
-    match val {
-        Some(Value::Number(n)) => n
-            .as_i64()
-            .or_else(|| n.as_f64().map(|f| f as i64))
-            .unwrap_or(0),
-        Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-fn json_u32(val: Option<&Value>) -> u32 {
-    json_i64(val).max(0) as u32
-}
-
-fn json_bool(val: Option<&Value>) -> bool {
-    match val {
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
-        Some(Value::String(s)) => matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1"),
-        _ => false,
-    }
 }
 
 fn parse_timestamp_secs(val: Option<&Value>) -> i64 {

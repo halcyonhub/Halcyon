@@ -2171,11 +2171,13 @@ fn install_github_msi_fast(
         0,
     );
 
-    crate::http_client::download_to_file_with_progress(
+    crate::http_client::download_to_file_with_progress_hinted(
         &download_url,
         &[("User-Agent", "Halcyon-App")],
         &msi_path,
         600,
+        None,
+        size_hint,
         |downloaded, content_len, speed_bps| {
             let total = content_len.or(size_hint);
             let pct = total

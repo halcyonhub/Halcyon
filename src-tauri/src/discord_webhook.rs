@@ -100,8 +100,7 @@ impl Default for WebhookConfig {
 }
 
 fn config_path() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
-    PathBuf::from(base).join("Halcyon").join("webhook.json")
+    crate::api_common::halcyon_data_dir().join("webhook.json")
 }
 
 /// Load the webhook config with its URL decrypted. The URL embeds the webhook's bearer
@@ -337,43 +336,11 @@ pub fn quiet_window_contains(start: u32, end: u32, now: u32) -> bool {
 }
 
 pub fn canonical_game_key(raw: &str) -> &'static str {
-    let lower = raw.trim().to_lowercase();
-    if lower.contains("genshin") {
-        "genshinimpact"
-    } else if lower.contains("star rail") || lower.contains("starrail") || lower.contains("hsr") {
-        "starrail"
-    } else if lower.contains("zenless") || lower.contains("zzz") {
-        "zenlesszonezero"
-    } else if lower.contains("endfield") {
-        "endfield"
-    } else if lower.contains("arknights") {
-        "arknights"
-    } else if lower.contains("nikke") {
-        "nikke"
-    } else if lower.contains("morimens") {
-        "morimens"
-    } else if lower.contains("wuthering") || lower.contains("wuwa") {
-        "wutheringwaves"
-    } else if lower.contains("fate") || lower.contains("fgo") || lower.contains("grand order") {
-        "fategrandorder"
-    } else {
-        ""
-    }
+    crate::game_meta::canonical_key(raw)
 }
 
 fn short_game_name(raw: &str) -> String {
-    match canonical_game_key(raw) {
-        "genshinimpact" => "Genshin".to_string(),
-        "starrail" => "Star Rail".to_string(),
-        "zenlesszonezero" => "ZZZ".to_string(),
-        "endfield" => "Endfield".to_string(),
-        "arknights" => "Arknights".to_string(),
-        "nikke" => "NIKKE".to_string(),
-        "morimens" => "Morimens".to_string(),
-        "wutheringwaves" => "WuWa".to_string(),
-        "fategrandorder" => "FGO".to_string(),
-        _ => raw.to_string(),
-    }
+    crate::game_meta::short_name(raw)
 }
 
 pub fn is_game_muted(cfg: &WebhookConfig, game: &str) -> bool {
@@ -389,18 +356,7 @@ pub fn is_game_muted(cfg: &WebhookConfig, game: &str) -> bool {
 }
 
 fn game_color(name_or_id: &str) -> u32 {
-    match canonical_game_key(name_or_id) {
-        "genshinimpact" => 0xD6B46A,   // Warm gold
-        "starrail" => 0xA696D6,        // Soft lavender
-        "zenlesszonezero" => 0xE08E52, // Warm tangerine orange
-        "endfield" => 0xCFC96C,        // Warm ochre
-        "arknights" => 0x62A8DC,       // Cerulean blue
-        "nikke" => 0xE07589,           // Crimson rose pink
-        "morimens" => 0x8FB5B0,        // Mist teal
-        "wutheringwaves" => 0x6DB8AE,  // Tidal jade teal
-        "fategrandorder" => 0x86A0D4,  // Chaldea sapphire blue
-        _ => 0xD7D0C5,                 // Warm cream
-    }
+    crate::game_meta::embed_color(name_or_id)
 }
 
 /// Unified single-pill monospace meter (`▰▰▰▰▰▰▰▰▰▱  192/200`) — clean, aligned, no choppy box spam.

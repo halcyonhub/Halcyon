@@ -448,16 +448,9 @@ pub struct FullGameSettings {
 }
 
 fn subkey_for_game(game: &str) -> Result<&'static str, String> {
-    match game {
-        "GenshinImpact" => Ok(r"Software\miHoYo\Genshin Impact"),
-        "StarRail" => Ok(r"Software\Cognosphere\Star Rail"),
-        "ZenlessZoneZero" => Ok(r"Software\miHoYo\ZenlessZoneZero"),
-        "Endfield" => Ok(r"Software\Gryphline\Endfield"),
-        "Arknights" => Ok(r"Software\Yostar\Arknights_EN"),
-        "Nikke" => Ok(r"Software\com_proximabeta\NIKKE"),
-        "Morimens" => Ok(r"Software\Morimens\忘卻前夜 Morimens"),
-        _ => Err(format!("Unsupported game: {game}")),
-    }
+    crate::game_meta::by_id(game)
+        .and_then(|g| g.registry_subkey)
+        .ok_or_else(|| format!("Unsupported game: {game}"))
 }
 
 /* ===========================
@@ -584,10 +577,7 @@ fn set_volatile_grade(grades: &mut Vec<Value>, key: i64, val: i32) {
 }
 
 fn halcyon_custom_args_path(game: &str) -> PathBuf {
-    let base = std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"));
-    base.join("Halcyon").join(format!("game_args_{game}.json"))
+    crate::api_common::halcyon_data_dir().join(format!("game_args_{game}.json"))
 }
 
 fn morimens_config_path() -> Option<PathBuf> {

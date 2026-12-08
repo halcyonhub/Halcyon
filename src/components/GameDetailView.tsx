@@ -42,6 +42,7 @@ import {
 import { PixelLoader } from "./PixelLoader";
 import {
   LiveSessionClock,
+  RollingCounter,
   RollingFraction,
   RollingPlaytime,
   RollingValue,
@@ -508,7 +509,7 @@ const GameHeroResetReadout = memo(function GameHeroResetReadout({
         Daily reset
       </span>
       <span className="tabular-nums-ui text-[13px] font-medium text-[var(--text-primary)]">
-        {reset.daily}
+        <RollingCounter value={reset.daily} />
       </span>
     </div>
   );

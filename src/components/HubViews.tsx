@@ -205,6 +205,7 @@ import {
   GAMES,
   GAME_LIST,
   cn,
+  computeWuwaWaveplatesLive,
   formatCaptureDateTime,
   formatClockTime,
   formatDuration,
@@ -250,39 +251,7 @@ export function imageFor(id: GameId): string | undefined {
   return bangbooImg;
 }
 
-export function computeWuwaWaveplatesLive(
-  profile: WuwaProfile,
-  nowMs = Date.now()
-): { cur: number; max: number; recoverySec: number } {
-  const max = profile.max_waveplates > 0 ? profile.max_waveplates : 240;
-  if (profile.waveplates >= max) {
-    return { cur: max, max, recoverySec: 0 };
-  }
-  const ts = profile.waveplates_recover_ts;
-  let recoverySec = 0;
-  if (ts > 1_000_000_000_000) {
-    recoverySec = Math.max(0, Math.floor((ts - nowMs) / 1000));
-  } else if (ts > 1_000_000_000) {
-    recoverySec = Math.max(0, ts - Math.floor(nowMs / 1000));
-  } else {
-    const fetchedMs = Date.parse(profile.fetched_at);
-    const elapsed = Number.isNaN(fetchedMs)
-      ? 0
-      : Math.max(0, Math.floor((nowMs - fetchedMs) / 1000));
-    recoverySec =
-      ts > 0
-        ? Math.max(0, ts - elapsed)
-        : Math.max(0, (max - profile.waveplates) * 360 - elapsed);
-  }
-  const cur =
-    recoverySec <= 0
-      ? max
-      : Math.max(
-          profile.waveplates,
-          Math.min(max, max - Math.ceil(recoverySec / 360))
-        );
-  return { cur, max, recoverySec };
-}
+export { computeWuwaWaveplatesLive };
 
 const EMPTY_RUNNER_LOGS: RunnerLogEvent[] = [];
 

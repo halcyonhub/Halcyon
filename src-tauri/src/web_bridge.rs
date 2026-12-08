@@ -892,48 +892,86 @@ fn handle_sse_stream(mut stream: TcpStream, rx: EventSubscription, allow_origin:
     }
 }
 
-fn req_str(args: &Value, keys: &[&str]) -> Result<String, String> {
-    for key in keys {
-        if let Some(s) = args.get(*key).and_then(|v| v.as_str()) {
-            return Ok(s.to_string());
-        }
-    }
-    Err(format!("Missing required string argument: {}", keys[0]))
-}
+struct Args<'a>(&'a Value);
 
-fn opt_str(args: &Value, keys: &[&str]) -> Option<String> {
-    for key in keys {
-        if let Some(s) = args.get(*key).and_then(|v| v.as_str()) {
-            return Some(s.to_string());
-        }
+impl<'a> Args<'a> {
+    fn str(&self, keys: &[&str]) -> Result<String, String> {
+        self.opt_str(keys)
+            .ok_or_else(|| format!("Missing required string argument: {}", keys[0]))
     }
-    None
-}
 
-fn opt_str_list(args: &Value, keys: &[&str]) -> Option<Vec<String>> {
-    for key in keys {
-        if let Some(arr) = args.get(*key).and_then(|v| v.as_array()) {
-            return Some(
+    fn opt_str(&self, keys: &[&str]) -> Option<String> {
+        keys.iter()
+            .find_map(|k| self.0.get(*k).and_then(Value::as_str).map(str::to_string))
+    }
+
+    fn opt_str_list(&self, keys: &[&str]) -> Option<Vec<String>> {
+        keys.iter().find_map(|k| {
+            self.0.get(*k).and_then(Value::as_array).map(|arr| {
                 arr.iter()
-                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                    .collect(),
-            );
-        }
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+        })
     }
-    None
+
+    fn bool(&self, keys: &[&str]) -> Result<bool, String> {
+        self.opt_bool(keys)
+            .ok_or_else(|| format!("Missing required boolean argument: {}", keys[0]))
+    }
+
+    fn opt_bool(&self, keys: &[&str]) -> Option<bool> {
+        keys.iter().find_map(|k| self.0.get(*k).and_then(Value::as_bool))
+    }
+
+    fn i64(&self, keys: &[&str]) -> Result<i64, String> {
+        self.opt_i64(keys)
+            .ok_or_else(|| format!("Missing required argument: {}", keys[0]))
+    }
+
+    fn opt_i64(&self, keys: &[&str]) -> Option<i64> {
+        keys.iter().find_map(|k| self.0.get(*k).and_then(Value::as_i64))
+    }
+
+    fn opt_u64(&self, keys: &[&str]) -> Option<u64> {
+        keys.iter().find_map(|k| self.0.get(*k).and_then(Value::as_u64))
+    }
+
+    fn raw(&self, key: &str) -> Result<Value, String> {
+        self.0
+            .get(key)
+            .cloned()
+            .ok_or_else(|| format!("Missing required argument: {key}"))
+    }
+
+    fn json<T: serde::de::DeserializeOwned>(&self, key: &str, label: &str) -> Result<T, String> {
+        serde_json::from_value(self.raw(key)?).map_err(|e| format!("Invalid {label}: {e}"))
+    }
+
+    fn opt_json<T: serde::de::DeserializeOwned>(
+        &self,
+        key: &str,
+        label: &str,
+    ) -> Result<Option<T>, String> {
+        self.0
+            .get(key)
+            .filter(|v| !v.is_null())
+            .cloned()
+            .map(|v| serde_json::from_value(v).map_err(|e| format!("Invalid {label}: {e}")))
+            .transpose()
+    }
+
+    fn opt_json_ok<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+        self.0
+            .get(key)
+            .filter(|v| !v.is_null())
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+    }
 }
 
-fn opt_bool(args: &Value, keys: &[&str]) -> Option<bool> {
-    keys.iter().find_map(|key| args.get(*key).and_then(|v| v.as_bool()))
-}
-
-fn req_bool(args: &Value, keys: &[&str]) -> Result<bool, String> {
-    for key in keys {
-        if let Some(b) = args.get(*key).and_then(|v| v.as_bool()) {
-            return Ok(b);
-        }
-    }
-    Err(format!("Missing required boolean argument: {}", keys[0]))
+fn desktop_only(action: &str) -> Result<Value, String> {
+    Err(format!("{action} requires the Halcyon desktop window."))
 }
 
 fn to_json<T: Serialize>(res: Result<T, String>) -> Result<Value, String> {
@@ -946,39 +984,23 @@ fn val_json<T: Serialize>(val: T) -> Result<Value, String> {
 }
 
 fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value, String> {
+    let a = Args(&args);
     match cmd {
         "scan_environment" => val_json(scan_environment_sync()),
         "get_run_history" => val_json(get_run_history_sync()),
-        "read_run_log" => {
-            let path = req_str(&args, &["path"])?;
-            to_json(read_run_log_sync(path))
-        }
-        "read_bot_log" => {
-            let game = req_str(&args, &["game"])?;
-            to_json(read_bot_log_sync(game))
-        }
-        "read_screenshot_base64" => {
-            let path = req_str(&args, &["path"])?;
-            to_json(read_screenshot_base64_sync(path))
-        }
+        "read_run_log" => to_json(read_run_log_sync(a.str(&["path"])?)),
+        "read_bot_log" => to_json(read_bot_log_sync(a.str(&["game"])?)),
+        "read_screenshot_base64" => to_json(read_screenshot_base64_sync(a.str(&["path"])?)),
         "capture_desktop_screen_base64" => to_json(capture_desktop_screen_base64_sync()),
         "list_screenshots" => val_json(list_screenshots_sync()),
         "open_automation_folder" => to_json(open_automation_folder_sync()),
-        "launch_bot_updater" => {
-            let game = req_str(&args, &["game"])?;
-            let method = opt_str(&args, &["method"]);
-            let mirror = opt_str(&args, &["mirror"]);
-            to_json(launch_bot_updater_sync(
-                game,
-                method,
-                mirror,
-                Some(ctx.core.events.clone()),
-            ))
-        }
-        "launch_game" => {
-            let game = req_str(&args, &["game"])?;
-            to_json(launch_game_sync(game))
-        }
+        "launch_bot_updater" => to_json(launch_bot_updater_sync(
+            a.str(&["game"])?,
+            a.opt_str(&["method"]),
+            a.opt_str(&["mirror"]),
+            Some(ctx.core.events.clone()),
+        )),
+        "launch_game" => to_json(launch_game_sync(a.str(&["game"])?)),
         "check_bot_updates" => val_json(check_bot_updates_sync()),
         "check_halcyon_update" => val_json(check_halcyon_update_sync()),
         "install_halcyon_update" => to_json(
@@ -986,111 +1008,60 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         ),
         "get_runner_status" => val_json(get_runner_status_sync(&ctx.core.runner)),
         "run_dailies" => {
-            let game = req_str(&args, &["game"])?;
             let hide_bot_windows = ctx.core.ui_state.get().prefs.hide_bot_windows;
             to_json(start_run_internal(
                 ctx.core.events.clone(),
                 &ctx.core.runner,
-                game,
+                a.str(&["game"])?,
                 hide_bot_windows,
             ))
         }
         "stop_dailies" => to_json(stop_dailies_internal(&ctx.core.runner)),
         "cleanup_processes" => to_json(cleanup_processes_sync()),
         "get_schedule" => val_json(get_schedule_sync()),
-        "set_schedule" => {
-            let mode = req_str(&args, &["mode"])?;
-            let time = req_str(&args, &["time"])?;
-            let target_kind = opt_str(&args, &["targetKind", "target_kind"]);
-            let routine_id = opt_str(&args, &["routineId", "routine_id"]);
-            to_json(set_schedule_sync(mode, time, target_kind, routine_id))
-        }
-        "get_bot_config" => {
-            let game = req_str(&args, &["game"])?;
-            get_bot_config_sync(&game)
-        }
-        "save_bot_config" => {
-            let game = req_str(&args, &["game"])?;
-            let settings = args
-                .get("settings")
-                .cloned()
-                .ok_or_else(|| "Missing required argument: settings".to_string())?;
-            to_json(save_bot_config_sync(&game, settings))
-        }
+        "set_schedule" => to_json(set_schedule_sync(
+            a.str(&["mode"])?,
+            a.str(&["time"])?,
+            a.opt_str(&["targetKind", "target_kind"]),
+            a.opt_str(&["routineId", "routine_id"]),
+        )),
+        "get_bot_config" => get_bot_config_sync(&a.str(&["game"])?),
+        "save_bot_config" => to_json(save_bot_config_sync(&a.str(&["game"])?, a.raw("settings")?)),
         "get_autostart_status" => val_json(get_autostart_sync()),
-        "set_autostart" => {
-            let enabled = req_bool(&args, &["enabled"])?;
-            to_json(set_autostart_sync(enabled))
-        }
-        "get_game_display_lang" => {
-            let game = req_str(&args, &["game"])?;
-            to_json(get_game_display_lang_sync(&game))
-        }
+        "set_autostart" => to_json(set_autostart_sync(a.bool(&["enabled"])?)),
+        "get_game_display_lang" => to_json(get_game_display_lang_sync(&a.str(&["game"])?)),
         "save_game_display_lang" => {
-            let raw = args
-                .get("settings")
-                .cloned()
-                .ok_or_else(|| "Missing required argument: settings".to_string())?;
-            let settings = serde_json::from_value(raw)
-                .map_err(|e| format!("Invalid display/lang settings: {e}"))?;
-            to_json(save_game_display_lang_sync(settings))
+            to_json(save_game_display_lang_sync(a.json("settings", "display/lang settings")?))
         }
-        "get_full_game_settings" => {
-            let game = req_str(&args, &["game"])?;
-            to_json(get_full_game_settings_sync(&game))
-        }
+        "get_full_game_settings" => to_json(get_full_game_settings_sync(&a.str(&["game"])?)),
         "save_full_game_settings" => {
-            let raw = args
-                .get("settings")
-                .cloned()
-                .ok_or_else(|| "Missing required argument: settings".to_string())?;
-            let settings = serde_json::from_value(raw)
-                .map_err(|e| format!("Invalid full game settings: {e}"))?;
-            to_json(save_full_game_settings_sync(settings))
+            to_json(save_full_game_settings_sync(a.json("settings", "full game settings")?))
         }
         "get_hoyolab_status" => val_json(get_hoyolab_status_sync()),
-        "save_hoyolab_cookie" => {
-            let cookie = req_str(&args, &["cookie"])?;
-            to_json(save_hoyolab_cookie_sync(cookie))
-        }
+        "save_hoyolab_cookie" => to_json(save_hoyolab_cookie_sync(a.str(&["cookie"])?)),
         "set_hoyolab_account" => {
-            let game = req_str(&args, &["game"])?;
-            let uid = req_str(&args, &["uid"])?;
-            to_json(set_hoyolab_account_sync(game, uid))
+            to_json(set_hoyolab_account_sync(a.str(&["game"])?, a.str(&["uid"])?))
         }
         "disconnect_hoyolab" => to_json(disconnect_hoyolab_sync()),
         "fetch_hoyolab_notes" => val_json(fetch_hoyolab_notes_cached_sync(
-            opt_bool(&args, &["forceRefresh", "force_refresh"]),
+            a.opt_bool(&["forceRefresh", "force_refresh"]),
         )),
         "get_hoyolab_checkin_status" => val_json(get_hoyolab_checkin_status_sync()),
-        "claim_hoyolab_checkin" => {
-            let game = req_str(&args, &["game"])?;
-            to_json(claim_hoyolab_checkin_sync(game))
-        }
+        "claim_hoyolab_checkin" => to_json(claim_hoyolab_checkin_sync(a.str(&["game"])?)),
         "get_paths_config" => val_json(load_paths_config_sync()),
         "save_paths_config" => {
-            let raw = args
-                .get("config")
-                .cloned()
-                .ok_or_else(|| "Missing required argument: config".to_string())?;
-            let cfg =
-                serde_json::from_value(raw).map_err(|e| format!("Invalid paths config: {e}"))?;
-            to_json(save_and_reload_paths_config_sync(cfg))
+            to_json(save_and_reload_paths_config_sync(a.json("config", "paths config")?))
         }
         "auto_detect_paths" => to_json(auto_detect_paths_sync()),
-        "pick_folder" => {
-            let title = opt_str(&args, &["title"]);
-            let initial_dir = opt_str(&args, &["initialDir", "initial_dir"]);
-            to_json(pick_folder_sync(title, initial_dir, None))
-        }
-        "set_workspace_root" => {
-            let root = req_str(&args, &["root"])?;
-            let scaffold = args
-                .get("scaffold")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            to_json(set_workspace_root_sync(root, scaffold))
-        }
+        "pick_folder" => to_json(pick_folder_sync(
+            a.opt_str(&["title"]),
+            a.opt_str(&["initialDir", "initial_dir"]),
+            None,
+        )),
+        "set_workspace_root" => to_json(set_workspace_root_sync(
+            a.str(&["root"])?,
+            a.opt_bool(&["scaffold"]).unwrap_or(true),
+        )),
         "get_install_status" => {
             let cli = crate::startup::CliOptions::parse_env();
             val_json(crate::installer::get_install_status_sync(&cli))
@@ -1099,286 +1070,159 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
             let cli = crate::startup::CliOptions::parse_env();
             val_json(crate::commands::bootstrap_app_state_sync(&ctx.core, &cli))
         }
-        "install_halcyon" => {
-            let raw = args
-                .get("request")
-                .cloned()
-                .ok_or_else(|| "Missing required argument: request".to_string())?;
-            let req: crate::installer::InstallRequest =
-                serde_json::from_value(raw).map_err(|e| format!("Invalid install request: {e}"))?;
-            to_json(crate::installer::install_halcyon_sync(
-                req,
-                Some(&ctx.core.events),
-            ))
-        }
-        "migrate_legacy_install" => {
-            let target_dir = req_str(&args, &["targetDir", "target_dir"])?;
-            let migrate_app = args
-                .get("migrateApp")
-                .or_else(|| args.get("migrate_app"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            to_json(crate::installer::migrate_legacy_install_sync(
-                target_dir,
-                migrate_app,
-                Some(&ctx.core.events),
-            ))
-        }
+        "install_halcyon" => to_json(crate::installer::install_halcyon_sync(
+            a.json::<crate::installer::InstallRequest>("request", "install request")?,
+            Some(&ctx.core.events),
+        )),
+        "migrate_legacy_install" => to_json(crate::installer::migrate_legacy_install_sync(
+            a.str(&["targetDir", "target_dir"])?,
+            a.opt_bool(&["migrateApp", "migrate_app"]).unwrap_or(true),
+            Some(&ctx.core.events),
+        )),
         "get_admin_mode_status" => val_json(crate::installer::get_admin_mode_status_sync()),
-        "set_admin_mode" => {
-            let enabled = args
-                .get("enabled")
-                .and_then(|v| v.as_bool())
-                .ok_or_else(|| "Missing required argument: enabled".to_string())?;
-            to_json(crate::installer::set_admin_mode_sync(enabled))
-        }
+        "set_admin_mode" => to_json(crate::installer::set_admin_mode_sync(a.bool(&["enabled"])?)),
         "relaunch_as_admin" => to_json(crate::installer::relaunch_as_admin_sync()),
         "check_game_update" => {
-            let game_id = req_str(&args, &["gameId", "game_id"])?;
-            to_json(crate::game_updater::check_game_update_sync(&game_id))
+            to_json(crate::game_updater::check_game_update_sync(&a.str(&["gameId", "game_id"])?))
         }
         "check_all_game_updates" => val_json(crate::game_updater::check_all_game_updates_sync()),
-        "start_game_update" => {
-            let game_id = req_str(&args, &["gameId", "game_id"])?;
-            let mode = opt_str(&args, &["mode"]).unwrap_or_else(|| "update".to_string());
-            let voice_packs = opt_str_list(&args, &["voicePacks", "voice_packs"]);
-            to_json(crate::game_updater::start_game_update_sync(
-                ctx.core.events.clone(),
-                game_id,
-                mode,
-                voice_packs,
-            ))
-        }
-        "verify_game_files" => {
-            let game_id = req_str(&args, &["gameId", "game_id"])?;
-            let repair = req_bool(&args, &["repair"]).unwrap_or(false);
-            let voice_packs = opt_str_list(&args, &["voicePacks", "voice_packs"]);
-            to_json(crate::game_updater::verify_game_files_sync(
-                ctx.core.events.clone(),
-                game_id,
-                repair,
-                voice_packs,
-            ))
-        }
-        "get_game_verify_report" => {
-            let game_id = req_str(&args, &["gameId", "game_id"])?;
-            val_json(crate::game_updater::get_game_verify_report_sync(&game_id))
-        }
+        "start_game_update" => to_json(crate::game_updater::start_game_update_sync(
+            ctx.core.events.clone(),
+            a.str(&["gameId", "game_id"])?,
+            a.opt_str(&["mode"]).unwrap_or_else(|| "update".to_string()),
+            a.opt_str_list(&["voicePacks", "voice_packs"]),
+        )),
+        "verify_game_files" => to_json(crate::game_updater::verify_game_files_sync(
+            ctx.core.events.clone(),
+            a.str(&["gameId", "game_id"])?,
+            a.opt_bool(&["repair"]).unwrap_or(false),
+            a.opt_str_list(&["voicePacks", "voice_packs"]),
+        )),
+        "get_game_verify_report" => val_json(crate::game_updater::get_game_verify_report_sync(
+            &a.str(&["gameId", "game_id"])?,
+        )),
         "pause_game_update" => {
-            let game_id = req_str(&args, &["gameId", "game_id"])?;
-            to_json(crate::game_updater::pause_game_update_sync(&game_id))
+            to_json(crate::game_updater::pause_game_update_sync(&a.str(&["gameId", "game_id"])?))
         }
         "resume_game_update" => {
-            let game_id = req_str(&args, &["gameId", "game_id"])?;
-            to_json(crate::game_updater::resume_game_update_sync(&game_id))
+            to_json(crate::game_updater::resume_game_update_sync(&a.str(&["gameId", "game_id"])?))
         }
         "cancel_game_update" => {
-            let game_id = req_str(&args, &["gameId", "game_id"])?;
-            to_json(crate::game_updater::cancel_game_update_sync(&game_id))
+            to_json(crate::game_updater::cancel_game_update_sync(&a.str(&["gameId", "game_id"])?))
         }
         "pause_bot_download" => {
-            let key = req_str(&args, &["key"])?;
-            crate::http_client::pause_download(&key);
+            crate::http_client::pause_download(&a.str(&["key"])?);
             val_json(())
         }
         "resume_bot_download" => {
-            let key = req_str(&args, &["key"])?;
-            crate::http_client::resume_download(&key);
+            crate::http_client::resume_download(&a.str(&["key"])?);
             val_json(())
         }
         "cancel_bot_download" => {
-            let key = req_str(&args, &["key"])?;
-            crate::http_client::cancel_download(&key);
+            crate::http_client::cancel_download(&a.str(&["key"])?);
             val_json(())
         }
         "get_game_updater_jobs" => val_json(crate::game_updater::get_game_updater_jobs_sync()),
-        "open_game_platform_updater" => {
-            let game_id = req_str(&args, &["gameId", "game_id"])?;
-            let action = opt_str(&args, &["action"]).unwrap_or_else(|| "update".to_string());
-            to_json(crate::game_updater::open_game_platform_updater_sync(&game_id, &action))
-        }
+        "open_game_platform_updater" => to_json(crate::game_updater::open_game_platform_updater_sync(
+            &a.str(&["gameId", "game_id"])?,
+            &a.opt_str(&["action"]).unwrap_or_else(|| "update".to_string()),
+        )),
         "check_system_dependencies" => val_json(check_system_dependencies_sync()),
         "install_dependency" => {
-            let id = req_str(&args, &["id"])?;
+            let id = a.str(&["id"])?;
             let alias = format!("install_dep:{id}");
             let _dl_guard =
                 crate::http_client::register_download_control_with_aliases(&id, &[alias.as_str()]);
             to_json(install_dependency_sync(id, Some(ctx.core.events.clone())))
         }
         "get_endfield_status" => val_json(get_endfield_status_sync()),
-        "save_endfield_token" => {
-            let token = req_str(&args, &["token"])?;
-            to_json(save_endfield_token_sync(token))
-        }
+        "save_endfield_token" => to_json(save_endfield_token_sync(a.str(&["token"])?)),
         "set_endfield_account" => {
-            let role_id = req_str(&args, &["roleId", "role_id"])?;
-            to_json(set_endfield_account_sync(role_id))
+            to_json(set_endfield_account_sync(a.str(&["roleId", "role_id"])?))
         }
         "disconnect_endfield" => to_json(disconnect_endfield_sync()),
         "fetch_endfield_notes" => val_json(fetch_endfield_notes_sync()),
         "claim_endfield_attendance" => to_json(claim_endfield_attendance_sync()),
         "get_nikke_status" => val_json(get_nikke_status_sync()),
-        "save_nikke_cookie" => {
-            let cookie = req_str(&args, &["cookie"])?;
-            to_json(save_nikke_cookie_sync(cookie))
-        }
+        "save_nikke_cookie" => to_json(save_nikke_cookie_sync(a.str(&["cookie"])?)),
         "disconnect_nikke" => to_json(disconnect_nikke_sync()),
         "fetch_nikke_notes" => val_json(fetch_nikke_notes_sync()),
         "get_morimens_status" => val_json(get_morimens_status_sync()),
-        "save_morimens_uid" => {
-            let uid = req_str(&args, &["uid"])?;
-            to_json(save_morimens_uid_sync(uid))
-        }
-        "select_morimens_uid" => {
-            let uid = req_str(&args, &["uid"])?;
-            to_json(select_morimens_uid_sync(uid))
-        }
-        "remove_morimens_uid" => {
-            let uid = req_str(&args, &["uid"])?;
-            to_json(remove_morimens_uid_sync(uid))
-        }
+        "save_morimens_uid" => to_json(save_morimens_uid_sync(a.str(&["uid"])?)),
+        "select_morimens_uid" => to_json(select_morimens_uid_sync(a.str(&["uid"])?)),
+        "remove_morimens_uid" => to_json(remove_morimens_uid_sync(a.str(&["uid"])?)),
         "disconnect_morimens" => to_json(disconnect_morimens_sync()),
         "fetch_morimens_profile" => val_json(fetch_morimens_profile_cached_sync(
-            opt_bool(&args, &["forceRefresh", "force_refresh"]),
+            a.opt_bool(&["forceRefresh", "force_refresh"]),
         )),
         "get_wuwa_status" => val_json(get_wuwa_status_sync()),
-        "wuwa_login" => {
-            let email = req_str(&args, &["email"])?;
-            let password = req_str(&args, &["password"])?;
-            let region = opt_str(&args, &["region"]);
-            let geetest: Option<WuwaGeetestResult> = args
-                .get("geetest")
-                .filter(|v| !v.is_null())
-                .cloned()
-                .map(|v| {
-                    serde_json::from_value(v)
-                        .map_err(|e| format!("Invalid geetest payload: {e}"))
-                })
-                .transpose()?;
-            to_json(wuwa_login_sync(email, password, region, geetest))
-        }
-        "open_wuwa_geetest" => Err(
-            "Kuro GeeTest verification requires the Halcyon desktop window.".to_string(),
-        ),
-        "open_account_login" | "cancel_account_login" => Err(
-            "Account sign-in windows require the Halcyon desktop window.".to_string(),
-        ),
-        "handoff_to_installed_halcyon" => Err(
-            "Handing off to an installed copy requires the Halcyon desktop window.".to_string(),
-        ),
-        "uninstall_halcyon" => Err(
-            "Uninstalling Halcyon requires the Halcyon desktop window.".to_string(),
-        ),
-        "quit_app" => Err("Quitting Halcyon requires the Halcyon desktop window.".to_string()),
+        "wuwa_login" => to_json(wuwa_login_sync(
+            a.str(&["email"])?,
+            a.str(&["password"])?,
+            a.opt_str(&["region"]),
+            a.opt_json::<WuwaGeetestResult>("geetest", "geetest payload")?,
+        )),
+        "open_wuwa_geetest" => desktop_only("Kuro GeeTest verification"),
+        "open_account_login" | "cancel_account_login" => desktop_only("Account sign-in"),
+        "handoff_to_installed_halcyon" => desktop_only("Handing off to an installed copy"),
+        "uninstall_halcyon" => desktop_only("Uninstalling Halcyon"),
+        "quit_app" => desktop_only("Quitting Halcyon"),
         "fetch_wuwa_profile" => {
-            let force_refresh = args
-                .get("forceRefresh")
-                .or_else(|| args.get("force_refresh"))
-                .and_then(|v| v.as_bool());
-            to_json(fetch_wuwa_profile_sync(force_refresh))
+            to_json(fetch_wuwa_profile_sync(a.opt_bool(&["forceRefresh", "force_refresh"])))
         }
         "sync_wuwa_convene" => {
-            let manual_url = opt_str(&args, &["manualUrl", "manual_url"]);
-            to_json(sync_wuwa_convene_sync(manual_url))
+            to_json(sync_wuwa_convene_sync(a.opt_str(&["manualUrl", "manual_url"])))
         }
         "get_wuwa_convene_cache" => val_json(get_wuwa_convene_cache_sync()),
         "disconnect_wuwa" => to_json(disconnect_wuwa_sync()),
         "get_fgo_status" => val_json(get_fgo_status_sync()),
-        "save_fgo_account" => {
-            let region = opt_str(&args, &["region"]).unwrap_or_else(|| "NA".to_string());
-            let friend_code = opt_str(&args, &["friendCode", "friend_code"]).unwrap_or_default();
-            let master_name = opt_str(&args, &["masterName", "master_name"]);
-            let master_level = args
-                .get("masterLevel")
-                .or_else(|| args.get("master_level"))
-                .and_then(|v| v.as_i64());
-            to_json(save_fgo_account_sync(
-                &region,
-                &friend_code,
-                master_name,
-                master_level,
-            ))
-        }
+        "save_fgo_account" => to_json(save_fgo_account_sync(
+            &a.opt_str(&["region"]).unwrap_or_else(|| "NA".to_string()),
+            &a.opt_str(&["friendCode", "friend_code"]).unwrap_or_default(),
+            a.opt_str(&["masterName", "master_name"]),
+            a.opt_i64(&["masterLevel", "master_level"]),
+        )),
         "disconnect_fgo" => to_json(disconnect_fgo_sync()),
         "fetch_fgo_profile" => {
-            let force_refresh = args
-                .get("forceRefresh")
-                .or_else(|| args.get("force_refresh"))
-                .and_then(|v| v.as_bool());
-            val_json(fetch_fgo_profile_sync(force_refresh))
+            val_json(fetch_fgo_profile_sync(a.opt_bool(&["forceRefresh", "force_refresh"])))
         }
-        "update_fgo_ap" => {
-            let current_ap = args
-                .get("currentAp")
-                .or_else(|| args.get("current_ap"))
-                .and_then(|v| v.as_i64())
-                .ok_or_else(|| "Missing required argument: currentAp".to_string())?
-                as i32;
-            let max_ap = args
-                .get("maxAp")
-                .or_else(|| args.get("max_ap"))
-                .and_then(|v| v.as_i64())
-                .map(|n| n as i32);
-            to_json(update_fgo_ap_sync(current_ap, max_ap))
-        }
+        "update_fgo_ap" => to_json(update_fgo_ap_sync(
+            a.i64(&["currentAp", "current_ap"])? as i32,
+            a.opt_i64(&["maxAp", "max_ap"]).map(|n| n as i32),
+        )),
         "search_fgo_servants" => {
-            let query = opt_str(&args, &["query"]).unwrap_or_default();
-            let class_name = opt_str(&args, &["className", "class_name"]);
-            let rarity = args
-                .get("rarity")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as u8);
-            let region = opt_str(&args, &["region"]);
+            let query = a.opt_str(&["query"]).unwrap_or_default();
+            let class_name = a.opt_str(&["className", "class_name"]);
+            let region = a.opt_str(&["region"]);
             to_json(search_fgo_servants_sync(
                 &query,
                 class_name.as_deref(),
-                rarity,
+                a.opt_u64(&["rarity"]).map(|n| n as u8),
                 region.as_deref(),
             ))
         }
         "fetch_fgo_servant_detail" => {
-            let collection_no = args
-                .get("collectionNo")
-                .or_else(|| args.get("collection_no"))
-                .and_then(|v| v.as_i64())
-                .ok_or_else(|| "Missing required argument: collectionNo".to_string())?;
-            let region = opt_str(&args, &["region"]);
+            let region = a.opt_str(&["region"]);
             to_json(fetch_fgo_servant_detail_sync(
-                collection_no,
+                a.i64(&["collectionNo", "collection_no"])?,
                 region.as_deref(),
             ))
         }
         "list_fgo_battle_plans" => to_json(list_fgo_battle_plans_sync()),
         "load_fgo_battle_plan" => {
-            let file_name = req_str(&args, &["fileName", "file_name"])?;
-            to_json(load_fgo_battle_plan_sync(file_name))
+            to_json(load_fgo_battle_plan_sync(a.str(&["fileName", "file_name"])?))
         }
-        "save_fgo_battle_plan" => {
-            let plan_val = args
-                .get("plan")
-                .cloned()
-                .ok_or_else(|| "Missing required argument: plan".to_string())?;
-            let plan: FgoBattlePlan = serde_json::from_value(plan_val)
-                .map_err(|e| format!("Invalid battle plan payload: {e}"))?;
-            to_json(save_fgo_battle_plan_sync(plan))
-        }
+        "save_fgo_battle_plan" => to_json(save_fgo_battle_plan_sync(
+            a.json::<FgoBattlePlan>("plan", "battle plan payload")?,
+        )),
         "delete_fgo_battle_plan" => {
-            let file_name = req_str(&args, &["fileName", "file_name"])?;
-            to_json(delete_fgo_battle_plan_sync(file_name))
+            to_json(delete_fgo_battle_plan_sync(a.str(&["fileName", "file_name"])?))
         }
-        "fetch_hoyo_profile" => {
-            let game = req_str(&args, &["game"])?;
-            val_json(fetch_hoyo_profile_sync(&game))
-        }
-        "fetch_hoyo_character_detail" => {
-            let game = req_str(&args, &["game"])?;
-            let cid = args
-                .get("characterId")
-                .or_else(|| args.get("character_id"))
-                .and_then(|v| v.as_i64())
-                .ok_or_else(|| "Missing required argument: characterId".to_string())?;
-            val_json(fetch_hoyo_character_detail_sync(&game, cid))
-        }
+        "fetch_hoyo_profile" => val_json(fetch_hoyo_profile_sync(&a.str(&["game"])?)),
+        "fetch_hoyo_character_detail" => val_json(fetch_hoyo_character_detail_sync(
+            &a.str(&["game"])?,
+            a.i64(&["characterId", "character_id"])?,
+        )),
         "fetch_hoyo_ledgers" => to_json(fetch_hoyo_ledgers()),
         "fetch_arknights_profile" => val_json(fetch_arknights_profile_sync()),
         "get_cached_arknights_profile" => {
@@ -1386,181 +1230,107 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         }
         "fetch_endfield_profile" => val_json(fetch_endfield_profile_sync()),
         "fetch_nikke_profile" => val_json(fetch_nikke_profile_sync()),
-        "fetch_nikke_character_detail" => {
-            let name_code = args
-                .get("nameCode")
-                .or_else(|| args.get("name_code"))
-                .and_then(|v| v.as_i64())
-                .ok_or_else(|| "Missing required argument: nameCode".to_string())?;
-            val_json(fetch_nikke_character_detail_sync(name_code))
-        }
+        "fetch_nikke_character_detail" => val_json(fetch_nikke_character_detail_sync(
+            a.i64(&["nameCode", "name_code"])?,
+        )),
         "get_game_runtime_status" => val_json(ctx.core.game_tracker.snapshot()),
-        "stop_game" => {
-            let game = req_str(&args, &["game"])?;
-            to_json(ctx.core.game_tracker.stop_game(&game, &ctx.core.events))
-        }
+        "stop_game" => to_json(
+            ctx.core
+                .game_tracker
+                .stop_game(&a.str(&["game"])?, &ctx.core.events),
+        ),
         "get_arknights_status" => val_json(get_arknights_status_sync()),
-        "send_arknights_email_code" => {
-            let email = req_str(&args, &["email"])?;
-            let server = opt_str(&args, &["server"]);
-            to_json(send_arknights_email_code_sync(email, server))
-        }
-        "verify_arknights_email_code" => {
-            let email = req_str(&args, &["email"])?;
-            let code = req_str(&args, &["code"])?;
-            let server = opt_str(&args, &["server"]);
-            to_json(verify_arknights_email_code_sync(email, code, server))
-        }
-        "save_arknights_token" => {
-            let channel_uid = req_str(&args, &["channelUid", "channel_uid"])?;
-            let token = req_str(&args, &["token"])?;
-            let server = opt_str(&args, &["server"]);
-            to_json(save_arknights_token_sync(channel_uid, token, server))
-        }
+        "send_arknights_email_code" => to_json(send_arknights_email_code_sync(
+            a.str(&["email"])?,
+            a.opt_str(&["server"]),
+        )),
+        "verify_arknights_email_code" => to_json(verify_arknights_email_code_sync(
+            a.str(&["email"])?,
+            a.str(&["code"])?,
+            a.opt_str(&["server"]),
+        )),
+        "save_arknights_token" => to_json(save_arknights_token_sync(
+            a.str(&["channelUid", "channel_uid"])?,
+            a.str(&["token"])?,
+            a.opt_str(&["server"]),
+        )),
         "disconnect_arknights" => to_json(disconnect_arknights_sync()),
         "fetch_arknights_notes" => val_json(fetch_arknights_notes_sync()),
         "get_webhook_config" => val_json(load_webhook_config_sync()),
         "save_webhook_config" => {
-            let raw = args
-                .get("config")
-                .cloned()
-                .ok_or_else(|| "Missing required argument: config".to_string())?;
-            let cfg =
-                serde_json::from_value(raw).map_err(|e| format!("Invalid webhook config: {e}"))?;
-            to_json(save_webhook_config_sync(cfg))
+            to_json(save_webhook_config_sync(a.json("config", "webhook config")?))
         }
-        "test_discord_webhook" => {
-            let url = opt_str(&args, &["url"]);
-            let kind = opt_str(&args, &["kind"]);
-            let cfg_override: Option<WebhookConfig> = args
-                .get("config")
-                .filter(|v| !v.is_null())
-                .cloned()
-                .and_then(|v| serde_json::from_value(v).ok());
-            to_json(test_discord_webhook_sync(url, kind, cfg_override))
-        }
-        "send_stamina_digest" => {
-            let raw = args
-                .get("entries")
-                .cloned()
-                .ok_or_else(|| "Missing required argument: entries".to_string())?;
-            let entries: Vec<StaminaDigestEntry> = serde_json::from_value(raw)
-                .map_err(|e| format!("Invalid stamina digest entries: {e}"))?;
-            to_json(send_stamina_digest_sync(entries))
-        }
-        "send_stamina_alert" => {
-            let game = req_str(&args, &["game"])?;
-            let resource_name = req_str(&args, &["resourceName", "resource_name"])?;
-            let current = args.get("current").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-            let max = args.get("max").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-            let recovery_sec = args
-                .get("recoverySec")
-                .or_else(|| args.get("recovery_sec"))
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0);
-            to_json(send_stamina_alert_sync(
-                game,
-                resource_name,
-                current,
-                max,
-                recovery_sec,
-            ))
-        }
+        "test_discord_webhook" => to_json(test_discord_webhook_sync(
+            a.opt_str(&["url"]),
+            a.opt_str(&["kind"]),
+            a.opt_json_ok::<WebhookConfig>("config"),
+        )),
+        "send_stamina_digest" => to_json(send_stamina_digest_sync(
+            a.json::<Vec<StaminaDigestEntry>>("entries", "stamina digest entries")?,
+        )),
+        "send_stamina_alert" => to_json(send_stamina_alert_sync(
+            a.str(&["game"])?,
+            a.str(&["resourceName", "resource_name"])?,
+            a.opt_i64(&["current"]).unwrap_or(0) as i32,
+            a.opt_i64(&["max"]).unwrap_or(0) as i32,
+            a.opt_i64(&["recoverySec", "recovery_sec"]).unwrap_or(0),
+        )),
         "fetch_hoyolab_endgame" => val_json(fetch_hoyolab_endgame_cached_sync(
-            opt_bool(&args, &["forceRefresh", "force_refresh"]),
+            a.opt_bool(&["forceRefresh", "force_refresh"]),
         )),
         "fetch_active_redeem_codes" => val_json(fetch_active_redeem_codes_sync()),
         "redeem_hoyolab_code" => {
-            let game = req_str(&args, &["game"])?;
-            let code = req_str(&args, &["code"])?;
-            to_json(redeem_hoyolab_code_sync(game, code))
+            to_json(redeem_hoyolab_code_sync(a.str(&["game"])?, a.str(&["code"])?))
         }
         "get_pity_summary" => val_json(get_pity_summary_sync()),
-        "sync_pity_from_webcache" => {
-            let game = req_str(&args, &["game"])?;
-            to_json(sync_pity_from_webcache_sync(game))
-        }
-        "send_endgame_alert" => {
-            let game = req_str(&args, &["game"])?;
-            let mode_name = req_str(&args, &["modeName", "mode_name"])?;
-            let progress_label = req_str(&args, &["progressLabel", "progress_label"])?;
-            let hours_left = args
-                .get("hoursLeft")
-                .or_else(|| args.get("hours_left"))
-                .and_then(|v| v.as_i64())
-                .unwrap_or(24);
-            to_json(send_endgame_alert_sync(
-                game,
-                mode_name,
-                progress_label,
-                hours_left,
-            ))
-        }
-        "dry_run_routine" => {
-            let raw = args
-                .get("routine")
-                .cloned()
-                .ok_or_else(|| "Missing required argument: routine".to_string())?;
-            let routine: RoutineDocument = serde_json::from_value(raw)
-                .map_err(|e| format!("Invalid routine payload: {e}"))?;
-            to_json(dry_run_routine_sync(routine))
-        }
+        "sync_pity_from_webcache" => to_json(sync_pity_from_webcache_sync(a.str(&["game"])?)),
+        "send_endgame_alert" => to_json(send_endgame_alert_sync(
+            a.str(&["game"])?,
+            a.str(&["modeName", "mode_name"])?,
+            a.str(&["progressLabel", "progress_label"])?,
+            a.opt_i64(&["hoursLeft", "hours_left"]).unwrap_or(24),
+        )),
+        "dry_run_routine" => to_json(dry_run_routine_sync(
+            a.json::<RoutineDocument>("routine", "routine payload")?,
+        )),
         "export_halcyon_backup" => to_json(export_halcyon_backup_sync()),
-        "export_halcyon_backup_to_file" => {
-            let default_filename = opt_str(&args, &["defaultFilename", "default_filename"]);
-            to_json(export_halcyon_backup_to_file_sync(default_filename, None))
-        }
-        "import_halcyon_backup" => {
-            let json_str = req_str(&args, &["jsonStr", "json_str"])?;
-            to_json(import_halcyon_backup_with_store(json_str, &ctx.core.ui_state))
-        }
+        "export_halcyon_backup_to_file" => to_json(export_halcyon_backup_to_file_sync(
+            a.opt_str(&["defaultFilename", "default_filename"]),
+            None,
+        )),
+        "import_halcyon_backup" => to_json(import_halcyon_backup_with_store(
+            a.str(&["jsonStr", "json_str"])?,
+            &ctx.core.ui_state,
+        )),
         "get_ui_state" => ctx.core.ui_state.get_json_value(),
         "save_ui_state" => {
-            let state = args.get("state").cloned().unwrap_or(Value::Null);
-            ctx.core.ui_state.merge_json_value(state)?;
+            ctx.core
+                .ui_state
+                .merge_json_value(args.get("state").cloned().unwrap_or(Value::Null))?;
             Ok(Value::Null)
         }
         "get_remote_access_status" => val_json(query_remote_access_sync()),
-        "set_tailscale_serve" => {
-            let enabled = req_bool(&args, &["enabled"])?;
-            to_json(set_tailscale_serve_sync(enabled))
-        }
+        "set_tailscale_serve" => to_json(set_tailscale_serve_sync(a.bool(&["enabled"])?)),
         // Desktop-only: the pairing link embeds the bridge token, so the HTTP bridge must
         // never hand it out, not even to an already-authenticated client.
-        "get_bridge_pairing_url" => Err(
-            "Copying the bridge pairing link requires the Halcyon desktop window.".to_string(),
-        ),
+        "get_bridge_pairing_url" => desktop_only("Copying the bridge pairing link"),
         "list_routines" => to_json(load_routines_sync()),
-        "save_routine" => {
-            let raw = args
-                .get("routine")
-                .cloned()
-                .ok_or_else(|| "Missing required argument: routine".to_string())?;
-            let routine: RoutineDocument = serde_json::from_value(raw)
-                .map_err(|e| format!("Invalid routine payload: {e}"))?;
-            to_json(save_routine_sync(routine))
-        }
-        "delete_routine" => {
-            let id = req_str(&args, &["id"])?;
-            to_json(delete_routine_sync(id))
-        }
+        "save_routine" => to_json(save_routine_sync(
+            a.json::<RoutineDocument>("routine", "routine payload")?,
+        )),
+        "delete_routine" => to_json(delete_routine_sync(a.str(&["id"])?)),
         "get_routine_schedule" => {
-            let routine_id = req_str(&args, &["routineId", "routine_id"])?;
-            to_json(get_routine_schedule_sync(routine_id))
+            to_json(get_routine_schedule_sync(a.str(&["routineId", "routine_id"])?))
         }
         "sync_routine_schedule" => {
-            let routine_id = req_str(&args, &["routineId", "routine_id"])?;
-            to_json(sync_routine_schedule_sync(routine_id))
+            to_json(sync_routine_schedule_sync(a.str(&["routineId", "routine_id"])?))
         }
-        "run_routine" => {
-            let routine_id = req_str(&args, &["routineId", "routine_id"])?;
-            to_json(start_routine_internal(
-                ctx.core.events.clone(),
-                &ctx.core.runner,
-                ctx.core.ui_state.clone(),
-                routine_id,
-            ))
-        }
+        "run_routine" => to_json(start_routine_internal(
+            ctx.core.events.clone(),
+            &ctx.core.runner,
+            ctx.core.ui_state.clone(),
+            a.str(&["routineId", "routine_id"])?,
+        )),
         "stop_routine" => to_json(stop_routine_internal(&ctx.core.runner)),
         "get_active_routine" => val_json(get_active_routine_sync(&ctx.core.runner)),
         "recover_interrupted_overrides" => {
@@ -1568,32 +1338,18 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         }
         "cancel_power_action" => to_json(cancel_power_action_internal(&ctx.core.runner)),
         "execute_power_action_now" => to_json(execute_power_action_now_internal(&ctx.core.runner)),
-        "set_discord_rpc" => {
-            let enabled = req_bool(&args, &["enabled"])?;
-            let client_id = opt_str(&args, &["clientId", "client_id"]);
-            let details = opt_str(&args, &["details"]).unwrap_or_default();
-            let activity_state =
-                opt_str(&args, &["activityState", "activity_state"]).unwrap_or_default();
-            let large_image = opt_str(&args, &["largeImage", "large_image"]);
-            let large_text = opt_str(&args, &["largeText", "large_text"]);
-            let small_image = opt_str(&args, &["smallImage", "small_image"]);
-            let small_text = opt_str(&args, &["smallText", "small_text"]);
-            let buttons = args
-                .get("buttons")
-                .and_then(|v| serde_json::from_value(v.clone()).ok());
-            to_json(set_discord_rpc_sync(
-                &ctx.core.discord_rpc,
-                enabled,
-                client_id,
-                details,
-                activity_state,
-                large_image,
-                large_text,
-                small_image,
-                small_text,
-                buttons,
-            ))
-        }
+        "set_discord_rpc" => to_json(set_discord_rpc_sync(
+            &ctx.core.discord_rpc,
+            a.bool(&["enabled"])?,
+            a.opt_str(&["clientId", "client_id"]),
+            a.opt_str(&["details"]).unwrap_or_default(),
+            a.opt_str(&["activityState", "activity_state"]).unwrap_or_default(),
+            a.opt_str(&["largeImage", "large_image"]),
+            a.opt_str(&["largeText", "large_text"]),
+            a.opt_str(&["smallImage", "small_image"]),
+            a.opt_str(&["smallText", "small_text"]),
+            a.opt_json_ok("buttons"),
+        )),
         "clear_discord_rpc" => to_json(clear_discord_rpc_sync(&ctx.core.discord_rpc)),
         // Desktop-window-only commands safely no-op in browser mode
         "set_minimize_to_tray" | "set_window_size_preset" | "set_process_low_priority" => {
@@ -1850,8 +1606,7 @@ const MAX_CONCURRENT_THUMB_RENDERS: usize = 3;
 
 /// `%APPDATA%\Halcyon\thumb_cache`.
 fn thumb_cache_dir() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
-    PathBuf::from(base).join("Halcyon").join("thumb_cache")
+    crate::api_common::halcyon_data_dir().join("thumb_cache")
 }
 
 /// Bounded slots for thumbnail decodes shared by the desktop protocol and the bridge.

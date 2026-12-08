@@ -24,7 +24,6 @@ import { BrailleArtCanvas, type BrailleMotif } from "./BrailleArtCanvas";
 import { GameEnergyIcon } from "./GameEnergyIcon";
 import { HoyolabCompactStats } from "./HoyolabWidgets";
 import { ThinkingOrb } from "./ThinkingOrb";
-import { cn } from "../lib/utils";
 import type {
   ArknightsNotesResponse,
   BotUpdateInfo,
@@ -39,19 +38,17 @@ import type {
   WuwaProfile,
 } from "../lib/tauri";
 import {
-  COMING_SOON_GAMES,
   GAMES,
+  cn,
   formatDuration,
   formatPlaytime,
   formatRelativeTimestamp,
   formatSessionClock,
-  type ComingSoonGameId,
-  type ComingSoonGameMeta,
   type GameId,
 } from "../lib/utils";
 
 const HOVER_ART: Record<
-  GameId | ComingSoonGameId,
+  GameId,
   { src?: string; motif: BrailleMotif; anchor: "bottom-right" | "center" }
 > = {
   GenshinImpact: { src: inteyvatImg, motif: "genshin", anchor: "bottom-right" },
@@ -65,17 +62,11 @@ const HOVER_ART: Record<
   Morimens: { src: morimensImg, motif: "morimens", anchor: "center" },
 };
 
-export type HoveredSidebarGame =
-  | {
-      kind: "active";
-      id: GameId;
-      top: number;
-    }
-  | {
-      kind: "comingSoon";
-      id: ComingSoonGameId;
-      top: number;
-    };
+export interface HoveredSidebarGame {
+  kind: "active";
+  id: GameId;
+  top: number;
+}
 
 interface GameHoverCardProps {
   hovered: HoveredSidebarGame;
@@ -120,97 +111,6 @@ export function GameHoverCard({
   const cardLeft = sidebarOpen ? 240 : 66;
 
   const art = HOVER_ART[hovered.id];
-
-  if (hovered.kind === "comingSoon") {
-    const meta = (COMING_SOON_GAMES as Record<string, ComingSoonGameMeta>)[hovered.id];
-    if (!meta) return null;
-    return (
-      <motion.div
-        key={`coming-${hovered.id}`}
-        role="tooltip"
-        initial={enableAnimations ? { opacity: 0, x: -5, scale: 0.97 } : false}
-        animate={{ opacity: 1, x: 0, scale: 1 }}
-        transition={enableAnimations ? snappySpring : instantTransition}
-        style={{ top: clampedTop, left: cardLeft, transformOrigin: "left top" }}
-        className="surface-card pointer-events-none fixed z-50 w-[296px] overflow-hidden rounded-xl border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-[var(--shadow-popover)]"
-      >
-        {/* Clean editorial accent header strip */}
-        <div
-          className="relative overflow-hidden border-b border-[var(--border-subtle)] px-3.5 py-2.5"
-          style={{
-            background: `radial-gradient(ellipse 68% 130% at 0% 50%, ${meta.accent}18, transparent 72%)`,
-          }}
-        >
-          <div className="relative z-10 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                className="h-2 w-2 shrink-0 rounded-full"
-                style={{ backgroundColor: meta.accent }}
-              />
-              <span className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)] truncate">
-                {meta.name}
-              </span>
-            </div>
-            <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-[var(--text-subtle)]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-subtle)]" />
-              <span>Coming soon</span>
-            </span>
-          </div>
-        </div>
-
-        <div
-          className={cn(
-            "relative overflow-hidden p-3.5 pt-2.5",
-            showDitherTextures && "surface-dot-grid"
-          )}
-        >
-          <div
-            className="pointer-events-none absolute inset-y-0 right-0 w-[62%] opacity-40"
-            style={{
-              maskImage:
-                "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.4) 38%, black 85%)",
-              WebkitMaskImage:
-                "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.4) 38%, black 85%)",
-            }}
-          >
-            <BrailleArtCanvas
-              imageSrc={art.src}
-              motif={art.motif}
-              anchor={art.anchor}
-              density="card"
-              className="h-full w-full"
-            />
-          </div>
-
-          <div className="relative z-10">
-            <div className="space-y-1.5 text-[12px] text-[var(--text-secondary)]">
-              <div className="flex items-center gap-2 min-w-0">
-                <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
-                <span className="truncate">{meta.botName}</span>
-              </div>
-              <div className="flex items-center gap-2 min-w-0">
-                <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
-                <span className="text-[11.5px] text-[var(--text-muted)] truncate">
-                  {meta.framework}
-                </span>
-              </div>
-              <div className="flex items-center gap-2 min-w-0">
-                <Monitor className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
-                <span className="text-[var(--text-muted)] truncate">
-                  {meta.platforms}
-                </span>
-              </div>
-            </div>
-
-            <div className="mt-2.5 border-t border-[var(--border-subtle)] pt-2 text-[11.5px] leading-snug text-[var(--text-muted)]">
-              {meta.tagline}
-            </div>
-          </div>
-        </div>
-      </motion.div>
-    );
-  }
-
   const meta = GAMES[hovered.id];
   const lastResult = latestRun?.result;
   const botMissing = !meta.launcherOnly && probe ? !probe.bot_detected : false;

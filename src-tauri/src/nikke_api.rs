@@ -2,9 +2,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, RwLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::api_common::{
+    file_modified_unix_secs, halcyon_data_file, http_get_json, ji64 as json_i64, jstr as json_str,
+    load_json_file, parse_cookie_value, save_json_file, save_json_pretty,
+    unix_now_secs as now_unix_secs, CatalogCache,
+};
 
 const CATALOG_TTL_SECS: i64 = 7 * 86400;
 const CATALOG_RETRY_COOLDOWN_SECS: u64 = 600;
@@ -69,22 +74,15 @@ struct StoredNikke {
 }
 
 fn config_path() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
-    PathBuf::from(base).join("Halcyon").join("blablalink.json")
+    halcyon_data_file("blablalink.json")
 }
 
 fn stage_cache_path() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
-    PathBuf::from(base)
-        .join("Halcyon")
-        .join("blablalink_stages.json")
+    halcyon_data_file("blablalink_stages.json")
 }
 
 fn avatar_cache_path() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
-    PathBuf::from(base)
-        .join("Halcyon")
-        .join("blablalink_avatars.json")
+    halcyon_data_file("blablalink_avatars.json")
 }
 
 /// Official ShiftyPad static game resource path hashing used by sg-tools-cdn.blablalink.com
@@ -137,34 +135,11 @@ pub(crate) fn blablalink_ingame_resource_url(rel_path: &str) -> String {
     format!("https://sg-tools-cdn.blablalink.com/{}", out_parts.join("/"))
 }
 
-fn file_modified_unix_secs(path: &Path) -> Option<i64> {
-    fs::metadata(path)
-        .ok()?
-        .modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map(|d| d.as_secs() as i64)
-}
-
-#[derive(Default)]
-struct AvatarMapCacheState {
-    map: Option<Arc<HashMap<i64, (i64, i64)>>>,
-    loaded_at: i64,
-    last_fetch_attempt: Option<Instant>,
-}
-
-static AVATAR_MAP_CACHE: OnceLock<RwLock<AvatarMapCacheState>> = OnceLock::new();
+static AVATAR_MAP_CACHE: CatalogCache<HashMap<i64, (i64, i64)>> = CatalogCache::new();
 
 fn fetch_avatar_map_from_cdn() -> HashMap<i64, (i64, i64)> {
     let url = blablalink_ingame_resource_url("character/character_avatar_map.json");
-    let Ok(resp) = crate::http_client::get(&url, &[], 12) else {
-        return HashMap::new();
-    };
-    if !resp.is_success() {
-        return HashMap::new();
-    }
-    let Ok(Value::Array(arr)) = serde_json::from_slice::<Value>(&resp.body) else {
+    let Ok(Value::Array(arr)) = http_get_json(&url, &[], 12) else {
         return HashMap::new();
     };
     let mut map: HashMap<i64, (i64, i64)> = HashMap::with_capacity(arr.len());
@@ -177,12 +152,9 @@ fn fetch_avatar_map_from_cdn() -> HashMap<i64, (i64, i64)> {
         }
     }
     if !map.is_empty() {
-        let cache = avatar_cache_path();
         let string_keyed: HashMap<String, (i64, i64)> =
             map.iter().map(|(k, &v)| (k.to_string(), v)).collect();
-        if let Ok(text) = serde_json::to_string(&string_keyed) {
-            let _ = crate::http_client::atomic_write(&cache, text.as_bytes());
-        }
+        let _ = save_json_file(&avatar_cache_path(), &string_keyed);
     }
     map
 }
@@ -190,8 +162,7 @@ fn fetch_avatar_map_from_cdn() -> HashMap<i64, (i64, i64)> {
 fn load_cached_avatar_map_from_disk() -> Option<(HashMap<i64, (i64, i64)>, i64)> {
     let cache = avatar_cache_path();
     let mtime = file_modified_unix_secs(&cache).unwrap_or(0);
-    let raw = fs::read_to_string(&cache).ok()?;
-    let parsed = serde_json::from_str::<HashMap<String, (i64, i64)>>(&raw).ok()?;
+    let parsed: HashMap<String, (i64, i64)> = load_json_file(&cache)?;
     if parsed.is_empty() {
         return None;
     }
@@ -203,78 +174,13 @@ fn load_cached_avatar_map_from_disk() -> Option<(HashMap<i64, (i64, i64)>, i64)>
 }
 
 fn get_avatar_map(require_id: i64) -> Arc<HashMap<i64, (i64, i64)>> {
-    let now = now_unix_secs() as i64;
-    let lock = AVATAR_MAP_CACHE.get_or_init(|| RwLock::new(AvatarMapCacheState::default()));
-
-    // Fast path: check in-memory Arc cache
-    if let Ok(guard) = lock.read() {
-        if let Some(ref map) = guard.map {
-            let fresh = now - guard.loaded_at < CATALOG_TTL_SECS;
-            if fresh {
-                if map.contains_key(&require_id) {
-                    return Arc::clone(map);
-                }
-                // Negative-cache / retry cooldown guard: do not re-download on missing IDs
-                if guard
-                    .last_fetch_attempt
-                    .is_some_and(|t| t.elapsed().as_secs() < CATALOG_RETRY_COOLDOWN_SECS)
-                {
-                    return Arc::clone(map);
-                }
-            }
-        }
-    }
-
-    // Try loading disk cache into memory if not yet populated
-    if let Ok(mut guard) = lock.write() {
-        if guard.map.is_none() {
-            if let Some((disk_map, mtime)) = load_cached_avatar_map_from_disk() {
-                let arc = Arc::new(disk_map);
-                guard.loaded_at = mtime;
-                guard.map = Some(Arc::clone(&arc));
-                if now - mtime < CATALOG_TTL_SECS && arc.contains_key(&require_id) {
-                    return arc;
-                }
-            }
-        } else if let Some(ref map) = guard.map {
-            if now - guard.loaded_at < CATALOG_TTL_SECS
-                && (map.contains_key(&require_id)
-                    || guard
-                        .last_fetch_attempt
-                        .is_some_and(|t| t.elapsed().as_secs() < CATALOG_RETRY_COOLDOWN_SECS))
-            {
-                return Arc::clone(map);
-            }
-        }
-
-        // Respect retry cooldown before hitting CDN
-        if guard
-            .last_fetch_attempt
-            .is_some_and(|t| t.elapsed().as_secs() < CATALOG_RETRY_COOLDOWN_SECS)
-        {
-            return guard
-                .map
-                .as_ref()
-                .map(Arc::clone)
-                .unwrap_or_else(|| Arc::new(HashMap::new()));
-        }
-        guard.last_fetch_attempt = Some(Instant::now());
-    }
-
-    let fresh = fetch_avatar_map_from_cdn();
-    if let Ok(mut guard) = lock.write() {
-        guard.last_fetch_attempt = Some(Instant::now());
-        if !fresh.is_empty() {
-            let arc = Arc::new(fresh);
-            guard.map = Some(Arc::clone(&arc));
-            guard.loaded_at = now;
-            return arc;
-        }
-        if let Some(ref existing) = guard.map {
-            return Arc::clone(existing);
-        }
-    }
-    Arc::new(fresh)
+    AVATAR_MAP_CACHE.get_or_refresh(
+        CATALOG_RETRY_COOLDOWN_SECS,
+        |map, ts, now| now - ts < CATALOG_TTL_SECS && map.contains_key(&require_id),
+        load_cached_avatar_map_from_disk,
+        fetch_avatar_map_from_cdn,
+        |map| !map.is_empty(),
+    )
 }
 
 fn resolve_ingame_icon_url(icon_id: i64) -> Option<String> {
@@ -290,10 +196,7 @@ fn resolve_ingame_icon_url(icon_id: i64) -> Option<String> {
 /// Load BlaBlaLink credentials with the cookie decrypted. A legacy plaintext cookie is
 /// re-saved sealed; a cookie this Windows user cannot decrypt is blanked (disconnected).
 fn load_stored() -> StoredNikke {
-    let Some(mut stored) = fs::read_to_string(config_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<StoredNikke>(&s).ok())
-    else {
+    let Some(mut stored) = load_json_file::<StoredNikke>(&config_path()) else {
         return StoredNikke::default();
     };
     match crate::security::unseal_secret(&mut stored.cookie) {
@@ -310,39 +213,14 @@ fn load_stored() -> StoredNikke {
 
 /// Persist BlaBlaLink credentials with the cookie sealed via DPAPI.
 fn save_stored(data: &StoredNikke) -> Result<(), String> {
-    let path = config_path();
     let mut sealed = data.clone();
     sealed.cookie = crate::security::seal_secret(&data.cookie)?;
-    let text = serde_json::to_string_pretty(&sealed)
-        .map_err(|e| format!("Failed to serialize BlaBlaLink config: {e}"))?;
-    crate::http_client::atomic_write(&path, text.as_bytes())
+    save_json_pretty(&config_path(), &sealed)
         .map_err(|e| format!("Failed to write BlaBlaLink config: {e}"))
-}
-
-fn now_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 fn normalize_cookie(raw: &str) -> String {
     crate::browser_login::extract_cookie_header(raw)
-}
-
-fn parse_cookie_value(cookie: &str, name: &str) -> Option<String> {
-    for part in cookie.split(';') {
-        let kv = part.trim();
-        if let Some((k, v)) = kv.split_once('=') {
-            if k.trim().eq_ignore_ascii_case(name) {
-                let val = v.trim().trim_matches('"');
-                if !val.is_empty() {
-                    return Some(val.to_string());
-                }
-            }
-        }
-    }
-    None
 }
 
 fn area_id_to_server_name(area_id: i64) -> String {
@@ -355,25 +233,6 @@ fn area_id_to_server_name(area_id: i64) -> String {
         86 => "HK / MO / TW".to_string(),
         n if n > 0 => format!("Server {n}"),
         _ => "Global".to_string(),
-    }
-}
-
-fn json_i64(val: Option<&Value>) -> i64 {
-    match val {
-        Some(Value::Number(n)) => n
-            .as_i64()
-            .or_else(|| n.as_f64().map(|f| f as i64))
-            .unwrap_or(0),
-        Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-fn json_str(val: Option<&Value>) -> String {
-    match val {
-        Some(Value::String(s)) => s.trim().to_string(),
-        Some(Value::Number(n)) => n.to_string(),
-        _ => String::new(),
     }
 }
 
@@ -551,90 +410,30 @@ fn collect_stage_map(node: &Value, out: &mut HashMap<String, String>) {
     }
 }
 
-#[derive(Default)]
-struct StageMapCacheState {
-    map: Option<Arc<HashMap<String, String>>>,
-    loaded_at: i64,
-    last_fetch_attempt: Option<Instant>,
-}
-
-static STAGE_MAP_CACHE: OnceLock<RwLock<StageMapCacheState>> = OnceLock::new();
+static STAGE_MAP_CACHE: CatalogCache<HashMap<String, String>> = CatalogCache::new();
 
 fn load_or_fetch_stage_map() -> Arc<HashMap<String, String>> {
-    let now = now_unix_secs() as i64;
-    let lock = STAGE_MAP_CACHE.get_or_init(|| RwLock::new(StageMapCacheState::default()));
-
-    if let Ok(guard) = lock.read() {
-        if let Some(ref map) = guard.map {
-            if now - guard.loaded_at < CATALOG_TTL_SECS {
-                return Arc::clone(map);
-            }
-        }
-    }
-
     let cache = stage_cache_path();
-    if let Ok(mut guard) = lock.write() {
-        if guard.map.is_none() {
+    STAGE_MAP_CACHE.get_or_refresh(
+        CATALOG_RETRY_COOLDOWN_SECS,
+        |_, ts, now| now - ts < CATALOG_TTL_SECS,
+        || {
             let mtime = file_modified_unix_secs(&cache).unwrap_or(0);
-            if let Ok(raw) = fs::read_to_string(&cache) {
-                if let Ok(parsed) = serde_json::from_str::<HashMap<String, String>>(&raw) {
-                    if !parsed.is_empty() {
-                        let arc = Arc::new(parsed);
-                        guard.map = Some(Arc::clone(&arc));
-                        guard.loaded_at = mtime;
-                        if now - mtime < CATALOG_TTL_SECS {
-                            return arc;
-                        }
-                    }
-                }
-            }
-        } else if let Some(ref map) = guard.map {
-            if now - guard.loaded_at < CATALOG_TTL_SECS {
-                return Arc::clone(map);
-            }
-        }
-
-        if guard
-            .last_fetch_attempt
-            .is_some_and(|t| t.elapsed().as_secs() < CATALOG_RETRY_COOLDOWN_SECS)
-        {
-            return guard
-                .map
-                .as_ref()
-                .map(Arc::clone)
-                .unwrap_or_else(|| Arc::new(HashMap::new()));
-        }
-        guard.last_fetch_attempt = Some(Instant::now());
-    }
-
-    let mut fresh_map = HashMap::new();
-    if let Ok(resp) = crate::http_client::get(BLABLA_MAINLINE_CATALOG_URL, &[], 12) {
-        if resp.is_success() {
-            if let Ok(val) = serde_json::from_slice::<Value>(&resp.body) {
+            let parsed: HashMap<String, String> = load_json_file(&cache)?;
+            (!parsed.is_empty()).then_some((parsed, mtime))
+        },
+        || {
+            let mut fresh_map = HashMap::new();
+            if let Ok(val) = http_get_json(BLABLA_MAINLINE_CATALOG_URL, &[], 12) {
                 collect_stage_map(&val, &mut fresh_map);
                 if !fresh_map.is_empty() {
-                    if let Ok(text) = serde_json::to_string(&fresh_map) {
-                        let _ = crate::http_client::atomic_write(&cache, text.as_bytes());
-                    }
+                    let _ = save_json_file(&cache, &fresh_map);
                 }
             }
-        }
-    }
-
-    if let Ok(mut guard) = lock.write() {
-        guard.last_fetch_attempt = Some(Instant::now());
-        if !fresh_map.is_empty() {
-            let arc = Arc::new(fresh_map);
-            guard.map = Some(Arc::clone(&arc));
-            guard.loaded_at = now;
-            return arc;
-        }
-        if let Some(ref existing) = guard.map {
-            return Arc::clone(existing);
-        }
-    }
-
-    Arc::new(fresh_map)
+            fresh_map
+        },
+        |map| !map.is_empty(),
+    )
 }
 
 fn format_nikke_campaign_stage(id: i64, stage_map: &HashMap<String, String>) -> String {

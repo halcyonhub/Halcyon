@@ -3,8 +3,11 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::api_common::{
+    halcyon_data_file, ji64 as json_i64, jopt_i64 as json_opt_i64, jstr as json_str,
+    load_json_file, save_json_pretty, unix_now_secs as now_unix_secs,
+};
 use crate::http_client::swr_cache;
 
 const EREMORA_BASE: &str = "https://eremora.com";
@@ -260,33 +263,18 @@ impl StoredMorimens {
 }
 
 fn config_path() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
-    PathBuf::from(base).join("Halcyon").join("morimens.json")
+    halcyon_data_file("morimens.json")
 }
 
 fn load_stored() -> StoredMorimens {
-    let path = config_path();
-    let mut stored: StoredMorimens = fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    let mut stored: StoredMorimens = load_json_file(&config_path()).unwrap_or_default();
     stored.normalize();
     stored
 }
 
 fn save_stored(data: &StoredMorimens) -> Result<(), String> {
-    let path = config_path();
-    let text = serde_json::to_string_pretty(data)
-        .map_err(|e| format!("Failed to serialize Morimens config: {e}"))?;
-    crate::http_client::atomic_write(&path, text.as_bytes())
+    save_json_pretty(&config_path(), data)
         .map_err(|e| format!("Failed to write Morimens config: {e}"))
-}
-
-fn now_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 /// Accept either a raw UID ("101498467") or an Eremora profile URL ("https://eremora.com/u/101498467").
@@ -434,33 +422,6 @@ fn unflatten_idx_memo(
     visiting[u] = false;
     memo[u] = Some(resolved.clone());
     resolved
-}
-
-fn json_i64(val: Option<&Value>) -> i64 {
-    match val {
-        Some(Value::Number(n)) => n
-            .as_i64()
-            .or_else(|| n.as_f64().map(|f| f as i64))
-            .unwrap_or(0),
-        Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-fn json_opt_i64(val: Option<&Value>) -> Option<i64> {
-    match val {
-        Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
-        Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
-        _ => None,
-    }
-}
-
-fn json_str(val: Option<&Value>) -> String {
-    match val {
-        Some(Value::String(s)) => s.trim().to_string(),
-        Some(Value::Number(n)) => n.to_string(),
-        _ => String::new(),
-    }
 }
 
 fn resolve_media_url(media_base: &str, rel: &str) -> String {

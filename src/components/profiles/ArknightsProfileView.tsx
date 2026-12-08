@@ -6,17 +6,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { AnimatePresence, motion } from "motion/react";
 import {
-  ArrowLeft,
-  ArrowUpRight,
   Award,
   Building2,
-  Check,
-  ChevronLeft,
   ChevronRight,
   Clock,
-  Copy,
   GraduationCap,
   Maximize2,
   Package,
@@ -25,15 +19,7 @@ import {
   Shield,
 } from "../icons";
 import { cn } from "../../lib/utils";
-import { halcyonToast } from "../../lib/halcyonToast";
 import { useLiveSecondClock } from "../../lib/liveStores";
-import {
-  deckSpring,
-  gentleEase,
-  instantTransition,
-  pillSpring,
-  snappySpring,
-} from "../../lib/motion";
 import { useVisualPrefs } from "../../lib/preferences";
 import type {
   ArknightsDepotItem,
@@ -49,9 +35,7 @@ import { SegmentedControl } from "../SegmentedControl";
 import {
   AsciiHalftoneAccent,
   CORNER_DITHER_BR_MASK,
-  CORNER_DITHER_TR_MASK,
   DossierMetricValue,
-  InspectorPagerControls,
   PortraitFrame,
   ProfileDitherOverlay,
   ProfileTabPanel,
@@ -60,12 +44,31 @@ import {
   RosterToolbar,
   SafeIcon,
   getArknightsRarityPalette,
-  getInteractiveCardStyle,
   hashProfileDitherOffset,
   useTabDirection,
   type ProfileTabOption,
   type RosterFilterGroup,
 } from "./ProfilePrimitives";
+import {
+  BuildStudioTopBar,
+  DirectionalArtPlate,
+  DirectionalSheetPanel,
+  HairlineSummaryStrip,
+  ProfileHeroHeader,
+  ProfileMetaRail,
+  ProfileStudioViewSwitch,
+  RosterEmptyFilterStrip,
+  RosterPaginationBar,
+  RosterPortraitCardShell,
+  SPOTLIGHT_BOTTOM_SCRIM,
+  STUDIO_BOTTOM_SCRIM,
+  SpotlightActionFooter,
+  SpotlightSelectorButton,
+  StudioMetaDot,
+  toggleStringInList,
+  useCopyBuildSummary,
+  useStudioKeyboardNav,
+} from "./ProfileStudioShell";
 
 const AK_CLASSES = [
   "Vanguard",
@@ -821,7 +824,7 @@ export function ArknightsProfileView({
 }: {
   profile: ArknightsProfile;
 }) {
-  const { enableAnimations, showDitherTextures } = useVisualPrefs();
+  const { showDitherTextures } = useVisualPrefs();
   const [activeTab, setActiveTab] = useState<AkTab>("overview");
 
   // Full-Bleed Operator Artbook Build Studio state
@@ -832,11 +835,6 @@ export function ArknightsProfileView({
   // Live Spotlight state (Summary Band 1)
   const [spotlightInstId, setSpotlightInstId] = useState<string | null>(null);
   const [spotlightDir, setSpotlightDir] = useState<1 | -1>(1);
-  const [spotlightCopied, setSpotlightCopied] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
-
-  // Header banner candidate fallback state
-  const [bannerCandidateIdx, setBannerCandidateIdx] = useState(0);
 
   // Lightbox state
   const [splashLightbox, setSplashLightbox] = useState<{
@@ -860,14 +858,6 @@ export function ArknightsProfileView({
   const [depotCategory, setDepotCategory] = useState<DepotCategory>("all");
   const [depotPage, setDepotPage] = useState(0);
 
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
-
   const headerBannerCandidates = useMemo(() => {
     const urls: { src: string; isPortrait: boolean }[] = [];
     const seen = new Set<string>();
@@ -887,23 +877,13 @@ export function ArknightsProfileView({
     return urls;
   }, [profile.banner_url, profile.secretary]);
 
-  useEffect(() => {
-    setBannerCandidateIdx(0);
-  }, [headerBannerCandidates]);
-
-  const activeHeaderBanner = headerBannerCandidates[bannerCandidateIdx] ?? null;
-
   const toggleClass = useCallback((cls: string) => {
-    setSelectedClasses((prev) =>
-      prev.includes(cls) ? prev.filter((c) => c !== cls) : [...prev, cls]
-    );
+    setSelectedClasses((prev) => toggleStringInList(prev, cls));
     setRosterPage(0);
   }, []);
 
   const toggleInvestment = useCallback((key: string) => {
-    setSelectedInvestment((prev) =>
-      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
-    );
+    setSelectedInvestment((prev) => toggleStringInList(prev, key));
     setRosterPage(0);
   }, []);
 
@@ -1002,29 +982,10 @@ export function ArknightsProfileView({
     [spotlightOp]
   );
 
-  const handleCopySpotlightBuild = useCallback(async () => {
-    if (!spotlightBuildSummary) return;
-    try {
-      await navigator.clipboard.writeText(spotlightBuildSummary);
-      setSpotlightCopied(true);
-      halcyonToast.success("Build summary copied", {
-        category: "Profiles",
-        description: "Ready to paste into Discord or notes.",
-      });
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setSpotlightCopied(false);
-      }, 1600);
-    } catch {
-      halcyonToast.error("Could not copy build", {
-        category: "Profiles",
-        description: "Clipboard access was blocked by the system.",
-      });
-    }
-  }, [spotlightBuildSummary]);
+  const { copied: spotlightCopied, copy: handleCopySpotlightBuild } =
+    useCopyBuildSummary(spotlightBuildSummary, {
+      resetKey: spotlightOp?.inst_id,
+    });
 
   // Resources & Mastery Snapshot Strip (Band 2 below Spotlight — holds Orundum & Originite Prime so Header stays razor-clean!)
   const resourceMasteryCells = useMemo(() => {
@@ -1317,23 +1278,9 @@ export function ArknightsProfileView({
     setActiveTab(returnTab);
   }, [returnTab]);
 
-  useEffect(() => {
-    if (!studioInstId) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (
-        e.defaultPrevented ||
-        lightboxOpenRef.current ||
-        document.querySelector('[role="dialog"]')
-      ) {
-        return;
-      }
-      e.preventDefault();
-      closeStudio();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [studioInstId, closeStudio]);
+  useStudioKeyboardNav(Boolean(studioInstId), closeStudio, {
+    guardRef: lightboxOpenRef,
+  });
 
   const studioOp: ArknightsOperator | null = useMemo(() => {
     if (!studioInstId) return null;
@@ -1555,53 +1502,31 @@ export function ArknightsProfileView({
 
     return (
       <section aria-label={`${studioOp.name} build studio`} className="pt-1">
-        {/* Top Studio Header Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.07]">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 min-w-0">
-            <button
-              type="button"
-              onClick={closeStudio}
-              className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md px-2 -ml-2 text-[12px] font-medium text-[var(--text-muted)] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
-            >
-              <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />
-              <span>{backLabel}</span>
-            </button>
-
-            <span
-              aria-hidden="true"
-              className="h-4 w-px shrink-0 bg-white/[0.09]"
-            />
-
-            <h2 className="font-display text-[20px] font-semibold tracking-[-0.02em] leading-none text-[var(--text-primary)] truncate">
-              {studioOp.name}
-            </h2>
-
-            <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[var(--text-muted)]">
+        <BuildStudioTopBar
+          backLabel={backLabel}
+          onBack={closeStudio}
+          title={studioOp.name}
+          meta={
+            <>
               <span
                 className="tabular-nums-ui font-semibold"
                 style={{ color: studioPal.cssVar }}
               >
                 {studioOp.rarity}★
               </span>
-              <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                ·
-              </span>
+              <StudioMetaDot />
               <span className="text-[var(--text-secondary)]">
                 {studioOp.profession}
                 {subProf ? ` · ${subProf}` : ""}
               </span>
-              <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                ·
-              </span>
+              <StudioMetaDot />
               <span className="tabular-nums-ui font-medium text-[var(--text-secondary)]">
                 <span style={{ color: studioPal.cssVar }}>
                   E{studioOp.evolve_phase}
                 </span>{" "}
                 Lv. {studioOp.level}
               </span>
-              <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                ·
-              </span>
+              <StudioMetaDot />
               <ProgressionPips
                 count={studioOp.potential_rank + 1}
                 max={6}
@@ -1610,134 +1535,74 @@ export function ArknightsProfileView({
                 label={`P${studioOp.potential_rank + 1}`}
                 compact
               />
-            </div>
-          </div>
-
-          <InspectorPagerControls
-            index={studioNavIndex >= 0 ? studioNavIndex : 0}
-            total={studioNavIndex >= 0 ? studioNavList.length : 1}
-            onPrev={handlePrevStudioOp}
-            onNext={handleNextStudioOp}
-            buildSummaryText={studioBuildSummary}
-          />
-        </div>
+            </>
+          }
+          pagerIndex={studioNavIndex >= 0 ? studioNavIndex : 0}
+          pagerTotal={studioNavIndex >= 0 ? studioNavList.length : 1}
+          onPrev={handlePrevStudioOp}
+          onNext={handleNextStudioOp}
+          buildSummaryText={studioBuildSummary}
+        />
 
         {/* Full-Stage Operator Artbook Canvas — Zero-Void, Single-Viewport 1180x760 Fit */}
         <div className="mt-4 surface-card-lifted rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[416px] lg:h-[438px]">
           {/* Left (5) — Full-Body High-Res E2 / Skin Illustration Stage */}
-          <div
-            className="relative min-h-[300px] lg:min-h-0 lg:col-span-5 overflow-hidden bg-[var(--bg-notes-card)] transition-[background] duration-300"
+          <DirectionalArtPlate
+            artKey={`${studioOp.inst_id}:${studioOp.skin_id}:${studioOp.evolve_phase}`}
+            direction={studioDir}
+            className="min-h-[300px] lg:min-h-0 lg:col-span-5 bg-[var(--bg-notes-card)] transition-[background] duration-300"
             style={{
               background: `radial-gradient(circle at 46% 36%, color-mix(in srgb, ${studioPal.bright} 22%, transparent), var(--bg-notes-card) 76%)`,
             }}
-          >
-            <AnimatePresence initial={false} custom={studioDir}>
-              <motion.div
-                key={`${studioOp.inst_id}:${studioOp.skin_id}:${studioOp.evolve_phase}`}
-                custom={studioDir}
-                initial={
-                  enableAnimations
-                    ? { opacity: 0, x: studioDir * 30, scale: 1.035 }
-                    : false
-                }
-                animate={{ opacity: 1, x: 0, scale: 1 }}
-                exit={
-                  enableAnimations
-                    ? { opacity: 0, x: studioDir * -24, scale: 0.975 }
-                    : undefined
-                }
-                transition={enableAnimations ? deckSpring : instantTransition}
-                className="absolute inset-0 z-10"
-              >
-                <ArknightsSplashStage
-                  op={studioOp}
-                  accentBright={studioPal.bright}
-                  variant="studio"
-                  onOpenLightbox={(src) =>
-                    handleOpenSplashLightbox(src, studioOp)
-                  }
-                />
-              </motion.div>
-            </AnimatePresence>
-
-            {/* Soft right-edge dissolve into right tactical column */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 z-20 hidden lg:block"
-              style={{
-                background:
-                  "linear-gradient(to right, transparent 66%, color-mix(in srgb, var(--bg-notes-card) 68%, transparent) 88%, var(--bg-notes-card) 100%)",
-              }}
-            />
-            {/* Strong bottom portrait readability scrim */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-36"
-              style={{
-                background:
-                  "linear-gradient(to top, rgba(16,15,20,0.96) 0%, rgba(16,15,20,0.78) 46%, rgba(16,15,20,0.28) 76%, transparent 100%)",
-              }}
-            />
-            {/* Quiet translucent bottom-left artbook plate watermark */}
-            <div className="pointer-events-none absolute bottom-3.5 left-4 z-30 flex flex-col gap-0.5 select-none [text-shadow:0_1px_6px_rgba(12,11,14,0.95)]">
-              <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]/85">
-                <span>
-                  {studioOp.profession}
-                  {subProf ? ` · ${subProf}` : ""}
-                </span>
-                {studioRoleNote && (
-                  <>
-                    <span
-                      aria-hidden="true"
-                      className="text-[var(--text-subtle)]/65"
-                    >
-                      ·
-                    </span>
-                    <span className="text-[var(--ak-prts)]">
-                      {studioRoleNote}
-                    </span>
-                  </>
+            rightScrim="linear-gradient(to right, transparent 66%, color-mix(in srgb, var(--bg-notes-card) 68%, transparent) 88%, var(--bg-notes-card) 100%)"
+            bottomScrim={STUDIO_BOTTOM_SCRIM}
+            overlay={
+              <div className="pointer-events-none absolute bottom-3.5 left-4 z-30 flex flex-col gap-0.5 select-none [text-shadow:0_1px_6px_rgba(12,11,14,0.95)]">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]/85">
+                  <span>
+                    {studioOp.profession}
+                    {subProf ? ` · ${subProf}` : ""}
+                  </span>
+                  {studioRoleNote && (
+                    <>
+                      <StudioMetaDot />
+                      <span className="text-[var(--ak-prts)]">
+                        {studioRoleNote}
+                      </span>
+                    </>
+                  )}
+                </div>
+                {studioOp.rarity > 0 && (
+                  <div
+                    aria-label={`${studioOp.rarity} star`}
+                    className="text-[11px] leading-none tracking-[0.14em]"
+                    style={{ color: studioPal.bright }}
+                  >
+                    {"★".repeat(Math.min(6, Math.max(1, studioOp.rarity)))}
+                  </div>
                 )}
               </div>
-              {studioOp.rarity > 0 && (
-                <div
-                  aria-label={`${studioOp.rarity} star`}
-                  className="text-[11px] leading-none tracking-[0.14em]"
-                  style={{ color: studioPal.bright }}
-                >
-                  {"★".repeat(Math.min(6, Math.max(1, studioOp.rarity)))}
-                </div>
-              )}
-            </div>
-          </div>
+            }
+          >
+            <ArknightsSplashStage
+              op={studioOp}
+              accentBright={studioPal.bright}
+              variant="studio"
+              onOpenLightbox={(src) =>
+                handleOpenSplashLightbox(src, studioOp)
+              }
+            />
+          </DirectionalArtPlate>
 
           {/* Right (7) — Zero-Void Hairline Tactical Sheet */}
-          <motion.div
-            key={`ak-studio-sheet-${studioOp.inst_id}`}
-            initial={
-              enableAnimations ? { opacity: 0, x: studioDir * 14 } : false
-            }
-            animate={{ opacity: 1, x: 0 }}
-            transition={
-              enableAnimations
-                ? { duration: 0.22, ease: gentleEase }
-                : instantTransition
-            }
-            className={cn(
-              "lg:col-span-7 relative z-10 flex flex-col divide-y divide-white/[0.06] overflow-hidden border-t lg:border-t-0 lg:border-l border-white/[0.06]",
-              showDitherTextures && "surface-dot-grid"
-            )}
+          <DirectionalSheetPanel
+            sheetKey={`ak-studio-sheet-${studioOp.inst_id}`}
+            direction={studioDir}
+            duration={0.22}
+            ditherSeed={`ak-studio:${studioOp.inst_id}`}
+            ditherClassName="right-0 top-0 h-28 w-52 max-w-[46%] opacity-[0.22]"
+            className="lg:col-span-7 z-10 flex flex-col divide-y divide-white/[0.06] border-t lg:border-t-0 lg:border-l border-white/[0.06]"
           >
-            <ProfileDitherOverlay
-              className="right-0 top-0 h-28 w-52 max-w-[46%] opacity-[0.22]"
-              style={{
-                maskImage: CORNER_DITHER_TR_MASK,
-                WebkitMaskImage: CORNER_DITHER_TR_MASK,
-                backgroundPosition: hashProfileDitherOffset(
-                  `ak-studio:${studioOp.inst_id}`
-                ),
-              }}
-            />
 
             {/* Band A — Top Readout Strip: Promotion, Potential, Trust, Base Skill Rank */}
             <div className="relative z-10 px-5 py-3 space-y-2.5">
@@ -2076,7 +1941,7 @@ export function ArknightsProfileView({
                 </div>
               </div>
             </div>
-          </motion.div>
+          </DirectionalSheetPanel>
         </div>
       </section>
     );
@@ -2158,231 +2023,69 @@ export function ArknightsProfileView({
   return (
     <div className="mt-2 space-y-4">
       {/* 1. Compact Single-Row Framed Rhodes Island Namecard Header */}
-      <header className="surface-card-lifted relative overflow-hidden rounded-2xl border border-white/[0.07] px-5 py-3.5">
-        {/* Soft left atmospheric PRTS tint + whisper dither grain */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0"
-          style={{
-            background:
-              "radial-gradient(380px 140px at 14% 50%, color-mix(in srgb, var(--ak-prts) 12%, transparent), transparent 74%)",
-          }}
-        />
-        <ProfileDitherOverlay
-          className="inset-y-0 left-0 w-44 opacity-[0.22]"
-          style={{
-            maskImage:
-              "linear-gradient(to right, black 0%, rgba(0,0,0,0.45) 48%, transparent 100%)",
-            WebkitMaskImage:
-              "linear-gradient(to right, black 0%, rgba(0,0,0,0.45) 48%, transparent 100%)",
-            backgroundPosition: hashProfileDitherOffset(
-              `ak-hdr:${profile.uid || profile.nickname}`
-            ),
-          }}
-        />
-
-        {/* Right-side faded Assistant / Namecard art flush to edges (-inset-y-px -right-px prevents 1px fractional DPI sliver) */}
-        {activeHeaderBanner && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -inset-y-px -right-px w-[54%] overflow-hidden"
-            style={{
-              maskImage:
-                "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.16) 16%, rgba(0,0,0,0.65) 44%, rgba(0,0,0,0.92) 76%, black 100%)",
-              WebkitMaskImage:
-                "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.16) 16%, rgba(0,0,0,0.65) 44%, rgba(0,0,0,0.92) 76%, black 100%)",
-            }}
-          >
-            <img
-              key={activeHeaderBanner.src}
-              src={activeHeaderBanner.src}
-              alt=""
-              loading="lazy"
-              decoding="async"
-              referrerPolicy="no-referrer"
-              onError={() => setBannerCandidateIdx((i) => i + 1)}
-              className={cn(
-                "h-full w-full object-cover opacity-[0.40]",
-                activeHeaderBanner.isPortrait
-                  ? "object-[50%_20%]"
-                  : "object-center"
-              )}
-            />
-            {/* Deep right-side readability scrim behind the metadata rail and 4 compact stat numbers */}
-            <div
-              className="absolute inset-0"
-              style={{
-                background:
-                  "linear-gradient(to left, rgba(16,15,20,0.88) 0%, rgba(16,15,20,0.68) 48%, rgba(16,15,20,0.28) 78%, transparent 100%)",
-              }}
-            />
-          </div>
-        )}
-
-        <div className="relative z-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-          {/* Left Doctor Identity */}
-          <div className="flex items-center gap-3.5 min-w-0 flex-1">
-            <PortraitFrame
-              src={profile.avatar_url || profile.secretary?.avatar_url}
-              fallbackSrc={profile.secretary?.avatar_url}
-              alt={`Dr. ${profile.nickname}`}
-              fallbackText="DR"
-              variant="avatar"
-              shape="rounded"
-              isCroppedFace
-              accentColor="var(--ak-prts)"
-              className="h-[52px] w-[52px] shrink-0 rounded-xl border border-white/[0.12] bg-[#161519]"
-            />
-
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                <h1 className="font-display text-[24px] font-semibold tracking-[-0.02em] leading-tight text-[var(--text-primary)] truncate">
-                  Dr. {profile.nickname}
-                </h1>
-                {profile.cached_while_playing && (
-                  <span className="shrink-0 text-[11px] font-medium text-[var(--tone-warning)]">
-                    Cached while playing
-                  </span>
-                )}
-              </div>
-
-              {/* Clean inline dot-separated metadata rail */}
-              <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px] text-[var(--text-muted)] [text-shadow:0_1px_6px_rgba(12,11,14,0.85)]">
-                <span className="tabular-nums-ui font-medium text-[var(--ak-prts)] whitespace-nowrap">
-                  Lv. {profile.level}
+      <ProfileHeroHeader
+        accentColor="var(--ak-prts)"
+        ditherSeed={`ak-hdr:${profile.uid || profile.nickname}`}
+        bannerCandidates={headerBannerCandidates}
+        avatar={{
+          src: profile.avatar_url || profile.secretary?.avatar_url,
+          fallbackSrc: profile.secretary?.avatar_url,
+          alt: `Dr. ${profile.nickname}`,
+          fallbackText: "DR",
+          accentColor: "var(--ak-prts)",
+        }}
+        title={`Dr. ${profile.nickname}`}
+        titleExtra={
+          profile.cached_while_playing ? (
+            <span className="shrink-0 text-[11px] font-medium text-[var(--tone-warning)]">
+              Cached while playing
+            </span>
+          ) : undefined
+        }
+        metaRail={
+          <ProfileMetaRail
+            items={[
+              <span className="tabular-nums-ui font-medium text-[var(--ak-prts)]">
+                Lv. {profile.level}
+              </span>,
+              profile.server_name ? <span>{profile.server_name}</span> : null,
+              profile.main_stage_progress ? (
+                <span className="tabular-nums-ui text-[var(--text-secondary)]">
+                  Stage {profile.main_stage_progress}
                 </span>
-                {profile.server_name && (
-                  <span className="whitespace-nowrap inline-flex items-center gap-1.5">
-                    <span
-                      aria-hidden="true"
-                      className="text-[var(--text-subtle)]/65"
-                    >
-                      ·
-                    </span>
-                    <span>{profile.server_name}</span>
-                  </span>
-                )}
-                {profile.main_stage_progress && (
-                  <span className="whitespace-nowrap inline-flex items-center gap-1.5">
-                    <span
-                      aria-hidden="true"
-                      className="text-[var(--text-subtle)]/65"
-                    >
-                      ·
-                    </span>
-                    <span className="tabular-nums-ui text-[var(--text-secondary)]">
-                      Stage {profile.main_stage_progress}
-                    </span>
-                  </span>
-                )}
-                {profile.days_active > 0 && (
-                  <span className="whitespace-nowrap inline-flex items-center gap-1.5">
-                    <span
-                      aria-hidden="true"
-                      className="text-[var(--text-subtle)]/65"
-                    >
-                      ·
-                    </span>
-                    <span className="tabular-nums-ui">
-                      Enlisted {profile.days_active}d
-                    </span>
-                  </span>
-                )}
-                {profile.secretary && (
-                  <span className="whitespace-nowrap inline-flex items-center gap-1.5">
-                    <span
-                      aria-hidden="true"
-                      className="text-[var(--text-subtle)]/65"
-                    >
-                      ·
-                    </span>
-                    <span className="text-[var(--text-secondary)]">
-                      Assistant {profile.secretary.name}
-                    </span>
-                  </span>
-                )}
-                {profile.uid && (
-                  <span className="whitespace-nowrap inline-flex items-center gap-1.5">
-                    <span
-                      aria-hidden="true"
-                      className="text-[var(--text-subtle)]/65"
-                    >
-                      ·
-                    </span>
-                    <MaskedUid
-                      uid={profile.uid}
-                      prefix="UID"
-                      copyLabel="Arknights UID"
-                    />
-                  </span>
-                )}
-              </div>
-
-              {profile.resume?.trim() && (
-                <p className="mt-1 max-w-2xl truncate text-[12px] italic text-[var(--text-muted)]/90">
-                  “{profile.resume.trim()}”
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* Right Compact Inline 4-Metric Readout */}
-          <div className="flex items-center divide-x divide-white/[0.1] shrink-0 [text-shadow:0_1px_8px_rgba(12,11,14,0.9)]">
-            {headerMetrics.map((m) => (
-              <div
-                key={m.label}
-                className="px-3 first:pl-0 last:pr-0 text-left"
-              >
-                <div className="text-[10.5px] font-medium leading-none text-[var(--text-secondary)]/85 whitespace-nowrap">
-                  {m.label}
-                </div>
-                <div
-                  className="mt-1 font-display tabular-nums-ui text-[17px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)] whitespace-nowrap"
-                  style={m.accent ? { color: m.accent } : undefined}
-                >
-                  <DossierMetricValue value={m.value} />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </header>
+              ) : null,
+              profile.days_active > 0 ? (
+                <span className="tabular-nums-ui">
+                  Enlisted {profile.days_active}d
+                </span>
+              ) : null,
+              profile.secretary ? (
+                <span className="text-[var(--text-secondary)]">
+                  Assistant {profile.secretary.name}
+                </span>
+              ) : null,
+              profile.uid ? (
+                <MaskedUid
+                  uid={profile.uid}
+                  prefix="UID"
+                  copyLabel="Arknights UID"
+                />
+              ) : null,
+            ]}
+          />
+        }
+        quote={profile.resume}
+        metrics={headerMetrics}
+      />
 
       {/* Full-Bleed Operator Artbook Build Studio OR Tabbed Profile Body */}
-      <AnimatePresence mode="wait" initial={false}>
-        {studioOp ? (
-          <motion.div
-            key="ak-build-studio"
-            initial={
-              enableAnimations ? { opacity: 0, y: 10, scale: 0.99 } : false
-            }
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={
-              enableAnimations
-                ? { opacity: 0, y: -6, scale: 0.992 }
-                : undefined
-            }
-            transition={
-              enableAnimations
-                ? { duration: 0.22, ease: gentleEase }
-                : instantTransition
-            }
-          >
-            {renderOperatorBuildStudio()}
-          </motion.div>
-        ) : (
-          <motion.div
-            key="ak-tabbed-body"
-            initial={enableAnimations ? { opacity: 0, y: 6 } : false}
-            animate={{ opacity: 1, y: 0 }}
-            exit={enableAnimations ? { opacity: 0, y: -6 } : undefined}
-            transition={
-              enableAnimations
-                ? { duration: 0.18, ease: gentleEase }
-                : instantTransition
-            }
-            className="space-y-4"
-          >
+      <ProfileStudioViewSwitch
+        studioActive={Boolean(studioOp)}
+        studioKey="ak-build-studio"
+        bodyKey="ak-tabbed-body"
+        studioContent={renderOperatorBuildStudio()}
+        bodyContent={
+          <>
             {/* Gliding Spring Underline Tabs */}
             {tabOptions.length > 1 && (
               <ProfileTabs
@@ -2416,70 +2119,24 @@ export function ArknightsProfileView({
                       >
                         <div className="grid grid-cols-1 md:grid-cols-12 min-h-[304px]">
                           {/* Left Art Stage — Overlapped Simultaneous Directional Slide (Zero Blank Flash!) */}
-                          <div className="relative min-h-[250px] md:min-h-[316px] md:col-span-5 overflow-hidden bg-[#131215]/40">
-                            <AnimatePresence
-                              initial={false}
-                              custom={spotlightDir}
-                            >
-                              <motion.div
-                                key={`${spotlightOp.inst_id}:${spotlightOp.skin_id}:${spotlightOp.evolve_phase}`}
-                                custom={spotlightDir}
-                                initial={
-                                  enableAnimations
-                                    ? {
-                                        opacity: 0,
-                                        x: spotlightDir * 30,
-                                        scale: 1.035,
-                                      }
-                                    : false
-                                }
-                                animate={{ opacity: 1, x: 0, scale: 1 }}
-                                exit={
-                                  enableAnimations
-                                    ? {
-                                        opacity: 0,
-                                        x: spotlightDir * -24,
-                                        scale: 0.975,
-                                      }
-                                    : undefined
-                                }
-                                transition={
-                                  enableAnimations
-                                    ? deckSpring
-                                    : instantTransition
-                                }
-                                className="absolute inset-0 z-10"
-                              >
-                                <ArknightsSplashStage
-                                  op={spotlightOp}
-                                  accentBright={spotlightPal.bright}
-                                  variant="spotlight"
-                                  onOpenLightbox={(src) =>
-                                    handleOpenSplashLightbox(src, spotlightOp)
-                                  }
-                                />
-                              </motion.div>
-                            </AnimatePresence>
-
-                            {/* Smooth right-edge gradient dissolve into --bg-surface */}
-                            <div
-                              aria-hidden="true"
-                              className="pointer-events-none absolute inset-0 z-20 hidden md:block"
-                              style={{
-                                background:
-                                  "linear-gradient(to right, transparent 62%, color-mix(in srgb, var(--bg-surface) 56%, transparent) 84%, var(--bg-surface) 100%)",
-                              }}
+                          <DirectionalArtPlate
+                            artKey={`${spotlightOp.inst_id}:${spotlightOp.skin_id}:${spotlightOp.evolve_phase}`}
+                            direction={spotlightDir}
+                            className="min-h-[250px] md:min-h-[316px] md:col-span-5 bg-[#131215]/40"
+                            rightScrimBreakpoint="md"
+                            rightScrim="linear-gradient(to right, transparent 62%, color-mix(in srgb, var(--bg-surface) 56%, transparent) 84%, var(--bg-surface) 100%)"
+                            bottomScrim={SPOTLIGHT_BOTTOM_SCRIM}
+                            bottomScrimClassName="h-16"
+                          >
+                            <ArknightsSplashStage
+                              op={spotlightOp}
+                              accentBright={spotlightPal.bright}
+                              variant="spotlight"
+                              onOpenLightbox={(src) =>
+                                handleOpenSplashLightbox(src, spotlightOp)
+                              }
                             />
-                            {/* Soft bottom fade */}
-                            <div
-                              aria-hidden="true"
-                              className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-16"
-                              style={{
-                                background:
-                                  "linear-gradient(to top, var(--bg-surface) 0%, color-mix(in srgb, var(--bg-surface) 58%, transparent) 44%, transparent 100%)",
-                              }}
-                            />
-                          </div>
+                          </DirectionalArtPlate>
 
                           {/* Right Tactical Column */}
                           {(() => {
@@ -2498,38 +2155,15 @@ export function ArknightsProfileView({
                               spotlightRole.startsWith("Assistant");
 
                             return (
-                              <motion.div
-                                key={`ak-spotlight-sheet-${spotlightOp.inst_id}`}
-                                initial={
-                                  enableAnimations
-                                    ? { opacity: 0, x: spotlightDir * 14 }
-                                    : false
-                                }
-                                animate={{ opacity: 1, x: 0 }}
-                                transition={
-                                  enableAnimations
-                                    ? { duration: 0.21, ease: gentleEase }
-                                    : instantTransition
-                                }
-                                className={cn(
-                                  "md:col-span-7 relative z-20 px-6 py-4 flex flex-col justify-between gap-3.5 overflow-hidden",
-                                  showDitherTextures && "surface-dot-grid"
-                                )}
+                              <DirectionalSheetPanel
+                                sheetKey={`ak-spotlight-sheet-${spotlightOp.inst_id}`}
+                                direction={spotlightDir}
+                                ditherSeed={`ak-spot:${spotlightOp.inst_id}`}
+                                ditherClassName="right-0 top-0 h-28 w-52 max-w-[50%] opacity-[0.22]"
+                                asciiVariant="corner"
+                                asciiClassName="absolute right-6 bottom-[54px] hidden sm:block text-right opacity-85"
+                                className="md:col-span-7 z-20 px-6 py-4 flex flex-col justify-between gap-3.5"
                               >
-                                <ProfileDitherOverlay
-                                  className="right-0 top-0 h-28 w-52 max-w-[50%] opacity-[0.22]"
-                                  style={{
-                                    maskImage: CORNER_DITHER_TR_MASK,
-                                    WebkitMaskImage: CORNER_DITHER_TR_MASK,
-                                    backgroundPosition: hashProfileDitherOffset(
-                                      `ak-spot:${spotlightOp.inst_id}`
-                                    ),
-                                  }}
-                                />
-                                <AsciiHalftoneAccent
-                                  variant="corner"
-                                  className="absolute right-6 bottom-[54px] hidden sm:block text-right opacity-85"
-                                />
 
                                 {/* Header: Name + Role + Class/Subclass + Rarity + E2/Lv/Potential */}
                                 <div className="relative z-10 space-y-1.5">
@@ -2748,71 +2382,28 @@ export function ArknightsProfileView({
                                 </div>
 
                                 {/* Action Footer */}
-                                <div className="relative z-10 border-t border-white/[0.06] pt-3 flex flex-wrap items-center justify-between gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      openStudio(
-                                        spotlightOp.inst_id,
-                                        "overview"
-                                      )
-                                    }
-                                    className="btn-tactile btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)]"
-                                  >
-                                    <span>Inspect full build</span>
-                                    <ArrowUpRight
-                                      aria-hidden="true"
-                                      className="h-3.5 w-3.5"
-                                    />
-                                  </button>
-
-                                  <div className="flex items-center gap-1.5">
-                                    {spotlightBuildSummary && (
-                                      <button
-                                        type="button"
-                                        onClick={handleCopySpotlightBuild}
-                                        title="Copy concise build summary to clipboard"
-                                        className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--text-muted)] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
-                                      >
-                                        {spotlightCopied ? (
-                                          <Check
-                                            aria-hidden="true"
-                                            className="h-3.5 w-3.5 text-[var(--tone-success)]"
-                                          />
-                                        ) : (
-                                          <Copy
-                                            aria-hidden="true"
-                                            className="h-3.5 w-3.5"
-                                          />
-                                        )}
-                                        <span>
-                                          {spotlightCopied
-                                            ? "Copied"
-                                            : "Copy build"}
-                                        </span>
-                                      </button>
-                                    )}
-                                    {profile.operators.length > 0 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
+                                <SpotlightActionFooter
+                                  onInspect={() =>
+                                    openStudio(spotlightOp.inst_id, "overview")
+                                  }
+                                  copySummary={spotlightBuildSummary}
+                                  copied={spotlightCopied}
+                                  onCopy={handleCopySpotlightBuild}
+                                  trailingLabel={
+                                    profile.operators.length > 0
+                                      ? `All ${profile.operators.length}`
+                                      : undefined
+                                  }
+                                  onTrailingAction={
+                                    profile.operators.length > 0
+                                      ? () => {
                                           setActiveTab("roster");
                                           setStudioInstId(null);
-                                        }}
-                                        className="btn-press inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--text-subtle)] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
-                                      >
-                                        <span>
-                                          All {profile.operators.length}
-                                        </span>
-                                        <ChevronRight
-                                          aria-hidden="true"
-                                          className="h-3 w-3"
-                                        />
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                              </motion.div>
+                                        }
+                                      : undefined
+                                  }
+                                />
+                              </DirectionalSheetPanel>
                             );
                           })()}
                         </div>
@@ -2840,52 +2431,15 @@ export function ArknightsProfileView({
                               op.skills[op.default_skill_index] ?? op.skills[0];
 
                             return (
-                              <motion.button
+                              <SpotlightSelectorButton
                                 key={op.inst_id}
-                                type="button"
-                                role="option"
-                                aria-selected={isActive}
-                                whileHover={
-                                  enableAnimations ? { y: -1.5 } : undefined
-                                }
-                                whileTap={
-                                  enableAnimations
-                                    ? { scale: 0.985 }
-                                    : undefined
-                                }
-                                transition={snappySpring}
+                                active={isActive}
+                                accentColor={pal.cssVar}
+                                layoutId="ak-spotlight-active-frame"
                                 title={`${op.name} · E${op.evolve_phase} Lv.${op.level} · P${op.potential_rank + 1}`}
                                 onClick={() => selectSpotlight(op.inst_id)}
-                                style={
-                                  isActive
-                                    ? {
-                                        backgroundColor: `color-mix(in srgb, ${pal.cssVar} 11%, var(--bg-elevated))`,
-                                      }
-                                    : undefined
-                                }
-                                className={cn(
-                                  "group relative flex items-center gap-3 rounded-xl border px-3 py-2 text-left transition-[background-color,border-color,color] duration-200",
-                                  isActive
-                                    ? "z-20 border-transparent text-[var(--text-primary)]"
-                                    : "z-0 border-white/[0.06] bg-[var(--bg-surface)]/80 text-[var(--text-secondary)] hover:border-white/[0.14] hover:bg-[var(--bg-elevated)]"
-                                )}
+                                className="flex items-center gap-3 px-3 py-2 text-left"
                               >
-                                {isActive && (
-                                  <motion.span
-                                    layoutId="ak-spotlight-active-frame"
-                                    aria-hidden="true"
-                                    transition={
-                                      enableAnimations
-                                        ? pillSpring
-                                        : instantTransition
-                                    }
-                                    style={{
-                                      backgroundColor: "transparent",
-                                      boxShadow: `inset 0 0 0 1.5px color-mix(in srgb, ${pal.cssVar} 76%, transparent), 0 0 16px -4px color-mix(in srgb, ${pal.cssVar} 34%, transparent)`,
-                                    }}
-                                    className="pointer-events-none absolute inset-0 z-20 rounded-xl"
-                                  />
-                                )}
                                 <div className="relative z-10 h-10 w-10 shrink-0 overflow-hidden rounded-lg">
                                   <PortraitFrame
                                     src={op.avatar_url || op.portrait_url}
@@ -2923,12 +2477,7 @@ export function ArknightsProfileView({
                                     <span className="text-[var(--text-secondary)]">
                                       Lv.{op.level}
                                     </span>
-                                    <span
-                                      aria-hidden="true"
-                                      className="text-[var(--text-subtle)]/50"
-                                    >
-                                      ·
-                                    </span>
+                                    <StudioMetaDot className="text-[var(--text-subtle)]/50" />
                                     <span
                                       className="font-medium truncate"
                                       style={{
@@ -2952,7 +2501,7 @@ export function ArknightsProfileView({
                                     </span>
                                   </div>
                                 </div>
-                              </motion.button>
+                              </SpotlightSelectorButton>
                             );
                           })}
                         </div>
@@ -2966,41 +2515,22 @@ export function ArknightsProfileView({
                   )}
 
                   {/* BAND 2 — De-Boxed Resources & Mastery Hairline Strip (Orundum, Originite Prime, 6★, E2, M3, Modules) */}
-                  <section
-                    aria-label="Resources and operator mastery"
-                    className="surface-card rounded-2xl overflow-hidden grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.06]"
-                  >
-                    {resourceMasteryCells.map((cell) => {
-                      const inner = (
-                        <>
-                          <div className="text-[10.5px] font-medium text-[var(--text-subtle)] truncate">
-                            {cell.label}
-                          </div>
-                          <div
-                            className="font-display tabular-nums-ui mt-1 text-[18px] font-semibold leading-tight tracking-[-0.02em] truncate"
-                            style={{ color: cell.accent }}
-                          >
-                            <DossierMetricValue value={cell.value} />
-                          </div>
-                        </>
-                      );
-                      return cell.filterKey ? (
-                        <button
-                          key={cell.label}
-                          type="button"
-                          onClick={() => jumpToFilteredRoster(cell.filterKey!)}
-                          title={`Filter roster by ${cell.label}`}
-                          className="btn-press px-4 py-3 min-w-0 text-left transition-colors hover:bg-white/[0.03]"
-                        >
-                          {inner}
-                        </button>
-                      ) : (
-                        <div key={cell.label} className="px-4 py-3 min-w-0">
-                          {inner}
-                        </div>
-                      );
-                    })}
-                  </section>
+                  <HairlineSummaryStrip
+                    ariaLabel="Resources and operator mastery"
+                    ditherSeed={`ak-res:${profile.uid || profile.nickname}`}
+                    valueClassName="text-[18px]"
+                    cells={resourceMasteryCells.map((cell) => ({
+                      label: cell.label,
+                      value: cell.value,
+                      accent: cell.accent,
+                      title: cell.filterKey
+                        ? `Filter roster by ${cell.label}`
+                        : undefined,
+                      onClick: cell.filterKey
+                        ? () => jumpToFilteredRoster(cell.filterKey!)
+                        : null,
+                    }))}
+                  />
 
                   {/* BAND 3 — Live Rhodes Island Pulse Strip */}
                   {hasBaseOrRecruit && (
@@ -3627,190 +3157,127 @@ export function ArknightsProfileView({
                             operatorMasteryMap.get(op.inst_id)?.maxMastery ?? 0;
                           const potRank = op.potential_rank + 1;
                           return (
-                            <button
+                            <RosterPortraitCardShell
                               key={op.inst_id}
-                              type="button"
+                              accentCssVar={pal.cssVar}
+                              accentBright={pal.bright}
+                              aspectClassName="aspect-[3/3.6]"
                               title={
                                 op.module_code
                                   ? `${op.name} · ${op.module_code} Stg. ${op.equip_level ?? 1}`
                                   : op.name
                               }
                               onClick={() => openStudio(op.inst_id, "roster")}
-                              style={getInteractiveCardStyle(pal.cssVar, false)}
-                              className="surface-card btn-press group relative flex flex-col overflow-hidden rounded-xl text-left"
-                            >
-                              <div
-                                className="relative aspect-[3/3.6] w-full overflow-hidden bg-[#131215]"
-                                style={{
-                                  background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${pal.bright} 20%, transparent), #131215 76%)`,
-                                }}
-                              >
-                                <PortraitFrame
-                                  src={op.portrait_url || op.avatar_url}
-                                  fallbackSrc={op.avatar_url}
-                                  alt={op.name}
-                                  variant="bust"
-                                  focalPosition={
-                                    op.portrait_url ? "50% 10%" : "50% 50%"
-                                  }
-                                  scrim={false}
-                                  accentColor={pal.bright}
-                                  hoverScale
-                                  className="relative z-10 h-full w-full !bg-transparent"
-                                />
-                                <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1">
-                                  <span
-                                    className="tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10"
-                                    style={{ color: pal.bright }}
-                                  >
-                                    {op.rarity}★
-                                  </span>
-                                  <span
-                                    className={cn(
-                                      "tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10",
-                                      potRank <= 1 && "text-[#ece7df]"
-                                    )}
-                                    style={
-                                      potRank > 1
-                                        ? { color: pal.bright }
-                                        : undefined
-                                    }
-                                  >
-                                    P{potRank}
-                                  </span>
-                                </div>
-                              </div>
-
-                              <div className="border-t border-white/[0.06] bg-[var(--bg-recessed)] px-2.5 py-2 space-y-1">
-                                <div className="flex items-center justify-between gap-1.5 min-w-0">
-                                  <span
-                                    title={op.name}
-                                    className="text-[12px] font-semibold text-[var(--text-primary)] truncate"
-                                  >
-                                    {op.name}
-                                  </span>
-                                  {(maxMastery > 0 || op.current_equip) && (
-                                    <span className="tabular-nums-ui shrink-0 inline-flex items-center gap-1 text-[10px] font-semibold leading-none">
-                                      {maxMastery > 0 && (
-                                        <span
-                                          style={{
-                                            color:
-                                              maxMastery >= 3
-                                                ? pal.cssVar
-                                                : "var(--ak-prts)",
-                                          }}
-                                        >
-                                          M{maxMastery}
-                                        </span>
-                                      )}
-                                      {maxMastery > 0 && op.current_equip && (
-                                        <span
-                                          aria-hidden="true"
-                                          className="text-[var(--text-subtle)]/70 font-normal"
-                                        >
-                                          ·
-                                        </span>
-                                      )}
-                                      {op.current_equip && (
-                                        <span className="text-[var(--ak-prts)]">
-                                          {op.module_code
-                                            ? `${op.module_code}${
-                                                op.equip_level
-                                                  ? `·${op.equip_level}`
-                                                  : ""
-                                              }`
-                                            : `Mod${op.equip_level ?? 1}`}
-                                        </span>
-                                      )}
-                                    </span>
+                              src={op.portrait_url || op.avatar_url}
+                              fallbackSrc={op.avatar_url}
+                              alt={op.name}
+                              focalPosition={
+                                op.portrait_url ? "50% 10%" : "50% 50%"
+                              }
+                              topLeftBadge={
+                                <span
+                                  className="tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10"
+                                  style={{ color: pal.bright }}
+                                >
+                                  {op.rarity}★
+                                </span>
+                              }
+                              topRightBadge={
+                                <span
+                                  className={cn(
+                                    "tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10",
+                                    potRank <= 1 && "text-[#ece7df]"
                                   )}
-                                </div>
-                                <div className="flex items-center justify-between gap-1.5 text-[10.5px] min-w-0">
-                                  <span className="truncate text-[var(--text-muted)]">
-                                    {op.profession}
-                                  </span>
-                                  <span className="tabular-nums-ui shrink-0 text-[var(--text-secondary)]">
+                                  style={
+                                    potRank > 1
+                                      ? { color: pal.bright }
+                                      : undefined
+                                  }
+                                >
+                                  P{potRank}
+                                </span>
+                              }
+                              footer={
+                                <>
+                                  <div className="flex items-center justify-between gap-1.5 min-w-0">
                                     <span
-                                      className={cn(
-                                        op.evolve_phase >= 2 && "font-semibold"
-                                      )}
-                                      style={
-                                        op.evolve_phase >= 2
-                                          ? { color: pal.cssVar }
-                                          : undefined
-                                      }
+                                      title={op.name}
+                                      className="text-[12px] font-semibold text-[var(--text-primary)] truncate"
                                     >
-                                      E{op.evolve_phase}
-                                    </span>{" "}
-                                    Lv.{op.level}
-                                  </span>
-                                </div>
-                              </div>
-                            </button>
+                                      {op.name}
+                                    </span>
+                                    {(maxMastery > 0 || op.current_equip) && (
+                                      <span className="tabular-nums-ui shrink-0 inline-flex items-center gap-1 text-[10px] font-semibold leading-none">
+                                        {maxMastery > 0 && (
+                                          <span
+                                            style={{
+                                              color:
+                                                maxMastery >= 3
+                                                  ? pal.cssVar
+                                                  : "var(--ak-prts)",
+                                            }}
+                                          >
+                                            M{maxMastery}
+                                          </span>
+                                        )}
+                                        {maxMastery > 0 && op.current_equip && (
+                                          <StudioMetaDot className="text-[var(--text-subtle)]/70 font-normal" />
+                                        )}
+                                        {op.current_equip && (
+                                          <span className="text-[var(--ak-prts)]">
+                                            {op.module_code
+                                              ? `${op.module_code}${
+                                                  op.equip_level
+                                                    ? `·${op.equip_level}`
+                                                    : ""
+                                                }`
+                                              : `Mod${op.equip_level ?? 1}`}
+                                          </span>
+                                        )}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center justify-between gap-1.5 text-[10.5px] min-w-0">
+                                    <span className="truncate text-[var(--text-muted)]">
+                                      {op.profession}
+                                    </span>
+                                    <span className="tabular-nums-ui shrink-0 text-[var(--text-secondary)]">
+                                      <span
+                                        className={cn(
+                                          op.evolve_phase >= 2 && "font-semibold"
+                                        )}
+                                        style={
+                                          op.evolve_phase >= 2
+                                            ? { color: pal.cssVar }
+                                            : undefined
+                                        }
+                                      >
+                                        E{op.evolve_phase}
+                                      </span>{" "}
+                                      Lv.{op.level}
+                                    </span>
+                                  </div>
+                                </>
+                              }
+                            />
                           );
                         })}
                       </div>
 
-                      {rosterPageCount > 1 && (
-                        <div className="flex items-center justify-between pt-1 text-[11.5px] text-[var(--text-muted)]">
-                          <span className="tabular-nums-ui">
-                            Showing {safeRosterPage * ROSTER_PAGE_SIZE + 1}–
-                            {Math.min(
-                              (safeRosterPage + 1) * ROSTER_PAGE_SIZE,
-                              filteredOps.length
-                            )}{" "}
-                            of {filteredOps.length}
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={safeRosterPage === 0}
-                              onClick={() =>
-                                setRosterPage((p) => Math.max(0, p - 1))
-                              }
-                              className="btn-press inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[11px] disabled:opacity-40 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                            >
-                              <ChevronLeft
-                                aria-hidden="true"
-                                className="h-3.5 w-3.5"
-                              />
-                              <span>Prev</span>
-                            </button>
-                            <span className="tabular-nums-ui px-1.5 text-[11px]">
-                              {safeRosterPage + 1} / {rosterPageCount}
-                            </span>
-                            <button
-                              type="button"
-                              disabled={safeRosterPage >= rosterPageCount - 1}
-                              onClick={() =>
-                                setRosterPage((p) =>
-                                  Math.min(rosterPageCount - 1, p + 1)
-                                )
-                              }
-                              className="btn-press inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[11px] disabled:opacity-40 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                            >
-                              <span>Next</span>
-                              <ChevronRight
-                                aria-hidden="true"
-                                className="h-3.5 w-3.5"
-                              />
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                      <RosterPaginationBar
+                        page={safeRosterPage}
+                        pageSize={ROSTER_PAGE_SIZE}
+                        totalCount={filteredOps.length}
+                        onPageChange={setRosterPage}
+                      />
                     </>
                   ) : (
-                    <div className="surface-strip flex items-center justify-between rounded-2xl px-4 py-5 text-[12px] text-[var(--text-muted)]">
-                      <span>No operators match the active filters.</span>
-                      <button
-                        type="button"
-                        onClick={clearRosterFilters}
-                        className="btn-press inline-flex items-center gap-1 text-[var(--text-primary)] hover:underline"
-                      >
-                        <Shield aria-hidden="true" className="h-3 w-3" />
-                        <span>Clear filters</span>
-                      </button>
-                    </div>
+                    <RosterEmptyFilterStrip
+                      message="No operators match the active filters."
+                      onClear={clearRosterFilters}
+                      clearIcon={<Shield aria-hidden="true" className="h-3 w-3" />}
+                      className="rounded-2xl"
+                    />
                   )}
                 </section>
               )}
@@ -3880,80 +3347,35 @@ export function ArknightsProfileView({
                         ))}
                       </div>
 
-                      {depotPageCount > 1 && (
-                        <div className="flex items-center justify-between pt-1 text-[11.5px] text-[var(--text-muted)]">
-                          <span className="tabular-nums-ui flex items-center gap-1.5">
-                            <Package
-                              aria-hidden="true"
-                              className="h-3.5 w-3.5"
-                            />
-                            {safeDepotPage * DEPOT_PAGE_SIZE + 1}–
-                            {Math.min(
-                              (safeDepotPage + 1) * DEPOT_PAGE_SIZE,
-                              filteredDepot.length
-                            )}{" "}
-                            of {filteredDepot.length} items
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={safeDepotPage === 0}
-                              onClick={() =>
-                                setDepotPage((p) => Math.max(0, p - 1))
-                              }
-                              className="btn-press inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[11px] disabled:opacity-40 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                            >
-                              <ChevronLeft
-                                aria-hidden="true"
-                                className="h-3.5 w-3.5"
-                              />
-                              <span>Prev</span>
-                            </button>
-                            <span className="tabular-nums-ui px-1.5 text-[11px]">
-                              {safeDepotPage + 1} / {depotPageCount}
-                            </span>
-                            <button
-                              type="button"
-                              disabled={safeDepotPage >= depotPageCount - 1}
-                              onClick={() =>
-                                setDepotPage((p) =>
-                                  Math.min(depotPageCount - 1, p + 1)
-                                )
-                              }
-                              className="btn-press inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[11px] disabled:opacity-40 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                            >
-                              <span>Next</span>
-                              <ChevronRight
-                                aria-hidden="true"
-                                className="h-3.5 w-3.5"
-                              />
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                      <RosterPaginationBar
+                        page={safeDepotPage}
+                        pageSize={DEPOT_PAGE_SIZE}
+                        totalCount={filteredDepot.length}
+                        onPageChange={setDepotPage}
+                        itemSuffix="items"
+                        leadingIcon={
+                          <Package aria-hidden="true" className="h-3.5 w-3.5" />
+                        }
+                      />
                     </>
                   ) : (
-                    <div className="surface-strip flex items-center justify-between rounded-2xl px-4 py-5 text-[12px] text-[var(--text-muted)]">
-                      <span>No depot items match your search.</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDepotSearch("");
-                          setDepotCategory("all");
-                          setDepotPage(0);
-                        }}
-                        className="btn-press text-[var(--text-primary)] hover:underline"
-                      >
-                        Reset filters
-                      </button>
-                    </div>
+                    <RosterEmptyFilterStrip
+                      message="No depot items match your search."
+                      clearLabel="Reset filters"
+                      onClear={() => {
+                        setDepotSearch("");
+                        setDepotCategory("all");
+                        setDepotPage(0);
+                      }}
+                      className="rounded-2xl"
+                    />
                   )}
                 </section>
               )}
             </ProfileTabPanel>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </>
+        }
+      />
 
       {splashLightbox && (
         <ImageLightbox

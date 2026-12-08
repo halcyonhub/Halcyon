@@ -64,10 +64,7 @@ struct StoredPityCache {
 }
 
 fn cache_path() -> PathBuf {
-    let base = std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"));
-    base.join("Halcyon").join("pity_cache.json")
+    crate::api_common::halcyon_data_dir().join("pity_cache.json")
 }
 
 fn load_cache() -> StoredPityCache {

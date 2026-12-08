@@ -37,17 +37,19 @@ fn is_main_window_visible() -> bool {
     MAIN_WINDOW_VISIBLE.load(Ordering::Relaxed)
 }
 
-pub const TRACKED_GAMES: &[(&str, &str, &[&str])] = &[
-    ("GenshinImpact", "Genshin Impact", &["genshinimpact.exe", "yuanshen.exe"]),
-    ("StarRail", "Honkai: Star Rail", &["starrail.exe"]),
-    ("ZenlessZoneZero", "Zenless Zone Zero", &["zenlesszonezero.exe"]),
-    ("Endfield", "Arknights: Endfield", &["endfield.exe"]),
-    ("Arknights", "Arknights", &["arknights.exe"]),
-    ("Nikke", "Goddess of Victory: NIKKE", &["nikke.exe"]),
-    ("Morimens", "Morimens", &["morimens.exe"]),
-    ("WutheringWaves", "Wuthering Waves", &["client-win64-shipping.exe"]),
-    ("FateGrandOrder", "Fate/Grand Order", &[]),
-];
+const TRACKED_GAMES_ARR: [(&'static str, &'static str, &'static [&'static str]);
+    crate::game_meta::GAMES.len()] = {
+    let mut arr = [("", "", &[] as &[&str]); crate::game_meta::GAMES.len()];
+    let mut i = 0;
+    while i < crate::game_meta::GAMES.len() {
+        let g = &crate::game_meta::GAMES[i];
+        arr[i] = (g.id, g.display_name, g.process_exes);
+        i += 1;
+    }
+    arr
+};
+
+pub const TRACKED_GAMES: &[(&str, &str, &[&str])] = &TRACKED_GAMES_ARR;
 
 const NUM_TRACKED_GAMES: usize = TRACKED_GAMES.len();
 
@@ -188,8 +190,7 @@ impl Default for GameTrackerState {
 }
 
 fn default_playtime_path() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
-    PathBuf::from(base).join("Halcyon").join("playtime.json")
+    crate::api_common::halcyon_data_dir().join("playtime.json")
 }
 
 fn load_store_file(path: &Path) -> PlaytimeStoreFile {
@@ -480,36 +481,41 @@ fn scan_target_processes(_cache: &CachedExeTargets) -> [Vec<u32>; NUM_TRACKED_GA
     std::array::from_fn(|_| Vec::new())
 }
 
+fn resolved_exe_names(
+    id: &str,
+    defaults: &[&str],
+    custom_paths: &crate::setup_manager::PathsConfig,
+) -> Vec<String> {
+    let mut names: Vec<String> = defaults.iter().map(|s| s.to_ascii_lowercase()).collect();
+    if let Some(ov) = custom_paths.games.get(id) {
+        if let Some(fname) = Path::new(ov.game_exe.trim())
+            .file_name()
+            .and_then(|n| n.to_str())
+        {
+            let lower = fname.to_ascii_lowercase();
+            let is_generic_launcher = id == "WutheringWaves" && lower == "launcher.exe";
+            if lower.ends_with(".exe") && !is_generic_launcher && !names.contains(&lower) {
+                names.push(lower.clone());
+            }
+            if id == "FateGrandOrder"
+                && (lower == "mumunxmain.exe" || lower == "mumunxdevice.exe")
+            {
+                for mumu_exe in ["mumunxmain.exe", "mumunxdevice.exe"] {
+                    if !names.iter().any(|n| n == mumu_exe) {
+                        names.push(mumu_exe.to_string());
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
 fn exe_names_for_games() -> Vec<(String, Vec<String>)> {
     let custom_paths = load_paths_config_sync();
     TRACKED_GAMES
         .iter()
-        .map(|(id, _, defaults)| {
-            let mut names: Vec<String> = defaults.iter().map(|s| s.to_string()).collect();
-            if let Some(ov) = custom_paths.games.get(*id) {
-                if let Some(fname) = Path::new(ov.game_exe.trim())
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                {
-                    let lower = fname.to_ascii_lowercase();
-                    let is_generic_launcher =
-                        *id == "WutheringWaves" && lower == "launcher.exe";
-                    if lower.ends_with(".exe") && !is_generic_launcher && !names.contains(&lower) {
-                        names.push(lower.clone());
-                    }
-                    if *id == "FateGrandOrder"
-                        && (lower == "mumunxmain.exe" || lower == "mumunxdevice.exe")
-                    {
-                        for mumu_exe in ["mumunxmain.exe", "mumunxdevice.exe"] {
-                            if !names.iter().any(|n| n == mumu_exe) {
-                                names.push(mumu_exe.to_string());
-                            }
-                        }
-                    }
-                }
-            }
-            ((*id).to_string(), names)
-        })
+        .map(|(id, _, defaults)| ((*id).to_string(), resolved_exe_names(id, defaults, &custom_paths)))
         .collect()
 }
 
@@ -518,30 +524,7 @@ fn build_utf16_exe_targets() -> Vec<(&'static str, Vec<Vec<u16>>)> {
     TRACKED_GAMES
         .iter()
         .map(|(id, _, defaults)| {
-            let mut names: Vec<String> = defaults.iter().map(|s| s.to_ascii_lowercase()).collect();
-            if let Some(ov) = custom_paths.games.get(*id) {
-                if let Some(fname) = Path::new(ov.game_exe.trim())
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                {
-                    let lower = fname.to_ascii_lowercase();
-                    let is_generic_launcher =
-                        *id == "WutheringWaves" && lower == "launcher.exe";
-                    if lower.ends_with(".exe") && !is_generic_launcher && !names.contains(&lower) {
-                        names.push(lower.clone());
-                    }
-                    if *id == "FateGrandOrder"
-                        && (lower == "mumunxmain.exe" || lower == "mumunxdevice.exe")
-                    {
-                        for mumu_exe in ["mumunxmain.exe", "mumunxdevice.exe"] {
-                            if !names.iter().any(|n| n == mumu_exe) {
-                                names.push(mumu_exe.to_string());
-                            }
-                        }
-                    }
-                }
-            }
-            let wide_list: Vec<Vec<u16>> = names
+            let wide_list = resolved_exe_names(id, defaults, &custom_paths)
                 .into_iter()
                 .map(|s| s.encode_utf16().collect())
                 .collect();
@@ -551,11 +534,7 @@ fn build_utf16_exe_targets() -> Vec<(&'static str, Vec<Vec<u16>>)> {
 }
 
 fn display_name_for_game(game: &str) -> &str {
-    TRACKED_GAMES
-        .iter()
-        .find(|(id, _, _)| *id == game)
-        .map(|(_, name, _)| *name)
-        .unwrap_or(game)
+    crate::game_meta::display_name(game)
 }
 
 impl GameTrackerState {

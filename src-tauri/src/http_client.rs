@@ -1166,8 +1166,7 @@ pub mod swr_cache {
 
     /// `%APPDATA%\Halcyon\cache`.
     pub fn default_dir() -> PathBuf {
-        let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
-        PathBuf::from(base).join("Halcyon").join("cache")
+        crate::api_common::halcyon_cache_dir()
     }
 
     fn now_secs() -> u64 {

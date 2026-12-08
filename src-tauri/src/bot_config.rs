@@ -1460,10 +1460,7 @@ impl Default for MaaEndSettings {
 }
 
 pub(crate) fn resolve_maaend_config_path() -> PathBuf {
-    let base = std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"));
-    base.join("Halcyon").join("maaend_config.json")
+    crate::api_common::halcyon_data_dir().join("maaend_config.json")
 }
 
 fn read_maaend_sync() -> Result<Value, String> {
@@ -1542,10 +1539,7 @@ impl Default for MaaSettings {
 }
 
 pub(crate) fn resolve_maa_config_path() -> PathBuf {
-    let base = std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"));
-    base.join("Halcyon").join("maa_config.json")
+    crate::api_common::halcyon_data_dir().join("maa_config.json")
 }
 
 fn read_maa_sync() -> Result<Value, String> {
@@ -1621,10 +1615,7 @@ impl Default for NkasSettings {
 }
 
 pub(crate) fn resolve_nkas_config_path() -> PathBuf {
-    let base = std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"));
-    base.join("Halcyon").join("nkas_config.json")
+    crate::api_common::halcyon_data_dir().join("nkas_config.json")
 }
 
 fn read_nkas_sync() -> Result<Value, String> {
@@ -1721,10 +1712,7 @@ impl Default for MaaFgoSettings {
 }
 
 pub(crate) fn resolve_maafgo_config_path() -> PathBuf {
-    let base = std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"));
-    base.join("Halcyon").join("maafgo_config.json")
+    crate::api_common::halcyon_data_dir().join("maafgo_config.json")
 }
 
 fn resolve_maafgo_root() -> PathBuf {

@@ -81,6 +81,8 @@ import {
   GAMES,
   GAME_LIST,
   cn,
+  collectLiveGameStamina,
+  computeWuwaWaveplatesLive,
   formatPlaytime,
   formatRelativeTimestamp,
   type GameId,
@@ -189,37 +191,6 @@ function formatClockOnly(date: Date): string {
     second: "2-digit",
     hour12: false,
   });
-}
-
-function computeWuwaWaveplatesState(
-  profile: WuwaProfile,
-  nowMs = Date.now()
-): { cur: number; max: number; recoverySec: number } {
-  const max = profile.max_waveplates > 0 ? profile.max_waveplates : 240;
-  if (profile.waveplates >= max) {
-    return { cur: max, max, recoverySec: 0 };
-  }
-  const ts = profile.waveplates_recover_ts;
-  let recoverySec = 0;
-  if (ts > 1_000_000_000_000) {
-    recoverySec = Math.max(0, Math.floor((ts - nowMs) / 1000));
-  } else if (ts > 1_000_000_000) {
-    recoverySec = Math.max(0, ts - Math.floor(nowMs / 1000));
-  } else {
-    const fetchedMs = Date.parse(profile.fetched_at);
-    const elapsed = Number.isNaN(fetchedMs)
-      ? 0
-      : Math.max(0, Math.floor((nowMs - fetchedMs) / 1000));
-    recoverySec =
-      ts > 0
-        ? Math.max(0, ts - elapsed)
-        : Math.max(0, (max - profile.waveplates) * 360 - elapsed);
-  }
-  const cur =
-    recoverySec <= 0
-      ? max
-      : Math.max(profile.waveplates, Math.min(max, max - Math.ceil(recoverySec / 360)));
-  return { cur, max, recoverySec };
 }
 
 /* ===========================
@@ -510,69 +481,15 @@ export function ActionQueueWidget({
     }
 
     // 4. Stamina >= threshold% or full
-    const staminaRows: Array<{
-      id: GameId;
-      resource: string;
-      cur: number;
-      max: number;
-      recoverySec: number;
-    }> = [];
-
-    if (enabledSet.has("GenshinImpact") && hoyolabNotes?.genshin) {
-      staminaRows.push({
-        id: "GenshinImpact",
-        resource: "Resin",
-        cur: hoyolabNotes.genshin.current_resin,
-        max: hoyolabNotes.genshin.max_resin,
-        recoverySec: hoyolabNotes.genshin.resin_recovery_time,
-      });
-    }
-    if (enabledSet.has("StarRail") && hoyolabNotes?.star_rail) {
-      staminaRows.push({
-        id: "StarRail",
-        resource: "Trailblaze Power",
-        cur: hoyolabNotes.star_rail.current_stamina,
-        max: hoyolabNotes.star_rail.max_stamina,
-        recoverySec: hoyolabNotes.star_rail.stamina_recover_time,
-      });
-    }
-    if (enabledSet.has("ZenlessZoneZero") && hoyolabNotes?.zzz) {
-      staminaRows.push({
-        id: "ZenlessZoneZero",
-        resource: "Battery Charge",
-        cur: hoyolabNotes.zzz.energy_current,
-        max: hoyolabNotes.zzz.energy_max,
-        recoverySec: hoyolabNotes.zzz.energy_restore_sec,
-      });
-    }
-    if (enabledSet.has("Endfield") && endfieldNotes?.note) {
-      staminaRows.push({
-        id: "Endfield",
-        resource: "Sanity",
-        cur: endfieldNotes.note.current_sanity,
-        max: endfieldNotes.note.max_sanity,
-        recoverySec: endfieldNotes.note.sanity_recovery_sec,
-      });
-    }
-    if (enabledSet.has("Arknights") && arknightsNotes?.note) {
-      staminaRows.push({
-        id: "Arknights",
-        resource: "Sanity",
-        cur: arknightsNotes.note.current_ap,
-        max: arknightsNotes.note.max_ap,
-        recoverySec: arknightsNotes.note.ap_recovery_sec,
-      });
-    }
-    if (enabledSet.has("WutheringWaves") && wuwaProfile?.connected) {
-      const wuwaLive = computeWuwaWaveplatesState(wuwaProfile);
-      staminaRows.push({
-        id: "WutheringWaves",
-        resource: "Waveplates",
-        cur: wuwaLive.cur,
-        max: wuwaLive.max,
-        recoverySec: wuwaLive.recoverySec,
-      });
-    }
+    const staminaRows = collectLiveGameStamina(
+      {
+        hoyolabNotes,
+        endfieldNotes,
+        arknightsNotes,
+        wuwaProfile,
+      },
+      { enabledSet }
+    );
     for (const s of staminaRows) {
       if (s.max <= 0) continue;
       const pct = (s.cur / s.max) * 100;
@@ -580,13 +497,14 @@ export function ActionQueueWidget({
       if (pct < staminaThreshold && !isWuwaNearCap) continue;
       const isFull = s.cur >= s.max || s.recoverySec <= 0;
       const meta = GAMES[s.id];
+      const resource = s.id === "GenshinImpact" ? "Resin" : s.resourceName;
       list.push({
         id: `stamina-${s.id}`,
         priority: isFull ? 2 : 5,
         tone: isFull ? "warning" : "info",
         game: s.id,
         accent: meta.accent,
-        title: `${meta.shortName} ${s.resource} ${isFull ? "capped" : `${Math.round(pct)}%`}`,
+        title: `${meta.shortName} ${resource} ${isFull ? "capped" : `${Math.round(pct)}%`}`,
         detail: isFull
           ? `${s.cur}/${s.max} — full now`
           : `${s.cur}/${s.max} — full in ${formatEtaShort(s.recoverySec)}`,
@@ -919,6 +837,24 @@ export function LaunchDockWidget({
   }, [gameRuntime]);
   const effectiveSyncedAtMs = runtimeSyncedAtMs ?? fallbackSyncRef.current;
 
+  const buildEnergyReadout = (
+    cur: number,
+    max: number,
+    label: string,
+    compactLabel?: string,
+    extraWarn = false
+  ): LaunchDockReadout => {
+    const pct = max > 0 ? Math.min(100, Math.round((cur / max) * 100)) : 0;
+    const capped = max > 0 && (cur >= max || pct >= 95);
+    return {
+      text: `${cur}/${max} ${label}`,
+      ...(compactLabel ? { compactText: `${cur}/${max} ${compactLabel}` } : {}),
+      tone: extraWarn || pct >= 85 ? "warn" : "muted",
+      progressPct: pct,
+      capped,
+    };
+  };
+
   const getReadout = (id: GameId): LaunchDockReadout => {
     const rt = gameRuntime?.[id];
     if (rt?.running) {
@@ -929,61 +865,38 @@ export function LaunchDockWidget({
     }
     if (id === "GenshinImpact" && hoyolabNotes?.genshin) {
       const g = hoyolabNotes.genshin;
-      const pct = g.max_resin > 0 ? Math.min(100, Math.round((g.current_resin / g.max_resin) * 100)) : 0;
-      const capped = g.max_resin > 0 && (g.current_resin >= g.max_resin || pct >= 95);
-      return {
-        text: `${g.current_resin}/${g.max_resin} Original Resin`,
-        compactText: `${g.current_resin}/${g.max_resin} Resin`,
-        tone: pct >= 85 ? "warn" : "muted",
-        progressPct: pct,
-        capped,
-      };
+      return buildEnergyReadout(
+        g.current_resin,
+        g.max_resin,
+        "Original Resin",
+        "Resin"
+      );
     }
     if (id === "StarRail" && hoyolabNotes?.star_rail) {
       const h = hoyolabNotes.star_rail;
-      const pct = h.max_stamina > 0 ? Math.min(100, Math.round((h.current_stamina / h.max_stamina) * 100)) : 0;
-      const capped = h.max_stamina > 0 && (h.current_stamina >= h.max_stamina || pct >= 95);
-      return {
-        text: `${h.current_stamina}/${h.max_stamina} Trailblaze Power`,
-        compactText: `${h.current_stamina}/${h.max_stamina} TP`,
-        tone: pct >= 85 ? "warn" : "muted",
-        progressPct: pct,
-        capped,
-      };
+      return buildEnergyReadout(
+        h.current_stamina,
+        h.max_stamina,
+        "Trailblaze Power",
+        "TP"
+      );
     }
     if (id === "ZenlessZoneZero" && hoyolabNotes?.zzz) {
       const z = hoyolabNotes.zzz;
-      const pct = z.energy_max > 0 ? Math.min(100, Math.round((z.energy_current / z.energy_max) * 100)) : 0;
-      const capped = z.energy_max > 0 && (z.energy_current >= z.energy_max || pct >= 95);
-      return {
-        text: `${z.energy_current}/${z.energy_max} Battery Charge`,
-        compactText: `${z.energy_current}/${z.energy_max} Battery`,
-        tone: pct >= 85 ? "warn" : "muted",
-        progressPct: pct,
-        capped,
-      };
+      return buildEnergyReadout(
+        z.energy_current,
+        z.energy_max,
+        "Battery Charge",
+        "Battery"
+      );
     }
     if (id === "Endfield" && endfieldNotes?.note) {
       const e = endfieldNotes.note;
-      const pct = e.max_sanity > 0 ? Math.min(100, Math.round((e.current_sanity / e.max_sanity) * 100)) : 0;
-      const capped = e.max_sanity > 0 && (e.current_sanity >= e.max_sanity || pct >= 95);
-      return {
-        text: `${e.current_sanity}/${e.max_sanity} Sanity`,
-        tone: pct >= 85 ? "warn" : "muted",
-        progressPct: pct,
-        capped,
-      };
+      return buildEnergyReadout(e.current_sanity, e.max_sanity, "Sanity");
     }
     if (id === "Arknights" && arknightsNotes?.note) {
       const a = arknightsNotes.note;
-      const pct = a.max_ap > 0 ? Math.min(100, Math.round((a.current_ap / a.max_ap) * 100)) : 0;
-      const capped = a.max_ap > 0 && (a.current_ap >= a.max_ap || pct >= 95);
-      return {
-        text: `${a.current_ap}/${a.max_ap} Sanity`,
-        tone: pct >= 85 ? "warn" : "muted",
-        progressPct: pct,
-        capped,
-      };
+      return buildEnergyReadout(a.current_ap, a.max_ap, "Sanity");
     }
     if (id === "Nikke" && nikkeNotes?.note) {
       return { text: `Outpost Lv.${nikkeNotes.note.outpost_level}`, tone: "muted" };
@@ -992,16 +905,14 @@ export function LaunchDockWidget({
       return { text: `Keeper Lv.${morimensProfile.profile.level}`, tone: "muted" };
     }
     if (id === "WutheringWaves" && wuwaProfile?.connected) {
-      const live = computeWuwaWaveplatesState(wuwaProfile);
-      const pct = live.max > 0 ? Math.min(100, Math.round((live.cur / live.max) * 100)) : 0;
-      const capped = live.max > 0 && (live.cur >= live.max || pct >= 95);
-      return {
-        text: `${live.cur}/${live.max} Waveplates`,
-        compactText: `${live.cur}/${live.max} WP`,
-        tone: live.cur >= 200 || pct >= 85 ? "warn" : "muted",
-        progressPct: pct,
-        capped,
-      };
+      const live = computeWuwaWaveplatesLive(wuwaProfile);
+      return buildEnergyReadout(
+        live.cur,
+        live.max,
+        "Waveplates",
+        "WP",
+        live.cur >= 200
+      );
     }
     if (id === "FateGrandOrder" && fgoProfile?.connected && fgoProfile.profile) {
       const acc = fgoProfile.profile.account;
@@ -3581,68 +3492,19 @@ export function AutomationOpsWidget({
 
   const handleSendDigest = async () => {
     if (busyKey) return;
-    const entries: StaminaDigestEntry[] = [];
-    if (hoyolabNotes?.genshin) {
-      entries.push({
-        game_id: "GenshinImpact",
-        game: "Genshin Impact",
-        resource_name: "Original Resin",
-        current: hoyolabNotes.genshin.current_resin,
-        max: hoyolabNotes.genshin.max_resin,
-        recovery_sec: hoyolabNotes.genshin.resin_recovery_time,
-      });
-    }
-    if (hoyolabNotes?.star_rail) {
-      entries.push({
-        game_id: "StarRail",
-        game: "Honkai: Star Rail",
-        resource_name: "Trailblaze Power",
-        current: hoyolabNotes.star_rail.current_stamina,
-        max: hoyolabNotes.star_rail.max_stamina,
-        recovery_sec: hoyolabNotes.star_rail.stamina_recover_time,
-      });
-    }
-    if (hoyolabNotes?.zzz) {
-      entries.push({
-        game_id: "ZenlessZoneZero",
-        game: "Zenless Zone Zero",
-        resource_name: "Battery Charge",
-        current: hoyolabNotes.zzz.energy_current,
-        max: hoyolabNotes.zzz.energy_max,
-        recovery_sec: hoyolabNotes.zzz.energy_restore_sec,
-      });
-    }
-    if (endfieldNotes?.note) {
-      entries.push({
-        game_id: "Endfield",
-        game: "Arknights: Endfield",
-        resource_name: "Sanity",
-        current: endfieldNotes.note.current_sanity,
-        max: endfieldNotes.note.max_sanity,
-        recovery_sec: endfieldNotes.note.sanity_recovery_sec,
-      });
-    }
-    if (arknightsNotes?.note) {
-      entries.push({
-        game_id: "Arknights",
-        game: "Arknights",
-        resource_name: "Sanity",
-        current: arknightsNotes.note.current_ap,
-        max: arknightsNotes.note.max_ap,
-        recovery_sec: arknightsNotes.note.ap_recovery_sec,
-      });
-    }
-    if (wuwaProfile?.connected) {
-      const live = computeWuwaWaveplatesState(wuwaProfile);
-      entries.push({
-        game_id: "WutheringWaves",
-        game: "Wuthering Waves",
-        resource_name: "Waveplates",
-        current: live.cur,
-        max: live.max,
-        recovery_sec: live.recoverySec,
-      });
-    }
+    const entries: StaminaDigestEntry[] = collectLiveGameStamina({
+      hoyolabNotes,
+      endfieldNotes,
+      arknightsNotes,
+      wuwaProfile,
+    }).map((s) => ({
+      game_id: s.id,
+      game: GAMES[s.id].name,
+      resource_name: s.resourceName,
+      current: s.cur,
+      max: s.max,
+      recovery_sec: s.recoverySec,
+    }));
     if (entries.length === 0) {
       halcyonToast.info("No live stamina data loaded", {
         category: "Discord",

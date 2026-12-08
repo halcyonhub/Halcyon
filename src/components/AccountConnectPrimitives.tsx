@@ -28,6 +28,7 @@ import {
   type AccountLoginProvider,
 } from "../lib/tauri";
 import { GAMES, cn, type GameId } from "../lib/utils";
+import { hashProfileDitherOffset } from "./profiles/ProfilePrimitives";
 import { PixelLoader } from "./PixelLoader";
 import { SecretField } from "./SecretField";
 import { ThinkingOrb } from "./ThinkingOrb";
@@ -260,6 +261,81 @@ function StepBadge({ n, accent }: { n: number; accent: string }) {
   );
 }
 
+function useBrowserAccountLogin(
+  provider: AccountLoginProvider | undefined,
+  serviceName: string | undefined,
+  onConnect: ((capturedValue: string) => Promise<void>) | undefined
+) {
+  const [signingIn, setSigningIn] = useState(false);
+
+  const startSignIn = async () => {
+    if (!provider || !onConnect) return;
+    setSigningIn(true);
+    try {
+      await onConnect(await openAccountLogin(provider));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.toLowerCase().includes("cancelled")) {
+        toast.error(msg || `Could not sign in to ${serviceName ?? "account"}`);
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const cancelSignIn = async () => {
+    try {
+      await cancelAccountLogin();
+    } catch {
+      // ignore
+    }
+  };
+
+  return { signingIn, startSignIn, cancelSignIn };
+}
+
+function SigningInWaitingControls({
+  accent,
+  label,
+  size,
+  enableAnimations,
+  onCancel,
+}: {
+  accent: string;
+  label: string;
+  size: "sm" | "md";
+  enableAnimations: boolean;
+  onCancel: () => void;
+}) {
+  const isMd = size === "md";
+  return (
+    <>
+      <div
+        style={{ borderColor: `${accent}55`, backgroundColor: `${accent}12` }}
+        className={cn(
+          "inline-flex items-center gap-2 rounded-lg border font-medium text-[var(--text-primary)]",
+          isMd ? "h-9 px-3.5 text-[12.5px]" : "h-8 px-3 text-[12px]"
+        )}
+      >
+        <ThinkingOrb variant="braille" color={accent} />
+        <span>{label}</span>
+      </div>
+      <motion.button
+        type="button"
+        whileTap={enableAnimations ? { scale: 0.97 } : undefined}
+        onClick={onCancel}
+        className={cn(
+          "inline-flex items-center rounded-lg border border-white/[0.07] bg-[var(--bg-elevated)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]",
+          isMd ? "h-9 gap-1.5 px-3 text-[12px]" : "h-8 gap-1 px-2.5 text-[11.5px]"
+        )}
+      >
+        <X className={isMd ? "h-3.5 w-3.5" : "h-3 w-3"} />
+        <span>Cancel</span>
+      </motion.button>
+    </>
+  );
+}
+
 function DevToolsMiniGuide({
   mode,
   accent,
@@ -271,123 +347,81 @@ function DevToolsMiniGuide({
   domainLabel: string;
   targetName: string;
 }) {
-  if (mode === "cookies") {
-    return (
-      <div className="mt-2 overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/90 text-[11px]">
-        {/* Browser DevTools tab strip */}
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/70 px-2.5 py-1.5 text-[10.5px] text-[var(--text-subtle)]">
-          <div className="flex items-center gap-3">
-            <span>Console</span>
-            <span>Network</span>
+  const isCookies = mode === "cookies";
+  const tabs = isCookies
+    ? ["Console", "Network", "Application"]
+    : ["Elements", "Console", "Network", "Application"];
+  const activeTab = isCookies ? "Application" : "Network";
+
+  return (
+    <div className="mt-2 overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/90 text-[11px]">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/70 px-2.5 py-1.5 text-[10.5px] text-[var(--text-subtle)]">
+        <div className="flex items-center gap-3">
+          {tabs.map((tab) => (
             <span
-              style={{ color: accent, borderColor: accent }}
-              className="border-b pb-0.5 font-medium"
+              key={tab}
+              style={tab === activeTab ? { color: accent, borderColor: accent } : undefined}
+              className={tab === activeTab ? "border-b pb-0.5 font-medium" : undefined}
             >
-              Application
+              {tab}
             </span>
-          </div>
+          ))}
+        </div>
+        {isCookies ? (
           <span className="text-[10px] text-[var(--text-subtle)]">
             Firefox: <strong className="font-medium text-[var(--text-muted)]">Storage</strong>
           </span>
+        ) : (
+          <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]">
+            Fetch/XHR
+          </span>
+        )}
+      </div>
+
+      <div
+        className={cn(
+          "grid divide-x divide-[var(--border-hairline)]",
+          isCookies ? "grid-cols-[minmax(0,130px)_1fr]" : "grid-cols-[minmax(0,136px)_1fr]"
+        )}
+      >
+        <div className={cn("space-y-1 p-2", isCookies ? "text-[10.5px] text-[var(--text-muted)]" : "text-[10px] text-[var(--text-subtle)]")}>
+          <div className={isCookies ? "text-[var(--text-subtle)]" : "text-[9.5px] uppercase tracking-wider"}>
+            {isCookies ? "▾ Cookies" : "Requests"}
+          </div>
+          <div
+            style={{ backgroundColor: `${accent}16`, color: "var(--text-primary)" }}
+            className={cn("truncate rounded px-1.5 py-0.5 font-mono-tech", isCookies && "text-[10px]")}
+          >
+            {domainLabel}
+          </div>
+          {!isCookies && <div className="truncate px-1.5 opacity-50">getUserInfo…</div>}
         </div>
 
-        {/* Miniature Application -> Cookies layout */}
-        <div className="grid grid-cols-[minmax(0,130px)_1fr] divide-x divide-[var(--border-hairline)]">
-          <div className="space-y-1 p-2 text-[10.5px] text-[var(--text-muted)]">
-            <div className="text-[var(--text-subtle)]">▾ Cookies</div>
-            <div
-              style={{
-                backgroundColor: `${accent}16`,
-                color: "var(--text-primary)",
-              }}
-              className="truncate rounded px-1.5 py-0.5 font-mono-tech text-[10px]"
-            >
-              {domainLabel}
-            </div>
-          </div>
-
-          <div className="p-2 space-y-1.5">
+        <div className="p-2 space-y-1.5">
+          {isCookies ? (
             <div className="flex items-center justify-between gap-2 text-[9.5px] uppercase tracking-wider text-[var(--text-subtle)]">
               <span>Name</span>
               <span>Value</span>
             </div>
-            <div
-              style={{
-                borderColor: `${accent}55`,
-                backgroundColor: `${accent}12`,
-              }}
-              className="flex flex-wrap items-center justify-between gap-1.5 rounded border px-2 py-1"
-            >
-              <span className="font-mono-tech text-[10.5px] font-medium text-[var(--text-primary)]">
-                {targetName}
-              </span>
-              <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
-                Double-click Value → Copy
-              </span>
+          ) : (
+            <div className="text-[9.5px] uppercase tracking-wider text-[var(--text-subtle)]">
+              Headers ▸ Request Headers
             </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="mt-2 overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/90 text-[11px]">
-      {/* Browser DevTools tab strip */}
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/70 px-2.5 py-1.5 text-[10.5px] text-[var(--text-subtle)]">
-        <div className="flex items-center gap-3">
-          <span>Elements</span>
-          <span>Console</span>
-          <span
-            style={{ color: accent, borderColor: accent }}
-            className="border-b pb-0.5 font-medium"
-          >
-            Network
-          </span>
-          <span>Application</span>
-        </div>
-        <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]">
-          Fetch/XHR
-        </span>
-      </div>
-
-      {/* Miniature Network -> Request Headers -> Cookie layout */}
-      <div className="grid grid-cols-[minmax(0,136px)_1fr] divide-x divide-[var(--border-hairline)]">
-        <div className="space-y-1 p-2 text-[10px] text-[var(--text-subtle)]">
-          <div className="text-[9.5px] uppercase tracking-wider">Requests</div>
+          )}
           <div
-            style={{
-              backgroundColor: `${accent}16`,
-              color: "var(--text-primary)",
-            }}
-            className="truncate rounded px-1.5 py-0.5 font-mono-tech"
-          >
-            {domainLabel}
-          </div>
-          <div className="truncate px-1.5 opacity-50">getUserInfo…</div>
-        </div>
-
-        <div className="p-2 space-y-1.5">
-          <div className="text-[9.5px] uppercase tracking-wider text-[var(--text-subtle)]">
-            Headers ▸ Request Headers
-          </div>
-          <div
-            style={{
-              borderColor: `${accent}55`,
-              backgroundColor: `${accent}12`,
-            }}
+            style={{ borderColor: `${accent}55`, backgroundColor: `${accent}12` }}
             className="flex flex-wrap items-center justify-between gap-1.5 rounded border px-2 py-1"
           >
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="font-mono-tech text-[10.5px] font-medium text-[var(--text-primary)]">
-                {targetName}:
-              </span>
-              <span className="font-mono-tech text-[10px] text-[var(--text-subtle)] truncate">
-                ••••••••••
-              </span>
-            </div>
+            {isCookies ? (
+              <span className="font-mono-tech text-[10.5px] font-medium text-[var(--text-primary)]">{targetName}</span>
+            ) : (
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="font-mono-tech text-[10.5px] font-medium text-[var(--text-primary)]">{targetName}:</span>
+                <span className="font-mono-tech text-[10px] text-[var(--text-subtle)] truncate">••••••••••</span>
+              </div>
+            )}
             <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
-              Right-click → Copy value
+              {isCookies ? "Double-click Value → Copy" : "Right-click → Copy value"}
             </span>
           </div>
         </div>
@@ -431,34 +465,14 @@ export function BrowserAccountConnectFlow({
 }: BrowserAccountConnectFlowProps) {
   const { enableAnimations } = useVisualPrefs();
   const inDesktopApp = isTauriEnv();
-  const [signingIn, setSigningIn] = useState(false);
+  const {
+    signingIn,
+    startSignIn: handleBrowserSignIn,
+    cancelSignIn: handleCancelSignIn,
+  } = useBrowserAccountLogin(provider, serviceName, onConnect);
   const [manualOpen, setManualOpen] = useState(!inDesktopApp);
   const [manualInput, setManualInput] = useState("");
   const [connectingManual, setConnectingManual] = useState(false);
-
-  const handleBrowserSignIn = async () => {
-    setSigningIn(true);
-    try {
-      const captured = await openAccountLogin(provider);
-      await onConnect(captured);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      // Silent exit if the user intentionally closed the login popup or clicked Cancel
-      if (!msg.toLowerCase().includes("cancelled")) {
-        toast.error(msg || `Could not sign in to ${serviceName}`);
-      }
-    } finally {
-      setSigningIn(false);
-    }
-  };
-
-  const handleCancelSignIn = async () => {
-    try {
-      await cancelAccountLogin();
-    } catch {
-      // ignore
-    }
-  };
 
   const handlePasteClipboard = async () => {
     try {
@@ -610,27 +624,13 @@ export function BrowserAccountConnectFlow({
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2.5">
             {signingIn ? (
-              <>
-                <div
-                  style={{
-                    borderColor: `${accent}55`,
-                    backgroundColor: `${accent}12`,
-                  }}
-                  className="inline-flex h-9 items-center gap-2 rounded-lg border px-3.5 text-[12.5px] font-medium text-[var(--text-primary)]"
-                >
-                  <ThinkingOrb variant="braille" color={accent} />
-                  <span>Waiting for {serviceName} sign-in…</span>
-                </div>
-                <motion.button
-                  type="button"
-                  whileTap={enableAnimations ? { scale: 0.97 } : undefined}
-                  onClick={handleCancelSignIn}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                >
-                  <X className="h-3.5 w-3.5" />
-                  <span>Cancel</span>
-                </motion.button>
-              </>
+              <SigningInWaitingControls
+                accent={accent}
+                label={`Waiting for ${serviceName} sign-in…`}
+                size="md"
+                enableAnimations={enableAnimations}
+                onCancel={handleCancelSignIn}
+              />
             ) : (
               <motion.button
                 type="button"
@@ -783,17 +783,6 @@ const OVERVIEW_CONNECT_META: Partial<Record<GameId, OverviewConnectMeta>> = {
 const CONNECT_BANNER_DITHER_MASK =
   "radial-gradient(ellipse 85% 88% at 100% 0%, black 0%, rgba(0, 0, 0, 0.48) 44%, transparent 78%)";
 
-function hashBannerDitherOffset(seed: string): string {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i++) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  const x = (h >>> 0) % 240;
-  const y = (((h >>> 8) ^ (h >>> 16)) >>> 0) % 240;
-  return `${x}px ${y}px`;
-}
-
 export function GameOverviewConnectBanner({
   gameId,
   onDirectConnect,
@@ -807,7 +796,6 @@ export function GameOverviewConnectBanner({
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() =>
     loadDismissedOverviewConnect()
   );
-  const [signingIn, setSigningIn] = useState(false);
 
   const info = OVERVIEW_CONNECT_META[gameId];
   const visible = Boolean(info && !dismissedIds.has(gameId));
@@ -816,35 +804,17 @@ export function GameOverviewConnectBanner({
   const canDirectSignIn =
     isTauriEnv() && Boolean(info?.browserProvider) && Boolean(onDirectConnect);
 
+  const {
+    signingIn,
+    startSignIn: handleDirectSignIn,
+    cancelSignIn: handleCancel,
+  } = useBrowserAccountLogin(info?.browserProvider, info?.serviceName, onDirectConnect);
+
   const handleDismiss = () => {
     const next = new Set(dismissedIds);
     next.add(gameId);
     setDismissedIds(next);
     saveDismissedOverviewConnect(next);
-  };
-
-  const handleDirectSignIn = async () => {
-    if (!info?.browserProvider || !onDirectConnect) return;
-    setSigningIn(true);
-    try {
-      const captured = await openAccountLogin(info.browserProvider);
-      await onDirectConnect(captured);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.toLowerCase().includes("cancelled")) {
-        toast.error(msg || `Could not sign in to ${info.serviceName}`);
-      }
-    } finally {
-      setSigningIn(false);
-    }
-  };
-
-  const handleCancel = async () => {
-    try {
-      await cancelAccountLogin();
-    } catch {
-      // ignore
-    }
   };
 
   return (
@@ -874,7 +844,7 @@ export function GameOverviewConnectBanner({
               style={{
                 maskImage: CONNECT_BANNER_DITHER_MASK,
                 WebkitMaskImage: CONNECT_BANNER_DITHER_MASK,
-                backgroundPosition: hashBannerDitherOffset(`connect-banner:${gameId}`),
+                backgroundPosition: hashProfileDitherOffset(`connect-banner:${gameId}`),
               }}
             />
           )}
@@ -906,27 +876,13 @@ export function GameOverviewConnectBanner({
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               {canDirectSignIn ? (
                 signingIn ? (
-                  <>
-                    <div
-                      style={{
-                        borderColor: `${accent}55`,
-                        backgroundColor: `${accent}12`,
-                      }}
-                      className="inline-flex h-8 items-center gap-2 rounded-lg border px-3 text-[12px] font-medium text-[var(--text-primary)]"
-                    >
-                      <ThinkingOrb variant="braille" color={accent} />
-                      <span>Waiting…</span>
-                    </div>
-                    <motion.button
-                      type="button"
-                      whileTap={enableAnimations ? { scale: 0.97 } : undefined}
-                      onClick={handleCancel}
-                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.07] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                    >
-                      <X className="h-3 w-3" />
-                      <span>Cancel</span>
-                    </motion.button>
-                  </>
+                  <SigningInWaitingControls
+                    accent={accent}
+                    label="Waiting…"
+                    size="sm"
+                    enableAnimations={enableAnimations}
+                    onCancel={handleCancel}
+                  />
                 ) : (
                   <>
                     <motion.button

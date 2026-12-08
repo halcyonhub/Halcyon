@@ -7,19 +7,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::api_common::{
+    days_from_civil, halcyon_data_file, jbool, ji32_key as parse_i32, ji64_key as parse_i64,
+    load_json_file, save_json_pretty,
+};
 use crate::http_client::swr_cache;
 
 const HOYOLAB_OS_SALT: &str = "6s25p5ox5y14umn1p61aqyyvbvvl3lrt";
-const USER_AGENT: &str =
+pub(crate) const USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 
 static DS_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 fn storage_path() -> PathBuf {
-    let base = std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"));
-    base.join("Halcyon").join("hoyolab.json")
+    halcyon_data_file("hoyolab.json")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,7 +66,7 @@ fn default_selected_uids(accounts: &[HoyolabAccount]) -> HashMap<String, String>
         .collect()
 }
 
-fn resolve_account<'a>(
+pub(crate) fn resolve_account<'a>(
     stored: &'a StoredHoyolab,
     game: &str,
 ) -> Option<&'a HoyolabAccount> {
@@ -137,7 +138,7 @@ pub struct HoyolabNotesResponse {
     pub error: Option<String>,
 }
 
-fn generate_ds() -> String {
+pub(crate) fn generate_ds() -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
@@ -161,7 +162,7 @@ fn generate_ds() -> String {
     format!("{t},{r},{digest}")
 }
 
-fn hoyo_get_with_code(url: &str, cookie: &str) -> Result<Value, (Option<i64>, String)> {
+pub(crate) fn hoyo_raw_get(url: &str, cookie: &str, timeout_secs: u64) -> Result<Value, String> {
     let _permit = crate::http_client::acquire_hoyolab_slot();
     let ds = generate_ds();
     let resp = crate::http_client::get(
@@ -176,16 +177,49 @@ fn hoyo_get_with_code(url: &str, cookie: &str) -> Result<Value, (Option<i64>, St
             ("Referer", "https://act.hoyolab.com/"),
             ("Origin", "https://act.hoyolab.com"),
         ],
-        8,
+        timeout_secs,
     )
-    .map_err(|e| (None, format!("Failed to reach HoYoLAB: {e}")))?;
-
+    .map_err(|e| format!("Failed to reach HoYoLAB: {e}"))?;
     if !resp.is_success() {
-        return Err((None, format!("HoYoLAB request failed (HTTP {})", resp.status)));
+        return Err(format!("HoYoLAB request failed (HTTP {})", resp.status));
     }
+    serde_json::from_slice(&resp.body).map_err(|e| format!("Invalid response from HoYoLAB: {e}"))
+}
 
-    let mut parsed: Value = serde_json::from_slice(&resp.body)
-        .map_err(|e| (None, format!("Invalid response from HoYoLAB: {e}")))?;
+pub(crate) fn hoyo_raw_post(
+    url: &str,
+    cookie: &str,
+    body: &Value,
+    timeout_secs: u64,
+) -> Result<Value, String> {
+    let _permit = crate::http_client::acquire_hoyolab_slot();
+    let ds = generate_ds();
+    let payload = body.to_string();
+    let resp = crate::http_client::post_json(
+        url,
+        &[
+            ("Content-Type", "application/json"),
+            ("Cookie", cookie),
+            ("DS", &ds),
+            ("x-rpc-app_version", "1.5.0"),
+            ("x-rpc-client_type", "5"),
+            ("x-rpc-language", "en-us"),
+            ("Origin", "https://act.hoyolab.com"),
+            ("Referer", "https://act.hoyolab.com/"),
+            ("User-Agent", USER_AGENT),
+        ],
+        &payload,
+        timeout_secs,
+    )
+    .map_err(|e| format!("Failed to reach HoYoLAB: {e}"))?;
+    if !resp.is_success() {
+        return Err(format!("Network error contacting HoYoLAB (HTTP {}).", resp.status));
+    }
+    serde_json::from_slice(&resp.body).map_err(|e| format!("Invalid HoYoLAB JSON: {e}"))
+}
+
+fn hoyo_get_with_code(url: &str, cookie: &str) -> Result<Value, (Option<i64>, String)> {
+    let mut parsed = hoyo_raw_get(url, cookie, 8).map_err(|e| (None, e))?;
 
     let retcode = parsed.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-1);
     if retcode != 0 {
@@ -218,8 +252,7 @@ fn hoyo_get(url: &str, cookie: &str) -> Result<Value, String> {
 /// Load HoYoLAB credentials with the cookie decrypted. A legacy plaintext cookie is
 /// re-saved sealed; a cookie this Windows user cannot decrypt reads as "not connected".
 pub(crate) fn load_stored() -> Option<StoredHoyolab> {
-    let raw = fs::read_to_string(storage_path()).ok()?;
-    let mut stored: StoredHoyolab = serde_json::from_str(&raw).ok()?;
+    let mut stored: StoredHoyolab = load_json_file(&storage_path())?;
     match crate::security::unseal_secret(&mut stored.cookie) {
         Ok(true) => {
             if let Err(e) = save_stored(&stored) {
@@ -239,9 +272,8 @@ pub(crate) fn load_stored() -> Option<StoredHoyolab> {
 fn save_stored(stored: &StoredHoyolab) -> Result<(), String> {
     let mut sealed = stored.clone();
     sealed.cookie = crate::security::seal_secret(&stored.cookie)?;
-    let json_str = serde_json::to_string_pretty(&sealed)
-        .map_err(|e| format!("Failed to serialize HoYoLAB config: {e}"))?;
-    crate::http_client::atomic_write(&storage_path(), json_str.as_bytes())
+    save_json_pretty(&storage_path(), &sealed)
+        .map_err(|e| format!("Failed to save HoYoLAB config: {e}"))
 }
 
 fn fetch_roles(cookie: &str) -> Result<Vec<HoyolabAccount>, String> {
@@ -299,30 +331,13 @@ fn fetch_roles(cookie: &str) -> Result<Vec<HoyolabAccount>, String> {
     Ok(accounts)
 }
 
-fn parse_i32(v: &Value, key: &str) -> i32 {
-    v.get(key)
-        .and_then(|x| x.as_i64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
-        .unwrap_or(0) as i32
-}
-
-fn parse_i64(v: &Value, key: &str) -> i64 {
-    v.get(key)
-        .and_then(|x| x.as_i64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
-        .unwrap_or(0)
-}
-
 fn fetch_genshin_note(cookie: &str, acc: &HoyolabAccount) -> Result<GenshinNote, String> {
     let url = format!(
         "https://bbs-api-os.hoyolab.com/game_record/genshin/api/dailyNote?server={}&role_id={}",
         acc.region, acc.uid
     );
     let d = hoyo_get(&url, cookie)?;
-    let transformer_ready = d
-        .get("transformer")
-        .and_then(|t| t.get("recovery_time"))
-        .and_then(|r| r.get("reached"))
-        .and_then(|b| b.as_bool())
-        .unwrap_or(false);
+    let transformer_ready = jbool(d.pointer("/transformer/recovery_time/reached"));
 
     Ok(GenshinNote {
         current_resin: parse_i32(&d, "current_resin"),
@@ -330,10 +345,7 @@ fn fetch_genshin_note(cookie: &str, acc: &HoyolabAccount) -> Result<GenshinNote,
         resin_recovery_time: parse_i64(&d, "resin_recovery_time"),
         finished_task_num: parse_i32(&d, "finished_task_num"),
         total_task_num: parse_i32(&d, "total_task_num").max(4),
-        is_extra_task_reward_received: d
-            .get("is_extra_task_reward_received")
-            .and_then(|b| b.as_bool())
-            .unwrap_or(false),
+        is_extra_task_reward_received: jbool(d.get("is_extra_task_reward_received")),
         current_home_coin: parse_i32(&d, "current_home_coin"),
         max_home_coin: parse_i32(&d, "max_home_coin"),
         current_expedition_num: parse_i32(&d, "current_expedition_num"),
@@ -814,16 +826,11 @@ pub struct EndgameSummaryResponse {
     pub modes: Vec<EndgameModeEntry>,
 }
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = y - if m <= 2 { 1 } else { 0 };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
-
-fn parse_hoyo_timestamp(val: Option<&Value>, utc_offset_hours: i64) -> i64 {
+pub(crate) fn parse_hoyo_timestamp_with_default_hour(
+    val: Option<&Value>,
+    utc_offset_hours: i64,
+    default_hour: i64,
+) -> i64 {
     let Some(v) = val else { return 0 };
     if let Some(n) = v.as_i64() {
         return n;
@@ -834,13 +841,13 @@ fn parse_hoyo_timestamp(val: Option<&Value>, utc_offset_hours: i64) -> i64 {
         }
     }
     if let Some(obj) = v.as_object() {
-        let year = obj.get("year").and_then(|x| x.as_i64()).unwrap_or(0);
-        let month = obj.get("month").and_then(|x| x.as_i64()).unwrap_or(0);
-        let day = obj.get("day").and_then(|x| x.as_i64()).unwrap_or(0);
+        let year = crate::api_common::ji64(obj.get("year"));
+        let month = crate::api_common::ji64(obj.get("month"));
+        let day = crate::api_common::ji64(obj.get("day"));
         if year >= 2020 && (1..=12).contains(&month) && (1..=31).contains(&day) {
-            let hour = obj.get("hour").and_then(|x| x.as_i64()).unwrap_or(4);
-            let minute = obj.get("minute").and_then(|x| x.as_i64()).unwrap_or(0);
-            let second = obj.get("second").and_then(|x| x.as_i64()).unwrap_or(0);
+            let hour = crate::api_common::jopt_i64(obj.get("hour")).unwrap_or(default_hour);
+            let minute = crate::api_common::ji64(obj.get("minute"));
+            let second = crate::api_common::ji64(obj.get("second"));
             let days = days_from_civil(year, month, day);
             return days * 86400 + (hour - utc_offset_hours) * 3600 + minute * 60 + second;
         }
@@ -848,10 +855,15 @@ fn parse_hoyo_timestamp(val: Option<&Value>, utc_offset_hours: i64) -> i64 {
     0
 }
 
-fn region_utc_offset(region: &str) -> i64 {
-    if region.contains("usa") || region.contains("america") {
+fn parse_hoyo_timestamp(val: Option<&Value>, utc_offset_hours: i64) -> i64 {
+    parse_hoyo_timestamp_with_default_hour(val, utc_offset_hours, 4)
+}
+
+pub(crate) fn region_utc_offset(region: &str) -> i64 {
+    let lo = region.to_ascii_lowercase();
+    if lo.contains("usa") || lo.contains("america") {
         -5
-    } else if region.contains("euro") || region.contains("eu") {
+    } else if lo.contains("euro") || lo.contains("eu") {
         1
     } else {
         8

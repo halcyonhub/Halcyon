@@ -4,9 +4,17 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use crate::http_client::{self, atomic_write};
+use crate::api_common::{
+    clear_disk_snapshot, halcyon_data_file, ji64 as json_i64, jstr as json_str, ju8 as json_u8,
+    load_disk_snapshot, load_json_file, percent_encode as percent_encode_query, save_disk_snapshot,
+    save_json_file, save_json_pretty, strip_angle_tags, title_case_ascii,
+    unix_now_i64 as now_unix_secs, RegionMapCache, TimedCache,
+};
+#[cfg(test)]
+use crate::http_client::atomic_write;
+use crate::http_client;
 use crate::runner::now_iso_like;
 
 const USER_AGENT: &str =
@@ -436,118 +444,78 @@ struct CachedCcDetail {
     detail: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct DiskTimedCache<T> {
-    fetched_at: u64,
-    data: T,
-}
-
 /// The last profile written by [`save_profile_cache`], already sanitized, with whether any
 /// CJK text was left untranslated (computed once at write time, so a cache hit never scans).
+#[derive(Clone)]
 struct MemProfile {
-    at: Instant,
     profile: FgoProfile,
     needs_translation: bool,
 }
 
-static PROFILE_MEM_CACHE: OnceLock<RwLock<Option<MemProfile>>> = OnceLock::new();
+static PROFILE_MEM_CACHE: TimedCache<MemProfile> = TimedCache::new();
 static SERVANT_INDEX_MEM: OnceLock<RwLock<HashMap<String, (u64, Vec<FgoServantIndexEntry>)>>> =
     OnceLock::new();
-static SERVANTS_DETAIL_MEM: OnceLock<RwLock<HashMap<String, HashMap<i64, CachedServantDetail>>>> =
-    OnceLock::new();
-static EQUIPS_DETAIL_MEM: OnceLock<RwLock<HashMap<String, HashMap<i64, CachedEquipDetail>>>> =
-    OnceLock::new();
-static CCS_DETAIL_MEM: OnceLock<RwLock<HashMap<String, HashMap<i64, CachedCcDetail>>>> =
-    OnceLock::new();
+static SERVANTS_DETAIL_MEM: RegionMapCache<i64, CachedServantDetail> = RegionMapCache::new();
+static EQUIPS_DETAIL_MEM: RegionMapCache<i64, CachedEquipDetail> = RegionMapCache::new();
+static CCS_DETAIL_MEM: RegionMapCache<i64, CachedCcDetail> = RegionMapCache::new();
 static TRANSLATIONS_MEM: OnceLock<RwLock<Option<HashMap<String, String>>>> = OnceLock::new();
-static EVENT_BANNERS_MEM: OnceLock<RwLock<HashMap<String, HashMap<i64, String>>>> = OnceLock::new();
-
-fn halcyon_dir() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
-    PathBuf::from(base).join("Halcyon")
-}
+static EVENT_BANNERS_MEM: RegionMapCache<i64, String> = RegionMapCache::new();
 
 fn config_path() -> PathBuf {
-    halcyon_dir().join("fgo.json")
+    halcyon_data_file("fgo.json")
 }
 
 fn profile_cache_path() -> PathBuf {
-    halcyon_dir().join("fgo_profile.json")
+    halcyon_data_file("fgo_profile.json")
 }
 
 fn translations_cache_path() -> PathBuf {
-    halcyon_dir().join("fgo_translations.json")
+    halcyon_data_file("fgo_translations.json")
+}
+
+fn region_cache_path(prefix: &str, region: &str) -> PathBuf {
+    halcyon_data_file(&format!("{prefix}_{}.json", region.to_ascii_lowercase()))
 }
 
 fn event_banners_cache_path(region: &str) -> PathBuf {
-    halcyon_dir().join(format!(
-        "fgo_event_banners_{}.json",
-        region.to_ascii_lowercase()
-    ))
+    region_cache_path("fgo_event_banners", region)
 }
 
 fn servant_index_cache_path(region: &str) -> PathBuf {
-    halcyon_dir().join(format!(
-        "fgo_servant_index_{}.json",
-        region.to_ascii_lowercase()
-    ))
+    region_cache_path("fgo_servant_index", region)
 }
 
 fn servants_cache_path(region: &str) -> PathBuf {
-    halcyon_dir().join(format!(
-        "fgo_servants_cache_{}.json",
-        region.to_ascii_lowercase()
-    ))
+    region_cache_path("fgo_servants_cache", region)
 }
 
 fn equips_cache_path(region: &str) -> PathBuf {
-    halcyon_dir().join(format!(
-        "fgo_equips_cache_{}.json",
-        region.to_ascii_lowercase()
-    ))
+    region_cache_path("fgo_equips_cache", region)
 }
 
 fn ccs_cache_path(region: &str) -> PathBuf {
-    halcyon_dir().join(format!(
-        "fgo_ccs_cache_{}.json",
-        region.to_ascii_lowercase()
-    ))
+    region_cache_path("fgo_ccs_cache", region)
 }
 
 fn events_cache_path(region: &str) -> PathBuf {
     let reg = region.to_ascii_lowercase();
     if reg == "na" {
-        halcyon_dir().join("fgo_events_na.json")
+        halcyon_data_file("fgo_events_na.json")
     } else {
-        halcyon_dir().join(format!("fgo_events_{reg}_en.json"))
+        halcyon_data_file(&format!("fgo_events_{reg}_en.json"))
     }
 }
 
 fn missions_cache_path(region: &str) -> PathBuf {
-    halcyon_dir().join(format!(
-        "fgo_missions_{}.json",
-        region.to_ascii_lowercase()
-    ))
-}
-
-fn now_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    region_cache_path("fgo_missions", region)
 }
 
 fn load_stored_config() -> StoredFgoConfig {
-    fs::read_to_string(config_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    load_json_file(&config_path()).unwrap_or_default()
 }
 
 fn save_stored_config(cfg: &StoredFgoConfig) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(cfg)
-        .map_err(|e| format!("Failed to serialize FGO config: {e}"))?;
-    atomic_write(&config_path(), text.as_bytes())
+    save_json_pretty(&config_path(), cfg)
         .map_err(|e| format!("Failed to write FGO config: {e}"))
 }
 
@@ -578,21 +546,20 @@ struct ProfileDiskCacheRef<'a> {
 }
 
 fn write_profile_disk_cache_at(path: &Path, profile: &FgoProfile, needs_translation: bool) {
-    let cache = ProfileDiskCacheRef {
-        sanitized_v: PROFILE_SANITIZE_V,
-        needs_translation,
-        profile,
-    };
-    if let Ok(text) = serde_json::to_string_pretty(&cache) {
-        let _ = atomic_write(path, text.as_bytes());
-    }
+    let _ = save_json_pretty(
+        path,
+        &ProfileDiskCacheRef {
+            sanitized_v: PROFILE_SANITIZE_V,
+            needs_translation,
+            profile,
+        },
+    );
 }
 
 /// The cached profile and its needs-translation flag. A cache from an older sanitizer is
 /// sanitized here exactly once and written back clean.
 fn load_profile_disk_cache_at(path: &Path) -> Option<(FgoProfile, bool)> {
-    let text = fs::read_to_string(path).ok()?;
-    let mut cache: ProfileDiskCache = serde_json::from_str(&text).ok()?;
+    let mut cache: ProfileDiskCache = load_json_file(path)?;
     if cache.sanitized_v < PROFILE_SANITIZE_V {
         sanitize_fgo_profile_in_place(&mut cache.profile);
         cache.needs_translation = profile_has_untranslated_cjk(&cache.profile);
@@ -609,38 +576,23 @@ fn load_profile_disk_cache() -> Option<(FgoProfile, bool)> {
 /// by sanitizing): sanitizing belongs to this write path, never to cache reads.
 fn save_profile_cache(profile: &FgoProfile) {
     let needs_translation = profile_has_untranslated_cjk(profile);
-    if let Ok(mut guard) = PROFILE_MEM_CACHE.get_or_init(|| RwLock::new(None)).write() {
-        *guard = Some(MemProfile {
-            at: Instant::now(),
-            profile: profile.clone(),
-            needs_translation,
-        });
-    }
+    PROFILE_MEM_CACHE.set(MemProfile {
+        profile: profile.clone(),
+        needs_translation,
+    });
     write_profile_disk_cache_at(&profile_cache_path(), profile, needs_translation);
 }
 
 fn clear_profile_cache() {
-    if let Ok(mut guard) = PROFILE_MEM_CACHE.get_or_init(|| RwLock::new(None)).write() {
-        *guard = None;
-    }
-    let p = profile_cache_path();
-    if p.exists() {
-        let _ = fs::remove_file(p);
-    }
+    PROFILE_MEM_CACHE.clear();
+    clear_disk_snapshot(&profile_cache_path());
 }
 
 /// The cached profile (already sanitized) and whether it still needs translating.
 fn get_fresh_mem_profile() -> Option<(FgoProfile, bool)> {
-    let guard = PROFILE_MEM_CACHE
-        .get_or_init(|| RwLock::new(None))
-        .read()
-        .ok()?;
-    let mem = guard.as_ref()?;
-    if mem.at.elapsed() < Duration::from_secs(PROFILE_MEM_TTL_SECS) {
-        Some((mem.profile.clone(), mem.needs_translation))
-    } else {
-        None
-    }
+    PROFILE_MEM_CACHE
+        .get(Duration::from_secs(PROFILE_MEM_TTL_SECS))
+        .map(|mem| (mem.profile, mem.needs_translation))
 }
 
 /* ===========================
@@ -849,31 +801,8 @@ pub fn compute_daily_gate_at(region: &str, now: i64) -> FgoDailyGate {
    HTML & JSON UTILITIES
 =========================== */
 
-fn json_str(val: Option<&Value>) -> String {
-    match val {
-        Some(Value::String(s)) => s.trim().to_string(),
-        Some(Value::Number(n)) => n.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn json_i64(val: Option<&Value>) -> i64 {
-    match val {
-        Some(Value::Number(n)) => n
-            .as_i64()
-            .or_else(|| n.as_f64().map(|f| f as i64))
-            .unwrap_or(0),
-        Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
-        _ => 0,
-    }
-}
-
 fn json_i32(val: Option<&Value>) -> i32 {
     json_i64(val).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
-}
-
-fn json_u8(val: Option<&Value>) -> u8 {
-    json_i64(val).clamp(0, 255) as u8
 }
 
 fn normalize_card(raw: &str) -> String {
@@ -921,11 +850,7 @@ fn format_attribute(raw: &str) -> String {
 }
 
 fn title_case_word(s: &str) -> String {
-    let mut chars = s.trim().chars();
-    match chars.next() {
-        None => String::new(),
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-    }
+    title_case_ascii(s.trim())
 }
 
 pub fn unescape_html(input: &str) -> String {
@@ -980,17 +905,7 @@ pub fn unescape_html(input: &str) -> String {
 }
 
 fn strip_html_tags(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut in_tag = false;
-    for ch in input.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
-        }
-    }
-    unescape_html(&out)
+    unescape_html(&strip_angle_tags(input))
 }
 
 fn extract_attr(tag_or_html: &str, attr_name: &str) -> Option<String> {
@@ -2592,195 +2507,54 @@ fn fetch_nice_cc(region: &str, collection_no: i64) -> Option<CachedCcDetail> {
     parse_nice_cc(&val)
 }
 
-fn load_region_servants_cache(region: &str) -> HashMap<i64, CachedServantDetail> {
-    let mem = SERVANTS_DETAIL_MEM.get_or_init(|| RwLock::new(HashMap::new()));
-    if let Ok(guard) = mem.read() {
-        if let Some(map) = guard.get(region) {
-            return map.clone();
-        }
-    }
-    let disk: HashMap<i64, CachedServantDetail> = fs::read_to_string(servants_cache_path(region))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    if let Ok(mut guard) = mem.write() {
-        guard.insert(region.to_string(), disk.clone());
-    }
-    disk
-}
-
-fn save_region_servants_cache(region: &str, map: &HashMap<i64, CachedServantDetail>) {
-    let mem = SERVANTS_DETAIL_MEM.get_or_init(|| RwLock::new(HashMap::new()));
-    if let Ok(mut guard) = mem.write() {
-        guard.insert(region.to_string(), map.clone());
-    }
-    if let Ok(text) = serde_json::to_string(map) {
-        let _ = atomic_write(&servants_cache_path(region), text.as_bytes());
-    }
-}
-
-fn load_region_equips_cache(region: &str) -> HashMap<i64, CachedEquipDetail> {
-    let mem = EQUIPS_DETAIL_MEM.get_or_init(|| RwLock::new(HashMap::new()));
-    if let Ok(guard) = mem.read() {
-        if let Some(map) = guard.get(region) {
-            return map.clone();
-        }
-    }
-    let disk: HashMap<i64, CachedEquipDetail> = fs::read_to_string(equips_cache_path(region))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    if let Ok(mut guard) = mem.write() {
-        guard.insert(region.to_string(), disk.clone());
-    }
-    disk
-}
-
-fn save_region_equips_cache(region: &str, map: &HashMap<i64, CachedEquipDetail>) {
-    let mem = EQUIPS_DETAIL_MEM.get_or_init(|| RwLock::new(HashMap::new()));
-    if let Ok(mut guard) = mem.write() {
-        guard.insert(region.to_string(), map.clone());
-    }
-    if let Ok(text) = serde_json::to_string(map) {
-        let _ = atomic_write(&equips_cache_path(region), text.as_bytes());
-    }
-}
-
-fn load_region_ccs_cache(region: &str) -> HashMap<i64, CachedCcDetail> {
-    let mem = CCS_DETAIL_MEM.get_or_init(|| RwLock::new(HashMap::new()));
-    if let Ok(guard) = mem.read() {
-        if let Some(map) = guard.get(region) {
-            return map.clone();
-        }
-    }
-    let disk: HashMap<i64, CachedCcDetail> = fs::read_to_string(ccs_cache_path(region))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    if let Ok(mut guard) = mem.write() {
-        guard.insert(region.to_string(), disk.clone());
-    }
-    disk
-}
-
-fn save_region_ccs_cache(region: &str, map: &HashMap<i64, CachedCcDetail>) {
-    let mem = CCS_DETAIL_MEM.get_or_init(|| RwLock::new(HashMap::new()));
-    if let Ok(mut guard) = mem.write() {
-        guard.insert(region.to_string(), map.clone());
-    }
-    if let Ok(text) = serde_json::to_string(map) {
-        let _ = atomic_write(&ccs_cache_path(region), text.as_bytes());
-    }
-}
-
-fn ensure_servants_cached(
-    region: &str,
-    needed: &[i64],
-) -> HashMap<i64, CachedServantDetail> {
-    let mut cache = load_region_servants_cache(region);
-    let missing: Vec<i64> = needed
-        .iter()
-        .copied()
-        .filter(|no| {
-            *no > 0
-                && cache
-                    .get(no)
-                    .is_none_or(|d| d.detail_schema_v < SERVANT_DETAIL_SCHEMA_V)
-        })
-        .collect();
-    if missing.is_empty() {
-        return cache;
-    }
-
-    let mut dirty = false;
-    for chunk in missing.chunks(DETAIL_BATCH_SIZE) {
-        let fetched: Vec<(i64, Option<CachedServantDetail>)> = std::thread::scope(|s| {
-            let handles: Vec<_> = chunk
-                .iter()
-                .copied()
-                .map(|no| s.spawn(move || (no, fetch_nice_servant(region, no))))
-                .collect();
-            handles.into_iter().filter_map(|h| h.join().ok()).collect()
-        });
-        for (no, detail) in fetched {
-            if let Some(d) = detail {
-                cache.insert(no, d);
-                dirty = true;
-            }
-        }
-    }
-    if dirty {
-        save_region_servants_cache(region, &cache);
-    }
-    cache
+fn ensure_servants_cached(region: &str, needed: &[i64]) -> HashMap<i64, CachedServantDetail> {
+    SERVANTS_DETAIL_MEM.ensure_batched(
+        region,
+        &servants_cache_path(region),
+        needed,
+        DETAIL_BATCH_SIZE,
+        |no, existing| *no > 0 && existing.is_none_or(|d| d.detail_schema_v < SERVANT_DETAIL_SCHEMA_V),
+        |&no| fetch_nice_servant(region, no),
+    )
 }
 
 fn ensure_equips_cached(region: &str, needed: &[i64]) -> HashMap<i64, CachedEquipDetail> {
-    let mut cache = load_region_equips_cache(region);
-    let missing: Vec<i64> = needed
-        .iter()
-        .copied()
-        .filter(|no| *no > 0 && !cache.contains_key(no))
-        .collect();
-    if missing.is_empty() {
-        return cache;
-    }
-
-    let mut dirty = false;
-    for chunk in missing.chunks(DETAIL_BATCH_SIZE) {
-        let fetched: Vec<(i64, Option<CachedEquipDetail>)> = std::thread::scope(|s| {
-            let handles: Vec<_> = chunk
-                .iter()
-                .copied()
-                .map(|no| s.spawn(move || (no, fetch_nice_equip(region, no))))
-                .collect();
-            handles.into_iter().filter_map(|h| h.join().ok()).collect()
-        });
-        for (no, detail) in fetched {
-            if let Some(d) = detail {
-                cache.insert(no, d);
-                dirty = true;
-            }
-        }
-    }
-    if dirty {
-        save_region_equips_cache(region, &cache);
-    }
-    cache
+    EQUIPS_DETAIL_MEM.ensure_batched(
+        region,
+        &equips_cache_path(region),
+        needed,
+        DETAIL_BATCH_SIZE,
+        |no, existing| *no > 0 && existing.is_none(),
+        |&no| fetch_nice_equip(region, no),
+    )
 }
 
 fn ensure_ccs_cached(region: &str, needed: &[i64]) -> HashMap<i64, CachedCcDetail> {
-    let mut cache = load_region_ccs_cache(region);
-    let missing: Vec<i64> = needed
-        .iter()
-        .copied()
-        .filter(|no| *no > 0 && !cache.contains_key(no))
-        .collect();
-    if missing.is_empty() {
-        return cache;
-    }
+    CCS_DETAIL_MEM.ensure_batched(
+        region,
+        &ccs_cache_path(region),
+        needed,
+        DETAIL_BATCH_SIZE,
+        |no, existing| *no > 0 && existing.is_none(),
+        |&no| fetch_nice_cc(region, no),
+    )
+}
 
-    let mut dirty = false;
-    for chunk in missing.chunks(DETAIL_BATCH_SIZE) {
-        let fetched: Vec<(i64, Option<CachedCcDetail>)> = std::thread::scope(|s| {
-            let handles: Vec<_> = chunk
-                .iter()
-                .copied()
-                .map(|no| s.spawn(move || (no, fetch_nice_cc(region, no))))
-                .collect();
-            handles.into_iter().filter_map(|h| h.join().ok()).collect()
-        });
-        for (no, detail) in fetched {
-            if let Some(d) = detail {
-                cache.insert(no, d);
-                dirty = true;
-            }
-        }
+fn atlas_get_export_json(region: &str, base_name: &str, timeout_secs: u64) -> Result<Value, String> {
+    if region == "NA" {
+        atlas_get_json(&format!("{ATLAS_API_BASE}/export/NA/{base_name}.json"), timeout_secs)
+    } else {
+        atlas_get_json(
+            &format!("{ATLAS_API_BASE}/export/{region}/{base_name}_lang_en.json"),
+            timeout_secs,
+        )
+        .or_else(|_| {
+            atlas_get_json(
+                &format!("{ATLAS_API_BASE}/export/{region}/{base_name}.json"),
+                timeout_secs,
+            )
+        })
     }
-    if dirty {
-        save_region_ccs_cache(region, &cache);
-    }
-    cache
 }
 
 fn load_or_fetch_servant_index(region: &str) -> Result<Vec<FgoServantIndexEntry>, String> {
@@ -2797,9 +2571,7 @@ fn load_or_fetch_servant_index(region: &str) -> Result<Vec<FgoServantIndexEntry>
     }
 
     let disk_path = servant_index_cache_path(&reg);
-    let stale_disk = fs::read_to_string(&disk_path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<DiskTimedCache<Vec<FgoServantIndexEntry>>>(&s).ok());
+    let stale_disk = load_disk_snapshot::<Vec<FgoServantIndexEntry>>(&disk_path);
     if let Some(ref cached) = stale_disk {
         if now_u64.saturating_sub(cached.fetched_at) < SERVANT_INDEX_TTL_SECS
             && !cached.data.is_empty()
@@ -2811,45 +2583,24 @@ fn load_or_fetch_servant_index(region: &str) -> Result<Vec<FgoServantIndexEntry>
         }
     }
 
-    let fetched_val = if reg == "NA" {
-        atlas_get_json(&format!("{ATLAS_API_BASE}/export/NA/basic_servant.json"), 25)
-    } else {
-        atlas_get_json(
-            &format!("{ATLAS_API_BASE}/export/{reg}/basic_servant_lang_en.json"),
-            25,
-        )
-        .or_else(|_| {
-            atlas_get_json(
-                &format!("{ATLAS_API_BASE}/export/{reg}/basic_servant.json"),
-                25,
-            )
-        })
-    };
-
-    let arr = match fetched_val {
+    let arr = match atlas_get_export_json(&reg, "basic_servant", 25) {
         Ok(Value::Array(items)) => items,
         Ok(_) => {
-            if let Some(cached) = stale_disk {
-                return Ok(cached.data);
-            }
-            return Err("Unexpected format from Atlas Academy servant index.".to_string());
+            return stale_disk
+                .map(|c| c.data)
+                .ok_or_else(|| "Unexpected format from Atlas Academy servant index.".to_string());
         }
         Err(e) => {
-            if let Some(cached) = stale_disk {
-                return Ok(cached.data);
-            }
-            return Err(format!("Failed to load Atlas Academy servant index: {e}"));
+            return stale_disk
+                .map(|c| c.data)
+                .ok_or_else(|| format!("Failed to load Atlas Academy servant index: {e}"));
         }
     };
 
     let mut entries: Vec<FgoServantIndexEntry> = Vec::with_capacity(arr.len());
     for item in arr {
         let collection_no = json_i64(item.get("collectionNo"));
-        if collection_no <= 0 {
-            continue;
-        }
-        let svt_type = json_str(item.get("type"));
-        if svt_type == "enemyCollectionDetail" {
+        if collection_no <= 0 || json_str(item.get("type")) == "enemyCollectionDetail" {
             continue;
         }
         let name = json_str(item.get("name"));
@@ -2871,13 +2622,7 @@ fn load_or_fetch_servant_index(region: &str) -> Result<Vec<FgoServantIndexEntry>
     if let Ok(mut guard) = mem.write() {
         guard.insert(reg.clone(), (now_u64, entries.clone()));
     }
-    let disk_payload = DiskTimedCache {
-        fetched_at: now_u64,
-        data: entries.clone(),
-    };
-    if let Ok(text) = serde_json::to_string(&disk_payload) {
-        let _ = atomic_write(&disk_path, text.as_bytes());
-    }
+    let _ = save_disk_snapshot(&disk_path, &entries, now_u64);
     Ok(entries)
 }
 
@@ -2914,9 +2659,7 @@ fn load_or_fetch_raw_events(region: &str, force_refresh: bool) -> Vec<RawEventCa
     let now_u64 = now_unix_secs().max(0) as u64;
     let disk_path = events_cache_path(&reg);
 
-    let stale_disk = fs::read_to_string(&disk_path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<DiskTimedCache<Vec<RawEventCacheEntry>>>(&s).ok());
+    let stale_disk = load_disk_snapshot::<Vec<RawEventCacheEntry>>(&disk_path);
     if !force_refresh {
         if let Some(ref cached) = stale_disk {
             if now_u64.saturating_sub(cached.fetched_at) < EVENTS_CACHE_TTL_SECS {
@@ -2925,21 +2668,7 @@ fn load_or_fetch_raw_events(region: &str, force_refresh: bool) -> Vec<RawEventCa
         }
     }
 
-    let fetched = if reg == "NA" {
-        atlas_get_json(&format!("{ATLAS_API_BASE}/export/NA/basic_event.json"), 20)
-    } else {
-        atlas_get_json(
-            &format!("{ATLAS_API_BASE}/export/{reg}/basic_event_lang_en.json"),
-            20,
-        )
-        .or_else(|_| {
-            atlas_get_json(
-                &format!("{ATLAS_API_BASE}/export/{reg}/basic_event.json"),
-                20,
-            )
-        })
-    };
-    let Ok(Value::Array(arr)) = fetched else {
+    let Ok(Value::Array(arr)) = atlas_get_export_json(&reg, "basic_event", 20) else {
         return stale_disk.map(|c| c.data).unwrap_or_default();
     };
 
@@ -2963,13 +2692,7 @@ fn load_or_fetch_raw_events(region: &str, force_refresh: bool) -> Vec<RawEventCa
         })
         .collect();
 
-    let payload = DiskTimedCache {
-        fetched_at: now_u64,
-        data: entries.clone(),
-    };
-    if let Ok(text) = serde_json::to_string(&payload) {
-        let _ = atomic_write(&disk_path, text.as_bytes());
-    }
+    let _ = save_disk_snapshot(&disk_path, &entries, now_u64);
     entries
 }
 
@@ -3041,35 +2764,6 @@ fn classify_events(
     (active_events, active_campaigns, upcoming_events)
 }
 
-fn load_region_event_banners_cache(region: &str) -> HashMap<i64, String> {
-    let reg = normalize_region(region);
-    let lock = EVENT_BANNERS_MEM.get_or_init(|| RwLock::new(HashMap::new()));
-    if let Ok(guard) = lock.read() {
-        if let Some(map) = guard.get(&reg) {
-            return map.clone();
-        }
-    }
-    let disk: HashMap<i64, String> = fs::read_to_string(event_banners_cache_path(&reg))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    if let Ok(mut guard) = lock.write() {
-        guard.insert(reg, disk.clone());
-    }
-    disk
-}
-
-fn save_region_event_banners_cache(region: &str, map: &HashMap<i64, String>) {
-    let reg = normalize_region(region);
-    let lock = EVENT_BANNERS_MEM.get_or_init(|| RwLock::new(HashMap::new()));
-    if let Ok(mut guard) = lock.write() {
-        guard.insert(reg.clone(), map.clone());
-    }
-    if let Ok(text) = serde_json::to_string(map) {
-        let _ = atomic_write(&event_banners_cache_path(&reg), text.as_bytes());
-    }
-}
-
 fn fetch_verified_event_banner(region: &str, event_id: i64) -> String {
     let url = format!("{ATLAS_API_BASE}/nice/{region}/event/{event_id}");
     let Ok(val) = atlas_get_json(&url, 10) else {
@@ -3098,7 +2792,7 @@ fn enrich_event_banners_for_lists(
     active_campaigns: &mut [FgoEventItem],
     upcoming_events: &mut [FgoEventItem],
 ) -> bool {
-    let mut cache = load_region_event_banners_cache(region);
+    let reg = normalize_region(region);
     let mut needed: Vec<i64> = Vec::new();
     let mut seen: HashSet<i64> = HashSet::new();
     for ev in active_events
@@ -3106,35 +2800,19 @@ fn enrich_event_banners_for_lists(
         .chain(active_campaigns.iter())
         .chain(upcoming_events.iter())
     {
-        if ev.id > 0 && seen.insert(ev.id) && !cache.contains_key(&ev.id) {
+        if ev.id > 0 && seen.insert(ev.id) {
             needed.push(ev.id);
         }
     }
 
-    if !needed.is_empty() {
-        let reg_owned = normalize_region(region);
-        let mut dirty = false;
-        for chunk in needed.chunks(DETAIL_BATCH_SIZE) {
-            let fetched: Vec<(i64, String)> = std::thread::scope(|s| {
-                let handles: Vec<_> = chunk
-                    .iter()
-                    .copied()
-                    .map(|id| {
-                        let r = reg_owned.as_str();
-                        s.spawn(move || (id, fetch_verified_event_banner(r, id)))
-                    })
-                    .collect();
-                handles.into_iter().filter_map(|h| h.join().ok()).collect()
-            });
-            for (id, banner) in fetched {
-                cache.insert(id, banner);
-                dirty = true;
-            }
-        }
-        if dirty {
-            save_region_event_banners_cache(region, &cache);
-        }
-    }
+    let cache = EVENT_BANNERS_MEM.ensure_batched(
+        &reg,
+        &event_banners_cache_path(&reg),
+        &needed,
+        DETAIL_BATCH_SIZE,
+        |_, existing| existing.is_none(),
+        |&id| Some(fetch_verified_event_banner(&reg, id)),
+    );
 
     let mut updated_any = false;
     for ev in active_events
@@ -3165,9 +2843,7 @@ fn load_or_fetch_raw_missions(region: &str, force_refresh: bool) -> Vec<RawMissi
     let now_u64 = now_unix_secs().max(0) as u64;
     let disk_path = missions_cache_path(&reg);
 
-    let stale_disk = fs::read_to_string(&disk_path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<DiskTimedCache<Vec<RawMissionGroup>>>(&s).ok());
+    let stale_disk = load_disk_snapshot::<Vec<RawMissionGroup>>(&disk_path);
     if !force_refresh {
         if let Some(ref cached) = stale_disk {
             if now_u64.saturating_sub(cached.fetched_at) < MISSIONS_CACHE_TTL_SECS {
@@ -3177,8 +2853,7 @@ fn load_or_fetch_raw_missions(region: &str, force_refresh: bool) -> Vec<RawMissi
     }
 
     let url = format!("{ATLAS_API_BASE}/export/{reg}/nice_master_mission.json");
-    let fetched = atlas_get_json(&url, 25);
-    let Ok(Value::Array(arr)) = fetched else {
+    let Ok(Value::Array(arr)) = atlas_get_json(&url, 25) else {
         return stale_disk.map(|c| c.data).unwrap_or_default();
     };
 
@@ -3197,10 +2872,7 @@ fn load_or_fetch_raw_missions(region: &str, force_refresh: bool) -> Vec<RawMissi
                         .filter_map(|m| {
                             let mid = json_i64(m.get("id"));
                             let detail = json_str(m.get("detail"));
-                            if detail.is_empty() {
-                                return None;
-                            }
-                            Some(FgoMasterMission { id: mid, detail })
+                            (!detail.is_empty()).then_some(FgoMasterMission { id: mid, detail })
                         })
                         .collect()
                 })
@@ -3217,13 +2889,7 @@ fn load_or_fetch_raw_missions(region: &str, force_refresh: bool) -> Vec<RawMissi
         })
         .collect();
 
-    let payload = DiskTimedCache {
-        fetched_at: now_u64,
-        data: groups.clone(),
-    };
-    if let Ok(text) = serde_json::to_string(&payload) {
-        let _ = atomic_write(&disk_path, text.as_bytes());
-    }
+    let _ = save_disk_snapshot(&disk_path, &groups, now_u64);
     groups
 }
 
@@ -3353,24 +3019,6 @@ fn source_lang_for_region(region: &str) -> &'static str {
         "KR" => "ko",
         _ => "auto",
     }
-}
-
-fn percent_encode_query(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() * 2);
-    for b in input.as_bytes() {
-        match *b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(*b as char);
-            }
-            _ => {
-                const HEX: &[u8; 16] = b"0123456789ABCDEF";
-                out.push('%');
-                out.push(HEX[(b >> 4) as usize] as char);
-                out.push(HEX[(b & 0x0F) as usize] as char);
-            }
-        }
-    }
-    out
 }
 
 fn preprocess_fgo_terms(text: &str, src_lang: &str) -> String {
@@ -3687,10 +3335,7 @@ fn load_translations_cache() -> HashMap<String, String> {
             return map.clone();
         }
     }
-    let disk: HashMap<String, String> = fs::read_to_string(translations_cache_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    let disk: HashMap<String, String> = load_json_file(&translations_cache_path()).unwrap_or_default();
     if let Ok(mut guard) = lock.write() {
         *guard = Some(disk.clone());
     }
@@ -3708,9 +3353,28 @@ fn save_translations_cache(entries: &HashMap<String, String>) {
     } else {
         entries.clone()
     };
-    if let Ok(text) = serde_json::to_string(&merged) {
-        let _ = atomic_write(&translations_cache_path(), text.as_bytes());
+    let _ = save_json_file(&translations_cache_path(), &merged);
+}
+
+fn google_translate_raw(query: &str, src_lang: &str, timeout_secs: u64) -> Option<String> {
+    let encoded = percent_encode_query(query);
+    let url = format!(
+        "https://translate.googleapis.com/translate_a/single?client=gtx&sl={src_lang}&tl=en&dt=t&q={encoded}"
+    );
+    let val = crate::api_common::http_get_json(
+        &url,
+        &[("User-Agent", USER_AGENT), ("Accept", "application/json")],
+        timeout_secs,
+    )
+    .ok()?;
+    let sentences = val.get(0)?.as_array()?;
+    let mut joined = String::new();
+    for seg in sentences {
+        if let Some(part) = seg.get(0).and_then(|v| v.as_str()) {
+            joined.push_str(part);
+        }
     }
+    Some(joined)
 }
 
 fn google_translate_single(text: &str, src_lang: &str) -> Option<String> {
@@ -3722,36 +3386,9 @@ fn google_translate_single(text: &str, src_lang: &str) -> Option<String> {
     if !contains_cjk_or_kana(&prepared) {
         return Some(postprocess_fgo_translation(&prepared));
     }
-    let encoded = percent_encode_query(&prepared);
-    let url = format!(
-        "https://translate.googleapis.com/translate_a/single?client=gtx&sl={src_lang}&tl=en&dt=t&q={encoded}"
-    );
-    let resp = http_client::get(
-        &url,
-        &[
-            ("User-Agent", USER_AGENT),
-            ("Accept", "application/json"),
-        ],
-        10,
-    )
-    .ok()?;
-    if !resp.is_success() {
-        return None;
-    }
-    let val: Value = serde_json::from_slice(&resp.body).ok()?;
-    let sentences = val.get(0)?.as_array()?;
-    let mut joined = String::new();
-    for seg in sentences {
-        if let Some(part) = seg.get(0).and_then(|v| v.as_str()) {
-            joined.push_str(part);
-        }
-    }
+    let joined = google_translate_raw(&prepared, src_lang, 10)?;
     let cleaned = postprocess_fgo_translation(&joined);
-    if cleaned.is_empty() {
-        None
-    } else {
-        Some(cleaned)
-    }
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
 fn google_translate_chunk(items: &[String], src_lang: &str) -> Vec<(String, String)> {
@@ -3769,52 +3406,25 @@ fn google_translate_chunk(items: &[String], src_lang: &str) -> Vec<(String, Stri
         .map(|s| preprocess_fgo_terms(s.trim(), src_lang))
         .collect();
     let joined_query = prepared.join(&format!("\n{TRANSLATE_BATCH_SEP}\n"));
-    let encoded = percent_encode_query(&joined_query);
-    let url = format!(
-        "https://translate.googleapis.com/translate_a/single?client=gtx&sl={src_lang}&tl=en&dt=t&q={encoded}"
-    );
-
-    if let Ok(resp) = http_client::get(
-        &url,
-        &[
-            ("User-Agent", USER_AGENT),
-            ("Accept", "application/json"),
-        ],
-        12,
-    ) {
-        if resp.is_success() {
-            if let Ok(val) = serde_json::from_slice::<Value>(&resp.body) {
-                if let Some(sentences) = val.get(0).and_then(|v| v.as_array()) {
-                    let mut combined = String::new();
-                    for seg in sentences {
-                        if let Some(part) = seg.get(0).and_then(|v| v.as_str()) {
-                            combined.push_str(part);
-                        }
-                    }
-                    let parts: Vec<&str> = combined.split("|||").collect();
-                    if parts.len() == items.len() {
-                        let mut out = Vec::with_capacity(items.len());
-                        for (orig, tr_part) in items.iter().zip(parts.into_iter()) {
-                            let cleaned = postprocess_fgo_translation(tr_part);
-                            if !cleaned.is_empty() {
-                                out.push((orig.clone(), cleaned));
-                            }
-                        }
-                        return out;
-                    }
-                }
-            }
+    if let Some(combined) = google_translate_raw(&joined_query, src_lang, 12) {
+        let parts: Vec<&str> = combined.split("|||").collect();
+        if parts.len() == items.len() {
+            return items
+                .iter()
+                .zip(parts)
+                .filter_map(|(orig, tr_part)| {
+                    let cleaned = postprocess_fgo_translation(tr_part);
+                    (!cleaned.is_empty()).then_some((orig.clone(), cleaned))
+                })
+                .collect();
         }
     }
 
     // Fallback: translate each item individually if batch alignment did not match 1:1
-    let mut out = Vec::new();
-    for orig in items {
-        if let Some(tr) = google_translate_single(orig, src_lang) {
-            out.push((orig.clone(), tr));
-        }
-    }
-    out
+    items
+        .iter()
+        .filter_map(|orig| google_translate_single(orig, src_lang).map(|tr| (orig.clone(), tr)))
+        .collect()
 }
 
 fn translate_texts_to_english(region: &str, texts: &[String]) -> HashMap<String, String> {
@@ -3902,140 +3512,154 @@ fn translate_texts_to_english(region: &str, texts: &[String]) -> HashMap<String,
 }
 
 fn apply_tr(field: &mut String, map: &HashMap<String, String>) {
-    let key = field.trim();
-    if let Some(tr) = map.get(key) {
+    if let Some(tr) = map.get(field.trim()) {
         *field = tr.clone();
     }
 }
 
-fn profile_has_untranslated_cjk(profile: &FgoProfile) -> bool {
-    if profile.active_events.iter().any(|e| contains_cjk_or_kana(&e.name))
-        || profile.active_campaigns.iter().any(|e| contains_cjk_or_kana(&e.name))
-        || profile.upcoming_events.iter().any(|e| contains_cjk_or_kana(&e.name))
+fn visit_profile_texts_mut(profile: &mut FgoProfile, mut f: impl FnMut(&mut String, bool)) {
+    for e in profile
+        .active_events
+        .iter_mut()
+        .chain(profile.active_campaigns.iter_mut())
+        .chain(profile.upcoming_events.iter_mut())
     {
-        return true;
-    }
-    if let Some(ref w) = profile.weekly_missions {
-        if w.missions.iter().any(|m| contains_cjk_or_kana(&m.detail)) {
-            return true;
-        }
-    }
-    if profile.campaign_missions.iter().any(|g| {
-        contains_cjk_or_kana(&g.title)
-            || g.missions.iter().any(|m| contains_cjk_or_kana(&m.detail))
-    }) {
-        return true;
-    }
-    for deck in &profile.decks {
-        for svt in &deck.servants {
-            if contains_cjk_or_kana(&svt.name)
-                || svt.skills.iter().any(|sk| {
-                    contains_cjk_or_kana(&sk.name)
-                        || contains_cjk_or_kana(&sk.detail)
-                        || sk.multipliers.iter().any(|m| contains_cjk_or_kana(&m.label))
-                })
-                || svt.append_skills.iter().any(|ap| contains_cjk_or_kana(&ap.name) || contains_cjk_or_kana(&ap.detail))
-                || svt.noble_phantasm.as_ref().is_some_and(|np| {
-                    contains_cjk_or_kana(&np.name)
-                        || contains_cjk_or_kana(&np.np_type)
-                        || contains_cjk_or_kana(&np.detail)
-                        || np.multipliers.iter().any(|m| contains_cjk_or_kana(&m.label))
-                })
-                || svt.command_codes.iter().any(|cc| contains_cjk_or_kana(&cc.name) || contains_cjk_or_kana(&cc.detail))
-                || svt.ce.as_ref().is_some_and(|ce| {
-                    contains_cjk_or_kana(&ce.name)
-                        || contains_cjk_or_kana(&ce.effect)
-                        || contains_cjk_or_kana(&ce.mlb_effect)
-                })
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn sanitize_fgo_profile_in_place(profile: &mut FgoProfile) {
-    for e in &mut profile.active_events {
-        e.name = sanitize_fgo_text(&e.name);
-    }
-    for e in &mut profile.active_campaigns {
-        e.name = sanitize_fgo_text(&e.name);
-    }
-    for e in &mut profile.upcoming_events {
-        e.name = sanitize_fgo_text(&e.name);
+        f(&mut e.name, false);
     }
     if let Some(ref mut w) = profile.weekly_missions {
         for m in &mut w.missions {
-            m.detail = sanitize_fgo_text(&m.detail);
+            f(&mut m.detail, false);
         }
     }
     for g in &mut profile.campaign_missions {
-        g.title = sanitize_fgo_text(&g.title);
+        f(&mut g.title, false);
         for m in &mut g.missions {
-            m.detail = sanitize_fgo_text(&m.detail);
+            f(&mut m.detail, false);
         }
     }
     for deck in &mut profile.decks {
         for svt in &mut deck.servants {
-            svt.name = sanitize_fgo_name(&svt.name);
+            f(&mut svt.name, true);
             for sk in &mut svt.skills {
-                sk.name = sanitize_fgo_name(&sk.name);
-                sk.detail = sanitize_fgo_text(&sk.detail);
+                f(&mut sk.name, true);
+                f(&mut sk.detail, false);
                 for row in &mut sk.multipliers {
-                    row.label = sanitize_fgo_name(&row.label);
+                    f(&mut row.label, true);
                 }
             }
             for ap in &mut svt.append_skills {
-                ap.name = sanitize_fgo_name(&ap.name);
-                ap.detail = sanitize_fgo_text(&ap.detail);
+                f(&mut ap.name, true);
+                f(&mut ap.detail, false);
             }
             if let Some(ref mut np) = svt.noble_phantasm {
-                np.name = sanitize_fgo_name(&np.name);
-                np.np_type = sanitize_fgo_name(&np.np_type);
-                np.detail = sanitize_fgo_text(&np.detail);
+                f(&mut np.name, true);
+                f(&mut np.np_type, true);
+                f(&mut np.detail, false);
                 for row in &mut np.multipliers {
-                    row.label = sanitize_fgo_name(&row.label);
+                    f(&mut row.label, true);
                 }
             }
             for cc in &mut svt.command_codes {
-                cc.name = sanitize_fgo_name(&cc.name);
-                cc.detail = sanitize_fgo_text(&cc.detail);
+                f(&mut cc.name, true);
+                f(&mut cc.detail, false);
             }
             if let Some(ref mut ce) = svt.ce {
-                ce.name = sanitize_fgo_name(&ce.name);
-                ce.effect = sanitize_fgo_text(&ce.effect);
-                ce.mlb_effect = sanitize_fgo_text(&ce.mlb_effect);
+                f(&mut ce.name, true);
+                f(&mut ce.effect, false);
+                f(&mut ce.mlb_effect, false);
             }
         }
     }
 }
 
-fn sanitize_servant_dossier_in_place(dossier: &mut FgoServantDossier) {
-    dossier.name = sanitize_fgo_name(&dossier.name);
+fn visit_dossier_texts_mut(dossier: &mut FgoServantDossier, mut f: impl FnMut(&mut String, bool)) {
+    f(&mut dossier.name, true);
     for sk in &mut dossier.skills {
-        sk.name = sanitize_fgo_name(&sk.name);
-        sk.detail = sanitize_fgo_text(&sk.detail);
+        f(&mut sk.name, true);
+        f(&mut sk.detail, false);
         for row in &mut sk.multipliers {
-            row.label = sanitize_fgo_name(&row.label);
+            f(&mut row.label, true);
         }
     }
     for ap in &mut dossier.append_skills {
-        ap.name = sanitize_fgo_name(&ap.name);
-        ap.detail = sanitize_fgo_text(&ap.detail);
+        f(&mut ap.name, true);
+        f(&mut ap.detail, false);
     }
     for ps in &mut dossier.passive_skills {
-        ps.name = sanitize_fgo_name(&ps.name);
-        ps.detail = sanitize_fgo_text(&ps.detail);
+        f(&mut ps.name, true);
+        f(&mut ps.detail, false);
     }
     if let Some(ref mut np) = dossier.noble_phantasm {
-        np.name = sanitize_fgo_name(&np.name);
-        np.np_type = sanitize_fgo_name(&np.np_type);
-        np.detail = sanitize_fgo_text(&np.detail);
+        f(&mut np.name, true);
+        f(&mut np.np_type, true);
+        f(&mut np.detail, false);
         for row in &mut np.multipliers {
-            row.label = sanitize_fgo_name(&row.label);
+            f(&mut row.label, true);
         }
     }
+}
+
+fn profile_has_untranslated_cjk(profile: &FgoProfile) -> bool {
+    if profile
+        .active_events
+        .iter()
+        .chain(profile.active_campaigns.iter())
+        .chain(profile.upcoming_events.iter())
+        .any(|e| contains_cjk_or_kana(&e.name))
+    {
+        return true;
+    }
+    if profile
+        .weekly_missions
+        .as_ref()
+        .is_some_and(|w| w.missions.iter().any(|m| contains_cjk_or_kana(&m.detail)))
+    {
+        return true;
+    }
+    if profile.campaign_missions.iter().any(|g| {
+        contains_cjk_or_kana(&g.title) || g.missions.iter().any(|m| contains_cjk_or_kana(&m.detail))
+    }) {
+        return true;
+    }
+    profile.decks.iter().flat_map(|d| &d.servants).any(|svt| {
+        contains_cjk_or_kana(&svt.name)
+            || svt.skills.iter().any(|sk| {
+                contains_cjk_or_kana(&sk.name)
+                    || contains_cjk_or_kana(&sk.detail)
+                    || sk.multipliers.iter().any(|m| contains_cjk_or_kana(&m.label))
+            })
+            || svt
+                .append_skills
+                .iter()
+                .any(|ap| contains_cjk_or_kana(&ap.name) || contains_cjk_or_kana(&ap.detail))
+            || svt.noble_phantasm.as_ref().is_some_and(|np| {
+                contains_cjk_or_kana(&np.name)
+                    || contains_cjk_or_kana(&np.np_type)
+                    || contains_cjk_or_kana(&np.detail)
+                    || np.multipliers.iter().any(|m| contains_cjk_or_kana(&m.label))
+            })
+            || svt
+                .command_codes
+                .iter()
+                .any(|cc| contains_cjk_or_kana(&cc.name) || contains_cjk_or_kana(&cc.detail))
+            || svt.ce.as_ref().is_some_and(|ce| {
+                contains_cjk_or_kana(&ce.name)
+                    || contains_cjk_or_kana(&ce.effect)
+                    || contains_cjk_or_kana(&ce.mlb_effect)
+            })
+    })
+}
+
+fn sanitize_fgo_profile_in_place(profile: &mut FgoProfile) {
+    visit_profile_texts_mut(profile, |s, is_name| {
+        *s = if is_name { sanitize_fgo_name(s) } else { sanitize_fgo_text(s) };
+    });
+}
+
+fn sanitize_servant_dossier_in_place(dossier: &mut FgoServantDossier) {
+    visit_dossier_texts_mut(dossier, |s, is_name| {
+        *s = if is_name { sanitize_fgo_name(s) } else { sanitize_fgo_text(s) };
+    });
 }
 
 fn translate_fgo_profile_in_place(profile: &mut FgoProfile) {
@@ -4044,183 +3668,29 @@ fn translate_fgo_profile_in_place(profile: &mut FgoProfile) {
         return;
     }
     let mut texts: Vec<String> = Vec::new();
-    let push_if_cjk = |v: &mut Vec<String>, s: &str| {
+    visit_profile_texts_mut(profile, |s, _| {
         if contains_cjk_or_kana(s) {
-            v.push(s.to_string());
+            texts.push(s.clone());
         }
-    };
-
-    for e in &profile.active_events {
-        push_if_cjk(&mut texts, &e.name);
-    }
-    for e in &profile.active_campaigns {
-        push_if_cjk(&mut texts, &e.name);
-    }
-    for e in &profile.upcoming_events {
-        push_if_cjk(&mut texts, &e.name);
-    }
-    if let Some(ref w) = profile.weekly_missions {
-        for m in &w.missions {
-            push_if_cjk(&mut texts, &m.detail);
-        }
-    }
-    for g in &profile.campaign_missions {
-        push_if_cjk(&mut texts, &g.title);
-        for m in &g.missions {
-            push_if_cjk(&mut texts, &m.detail);
-        }
-    }
-    for deck in &profile.decks {
-        for svt in &deck.servants {
-            push_if_cjk(&mut texts, &svt.name);
-            for sk in &svt.skills {
-                push_if_cjk(&mut texts, &sk.name);
-                push_if_cjk(&mut texts, &sk.detail);
-                for row in &sk.multipliers {
-                    push_if_cjk(&mut texts, &row.label);
-                }
-            }
-            for ap in &svt.append_skills {
-                push_if_cjk(&mut texts, &ap.name);
-                push_if_cjk(&mut texts, &ap.detail);
-            }
-            if let Some(ref np) = svt.noble_phantasm {
-                push_if_cjk(&mut texts, &np.name);
-                push_if_cjk(&mut texts, &np.np_type);
-                push_if_cjk(&mut texts, &np.detail);
-                for row in &np.multipliers {
-                    push_if_cjk(&mut texts, &row.label);
-                }
-            }
-            for cc in &svt.command_codes {
-                push_if_cjk(&mut texts, &cc.name);
-                push_if_cjk(&mut texts, &cc.detail);
-            }
-            if let Some(ref ce) = svt.ce {
-                push_if_cjk(&mut texts, &ce.name);
-                push_if_cjk(&mut texts, &ce.effect);
-                push_if_cjk(&mut texts, &ce.mlb_effect);
-            }
-        }
-    }
-
+    });
     let map = translate_texts_to_english(&profile.account.region, &texts);
     if !map.is_empty() {
-        for e in &mut profile.active_events {
-            apply_tr(&mut e.name, &map);
-        }
-        for e in &mut profile.active_campaigns {
-            apply_tr(&mut e.name, &map);
-        }
-        for e in &mut profile.upcoming_events {
-            apply_tr(&mut e.name, &map);
-        }
-        if let Some(ref mut w) = profile.weekly_missions {
-            for m in &mut w.missions {
-                apply_tr(&mut m.detail, &map);
-            }
-        }
-        for g in &mut profile.campaign_missions {
-            apply_tr(&mut g.title, &map);
-            for m in &mut g.missions {
-                apply_tr(&mut m.detail, &map);
-            }
-        }
-        for deck in &mut profile.decks {
-            for svt in &mut deck.servants {
-                apply_tr(&mut svt.name, &map);
-                for sk in &mut svt.skills {
-                    apply_tr(&mut sk.name, &map);
-                    apply_tr(&mut sk.detail, &map);
-                    for row in &mut sk.multipliers {
-                        apply_tr(&mut row.label, &map);
-                    }
-                }
-                for ap in &mut svt.append_skills {
-                    apply_tr(&mut ap.name, &map);
-                    apply_tr(&mut ap.detail, &map);
-                }
-                if let Some(ref mut np) = svt.noble_phantasm {
-                    apply_tr(&mut np.name, &map);
-                    apply_tr(&mut np.np_type, &map);
-                    apply_tr(&mut np.detail, &map);
-                    for row in &mut np.multipliers {
-                        apply_tr(&mut row.label, &map);
-                    }
-                }
-                for cc in &mut svt.command_codes {
-                    apply_tr(&mut cc.name, &map);
-                    apply_tr(&mut cc.detail, &map);
-                }
-                if let Some(ref mut ce) = svt.ce {
-                    apply_tr(&mut ce.name, &map);
-                    apply_tr(&mut ce.effect, &map);
-                    apply_tr(&mut ce.mlb_effect, &map);
-                }
-            }
-        }
+        visit_profile_texts_mut(profile, |s, _| apply_tr(s, &map));
     }
     sanitize_fgo_profile_in_place(profile);
 }
 
 fn translate_servant_dossier_in_place(dossier: &mut FgoServantDossier, region: &str) {
     let mut texts: Vec<String> = Vec::new();
-    let push_if_cjk = |v: &mut Vec<String>, s: &str| {
+    visit_dossier_texts_mut(dossier, |s, _| {
         if contains_cjk_or_kana(s) {
-            v.push(s.to_string());
+            texts.push(s.clone());
         }
-    };
-    push_if_cjk(&mut texts, &dossier.name);
-    for sk in &dossier.skills {
-        push_if_cjk(&mut texts, &sk.name);
-        push_if_cjk(&mut texts, &sk.detail);
-        for row in &sk.multipliers {
-            push_if_cjk(&mut texts, &row.label);
-        }
-    }
-    for ap in &dossier.append_skills {
-        push_if_cjk(&mut texts, &ap.name);
-        push_if_cjk(&mut texts, &ap.detail);
-    }
-    for ps in &dossier.passive_skills {
-        push_if_cjk(&mut texts, &ps.name);
-        push_if_cjk(&mut texts, &ps.detail);
-    }
-    if let Some(ref np) = dossier.noble_phantasm {
-        push_if_cjk(&mut texts, &np.name);
-        push_if_cjk(&mut texts, &np.np_type);
-        push_if_cjk(&mut texts, &np.detail);
-        for row in &np.multipliers {
-            push_if_cjk(&mut texts, &row.label);
-        }
-    }
+    });
     if !texts.is_empty() {
         let map = translate_texts_to_english(region, &texts);
         if !map.is_empty() {
-            apply_tr(&mut dossier.name, &map);
-            for sk in &mut dossier.skills {
-                apply_tr(&mut sk.name, &map);
-                apply_tr(&mut sk.detail, &map);
-                for row in &mut sk.multipliers {
-                    apply_tr(&mut row.label, &map);
-                }
-            }
-            for ap in &mut dossier.append_skills {
-                apply_tr(&mut ap.name, &map);
-                apply_tr(&mut ap.detail, &map);
-            }
-            for ps in &mut dossier.passive_skills {
-                apply_tr(&mut ps.name, &map);
-                apply_tr(&mut ps.detail, &map);
-            }
-            if let Some(ref mut np) = dossier.noble_phantasm {
-                apply_tr(&mut np.name, &map);
-                apply_tr(&mut np.np_type, &map);
-                apply_tr(&mut np.detail, &map);
-                for row in &mut np.multipliers {
-                    apply_tr(&mut row.label, &map);
-                }
-            }
+            visit_dossier_texts_mut(dossier, |s, _| apply_tr(s, &map));
         }
     }
     sanitize_servant_dossier_in_place(dossier);
@@ -4842,11 +4312,7 @@ pub fn update_fgo_ap_sync(current_ap: i32, max_ap: Option<i32>) -> Result<FgoApS
     let ap_state = compute_ap_state(stored.saved_ap, stored.effective_max_ap(), now, now);
 
     // Keep cached profile in sync
-    if let Ok(mut guard) = PROFILE_MEM_CACHE.get_or_init(|| RwLock::new(None)).write() {
-        if let Some(mem) = guard.as_mut() {
-            mem.profile.ap = ap_state.clone();
-        }
-    }
+    PROFILE_MEM_CACHE.update_in_place(|mem| mem.profile.ap = ap_state.clone());
     if let Some((mut disk, needs_translation)) = load_profile_disk_cache() {
         disk.ap = ap_state.clone();
         write_profile_disk_cache_at(&profile_cache_path(), &disk, needs_translation);

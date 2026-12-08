@@ -1,3 +1,4 @@
+pub mod api_common;
 pub mod arknights_api;
 pub mod bot_config;
 pub mod browser_login;
@@ -7,6 +8,7 @@ pub mod discord_webhook;
 pub mod endfield_api;
 pub mod events;
 pub mod fgo_api;
+pub mod game_meta;
 pub mod game_updater;
 pub mod game_registry;
 pub mod game_tracker;

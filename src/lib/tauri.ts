@@ -1092,18 +1092,65 @@ export function isTauriEnv(): boolean {
 const BRIDGE_TOKEN_STORAGE_KEY = "halcyon_bridge_token";
 let bridgeTokenInitialized = false;
 let cachedBridgeToken: string | null = null;
+let bridgeAuthRequired = false;
+const bridgeAuthListeners = new Set<() => void>();
+const bridgePairedListeners = new Set<() => void>();
 
-function initBridgeTokenFromLocation(): void {
-  if (bridgeTokenInitialized) return;
-  bridgeTokenInitialized = true;
-  if (typeof window === "undefined" || isTauriEnv()) return;
+function setBridgeAuthRequired(required: boolean): void {
+  if (bridgeAuthRequired === required) return;
+  bridgeAuthRequired = required;
+  for (const fn of bridgeAuthListeners) {
+    fn();
+  }
+}
 
+export function getBridgeAuthRequired(): boolean {
+  return bridgeAuthRequired;
+}
+
+export function subscribeBridgeAuth(listener: () => void): () => void {
+  bridgeAuthListeners.add(listener);
+  return () => {
+    bridgeAuthListeners.delete(listener);
+  };
+}
+
+export function onBridgeTokenPaired(listener: () => void): () => void {
+  bridgePairedListeners.add(listener);
+  return () => {
+    bridgePairedListeners.delete(listener);
+  };
+}
+
+export function extractBridgeTokenFromInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const hashIdx = trimmed.indexOf("#");
+  if (hashIdx >= 0) {
+    const hashParams = new URLSearchParams(trimmed.slice(hashIdx + 1));
+    const t = hashParams.get("token")?.trim();
+    if (t) return t;
+  }
+  const queryIdx = trimmed.indexOf("?");
+  if (queryIdx >= 0) {
+    const queryPart =
+      hashIdx > queryIdx ? trimmed.slice(queryIdx + 1, hashIdx) : trimmed.slice(queryIdx + 1);
+    const queryParams = new URLSearchParams(queryPart);
+    const t = queryParams.get("token")?.trim();
+    if (t) return t;
+  }
+  return trimmed;
+}
+
+function captureBridgeTokenFromHash(): boolean {
+  if (typeof window === "undefined" || isTauriEnv()) return false;
   try {
     const rawHash = window.location.hash || "";
     if (rawHash.length > 1) {
       const params = new URLSearchParams(rawHash.slice(1));
       const hashToken = params.get("token")?.trim();
       if (hashToken) {
+        const prev = cachedBridgeToken;
         cachedBridgeToken = hashToken;
         try {
           window.localStorage.setItem(BRIDGE_TOKEN_STORAGE_KEY, hashToken);
@@ -1120,12 +1167,36 @@ function initBridgeTokenFromLocation(): void {
         } catch {
           // ignore history errors
         }
-        return;
+        setBridgeAuthRequired(false);
+        if (prev !== cachedBridgeToken && sharedEventSource) {
+          closeBridgeEventSource();
+          if (bridgeListeners.size > 0) {
+            ensureBridgeEventSource();
+          }
+        }
+        return true;
       }
     }
   } catch {
     // ignore hash parse errors
   }
+  return false;
+}
+
+function initBridgeTokenFromLocation(): void {
+  if (bridgeTokenInitialized) return;
+  bridgeTokenInitialized = true;
+  if (typeof window === "undefined" || isTauriEnv()) return;
+
+  window.addEventListener("hashchange", () => {
+    if (captureBridgeTokenFromHash()) {
+      for (const fn of bridgePairedListeners) {
+        fn();
+      }
+    }
+  });
+
+  if (captureBridgeTokenFromHash()) return;
 
   try {
     const stored = window.localStorage.getItem(BRIDGE_TOKEN_STORAGE_KEY)?.trim();
@@ -1153,7 +1224,7 @@ export function getBridgeToken(): string | null {
 export function setBridgeToken(token: string): void {
   if (typeof window === "undefined" || isTauriEnv()) return;
   bridgeTokenInitialized = true;
-  const trimmed = token.trim();
+  const trimmed = extractBridgeTokenFromInput(token);
   const prev = cachedBridgeToken;
   cachedBridgeToken = trimmed || null;
   try {
@@ -1165,10 +1236,18 @@ export function setBridgeToken(token: string): void {
   } catch {
     // ignore storage errors
   }
+  if (trimmed) {
+    setBridgeAuthRequired(false);
+  }
   if (prev !== cachedBridgeToken && sharedEventSource) {
     closeBridgeEventSource();
     if (bridgeListeners.size > 0) {
       ensureBridgeEventSource();
+    }
+  }
+  if (trimmed) {
+    for (const fn of bridgePairedListeners) {
+      fn();
     }
   }
 }
@@ -1233,8 +1312,12 @@ async function callBackend<T>(
     signal,
   });
   if (!resp.ok) {
+    if (resp.status === 401) {
+      setBridgeAuthRequired(true);
+    }
     throw new Error(`Halcyon bridge unavailable (HTTP ${resp.status})`);
   }
+  setBridgeAuthRequired(false);
   const envelope = (await resp.json()) as BridgeEnvelope<T>;
   if (!envelope.ok) {
     throw new Error(envelope.error || `Command '${cmd}' failed`);

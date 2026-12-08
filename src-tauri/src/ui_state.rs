@@ -14,8 +14,7 @@ use crate::web_bridge::BRIDGE_ADDR;
 pub const DEFAULT_DEBOUNCE_MS: u64 = 300;
 
 pub fn ui_state_path() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
-    PathBuf::from(base).join("Halcyon").join("ui_state.json")
+    crate::api_common::halcyon_data_dir().join("ui_state.json")
 }
 
 fn default_true() -> bool {

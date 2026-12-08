@@ -1,132 +1,19 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{OnceLock, RwLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+
+use crate::api_common::{
+    halcyon_data_file, hmac_sha1_hex, ji64 as json_i64, load_json_file, percent_encode_form,
+    save_json_pretty, unix_now_i64 as now_unix_secs, KeyedTimedCache,
+};
 
 const YOSTAR_MD5_SALT: &str = "886c085e4a8d30a703367b120dd8353948405ec2";
 const U8_HMAC_KEY: &[u8] = b"91240f70c09a08a6bc72af1a5c8d4670";
 const ARKNIGHTS_UA: &str =
     "Dalvik/2.1.0 (Linux; U; Android 11; KB2000 Build/RP1A.201005.001)";
-
-/* ===========================
-   PURE-RUST SHA-1 & HMAC-SHA1
-   (for Arknights u8 token sign)
-=========================== */
-
-fn sha1(data: &[u8]) -> [u8; 20] {
-    let mut h0: u32 = 0x67452301;
-    let mut h1: u32 = 0xEFCDAB89;
-    let mut h2: u32 = 0x98BADCFE;
-    let mut h3: u32 = 0x10325476;
-    let mut h4: u32 = 0xC3D2E1F0;
-
-    let bit_len = (data.len() as u64) * 8;
-    let mut msg = Vec::with_capacity(data.len() + 72);
-    msg.extend_from_slice(data);
-    msg.push(0x80);
-    while (msg.len() % 64) != 56 {
-        msg.push(0x00);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-
-    for chunk in msg.chunks_exact(64) {
-        let mut w = [0u32; 80];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                chunk[i * 4],
-                chunk[i * 4 + 1],
-                chunk[i * 4 + 2],
-                chunk[i * 4 + 3],
-            ]);
-        }
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
-
-        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
-        for (i, &wi) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
-                20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
-                _ => (b ^ c ^ d, 0xCA62C1D6u32),
-            };
-            let temp = a
-                .rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(e)
-                .wrapping_add(k)
-                .wrapping_add(wi);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = temp;
-        }
-
-        h0 = h0.wrapping_add(a);
-        h1 = h1.wrapping_add(b);
-        h2 = h2.wrapping_add(c);
-        h3 = h3.wrapping_add(d);
-        h4 = h4.wrapping_add(e);
-    }
-
-    let mut out = [0u8; 20];
-    for (i, word) in [h0, h1, h2, h3, h4].iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
-    }
-    out
-}
-
-fn hmac_sha1_hex(key: &[u8], msg: &[u8]) -> String {
-    let mut key_block = [0u8; 64];
-    if key.len() > 64 {
-        let digest = sha1(key);
-        key_block[..20].copy_from_slice(&digest);
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
-    }
-
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for i in 0..64 {
-        ipad[i] ^= key_block[i];
-        opad[i] ^= key_block[i];
-    }
-
-    let mut inner = Vec::with_capacity(64 + msg.len());
-    inner.extend_from_slice(&ipad);
-    inner.extend_from_slice(msg);
-    let inner_hash = sha1(&inner);
-
-    let mut outer = Vec::with_capacity(64 + 20);
-    outer.extend_from_slice(&opad);
-    outer.extend_from_slice(&inner_hash);
-    let final_hash = sha1(&outer);
-
-    let mut hex = String::with_capacity(40);
-    for b in final_hash {
-        hex.push_str(&format!("{b:02x}"));
-    }
-    hex
-}
-
-fn percent_encode_form(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for b in input.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            b' ' => out.push('+'),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
 
 fn generate_u8_sign(fields: &BTreeMap<&str, String>) -> String {
     let query = fields
@@ -216,17 +103,13 @@ struct StoredArknights {
 }
 
 fn config_path() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| r"C:\Automation".to_string());
-    PathBuf::from(base).join("Halcyon").join("arknights.json")
+    halcyon_data_file("arknights.json")
 }
 
 /// Load Arknights credentials with the token decrypted. A legacy plaintext token is
 /// re-saved sealed; a token this Windows user cannot decrypt is blanked (disconnected).
 fn load_stored() -> StoredArknights {
-    let Some(mut stored) = fs::read_to_string(config_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<StoredArknights>(&s).ok())
-    else {
+    let Some(mut stored) = load_json_file::<StoredArknights>(&config_path()) else {
         return StoredArknights::default();
     };
     match crate::security::unseal_secret(&mut stored.token) {
@@ -243,20 +126,10 @@ fn load_stored() -> StoredArknights {
 
 /// Persist Arknights credentials with the token sealed via DPAPI.
 fn save_stored(data: &StoredArknights) -> Result<(), String> {
-    let path = config_path();
     let mut sealed = data.clone();
     sealed.token = crate::security::seal_secret(&data.token)?;
-    let text = serde_json::to_string_pretty(&sealed)
-        .map_err(|e| format!("Failed to serialize Arknights config: {e}"))?;
-    crate::http_client::atomic_write(&path, text.as_bytes())
+    save_json_pretty(&config_path(), &sealed)
         .map_err(|e| format!("Failed to write Arknights config: {e}"))
-}
-
-fn now_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 fn normalize_server(server: Option<&str>) -> &'static str {
@@ -407,27 +280,18 @@ struct ServerDomains {
 }
 
 const SERVER_DOMAINS_TTL_SECS: u64 = 6 * 3600;
-static SERVER_DOMAINS_CACHE: OnceLock<RwLock<HashMap<String, (Instant, ServerDomains)>>> =
-    OnceLock::new();
-
-fn server_domains_cache() -> &'static RwLock<HashMap<String, (Instant, ServerDomains)>> {
-    SERVER_DOMAINS_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
-}
+static SERVER_DOMAINS_CACHE: KeyedTimedCache<String, ServerDomains> = KeyedTimedCache::new();
 
 fn invalidate_server_domains(server: &str) {
-    if let Ok(mut guard) = server_domains_cache().write() {
-        guard.remove(server);
-    }
+    SERVER_DOMAINS_CACHE.remove(&server.to_string());
 }
 
 fn load_server_domains(server: &str, force_refresh: bool) -> Result<(ServerDomains, bool), String> {
     if !force_refresh {
-        if let Ok(guard) = server_domains_cache().read() {
-            if let Some((at, domains)) = guard.get(server) {
-                if at.elapsed().as_secs() < SERVER_DOMAINS_TTL_SECS {
-                    return Ok((domains.clone(), true));
-                }
-            }
+        if let Some(domains) =
+            SERVER_DOMAINS_CACHE.get(&server.to_string(), Duration::from_secs(SERVER_DOMAINS_TTL_SECS))
+        {
+            return Ok((domains, true));
         }
     }
 
@@ -484,9 +348,7 @@ fn load_server_domains(server: &str, force_refresh: bool) -> Result<(ServerDomai
         client_version,
     };
 
-    if let Ok(mut guard) = server_domains_cache().write() {
-        guard.insert(server.to_string(), (Instant::now(), domains.clone()));
-    }
+    SERVER_DOMAINS_CACHE.insert(server.to_string(), domains.clone());
 
     Ok((domains, false))
 }
@@ -512,17 +374,6 @@ fn project_ap(base_ap: i64, max_ap: i64, last_add: i64, now: i64) -> (i64, i64) 
     let into_current_point = elapsed % 360;
     let recovery_sec = (remaining_points * 360 - into_current_point).max(0);
     (current, recovery_sec)
-}
-
-fn json_i64(val: Option<&Value>) -> i64 {
-    match val {
-        Some(Value::Number(n)) => n
-            .as_i64()
-            .or_else(|| n.as_f64().map(|f| f as i64))
-            .unwrap_or(0),
-        Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
-        _ => 0,
-    }
 }
 
 fn sync_live_account(

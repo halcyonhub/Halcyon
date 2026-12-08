@@ -137,29 +137,8 @@ export const AUTOMATED_GAME_LIST: GameMeta[] = GAME_LIST.filter(
   (g) => !g.launcherOnly
 );
 
-export type ComingSoonGameId = never;
-
-export interface ComingSoonGameMeta {
-  id: ComingSoonGameId;
-  name: string;
-  shortName: string;
-  botName: string;
-  framework: string;
-  repoUrl?: string;
-  launcherOnly?: boolean;
-  accent: string;
-  tagline: string;
-  description: string;
-  features: string[];
-  platforms: string;
-}
-
-export const COMING_SOON_GAMES = {} as Record<ComingSoonGameId, ComingSoonGameMeta>;
-
-export const COMING_SOON_LIST: ComingSoonGameMeta[] = [];
-
 // Signature miniature ASCII/symbol texture shown softly inside the active sidebar pill
-export const SIDEBAR_GAME_ASCII: Record<GameId | ComingSoonGameId, string> = {
+export const SIDEBAR_GAME_ASCII: Record<GameId, string> = {
   GenshinImpact: "· ✦ · ✧ ✿ · ✦ ·",
   StarRail: "⋆ · ═◈═ · ⋆ · ✧",
   ZenlessZoneZero: "░▒▓ 01 ▓▒░ ▸ ░",
@@ -329,4 +308,206 @@ export function getCaptureDateKey(date: Date): string {
   const mo = (date.getMonth() + 1).toString().padStart(2, "0");
   const d = date.getDate().toString().padStart(2, "0");
   return `${y}-${mo}-${d}`;
+}
+
+export interface WuwaWaveplateSource {
+  waveplates: number;
+  max_waveplates: number;
+  waveplates_recover_ts: number;
+  fetched_at: string;
+}
+
+export interface LiveEnergyState {
+  cur: number;
+  max: number;
+  recoverySec: number;
+}
+
+export function computeWuwaWaveplatesLive(
+  profile: WuwaWaveplateSource,
+  nowMs = Date.now()
+): LiveEnergyState {
+  const max = profile.max_waveplates > 0 ? profile.max_waveplates : 240;
+  if (profile.waveplates >= max) {
+    return { cur: max, max, recoverySec: 0 };
+  }
+  const ts = profile.waveplates_recover_ts;
+  let recoverySec = 0;
+  if (ts > 1_000_000_000_000) {
+    recoverySec = Math.max(0, Math.floor((ts - nowMs) / 1000));
+  } else if (ts > 1_000_000_000) {
+    recoverySec = Math.max(0, ts - Math.floor(nowMs / 1000));
+  } else {
+    const fetchedMs = Date.parse(profile.fetched_at);
+    const elapsed = Number.isNaN(fetchedMs)
+      ? 0
+      : Math.max(0, Math.floor((nowMs - fetchedMs) / 1000));
+    recoverySec =
+      ts > 0
+        ? Math.max(0, ts - elapsed)
+        : Math.max(0, (max - profile.waveplates) * 360 - elapsed);
+  }
+  const cur =
+    recoverySec <= 0
+      ? max
+      : Math.max(
+          profile.waveplates,
+          Math.min(max, max - Math.ceil(recoverySec / 360))
+        );
+  return { cur, max, recoverySec };
+}
+
+export function formatRecoveryEta(sec: number): string {
+  if (sec <= 0) return "Full";
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (h > 0) return `${h}h ${m}m to full`;
+  return m > 0 ? `${m}m to full` : "<1m to full";
+}
+
+export interface LiveGameStaminaSources {
+  hoyolabNotes?: {
+    genshin?: {
+      current_resin: number;
+      max_resin: number;
+      resin_recovery_time: number;
+    } | null;
+    star_rail?: {
+      current_stamina: number;
+      max_stamina: number;
+      stamina_recover_time: number;
+    } | null;
+    zzz?: {
+      energy_current: number;
+      energy_max: number;
+      energy_restore_sec: number;
+    } | null;
+  } | null;
+  endfieldNotes?: {
+    note?: {
+      current_sanity: number;
+      max_sanity: number;
+      sanity_recovery_sec: number;
+    } | null;
+  } | null;
+  arknightsNotes?: {
+    note?: {
+      current_ap: number;
+      max_ap: number;
+      ap_recovery_sec: number;
+    } | null;
+  } | null;
+  wuwaProfile?: (WuwaWaveplateSource & { connected: boolean }) | null;
+}
+
+export interface LiveGameStaminaSnapshot extends LiveEnergyState {
+  id: GameId;
+  order: number;
+  resourceName: string;
+}
+
+export function collectLiveGameStamina(
+  sources: LiveGameStaminaSources,
+  options?: {
+    enabledSet?: ReadonlySet<GameId> | null;
+    elapsedSec?: number;
+    nowMs?: number;
+  }
+): LiveGameStaminaSnapshot[] {
+  const enabledSet = options?.enabledSet ?? null;
+  const elapsedSec = options?.elapsedSec ?? 0;
+  const nowMs = options?.nowMs ?? Date.now();
+  const list: LiveGameStaminaSnapshot[] = [];
+
+  if (
+    sources.hoyolabNotes?.genshin &&
+    (!enabledSet || enabledSet.has("GenshinImpact"))
+  ) {
+    const g = sources.hoyolabNotes.genshin;
+    list.push({
+      id: "GenshinImpact",
+      order: 0,
+      resourceName: "Original Resin",
+      cur: g.current_resin,
+      max: g.max_resin,
+      recoverySec: Math.max(0, g.resin_recovery_time - elapsedSec),
+    });
+  }
+
+  if (
+    sources.hoyolabNotes?.star_rail &&
+    (!enabledSet || enabledSet.has("StarRail"))
+  ) {
+    const h = sources.hoyolabNotes.star_rail;
+    list.push({
+      id: "StarRail",
+      order: 1,
+      resourceName: "Trailblaze Power",
+      cur: h.current_stamina,
+      max: h.max_stamina,
+      recoverySec: Math.max(0, h.stamina_recover_time - elapsedSec),
+    });
+  }
+
+  if (
+    sources.hoyolabNotes?.zzz &&
+    (!enabledSet || enabledSet.has("ZenlessZoneZero"))
+  ) {
+    const z = sources.hoyolabNotes.zzz;
+    list.push({
+      id: "ZenlessZoneZero",
+      order: 2,
+      resourceName: "Battery Charge",
+      cur: z.energy_current,
+      max: z.energy_max,
+      recoverySec: Math.max(0, z.energy_restore_sec - elapsedSec),
+    });
+  }
+
+  if (
+    sources.endfieldNotes?.note &&
+    (!enabledSet || enabledSet.has("Endfield"))
+  ) {
+    const e = sources.endfieldNotes.note;
+    list.push({
+      id: "Endfield",
+      order: 3,
+      resourceName: "Sanity",
+      cur: e.current_sanity,
+      max: e.max_sanity,
+      recoverySec: Math.max(0, e.sanity_recovery_sec - elapsedSec),
+    });
+  }
+
+  if (
+    sources.arknightsNotes?.note &&
+    (!enabledSet || enabledSet.has("Arknights"))
+  ) {
+    const a = sources.arknightsNotes.note;
+    list.push({
+      id: "Arknights",
+      order: 4,
+      resourceName: "Sanity",
+      cur: a.current_ap,
+      max: a.max_ap,
+      recoverySec: Math.max(0, a.ap_recovery_sec - elapsedSec),
+    });
+  }
+
+  if (
+    sources.wuwaProfile?.connected &&
+    (!enabledSet || enabledSet.has("WutheringWaves"))
+  ) {
+    const live = computeWuwaWaveplatesLive(sources.wuwaProfile, nowMs);
+    list.push({
+      id: "WutheringWaves",
+      order: 5,
+      resourceName: "Waveplates",
+      cur: live.cur,
+      max: live.max,
+      recoverySec: live.recoverySec,
+    });
+  }
+
+  return list;
 }

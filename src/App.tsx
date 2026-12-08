@@ -1,4 +1,4 @@
-import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
   LayoutGrid,
@@ -20,6 +20,7 @@ import {
 import { Toaster, toast } from "sonner";
 import { Titlebar } from "./components/Titlebar";
 import { HalcyonLogo } from "./components/HalcyonLogo";
+import { SecretField } from "./components/SecretField";
 import { GameEnergyIcon } from "./components/GameEnergyIcon";
 import {
   WIDGET_CATALOG,
@@ -123,7 +124,6 @@ const loadInstallerViews = () => import("./components/InstallerViews");
 const loadRoutinesView = () => import("./components/RoutinesView");
 const preloadSettingsView = () => import("./components/SettingsView");
 const loadSystemViews = () => import("./components/SystemViews");
-const loadComingSoonView = () => import("./components/ComingSoonView");
 const loadCommandPalette = () => import("./components/CommandPalette");
 const loadLogViewerModal = () => import("./components/LogViewerModal");
 const loadImageLightbox = () => import("./components/ImageLightbox");
@@ -171,11 +171,6 @@ const HistoryView = lazy(() =>
 );
 const UpdatesView = lazy(() =>
   loadSystemViews().then((m) => ({ default: m.UpdatesView }))
-);
-const ComingSoonView = lazy(() =>
-  loadComingSoonView().then((m) => ({
-    default: m.ComingSoonView,
-  }))
 );
 const CommandPalette = lazy(() =>
   loadCommandPalette().then((m) => ({
@@ -423,6 +418,115 @@ const AppLightboxHost = memo(function AppLightboxHost() {
         onClose={handleClose}
       />
     </Suspense>
+  );
+});
+
+const AppBridgePairingHost = memo(function AppBridgePairingHost() {
+  const authRequired = useSyncExternalStore(
+    subscribeBridgeAuth,
+    getBridgeAuthRequired,
+    () => false
+  );
+  const [tokenInput, setTokenInput] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (isTauriEnv() || !authRequired) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const extracted = extractBridgeTokenFromInput(tokenInput);
+    if (!extracted) {
+      setError("Paste your bridge token or Tailscale pairing link.");
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    setBridgeToken(extracted);
+    try {
+      await bootstrapAppState();
+      setTokenInput("");
+    } catch {
+      setError("That token was rejected by the Halcyon bridge (HTTP 401). Copy a fresh pairing link from Settings → Remote access on your PC.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="bridge-pair-title"
+      className="fixed inset-0 z-[85] flex items-center justify-center bg-[var(--bg-canvas)]/90 px-4 backdrop-blur-md"
+    >
+      <form
+        onSubmit={(e) => {
+          void handleSubmit(e);
+        }}
+        className="w-full max-w-[440px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-6 shadow-2xl"
+      >
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+            <HalcyonLogo size={24} />
+          </div>
+          <div className="min-w-0">
+            <h2
+              id="bridge-pair-title"
+              className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]"
+            >
+              Pair this browser with Halcyon
+            </h2>
+            <p className="text-[12px] text-[var(--text-muted)]">
+              Enter your local bridge token to unlock your accounts and controls.
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-5 space-y-2">
+          <label className="block text-[11.5px] font-medium text-[var(--text-secondary)]">
+            Bridge token or pairing link
+          </label>
+          <SecretField
+            value={tokenInput}
+            onChange={(val) => {
+              setTokenInput(val);
+              if (error) setError(null);
+            }}
+            placeholder="Paste token or https://…/#token=…"
+            kind="token"
+            ariaLabel="Halcyon bridge token or pairing link"
+          />
+          <p className="text-[11px] leading-relaxed text-[var(--text-subtle)]">
+            On your PC, open <span className="text-[var(--text-secondary)]">Settings → Remote access</span> and click{" "}
+            <span className="text-[var(--text-secondary)]">Copy pairing link</span>, or read{" "}
+            <code className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[10.5px] text-[var(--text-secondary)]">
+              %APPDATA%\Halcyon\bridge_token
+            </code>
+            .
+          </p>
+        </div>
+
+        {error && (
+          <p className="mt-3 rounded-lg border border-[var(--status-error)]/30 bg-[var(--status-error)]/10 px-3 py-2 text-[11.5px] text-[var(--status-error)]">
+            {error}
+          </p>
+        )}
+
+        <div className="mt-5 flex justify-end">
+          <button
+            type="submit"
+            disabled={submitting || !tokenInput.trim()}
+            className={cn(
+              "inline-flex items-center justify-center rounded-lg px-4 py-2 text-[12.5px] font-medium transition-colors",
+              "bg-[var(--accent-primary)] text-[var(--bg-canvas)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+            )}
+          >
+            {submitting ? "Connecting…" : "Pair browser"}
+          </button>
+        </div>
+      </form>
+    </div>
   );
 });
 
@@ -814,6 +918,7 @@ import {
   disconnectMorimens,
   disconnectNikke,
   disconnectWuwa,
+  extractBridgeTokenFromInput,
   fetchArknightsNotes,
   fetchEndfieldNotes,
   fetchFgoProfile,
@@ -825,6 +930,7 @@ import {
   getActiveRoutine,
   getArknightsStatus,
   getAutostartStatus,
+  getBridgeAuthRequired,
   getEndfieldStatus,
   getFgoStatus,
   getGameRuntimeStatus,
@@ -847,6 +953,7 @@ import {
   launchGame,
   listRoutines,
   listScreenshots,
+  onBridgeTokenPaired,
   onGameRuntime,
   onPowerCountdown,
   onRoutineNodeState,
@@ -872,6 +979,7 @@ import {
   sendStaminaAlert,
   sendStaminaDigest,
   setAutostart,
+  setBridgeToken,
   setDiscordRpc,
   setEndfieldAccount,
   setHoyolabAccount,
@@ -879,6 +987,7 @@ import {
   quitApp,
   setProcessLowPriority,
   setWindowSizePreset,
+  subscribeBridgeAuth,
   stopDailies,
   stopGame,
   stopRoutine,
@@ -916,12 +1025,10 @@ import {
   type WuwaStatus,
 } from "./lib/tauri";
 import {
-  COMING_SOON_GAMES,
-  COMING_SOON_LIST,
   GAMES,
   GAME_LIST,
   cn,
-  type ComingSoonGameId,
+  computeWuwaWaveplatesLive,
   type GameId,
 } from "./lib/utils";
 
@@ -1189,10 +1296,6 @@ function isSameLocalDay(iso?: string | null): boolean {
   );
 }
 
-function isComingSoonPage(p: CommandPage): p is ComingSoonGameId {
-  return p in COMING_SOON_GAMES;
-}
-
 function runtimeMapsEqual(
   a: Record<string, GameRuntimeEntry>,
   b: Record<string, GameRuntimeEntry>
@@ -1340,8 +1443,6 @@ const AppSidebar = memo(function AppSidebar({
     clearHoverTimers();
     if (target.kind === "active") {
       prefetchChunk(preloadGameDetailView);
-    } else if (target.kind === "comingSoon") {
-      prefetchChunk(loadComingSoonView);
     }
     if (!showSidebarHoverCards) {
       return;
@@ -1380,12 +1481,10 @@ const AppSidebar = memo(function AppSidebar({
         page === "routines" ||
         page === "history";
       const isGamePage = page in GAMES;
-      const isSoonPage = isComingSoonPage(page);
       const isFooterPage = page === "updates" || page === "settings";
       const groupCollapsed =
         (isHubPage && sidebarOpen && Boolean(collapsedGroups.hub)) ||
-        (isGamePage && sidebarOpen && Boolean(collapsedGroups.games)) ||
-        (isSoonPage && (!sidebarOpen || Boolean(collapsedGroups.comingSoon)));
+        (isGamePage && sidebarOpen && Boolean(collapsedGroups.games));
 
       if (!rail || !btn || groupCollapsed) {
         setSidebarPill((p) => (p.visible ? { ...p, visible: false } : p));
@@ -1847,85 +1946,6 @@ const AppSidebar = memo(function AppSidebar({
                   </div>
                 </div>
               </div>
-
-              {/* Coming soon — smoothly folds away in collapsed icon rail */}
-              {COMING_SOON_LIST.length > 0 && (
-                <div className="collapsible-grid relative z-10" data-open={sidebarOpen}>
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => onToggleGroup("comingSoon")}
-                      tabIndex={sidebarOpen ? 0 : -1}
-                      className="group flex w-[208px] items-center justify-between px-2 pb-1 text-[11px] font-medium text-[var(--text-subtle)] hover:text-[var(--text-secondary)]"
-                    >
-                      <span>Coming soon</span>
-                      <ChevronDown
-                        className={cn(
-                          "h-3 w-3 transition-transform duration-200 ease-[var(--ease-out)]",
-                          collapsedGroups.comingSoon ? "-rotate-90" : ""
-                        )}
-                      />
-                    </button>
-                    <div
-                      className="collapsible-grid"
-                      data-open={!collapsedGroups.comingSoon}
-                    >
-                      <div className="space-y-0.5">
-                        {COMING_SOON_LIST.map((game) => {
-                          const active = page === game.id;
-                          return (
-                            <button
-                              key={game.id}
-                              ref={(el) => {
-                                sidebarItemRefs.current[game.id] = el;
-                              }}
-                              type="button"
-                              tabIndex={sidebarOpen ? 0 : -1}
-                              onClick={() => {
-                                clearHoverTimers();
-                                setHoveredGame(null);
-                                onSelectPage(game.id);
-                              }}
-                              onMouseEnter={(e) =>
-                                handleSidebarGameEnter(
-                                  { kind: "comingSoon", id: game.id },
-                                  e.currentTarget
-                                )
-                              }
-                              onMouseLeave={handleSidebarGameLeave}
-                              className={cn(
-                                "btn-press relative overflow-hidden flex h-8 w-[208px] items-center rounded-lg pr-2.5 text-[12.5px]",
-                                active
-                                  ? "text-[var(--text-primary)] font-medium"
-                                  : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
-                              )}
-                            >
-                              {active && showSidebarMotifArt && (
-                                <SidebarPillDither
-                                  gameId={game.id}
-                                  accent={game.accent}
-                                  className="pointer-events-none absolute inset-0 h-full w-full"
-                                />
-                              )}
-                              <span className="relative z-10 inline-flex h-8 w-8 shrink-0 items-center justify-center">
-                                <span
-                                  className="h-1.5 w-1.5 rounded-full opacity-80"
-                                  style={{
-                                    backgroundColor: active
-                                      ? game.accent
-                                      : "var(--border-strong)",
-                                  }}
-                                />
-                              </span>
-                              <span className="relative z-10 truncate">{game.name}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
             </nav>
           </div>
 
@@ -2087,6 +2107,91 @@ const AppSidebar = memo(function AppSidebar({
     </>
   );
 });
+
+interface GameAccountSyncMeta {
+  connected?: boolean;
+  error?: string | null;
+}
+
+interface UseGameAccountSyncOptions<TArgs extends unknown[], TData> {
+  fetcher: (...args: TArgs) => Promise<TData>;
+  apply: (data: TData) => void;
+  getMeta: (data: TData) => GameAccountSyncMeta;
+  isSilent: (...args: TArgs) => boolean;
+  toasts: {
+    errorTitle: string;
+    successTitle: string;
+    successDescription: string;
+    catchTitle: string;
+    catchFallback: string;
+  };
+}
+
+function useGameAccountSync<TArgs extends unknown[], TData>(
+  options: UseGameAccountSyncOptions<TArgs, TData>
+) {
+  const [syncing, setSyncing] = useState(false);
+  const mountedRef = useRef(true);
+  const reqIdRef = useRef(0);
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reqIdRef.current += 1;
+    };
+  }, []);
+
+  const invalidate = useCallback(() => {
+    reqIdRef.current += 1;
+    setSyncing(false);
+  }, []);
+
+  const sync = useCallback(async (...args: TArgs) => {
+    const reqId = ++reqIdRef.current;
+    setSyncing(true);
+    const { fetcher, apply, getMeta, isSilent, toasts } = optionsRef.current;
+    const silent = isSilent(...args);
+    try {
+      const data = await fetcher(...args);
+      if (!mountedRef.current || reqId !== reqIdRef.current) return;
+      apply(data);
+      const meta = getMeta(data);
+      if (meta.error && !silent) {
+        halcyonToast.error(toasts.errorTitle, {
+          category: "Profiles",
+          description: meta.error,
+        });
+      } else if (!silent && meta.connected) {
+        halcyonToast.success(toasts.successTitle, {
+          category: "Profiles",
+          description: toasts.successDescription,
+        });
+      }
+    } catch (err) {
+      if (!mountedRef.current || reqId !== reqIdRef.current) return;
+      if (!silent) {
+        halcyonToast.error(toasts.catchTitle, {
+          category: "Profiles",
+          description:
+            err instanceof Error
+              ? err.message
+              : typeof err === "string"
+              ? err
+              : toasts.catchFallback,
+        });
+      }
+    } finally {
+      if (mountedRef.current && reqId === reqIdRef.current) {
+        setSyncing(false);
+      }
+    }
+  }, []);
+
+  return { syncing, sync, invalidate };
+}
 
 export default function App() {
   const [onboarded, setOnboarded] = useState<boolean>(
@@ -2429,63 +2534,28 @@ export default function App() {
   const [endgameSyncing, setEndgameSyncing] = useState(false);
   const [hoyolabCheckin, setHoyolabCheckin] = useState<HoyolabCheckinStatus | null>(null);
   const [claimingCheckinGame, setClaimingCheckinGame] = useState<string | null>(null);
-  const [hoyolabSyncing, setHoyolabSyncing] = useState(false);
   const [halcyonUpdate, setHalcyonUpdate] = useState<HalcyonUpdateInfo | null>(null);
   const [pitySummary, setPitySummary] = useState<GamePitySummary[]>([]);
   const [syncingPityGame, setSyncingPityGame] = useState<string | null>(null);
   const [endfieldStatus, setEndfieldStatus] = useState<EndfieldStatus | null>(null);
   const [endfieldNotes, setEndfieldNotes] = useState<EndfieldNotesResponse | null>(null);
-  const [endfieldSyncing, setEndfieldSyncing] = useState(false);
   const [nikkeStatus, setNikkeStatus] = useState<NikkeStatus | null>(null);
   const [nikkeNotes, setNikkeNotes] = useState<NikkeNotesResponse | null>(null);
-  const [nikkeSyncing, setNikkeSyncing] = useState(false);
   const [morimensStatus, setMorimensStatus] = useState<MorimensStatus | null>(null);
   const [morimensProfile, setMorimensProfile] = useState<MorimensNotesResponse | null>(null);
-  const [morimensSyncing, setMorimensSyncing] = useState(false);
   const [wuwaStatus, setWuwaStatus] = useState<WuwaStatus | null>(null);
   const [wuwaProfile, setWuwaProfile] = useState<WuwaProfile | null>(null);
-  const [wuwaSyncing, setWuwaSyncing] = useState(false);
-  const wuwaMountedRef = useRef(true);
-  const wuwaSyncReqIdRef = useRef(0);
-  useEffect(() => {
-    wuwaMountedRef.current = true;
-    return () => {
-      wuwaMountedRef.current = false;
-      wuwaSyncReqIdRef.current += 1;
-    };
-  }, []);
   const [fgoStatus, setFgoStatus] = useState<FgoStatus | null>(null);
   const [fgoProfile, setFgoProfile] = useState<FgoNotesResponse | null>(null);
-  const [fgoSyncing, setFgoSyncing] = useState(false);
-  const fgoMountedRef = useRef(true);
-  const fgoSyncReqIdRef = useRef(0);
-  useEffect(() => {
-    fgoMountedRef.current = true;
-    return () => {
-      fgoMountedRef.current = false;
-      fgoSyncReqIdRef.current += 1;
-    };
-  }, []);
   const [launchingGame, setLaunchingGame] = useState<GameId | null>(null);
   const [stoppingGame, setStoppingGame] = useState<GameId | null>(null);
   const [arknightsStatus, setArknightsStatus] = useState<ArknightsStatus | null>(null);
   const [arknightsNotes, setArknightsNotes] = useState<ArknightsNotesResponse | null>(null);
-  const [arknightsSyncing, setArknightsSyncing] = useState(false);
   const profileSyncMountedRef = useRef(true);
-  const hoyolabSyncReqIdRef = useRef(0);
-  const endfieldSyncReqIdRef = useRef(0);
-  const nikkeSyncReqIdRef = useRef(0);
-  const morimensSyncReqIdRef = useRef(0);
-  const arknightsSyncReqIdRef = useRef(0);
   useEffect(() => {
     profileSyncMountedRef.current = true;
     return () => {
       profileSyncMountedRef.current = false;
-      hoyolabSyncReqIdRef.current += 1;
-      endfieldSyncReqIdRef.current += 1;
-      nikkeSyncReqIdRef.current += 1;
-      morimensSyncReqIdRef.current += 1;
-      arknightsSyncReqIdRef.current += 1;
     };
   }, []);
   const uiStateHydratedRef = useRef(false);
@@ -3031,170 +3101,103 @@ export default function App() {
     }
   }, []);
 
-  const refreshHoyolabNotes = useCallback(async (silent = true) => {
-    const reqId = ++hoyolabSyncReqIdRef.current;
-    setHoyolabSyncing(true);
-    try {
-      const [res, ci, eg] = await Promise.all([
+  const {
+    syncing: hoyolabSyncing,
+    sync: refreshHoyolabNotes,
+    invalidate: invalidateHoyolabSync,
+  } = useGameAccountSync<[silent?: boolean], [HoyolabNotesResponse, HoyolabCheckinStatus | null, EndgameSummaryResponse | null]>({
+    fetcher: (silent = true) =>
+      Promise.all([
         fetchHoyolabNotes(!silent),
         getHoyolabCheckinStatus().catch(() => null),
         fetchHoyolabEndgame(!silent).catch(() => null),
-      ]);
-      if (!profileSyncMountedRef.current || reqId !== hoyolabSyncReqIdRef.current) return;
+      ]),
+    apply: ([res, ci, eg]) => {
       setHoyolabNotes(res);
       if (ci) setHoyolabCheckin(ci);
       if (eg) setEndgameSummary(eg);
-      if (res.error && !silent) {
-        halcyonToast.error("HoYoLAB sync failed", {
-          category: "Profiles",
-          description: res.error,
-        });
-      } else if (!silent && res.connected) {
-        halcyonToast.success("Synced HoYoLAB Real-Time Notes", {
-          category: "Profiles",
-          description: "Refreshed stamina, commissions, and endgame timers.",
-        });
-      }
-    } catch (err) {
-      if (!profileSyncMountedRef.current || reqId !== hoyolabSyncReqIdRef.current) return;
-      if (!silent) {
-        halcyonToast.error("Could not sync HoYoLAB notes", {
-          category: "Profiles",
-          description:
-            typeof err === "string"
-              ? err
-              : "Check your HoYoLAB connection and try again.",
-        });
-      }
-    } finally {
-      if (profileSyncMountedRef.current && reqId === hoyolabSyncReqIdRef.current) {
-        setHoyolabSyncing(false);
-      }
-    }
-  }, []);
+    },
+    getMeta: ([res]) => res,
+    isSilent: (silent = true) => silent,
+    toasts: {
+      errorTitle: "HoYoLAB sync failed",
+      successTitle: "Synced HoYoLAB Real-Time Notes",
+      successDescription: "Refreshed stamina, commissions, and endgame timers.",
+      catchTitle: "Could not sync HoYoLAB notes",
+      catchFallback: "Check your HoYoLAB connection and try again.",
+    },
+  });
 
-  const refreshEndfieldNotes = useCallback(async (silent = true) => {
-    const reqId = ++endfieldSyncReqIdRef.current;
-    setEndfieldSyncing(true);
-    try {
-      const res = await fetchEndfieldNotes();
-      if (!profileSyncMountedRef.current || reqId !== endfieldSyncReqIdRef.current) return;
-      setEndfieldNotes(res);
-      if (res.error && !silent) {
-        halcyonToast.error("Endfield sync failed", {
-          category: "Profiles",
-          description: res.error,
-        });
-      } else if (!silent && res.connected) {
-        halcyonToast.success("Synced SKPort Endfield Notes", {
-          category: "Profiles",
-          description: "Updated sanity, daily attendance, and base status.",
-        });
-      }
-    } catch (err) {
-      if (!profileSyncMountedRef.current || reqId !== endfieldSyncReqIdRef.current) return;
-      if (!silent) {
-        halcyonToast.error("Could not sync Endfield notes", {
-          category: "Profiles",
-          description:
-            typeof err === "string"
-              ? err
-              : "Check your SKPort token and try again.",
-        });
-      }
-    } finally {
-      if (profileSyncMountedRef.current && reqId === endfieldSyncReqIdRef.current) {
-        setEndfieldSyncing(false);
-      }
-    }
-  }, []);
+  const {
+    syncing: endfieldSyncing,
+    sync: refreshEndfieldNotes,
+    invalidate: invalidateEndfieldSync,
+  } = useGameAccountSync<[silent?: boolean], EndfieldNotesResponse>({
+    fetcher: () => fetchEndfieldNotes(),
+    apply: setEndfieldNotes,
+    getMeta: (res) => res,
+    isSilent: (silent = true) => silent,
+    toasts: {
+      errorTitle: "Endfield sync failed",
+      successTitle: "Synced SKPort Endfield Notes",
+      successDescription: "Updated sanity, daily attendance, and base status.",
+      catchTitle: "Could not sync Endfield notes",
+      catchFallback: "Check your SKPort token and try again.",
+    },
+  });
 
-  const refreshNikkeNotes = useCallback(async (silent = true) => {
-    const reqId = ++nikkeSyncReqIdRef.current;
-    setNikkeSyncing(true);
-    try {
-      const res = await fetchNikkeNotes();
-      if (!profileSyncMountedRef.current || reqId !== nikkeSyncReqIdRef.current) return;
-      setNikkeNotes(res);
-      if (res.error && !silent) {
-        halcyonToast.error("BlaBlaLink sync failed", {
-          category: "Profiles",
-          description: res.error,
-        });
-      } else if (!silent && res.connected) {
-        halcyonToast.success("Synced BlaBlaLink NIKKE profile", {
-          category: "Profiles",
-          description: "Updated outpost defense and commander stats.",
-        });
-      }
-    } catch (err) {
-      if (!profileSyncMountedRef.current || reqId !== nikkeSyncReqIdRef.current) return;
-      if (!silent) {
-        halcyonToast.error("Could not sync BlaBlaLink notes", {
-          category: "Profiles",
-          description:
-            typeof err === "string"
-              ? err
-              : "Check your BlaBlaLink session and try again.",
-        });
-      }
-    } finally {
-      if (profileSyncMountedRef.current && reqId === nikkeSyncReqIdRef.current) {
-        setNikkeSyncing(false);
-      }
-    }
-  }, []);
+  const {
+    syncing: nikkeSyncing,
+    sync: refreshNikkeNotes,
+    invalidate: invalidateNikkeSync,
+  } = useGameAccountSync<[silent?: boolean], NikkeNotesResponse>({
+    fetcher: () => fetchNikkeNotes(),
+    apply: setNikkeNotes,
+    getMeta: (res) => res,
+    isSilent: (silent = true) => silent,
+    toasts: {
+      errorTitle: "BlaBlaLink sync failed",
+      successTitle: "Synced BlaBlaLink NIKKE profile",
+      successDescription: "Updated outpost defense and commander stats.",
+      catchTitle: "Could not sync BlaBlaLink notes",
+      catchFallback: "Check your BlaBlaLink session and try again.",
+    },
+  });
 
-  const refreshMorimensProfile = useCallback(async (silent = true) => {
-    const reqId = ++morimensSyncReqIdRef.current;
-    setMorimensSyncing(true);
-    try {
-      const [res, latestStatus] = await Promise.all([
+  const {
+    syncing: morimensSyncing,
+    sync: refreshMorimensProfile,
+    invalidate: invalidateMorimensSync,
+  } = useGameAccountSync<[silent?: boolean], [MorimensNotesResponse, MorimensStatus | null]>({
+    fetcher: (silent = true) =>
+      Promise.all([
         fetchMorimensProfile(!silent),
         getMorimensStatus().catch(() => null),
-      ]);
-      if (!profileSyncMountedRef.current || reqId !== morimensSyncReqIdRef.current) return;
+      ]),
+    apply: ([res, latestStatus]) => {
       setMorimensProfile(res);
       if (latestStatus) {
         setMorimensStatus(latestStatus);
       }
-      if (res.error && !silent) {
-        halcyonToast.error("Morimens sync failed", {
-          category: "Profiles",
-          description: res.error,
-        });
-      } else if (!silent && res.connected) {
-        halcyonToast.success("Synced Morimens profile", {
-          category: "Profiles",
-          description: "Fetched latest Keeper stats via Eremora.",
-        });
-      }
-    } catch (err) {
-      if (!profileSyncMountedRef.current || reqId !== morimensSyncReqIdRef.current) return;
-      if (!silent) {
-        halcyonToast.error("Could not sync Morimens profile", {
-          category: "Profiles",
-          description:
-            err instanceof Error
-              ? err.message
-              : typeof err === "string"
-              ? err
-              : "Check your Morimens UID and try again.",
-        });
-      }
-    } finally {
-      if (profileSyncMountedRef.current && reqId === morimensSyncReqIdRef.current) {
-        setMorimensSyncing(false);
-      }
-    }
-  }, []);
+    },
+    getMeta: ([res]) => res,
+    isSilent: (silent = true) => silent,
+    toasts: {
+      errorTitle: "Morimens sync failed",
+      successTitle: "Synced Morimens profile",
+      successDescription: "Fetched latest Keeper stats via Eremora.",
+      catchTitle: "Could not sync Morimens profile",
+      catchFallback: "Check your Morimens UID and try again.",
+    },
+  });
 
-  const handleSyncWuwa = useCallback(async (force = false, silent = false) => {
-    const reqId = ++wuwaSyncReqIdRef.current;
-    setWuwaSyncing(true);
-    try {
-      const res = await fetchWuwaProfile(force);
-      if (!wuwaMountedRef.current || reqId !== wuwaSyncReqIdRef.current) return;
+  const {
+    syncing: wuwaSyncing,
+    sync: handleSyncWuwa,
+    invalidate: invalidateWuwaSync,
+  } = useGameAccountSync<[force?: boolean, silent?: boolean], WuwaProfile>({
+    fetcher: (force = false) => fetchWuwaProfile(force),
+    apply: (res) => {
       setWuwaProfile(res);
       if (res.connected) {
         setWuwaStatus((prev) => ({
@@ -3207,44 +3210,24 @@ export default function App() {
           has_convene_cache: prev?.has_convene_cache ?? false,
         }));
       }
-      if (res.error && !silent) {
-        halcyonToast.error("Wuthering Waves sync failed", {
-          category: "Profiles",
-          description: res.error,
-        });
-      } else if (!silent && res.connected) {
-        halcyonToast.success("Synced Wuthering Waves profile", {
-          category: "Profiles",
-          description: "Refreshed Waveplate and Rover data via Kuro Pass.",
-        });
-      }
-    } catch (err) {
-      if (!wuwaMountedRef.current || reqId !== wuwaSyncReqIdRef.current) return;
-      if (!silent) {
-        halcyonToast.error("Could not sync Wuthering Waves profile", {
-          category: "Profiles",
-          description:
-            err instanceof Error
-              ? err.message
-              : typeof err === "string"
-              ? err
-              : "Check your Kuro Pass session and try again.",
-        });
-      }
-    } finally {
-      if (wuwaMountedRef.current && reqId === wuwaSyncReqIdRef.current) {
-        setWuwaSyncing(false);
-      }
-    }
-  }, []);
+    },
+    getMeta: (res) => res,
+    isSilent: (_force = false, silent = false) => silent,
+    toasts: {
+      errorTitle: "Wuthering Waves sync failed",
+      successTitle: "Synced Wuthering Waves profile",
+      successDescription: "Refreshed Waveplate and Rover data via Kuro Pass.",
+      catchTitle: "Could not sync Wuthering Waves profile",
+      catchFallback: "Check your Kuro Pass session and try again.",
+    },
+  });
 
   const handleWuwaStatusChange = useCallback(
     (nextStatus: WuwaStatus, nextProfile?: WuwaProfile | null) => {
       setWuwaStatus(nextStatus);
       if (!nextStatus.connected) {
-        wuwaSyncReqIdRef.current += 1;
+        invalidateWuwaSync();
         setWuwaProfile(null);
-        setWuwaSyncing(false);
         return;
       }
       if (nextProfile) {
@@ -3253,13 +3236,13 @@ export default function App() {
         void handleSyncWuwa(false, true);
       }
     },
-    [handleSyncWuwa]
+    [handleSyncWuwa, invalidateWuwaSync]
   );
 
   const handleDisconnectWuwa = useCallback(async () => {
     await disconnectWuwa();
-    if (!wuwaMountedRef.current) return;
-    wuwaSyncReqIdRef.current += 1;
+    if (!profileSyncMountedRef.current) return;
+    invalidateWuwaSync();
     setWuwaStatus((prev) => ({
       connected: false,
       uid: null,
@@ -3270,15 +3253,15 @@ export default function App() {
       has_convene_cache: prev?.has_convene_cache ?? false,
     }));
     setWuwaProfile(null);
-    setWuwaSyncing(false);
-  }, []);
+  }, [invalidateWuwaSync]);
 
-  const refreshFgoProfile = useCallback(async (silent = true, force = false) => {
-    const reqId = ++fgoSyncReqIdRef.current;
-    setFgoSyncing(true);
-    try {
-      const res = await fetchFgoProfile(force);
-      if (!fgoMountedRef.current || reqId !== fgoSyncReqIdRef.current) return;
+  const {
+    syncing: fgoSyncing,
+    sync: refreshFgoProfile,
+    invalidate: invalidateFgoSync,
+  } = useGameAccountSync<[silent?: boolean, force?: boolean], FgoNotesResponse>({
+    fetcher: (_silent = true, force = false) => fetchFgoProfile(force),
+    apply: (res) => {
       setFgoProfile(res);
       if (res.connected && res.profile) {
         setFgoStatus({
@@ -3286,36 +3269,17 @@ export default function App() {
           account: res.profile.account,
         });
       }
-      if (res.error && !silent) {
-        halcyonToast.error("Fate/Grand Order sync failed", {
-          category: "Profiles",
-          description: res.error,
-        });
-      } else if (!silent && res.connected) {
-        halcyonToast.success("Synced Fate/Grand Order profile", {
-          category: "Profiles",
-          description: "Refreshed AP tracker, support roster, and events.",
-        });
-      }
-    } catch (err) {
-      if (!fgoMountedRef.current || reqId !== fgoSyncReqIdRef.current) return;
-      if (!silent) {
-        halcyonToast.error("Could not sync Fate/Grand Order profile", {
-          category: "Profiles",
-          description:
-            err instanceof Error
-              ? err.message
-              : typeof err === "string"
-              ? err
-              : "Try syncing your Master profile again shortly.",
-        });
-      }
-    } finally {
-      if (fgoMountedRef.current && reqId === fgoSyncReqIdRef.current) {
-        setFgoSyncing(false);
-      }
-    }
-  }, []);
+    },
+    getMeta: (res) => res,
+    isSilent: (silent = true) => silent,
+    toasts: {
+      errorTitle: "Fate/Grand Order sync failed",
+      successTitle: "Synced Fate/Grand Order profile",
+      successDescription: "Refreshed AP tracker, support roster, and events.",
+      catchTitle: "Could not sync Fate/Grand Order profile",
+      catchFallback: "Try syncing your Master profile again shortly.",
+    },
+  });
 
   const handleConnectFgo = useCallback(
     async (input: {
@@ -3331,7 +3295,7 @@ export default function App() {
           input.masterName,
           input.masterLevel
         );
-        if (!fgoMountedRef.current) return;
+        if (!profileSyncMountedRef.current) return;
         setFgoStatus(st);
         halcyonToast.success("Linked Fate/Grand Order Master", {
           category: "Profiles",
@@ -3359,11 +3323,10 @@ export default function App() {
   const handleDisconnectFgo = useCallback(async () => {
     try {
       await disconnectFgo();
-      if (!fgoMountedRef.current) return;
-      fgoSyncReqIdRef.current += 1;
+      if (!profileSyncMountedRef.current) return;
+      invalidateFgoSync();
       setFgoStatus({ connected: false, account: null });
       setFgoProfile(null);
-      setFgoSyncing(false);
       halcyonToast.info("Disconnected Fate/Grand Order", {
         category: "Profiles",
         description: "Removed your saved Master link from Halcyon.",
@@ -3379,43 +3342,25 @@ export default function App() {
             : "Please try disconnecting again.",
       });
     }
-  }, []);
+  }, [invalidateFgoSync]);
 
-  const refreshArknightsNotes = useCallback(async (silent = true) => {
-    const reqId = ++arknightsSyncReqIdRef.current;
-    setArknightsSyncing(true);
-    try {
-      const res = await fetchArknightsNotes();
-      if (!profileSyncMountedRef.current || reqId !== arknightsSyncReqIdRef.current) return;
-      setArknightsNotes(res);
-      if (res.error && !silent) {
-        halcyonToast.error("Arknights sync failed", {
-          category: "Profiles",
-          description: res.error,
-        });
-      } else if (!silent && res.connected) {
-        halcyonToast.success("Synced Arknights profile", {
-          category: "Profiles",
-          description: "Updated Sanity, Base production, and weekly Orundum.",
-        });
-      }
-    } catch (err) {
-      if (!profileSyncMountedRef.current || reqId !== arknightsSyncReqIdRef.current) return;
-      if (!silent) {
-        halcyonToast.error("Could not sync Arknights notes", {
-          category: "Profiles",
-          description:
-            typeof err === "string"
-              ? err
-              : "Check your Yostar session and try again.",
-        });
-      }
-    } finally {
-      if (profileSyncMountedRef.current && reqId === arknightsSyncReqIdRef.current) {
-        setArknightsSyncing(false);
-      }
-    }
-  }, []);
+  const {
+    syncing: arknightsSyncing,
+    sync: refreshArknightsNotes,
+    invalidate: invalidateArknightsSync,
+  } = useGameAccountSync<[silent?: boolean], ArknightsNotesResponse>({
+    fetcher: () => fetchArknightsNotes(),
+    apply: setArknightsNotes,
+    getMeta: (res) => res,
+    isSilent: (silent = true) => silent,
+    toasts: {
+      errorTitle: "Arknights sync failed",
+      successTitle: "Synced Arknights profile",
+      successDescription: "Updated Sanity, Base production, and weekly Orundum.",
+      catchTitle: "Could not sync Arknights notes",
+      catchFallback: "Check your Yostar session and try again.",
+    },
+  });
 
   // Cross-device UI state sync (Desktop <-> Phone over Tailscale via %APPDATA%\Halcyon\ui_state.json)
   // Hydrated from the single-round-trip bootstrap snapshot (with getUiState fallback).
@@ -3752,44 +3697,44 @@ export default function App() {
       ] = await Promise.all([
         bootstrap?.environment != null
           ? Promise.resolve(bootstrap.environment)
-          : scanEnvironment(),
+          : scanEnvironment().catch(() => null),
         bootstrap?.run_history != null
           ? Promise.resolve(bootstrap.run_history)
-          : getRunHistory(),
-        listScreenshots(),
-        getSchedule(),
+          : getRunHistory().catch(() => null),
+        listScreenshots().catch(() => null),
+        getSchedule().catch(() => null),
         bootstrap != null
           ? Promise.resolve(bootstrap.active_run)
-          : getRunnerStatus(),
-        getAutostartStatus(),
-        getHoyolabStatus(),
-        getEndfieldStatus(),
-        getNikkeStatus(),
-        getArknightsStatus(),
-        getMorimensStatus(),
+          : getRunnerStatus().catch(() => null),
+        getAutostartStatus().catch(() => null),
+        getHoyolabStatus().catch(() => null),
+        getEndfieldStatus().catch(() => null),
+        getNikkeStatus().catch(() => null),
+        getArknightsStatus().catch(() => null),
+        getMorimensStatus().catch(() => null),
         getWuwaStatus().catch(() => null),
         getFgoStatus().catch(() => null),
-        listRoutines(),
-        getActiveRoutine(),
+        listRoutines().catch(() => null),
+        getActiveRoutine().catch(() => null),
       ]);
-      setScan(env);
-      setHistory(hist);
-      setScreenshots(shots);
-      setSchedule(sched);
+      if (env) setScan(env);
+      if (hist) setHistory(hist);
+      if (shots) setScreenshots(shots);
+      if (sched) setSchedule(sched);
       setActiveRunGame(status?.game ?? null);
-      setAutostartState(autoStatus);
-      setHoyolabStatus(hoyoStatus);
-      setEndfieldStatus(efStatus);
-      setNikkeStatus(nkStatus);
-      setArknightsStatus(akStatus);
-      setMorimensStatus(moriStatus);
+      if (autoStatus) setAutostartState(autoStatus);
+      if (hoyoStatus) setHoyolabStatus(hoyoStatus);
+      if (efStatus) setEndfieldStatus(efStatus);
+      if (nkStatus) setNikkeStatus(nkStatus);
+      if (akStatus) setArknightsStatus(akStatus);
+      if (moriStatus) setMorimensStatus(moriStatus);
       if (wwStatus) {
         setWuwaStatus(wwStatus);
       }
       if (fgoSt) {
         setFgoStatus(fgoSt);
       }
-      setRoutines(routineList);
+      if (routineList) setRoutines(routineList);
       setActiveRoutineId(activeRout?.routineId ?? null);
       if (bootstrap?.pity_summary != null) {
         setPitySummary(bootstrap.pity_summary);
@@ -3798,19 +3743,19 @@ export default function App() {
           .then(setPitySummary)
           .catch(() => {});
       }
-      if (hoyoStatus.connected) {
+      if (hoyoStatus?.connected) {
         refreshHoyolabNotes(true);
       }
-      if (efStatus.connected) {
+      if (efStatus?.connected) {
         refreshEndfieldNotes(true);
       }
-      if (nkStatus.connected) {
+      if (nkStatus?.connected) {
         refreshNikkeNotes(true);
       }
-      if (akStatus.connected) {
+      if (akStatus?.connected) {
         refreshArknightsNotes(true);
       }
-      if (moriStatus.connected) {
+      if (moriStatus?.connected) {
         refreshMorimensProfile(true);
       }
       if (wwStatus?.connected) {
@@ -3979,11 +3924,10 @@ export default function App() {
     try {
       await disconnectHoyolab();
       if (!profileSyncMountedRef.current) return;
-      hoyolabSyncReqIdRef.current += 1;
+      invalidateHoyolabSync();
       setHoyolabStatus({ connected: false, accounts: [], selected_uids: {} });
       setHoyolabNotes(null);
       setHoyolabCheckin(null);
-      setHoyolabSyncing(false);
       halcyonToast.info("Disconnected HoYoLAB", {
         category: "Profiles",
         description: "Cleared saved HoYoLAB credentials and cached notes.",
@@ -4046,10 +3990,9 @@ export default function App() {
     try {
       await disconnectEndfield();
       if (!profileSyncMountedRef.current) return;
-      endfieldSyncReqIdRef.current += 1;
+      invalidateEndfieldSync();
       setEndfieldStatus({ connected: false, accounts: [], selected_role_id: null });
       setEndfieldNotes(null);
-      setEndfieldSyncing(false);
       halcyonToast.info("Disconnected SKPort", {
         category: "Profiles",
         description: "Cleared saved SKPort token and Endfield notes.",
@@ -4361,6 +4304,24 @@ export default function App() {
     refreshInstallStatus,
   ]);
 
+  useEffect(() => {
+    if (isTauriEnv()) return;
+    return onBridgeTokenPaired(() => {
+      initialBootstrapPromiseRef.current = null;
+      void bootstrapAppState()
+        .then((snap) => {
+          setInstallStatus(snap.install_status);
+          hydrateUiStateFromSaved(snap.ui_state);
+          setWebhookCfg(snap.webhook_config);
+          applyRuntimeSnapshot(snap.runtime_status.games);
+          void refreshData(snap);
+        })
+        .catch(() => {
+          void refreshData(null);
+        });
+    });
+  }, [hydrateUiStateFromSaved, applyRuntimeSnapshot, refreshData]);
+
   // Stamina / Sanity Overcap Alert watcher (persisted cooldown + optional digest bundling)
   useEffect(() => {
     if (!prefs.staminaAlertsEnabled) return;
@@ -4439,25 +4400,13 @@ export default function App() {
       });
     }
     if (wuwaProfile?.connected) {
-      const maxWp = wuwaProfile.max_waveplates > 0 ? wuwaProfile.max_waveplates : 240;
-      const nowSec = Math.floor(nowMs / 1000);
-      const ts = wuwaProfile.waveplates_recover_ts;
-      const recSec =
-        wuwaProfile.waveplates >= maxWp
-          ? 0
-          : ts > 1_000_000_000_000
-          ? Math.max(0, Math.floor((ts - nowMs) / 1000))
-          : ts > 1_000_000_000
-          ? Math.max(0, ts - nowSec)
-          : ts > 0
-          ? ts
-          : Math.max(0, (maxWp - wuwaProfile.waveplates) * 360);
+      const live = computeWuwaWaveplatesLive(wuwaProfile, nowMs);
       checks.push({
         id: "WutheringWaves",
         resource: "Waveplates",
-        cur: wuwaProfile.waveplates,
-        max: maxWp,
-        recSec,
+        cur: live.cur,
+        max: live.max,
+        recSec: live.recoverySec,
       });
     }
     const discordBatch: Array<{
@@ -4732,10 +4681,9 @@ export default function App() {
     try {
       await disconnectNikke();
       if (!profileSyncMountedRef.current) return;
-      nikkeSyncReqIdRef.current += 1;
+      invalidateNikkeSync();
       setNikkeStatus({ connected: false, account: null });
       setNikkeNotes(null);
-      setNikkeSyncing(false);
       halcyonToast.info("Disconnected BlaBlaLink", {
         category: "Profiles",
         description: "Cleared saved BlaBlaLink session and cached notes.",
@@ -4781,10 +4729,9 @@ export default function App() {
     try {
       await disconnectMorimens();
       if (!profileSyncMountedRef.current) return;
-      morimensSyncReqIdRef.current += 1;
+      invalidateMorimensSync();
       setMorimensStatus({ connected: false, account: null });
       setMorimensProfile(null);
-      setMorimensSyncing(false);
       halcyonToast.info("Disconnected Morimens profile", {
         category: "Profiles",
         description: "Removed your saved Morimens UID from Halcyon.",
@@ -4872,10 +4819,9 @@ export default function App() {
     try {
       await disconnectArknights();
       if (!profileSyncMountedRef.current) return;
-      arknightsSyncReqIdRef.current += 1;
+      invalidateArknightsSync();
       setArknightsStatus({ connected: false, account: null });
       setArknightsNotes(null);
-      setArknightsSyncing(false);
       halcyonToast.info("Disconnected Arknights", {
         category: "Profiles",
         description: "Cleared saved Yostar credentials and Sanity cache.",
@@ -5915,11 +5861,7 @@ export default function App() {
           <main className="sidebar-curtain-page relative z-10 flex flex-1 min-w-0 flex-col border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
             {(() => {
               const pageTransitionKey =
-                page in GAMES
-                  ? "game"
-                  : isComingSoonPage(page)
-                  ? "coming-soon"
-                  : page;
+                page in GAMES ? "game" : page;
 
               return (
             <AnimatePresence mode="wait" initial={false}>
@@ -6144,12 +6086,6 @@ export default function App() {
               </Suspense>
             )}
 
-            {isComingSoonPage(page) && (
-              <Suspense fallback={<ViewLoadingFallback variant="game" />}>
-                <ComingSoonView gameId={page} />
-              </Suspense>
-            )}
-
             {page === "history" && (
               <Suspense fallback={<ViewLoadingFallback variant="history" />}>
                 <HistoryView
@@ -6348,6 +6284,9 @@ export default function App() {
 
       {/* Screenshot Lightbox Modal */}
       <AppLightboxHost />
+
+      {/* Remote Browser Pairing Gate (shown when HTTP bridge returns 401) */}
+      <AppBridgePairingHost />
 
       {/* Cold-launch boot veil (brief Halcyon orbital pulse dissolving into the dashboard) */}
       {bootVeil !== "hidden" && (

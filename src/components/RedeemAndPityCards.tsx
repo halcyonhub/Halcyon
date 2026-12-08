@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import NumberFlow from "@number-flow/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AnimatePresence, motion } from "motion/react";
@@ -106,8 +106,44 @@ const CARD_DITHER_TR_MASK =
   "radial-gradient(ellipse 85% 82% at 100% 0%, black 0%, rgba(0, 0, 0, 0.48) 44%, transparent 78%)";
 const CARD_DITHER_BR_MASK =
   "radial-gradient(ellipse 84% 82% at 100% 100%, black 0%, rgba(0, 0, 0, 0.48) 44%, transparent 78%)";
+function redeemOriginFor(
+  game: HoyoGameId,
+  alreadyClaimed: boolean
+): "redeemed" | "submitted" | "already" {
+  if (alreadyClaimed) return "already";
+  return game === "StarRail" || game === "ZenlessZoneZero" ? "submitted" : "redeemed";
+}
+
 const CALM_AURA_DITHER_MASK =
   "radial-gradient(ellipse 88% 84% at 50% 50%, rgba(0, 0, 0, 0.36) 0%, rgba(0, 0, 0, 0.92) 56%, transparent 100%)";
+
+function CalmDitherBox({
+  backgroundPosition,
+  className,
+  showOrnament = false,
+  children,
+}: {
+  backgroundPosition: string;
+  className: string;
+  showOrnament?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div className={cn("relative flex flex-col items-center justify-center overflow-hidden rounded-lg text-center", className)}>
+      <div
+        aria-hidden="true"
+        className="chrome-dither pointer-events-none absolute inset-0 opacity-[0.34]"
+        style={{ maskImage: CALM_AURA_DITHER_MASK, WebkitMaskImage: CALM_AURA_DITHER_MASK, backgroundPosition }}
+      />
+      {showOrnament && (
+        <span className="font-mono-tech relative z-10 text-[10px] text-[var(--text-subtle)] opacity-60">
+          ·  ∘  ┄┄┄┄┄  ∘  ·
+        </span>
+      )}
+      {children}
+    </div>
+  );
+}
 
 /* ===========================
    1-CLICK REDEEM CODES WIDGET
@@ -294,25 +330,27 @@ export function RedeemCodesWidget({
     setBusyKey(key);
     try {
       const res = await redeemHoyolabCode(game, clean);
-      const isAsync = game === "StarRail" || game === "ZenlessZoneZero";
-      if (res.already_claimed) {
-        if (mountedRef.current) markRedeemed(key, "already");
+      const origin = redeemOriginFor(game, res.already_claimed);
+      if (mountedRef.current) markRedeemed(key, origin);
+      if (origin === "already") {
         halcyonToast.info(`${GAMES[game].shortName} code already claimed`, {
           category: "Redeem",
           description: `${clean} was already redeemed on this HoYoLAB account.`,
         });
-      } else if (isAsync) {
-        if (mountedRef.current) markRedeemed(key, "submitted");
-        halcyonToast.success(`${GAMES[game].shortName} code submitted`, {
-          category: "Redeem",
-          description: `${clean}: ${res.message || "Rewards will arrive in your in-game mailbox shortly."}`,
-        });
       } else {
-        if (mountedRef.current) markRedeemed(key, "redeemed");
-        halcyonToast.success(`${GAMES[game].shortName} code redeemed`, {
-          category: "Redeem",
-          description: `${clean}: ${res.message || "Rewards sent to your in-game mailbox."}`,
-        });
+        const isSubmitted = origin === "submitted";
+        halcyonToast.success(
+          `${GAMES[game].shortName} code ${isSubmitted ? "submitted" : "redeemed"}`,
+          {
+            category: "Redeem",
+            description: `${clean}: ${
+              res.message ||
+              (isSubmitted
+                ? "Rewards will arrive in your in-game mailbox shortly."
+                : "Rewards sent to your in-game mailbox.")
+            }`,
+          }
+        );
       }
     } catch (err) {
       const detail =
@@ -368,16 +406,10 @@ export function RedeemCodesWidget({
         const key = `${entry.game}:${entry.code.toUpperCase()}`;
         try {
           const res = await redeemHoyolabCode(entry.game, entry.code);
-          const isAsync =
-            entry.game === "StarRail" || entry.game === "ZenlessZoneZero";
-          if (res.already_claimed) {
-            if (mountedRef.current) markRedeemed(key, "already");
-            alreadyCount += 1;
-          } else {
-            if (mountedRef.current)
-              markRedeemed(key, isAsync ? "submitted" : "redeemed");
-            okCount += 1;
-          }
+          const origin = redeemOriginFor(entry.game, res.already_claimed);
+          if (mountedRef.current) markRedeemed(key, origin);
+          if (origin === "already") alreadyCount += 1;
+          else okCount += 1;
         } catch {
           errCount += 1;
         }
@@ -520,16 +552,10 @@ export function RedeemCodesWidget({
       </div>
 
       {!connected ? (
-        <div className="relative z-10 flex flex-1 flex-col items-center justify-center overflow-hidden rounded-lg text-center px-2">
-          <div
-            aria-hidden="true"
-            className="chrome-dither pointer-events-none absolute inset-0 opacity-[0.34]"
-            style={{
-              maskImage: CALM_AURA_DITHER_MASK,
-              WebkitMaskImage: CALM_AURA_DITHER_MASK,
-              backgroundPosition: "128px 64px",
-            }}
-          />
+        <CalmDitherBox
+          backgroundPosition="128px 64px"
+          className="z-10 flex-1 px-2"
+        >
           <p className="relative z-10 text-[12px] text-[var(--text-muted)]">
             Connect HoYoLAB in Settings to redeem Genshin, Star Rail, and ZZZ codes in 1 click.
           </p>
@@ -541,42 +567,26 @@ export function RedeemCodesWidget({
             <span>Open Game Accounts</span>
             <ArrowUpRight className="h-3 w-3" />
           </button>
-        </div>
+        </CalmDitherBox>
       ) : (
         <>
           <div className="relative z-10 flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto overflow-x-hidden pr-0.5">
             {codes.length === 0 ? (
-              <div className="relative flex min-h-[96px] flex-col items-center justify-center overflow-hidden rounded-lg py-6 text-center">
-                <div
-                  aria-hidden="true"
-                  className="chrome-dither pointer-events-none absolute inset-0 opacity-[0.34]"
-                  style={{
-                    maskImage: CALM_AURA_DITHER_MASK,
-                    WebkitMaskImage: CALM_AURA_DITHER_MASK,
-                    backgroundPosition: "184px 36px",
-                  }}
-                />
-                <span className="font-mono-tech relative z-10 text-[10px] text-[var(--text-subtle)] opacity-60">
-                  ·  ∘  ┄┄┄┄┄  ∘  ·
-                </span>
+              <CalmDitherBox
+                backgroundPosition="184px 36px"
+                className="min-h-[96px] py-6"
+                showOrnament
+              >
                 <span className="relative z-10 mt-1.5 text-[11.5px] text-[var(--text-subtle)]">
                   {loading ? "Checking active codes..." : "No active codes right now."}
                 </span>
-              </div>
+              </CalmDitherBox>
             ) : visibleCodes.length === 0 ? (
-              <div className="relative flex min-h-[96px] flex-col items-center justify-center overflow-hidden rounded-lg py-5 text-center">
-                <div
-                  aria-hidden="true"
-                  className="chrome-dither pointer-events-none absolute inset-0 opacity-[0.34]"
-                  style={{
-                    maskImage: CALM_AURA_DITHER_MASK,
-                    WebkitMaskImage: CALM_AURA_DITHER_MASK,
-                    backgroundPosition: "28px 164px",
-                  }}
-                />
-                <span className="font-mono-tech relative z-10 text-[10px] text-[var(--text-subtle)] opacity-60">
-                  ·  ∘  ┄┄┄┄┄  ∘  ·
-                </span>
+              <CalmDitherBox
+                backgroundPosition="28px 164px"
+                className="min-h-[96px] py-5"
+                showOrnament
+              >
                 <span className="relative z-10 mt-1 text-[11.5px] text-[var(--text-subtle)]">
                   All active codes claimed.
                 </span>
@@ -587,7 +597,7 @@ export function RedeemCodesWidget({
                 >
                   Show claimed
                 </button>
-              </div>
+              </CalmDitherBox>
             ) : (
               visibleCodes.map(({ entry, key, isDone }) => {
                 const isBusy = busyKey === key || busyKey === "__all__";
@@ -756,6 +766,48 @@ function softPityThreshold(hardPity: number): number {
   return hardPity <= 80 ? 63 : 74;
 }
 
+function computePityProgress(currentPity: number, hardPity: number) {
+  const hard = Math.max(1, hardPity);
+  const soft = softPityThreshold(hard);
+  const pct = Math.min(100, Math.round((currentPity / hard) * 100));
+  const softPct = Math.min(98, Math.max(2, (soft / hard) * 100));
+  return { hard, soft, pct, softPct, inSoftPity: currentPity >= soft };
+}
+
+function PitySyncButton({
+  syncing,
+  enableAnimations,
+  idleLabel,
+  size,
+  onClick,
+}: {
+  syncing: boolean;
+  enableAnimations: boolean;
+  idleLabel: string;
+  size: "sm" | "md";
+  onClick: () => void;
+}) {
+  return (
+    <motion.button
+      type="button"
+      whileTap={enableAnimations ? { scale: 0.97 } : undefined}
+      disabled={syncing}
+      onClick={onClick}
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-45",
+        size === "md" ? "relative z-10 h-8 px-3 text-[12px]" : "h-7 px-2.5 text-[11.5px]"
+      )}
+    >
+      {syncing ? (
+        <PixelLoader variant="verifying" size={12} />
+      ) : (
+        <RefreshCw className="h-3 w-3" />
+      )}
+      <span>{syncing ? "Syncing..." : idleLabel}</span>
+    </motion.button>
+  );
+}
+
 function pityTone(pity: number, hardPity: number): string {
   if (pity >= softPityThreshold(hardPity)) return "text-[var(--tone-warning)]";
   return "text-[var(--text-primary)]";
@@ -906,20 +958,13 @@ export function GamePitySection({
           </div>
         </div>
 
-        <motion.button
-          type="button"
-          whileTap={enableAnimations ? { scale: 0.97 } : undefined}
-          disabled={syncing}
+        <PitySyncButton
+          syncing={syncing}
+          enableAnimations={enableAnimations}
+          idleLabel="Sync from game cache"
+          size="md"
           onClick={() => void onSync(gameId)}
-          className="relative z-10 inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[var(--bg-elevated)] px-3 text-[12px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-45"
-        >
-          {syncing ? (
-            <PixelLoader variant="verifying" size={12} />
-          ) : (
-            <RefreshCw className="h-3 w-3" />
-          )}
-          <span>{syncing ? "Syncing..." : "Sync from game cache"}</span>
-        </motion.button>
+        />
       </section>
     );
   }
@@ -965,20 +1010,13 @@ export function GamePitySection({
           </div>
         </div>
 
-        <motion.button
-          type="button"
-          whileTap={enableAnimations ? { scale: 0.97 } : undefined}
-          disabled={syncing}
+        <PitySyncButton
+          syncing={syncing}
+          enableAnimations={enableAnimations}
+          idleLabel="Sync"
+          size="sm"
           onClick={() => void onSync(gameId)}
-          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-45"
-        >
-          {syncing ? (
-            <PixelLoader variant="verifying" size={12} />
-          ) : (
-            <RefreshCw className="h-3 w-3" />
-          )}
-          <span>{syncing ? "Syncing..." : "Sync"}</span>
-        </motion.button>
+        />
       </div>
 
       {/* 3-column hairline-divided banner matrix */}
@@ -993,11 +1031,10 @@ export function GamePitySection({
         )}
       >
         {visibleBanners.map((b) => {
-          const hard = Math.max(1, b.hard_pity);
-          const soft = softPityThreshold(hard);
-          const pct = Math.min(100, Math.round((b.current_pity / hard) * 100));
-          const softPct = Math.min(98, Math.max(2, (soft / hard) * 100));
-          const inSoftPity = b.current_pity >= soft;
+          const { soft, pct, softPct, inSoftPity } = computePityProgress(
+            b.current_pity,
+            b.hard_pity
+          );
           const isSparseBanner = b.recent_five_stars.length === 0;
           const showGuarantee =
             b.key === "character" || (b.key === "weapon" && b.guaranteed);
@@ -1356,10 +1393,10 @@ export function PityTrackerWidget({
 
       <div className="relative z-10 flex-1 min-h-0 divide-y divide-[var(--border-subtle)] overflow-y-auto overflow-x-hidden pr-0.5">
         {rowsData.map((r) => {
-          const hard = Math.max(1, r.hard);
-          const soft = softPityThreshold(hard);
-          const pct = Math.min(100, Math.round((r.pity / hard) * 100));
-          const softPct = Math.min(98, Math.max(2, (soft / hard) * 100));
+          const { hard, soft, pct, softPct } = computePityProgress(
+            r.pity,
+            r.hard
+          );
           const busy = syncingGame === r.gid;
           const hasBannerPulls = r.bannerTotal > 0;
           const isSynced = r.gameTotal > 0;

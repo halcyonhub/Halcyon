@@ -1,24 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import {
-  ArrowLeft,
-  ArrowUpRight,
-  Check,
-  ChevronDown,
-  Compass,
-  Copy,
-  Cpu,
-} from "../icons";
+import { Check, ChevronDown, Compass, Cpu } from "../icons";
 import { cn } from "../../lib/utils";
-import { halcyonToast } from "../../lib/halcyonToast";
-import {
-  collapseRevealVariants,
-  deckSpring,
-  gentleEase,
-  instantTransition,
-  pillSpring,
-  snappySpring,
-} from "../../lib/motion";
+import { collapseRevealVariants, instantTransition } from "../../lib/motion";
 import { useVisualPrefs } from "../../lib/preferences";
 import { MaskedUid } from "../AccountConnectPrimitives";
 import { DotMatrixBar } from "../DotMatrixBar";
@@ -31,11 +15,8 @@ import type {
   EndfieldZoneProgress,
 } from "../../lib/tauri";
 import {
-  AsciiHalftoneAccent,
-  CORNER_DITHER_BR_MASK,
   CORNER_DITHER_TR_MASK,
   DossierMetricValue,
-  InspectorPagerControls,
   PortraitFrame,
   ProfileDitherOverlay,
   ProfileTabPanel,
@@ -49,6 +30,26 @@ import {
   type ProfileTabOption,
   type RosterFilterGroup,
 } from "./ProfilePrimitives";
+import {
+  BuildStudioTopBar,
+  DirectionalArtPlate,
+  DirectionalSheetPanel,
+  HairlineSummaryStrip,
+  ProfileHeroHeader,
+  ProfileMetaRail,
+  ProfileStudioViewSwitch,
+  RosterEmptyFilterStrip,
+  RosterPortraitCardShell,
+  SPOTLIGHT_BOTTOM_SCRIM,
+  STUDIO_BOTTOM_SCRIM,
+  STUDIO_RIGHT_SCRIM,
+  SpotlightActionFooter,
+  SpotlightSelectorButton,
+  StudioMetaDot,
+  toggleStringInList,
+  useCopyBuildSummary,
+  useStudioKeyboardNav,
+} from "./ProfileStudioShell";
 
 const CANONICAL_GEAR_SLOTS = [
   "Body",
@@ -308,13 +309,10 @@ export function EndfieldProfileView({
 }) {
   const { showDitherTextures, enableAnimations } = useVisualPrefs();
   const [activeTab, setActiveTab] = useState<EfTab>("overview");
-  const [failedBannerUrl, setFailedBannerUrl] = useState<string | null>(null);
 
   // Live Spotlight State (Summary Band 1)
   const [spotlightId, setSpotlightId] = useState<string | null>(null);
   const [spotlightDir, setSpotlightDir] = useState<1 | -1>(1);
-  const [spotlightCopied, setSpotlightCopied] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
 
   // Full-Bleed Operator Build Studio State
   const [studioOpId, setStudioOpId] = useState<string | null>(null);
@@ -330,36 +328,20 @@ export function EndfieldProfileView({
   const [expandedDomainIds, setExpandedDomainIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    };
-  }, []);
-
-  useEffect(() => {
     setStudioOpId(null);
     setSpotlightId(null);
-    setFailedBannerUrl(null);
   }, [profile.role_id]);
 
   const toggleRarity = useCallback((id: string) => {
-    setSelectedRarities((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+    setSelectedRarities((prev) => toggleStringInList(prev, id));
   }, []);
 
   const toggleElement = useCallback((id: string) => {
-    setSelectedElements((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+    setSelectedElements((prev) => toggleStringInList(prev, id));
   }, []);
 
   const toggleClass = useCallback((id: string) => {
-    setSelectedClasses((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+    setSelectedClasses((prev) => toggleStringInList(prev, id));
   }, []);
 
   const clearRosterFilters = useCallback(() => {
@@ -391,7 +373,6 @@ export function EndfieldProfileView({
       const nextIdx = featuredOps.findIndex((o) => o.id === nextId);
       setSpotlightDir(nextIdx >= curIdx ? 1 : -1);
       setSpotlightId(nextId);
-      setSpotlightCopied(false);
     },
     [featuredOps, spotlightId]
   );
@@ -563,8 +544,6 @@ export function EndfieldProfileView({
   const headerBannerUrl = useMemo(() => {
     return featuredOps[0]?.illustration_url || featuredOps[0]?.avatar_rt_url || "";
   }, [featuredOps]);
-
-  const showHeaderBanner = Boolean(headerBannerUrl && failedBannerUrl !== headerBannerUrl);
 
   const headerMetrics = useMemo(() => {
     const metrics: { label: string; value: string | number; accent?: string }[] = [
@@ -759,19 +738,7 @@ export function EndfieldProfileView({
     setActiveTab(returnTab);
   }, [returnTab]);
 
-  useEffect(() => {
-    if (studioOpId === null) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (e.defaultPrevented || document.querySelector('[role="dialog"]')) {
-        return;
-      }
-      e.preventDefault();
-      closeStudio();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [studioOpId, closeStudio]);
+  useStudioKeyboardNav(studioOpId !== null, closeStudio);
 
   const studioOp: EndfieldOperator | null = useMemo(() => {
     if (studioOpId === null) return null;
@@ -846,29 +813,10 @@ export function EndfieldProfileView({
     [spotlightOp]
   );
 
-  const handleCopySpotlightBuild = useCallback(async () => {
-    if (!spotlightBuildSummary) return;
-    try {
-      await navigator.clipboard.writeText(spotlightBuildSummary);
-      setSpotlightCopied(true);
-      halcyonToast.success("Build summary copied", {
-        category: "Profiles",
-        description: "Ready to paste into Discord or notes.",
-      });
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setSpotlightCopied(false);
-      }, 1600);
-    } catch {
-      halcyonToast.error("Could not copy build", {
-        category: "Profiles",
-        description: "Clipboard access was blocked by the system.",
-      });
-    }
-  }, [spotlightBuildSummary]);
+  const { copied: spotlightCopied, copy: handleCopySpotlightBuild } =
+    useCopyBuildSummary(spotlightBuildSummary, {
+      resetKey: spotlightOp?.id,
+    });
 
   const toggleDomain = (key: string) => {
     setExpandedDomainIds((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -916,67 +864,41 @@ export function EndfieldProfileView({
 
     return (
       <section aria-label={`${studioOp.name} build studio`} className="pt-1">
-        {/* Top Studio Header Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.07]">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 min-w-0">
-            <button
-              type="button"
-              onClick={closeStudio}
-              className="btn-press inline-flex h-7 items-center gap-1.5 rounded-md px-2 -ml-2 text-[12px] font-medium text-[var(--text-muted)] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
-            >
-              <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />
-              <span>
-                {returnTab === "operators"
-                  ? "Back to Operators"
-                  : returnTab === "dijiang"
-                  ? "Back to Dijiang"
-                  : "Back to Summary"}
-              </span>
-            </button>
-
-            <span
-              aria-hidden="true"
-              className="h-4 w-px shrink-0 bg-white/[0.09]"
-            />
-
-            <h2 className="font-display text-[20px] font-semibold tracking-[-0.02em] leading-none text-[var(--text-primary)] truncate">
-              {studioOp.name}
-            </h2>
-
-            <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[var(--text-muted)]">
+        <BuildStudioTopBar
+          backLabel={
+            returnTab === "operators"
+              ? "Back to Operators"
+              : returnTab === "dijiang"
+              ? "Back to Dijiang"
+              : "Back to Summary"
+          }
+          onBack={closeStudio}
+          title={studioOp.name}
+          meta={
+            <>
               {studioOp.profession && (
                 <span className="text-[var(--text-secondary)]">
                   {studioOp.profession}
                 </span>
               )}
-              {studioOp.profession && studioOp.property && (
-                <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                  ·
-                </span>
-              )}
+              {studioOp.profession && studioOp.property && <StudioMetaDot />}
               {studioOp.property && (
                 <span className="font-medium" style={{ color: studioElPal.cssVar }}>
                   {studioOp.property}
                 </span>
               )}
-              <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                ·
-              </span>
+              <StudioMetaDot />
               <span
                 className="tabular-nums-ui font-semibold"
                 style={{ color: studioRarityPal.bright }}
               >
                 {studioOp.rarity}★
               </span>
-              <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                ·
-              </span>
+              <StudioMetaDot />
               <span className="tabular-nums-ui font-medium text-[var(--text-secondary)]">
                 Lv. {studioOp.level} · E{studioOp.evolve_phase}
               </span>
-              <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                ·
-              </span>
+              <StudioMetaDot />
               <ProgressionPips
                 count={studioOp.potential_level}
                 max={5}
@@ -985,139 +907,81 @@ export function EndfieldProfileView({
                 label={`P${studioOp.potential_level}`}
                 compact
               />
-            </div>
-          </div>
-
-          <InspectorPagerControls
-            index={studioNavIndex >= 0 ? studioNavIndex : 0}
-            total={studioNavIndex >= 0 ? studioNavList.length : 1}
-            onPrev={handlePrevStudioOp}
-            onNext={handleNextStudioOp}
-            buildSummaryText={studioBuildSummary}
-          />
-        </div>
+            </>
+          }
+          pagerIndex={studioNavIndex >= 0 ? studioNavIndex : 0}
+          pagerTotal={studioNavIndex >= 0 ? studioNavList.length : 1}
+          onPrev={handlePrevStudioOp}
+          onNext={handleNextStudioOp}
+          buildSummaryText={studioBuildSummary}
+        />
 
         {/* Full-Stage Editorial Poster Canvas (Fits cleanly inside 1180 × 760 viewport) */}
         <div className="mt-4 surface-card-lifted rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[476px]">
           {/* Left Stage — Full-Bleed Operator Art Plate (Simultaneous Overlapped Slide) */}
-          <div
-            className="relative min-h-[320px] lg:min-h-[476px] lg:col-span-4 overflow-hidden bg-[var(--bg-notes-card)] transition-[background] duration-300"
+          <DirectionalArtPlate
+            artKey={studioOp.id}
+            direction={studioDir}
+            className="min-h-[320px] lg:min-h-[476px] lg:col-span-4 bg-[var(--bg-notes-card)] transition-[background] duration-300"
             style={{
               background: `radial-gradient(circle at 46% 24%, color-mix(in srgb, ${studioElPal.bright} 22%, transparent), var(--bg-notes-card) 76%)`,
             }}
-          >
-            <AnimatePresence initial={false} custom={studioDir}>
-              <motion.div
-                key={studioOp.id}
-                custom={studioDir}
-                initial={
-                  enableAnimations
-                    ? { opacity: 0, x: studioDir * 30, scale: 1.035 }
-                    : false
-                }
-                animate={{ opacity: 1, x: 0, scale: 1 }}
-                exit={
-                  enableAnimations
-                    ? { opacity: 0, x: studioDir * -24, scale: 0.975 }
-                    : undefined
-                }
-                transition={enableAnimations ? deckSpring : instantTransition}
-                className="absolute inset-0 z-10"
-              >
-                <PortraitFrame
-                  src={
-                    studioOp.illustration_url ||
-                    studioOp.avatar_rt_url ||
-                    studioOp.avatar_sq_url
-                  }
-                  fallbackSrc={studioOp.avatar_rt_url || studioOp.avatar_sq_url}
-                  alt={studioOp.name}
-                  variant="bust"
-                  focalPosition={
-                    studioOp.illustration_url ? "50% 18%" : "50% 25%"
-                  }
-                  scrim={false}
-                  accentColor={studioElPal.bright}
-                  className="!absolute inset-0 h-full w-full !bg-transparent"
-                />
-              </motion.div>
-            </AnimatePresence>
-
-            {/* Soft right-edge dissolve into --bg-notes-card */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 z-20 hidden lg:block"
-              style={{
-                background:
-                  "linear-gradient(to right, transparent 60%, color-mix(in srgb, var(--bg-notes-card) 68%, transparent) 84%, var(--bg-notes-card) 100%)",
-              }}
-            />
-            {/* Strong bottom portrait readability scrim */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-36"
-              style={{
-                background:
-                  "linear-gradient(to top, rgba(16,15,20,0.96) 0%, rgba(16,15,20,0.78) 46%, rgba(16,15,20,0.28) 76%, transparent 100%)",
-              }}
-            />
-
-            {/* Bottom-left metadata whisper (zero pills) */}
-            <div className="pointer-events-none absolute bottom-4 left-4 z-30 flex flex-col gap-0.5 select-none [text-shadow:0_1px_6px_rgba(12,11,14,0.95)]">
-              <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]/90">
-                <span>{studioOp.profession || "Operator"}</span>
-                {studioOp.property && (
-                  <>
-                    <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                      ·
-                    </span>
-                    <span style={{ color: studioElPal.bright }}>
-                      {studioOp.property}
-                    </span>
-                  </>
-                )}
-              </div>
-              {studioOp.rarity > 0 && (
-                <div
-                  aria-label={`${studioOp.rarity} star`}
-                  className="text-[11px] leading-none tracking-[0.12em]"
-                  style={{ color: studioRarityPal.bright }}
-                >
-                  {"★".repeat(Math.min(6, studioOp.rarity))}
+            rightScrim={STUDIO_RIGHT_SCRIM}
+            bottomScrim={STUDIO_BOTTOM_SCRIM}
+            overlay={
+              <div className="pointer-events-none absolute bottom-4 left-4 z-30 flex flex-col gap-0.5 select-none [text-shadow:0_1px_6px_rgba(12,11,14,0.95)]">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]/90">
+                  <span>{studioOp.profession || "Operator"}</span>
+                  {studioOp.property && (
+                    <>
+                      <StudioMetaDot />
+                      <span style={{ color: studioElPal.bright }}>
+                        {studioOp.property}
+                      </span>
+                    </>
+                  )}
                 </div>
-              )}
-              <div className="tabular-nums-ui mt-0.5 text-[10.5px] text-[var(--text-muted)]">
-                Lv. {studioOp.level} · E{studioOp.evolve_phase} · P{studioOp.potential_level}
-                {studioOp.weapon_type ? ` · ${studioOp.weapon_type}` : ""}
+                {studioOp.rarity > 0 && (
+                  <div
+                    aria-label={`${studioOp.rarity} star`}
+                    className="text-[11px] leading-none tracking-[0.12em]"
+                    style={{ color: studioRarityPal.bright }}
+                  >
+                    {"★".repeat(Math.min(6, studioOp.rarity))}
+                  </div>
+                )}
+                <div className="tabular-nums-ui mt-0.5 text-[10.5px] text-[var(--text-muted)]">
+                  Lv. {studioOp.level} · E{studioOp.evolve_phase} · P{studioOp.potential_level}
+                  {studioOp.weapon_type ? ` · ${studioOp.weapon_type}` : ""}
+                </div>
               </div>
-            </div>
-          </div>
+            }
+          >
+            <PortraitFrame
+              src={
+                studioOp.illustration_url ||
+                studioOp.avatar_rt_url ||
+                studioOp.avatar_sq_url
+              }
+              fallbackSrc={studioOp.avatar_rt_url || studioOp.avatar_sq_url}
+              alt={studioOp.name}
+              variant="bust"
+              focalPosition={studioOp.illustration_url ? "50% 18%" : "50% 25%"}
+              scrim={false}
+              accentColor={studioElPal.bright}
+              className="!absolute inset-0 h-full w-full !bg-transparent"
+            />
+          </DirectionalArtPlate>
 
           {/* Right Column — Seamless Hairline Loadout Sheet */}
-          <motion.div
-            key={`ef-studio-sheet-${studioOp.id}`}
-            initial={
-              enableAnimations ? { opacity: 0, x: studioDir * 14 } : false
-            }
-            animate={{ opacity: 1, x: 0 }}
-            transition={
-              enableAnimations
-                ? { duration: 0.22, ease: gentleEase }
-                : instantTransition
-            }
-            className={cn(
-              "lg:col-span-8 relative z-10 flex flex-col divide-y divide-white/[0.06] overflow-hidden",
-              showDitherTextures && "surface-dot-grid"
-            )}
+          <DirectionalSheetPanel
+            sheetKey={`ef-studio-sheet-${studioOp.id}`}
+            direction={studioDir}
+            duration={0.22}
+            ditherSeed={`ef-studio:${studioOp.id}`}
+            ditherClassName="right-0 top-0 h-28 w-52 max-w-[45%] opacity-[0.22]"
+            className="lg:col-span-8 z-10 flex flex-col divide-y divide-white/[0.06]"
           >
-            <ProfileDitherOverlay
-              className="right-0 top-0 h-28 w-52 max-w-[45%] opacity-[0.22]"
-              style={{
-                maskImage: CORNER_DITHER_TR_MASK,
-                WebkitMaskImage: CORNER_DITHER_TR_MASK,
-                backgroundPosition: hashProfileDitherOffset(`ef-studio:${studioOp.id}`),
-              }}
-            />
 
             {/* Band A — Equipped Weapon (Clean Hairline Block) */}
             <div className="relative z-10 px-5 py-4 space-y-2.5">
@@ -1457,7 +1321,7 @@ export function EndfieldProfileView({
                 P{studioOp.potential_level}/5
               </span>
             </div>
-          </motion.div>
+          </DirectionalSheetPanel>
         </div>
       </section>
     );
@@ -1466,207 +1330,67 @@ export function EndfieldProfileView({
   return (
     <div className="mt-2 space-y-4">
       {/* 1. Compact Single-Row Framed Endministrator Namecard Header */}
-      <header className="surface-card-lifted relative overflow-hidden rounded-2xl border border-white/[0.07] px-5 py-3.5">
-        {/* Soft left atmospheric ochre tint + whisper dither grain */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0"
-          style={{
-            background:
-              "radial-gradient(380px 140px at 14% 50%, color-mix(in srgb, var(--ef-ochre) 11%, transparent), transparent 74%)",
-          }}
-        />
-        <ProfileDitherOverlay
-          className="inset-y-0 left-0 w-44 opacity-[0.22]"
-          style={{
-            maskImage:
-              "linear-gradient(to right, black 0%, rgba(0,0,0,0.45) 48%, transparent 100%)",
-            WebkitMaskImage:
-              "linear-gradient(to right, black 0%, rgba(0,0,0,0.45) 48%, transparent 100%)",
-            backgroundPosition: hashProfileDitherOffset(
-              `ef-hdr:${profile.role_id || profile.nickname}`
-            ),
-          }}
-        />
-
-        {/* Right-side faded operator art flush to right/top/bottom inside border (zero 1px sliver at 125% DPI) */}
-        {showHeaderBanner && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -inset-y-px -right-px w-[54%] overflow-hidden"
-            style={{
-              maskImage:
-                "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.14) 18%, rgba(0,0,0,0.62) 48%, rgba(0,0,0,0.9) 78%, black 100%)",
-              WebkitMaskImage:
-                "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.14) 18%, rgba(0,0,0,0.62) 48%, rgba(0,0,0,0.9) 78%, black 100%)",
-            }}
-          >
-            <img
-              src={headerBannerUrl}
-              alt=""
-              loading="lazy"
-              decoding="async"
-              referrerPolicy="no-referrer"
-              onError={() => setFailedBannerUrl(headerBannerUrl)}
-              className="h-full w-full object-cover object-[50%_20%] opacity-[0.40]"
-            />
-            <div
-              className="absolute inset-0"
-              style={{
-                background:
-                  "linear-gradient(to left, rgba(16,15,20,0.88) 0%, rgba(16,15,20,0.68) 48%, rgba(16,15,20,0.28) 78%, transparent 100%)",
-              }}
-            />
-          </div>
-        )}
-
-        <div className="relative z-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-          {/* Left Endministrator Identity */}
-          <div className="flex items-center gap-3.5 min-w-0 flex-1">
-            <PortraitFrame
-              src={profile.avatar_url}
-              fallbackSrc={featuredOps[0]?.avatar_sq_url}
-              alt={profile.nickname}
-              fallbackText={profile.nickname || "EF"}
-              variant="avatar"
-              shape="rounded"
-              isCroppedFace
-              accentColor="var(--ef-ochre)"
-              className="h-[52px] w-[52px] shrink-0 rounded-xl border border-white/[0.12] bg-[#161519]"
-            />
-
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-                <h1 className="font-display text-[24px] font-semibold tracking-[-0.02em] leading-tight text-[var(--text-primary)] truncate">
-                  {profile.nickname}
-                </h1>
-              </div>
-
-              {/* Clean dot-separated metadata rail */}
-              <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] text-[var(--text-muted)] [text-shadow:0_1px_6px_rgba(12,11,14,0.85)]">
-                <span className="tabular-nums-ui font-medium text-[var(--ef-ochre)] whitespace-nowrap">
-                  Auth Lv. {profile.level}
+      <ProfileHeroHeader
+        accentColor="var(--ef-ochre)"
+        accentTintPct={11}
+        ditherSeed={`ef-hdr:${profile.role_id || profile.nickname}`}
+        bannerUrl={headerBannerUrl}
+        bannerResetKey={profile.role_id}
+        bannerMask="linear-gradient(to right, transparent 0%, rgba(0,0,0,0.14) 18%, rgba(0,0,0,0.62) 48%, rgba(0,0,0,0.9) 78%, black 100%)"
+        avatar={{
+          src: profile.avatar_url,
+          fallbackSrc: featuredOps[0]?.avatar_sq_url,
+          alt: profile.nickname,
+          fallbackText: profile.nickname || "EF",
+          accentColor: "var(--ef-ochre)",
+        }}
+        title={profile.nickname}
+        metaRail={
+          <ProfileMetaRail
+            className="text-[11.5px]"
+            items={[
+              <span className="tabular-nums-ui font-medium text-[var(--ef-ochre)]">
+                Auth Lv. {profile.level}
+              </span>,
+              profile.world_level > 0 ? (
+                <span className="tabular-nums-ui text-[var(--text-secondary)]">
+                  World Lv. {profile.world_level}
                 </span>
-                {profile.world_level > 0 && (
-                  <span className="whitespace-nowrap inline-flex items-center gap-1.5">
-                    <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                      ·
-                    </span>
-                    <span className="tabular-nums-ui text-[var(--text-secondary)]">
-                      World Lv. {profile.world_level}
-                    </span>
-                  </span>
+              ) : null,
+              profile.server_name ? <span>{profile.server_name}</span> : null,
+              profile.days_active > 0 ? (
+                <span className="tabular-nums-ui">{profile.days_active}d</span>
+              ) : null,
+              <span
+                className={cn(
+                  "tabular-nums-ui",
+                  profile.attendance_done && "text-[var(--tone-success)]"
                 )}
-                {profile.server_name && (
-                  <span className="whitespace-nowrap inline-flex items-center gap-1.5">
-                    <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                      ·
-                    </span>
-                    <span>{profile.server_name}</span>
-                  </span>
-                )}
-                {profile.days_active > 0 && (
-                  <span className="whitespace-nowrap inline-flex items-center gap-1.5">
-                    <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                      ·
-                    </span>
-                    <span className="tabular-nums-ui">
-                      {profile.days_active}d
-                    </span>
-                  </span>
-                )}
-                <span className="whitespace-nowrap inline-flex items-center gap-1.5">
-                  <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                    ·
-                  </span>
-                  <span
-                    className={cn(
-                      "tabular-nums-ui",
-                      profile.attendance_done && "text-[var(--tone-success)]"
-                    )}
-                  >
-                    Check-in {profile.attendance_days}d{profile.attendance_done ? " ✓" : ""}
-                  </span>
-                </span>
-                {profile.role_id && (
-                  <span className="whitespace-nowrap inline-flex items-center gap-1.5">
-                    <span aria-hidden="true" className="text-[var(--text-subtle)]/65">
-                      ·
-                    </span>
-                    <MaskedUid
-                      uid={profile.role_id}
-                      prefix="UID"
-                      copyLabel="Endfield UID"
-                    />
-                  </span>
-                )}
-              </div>
-
-              {profile.main_mission?.trim() && (
-                <p className="mt-1 max-w-2xl truncate text-[12px] italic text-[var(--text-muted)]/90">
-                  “{profile.main_mission.trim()}”
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* Right Compact Inline 4-Metric Readout */}
-          <div className="flex items-center divide-x divide-white/[0.1] shrink-0 [text-shadow:0_1px_8px_rgba(12,11,14,0.9)]">
-            {headerMetrics.map((m) => (
-              <div
-                key={m.label}
-                className="px-3 first:pl-0 last:pr-0 text-left"
               >
-                <div className="text-[10.5px] font-medium leading-none text-[var(--text-secondary)]/85 whitespace-nowrap">
-                  {m.label}
-                </div>
-                <div
-                  className="mt-1 font-display tabular-nums-ui text-[17px] font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)] whitespace-nowrap"
-                  style={m.accent ? { color: m.accent } : undefined}
-                >
-                  <DossierMetricValue value={m.value} />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </header>
+                Check-in {profile.attendance_days}d{profile.attendance_done ? " ✓" : ""}
+              </span>,
+              profile.role_id ? (
+                <MaskedUid
+                  uid={profile.role_id}
+                  prefix="UID"
+                  copyLabel="Endfield UID"
+                />
+              ) : null,
+            ]}
+          />
+        }
+        quote={profile.main_mission}
+        metrics={headerMetrics}
+      />
 
       {/* Full-Bleed Operator Build Studio OR Tabbed Profile Body */}
-      <AnimatePresence mode="wait" initial={false}>
-        {studioOp ? (
-          <motion.div
-            key="ef-build-studio"
-            initial={
-              enableAnimations ? { opacity: 0, y: 10, scale: 0.99 } : false
-            }
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={
-              enableAnimations
-                ? { opacity: 0, y: -6, scale: 0.992 }
-                : undefined
-            }
-            transition={
-              enableAnimations
-                ? { duration: 0.22, ease: gentleEase }
-                : instantTransition
-            }
-          >
-            {renderOperatorBuildStudio()}
-          </motion.div>
-        ) : (
-          <motion.div
-            key="ef-tabbed-body"
-            initial={enableAnimations ? { opacity: 0, y: 6 } : false}
-            animate={{ opacity: 1, y: 0 }}
-            exit={enableAnimations ? { opacity: 0, y: -6 } : undefined}
-            transition={
-              enableAnimations
-                ? { duration: 0.18, ease: gentleEase }
-                : instantTransition
-            }
-            className="space-y-4"
-          >
+      <ProfileStudioViewSwitch
+        studioActive={Boolean(studioOp)}
+        studioKey="ef-build-studio"
+        bodyKey="ef-tabbed-body"
+        studioContent={renderOperatorBuildStudio()}
+        bodyContent={
+          <>
             {/* 2. Gliding Underline Profile Tabs */}
             {tabOptions.length > 1 && (
               <ProfileTabs
@@ -1700,115 +1424,47 @@ export function EndfieldProfileView({
                       >
                         <div className="grid grid-cols-1 md:grid-cols-12 min-h-[300px]">
                           {/* Left Art Plate — Overlapped Simultaneous Directional Slide (Zero Blank Flash) */}
-                          <div className="relative min-h-[250px] md:min-h-[314px] md:col-span-4 overflow-hidden">
-                            <AnimatePresence initial={false} custom={spotlightDir}>
-                              <motion.div
-                                key={spotlightOp.id}
-                                custom={spotlightDir}
-                                initial={
-                                  enableAnimations
-                                    ? {
-                                        opacity: 0,
-                                        x: spotlightDir * 30,
-                                        scale: 1.035,
-                                      }
-                                    : false
-                                }
-                                animate={{ opacity: 1, x: 0, scale: 1 }}
-                                exit={
-                                  enableAnimations
-                                    ? {
-                                        opacity: 0,
-                                        x: spotlightDir * -24,
-                                        scale: 0.975,
-                                      }
-                                    : undefined
-                                }
-                                transition={
-                                  enableAnimations
-                                    ? deckSpring
-                                    : instantTransition
-                                }
-                                className="absolute inset-0 z-10"
-                              >
-                                <PortraitFrame
-                                  src={
-                                    spotlightOp.illustration_url ||
-                                    spotlightOp.avatar_rt_url ||
-                                    spotlightOp.avatar_sq_url
-                                  }
-                                  fallbackSrc={
-                                    spotlightOp.avatar_rt_url ||
-                                    spotlightOp.avatar_sq_url
-                                  }
-                                  alt={spotlightOp.name}
-                                  variant="bust"
-                                  focalPosition={
-                                    spotlightOp.illustration_url
-                                      ? "50% 18%"
-                                      : "50% 25%"
-                                  }
-                                  scrim={false}
-                                  accentColor={spotlightElPal.bright}
-                                  className="!absolute inset-0 h-full w-full !bg-transparent"
-                                />
-                              </motion.div>
-                            </AnimatePresence>
-
-                            {/* Smooth right-edge gradient dissolve into --bg-surface */}
-                            <div
-                              aria-hidden="true"
-                              className="pointer-events-none absolute inset-0 z-20 hidden md:block"
-                              style={{
-                                background:
-                                  "linear-gradient(to right, transparent 36%, color-mix(in srgb, var(--bg-surface) 52%, transparent) 70%, var(--bg-surface) 98%)",
-                              }}
+                          <DirectionalArtPlate
+                            artKey={spotlightOp.id}
+                            direction={spotlightDir}
+                            className="min-h-[250px] md:min-h-[314px] md:col-span-4"
+                            rightScrimBreakpoint="md"
+                            rightScrim="linear-gradient(to right, transparent 36%, color-mix(in srgb, var(--bg-surface) 52%, transparent) 70%, var(--bg-surface) 98%)"
+                            bottomScrim={SPOTLIGHT_BOTTOM_SCRIM}
+                            bottomScrimClassName="h-20 md:h-16"
+                          >
+                            <PortraitFrame
+                              src={
+                                spotlightOp.illustration_url ||
+                                spotlightOp.avatar_rt_url ||
+                                spotlightOp.avatar_sq_url
+                              }
+                              fallbackSrc={
+                                spotlightOp.avatar_rt_url ||
+                                spotlightOp.avatar_sq_url
+                              }
+                              alt={spotlightOp.name}
+                              variant="bust"
+                              focalPosition={
+                                spotlightOp.illustration_url
+                                  ? "50% 18%"
+                                  : "50% 25%"
+                              }
+                              scrim={false}
+                              accentColor={spotlightElPal.bright}
+                              className="!absolute inset-0 h-full w-full !bg-transparent"
                             />
-                            {/* Soft bottom fade */}
-                            <div
-                              aria-hidden="true"
-                              className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-20 md:h-16"
-                              style={{
-                                background:
-                                  "linear-gradient(to top, var(--bg-surface) 0%, color-mix(in srgb, var(--bg-surface) 58%, transparent) 44%, transparent 100%)",
-                              }}
-                            />
-                          </div>
+                          </DirectionalArtPlate>
 
                           {/* Right Spotlight Loadout Sheet */}
-                          <motion.div
-                            key={`ef-spotlight-sheet-${spotlightOp.id}`}
-                            initial={
-                              enableAnimations
-                                ? { opacity: 0, x: spotlightDir * 14 }
-                                : false
-                            }
-                            animate={{ opacity: 1, x: 0 }}
-                            transition={
-                              enableAnimations
-                                ? { duration: 0.21, ease: gentleEase }
-                                : instantTransition
-                            }
-                            className={cn(
-                              "md:col-span-8 relative z-20 px-6 py-5 flex flex-col justify-between gap-4 overflow-hidden",
-                              showDitherTextures && "surface-dot-grid"
-                            )}
+                          <DirectionalSheetPanel
+                            sheetKey={`ef-spotlight-sheet-${spotlightOp.id}`}
+                            direction={spotlightDir}
+                            ditherSeed={`ef-spot:${spotlightOp.id}`}
+                            asciiVariant="corner"
+                            asciiClassName="absolute right-6 bottom-[60px] hidden sm:block text-right opacity-90"
+                            className="md:col-span-8 z-20 px-6 py-5 flex flex-col justify-between gap-4"
                           >
-                            {/* Subtle Halcyon dither bloom + whisper ASCII halftone strictly in open right negative space */}
-                            <ProfileDitherOverlay
-                              className="right-0 top-0 h-32 w-56 max-w-[52%] opacity-[0.24]"
-                              style={{
-                                maskImage: CORNER_DITHER_TR_MASK,
-                                WebkitMaskImage: CORNER_DITHER_TR_MASK,
-                                backgroundPosition: hashProfileDitherOffset(
-                                  `ef-spot:${spotlightOp.id}`
-                                ),
-                              }}
-                            />
-                            <AsciiHalftoneAccent
-                              variant="corner"
-                              className="absolute right-6 bottom-[60px] hidden sm:block text-right opacity-90"
-                            />
 
                             {/* Identity Header */}
                             <div className="relative z-10 space-y-1.5">
@@ -2027,46 +1683,15 @@ export function EndfieldProfileView({
                             </div>
 
                             {/* Action Footer */}
-                            <div className="relative z-10 border-t border-white/[0.06] pt-3 flex flex-wrap items-center justify-between gap-2">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openStudio(spotlightOp.id, "overview")
-                                }
-                                className="btn-tactile btn-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)]"
-                              >
-                                <span>Inspect full build</span>
-                                <ArrowUpRight
-                                  aria-hidden="true"
-                                  className="h-3.5 w-3.5"
-                                />
-                              </button>
-
-                              {spotlightBuildSummary && (
-                                <button
-                                  type="button"
-                                  onClick={handleCopySpotlightBuild}
-                                  title="Copy concise build summary to clipboard"
-                                  className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--text-muted)] transition-colors hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
-                                >
-                                  {spotlightCopied ? (
-                                    <Check
-                                      aria-hidden="true"
-                                      className="h-3.5 w-3.5 text-[var(--tone-success)]"
-                                    />
-                                  ) : (
-                                    <Copy
-                                      aria-hidden="true"
-                                      className="h-3.5 w-3.5"
-                                    />
-                                  )}
-                                  <span>
-                                    {spotlightCopied ? "Copied" : "Copy build"}
-                                  </span>
-                                </button>
-                              )}
-                            </div>
-                          </motion.div>
+                            <SpotlightActionFooter
+                              onInspect={() =>
+                                openStudio(spotlightOp.id, "overview")
+                              }
+                              copySummary={spotlightBuildSummary}
+                              copied={spotlightCopied}
+                              onCopy={handleCopySpotlightBuild}
+                            />
+                          </DirectionalSheetPanel>
                         </div>
                       </section>
 
@@ -2083,53 +1708,15 @@ export function EndfieldProfileView({
                             const isActive = op.id === spotlightOp.id;
 
                             return (
-                              <motion.button
+                              <SpotlightSelectorButton
                                 key={op.id}
-                                type="button"
-                                role="option"
-                                aria-selected={isActive}
-                                whileHover={
-                                  enableAnimations ? { y: -1.5 } : undefined
-                                }
-                                whileTap={
-                                  enableAnimations
-                                    ? { scale: 0.985 }
-                                    : undefined
-                                }
-                                transition={snappySpring}
+                                active={isActive}
+                                accentColor={elPal.cssVar}
+                                layoutId="ef-spotlight-active-frame"
                                 title={`${op.name} · Lv. ${op.level} · E${op.evolve_phase} · P${op.potential_level}`}
                                 onClick={() => selectSpotlight(op.id)}
-                                style={
-                                  isActive
-                                    ? {
-                                        backgroundColor: `color-mix(in srgb, ${elPal.cssVar} 11%, var(--bg-elevated))`,
-                                      }
-                                    : undefined
-                                }
-                                className={cn(
-                                  "group relative flex items-center gap-3 rounded-xl border px-3 py-2 text-left transition-[background-color,border-color,color] duration-200",
-                                  isActive
-                                    ? "z-20 border-transparent text-[var(--text-primary)]"
-                                    : "z-0 border-white/[0.06] bg-[var(--bg-surface)]/80 text-[var(--text-secondary)] hover:border-white/[0.14] hover:bg-[var(--bg-elevated)]"
-                                )}
+                                className="flex items-center gap-3 px-3 py-2 text-left"
                               >
-                                {isActive && (
-                                  <motion.span
-                                    layoutId="ef-spotlight-active-frame"
-                                    aria-hidden="true"
-                                    transition={
-                                      enableAnimations
-                                        ? pillSpring
-                                        : instantTransition
-                                    }
-                                    style={{
-                                      backgroundColor: "transparent",
-                                      boxShadow: `inset 0 0 0 1.5px color-mix(in srgb, ${elPal.cssVar} 76%, transparent), 0 0 16px -4px color-mix(in srgb, ${elPal.cssVar} 34%, transparent)`,
-                                    }}
-                                    className="pointer-events-none absolute inset-0 z-20 rounded-xl"
-                                  />
-                                )}
-
                                 <div className="relative z-10 h-10 w-10 shrink-0 overflow-hidden rounded-lg">
                                   <PortraitFrame
                                     src={
@@ -2167,23 +1754,13 @@ export function EndfieldProfileView({
                                     >
                                       P{op.potential_level}
                                     </span>
-                                    <span
-                                      aria-hidden="true"
-                                      className="text-[var(--text-subtle)]/50"
-                                    >
-                                      ·
-                                    </span>
+                                    <StudioMetaDot className="text-[var(--text-subtle)]/50" />
                                     <span className="text-[var(--text-secondary)]">
                                       Lv. {op.level}
                                     </span>
                                     {op.property && (
                                       <>
-                                        <span
-                                          aria-hidden="true"
-                                          className="text-[var(--text-subtle)]/50"
-                                        >
-                                          ·
-                                        </span>
+                                        <StudioMetaDot className="text-[var(--text-subtle)]/50" />
                                         <span className="truncate text-[var(--text-muted)]">
                                           {op.property}
                                         </span>
@@ -2191,7 +1768,7 @@ export function EndfieldProfileView({
                                     )}
                                   </div>
                                 </div>
-                              </motion.button>
+                              </SpotlightSelectorButton>
                             );
                           })}
                         </div>
@@ -2204,68 +1781,17 @@ export function EndfieldProfileView({
                   )}
 
                   {/* BAND 2 — Account & Exploration Summary Strip */}
-                  <section
-                    aria-label="Account and exploration summary"
-                    className={cn(
-                      "surface-card relative rounded-2xl overflow-hidden border-white/[0.06] grid divide-y sm:divide-y-0 sm:divide-x divide-white/[0.06]",
-                      accountSummaryCells.length >= 6
-                        ? "grid-cols-2 sm:grid-cols-3 lg:grid-cols-6"
-                        : accountSummaryCells.length === 5
-                        ? "grid-cols-2 sm:grid-cols-5"
-                        : "grid-cols-2 sm:grid-cols-4"
-                    )}
-                  >
-                    <ProfileDitherOverlay
-                      className="right-0 bottom-0 h-16 w-40 max-w-[45%] opacity-[0.16]"
-                      style={{
-                        maskImage: CORNER_DITHER_BR_MASK,
-                        WebkitMaskImage: CORNER_DITHER_BR_MASK,
-                        backgroundPosition: hashProfileDitherOffset(
-                          `ef-summary:${profile.role_id}`
-                        ),
-                      }}
-                    />
-                    {accountSummaryCells.map((cell) => {
-                      const inner = (
-                        <>
-                          <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-[var(--text-subtle)] truncate">
-                            <span className="truncate">{cell.label}</span>
-                            {cell.action && (
-                              <ArrowUpRight
-                                aria-hidden="true"
-                                className="h-3 w-3 shrink-0 opacity-60 transition-opacity group-hover:opacity-100"
-                              />
-                            )}
-                          </div>
-                          <div
-                            className="font-display tabular-nums-ui mt-1 text-[17px] font-semibold leading-tight truncate"
-                            style={{ color: cell.accent }}
-                          >
-                            <DossierMetricValue value={cell.value} />
-                          </div>
-                        </>
-                      );
-                      return cell.action ? (
-                        <button
-                          key={cell.label}
-                          type="button"
-                          title={cell.title}
-                          onClick={cell.action}
-                          className="group btn-press relative z-10 px-4 py-3 min-w-0 text-left transition-colors hover:bg-white/[0.03]"
-                        >
-                          {inner}
-                        </button>
-                      ) : (
-                        <div
-                          key={cell.label}
-                          title={cell.title}
-                          className="relative z-10 px-4 py-3 min-w-0"
-                        >
-                          {inner}
-                        </div>
-                      );
-                    })}
-                  </section>
+                  <HairlineSummaryStrip
+                    ariaLabel="Account and exploration summary"
+                    ditherSeed={`ef-summary:${profile.role_id}`}
+                    cells={accountSummaryCells.map((cell) => ({
+                      label: cell.label,
+                      value: cell.value,
+                      accent: cell.accent,
+                      title: cell.title,
+                      onClick: cell.action,
+                    }))}
+                  />
 
                   {/* BAND 3 — Talos-II Domain Development & Outposts */}
                   {hasDomains && (
@@ -2748,114 +2274,96 @@ export function EndfieldProfileView({
                         const elPal = getEndfieldElementPalette(op.property);
                         const rarPal = getEndfieldRarityPalette(op.rarity);
                         return (
-                          <button
+                          <RosterPortraitCardShell
                             key={op.id}
-                            type="button"
+                            accentCssVar={elPal.cssVar}
+                            accentBright={elPal.bright}
+                            aspectClassName="aspect-[3/3.45]"
                             title={
                               op.weapon
                                 ? `${op.name} · ${op.weapon.name} Lv. ${op.weapon.level}`
                                 : op.name
                             }
                             onClick={() => openStudio(op.id, "operators")}
-                            style={getInteractiveCardStyle(elPal.cssVar, false)}
-                            className="surface-card btn-press group relative flex flex-col overflow-hidden rounded-xl border-white/[0.06] text-left"
-                          >
-                            <div
-                              className="relative aspect-[3/3.45] w-full overflow-hidden bg-[#131215]"
-                              style={{
-                                background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${elPal.bright} 18%, transparent), #131215 76%)`,
-                              }}
-                            >
-                              <PortraitFrame
-                                src={
-                                  op.avatar_rt_url ||
-                                  op.illustration_url ||
-                                  op.avatar_sq_url
-                                }
-                                fallbackSrc={
-                                  op.avatar_sq_url || op.illustration_url
-                                }
-                                alt={op.name}
-                                variant="bust"
-                                focalPosition={
-                                  op.avatar_rt_url || op.illustration_url
-                                    ? "50% 12%"
-                                    : "50% 50%"
-                                }
-                                scrim={false}
-                                accentColor={elPal.bright}
-                                hoverScale
-                                className="relative z-10 h-full w-full !bg-transparent"
-                              />
-                              <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1">
-                                <span
-                                  className="tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10"
-                                  style={{ color: rarPal.bright }}
-                                >
-                                  {op.rarity}★
-                                </span>
-                                <span className="tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#ece7df] ring-1 ring-white/10">
-                                  Lv. {op.level}
-                                </span>
-                              </div>
-                              {op.weapon && (
+                            src={
+                              op.avatar_rt_url ||
+                              op.illustration_url ||
+                              op.avatar_sq_url
+                            }
+                            fallbackSrc={op.avatar_sq_url || op.illustration_url}
+                            alt={op.name}
+                            focalPosition={
+                              op.avatar_rt_url || op.illustration_url
+                                ? "50% 12%"
+                                : "50% 50%"
+                            }
+                            topLeftBadge={
+                              <span
+                                className="tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10"
+                                style={{ color: rarPal.bright }}
+                              >
+                                {op.rarity}★
+                              </span>
+                            }
+                            topRightBadge={
+                              <span className="tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#ece7df] ring-1 ring-white/10">
+                                Lv. {op.level}
+                              </span>
+                            }
+                            portraitBottomOverlay={
+                              op.weapon ? (
                                 <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-baseline justify-end gap-1.5 bg-gradient-to-t from-[#131215]/90 via-[#131215]/45 to-transparent px-2 pt-5 pb-1.5 text-[10px] font-medium tabular-nums-ui leading-none">
                                   <span className="truncate text-[#d9d4cb]/90">
                                     {op.weapon.name}
                                   </span>
                                 </div>
-                              )}
-                            </div>
-
-                            <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2.5 py-2 space-y-1">
-                              <div className="flex items-center justify-between gap-1.5 min-w-0">
-                                <span
-                                  title={op.name}
-                                  className="text-[12px] font-medium text-[var(--text-primary)] truncate"
-                                >
-                                  {op.name}
-                                </span>
-                                <span
-                                  className={cn(
-                                    "tabular-nums-ui shrink-0 text-[10.5px] font-bold leading-none",
-                                    op.potential_level === 0 &&
-                                      "text-[var(--text-muted)]"
-                                  )}
-                                  style={
-                                    op.potential_level > 0
-                                      ? { color: elPal.cssVar }
-                                      : undefined
-                                  }
-                                >
-                                  P{op.potential_level}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between gap-1.5 text-[10.5px] min-w-0">
-                                <span className="truncate text-[var(--text-muted)]">
-                                  {[op.profession, op.property]
-                                    .filter(Boolean)
-                                    .join(" · ")}
-                                </span>
-                                <span className="tabular-nums-ui shrink-0 text-[var(--text-secondary)]">
-                                  E{op.evolve_phase}
-                                </span>
-                              </div>
-                            </div>
-                          </button>
+                              ) : undefined
+                            }
+                            footer={
+                              <>
+                                <div className="flex items-center justify-between gap-1.5 min-w-0">
+                                  <span
+                                    title={op.name}
+                                    className="text-[12px] font-medium text-[var(--text-primary)] truncate"
+                                  >
+                                    {op.name}
+                                  </span>
+                                  <span
+                                    className={cn(
+                                      "tabular-nums-ui shrink-0 text-[10.5px] font-bold leading-none",
+                                      op.potential_level === 0 &&
+                                        "text-[var(--text-muted)]"
+                                    )}
+                                    style={
+                                      op.potential_level > 0
+                                        ? { color: elPal.cssVar }
+                                        : undefined
+                                    }
+                                  >
+                                    P{op.potential_level}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-1.5 text-[10.5px] min-w-0">
+                                  <span className="truncate text-[var(--text-muted)]">
+                                    {[op.profession, op.property]
+                                      .filter(Boolean)
+                                      .join(" · ")}
+                                  </span>
+                                  <span className="tabular-nums-ui shrink-0 text-[var(--text-secondary)]">
+                                    E{op.evolve_phase}
+                                  </span>
+                                </div>
+                              </>
+                            }
+                          />
                         );
                       })}
                     </div>
                   ) : (
-                    <div className="surface-strip flex items-center justify-between rounded-xl px-4 py-5 text-[12px] text-[var(--text-muted)]">
-                      <span>No operators match the active filters.</span>
-                      <button
-                        type="button"
-                        onClick={clearRosterFilters}
-                        className="btn-press text-[var(--text-primary)] underline-offset-2 hover:underline"
-                      >
-                        Clear filters
-                      </button>
-                    </div>
+                    <RosterEmptyFilterStrip
+                      message="No operators match the active filters."
+                      onClear={clearRosterFilters}
+                    />
                   )}
                 </section>
               )}
@@ -3118,9 +2626,9 @@ export function EndfieldProfileView({
                 </section>
               )}
             </ProfileTabPanel>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </>
+        }
+      />
     </div>
   );
 }

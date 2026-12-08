@@ -2,10 +2,13 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock, RwLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+
+use crate::api_common::{
+    halcyon_data_file, http_get_json, ji32, ji64, jopt_i32, jopt_i64, jstr, load_json_file,
+    remove_file_quiet, save_json_file, unix_now_i64 as now_unix_secs, CatalogCache,
+};
 
 const CATALOG_TTL_SECS: i64 = 7 * 86400;
 const CATALOG_RETRY_COOLDOWN_SECS: u64 = 600;
@@ -39,56 +42,6 @@ const AK_FEXLI_AVATAR_BASE: &str =
 const NIKKE_CATALOG_URL: &str = "https://nkas.pages.dev/nk_data/blablalink/nikke_list.json";
 const NIKKE_HARMONY_URL: &str = "https://nkas.pages.dev/nk_data/blablalink/harmony_list.json";
 const NIKKE_FAVORITE_URL: &str = "https://nkas.pages.dev/nk_data/blablalink/favorite_list.json";
-
-fn now_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-fn halcyon_data_dir() -> PathBuf {
-    let base = std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"));
-    base.join("Halcyon")
-}
-
-fn jstr(v: Option<&Value>) -> String {
-    match v {
-        Some(Value::String(s)) => s.trim().to_string(),
-        Some(Value::Number(n)) => n.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn ji64(v: Option<&Value>) -> i64 {
-    match v {
-        Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)).unwrap_or(0),
-        Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-fn ji32(v: Option<&Value>) -> i32 {
-    ji64(v) as i32
-}
-
-fn jopt_i32(v: Option<&Value>) -> Option<i32> {
-    match v {
-        Some(Value::Number(n)) => n.as_i64().map(|x| x as i32),
-        Some(Value::String(s)) => s.trim().parse::<i32>().ok(),
-        _ => None,
-    }
-}
-
-fn jopt_i64(v: Option<&Value>) -> Option<i64> {
-    match v {
-        Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
-        Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
-        _ => None,
-    }
-}
 
 /* =========================================================
    1. ARKNIGHTS PROFILE (YOSTAR SYNC DATA + STATIC CATALOG)
@@ -554,11 +507,11 @@ struct RawAkGachaTag {
 }
 
 fn ak_catalog_path() -> PathBuf {
-    halcyon_data_dir().join("arknights_catalog.json")
+    halcyon_data_file("arknights_catalog.json")
 }
 
 fn ak_profile_cache_path() -> PathBuf {
-    halcyon_data_dir().join("arknights_profile.json")
+    halcyon_data_file("arknights_profile.json")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -574,26 +527,18 @@ struct AkProfileDiskRef<'a> {
 }
 
 pub fn save_arknights_profile_cache(profile: &ArknightsProfile, fetched_at: &str) {
-    let path = ak_profile_cache_path();
-    let disk = AkProfileDiskRef {
-        fetched_at,
-        profile,
-    };
-    if let Ok(text) = serde_json::to_string(&disk) {
-        let _ = crate::http_client::atomic_write(&path, text.as_bytes());
-    }
+    let _ = save_json_file(
+        &ak_profile_cache_path(),
+        &AkProfileDiskRef { fetched_at, profile },
+    );
 }
 
 pub fn clear_arknights_profile_cache() {
-    let path = ak_profile_cache_path();
-    if path.exists() {
-        let _ = fs::remove_file(path);
-    }
+    remove_file_quiet(&ak_profile_cache_path());
 }
 
 pub fn load_arknights_profile_cache() -> Option<(String, ArknightsProfile)> {
-    let raw = fs::read_to_string(ak_profile_cache_path()).ok()?;
-    let disk: AkProfileDisk = serde_json::from_str(&raw).ok()?;
+    let disk: AkProfileDisk = load_json_file(&ak_profile_cache_path())?;
     Some((disk.fetched_at, disk.profile))
 }
 
@@ -612,13 +557,7 @@ fn ak_profession_display(raw: &str) -> String {
     .to_string()
 }
 
-#[derive(Default)]
-struct AkCatalogCacheState {
-    catalog: Option<Arc<AkCatalogDisk>>,
-    last_fetch_attempt: Option<Instant>,
-}
-
-static AK_CATALOG_CACHE: OnceLock<RwLock<AkCatalogCacheState>> = OnceLock::new();
+static AK_CATALOG_CACHE: CatalogCache<AkCatalogDisk> = CatalogCache::new();
 
 fn is_valid_ak_catalog(disk: &AkCatalogDisk, now: i64) -> bool {
     disk.schema_version == AK_CATALOG_SCHEMA_VERSION
@@ -627,74 +566,32 @@ fn is_valid_ak_catalog(disk: &AkCatalogDisk, now: i64) -> bool {
 }
 
 fn load_or_fetch_arknights_catalog() -> Arc<AkCatalogDisk> {
-    let now = now_unix_secs();
-    let lock = AK_CATALOG_CACHE.get_or_init(|| RwLock::new(AkCatalogCacheState::default()));
-
-    // Fast path: in-memory Arc cache hit
-    if let Ok(guard) = lock.read() {
-        if let Some(ref cat) = guard.catalog {
-            if is_valid_ak_catalog(cat, now) {
-                return Arc::clone(cat);
-            }
-        }
-    }
-
     let path = ak_catalog_path();
-    let mut old_disk: Option<Arc<AkCatalogDisk>> = None;
+    AK_CATALOG_CACHE.get_or_refresh(
+        CATALOG_RETRY_COOLDOWN_SECS,
+        |cat, _, now| is_valid_ak_catalog(cat, now),
+        || load_json_file::<AkCatalogDisk>(&path).map(|d| { let ts = d.fetched_at; (d, ts) }),
+        || fetch_arknights_catalog_fresh(&path),
+        |disk| !disk.chars.is_empty(),
+    )
+}
 
-    if let Ok(mut guard) = lock.write() {
-        if let Some(ref cat) = guard.catalog {
-            if is_valid_ak_catalog(cat, now) {
-                return Arc::clone(cat);
-            }
-            old_disk = Some(Arc::clone(cat));
-        } else if let Some(disk) = fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<AkCatalogDisk>(&raw).ok())
-        {
-            let arc = Arc::new(disk);
-            guard.catalog = Some(Arc::clone(&arc));
-            if is_valid_ak_catalog(&arc, now) {
-                return arc;
-            }
-            old_disk = Some(arc);
-        }
+fn fetch_typed_with_fallback<T: DeserializeOwned>(primary: &str, fallback: &str) -> Option<T> {
+    fetch_typed_json_stream::<T>(primary).or_else(|| fetch_typed_json_stream::<T>(fallback))
+}
 
-        // Retry cooldown guard: avoid hammering GitHub if a recent fetch failed
-        if guard
-            .last_fetch_attempt
-            .is_some_and(|t| t.elapsed().as_secs() < CATALOG_RETRY_COOLDOWN_SECS)
-        {
-            return old_disk.unwrap_or_else(|| Arc::new(AkCatalogDisk::default()));
-        }
-        guard.last_fetch_attempt = Some(Instant::now());
-    }
+fn trim_opt(opt: &Option<String>) -> String {
+    opt.as_deref().map(str::trim).unwrap_or("").to_string()
+}
 
+fn fetch_arknights_catalog_fresh(path: &std::path::Path) -> AkCatalogDisk {
+    let now = now_unix_secs();
     let (chars_val, equips_val, skins_val, items_val, gacha_val) = std::thread::scope(|s| {
-        let h1 = s.spawn(|| {
-            fetch_typed_json_stream::<HashMap<String, RawAkChar>>(AK_CHAR_TABLE_URL)
-                .or_else(|| {
-                    fetch_typed_json_stream::<HashMap<String, RawAkChar>>(
-                        AK_CHAR_TABLE_FALLBACK_URL,
-                    )
-                })
-        });
-        let h2 = s.spawn(|| {
-            fetch_typed_json_stream::<RawAkEquipTable>(AK_UNIEQUIP_TABLE_URL)
-                .or_else(|| fetch_typed_json_stream::<RawAkEquipTable>(AK_UNIEQUIP_TABLE_FALLBACK_URL))
-        });
-        let h3 = s.spawn(|| {
-            fetch_typed_json_stream::<RawAkSkinTable>(AK_SKIN_TABLE_URL)
-                .or_else(|| fetch_typed_json_stream::<RawAkSkinTable>(AK_SKIN_TABLE_FALLBACK_URL))
-        });
-        let h4 = s.spawn(|| {
-            fetch_typed_json_stream::<RawAkItemTable>(AK_ITEM_TABLE_URL)
-                .or_else(|| fetch_typed_json_stream::<RawAkItemTable>(AK_ITEM_TABLE_FALLBACK_URL))
-        });
-        let h5 = s.spawn(|| {
-            fetch_typed_json_stream::<RawAkGachaTable>(AK_GACHA_TABLE_URL)
-                .or_else(|| fetch_typed_json_stream::<RawAkGachaTable>(AK_GACHA_TABLE_FALLBACK_URL))
-        });
+        let h1 = s.spawn(|| fetch_typed_with_fallback::<HashMap<String, RawAkChar>>(AK_CHAR_TABLE_URL, AK_CHAR_TABLE_FALLBACK_URL));
+        let h2 = s.spawn(|| fetch_typed_with_fallback::<RawAkEquipTable>(AK_UNIEQUIP_TABLE_URL, AK_UNIEQUIP_TABLE_FALLBACK_URL));
+        let h3 = s.spawn(|| fetch_typed_with_fallback::<RawAkSkinTable>(AK_SKIN_TABLE_URL, AK_SKIN_TABLE_FALLBACK_URL));
+        let h4 = s.spawn(|| fetch_typed_with_fallback::<RawAkItemTable>(AK_ITEM_TABLE_URL, AK_ITEM_TABLE_FALLBACK_URL));
+        let h5 = s.spawn(|| fetch_typed_with_fallback::<RawAkGachaTable>(AK_GACHA_TABLE_URL, AK_GACHA_TABLE_FALLBACK_URL));
         (
             h1.join().ok().flatten(),
             h2.join().ok().flatten(),
@@ -707,11 +604,7 @@ fn load_or_fetch_arknights_catalog() -> Arc<AkCatalogDisk> {
     let mut disk = AkCatalogDisk {
         schema_version: AK_CATALOG_SCHEMA_VERSION,
         fetched_at: now,
-        chars: HashMap::new(),
-        modules: HashMap::new(),
-        skins: HashMap::new(),
-        items: HashMap::new(),
-        recruit_tags: HashMap::new(),
+        ..Default::default()
     };
 
     if let Some(map) = chars_val {
@@ -720,25 +613,17 @@ fn load_or_fetch_arknights_catalog() -> Arc<AkCatalogDisk> {
             if !cid.starts_with("char_") {
                 continue;
             }
-            let name = item.name.as_deref().map(str::trim).unwrap_or("").to_string();
+            let name = trim_opt(&item.name);
             if name.is_empty() {
                 continue;
             }
-            let rarity = item.rarity.as_ref().map(RawAkRarity::to_tier).unwrap_or(1);
-            let profession = ak_profession_display(item.profession.as_deref().unwrap_or("").trim());
-            let sub_profession = item
-                .sub_profession_id
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or("")
-                .to_string();
             disk.chars.insert(
                 cid,
                 AkCatalogEntry {
                     name,
-                    rarity,
-                    profession,
-                    sub_profession,
+                    rarity: item.rarity.as_ref().map(RawAkRarity::to_tier).unwrap_or(1),
+                    profession: ak_profession_display(&trim_opt(&item.profession)),
+                    sub_profession: trim_opt(&item.sub_profession_id),
                 },
             );
         }
@@ -747,33 +632,11 @@ fn load_or_fetch_arknights_catalog() -> Arc<AkCatalogDisk> {
     if let Some(eq_table) = equips_val {
         disk.modules.reserve(eq_table.equip_dict.len());
         for (eid, item) in eq_table.equip_dict {
-            let name = item
-                .uni_equip_name
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or("")
-                .to_string();
-            let type_name1 = item
-                .type_name1
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or("")
-                .to_string();
-            let type_name2 = item
-                .type_name2
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from);
+            let name = trim_opt(&item.uni_equip_name);
+            let type_name1 = trim_opt(&item.type_name1);
+            let type_name2 = Some(trim_opt(&item.type_name2)).filter(|s| !s.is_empty());
             if !name.is_empty() || !type_name1.is_empty() {
-                disk.modules.insert(
-                    eid,
-                    AkModuleCatalogEntry {
-                        name,
-                        type_name1,
-                        type_name2,
-                    },
-                );
+                disk.modules.insert(eid, AkModuleCatalogEntry { name, type_name1, type_name2 });
             }
         }
     }
@@ -781,26 +644,11 @@ fn load_or_fetch_arknights_catalog() -> Arc<AkCatalogDisk> {
     if let Some(sk_table) = skins_val {
         disk.skins.reserve(sk_table.char_skins.len());
         for (sid, item) in sk_table.char_skins {
-            let Some(ds) = item.display_skin else {
-                continue;
-            };
-            let name = ds
-                .skin_name
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or("")
-                .to_string();
-            if name.is_empty() {
-                continue;
+            let Some(ds) = item.display_skin else { continue };
+            let name = trim_opt(&ds.skin_name);
+            if !name.is_empty() {
+                disk.skins.insert(sid, AkSkinCatalogEntry { name, group_name: trim_opt(&ds.skin_group_name) });
             }
-            let group_name = ds
-                .skin_group_name
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or("")
-                .to_string();
-            disk.skins
-                .insert(sid, AkSkinCatalogEntry { name, group_name });
         }
     }
 
@@ -889,21 +737,9 @@ fn load_or_fetch_arknights_catalog() -> Arc<AkCatalogDisk> {
     }
 
     if !disk.chars.is_empty() {
-        if let Ok(text) = serde_json::to_string(&disk) {
-            let _ = crate::http_client::atomic_write(&path, text.as_bytes());
-        }
-        let arc = Arc::new(disk);
-        if let Ok(mut guard) = lock.write() {
-            guard.catalog = Some(Arc::clone(&arc));
-            guard.last_fetch_attempt = Some(Instant::now());
-        }
-        return arc;
+        let _ = save_json_file(path, &disk);
     }
-
-    if let Ok(mut guard) = lock.write() {
-        guard.last_fetch_attempt = Some(Instant::now());
-    }
-    old_disk.unwrap_or_else(|| Arc::new(disk))
+    disk
 }
 
 fn ak_favor_to_trust_pct(fp: i64) -> i32 {
@@ -3083,71 +2919,32 @@ struct NikkeCatalogDisk {
 }
 
 fn nikke_catalog_path() -> PathBuf {
-    halcyon_data_dir().join("nikke_catalog.json")
+    halcyon_data_file("nikke_catalog.json")
 }
 
 fn fetch_json_url(url: &str) -> Option<Value> {
-    let resp = crate::http_client::get(url, &[("User-Agent", "Halcyon/0.6.3")], 12).ok()?;
-    if !resp.is_success() {
-        return None;
-    }
-    serde_json::from_slice::<Value>(&resp.body).ok()
+    http_get_json(url, &[("User-Agent", "Halcyon/0.6.3")], 12).ok()
 }
 
-#[derive(Default)]
-struct NikkeCatalogCacheState {
-    catalog: Option<Arc<NikkeCatalogDisk>>,
-    last_fetch_attempt: Option<Instant>,
-}
-
-static NIKKE_CATALOG_CACHE: OnceLock<RwLock<NikkeCatalogCacheState>> = OnceLock::new();
+static NIKKE_CATALOG_CACHE: CatalogCache<NikkeCatalogDisk> = CatalogCache::new();
 
 fn is_valid_nikke_catalog(disk: &NikkeCatalogDisk, now: i64) -> bool {
     !disk.units.is_empty() && !disk.costumes.is_empty() && now - disk.fetched_at < CATALOG_TTL_SECS
 }
 
 fn load_or_fetch_nikke_catalog() -> Arc<NikkeCatalogDisk> {
-    let now = now_unix_secs();
-    let lock = NIKKE_CATALOG_CACHE.get_or_init(|| RwLock::new(NikkeCatalogCacheState::default()));
-
-    if let Ok(guard) = lock.read() {
-        if let Some(ref cat) = guard.catalog {
-            if is_valid_nikke_catalog(cat, now) {
-                return Arc::clone(cat);
-            }
-        }
-    }
-
     let path = nikke_catalog_path();
-    let mut old_disk: Option<Arc<NikkeCatalogDisk>> = None;
+    NIKKE_CATALOG_CACHE.get_or_refresh(
+        CATALOG_RETRY_COOLDOWN_SECS,
+        |cat, _, now| is_valid_nikke_catalog(cat, now),
+        || load_json_file::<NikkeCatalogDisk>(&path).map(|d| { let ts = d.fetched_at; (d, ts) }),
+        || fetch_nikke_catalog_fresh(&path),
+        |disk| !disk.units.is_empty(),
+    )
+}
 
-    if let Ok(mut guard) = lock.write() {
-        if let Some(ref cat) = guard.catalog {
-            if is_valid_nikke_catalog(cat, now) {
-                return Arc::clone(cat);
-            }
-            old_disk = Some(Arc::clone(cat));
-        } else if let Some(disk) = fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<NikkeCatalogDisk>(&raw).ok())
-        {
-            let arc = Arc::new(disk);
-            guard.catalog = Some(Arc::clone(&arc));
-            if is_valid_nikke_catalog(&arc, now) {
-                return arc;
-            }
-            old_disk = Some(arc);
-        }
-
-        if guard
-            .last_fetch_attempt
-            .is_some_and(|t| t.elapsed().as_secs() < CATALOG_RETRY_COOLDOWN_SECS)
-        {
-            return old_disk.unwrap_or_else(|| Arc::new(NikkeCatalogDisk::default()));
-        }
-        guard.last_fetch_attempt = Some(Instant::now());
-    }
-
+fn fetch_nikke_catalog_fresh(path: &std::path::Path) -> NikkeCatalogDisk {
+    let now = now_unix_secs();
     let (units_val, cubes_val, favs_val) = std::thread::scope(|s| {
         let h1 = s.spawn(|| fetch_json_url(NIKKE_CATALOG_URL));
         let h2 = s.spawn(|| fetch_json_url(NIKKE_HARMONY_URL));
@@ -3241,21 +3038,9 @@ fn load_or_fetch_nikke_catalog() -> Arc<NikkeCatalogDisk> {
     }
 
     if !disk.units.is_empty() {
-        if let Ok(text) = serde_json::to_string(&disk) {
-            let _ = crate::http_client::atomic_write(&path, text.as_bytes());
-        }
-        let arc = Arc::new(disk);
-        if let Ok(mut guard) = lock.write() {
-            guard.catalog = Some(Arc::clone(&arc));
-            guard.last_fetch_attempt = Some(Instant::now());
-        }
-        return arc;
+        let _ = save_json_file(path, &disk);
     }
-
-    if let Ok(mut guard) = lock.write() {
-        guard.last_fetch_attempt = Some(Instant::now());
-    }
-    old_disk.unwrap_or_else(|| Arc::new(disk))
+    disk
 }
 
 fn format_nikke_ol_effect(eff_id: i64, state_effects: &HashMap<String, Value>) -> Option<(String, i32)> {

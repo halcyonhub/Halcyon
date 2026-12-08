@@ -2,7 +2,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::api_common::{
+    halcyon_data_file, hmac_sha256_hex, ji32_key as parse_i32, ji64_key as parse_i64,
+    load_json_file, parse_cookie_value, percent_decode as raw_percent_decode, percent_encode,
+    save_json_pretty, unix_now_secs as now_unix_secs,
+};
+#[cfg(test)]
+use crate::api_common::sha256;
 
 const GRYPHLINE_APP_CODE: &str = "6eb76d4e13aa36e6";
 const SKPORT_PLATFORM: &str = "3";
@@ -10,128 +17,6 @@ const SKPORT_VNAME: &str = "1.0.0";
 const SKPORT_APP_UA: &str =
     "Skport/0.7.0 (com.gryphline.skport; build:700089; Android 33; ) Okhttp/5.1.0";
 const CRED_TTL_SECS: u64 = 25 * 60;
-
-/* ===========================
-   PURE-RUST SHA-256 & HMAC-SHA256
-=========================== */
-
-const SHA256_K: [u32; 64] = [
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-];
-
-fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
-
-    let bit_len = (data.len() as u64) * 8;
-    let mut msg = Vec::with_capacity(data.len() + 72);
-    msg.extend_from_slice(data);
-    msg.push(0x80);
-    while (msg.len() % 64) != 56 {
-        msg.push(0x00);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-
-    for chunk in msg.chunks_exact(64) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                chunk[i * 4],
-                chunk[i * 4 + 1],
-                chunk[i * 4 + 2],
-                chunk[i * 4 + 3],
-            ]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let t1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(SHA256_K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }
-
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
-    }
-
-    let mut out = [0u8; 32];
-    for (i, word) in h.iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
-    }
-    out
-}
-
-fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
-    let mut key_block = [0u8; 64];
-    if key.len() > 64 {
-        let digest = sha256(key);
-        key_block[..32].copy_from_slice(&digest);
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
-    }
-
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for i in 0..64 {
-        ipad[i] ^= key_block[i];
-        opad[i] ^= key_block[i];
-    }
-
-    let mut inner = Vec::with_capacity(64 + msg.len());
-    inner.extend_from_slice(&ipad);
-    inner.extend_from_slice(msg);
-    let inner_hash = sha256(&inner);
-
-    let mut outer = Vec::with_capacity(64 + 32);
-    outer.extend_from_slice(&opad);
-    outer.extend_from_slice(&inner_hash);
-    let final_hash = sha256(&outer);
-
-    let mut hex = String::with_capacity(64);
-    for b in final_hash {
-        hex.push_str(&format!("{:02x}", b));
-    }
-    hex
-}
 
 fn generate_sign_v2(path: &str, body_or_query: &str, timestamp: &str, salt: &str) -> String {
     let header_json = format!(
@@ -147,63 +32,14 @@ fn generate_sign_v1(timestamp: &str, cred: &str) -> String {
     format!("{:x}", md5::compute(format!("timestamp={timestamp}&cred={cred}")))
 }
 
-fn percent_encode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() * 3);
-    for &b in input.as_bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            _ => out.push_str(&format!("%{:02X}", b)),
-        }
-    }
-    out
-}
-
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(v) = u8::from_str_radix(hex_str, 16) {
-                    out.push(v);
-                    i += 3;
-                    continue;
-                }
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).to_string()
-}
-
 fn extract_account_token(raw: &str) -> String {
     let extracted = crate::browser_login::extract_cookie_header(raw);
     let trimmed = extracted.trim().trim_matches('"').trim_matches('\'');
     // Accept full Cookie string (or cURL / Request Headers) containing ACCOUNT_TOKEN=... or a bare token
-    if trimmed.contains("ACCOUNT_TOKEN=") || trimmed.contains("account_token=") {
-        for part in trimmed.split(';') {
-            let p = part.trim();
-            if let Some(val) = p
-                .strip_prefix("ACCOUNT_TOKEN=")
-                .or_else(|| p.strip_prefix("account_token="))
-            {
-                let v = val.trim().trim_matches('"');
-                return percent_decode(v);
-            }
-        }
+    if let Some(val) = parse_cookie_value(trimmed, "ACCOUNT_TOKEN") {
+        return raw_percent_decode(&val, false);
     }
-    percent_decode(trimmed)
-}
-
-fn now_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    raw_percent_decode(trimmed, false)
 }
 
 /* ===========================
@@ -211,10 +47,7 @@ fn now_unix_secs() -> u64 {
 =========================== */
 
 fn storage_path() -> PathBuf {
-    let base = std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"));
-    base.join("Halcyon").join("skport.json")
+    halcyon_data_file("skport.json")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -291,8 +124,7 @@ pub struct EndfieldAttendanceResult {
 /// plaintext values are re-saved sealed. An undecryptable `account_token` reads as "not
 /// connected"; an undecryptable `cred`/`salt` is blanked so it is re-granted from the token.
 fn load_stored() -> Option<StoredSkport> {
-    let raw = fs::read_to_string(storage_path()).ok()?;
-    let mut stored: StoredSkport = serde_json::from_str(&raw).ok()?;
+    let mut stored: StoredSkport = load_json_file(&storage_path())?;
     let mut migrate = match crate::security::unseal_secret(&mut stored.account_token) {
         Ok(m) => m,
         Err(e) => {
@@ -316,14 +148,11 @@ fn load_stored() -> Option<StoredSkport> {
 
 /// Persist SKPort credentials with `account_token`, `cred` and `salt` sealed via DPAPI.
 fn save_stored(stored: &StoredSkport) -> Result<(), String> {
-    let path = storage_path();
     let mut sealed = stored.clone();
     sealed.account_token = crate::security::seal_secret(&stored.account_token)?;
     sealed.cred = crate::security::seal_secret(&stored.cred)?;
     sealed.salt = crate::security::seal_secret(&stored.salt)?;
-    let json_str = serde_json::to_string_pretty(&sealed)
-        .map_err(|e| format!("Failed to serialize SKPort config: {e}"))?;
-    crate::http_client::atomic_write(&path, json_str.as_bytes())
+    save_json_pretty(&storage_path(), &sealed)
         .map_err(|e| format!("Failed to save SKPort credentials: {e}"))
 }
 
@@ -334,18 +163,6 @@ fn resolve_account<'a>(stored: &'a StoredSkport) -> Option<&'a EndfieldAccount> 
         }
     }
     stored.accounts.iter().max_by_key(|a| a.level)
-}
-
-fn parse_i32(v: &Value, key: &str) -> i32 {
-    v.get(key)
-        .and_then(|x| x.as_i64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
-        .unwrap_or(0) as i32
-}
-
-fn parse_i64(v: &Value, key: &str) -> i64 {
-    v.get(key)
-        .and_then(|x| x.as_i64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
-        .unwrap_or(0)
 }
 
 /* ===========================
