@@ -430,6 +430,7 @@ pub fn run() {
             save_game_display_lang,
             get_full_game_settings,
             save_full_game_settings,
+            get_bot_env_profile,
             scan_environment,
             get_run_history,
             read_run_log,

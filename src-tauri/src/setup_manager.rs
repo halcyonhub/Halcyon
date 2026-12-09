@@ -480,6 +480,7 @@ fn detect_fgo_emulator_exe_uncached() -> Option<String> {
 
 pub fn save_and_reload_paths_config_sync(config: PathsConfig) -> Result<PathsConfig, String> {
     save_paths_config_sync(&config)?;
+    let _ = crate::bot_config::sync_all_bot_game_paths_if_missing();
     Ok(load_paths_config_sync())
 }
 
@@ -497,7 +498,7 @@ pub fn set_workspace_root_sync(new_root: String, scaffold: bool) -> Result<Paths
 }
 
 /// Current version marker embedded in `STARTER_RUNNER_SCRIPT`.
-pub const STARTER_RUNNER_VERSION: u32 = 3;
+pub const STARTER_RUNNER_VERSION: u32 = 7;
 
 /// Starter `run_gacha_dailies.ps1` template using `$PSScriptRoot` so any custom install folder
 /// (`C:\Halcyon`, `D:\Halcyon`, etc.) works out of the box with hidden bot windows.
@@ -506,7 +507,7 @@ pub const STARTER_RUNNER_SCRIPT: &str = r#"<#
 .SYNOPSIS
     Halcyon modular gacha daily automation runner.
 #>
-# HALCYON-RUNNER-VERSION: 3
+# HALCYON-RUNNER-VERSION: 7
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
@@ -663,6 +664,20 @@ public static class HalcyonBotWindowHider
 }
 "@
     try { Add-Type -TypeDefinition $hiderSource -ErrorAction Stop | Out-Null } catch {}
+}
+
+if (-not ([System.Management.Automation.PSTypeName]'HalcyonPowerAwake').Type) {
+    $awakeSource = @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class HalcyonPowerAwake
+{
+    [DllImport("kernel32.dll")]
+    public static extern uint SetThreadExecutionState(uint esFlags);
+}
+"@
+    try { Add-Type -TypeDefinition $awakeSource -ErrorAction Stop | Out-Null } catch {}
 }
 
 $NeverHideProcs = @(
@@ -877,6 +892,10 @@ function Test-BetterGiOneDragonConfigured([string]$BotExePath) {
     return $null
 }
 
+function New-U16([int[]]$Codes) {
+    return (-join ([char[]]$Codes))
+}
+
 function Test-BetterGiZeroTasksInLog([string]$BotExePath, [datetime]$StartedAt) {
     try {
         $logDir = Join-Path (Split-Path -Parent $BotExePath) "log"
@@ -884,17 +903,1142 @@ function Test-BetterGiZeroTasksInLog([string]$BotExePath, [datetime]$StartedAt) 
         $latestLog = Get-ChildItem -LiteralPath $logDir -Filter "*.log" -File -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if (-not $latestLog -or $latestLog.LastWriteTime -lt $StartedAt.AddSeconds(-2)) { return $false }
-        $tail = (Get-Content -LiteralPath $latestLog.FullName -Tail 25 -Encoding UTF8 -ErrorAction SilentlyContinue) -join "`n"
-        $noConfigMarker = (-join ([char[]]@(0x6CA1, 0x6709, 0x914D, 0x7F6E, 0x002C, 0x9000, 0x51FA, 0x6267, 0x884C, 0x0021)))
-        $zeroTasksPrefix = (-join ([char[]]@(0x542F, 0x7528, 0x4EFB, 0x52A1, 0x603B, 0x6570, 0x91CF)))
-        return ($tail.Contains($noConfigMarker) -or ($tail -match ([regex]::Escape($zeroTasksPrefix) + ":\s*0")))
+        $tail = ""
+        $fs = New-Object System.IO.FileStream(
+            $latestLog.FullName,
+            [System.IO.FileMode]::Open,
+            [System.IO.FileAccess]::Read,
+            ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+        )
+        try {
+            $take = [int][Math]::Min([long]16384, $fs.Length)
+            if ($take -gt 0) {
+                $null = $fs.Seek($fs.Length - $take, [System.IO.SeekOrigin]::Begin)
+                $buf = New-Object byte[] $take
+                $n = $fs.Read($buf, 0, $take)
+                if ($n -gt 0) { $tail = [System.Text.Encoding]::UTF8.GetString($buf, 0, $n) }
+            }
+        } finally {
+            $fs.Dispose()
+        }
+        $noConfigMarker = New-U16 @(0x6CA1,0x6709,0x914D,0x7F6E,0x002C,0x9000,0x51FA,0x6267,0x884C,0x0021)
+        $zeroTasksPrefix = New-U16 @(0x542F,0x7528,0x4EFB,0x52A1,0x603B,0x6570,0x91CF)
+        $noEnabledMarker = New-U16 @(0x4E00,0x6761,0x9F99,0x914D,0x7F6E,0x4E2D,0x6CA1,0x6709,0x542F,0x7528,0x7684,0x4EFB,0x52A1)
+        return (
+            $tail.Contains($noConfigMarker) -or
+            $tail.Contains($noEnabledMarker) -or
+            $tail.Contains("one_dragon_no_enabled_task") -or
+            ($tail -match ([regex]::Escape($zeroTasksPrefix) + ":\s*0"))
+        )
     } catch {
         return $false
     }
 }
 
+# Active log-based completion & abort monitoring for bots that stay open idle in the tray/background.
+# StarRail (m7a.exe / run_hsr_dailies.cmd) self-exits cleanly once MARCH7TH_NON_INTERACTIVE=1 is set.
+# Monitored bots: GenshinImpact (BetterGI), ZenlessZoneZero (OneDragon), Arknights (MAA),
+# Endfield (MaaEnd/MXU), FateGrandOrder (MaaFgo/MXU), Nikke (NKAS).
+function Resolve-OneDragonLogDirs([string]$BotExePath) {
+    $roots = New-Object System.Collections.Generic.List[string]
+    $seen = @{}
+    $addRoot = {
+        param([string]$Candidate)
+        if (-not $Candidate) { return }
+        $clean = $Candidate.Trim().Trim('"')
+        if ($clean -and -not $seen.ContainsKey($clean.ToLowerInvariant())) {
+            $seen[$clean.ToLowerInvariant()] = $true
+            [void]$roots.Add($clean)
+        }
+    }
+    if ($BotExePath) {
+        $parent = Split-Path -Parent $BotExePath
+        if ($BotExePath -match '\.(cmd|bat)$' -and (Test-Path -LiteralPath $BotExePath)) {
+            try {
+                $cmdText = Get-Content -LiteralPath $BotExePath -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+                foreach ($pat in @('set\s+"?OD=([^"\r\n]+)"?', 'cd\s+/d\s+"([^"\r\n]+)"')) {
+                    if ($cmdText -match $pat) { & $addRoot $Matches[1] }
+                }
+            } catch {}
+        } else {
+            & $addRoot $parent
+        }
+    }
+    if ($BotsRoot) {
+        $envRoot = Join-Path $BotsRoot "OneDragon-Env"
+        if (Test-Path -LiteralPath $envRoot) {
+            foreach ($d in (Get-ChildItem -LiteralPath $envRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "ZenlessZoneZero-OneDragon*" })) {
+                & $addRoot $d.FullName
+            }
+        }
+        $direct = Join-Path $BotsRoot "OneDragon"
+        if (Test-Path -LiteralPath $direct) { & $addRoot $direct }
+    }
+    $dirs = New-Object System.Collections.Generic.List[string]
+    foreach ($r in $roots) {
+        [void]$dirs.Add((Join-Path $r ".log"))
+        [void]$dirs.Add((Join-Path $r "log"))
+    }
+    return [string[]]$dirs.ToArray()
+}
+
+function Get-BotLogTargets([string]$GameKey, [string]$BotExePath) {
+    $botDir = if ($BotExePath) { Split-Path -Parent $BotExePath } else { "" }
+    switch ($GameKey) {
+        "GenshinImpact" {
+            return @{ Dirs = @((Join-Path $botDir "log")); Patterns = @("*.log"); ExcludeRegex = $null }
+        }
+        "ZenlessZoneZero" {
+            $dirs = Resolve-OneDragonLogDirs $BotExePath
+            if ($dirs.Count -eq 0) { return $null }
+            return @{ Dirs = $dirs; Patterns = @("log.txt"); ExcludeRegex = $null }
+        }
+        "Arknights" {
+            return @{ Dirs = @((Join-Path $botDir "debug")); Patterns = @("gui.log", "asst.log"); ExcludeRegex = $null }
+        }
+        "Endfield" {
+            return @{ Dirs = @((Join-Path $botDir "debug"), (Join-Path $botDir "logs")); Patterns = @("*.log"); ExcludeRegex = '^recognition-.*\.log$' }
+        }
+        "FateGrandOrder" {
+            return @{ Dirs = @((Join-Path $botDir "debug"), (Join-Path $botDir "logs")); Patterns = @("*.log"); ExcludeRegex = '^recognition-.*\.log$' }
+        }
+        "Nikke" {
+            return @{ Dirs = @((Join-Path $botDir "log")); Patterns = @("*.txt"); ExcludeRegex = '_(installer|webui)\.txt$' }
+        }
+        default { return $null }
+    }
+}
+
+function Get-BotLogMatchingFiles($Targets) {
+    $files = New-Object System.Collections.Generic.List[System.IO.FileInfo]
+    if ($null -eq $Targets) { return $files }
+    $seen = @{}
+    foreach ($dir in $Targets.Dirs) {
+        if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { continue }
+        foreach ($pat in $Targets.Patterns) {
+            foreach ($f in (Get-ChildItem -LiteralPath $dir -Filter $pat -File -ErrorAction SilentlyContinue)) {
+                if ($Targets.ExcludeRegex -and ($f.Name -imatch $Targets.ExcludeRegex)) { continue }
+                $k = $f.FullName.ToLowerInvariant()
+                if (-not $seen.ContainsKey($k)) {
+                    $seen[$k] = $true
+                    [void]$files.Add($f)
+                }
+            }
+        }
+    }
+    return $files
+}
+
+function New-BotLogTracker([string]$GameKey, [string]$BotExePath, [datetime]$StartedAt) {
+    $targets = Get-BotLogTargets $GameKey $BotExePath
+    if ($null -eq $targets) { return $null }
+    $offsets = @{}
+    foreach ($f in (Get-BotLogMatchingFiles $targets)) {
+        $offsets[$f.FullName.ToLowerInvariant()] = [long]$f.Length
+    }
+    return @{
+        GameKey   = $GameKey
+        Targets   = $targets
+        StartedAt = $StartedAt
+        Offsets   = $offsets
+        RunText   = ""
+    }
+}
+
+function Update-BotLogTracker($Tracker) {
+    if ($null -eq $Tracker) { return }
+    $maxKeep = 32768
+    foreach ($f in (Get-BotLogMatchingFiles $Tracker.Targets)) {
+        $key = $f.FullName.ToLowerInvariant()
+        $offset = if ($Tracker.Offsets.ContainsKey($key)) { [long]$Tracker.Offsets[$key] } else { [long]0 }
+        try {
+            $fs = New-Object System.IO.FileStream(
+                $f.FullName,
+                [System.IO.FileMode]::Open,
+                [System.IO.FileAccess]::Read,
+                ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+            )
+            try {
+                $len = $fs.Length
+                if ($len -lt $offset) { $offset = [long]0 }
+                if ($len -gt $offset) {
+                    $avail = $len - $offset
+                    if ($avail -gt 524288) {
+                        $offset = $len - 524288
+                        $avail = 524288
+                    }
+                    $null = $fs.Seek($offset, [System.IO.SeekOrigin]::Begin)
+                    $buf = New-Object byte[] ([int]$avail)
+                    $totalRead = 0
+                    while ($totalRead -lt $buf.Length) {
+                        $n = $fs.Read($buf, $totalRead, $buf.Length - $totalRead)
+                        if ($n -le 0) { break }
+                        $totalRead += $n
+                    }
+                    if ($totalRead -gt 0) {
+                        $validLen = $totalRead
+                        $scanStart = [Math]::Max(0, $totalRead - 3)
+                        for ($i = $totalRead - 1; $i -ge $scanStart; $i--) {
+                            $b = $buf[$i]
+                            if (($b -band 0x80) -eq 0) { break }
+                            if (($b -band 0xC0) -eq 0xC0) {
+                                $expected = if (($b -band 0xF8) -eq 0xF0) { 4 } elseif (($b -band 0xF0) -eq 0xE0) { 3 } elseif (($b -band 0xE0) -eq 0xC0) { 2 } else { 1 }
+                                if (($totalRead - $i) -lt $expected) { $validLen = $i }
+                                break
+                            }
+                        }
+                        if ($validLen -gt 0) {
+                            $chunk = [System.Text.Encoding]::UTF8.GetString($buf, 0, $validLen)
+                            $Tracker.RunText = $Tracker.RunText + $chunk
+                            if ($Tracker.RunText.Length -gt $maxKeep) {
+                                $Tracker.RunText = $Tracker.RunText.Substring($Tracker.RunText.Length - $maxKeep)
+                            }
+                            $offset += $validLen
+                        }
+                    }
+                }
+                $Tracker.Offsets[$key] = $offset
+            } finally {
+                $fs.Dispose()
+            }
+        } catch {}
+    }
+}
+
+function Find-LastLogMarker([string]$Text, [object[]]$Entries) {
+    $bestIdx = -1
+    $bestReason = $null
+    foreach ($e in $Entries) {
+        $idx = $Text.LastIndexOf([string]$e.Marker, [System.StringComparison]::Ordinal)
+        if ($idx -gt $bestIdx) {
+            $bestIdx = $idx
+            $bestReason = [string]$e.Reason
+        }
+    }
+    return @{ Index = $bestIdx; Reason = $bestReason }
+}
+
+function Test-BotLogSignal($Tracker) {
+    if ($null -eq $Tracker -or -not $Tracker.RunText) { return $null }
+    $t = [string]$Tracker.RunText
+    switch ($Tracker.GameKey) {
+        "GenshinImpact" {
+            $noCfg = New-U16 @(0x6CA1,0x6709,0x914D,0x7F6E,0x002C,0x9000,0x51FA,0x6267,0x884C,0x0021)
+            $zeroTasks = New-U16 @(0x542F,0x7528,0x4EFB,0x52A1,0x603B,0x6570,0x91CF)
+            $noEnabled = New-U16 @(0x4E00,0x6761,0x9F99,0x914D,0x7F6E,0x4E2D,0x6CA1,0x6709,0x542F,0x7528,0x7684,0x4EFB,0x52A1)
+            $cfgNotFound = New-U16 @(0x672A,0x627E,0x5230,0x4E00,0x6761,0x9F99,0x914D,0x7F6E)
+            if ($t.Contains($noCfg) -or $t.Contains($noEnabled) -or $t.Contains("one_dragon_no_enabled_task") -or ($t -match ([regex]::Escape($zeroTasks) + ":\s*0"))) {
+                return @{
+                    Kind     = "config_incomplete"
+                    Status   = "config_incomplete"
+                    ExitCode = 5
+                    Reason   = "BetterGI reported 0 enabled One-Dragon tasks. Open Genshin Impact -> Settings in Halcyon and enable at least one One-Dragon task."
+                }
+            }
+            if ($t.Contains($cfgNotFound) -or $t.Contains("one_dragon_config_not_found")) {
+                return @{
+                    Kind     = "config_incomplete"
+                    Status   = "config_incomplete"
+                    ExitCode = 5
+                    Reason   = "BetterGI could not find the selected One-Dragon profile. Open Genshin Impact -> Settings in Halcyon to configure it."
+                }
+            }
+            $doneMarker = New-U16 @(0x4E00,0x6761,0x9F99,0x548C,0x914D,0x7F6E,0x7EC4,0x4EFB,0x52A1,0x7ED3,0x675F)
+            $doneIdx = $t.LastIndexOf($doneMarker, [System.StringComparison]::Ordinal)
+            $abortHit = Find-LastLogMarker $t @(
+                @{ Marker = (New-U16 @(0x4EFB,0x52A1,0x88AB,0x53D6,0x6D88,0xFF0C,0x9000,0x51FA,0x6267,0x884C)); Reason = "BetterGI One-Dragon task was cancelled." },
+                @{ Marker = (New-U16 @(0x4EFB,0x52A1,0x4E2D,0x65AD,0x003A,0x4EFB,0x52A1,0x88AB,0x53D6,0x6D88)); Reason = "BetterGI One-Dragon task was cancelled." },
+                @{ Marker = (New-U16 @(0x4EFB,0x52A1,0x4E2D,0x65AD,0x003A,0x622A,0x56FE,0x5668,0x672A,0x542F,0x52A8)); Reason = "BetterGI aborted because game capture did not start." },
+                @{ Marker = (New-U16 @(0x547D,0x4EE4,0x884C,0x542F,0x52A8,0x4E00,0x6761,0x9F99,0x5931,0x8D25)); Reason = "BetterGI failed to start One-Dragon from the command line." },
+                @{ Marker = (New-U16 @(0x4E00,0x6761,0x9F99,0x4EFB,0x52A1,0x5931,0x8D25,0xFF1A)); Reason = "BetterGI One-Dragon task failed." },
+                @{ Marker = "UnHandle Exception [FATAL]"; Reason = "BetterGI encountered a fatal unhandled exception." },
+                @{ Marker = (New-U16 @(0x53D1,0x751F,0x975E,0x81F4,0x547D,0x5F02,0x5E38,0xFF0C,0x5DF2,0x8BB0,0x5F55,0x65E5,0x5FD7,0xFF0C,0x8BF7,0x67E5,0x770B,0x65E5,0x5FD7,0x8BE6,0x60C5,0x3002)); Reason = "BetterGI stopped after an unhandled exception (check BetterGI log for details)." }
+            )
+            if ($doneIdx -ge 0 -and $doneIdx -gt $abortHit.Index) {
+                return @{ Kind = "success"; Status = "success"; ExitCode = 0; Reason = $null }
+            }
+            if ($abortHit.Index -ge 0) {
+                return @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
+            }
+        }
+        "ZenlessZoneZero" {
+            $okMarker = (New-U16 @(0x6307,0x4EE4)) + "[ " + (New-U16 @(0x4E00,0x6761,0x9F99)) + " ] " + (New-U16 @(0x6267,0x884C,0x6210,0x529F))
+            $okIdx = $t.LastIndexOf($okMarker, [System.StringComparison]::Ordinal)
+            $abortHit = Find-LastLogMarker $t @(
+                @{ Marker = ((New-U16 @(0x6307,0x4EE4)) + "[ " + (New-U16 @(0x4E00,0x6761,0x9F99)) + " ] " + (New-U16 @(0x6267,0x884C,0x5931,0x8D25))); Reason = "OneDragon failed to complete ZZZ One-Dragon tasks." },
+                @{ Marker = (New-U16 @(0x672A,0x627E,0x5230,0x53EF,0x4EE5,0x5728,0x4E00,0x6761,0x9F99,0x4E2D,0x8FD0,0x884C,0x7684,0x5B9E,0x4F8B)); Reason = "OneDragon found no enabled instance to run." },
+                @{ Marker = (New-U16 @(0x672A,0x627E,0x5230,0x6709,0x6548,0x7684,0x5B9E,0x4F8B)); Reason = "OneDragon could not find a valid instance." },
+                @{ Marker = ((New-U16 @(0x8FD0,0x884C,0x5E94,0x7528)) + " one_dragon " + (New-U16 @(0x5931,0x8D25))); Reason = "OneDragon raised an error while running one_dragon." },
+                @{ Marker = ((New-U16 @(0x521B,0x5EFA,0x5E94,0x7528)) + " one_dragon " + (New-U16 @(0x5931,0x8D25))); Reason = "OneDragon failed to initialize one_dragon." },
+                @{ Marker = ((New-U16 @(0x7B49,0x5F85,0x5E94,0x7528)) + " one_dragon " + (New-U16 @(0x521D,0x59CB,0x5316,0x8D85,0x65F6))); Reason = "OneDragon timed out waiting to initialize one_dragon." },
+                @{ Marker = (New-U16 @(0x8FD0,0x884C,0x524D,0x521D,0x59CB,0x5316,0x5931,0x8D25)); Reason = "OneDragon failed pre-run initialization." },
+                @{ Marker = (New-U16 @(0x672A,0x521D,0x59CB,0x5316,0x63A7,0x5236,0x5668)); Reason = "OneDragon aborted because the game controller was not initialized." }
+            )
+            if ($okIdx -ge 0 -and $okIdx -gt $abortHit.Index) {
+                return @{ Kind = "success"; Status = "success"; ExitCode = 0; Reason = $null }
+            }
+            if ($abortHit.Index -ge 0) {
+                return @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
+            }
+        }
+        "Arknights" {
+            $abortHit = Find-LastLogMarker $t @(
+                @{ Marker = "Post actions skipped, due to error tasks"; Reason = "MAA finished with task errors and skipped post-run actions." },
+                @{ Marker = "Assistant::append_callback | TaskChainStopped"; Reason = "MAA task chain was stopped before completing." },
+                @{ Marker = "Assistant::append_callback | InitFailed"; Reason = "MAA core initialization failed." },
+                @{ Marker = "Assistant::append_callback | InternalError"; Reason = "MAA encountered an internal core error." },
+                @{ Marker = "Unhandled exception in task thread"; Reason = "MAA encountered an unhandled exception in its task thread." },
+                @{ Marker = "Unhandled out of memory in task thread"; Reason = "MAA ran out of memory during execution." },
+                @{ Marker = "Stop timeout, force resetting UI state"; Reason = "MAA timed out while stopping tasks." },
+                @{ Marker = "Startup auto-run canceled by user during countdown"; Reason = "MAA startup auto-run was cancelled." },
+                @{ Marker = "Skip startup auto-run due to broken resource"; Reason = "MAA skipped auto-run because its resource files are damaged." },
+                @{ Marker = "Resource loading failed"; Reason = "MAA failed to load its resource files." }
+            )
+            if ($abortHit.Index -ge 0) {
+                return @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
+            }
+            if ($t.Contains("Assistant::append_callback | AllTasksCompleted") -or $t.Contains("Post actions: ")) {
+                return @{ Kind = "success"; Status = "success"; ExitCode = 0; Reason = $null }
+            }
+        }
+        { $_ -in @("Endfield", "FateGrandOrder") } {
+            $botLabel = if ($Tracker.GameKey -eq "Endfield") { "MaaEnd" } else { "MaaFgo" }
+            $statePrefix = (New-U16 @(0x6536,0x5230)) + " state-changed" + (New-U16 @(0xFF0C,0x5DF2,0x5237,0x65B0,0x8FD0,0x884C,0x65F6,0x72B6,0x6001)) + ", kind: "
+            $abortHit = Find-LastLogMarker $t @(
+                @{ Marker = (New-U16 @(0x81EA,0x52A8,0x6267,0x884C,0xFF1A,0x76EE,0x6807,0x5B9E,0x4F8B,0x4E0D,0x5B58,0x5728,0xFF0C,0x8DF3,0x8FC7,0x81EA,0x52A8,0x6267,0x884C)); Reason = "$botLabel skipped auto-run because the target instance does not exist." },
+                @{ Marker = (New-U16 @(0x6CA1,0x6709,0x53EF,0x6267,0x884C,0x7684,0x4EFB,0x52A1)); Reason = "$botLabel reported no runnable tasks." },
+                @{ Marker = (New-U16 @(0x4EFB,0x52A1,0x542F,0x52A8,0x5F02,0x5E38,0x003A)); Reason = "$botLabel failed to start its tasks." },
+                @{ Marker = ($statePrefix + "task-stopped"); Reason = "$botLabel tasks were stopped before completing." },
+                @{ Marker = (New-U16 @(0x4EFB,0x52A1,0x5DF2,0x505C,0x6B62,0xFF0C,0x8BF7,0x6C42,0x9000,0x51FA,0x5E94,0x7528)); Reason = "$botLabel tasks were stopped." }
+            )
+            if ($abortHit.Index -ge 0) {
+                return @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
+            }
+            $autoQuit = New-U16 @(0x81EA,0x52A8,0x6267,0x884C,0x4EFB,0x52A1,0x5B8C,0x6210,0xFF0C,0x5173,0x95ED,0x81EA,0x8EAB)
+            if ($t.Contains($autoQuit) -or $t.Contains($statePrefix + "tasks-completed")) {
+                return @{ Kind = "success"; Status = "success"; ExitCode = 0; Reason = $null }
+            }
+        }
+        "Nikke" {
+            $abortHit = Find-LastLogMarker $t @(
+                @{ Marker = "Request human takeover"; Reason = "NKAS stopped and requested human takeover." },
+                @{ Marker = "Captcha required, please handle manually"; Reason = "NKAS stopped because a CAPTCHA requires manual intervention." },
+                @{ Marker = "Game offline, please relogin or input account"; Reason = "NKAS stopped because the NIKKE account is offline or needs login." },
+                @{ Marker = "Game page unknown"; Reason = "NKAS stopped on an unrecognized game page." },
+                @{ Marker = "Screen resolution not enough"; Reason = "NKAS stopped because screen resolution is too low." }
+            )
+            if ($abortHit.Index -ge 0) {
+                return @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
+            }
+            if ($t -match 'Wait until .+ for task ') {
+                return @{ Kind = "success"; Status = "success"; ExitCode = 0; Reason = $null }
+            }
+        }
+    }
+    return $null
+}
+
+function Wait-BotGraceAfterSignal {
+    param(
+        $Tracker,
+        $PrimaryProc,
+        [string[]]$BotProcNames,
+        [bool]$HandoffMode,
+        [bool]$CanHide,
+        [string[]]$ExtraBotExes,
+        [int]$GraceMs = 7000
+    )
+    $graceSw = [System.Diagnostics.Stopwatch]::StartNew()
+    $nextPollMs = 500
+    $exitedNaturally = $false
+    while ($graceSw.ElapsedMilliseconds -lt $GraceMs) {
+        if ($CanHide) {
+            $hidePid = if (-not $HandoffMode -and $null -ne $PrimaryProc) { $PrimaryProc.Id } else { 0 }
+            try { [HalcyonBotWindowHider]::HideBotWindows($hidePid, $ExtraBotExes, $NeverHideProcs) } catch {}
+        }
+        if ($HandoffMode) {
+            $alive = @(Get-Process -Name $BotProcNames -ErrorAction SilentlyContinue)
+            if ($alive.Count -eq 0) { $exitedNaturally = $true; break }
+            Start-Sleep -Milliseconds 250
+        } else {
+            if ($null -eq $PrimaryProc -or $PrimaryProc.WaitForExit(250)) {
+                $exitedNaturally = $true
+                break
+            }
+        }
+        if ($graceSw.ElapsedMilliseconds -ge $nextPollMs) {
+            Update-BotLogTracker $Tracker
+            $nextPollMs = $graceSw.ElapsedMilliseconds + 500
+        }
+    }
+    Update-BotLogTracker $Tracker
+    return $exitedNaturally
+}
+
+function Stop-BotProcessGracefully {
+    param(
+        $PrimaryProc,
+        [string[]]$BotProcNames,
+        [int]$CleanCloseWaitMs = 2500
+    )
+    $targets = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
+    $seenIds = @{}
+    if ($null -ne $PrimaryProc) {
+        try {
+            if (-not $PrimaryProc.HasExited) {
+                $seenIds[$PrimaryProc.Id] = $true
+                [void]$targets.Add($PrimaryProc)
+            }
+        } catch {}
+    }
+    if ($BotProcNames -and $BotProcNames.Count -gt 0) {
+        foreach ($name in ($BotProcNames | Select-Object -Unique)) {
+            if ($ProtectedProcs -contains $name) { continue }
+            foreach ($p in (Get-Process -Name $name -ErrorAction SilentlyContinue)) {
+                if (-not $seenIds.ContainsKey($p.Id)) {
+                    $seenIds[$p.Id] = $true
+                    [void]$targets.Add($p)
+                }
+            }
+        }
+    }
+    if ($targets.Count -eq 0) { return }
+
+    $sentClose = $false
+    foreach ($p in $targets) {
+        try {
+            if (-not $p.HasExited -and $p.CloseMainWindow()) { $sentClose = $true }
+        } catch {}
+    }
+    if ($sentClose -and $CleanCloseWaitMs -gt 0) {
+        $closeSw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($closeSw.ElapsedMilliseconds -lt $CleanCloseWaitMs) {
+            $anyAlive = $false
+            foreach ($p in $targets) {
+                try {
+                    if (-not $p.HasExited) { $anyAlive = $true; break }
+                } catch {}
+            }
+            if (-not $anyAlive) { return }
+            Start-Sleep -Milliseconds 150
+        }
+    }
+
+    foreach ($p in $targets) {
+        try {
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+        } catch {}
+    }
+    if ($BotProcNames -and $BotProcNames.Count -gt 0) {
+        $null = Stop-TargetProcesses $BotProcNames
+    }
+    Start-Sleep -Milliseconds 150
+}
+
+# Mandatory, crash-safe pre-run display & language switching + post-run restoration.
+# Shares %APPDATA%\Halcyon\active_game_env_backup.json with Halcyon's Rust backend.
+$HalcyonEnvBackupPath = Join-Path (Join-Path $env:APPDATA "Halcyon") "active_game_env_backup.json"
+$HalcyonDirectXPrefsSubkey = "Software\Microsoft\DirectX\UserGpuPreferences"
+$HalcyonRegSubkeys = @{
+    GenshinImpact   = "Software\miHoYo\Genshin Impact"
+    StarRail        = "Software\Cognosphere\Star Rail"
+    ZenlessZoneZero = "Software\miHoYo\ZenlessZoneZero"
+    Endfield        = "Software\Gryphline\Endfield"
+    Arknights       = "Software\Yostar\Arknights_EN"
+    Nikke           = "Software\com_proximabeta\NIKKE"
+}
+
+function Convert-HalcyonLangToGenshinInt([string]$Code) {
+    switch ($Code) {
+        "cn"  { return 2 }
+        "cht" { return 3 }
+        "fr"  { return 4 }
+        "de"  { return 5 }
+        "es"  { return 6 }
+        "pt"  { return 7 }
+        "ru"  { return 8 }
+        "jp"  { return 9 }
+        "kr"  { return 10 }
+        "th"  { return 11 }
+        "vi"  { return 12 }
+        "id"  { return 13 }
+        "tr"  { return 14 }
+        "it"  { return 15 }
+        default { return 1 }
+    }
+}
+
+function Convert-HalcyonLangToEndfieldInt([string]$Code) {
+    switch ($Code) {
+        "cn"  { return 0 }
+        "jp"  { return 2 }
+        "kr"  { return 3 }
+        "cht" { return 4 }
+        default { return 1 }
+    }
+}
+
+function Resolve-HalcyonBetterGiLang([string]$BotExePath) {
+    try {
+        if (-not $BotExePath) { return "cn" }
+        $cfgPath = Join-Path (Join-Path (Split-Path -Parent $BotExePath) "User") "config.json"
+        if (-not (Test-Path -LiteralPath $cfgPath)) { return "cn" }
+        $obj = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $oc = if ($obj.otherConfig) { $obj.otherConfig } elseif ($obj.OtherConfig) { $obj.OtherConfig } else { $null }
+        $raw = if ($oc -and $oc.gameCultureInfoName) { [string]$oc.gameCultureInfoName } elseif ($oc -and $oc.GameCultureInfoName) { [string]$oc.GameCultureInfoName } else { "" }
+        $c = $raw.Trim().ToLowerInvariant().Replace("_", "-")
+        if (-not $c) { return "cn" }
+        if ($c -in @("zh-hant", "zh-tw", "zh-hk", "zh-mo", "cht")) { return "cht" }
+        if ($c -in @("zh-hans", "zh-cn", "zh-sg", "zh", "cn")) { return "cn" }
+        if ($c -eq "en" -or $c.StartsWith("en-")) { return "en" }
+        if ($c -eq "fr" -or $c.StartsWith("fr-")) { return "fr" }
+        if ($c -eq "de" -or $c.StartsWith("de-")) { return "de" }
+        if ($c -eq "es" -or $c.StartsWith("es-")) { return "es" }
+        if ($c -eq "pt" -or $c.StartsWith("pt-")) { return "pt" }
+        if ($c -eq "ru" -or $c.StartsWith("ru-")) { return "ru" }
+        if ($c -eq "ja" -or $c -eq "jp" -or $c.StartsWith("ja-")) { return "jp" }
+        if ($c -eq "ko" -or $c -eq "kr" -or $c.StartsWith("ko-")) { return "kr" }
+        if ($c -eq "th" -or $c.StartsWith("th-")) { return "th" }
+        if ($c -eq "vi" -or $c.StartsWith("vi-")) { return "vi" }
+        if ($c -eq "id" -or $c.StartsWith("id-")) { return "id" }
+        if ($c -eq "tr" -or $c.StartsWith("tr-")) { return "tr" }
+        if ($c -eq "it" -or $c.StartsWith("it-")) { return "it" }
+    } catch {}
+    return "cn"
+}
+
+function Resolve-HalcyonOneDragonLang {
+    try {
+        $envRoot = Join-Path $BotsRoot "OneDragon-Env"
+        if (Test-Path -LiteralPath $envRoot) {
+            $dirs = Get-ChildItem -LiteralPath $envRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "ZenlessZoneZero-OneDragon*" }
+            foreach ($d in $dirs) {
+                $yml = Join-Path (Join-Path (Join-Path $d.FullName "config") "01") "game.yml"
+                if (Test-Path -LiteralPath $yml) {
+                    $raw = Get-Content -LiteralPath $yml -Raw -Encoding UTF8
+                    $m = [regex]::Match($raw, '(?m)^\s*game_language\s*:\s*([^\r\n#]+)')
+                    if ($m.Success) {
+                        $c = $m.Groups[1].Value.Trim().Trim("'", '"').ToLowerInvariant().Replace("_", "-")
+                        if ($c -eq "en" -or $c.StartsWith("en-") -or $c -eq "english") { return "en" }
+                        if ($c -in @("cht", "zh-tw", "zh-hk", "zh-hant")) { return "cht" }
+                        if ($c -eq "ja" -or $c -eq "jp" -or $c.StartsWith("ja-")) { return "jp" }
+                        if ($c -eq "ko" -or $c -eq "kr" -or $c.StartsWith("ko-")) { return "kr" }
+                        return "cn"
+                    }
+                }
+            }
+        }
+    } catch {}
+    return "cn"
+}
+
+function Resolve-HalcyonMaaEndLang([string]$BotExePath) {
+    try {
+        $root = if ($BotExePath) { Split-Path -Parent $BotExePath } else { Join-Path $BotsRoot "MaaEnd" }
+        foreach ($rel in @("config\mxu-MaaEnd.json", "config\config.json")) {
+            $p = Join-Path $root $rel
+            if (Test-Path -LiteralPath $p) {
+                $obj = Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json
+                $raw = $null
+                foreach ($k in @("GameSettingLanguage", "gameSettingLanguage", "game_language", "language", "resource")) {
+                    if ($obj.PSObject.Properties.Name -contains $k -and $obj.$k) { $raw = [string]$obj.$k; break }
+                }
+                if ($raw) {
+                    $c = $raw.Trim().ToLowerInvariant().Replace("_", "-")
+                    if ($c -eq "en" -or $c.StartsWith("en-") -or $c -eq "english" -or $c -eq "global" -or $c.Contains("english")) { return "en" }
+                    if ($c -in @("cht", "tw", "zh-tw", "zh-hant") -or $c.Contains("traditional")) { return "cht" }
+                    if ($c -eq "jp" -or $c -eq "ja" -or $c.StartsWith("ja-") -or $c -eq "japanese") { return "jp" }
+                    if ($c -eq "kr" -or $c -eq "ko" -or $c.StartsWith("ko-") -or $c -eq "korean") { return "kr" }
+                    return "cn"
+                }
+            }
+        }
+    } catch {}
+    return "cn"
+}
+
+function Read-HalcyonRegBinUtf8($RegKey, [string]$Name) {
+    $raw = $RegKey.GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    if ($null -eq $raw) { return $null }
+    if ($raw -is [string]) { return $raw.TrimEnd([char]0) }
+    $bytes = [byte[]]$raw
+    $len = $bytes.Length
+    while ($len -gt 0 -and $bytes[$len - 1] -eq 0) { $len-- }
+    return [System.Text.Encoding]::UTF8.GetString($bytes, 0, $len)
+}
+
+function Write-HalcyonRegBinUtf8($RegKey, [string]$Name, [string]$Text) {
+    $utf8 = [System.Text.Encoding]::UTF8.GetBytes($Text)
+    $bytes = New-Object byte[] ($utf8.Length + 1)
+    [Array]::Copy($utf8, $bytes, $utf8.Length)
+    $bytes[$utf8.Length] = 0
+    $RegKey.SetValue($Name, $bytes, [Microsoft.Win32.RegistryValueKind]::Binary)
+}
+
+function Snapshot-HalcyonRegValue($RegKey, [string]$Name) {
+    $raw = $RegKey.GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    if ($null -eq $raw) {
+        return [ordered]@{ existed = $false; reg_type = 0; data_b64 = "" }
+    }
+    $kind = $RegKey.GetValueKind($Name)
+    if ($kind -eq [Microsoft.Win32.RegistryValueKind]::DWord) {
+        return [ordered]@{ existed = $true; reg_type = 4; data_b64 = [Convert]::ToBase64String([BitConverter]::GetBytes([int]$raw)) }
+    } elseif ($kind -eq [Microsoft.Win32.RegistryValueKind]::QWord) {
+        return [ordered]@{ existed = $true; reg_type = 11; data_b64 = [Convert]::ToBase64String([BitConverter]::GetBytes([long]$raw)) }
+    } elseif ($kind -eq [Microsoft.Win32.RegistryValueKind]::String) {
+        $bytes = [System.Text.Encoding]::Unicode.GetBytes(([string]$raw) + [char]0)
+        return [ordered]@{ existed = $true; reg_type = 1; data_b64 = [Convert]::ToBase64String($bytes) }
+    } else {
+        return [ordered]@{ existed = $true; reg_type = 3; data_b64 = [Convert]::ToBase64String([byte[]]$raw) }
+    }
+}
+
+function Restore-HalcyonRegValue($RegKey, [string]$Name, $Entry) {
+    if (-not $Entry.existed) {
+        $RegKey.DeleteValue($Name, $false)
+        return
+    }
+    $bytes = [Convert]::FromBase64String([string]$Entry.data_b64)
+    $rt = [int]$Entry.reg_type
+    if ($rt -eq 4 -or ($rt -eq 0 -and $bytes.Length -eq 4)) {
+        $RegKey.SetValue($Name, [BitConverter]::ToInt32($bytes, 0), [Microsoft.Win32.RegistryValueKind]::DWord)
+    } elseif ($rt -eq 11 -and $bytes.Length -eq 8) {
+        $RegKey.SetValue($Name, [BitConverter]::ToInt64($bytes, 0), [Microsoft.Win32.RegistryValueKind]::QWord)
+    } elseif ($rt -eq 1) {
+        $str = [System.Text.Encoding]::Unicode.GetString($bytes).TrimEnd([char]0)
+        $RegKey.SetValue($Name, $str, [Microsoft.Win32.RegistryValueKind]::String)
+    } else {
+        $RegKey.SetValue($Name, [byte[]]$bytes, [Microsoft.Win32.RegistryValueKind]::Binary)
+    }
+}
+
+function Load-HalcyonEnvBackup {
+    $games = [ordered]@{}
+    if (Test-Path -LiteralPath $HalcyonEnvBackupPath) {
+        try {
+            $parsed = Get-Content -LiteralPath $HalcyonEnvBackupPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($parsed -and $parsed.games) {
+                foreach ($prop in $parsed.games.PSObject.Properties) {
+                    $games[$prop.Name] = $prop.Value
+                }
+            }
+        } catch {}
+    }
+    return [ordered]@{ version = 1; games = $games }
+}
+
+function Save-HalcyonEnvBackup($BackupObj) {
+    if (-not $BackupObj -or -not $BackupObj.games -or $BackupObj.games.Count -eq 0) {
+        if (Test-Path -LiteralPath $HalcyonEnvBackupPath) {
+            Remove-Item -LiteralPath $HalcyonEnvBackupPath -Force -ErrorAction SilentlyContinue
+        }
+        return
+    }
+    $dir = Split-Path -Parent $HalcyonEnvBackupPath
+    Ensure-Directory $dir
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    $json = $BackupObj | ConvertTo-Json -Depth 12
+    $tmp = "${HalcyonEnvBackupPath}.tmp"
+    [System.IO.File]::WriteAllText($tmp, $json, $utf8NoBom)
+    Move-Item -LiteralPath $tmp -Destination $HalcyonEnvBackupPath -Force
+}
+
+$HalcyonJsonValPat = '(?:"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)'
+
+function ConvertTo-HalcyonJsonToken($Val) {
+    if ($null -eq $Val) { return "null" }
+    return (ConvertTo-Json -Compress -Depth 8 $Val)
+}
+
+function Get-HalcyonJsonFieldToken([string]$Json, [string]$Key) {
+    if (-not $Json) { return $null }
+    $pat = '(?<!\\)"' + [regex]::Escape($Key) + '"\s*:\s*(' + $HalcyonJsonValPat + ')'
+    $m = [regex]::Match($Json, $pat)
+    if ($m.Success) { return $m.Groups[1].Value }
+    return $null
+}
+
+function Snapshot-HalcyonJsonField([string]$Json, [string]$Key) {
+    $tok = Get-HalcyonJsonFieldToken $Json $Key
+    if ($null -eq $tok) {
+        return [ordered]@{ existed = $false; value = $null }
+    }
+    try {
+        $parsed = ('{"v":' + $tok + '}') | ConvertFrom-Json
+        return [ordered]@{ existed = $true; value = $parsed.v }
+    } catch {
+        return [ordered]@{ existed = $false; value = $null }
+    }
+}
+
+function Set-HalcyonJsonFieldToken([string]$Json, [string]$Key, [string]$RawToken) {
+    if (-not $Json) { return $Json }
+    $pat = '(?<!\\)"' + [regex]::Escape($Key) + '"\s*:\s*(' + $HalcyonJsonValPat + ')'
+    $m = [regex]::Match($Json, $pat)
+    if ($m.Success) {
+        $g = $m.Groups[1]
+        return ($Json.Substring(0, $g.Index) + $RawToken + $Json.Substring($g.Index + $g.Length))
+    }
+    if ($Json.TrimStart().StartsWith("{")) {
+        $idx = $Json.IndexOf("{")
+        $after = $Json.Substring($idx + 1).TrimStart()
+        $sep = if ($after.StartsWith("}")) { "" } else { "," }
+        return ($Json.Substring(0, $idx + 1) + '"' + $Key + '":' + $RawToken + $sep + $Json.Substring($idx + 1))
+    }
+    return $Json
+}
+
+function Remove-HalcyonJsonField([string]$Json, [string]$Key) {
+    if (-not $Json) { return $Json }
+    $k = [regex]::Escape($Key)
+    $m = [regex]::Match($Json, ',\s*(?<!\\)"' + $k + '"\s*:\s*' + $HalcyonJsonValPat)
+    if ($m.Success) {
+        return ($Json.Substring(0, $m.Index) + $Json.Substring($m.Index + $m.Length))
+    }
+    $m2 = [regex]::Match($Json, '(?<!\\)"' + $k + '"\s*:\s*' + $HalcyonJsonValPat + '\s*,?')
+    if ($m2.Success) {
+        return ($Json.Substring(0, $m2.Index) + $Json.Substring($m2.Index + $m2.Length))
+    }
+    return $Json
+}
+
+function Restore-HalcyonJsonField([string]$Json, [string]$Key, $FieldBackup) {
+    if ($null -eq $FieldBackup) { return $Json }
+    if ($FieldBackup.existed) {
+        return (Set-HalcyonJsonFieldToken $Json $Key (ConvertTo-HalcyonJsonToken $FieldBackup.value))
+    }
+    return (Remove-HalcyonJsonField $Json $Key)
+}
+
+function Snapshot-HalcyonGenshinGeneralDataExtra([string]$GenStr) {
+    $extra = [ordered]@{
+        gamma_value        = (Snapshot-HalcyonJsonField $GenStr "gammaValue")
+        mini_map_config    = (Snapshot-HalcyonJsonField $GenStr "miniMapConfig")
+        input_data_existed = $false
+    }
+    $inpTok = Get-HalcyonJsonFieldToken $GenStr "inputData"
+    if ($inpTok -and $inpTok.StartsWith('"')) {
+        try {
+            $inpStr = [string](('{"v":' + $inpTok + '}') | ConvertFrom-Json).v
+            if ($inpStr -and $inpStr.TrimStart().StartsWith("{")) {
+                $extra["input_data_existed"] = $true
+                $extra["mouse_sense_index"] = Snapshot-HalcyonJsonField $inpStr "mouseSenseIndex"
+                $extra["mouse_sense_index_y"] = Snapshot-HalcyonJsonField $inpStr "mouseSenseIndexY"
+                $extra["mouse_focus_sense_index"] = Snapshot-HalcyonJsonField $inpStr "mouseFocusSenseIndex"
+                $extra["mouse_focus_sense_index_y"] = Snapshot-HalcyonJsonField $inpStr "mouseFocusSenseIndexY"
+            }
+        } catch {}
+    }
+    return $extra
+}
+
+function Apply-HalcyonGenshinGeneralData([string]$GenStr, [long]$LangInt) {
+    if (-not $GenStr) { return $GenStr }
+    $updated = Set-HalcyonJsonFieldToken $GenStr "deviceLanguageType" ([string]$LangInt)
+    $updated = Set-HalcyonJsonFieldToken $updated "gammaValue" "2.200000047683716"
+    $updated = Set-HalcyonJsonFieldToken $updated "miniMapConfig" "1"
+    $inpTok = Get-HalcyonJsonFieldToken $updated "inputData"
+    if ($inpTok -and $inpTok.StartsWith('"')) {
+        try {
+            $inpStr = [string](('{"v":' + $inpTok + '}') | ConvertFrom-Json).v
+            if ($inpStr -and $inpStr.TrimStart().StartsWith("{")) {
+                $inpStr = Set-HalcyonJsonFieldToken $inpStr "mouseSenseIndex" "2"
+                $inpStr = Set-HalcyonJsonFieldToken $inpStr "mouseSenseIndexY" "2"
+                $inpStr = Set-HalcyonJsonFieldToken $inpStr "mouseFocusSenseIndex" "2"
+                $inpStr = Set-HalcyonJsonFieldToken $inpStr "mouseFocusSenseIndexY" "2"
+                $updated = Set-HalcyonJsonFieldToken $updated "inputData" (ConvertTo-HalcyonJsonToken $inpStr)
+            }
+        } catch {}
+    }
+    return $updated
+}
+
+function Restore-HalcyonGenshinGeneralDataString([string]$GenStr, $LangBackup, $ExtraBackup) {
+    if (-not $GenStr) { return $GenStr }
+    $updated = $GenStr
+    if ($LangBackup) {
+        if ($LangBackup.existed) {
+            $updated = Set-HalcyonJsonFieldToken $updated "deviceLanguageType" ([string]([long]$LangBackup.device_language_type))
+        } else {
+            $updated = Remove-HalcyonJsonField $updated "deviceLanguageType"
+        }
+    }
+    if ($ExtraBackup) {
+        if ($ExtraBackup.PSObject.Properties.Name -contains "gamma_value" -and $ExtraBackup.gamma_value) {
+            $updated = Restore-HalcyonJsonField $updated "gammaValue" $ExtraBackup.gamma_value
+        }
+        if ($ExtraBackup.PSObject.Properties.Name -contains "mini_map_config" -and $ExtraBackup.mini_map_config) {
+            $updated = Restore-HalcyonJsonField $updated "miniMapConfig" $ExtraBackup.mini_map_config
+        }
+        if ($ExtraBackup.PSObject.Properties.Name -contains "input_data_existed" -and $ExtraBackup.input_data_existed) {
+            $inpTok = Get-HalcyonJsonFieldToken $updated "inputData"
+            if ($inpTok -and $inpTok.StartsWith('"')) {
+                try {
+                    $inpStr = [string](('{"v":' + $inpTok + '}') | ConvertFrom-Json).v
+                    if ($inpStr -and $inpStr.TrimStart().StartsWith("{")) {
+                        if ($ExtraBackup.PSObject.Properties.Name -contains "mouse_sense_index" -and $ExtraBackup.mouse_sense_index) {
+                            $inpStr = Restore-HalcyonJsonField $inpStr "mouseSenseIndex" $ExtraBackup.mouse_sense_index
+                        }
+                        if ($ExtraBackup.PSObject.Properties.Name -contains "mouse_sense_index_y" -and $ExtraBackup.mouse_sense_index_y) {
+                            $inpStr = Restore-HalcyonJsonField $inpStr "mouseSenseIndexY" $ExtraBackup.mouse_sense_index_y
+                        }
+                        if ($ExtraBackup.PSObject.Properties.Name -contains "mouse_focus_sense_index" -and $ExtraBackup.mouse_focus_sense_index) {
+                            $inpStr = Restore-HalcyonJsonField $inpStr "mouseFocusSenseIndex" $ExtraBackup.mouse_focus_sense_index
+                        }
+                        if ($ExtraBackup.PSObject.Properties.Name -contains "mouse_focus_sense_index_y" -and $ExtraBackup.mouse_focus_sense_index_y) {
+                            $inpStr = Restore-HalcyonJsonField $inpStr "mouseFocusSenseIndexY" $ExtraBackup.mouse_focus_sense_index_y
+                        }
+                        $updated = Set-HalcyonJsonFieldToken $updated "inputData" (ConvertTo-HalcyonJsonToken $inpStr)
+                    }
+                } catch {}
+            }
+        }
+    }
+    return $updated
+}
+
+function Resolve-HalcyonGameExe([string]$GameKey) {
+    try {
+        if ($HalcyonPaths -and $HalcyonPaths.games -and $HalcyonPaths.games.$GameKey -and $HalcyonPaths.games.$GameKey.game_exe) {
+            $cfgExe = ([string]$HalcyonPaths.games.$GameKey.game_exe).Trim()
+            if ($cfgExe -and (Test-Path -LiteralPath $cfgExe -PathType Leaf)) { return $cfgExe }
+        }
+        if ($GameKey -eq "StarRail") {
+            $m7aCfg = Join-Path (Join-Path (Join-Path $BotsRoot "March7thAssistant") "March7thAssistant_full") "config.yaml"
+            if (Test-Path -LiteralPath $m7aCfg -PathType Leaf) {
+                $raw = Get-Content -LiteralPath $m7aCfg -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+                $m = [regex]::Match($raw, '(?m)^\s*game_path\s*:\s*([^\r\n#]+)')
+                if ($m.Success) {
+                    $cand = $m.Groups[1].Value.Trim().Trim("'", '"')
+                    if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { return $cand }
+                }
+            }
+            $rels = @(
+                "Collapse\SRGlb\Games\StarRail.exe",
+                "Program Files\HoYoPlay\games\Star Rail Games\StarRail.exe",
+                "Program Files\Star Rail\Games\StarRail.exe",
+                "Games\Star Rail\StarRail.exe"
+            )
+            foreach ($drive in @("C:", "D:", "E:", "F:", "G:")) {
+                foreach ($rel in $rels) {
+                    $full = "${drive}\${rel}"
+                    if (Test-Path -LiteralPath $full -PathType Leaf) { return $full }
+                }
+            }
+        } elseif ($GameKey -eq "Endfield") {
+            $efCfg = Join-Path (Join-Path $env:APPDATA "Halcyon") "maaend_config.json"
+            if (Test-Path -LiteralPath $efCfg -PathType Leaf) {
+                $obj = Get-Content -LiteralPath $efCfg -Raw -Encoding UTF8 -ErrorAction SilentlyContinue | ConvertFrom-Json
+                if ($obj -and $obj.game_path) {
+                    $cand = ([string]$obj.game_path).Trim()
+                    if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { return $cand }
+                }
+            }
+            $rels = @(
+                "GRYPHLINK\games\EndField Game\Endfield.exe",
+                "Program Files\GRYPHLINK\games\EndField Game\Endfield.exe",
+                "Games\EndField Game\Endfield.exe"
+            )
+            foreach ($drive in @("C:", "D:", "E:", "F:", "G:")) {
+                foreach ($rel in $rels) {
+                    $full = "${drive}\${rel}"
+                    if (Test-Path -LiteralPath $full -PathType Leaf) { return $full }
+                }
+            }
+        }
+    } catch {}
+    return $null
+}
+
+function Set-HalcyonAutoHdrOffToken([string]$Existing) {
+    $tokens = New-Object System.Collections.Generic.List[string]
+    $found = $false
+    if ($null -ne $Existing -and $Existing.Length -gt 0) {
+        foreach ($part in $Existing.Split(';')) {
+            $trimmed = $part.Trim()
+            if (-not $trimmed) { continue }
+            $eqIdx = $trimmed.IndexOf('=')
+            if ($eqIdx -gt 0 -and $trimmed.Substring(0, $eqIdx).Trim().Equals("AutoHDREnable", [System.StringComparison]::OrdinalIgnoreCase)) {
+                if (-not $found) {
+                    [void]$tokens.Add("AutoHDREnable=0")
+                    $found = $true
+                }
+                continue
+            }
+            [void]$tokens.Add($trimmed)
+        }
+    }
+    if (-not $found) {
+        [void]$tokens.Add("AutoHDREnable=0")
+    }
+    return (($tokens -join ";") + ";")
+}
+
+function Snapshot-HalcyonAutoHdrValue([string]$ExePath, [string]$Subkey = $HalcyonDirectXPrefsSubkey) {
+    $dxKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Subkey, $false)
+    if ($null -ne $dxKey) {
+        try {
+            $val = $dxKey.GetValue($ExePath, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            if ($null -ne $val) {
+                return [ordered]@{ value_name = $ExePath; existed = $true; original_value = [string]$val }
+            }
+        } finally {
+            $dxKey.Dispose()
+        }
+    }
+    return [ordered]@{ value_name = $ExePath; existed = $false; original_value = "" }
+}
+
+function Apply-HalcyonAutoHdrOff([string]$ExePath, [string]$Subkey = $HalcyonDirectXPrefsSubkey) {
+    $dxKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($Subkey)
+    if ($null -eq $dxKey) { return }
+    try {
+        $cur = $dxKey.GetValue($ExePath, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $curStr = if ($null -ne $cur) { [string]$cur } else { "" }
+        $patched = Set-HalcyonAutoHdrOffToken $curStr
+        $dxKey.SetValue($ExePath, $patched, [Microsoft.Win32.RegistryValueKind]::String)
+    } finally {
+        $dxKey.Dispose()
+    }
+}
+
+function Restore-HalcyonAutoHdrValue($HdrBackup, [string]$Subkey = $HalcyonDirectXPrefsSubkey) {
+    if ($null -eq $HdrBackup -or -not $HdrBackup.value_name) { return }
+    $dxKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Subkey, $true)
+    if ($null -eq $dxKey) { return }
+    try {
+        if ($HdrBackup.existed) {
+            $origVal = if ($null -ne $HdrBackup.original_value) { [string]$HdrBackup.original_value } else { "" }
+            $dxKey.SetValue([string]$HdrBackup.value_name, $origVal, [Microsoft.Win32.RegistryValueKind]::String)
+        } else {
+            $dxKey.DeleteValue([string]$HdrBackup.value_name, $false)
+        }
+    } finally {
+        $dxKey.Dispose()
+    }
+}
+
+function Enter-HalcyonGameEnv([string]$GameKey, [string]$BotExePath) {
+    try {
+        if (-not $HalcyonRegSubkeys.ContainsKey($GameKey)) { return }
+        $subkey = $HalcyonRegSubkeys[$GameKey]
+        $autoHdrExe = if ($GameKey -in @("StarRail", "Endfield")) { Resolve-HalcyonGameExe $GameKey } else { $null }
+        $reg = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($subkey, $true)
+        if ($null -eq $reg -and -not $autoHdrExe) { return }
+        try {
+            $backup = Load-HalcyonEnvBackup
+            # Double-crash guard: never overwrite an existing pre-bot backup for this game.
+            if (-not $backup.games.Contains($GameKey)) {
+                $keysToSnap = switch ($GameKey) {
+                    "GenshinImpact" { @("Screenmanager Resolution Width_h182942802", "Screenmanager Resolution Height_h2627697771", "Screenmanager Fullscreen mode_h3630240806", "Screenmanager Is Fullscreen mode_h3981298716") }
+                    "StarRail" { @("Screenmanager Resolution Width_h182942802", "Screenmanager Resolution Height_h2627697771", "Screenmanager Fullscreen mode_h3630240806", "Screenmanager Resolution Use Native_h1405027254", "GraphicsSettings_PCResolution_h431323223", "LanguageSettings_LocalTextLanguage_h2764291023") }
+                    "ZenlessZoneZero" { @("Screenmanager Resolution Width_h182942802", "Screenmanager Resolution Height_h2627697771", "Screenmanager Fullscreen mode_h3630240806", "Screenmanager Resolution Use Native_h1405027254", "GraphicsSettings_PCResolution_h431323223", "LanguageSettings_LocalTextLanguage_h2764291023") }
+                    "Endfield" { @("Screenmanager Resolution Width_h182942802", "Screenmanager Resolution Height_h2627697771", "Screenmanager Fullscreen mode_h3630240806", "Screenmanager Resolution Use Native_h1405027254", "video_resolution_width_h583690364", "video_resolution_height_h2517654917", "video_full_screen_h1998742411", "language_text_change_h1448997164") }
+                    "Arknights" { @("Screenmanager Resolution Width_h182942802", "Screenmanager Resolution Height_h2627697771", "Screenmanager Fullscreen mode_h3630240806", "Screenmanager Resolution Use Native_h1405027254") }
+                    "Nikke" { @("Screenmanager Fullscreen mode_h3630240806") }
+                    default { @() }
+                }
+                $vals = [ordered]@{}
+                if ($null -ne $reg) {
+                    foreach ($k in $keysToSnap) { $vals[$k] = Snapshot-HalcyonRegValue $reg $k }
+                }
+                $entry = [ordered]@{
+                    game            = $GameKey
+                    registry_subkey = $subkey
+                    created_at      = (Get-Date).ToString("o")
+                    values          = $vals
+                }
+                if ($null -ne $reg -and $GameKey -eq "GenshinImpact") {
+                    $genStr = Read-HalcyonRegBinUtf8 $reg "GENERAL_DATA_h2389025596"
+                    if ($genStr) {
+                        $m = [regex]::Match($genStr, '(?<!\\)"deviceLanguageType"\s*:\s*(-?\d+)')
+                        if ($m.Success) {
+                            $entry["genshin_general_data_lang"] = [ordered]@{ existed = $true; device_language_type = [long]$m.Groups[1].Value }
+                        } else {
+                            $entry["genshin_general_data_lang"] = [ordered]@{ existed = $false; device_language_type = 1 }
+                        }
+                        $entry["genshin_general_data_extra"] = Snapshot-HalcyonGenshinGeneralDataExtra $genStr
+                    }
+                } elseif ($null -ne $reg -and $GameKey -eq "Arknights") {
+                    $csStr = Read-HalcyonRegBinUtf8 $reg "common_setting_h2012961537"
+                    if ($csStr) {
+                        try {
+                            $csObj = $csStr | ConvertFrom-Json
+                            if ($csObj.PSObject.Properties.Name -contains "resolutionSetting") {
+                                $entry["arknights_resolution_setting"] = [ordered]@{ existed = $true; value = $csObj.resolutionSetting }
+                            } else {
+                                $entry["arknights_resolution_setting"] = [ordered]@{ existed = $false; value = $null }
+                            }
+                        } catch {}
+                    }
+                }
+                if ($autoHdrExe) {
+                    $entry["directx_auto_hdr"] = Snapshot-HalcyonAutoHdrValue $autoHdrExe
+                }
+                $backup.games[$GameKey] = $entry
+                Save-HalcyonEnvBackup $backup
+            } elseif ($autoHdrExe) {
+                $existingEntry = $backup.games[$GameKey]
+                $hasHdr = $false
+                if ($existingEntry -is [System.Collections.IDictionary]) {
+                    $hasHdr = $existingEntry.Contains("directx_auto_hdr") -and $null -ne $existingEntry["directx_auto_hdr"]
+                    if (-not $hasHdr) {
+                        $existingEntry["directx_auto_hdr"] = Snapshot-HalcyonAutoHdrValue $autoHdrExe
+                        Save-HalcyonEnvBackup $backup
+                    }
+                } elseif ($null -ne $existingEntry) {
+                    $hasHdr = ($existingEntry.PSObject.Properties.Name -contains "directx_auto_hdr") -and $null -ne $existingEntry.directx_auto_hdr
+                    if (-not $hasHdr) {
+                        $hdrSnap = Snapshot-HalcyonAutoHdrValue $autoHdrExe
+                        if ($existingEntry.PSObject.Properties.Name -contains "directx_auto_hdr") {
+                            $existingEntry.directx_auto_hdr = $hdrSnap
+                        } else {
+                            $existingEntry | Add-Member -MemberType NoteProperty -Name "directx_auto_hdr" -Value $hdrSnap
+                        }
+                        Save-HalcyonEnvBackup $backup
+                    }
+                }
+            }
+
+            if ($null -ne $reg) {
+                switch ($GameKey) {
+                    "GenshinImpact" {
+                        $langCode = Resolve-HalcyonBetterGiLang $BotExePath
+                        $reg.SetValue("Screenmanager Resolution Width_h182942802", 1920, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Resolution Height_h2627697771", 1080, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Fullscreen mode_h3630240806", 3, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Is Fullscreen mode_h3981298716", 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $genStr = Read-HalcyonRegBinUtf8 $reg "GENERAL_DATA_h2389025596"
+                        if ($genStr) {
+                            $updatedGen = Apply-HalcyonGenshinGeneralData $genStr (Convert-HalcyonLangToGenshinInt $langCode)
+                            Write-HalcyonRegBinUtf8 $reg "GENERAL_DATA_h2389025596" $updatedGen
+                        }
+                    }
+                    "StarRail" {
+                        $reg.SetValue("Screenmanager Resolution Width_h182942802", 1920, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Resolution Height_h2627697771", 1080, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Fullscreen mode_h3630240806", 3, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Resolution Use Native_h1405027254", 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        Write-HalcyonRegBinUtf8 $reg "GraphicsSettings_PCResolution_h431323223" '{"width":1920,"height":1080,"isFullScreen":false}'
+                        Write-HalcyonRegBinUtf8 $reg "LanguageSettings_LocalTextLanguage_h2764291023" "cn"
+                    }
+                    "ZenlessZoneZero" {
+                        $langCode = Resolve-HalcyonOneDragonLang
+                        $reg.SetValue("Screenmanager Resolution Width_h182942802", 1920, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Resolution Height_h2627697771", 1080, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Fullscreen mode_h3630240806", 3, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Resolution Use Native_h1405027254", 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        Write-HalcyonRegBinUtf8 $reg "GraphicsSettings_PCResolution_h431323223" '{"width":1920,"height":1080,"isFullScreen":false}'
+                        Write-HalcyonRegBinUtf8 $reg "LanguageSettings_LocalTextLanguage_h2764291023" $langCode
+                    }
+                    "Endfield" {
+                        $langCode = Resolve-HalcyonMaaEndLang $BotExePath
+                        $reg.SetValue("Screenmanager Resolution Width_h182942802", 1920, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Resolution Height_h2627697771", 1080, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Fullscreen mode_h3630240806", 3, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Resolution Use Native_h1405027254", 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("video_resolution_width_h583690364", 1920, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("video_resolution_height_h2517654917", 1080, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("video_full_screen_h1998742411", 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("language_text_change_h1448997164", (Convert-HalcyonLangToEndfieldInt $langCode), [Microsoft.Win32.RegistryValueKind]::DWord)
+                    }
+                    "Arknights" {
+                        $reg.SetValue("Screenmanager Resolution Width_h182942802", 1920, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Resolution Height_h2627697771", 1080, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Fullscreen mode_h3630240806", 3, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Resolution Use Native_h1405027254", 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $csStr = Read-HalcyonRegBinUtf8 $reg "common_setting_h2012961537"
+                        if ($csStr) {
+                            try {
+                                $csObj = $csStr | ConvertFrom-Json
+                                $rs = [ordered]@{ width = 1920; height = 1080; isFullScreen = 0; isBorderless = 0 }
+                                if ($csObj.PSObject.Properties.Name -contains "resolutionSetting") {
+                                    $csObj.resolutionSetting = $rs
+                                } else {
+                                    $csObj | Add-Member -MemberType NoteProperty -Name "resolutionSetting" -Value $rs
+                                }
+                                Write-HalcyonRegBinUtf8 $reg "common_setting_h2012961537" ($csObj | ConvertTo-Json -Depth 10 -Compress)
+                            } catch {}
+                        }
+                    }
+                    "Nikke" {
+                        $reg.SetValue("Screenmanager Fullscreen mode_h3630240806", 3, [Microsoft.Win32.RegistryValueKind]::DWord)
+                    }
+                }
+            }
+            if ($autoHdrExe) {
+                Apply-HalcyonAutoHdrOff $autoHdrExe
+            }
+        } finally {
+            if ($null -ne $reg) { $reg.Dispose() }
+        }
+    } catch {}
+}
+
+function Exit-HalcyonGameEnv([string]$GameKey) {
+    try {
+        if (-not (Test-Path -LiteralPath $HalcyonEnvBackupPath)) { return }
+        $backup = Load-HalcyonEnvBackup
+        if (-not $backup.games.Contains($GameKey)) { return }
+        $entry = $backup.games[$GameKey]
+        $subkey = [string]$entry.registry_subkey
+        if ($subkey) {
+            $reg = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($subkey, $true)
+            if ($null -ne $reg) {
+                try {
+                    if ($entry.values) {
+                        foreach ($prop in $entry.values.PSObject.Properties) {
+                            Restore-HalcyonRegValue $reg $prop.Name $prop.Value
+                        }
+                    }
+                    $gl = if ($entry.PSObject.Properties.Name -contains "genshin_general_data_lang") { $entry.genshin_general_data_lang } else { $null }
+                    $ge = if ($entry.PSObject.Properties.Name -contains "genshin_general_data_extra") { $entry.genshin_general_data_extra } else { $null }
+                    if ($gl -or $ge) {
+                        $genStr = Read-HalcyonRegBinUtf8 $reg "GENERAL_DATA_h2389025596"
+                        if ($genStr) {
+                            $restoredGen = Restore-HalcyonGenshinGeneralDataString $genStr $gl $ge
+                            Write-HalcyonRegBinUtf8 $reg "GENERAL_DATA_h2389025596" $restoredGen
+                        }
+                    }
+                    if ($entry.PSObject.Properties.Name -contains "arknights_resolution_setting" -and $entry.arknights_resolution_setting) {
+                        $ar = $entry.arknights_resolution_setting
+                        $csStr = Read-HalcyonRegBinUtf8 $reg "common_setting_h2012961537"
+                        if ($csStr) {
+                            try {
+                                $csObj = $csStr | ConvertFrom-Json
+                                if ($ar.existed) {
+                                    if ($csObj.PSObject.Properties.Name -contains "resolutionSetting") {
+                                        $csObj.resolutionSetting = $ar.value
+                                    } else {
+                                        $csObj | Add-Member -MemberType NoteProperty -Name "resolutionSetting" -Value $ar.value
+                                    }
+                                } elseif ($csObj.PSObject.Properties.Name -contains "resolutionSetting") {
+                                    $csObj.PSObject.Properties.Remove("resolutionSetting")
+                                }
+                                Write-HalcyonRegBinUtf8 $reg "common_setting_h2012961537" ($csObj | ConvertTo-Json -Depth 10 -Compress)
+                            } catch {}
+                        }
+                    }
+                } finally {
+                    $reg.Dispose()
+                }
+            }
+        }
+        if ($entry.PSObject.Properties.Name -contains "directx_auto_hdr" -and $entry.directx_auto_hdr) {
+            Restore-HalcyonAutoHdrValue $entry.directx_auto_hdr
+        }
+        $backup.games.Remove($GameKey)
+        Save-HalcyonEnvBackup $backup
+    } catch {}
+}
+
 $results = @()
 $overallExit = 0
+$canKeepAwake = [bool]([System.Management.Automation.PSTypeName]'HalcyonPowerAwake').Type
+if ($canKeepAwake -and $targets.Count -gt 0) {
+    try { [void][HalcyonPowerAwake]::SetThreadExecutionState([uint32]0x80000003L) } catch {}
+}
+try {
 foreach ($key in $targets) {
     $cfg = $Games[$key]
     $startedAt = Get-Date
@@ -905,6 +2049,7 @@ foreach ($key in $targets) {
     } elseif ($key -eq "GenshinImpact" -and ($cfg.BotArgs -contains "startOneDragon") -and ($preflightErr = Test-BetterGiOneDragonConfigured $exeToRun)) {
         $status = "config_incomplete"; $exitCode = 5; $errorMsg = $preflightErr; $overallExit = 1
     } else {
+        $prevM7aNonInteractive = $env:MARCH7TH_NON_INTERACTIVE
         try {
             # Clear stale bot instances before launching so single-instance bots (e.g. BetterGI, MAA)
             # cannot hand off via IPC to an already-open window and exit 0 immediately.
@@ -912,6 +2057,16 @@ foreach ($key in $targets) {
             if (-not $SkipCleanup -and $botProcNames.Count -gt 0) {
                 $null = Stop-TargetProcesses $botProcNames
                 Start-Sleep -Milliseconds 350
+            }
+
+            Enter-HalcyonGameEnv -GameKey $key -BotExePath $exeToRun
+
+            # Snapshot existing daily log file offsets BEFORE launching so we only inspect newly written
+            # log lines from THIS run (never stale completion/abort markers from an earlier run today).
+            $logTracker = New-BotLogTracker -GameKey $key -BotExePath $exeToRun -StartedAt $startedAt
+            if ($key -eq "StarRail") {
+                # Prevent March7thAssistant pause_on_error / pause_on_success from waiting on Enter.
+                $env:MARCH7TH_NON_INTERACTIVE = "1"
             }
 
             $startParams = @{ FilePath = $exeToRun; WorkingDirectory = (Split-Path -Parent $exeToRun); PassThru = $true }
@@ -923,43 +2078,96 @@ foreach ($key in $targets) {
             $canHide = $ShouldHideBotWindows -and ([System.Management.Automation.PSTypeName]'HalcyonBotWindowHider').Type
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
             $exited = $false
-            if ($canHide) {
-                while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
+            $handoffMode = $false
+            $logSignal = $null
+            $closedByRunner = $false
+            $nextLogCheckMs = 1000
+
+            while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
+                if ($canHide) {
                     try { [HalcyonBotWindowHider]::HideBotWindows($proc.Id, $extraBotExes, $NeverHideProcs) } catch {}
                     $sliceMs = if ($sw.ElapsedMilliseconds -lt 12000) { 60 } else { 220 }
-                    if ($proc.WaitForExit($sliceMs)) { $exited = $true; break }
+                } else {
+                    $sliceMs = 250
                 }
-            } else {
-                $exited = $proc.WaitForExit($timeoutMs)
+                if ($proc.WaitForExit($sliceMs)) { $exited = $true; break }
+                if ($null -ne $logTracker -and $sw.ElapsedMilliseconds -ge $nextLogCheckMs) {
+                    Update-BotLogTracker $logTracker
+                    $logSignal = Test-BotLogSignal $logTracker
+                    if ($null -ne $logSignal) { break }
+                    $nextLogCheckMs = $sw.ElapsedMilliseconds + 1000
+                }
             }
 
             # If the initial PID exited quickly with code 0 (e.g. UAC relaunch or launcher stub handoff),
-            # follow any live child/handoff bot processes matching this game until they finish.
-            if ($exited -and $proc.ExitCode -eq 0 -and $sw.ElapsedMilliseconds -lt 10000 -and $botProcNames.Count -gt 0) {
+            # follow any live child/handoff bot processes matching this game until they finish or signal via log.
+            if ($null -eq $logSignal -and $exited -and $proc.ExitCode -eq 0 -and $sw.ElapsedMilliseconds -lt 10000 -and $botProcNames.Count -gt 0) {
                 Start-Sleep -Milliseconds 1500
                 $handoffProcs = @(Get-Process -Name $botProcNames -ErrorAction SilentlyContinue)
                 if ($handoffProcs.Count -gt 0) {
                     $exited = $false
+                    $handoffMode = $true
+                    $nextLogCheckMs = $sw.ElapsedMilliseconds + 1000
                     while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
                         if ($canHide) {
                             try { [HalcyonBotWindowHider]::HideBotWindows(0, $extraBotExes, $NeverHideProcs) } catch {}
                         }
                         $alive = @(Get-Process -Name $botProcNames -ErrorAction SilentlyContinue)
                         if ($alive.Count -eq 0) { $exited = $true; break }
+                        if ($null -ne $logTracker -and $sw.ElapsedMilliseconds -ge $nextLogCheckMs) {
+                            Update-BotLogTracker $logTracker
+                            $logSignal = Test-BotLogSignal $logTracker
+                            if ($null -ne $logSignal) { break }
+                            $nextLogCheckMs = $sw.ElapsedMilliseconds + 1000
+                        }
                         Start-Sleep -Milliseconds 250
                     }
                 }
             }
 
-            if (-not $exited) {
+            # If completion/abort was detected via log while the bot stayed open in tray/background,
+            # allow a short grace period for natural shutdown before cleanly closing the bot process.
+            if ($null -ne $logSignal -and -not $exited) {
+                $exited = Wait-BotGraceAfterSignal -Tracker $logTracker -PrimaryProc $proc -BotProcNames $botProcNames -HandoffMode $handoffMode -CanHide $canHide -ExtraBotExes $extraBotExes -GraceMs 7000
+                $rechecked = Test-BotLogSignal $logTracker
+                if ($null -ne $rechecked) { $logSignal = $rechecked }
+                if (-not $exited) {
+                    Stop-BotProcessGracefully -PrimaryProc $proc -BotProcNames $botProcNames -CleanCloseWaitMs 2500
+                    $exited = $true
+                    $closedByRunner = $true
+                }
+            } elseif ($null -ne $logTracker) {
+                Update-BotLogTracker $logTracker
+                if ($null -eq $logSignal) { $logSignal = Test-BotLogSignal $logTracker }
+            }
+
+            if ($null -ne $logSignal) {
+                if ($logSignal.Kind -eq "success") {
+                    if (-not $closedByRunner -and -not $handoffMode -and $exited -and $proc.ExitCode -ne 0) {
+                        $exitCode = $proc.ExitCode
+                        $status = "bot_nonzero_exit"
+                        $errorMsg = "Process exited with code $exitCode."
+                        $overallExit = 1
+                    } else {
+                        $status = "success"
+                        $exitCode = 0
+                        $errorMsg = $null
+                    }
+                } else {
+                    $status = $logSignal.Status
+                    $exitCode = $logSignal.ExitCode
+                    $errorMsg = $logSignal.Reason
+                    $overallExit = 1
+                }
+            } elseif (-not $exited) {
                 $status = "timeout"; $exitCode = 124; $errorMsg = "Timed out after $($cfg.TimeoutMinutes) minutes."; $overallExit = 1
-                try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {}
+                Stop-BotProcessGracefully -PrimaryProc $proc -BotProcNames $botProcNames -CleanCloseWaitMs 1500
             } else {
-                $exitCode = $proc.ExitCode
+                $exitCode = if ($handoffMode) { 0 } else { $proc.ExitCode }
                 if ($exitCode -ne 0) { $status = "bot_nonzero_exit"; $errorMsg = "Process exited with code $exitCode."; $overallExit = 1 }
             }
 
-            if ($status -eq "success" -and $key -eq "GenshinImpact" -and $sw.ElapsedMilliseconds -lt 15000) {
+            if ($null -eq $logTracker -and $status -eq "success" -and $key -eq "GenshinImpact" -and $sw.ElapsedMilliseconds -lt 15000) {
                 if (Test-BetterGiZeroTasksInLog $exeToRun $startedAt) {
                     $status = "config_incomplete"; $exitCode = 5
                     $errorMsg = "BetterGI reported 0 enabled One-Dragon tasks. Open Genshin Impact -> Settings in Halcyon and enable at least one One-Dragon task."
@@ -976,13 +2184,29 @@ foreach ($key in $targets) {
         } catch {
             $status = "error"; $exitCode = 1; $errorMsg = $_.Exception.Message; $overallExit = 1
         } finally {
-            if (-not $SkipCleanup -and $cfg.CleanupProcs) { $stoppedProcs = Stop-TargetProcesses $cfg.CleanupProcs }
+            if ($key -eq "StarRail") {
+                if ($null -eq $prevM7aNonInteractive) {
+                    Remove-Item Env:MARCH7TH_NON_INTERACTIVE -ErrorAction SilentlyContinue
+                } else {
+                    $env:MARCH7TH_NON_INTERACTIVE = $prevM7aNonInteractive
+                }
+            }
+            if (-not $SkipCleanup -and $cfg.CleanupProcs) {
+                $stoppedProcs = Stop-TargetProcesses $cfg.CleanupProcs
+                if ($stoppedProcs.Count -gt 0) { Start-Sleep -Milliseconds 150 }
+            }
+            Exit-HalcyonGameEnv -GameKey $key
         }
     }
     $results += [ordered]@{
         game = $key; display_name = $cfg.DisplayName; status = $status; exit_code = $exitCode
         duration_sec = [math]::Round(((Get-Date) - $startedAt).TotalSeconds, 1)
         screenshot_path = $screenshotPath; cleaned_procs = $stoppedProcs; error = $errorMsg
+    }
+}
+} finally {
+    if ($canKeepAwake -and $targets.Count -gt 0) {
+        try { [void][HalcyonPowerAwake]::SetThreadExecutionState([uint32]0x80000000L) } catch {}
     }
 }
 
@@ -1006,6 +2230,27 @@ pub(crate) fn should_upgrade_runner_script(existing_contents: &str) -> bool {
     }
     let current_marker = format!("# HALCYON-RUNNER-VERSION: {STARTER_RUNNER_VERSION}");
     !existing_contents.contains(&current_marker)
+}
+
+pub(crate) fn upgrade_existing_runner_script_at(runner_path: &Path) -> Result<bool, String> {
+    if !runner_path.exists() {
+        return Ok(false);
+    }
+    let existing = fs::read_to_string(runner_path)
+        .map_err(|e| format!("Failed to read {}: {e}", runner_path.display()))?;
+    if !should_upgrade_runner_script(&existing) {
+        return Ok(false);
+    }
+    crate::http_client::atomic_write(runner_path, STARTER_RUNNER_SCRIPT.as_bytes())
+        .map_err(|e| format!("Failed to upgrade {}: {e}", runner_path.display()))?;
+    Ok(true)
+}
+
+/// Automatically refresh an existing user's `run_gacha_dailies.ps1` in place when Halcyon
+/// ships a newer `STARTER_RUNNER_VERSION` (without creating folders or overwriting custom
+/// `# HALCYON-CUSTOM` / foreign scripts).
+pub fn upgrade_existing_runner_script_sync() -> bool {
+    upgrade_existing_runner_script_at(&runner_script_path()).unwrap_or(false)
 }
 
 pub fn ensure_workspace_scaffold(root: &Path) -> Result<(), String> {
@@ -1448,141 +2693,158 @@ mod win_folder_dialog {
     }
 }
 
+const GAME_EXE_PROBES: &[(&str, &[&str], &[&str])] = &[
+    (
+        "GenshinImpact",
+        &[
+            r"Collapse\GIGlb\Genshin Impact game\GenshinImpact.exe",
+            r"Program Files\HoYoPlay\games\Genshin Impact game\GenshinImpact.exe",
+            r"Program Files\Genshin Impact\Genshin Impact game\GenshinImpact.exe",
+            r"Games\Genshin Impact game\GenshinImpact.exe",
+        ],
+        &[
+            r"Halcyon\bots\BetterGI\BetterGI\BetterGI.exe",
+            r"Halcyon\bots\BetterGI\BetterGI.exe",
+            r"Automation\bots\BetterGI\BetterGI\BetterGI.exe",
+            r"Automation\bots\BetterGI\BetterGI.exe",
+        ],
+    ),
+    (
+        "StarRail",
+        &[
+            r"Collapse\SRGlb\Games\StarRail.exe",
+            r"Program Files\HoYoPlay\games\Star Rail Games\StarRail.exe",
+            r"Program Files\Star Rail\Games\StarRail.exe",
+            r"Games\Star Rail\StarRail.exe",
+        ],
+        &[
+            r"Halcyon\bots\run_hsr_dailies.cmd",
+            r"Halcyon\bots\March7thAssistant\March7thAssistant_full\March7th Assistant.exe",
+            r"Automation\bots\run_hsr_dailies.cmd",
+            r"Automation\bots\March7thAssistant\March7thAssistant_full\March7th Assistant.exe",
+        ],
+    ),
+    (
+        "ZenlessZoneZero",
+        &[
+            r"Collapse\ZZZGlb\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+            r"Program Files\HoYoPlay\games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+            r"Games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+        ],
+        &[
+            r"Halcyon\bots\run_zzz_onedragon.cmd",
+            r"Halcyon\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-RuntimeLauncher.exe",
+            r"Halcyon\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-Launcher.exe",
+            r"Halcyon\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-RuntimeLauncher.exe",
+            r"Halcyon\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-Launcher.exe",
+            r"Automation\bots\run_zzz_onedragon.cmd",
+            r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-RuntimeLauncher.exe",
+            r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-Launcher.exe",
+            r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-RuntimeLauncher.exe",
+            r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-Launcher.exe",
+        ],
+    ),
+    (
+        "Endfield",
+        &[
+            r"GRYPHLINK\games\EndField Game\Endfield.exe",
+            r"Program Files\GRYPHLINK\games\EndField Game\Endfield.exe",
+            r"Games\EndField Game\Endfield.exe",
+        ],
+        &[
+            r"Halcyon\bots\MaaEnd\MaaEnd.exe",
+            r"Halcyon\bots\MaaEnd\MFAAvalonia.exe",
+            r"Automation\bots\MaaEnd\MaaEnd.exe",
+            r"Automation\bots\MaaEnd\MFAAvalonia.exe",
+        ],
+    ),
+    (
+        "Arknights",
+        &[
+            r"YostarGames\Arknights_EN\Arknights.exe",
+            r"Program Files\YostarGames\Arknights_EN\Arknights.exe",
+            r"Games\Arknights_EN\Arknights.exe",
+        ],
+        &[r"Halcyon\bots\MAA\MAA.exe", r"Automation\bots\MAA\MAA.exe"],
+    ),
+    (
+        "Nikke",
+        &[
+            r"NIKKE\NIKKE\game\nikke.exe",
+            r"Program Files\NIKKE\NIKKE\game\nikke.exe",
+            r"Games\NIKKE\NIKKE\game\nikke.exe",
+        ],
+        &[r"Halcyon\bots\NKAS\nkas.exe", r"Automation\bots\NKAS\nkas.exe"],
+    ),
+    (
+        "Morimens",
+        &[
+            r"SteamLibrary\steamapps\common\Morimens\Morimens.exe",
+            r"Program Files (x86)\Steam\steamapps\common\Morimens\Morimens.exe",
+            r"Steam\steamapps\common\Morimens\Morimens.exe",
+            r"Games\Morimens\Morimens.exe",
+            r"Morimens\Morimens.exe",
+        ],
+        &[],
+    ),
+    (
+        "WutheringWaves",
+        &[
+            r"Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
+            r"Wuthering Waves\Wuthering Waves Game\Client\Binaries\Win64\Client-Win64-Shipping.exe",
+            r"Wuthering Waves\launcher.exe",
+            r"Program Files\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
+            r"Program Files\Wuthering Waves\launcher.exe",
+            r"Program Files\Epic Games\WutheringWavesj3oWh\Wuthering Waves Game\Wuthering Waves.exe",
+            r"Program Files\Epic Games\WutheringWavesj3oWh\Wuthering Waves Game\Client\Binaries\Win64\Client-Win64-Shipping.exe",
+            r"Games\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
+            r"SteamLibrary\steamapps\common\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
+            r"SteamLibrary\steamapps\common\Wuthering Waves\Wuthering Waves Game\Client\Binaries\Win64\Client-Win64-Shipping.exe",
+            r"Program Files (x86)\Steam\steamapps\common\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
+            r"Steam\steamapps\common\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
+        ],
+        &[],
+    ),
+    (
+        "FateGrandOrder",
+        FGO_EMULATOR_CANDIDATES,
+        &[
+            r"Halcyon\bots\MaaFgo\MaaFgo.exe",
+            r"Halcyon\bots\MaaFgo\mxu.exe",
+            r"Halcyon\bots\MaaFgo\MFAAvalonia.exe",
+            r"Halcyon\bots\MaaFgo\MaaPiCli.exe",
+            r"Automation\bots\MaaFgo\MaaFgo.exe",
+            r"Automation\bots\MaaFgo\mxu.exe",
+            r"Automation\bots\MaaFgo\MFAAvalonia.exe",
+            r"Automation\bots\MaaFgo\MaaPiCli.exe",
+        ],
+    ),
+];
+
+/// Resolve the user's configured or auto-detected `game_exe` path for `game`, returning
+/// `Some(path)` only if the path is non-empty and exists as a file on disk.
+pub(crate) fn resolve_existing_game_exe_sync(game: &str) -> Option<String> {
+    let cfg = load_paths_config_sync();
+    if let Some(entry) = cfg.games.get(game) {
+        let configured = entry.game_exe.trim();
+        if !configured.is_empty() && Path::new(configured).is_file() {
+            return Some(configured.to_string());
+        }
+    }
+    if game == "FateGrandOrder" {
+        return detect_fgo_emulator_exe().filter(|p| Path::new(p).is_file());
+    }
+    let (_, g_cands, _) = GAME_EXE_PROBES.iter().find(|(id, _, _)| *id == game)?;
+    first_existing_across_drives(g_cands).filter(|p| Path::new(p).is_file())
+}
+
 pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
     let mut cfg = load_paths_config_sync();
 
-    let game_probes: [(&str, &[&str], &[&str]); 9] = [
-        (
-            "GenshinImpact",
-            &[
-                r"Collapse\GIGlb\Genshin Impact game\GenshinImpact.exe",
-                r"Program Files\HoYoPlay\games\Genshin Impact game\GenshinImpact.exe",
-                r"Program Files\Genshin Impact\Genshin Impact game\GenshinImpact.exe",
-                r"Games\Genshin Impact game\GenshinImpact.exe",
-            ],
-            &[
-                r"Halcyon\bots\BetterGI\BetterGI\BetterGI.exe",
-                r"Halcyon\bots\BetterGI\BetterGI.exe",
-                r"Automation\bots\BetterGI\BetterGI\BetterGI.exe",
-                r"Automation\bots\BetterGI\BetterGI.exe",
-            ],
-        ),
-        (
-            "StarRail",
-            &[
-                r"Collapse\SRGlb\Games\StarRail.exe",
-                r"Program Files\HoYoPlay\games\Star Rail Games\StarRail.exe",
-                r"Program Files\Star Rail\Games\StarRail.exe",
-                r"Games\Star Rail\StarRail.exe",
-            ],
-            &[
-                r"Halcyon\bots\run_hsr_dailies.cmd",
-                r"Halcyon\bots\March7thAssistant\March7thAssistant_full\March7th Assistant.exe",
-                r"Automation\bots\run_hsr_dailies.cmd",
-                r"Automation\bots\March7thAssistant\March7thAssistant_full\March7th Assistant.exe",
-            ],
-        ),
-        (
-            "ZenlessZoneZero",
-            &[
-                r"Collapse\ZZZGlb\ZenlessZoneZero Game\ZenlessZoneZero.exe",
-                r"Program Files\HoYoPlay\games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
-                r"Games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
-            ],
-            &[
-                r"Halcyon\bots\run_zzz_onedragon.cmd",
-                r"Halcyon\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-RuntimeLauncher.exe",
-                r"Halcyon\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-Launcher.exe",
-                r"Halcyon\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-RuntimeLauncher.exe",
-                r"Halcyon\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-Launcher.exe",
-                r"Automation\bots\run_zzz_onedragon.cmd",
-                r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-RuntimeLauncher.exe",
-                r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon\OneDragon-Launcher.exe",
-                r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-RuntimeLauncher.exe",
-                r"Automation\bots\OneDragon-Env\ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment\OneDragon-Launcher.exe",
-            ],
-        ),
-        (
-            "Endfield",
-            &[
-                r"GRYPHLINK\games\EndField Game\Endfield.exe",
-                r"Program Files\GRYPHLINK\games\EndField Game\Endfield.exe",
-                r"Games\EndField Game\Endfield.exe",
-            ],
-            &[
-                r"Halcyon\bots\MaaEnd\MaaEnd.exe",
-                r"Halcyon\bots\MaaEnd\MFAAvalonia.exe",
-                r"Automation\bots\MaaEnd\MaaEnd.exe",
-                r"Automation\bots\MaaEnd\MFAAvalonia.exe",
-            ],
-        ),
-        (
-            "Arknights",
-            &[
-                r"YostarGames\Arknights_EN\Arknights.exe",
-                r"Program Files\YostarGames\Arknights_EN\Arknights.exe",
-                r"Games\Arknights_EN\Arknights.exe",
-            ],
-            &[r"Halcyon\bots\MAA\MAA.exe", r"Automation\bots\MAA\MAA.exe"],
-        ),
-        (
-            "Nikke",
-            &[
-                r"NIKKE\NIKKE\game\nikke.exe",
-                r"Program Files\NIKKE\NIKKE\game\nikke.exe",
-                r"Games\NIKKE\NIKKE\game\nikke.exe",
-            ],
-            &[r"Halcyon\bots\NKAS\nkas.exe", r"Automation\bots\NKAS\nkas.exe"],
-        ),
-        (
-            "Morimens",
-            &[
-                r"SteamLibrary\steamapps\common\Morimens\Morimens.exe",
-                r"Program Files (x86)\Steam\steamapps\common\Morimens\Morimens.exe",
-                r"Steam\steamapps\common\Morimens\Morimens.exe",
-                r"Games\Morimens\Morimens.exe",
-                r"Morimens\Morimens.exe",
-            ],
-            &[],
-        ),
-        (
-            "WutheringWaves",
-            &[
-                r"Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
-                r"Wuthering Waves\Wuthering Waves Game\Client\Binaries\Win64\Client-Win64-Shipping.exe",
-                r"Wuthering Waves\launcher.exe",
-                r"Program Files\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
-                r"Program Files\Wuthering Waves\launcher.exe",
-                r"Program Files\Epic Games\WutheringWavesj3oWh\Wuthering Waves Game\Wuthering Waves.exe",
-                r"Program Files\Epic Games\WutheringWavesj3oWh\Wuthering Waves Game\Client\Binaries\Win64\Client-Win64-Shipping.exe",
-                r"Games\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
-                r"SteamLibrary\steamapps\common\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
-                r"SteamLibrary\steamapps\common\Wuthering Waves\Wuthering Waves Game\Client\Binaries\Win64\Client-Win64-Shipping.exe",
-                r"Program Files (x86)\Steam\steamapps\common\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
-                r"Steam\steamapps\common\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
-            ],
-            &[],
-        ),
-        (
-            "FateGrandOrder",
-            FGO_EMULATOR_CANDIDATES,
-            &[
-                r"Halcyon\bots\MaaFgo\MaaFgo.exe",
-                r"Halcyon\bots\MaaFgo\mxu.exe",
-                r"Halcyon\bots\MaaFgo\MFAAvalonia.exe",
-                r"Halcyon\bots\MaaFgo\MaaPiCli.exe",
-                r"Automation\bots\MaaFgo\MaaFgo.exe",
-                r"Automation\bots\MaaFgo\mxu.exe",
-                r"Automation\bots\MaaFgo\MFAAvalonia.exe",
-                r"Automation\bots\MaaFgo\MaaPiCli.exe",
-            ],
-        ),
-    ];
-
-    for (id, g_cands, b_cands) in game_probes {
-        let entry = cfg.games.entry(id.to_string()).or_default();
+    for (id, g_cands, b_cands) in GAME_EXE_PROBES {
+        let entry = cfg.games.entry((*id).to_string()).or_default();
         if !Path::new(&entry.game_exe).exists() {
-            let detected = if id == "FateGrandOrder" {
+            let detected = if *id == "FateGrandOrder" {
                 detect_fgo_emulator_exe()
             } else {
                 first_existing_across_drives(g_cands)
@@ -1599,6 +2861,7 @@ pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
     }
 
     save_paths_config_sync(&cfg)?;
+    let _ = crate::bot_config::sync_all_bot_game_paths_if_missing();
     Ok(cfg)
 }
 
@@ -2319,17 +3582,35 @@ pub fn install_dependency_sync(id: String, events: Option<EventSink>) -> Result<
                 ev_ref,
             );
             if res.is_ok() {
-                let _ = crate::bot_config::ensure_bettergi_one_dragon_defaults(&bgi_dir);
+                let _ = crate::bot_config::ensure_bot_runtime_config_ready("GenshinImpact");
             }
             res
         }
         "bot_march7th" => {
             let _ = fs::create_dir_all(bots_dir().join("March7thAssistant").join("March7thAssistant_full"));
-            crate::runner::update_bot_silent_pub("StarRail".to_string(), None, Some("bot_march7th"), ev_ref)
+            let res = crate::runner::update_bot_silent_pub(
+                "StarRail".to_string(),
+                None,
+                Some("bot_march7th"),
+                ev_ref,
+            );
+            if res.is_ok() {
+                let _ = crate::bot_config::ensure_bot_runtime_config_ready("StarRail");
+            }
+            res
         }
         "bot_maaend" => {
             let _ = fs::create_dir_all(bots_dir().join("MaaEnd"));
-            crate::runner::update_bot_silent_pub("Endfield".to_string(), None, Some("bot_maaend"), ev_ref)
+            let res = crate::runner::update_bot_silent_pub(
+                "Endfield".to_string(),
+                None,
+                Some("bot_maaend"),
+                ev_ref,
+            );
+            if res.is_ok() {
+                let _ = crate::bot_config::ensure_bot_runtime_config_ready("Endfield");
+            }
+            res
         }
         "bot_maa" => {
             let _ = fs::create_dir_all(bots_dir().join("MAA"));
@@ -2345,7 +3626,16 @@ pub fn install_dependency_sync(id: String, events: Option<EventSink>) -> Result<
         }
         "bot_onedragon" => {
             let _ = fs::create_dir_all(bots_dir().join("OneDragon-Env"));
-            crate::runner::update_bot_silent_pub("ZenlessZoneZero".to_string(), None, Some("bot_onedragon"), ev_ref)
+            let res = crate::runner::update_bot_silent_pub(
+                "ZenlessZoneZero".to_string(),
+                None,
+                Some("bot_onedragon"),
+                ev_ref,
+            );
+            if res.is_ok() {
+                let _ = crate::bot_config::ensure_bot_runtime_config_ready("ZenlessZoneZero");
+            }
+            res
         }
         _ => Err(format!("Unknown dependency id: {id}")),
     }
@@ -3227,8 +4517,17 @@ mod tests {
 
     #[test]
     fn runner_script_upgrade_respects_version_and_custom_opt_out() {
+        assert_eq!(STARTER_RUNNER_VERSION, 7);
         let legacy_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\nWrite-Host 'old'";
         assert!(should_upgrade_runner_script(legacy_starter));
+        let v3_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: 3\nWrite-Host 'v3'";
+        assert!(should_upgrade_runner_script(v3_starter));
+        let v4_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: 4\nWrite-Host 'v4'";
+        assert!(should_upgrade_runner_script(v4_starter));
+        let v5_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: 5\nWrite-Host 'v5'";
+        assert!(should_upgrade_runner_script(v5_starter));
+        let v6_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: 6\nWrite-Host 'v6'";
+        assert!(should_upgrade_runner_script(v6_starter));
         assert!(!should_upgrade_runner_script(STARTER_RUNNER_SCRIPT));
 
         let custom_opt_out = format!("# HALCYON-CUSTOM\n{legacy_starter}");
@@ -3236,6 +4535,54 @@ mod tests {
 
         let foreign_script = "Write-Host 'custom user script'";
         assert!(!should_upgrade_runner_script(foreign_script));
+    }
+
+    #[test]
+    fn upgrade_existing_runner_script_auto_upgrades_existing_users_and_skips_missing() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_runner_upgrade_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let script_path = dir.join("run_gacha_dailies.ps1");
+
+        // Missing script -> no-op, does not create a file
+        assert!(!upgrade_existing_runner_script_at(&script_path).unwrap());
+        assert!(!script_path.exists());
+
+        // Existing v6 script -> automatically upgraded in place to v7
+        let v6 = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: 6\nWrite-Host 'v6'\n";
+        fs::write(&script_path, v6).unwrap();
+        assert!(upgrade_existing_runner_script_at(&script_path).unwrap());
+        let upgraded = fs::read_to_string(&script_path).unwrap();
+        assert!(upgraded.contains(&format!("# HALCYON-RUNNER-VERSION: {STARTER_RUNNER_VERSION}")));
+        assert!(upgraded.contains("HalcyonPowerAwake"));
+        assert!(upgraded.contains("SetThreadExecutionState"));
+        assert!(upgraded.contains("Set-HalcyonAutoHdrOffToken"));
+        assert!(upgraded.contains("Snapshot-HalcyonAutoHdrValue"));
+        assert!(upgraded.contains("Apply-HalcyonAutoHdrOff"));
+        assert!(upgraded.contains("Restore-HalcyonAutoHdrValue"));
+        assert!(upgraded.contains("Enter-HalcyonGameEnv"));
+        assert!(upgraded.contains("Exit-HalcyonGameEnv"));
+        assert!(upgraded.contains("Snapshot-HalcyonGenshinGeneralDataExtra"));
+        assert!(upgraded.contains("Apply-HalcyonGenshinGeneralData"));
+        assert!(upgraded.contains("Restore-HalcyonGenshinGeneralDataString"));
+        assert!(upgraded.contains("New-BotLogTracker"));
+        assert!(upgraded.contains("Test-BotLogSignal"));
+        assert!(upgraded.contains("Wait-BotGraceAfterSignal"));
+        assert!(upgraded.contains("Stop-BotProcessGracefully"));
+
+        // Second run is a no-op
+        assert!(!upgrade_existing_runner_script_at(&script_path).unwrap());
+
+        // Custom opt-out is never overwritten
+        let custom = format!("# HALCYON-CUSTOM\n{v6}");
+        fs::write(&script_path, &custom).unwrap();
+        assert!(!upgrade_existing_runner_script_at(&script_path).unwrap());
+        assert_eq!(fs::read_to_string(&script_path).unwrap(), custom);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3268,6 +4615,450 @@ mod tests {
             "PowerShell 5.1 parse error in STARTER_RUNNER_SCRIPT:\n{}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn starter_runner_script_genshin_general_data_helpers_roundtrip_losslessly() {
+        let start = STARTER_RUNNER_SCRIPT
+            .find("$HalcyonJsonValPat = ")
+            .expect("JSON helper marker");
+        let end = STARTER_RUNNER_SCRIPT
+            .find("function Enter-HalcyonGameEnv")
+            .expect("Enter-HalcyonGameEnv marker");
+        let helpers = &STARTER_RUNNER_SCRIPT[start..end];
+
+        let harness = format!(
+            "{helpers}\n\
+            $origInput = '{{\"scriptVersion\":\"OSRELWin7.2.0\",\"mouseSensitivity\":10.0,\"mouseSenseIndex\":4,\"mouseSenseIndexY\":3,\"mouseFocusSenseIndex\":0,\"switchWalkRunByBtn\":false}}'\n\
+            $origGen = '{{\"deviceLanguageType\":1,\"gammaValue\":2.45,\"miniMapConfig\":0,\"inputData\":' + (ConvertTo-HalcyonJsonToken $origInput) + ',\"keepMe\":\"ok\"}}'\n\
+            $langSnap = [ordered]@{{ existed = $true; device_language_type = 1 }}\n\
+            $extraSnap = Snapshot-HalcyonGenshinGeneralDataExtra $origGen\n\
+            $midGen = Apply-HalcyonGenshinGeneralData $origGen 2\n\
+            $backupJson = ([ordered]@{{ lang = $langSnap; extra = $extraSnap }}) | ConvertTo-Json -Depth 10 -Compress\n\
+            $reloaded = $backupJson | ConvertFrom-Json\n\
+            $restoredGen = Restore-HalcyonGenshinGeneralDataString $midGen $reloaded.lang $reloaded.extra\n\
+            $origStrGamma = '{{\"deviceLanguageType\":9,\"gammaValue\":\"2.5\",\"keep\":\"yes\"}}'\n\
+            $extraStrSnap = Snapshot-HalcyonGenshinGeneralDataExtra $origStrGamma\n\
+            $midStrGamma = Apply-HalcyonGenshinGeneralData $origStrGamma 2\n\
+            $reloadedStr = ([ordered]@{{ lang = [ordered]@{{ existed = $true; device_language_type = 9 }}; extra = $extraStrSnap }}) | ConvertTo-Json -Depth 10 -Compress | ConvertFrom-Json\n\
+            $restoredStrGamma = Restore-HalcyonGenshinGeneralDataString $midStrGamma $reloadedStr.lang $reloadedStr.extra\n\
+            [ordered]@{{ mid = $midGen; restored = $restoredGen; extra = $extraSnap; midStr = $midStrGamma; restoredStr = $restoredStrGamma }} | ConvertTo-Json -Depth 10 -Compress\n"
+        );
+
+        let tmp = std::env::temp_dir().join(format!(
+            "halcyon_ps51_genshin_gd_{}.ps1",
+            std::process::id()
+        ));
+        fs::write(&tmp, &harness).unwrap();
+        let out = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                tmp.to_str().unwrap(),
+            ])
+            .output()
+            .expect("powershell.exe available");
+        let _ = fs::remove_file(&tmp);
+        assert!(
+            out.status.success(),
+            "PowerShell helper harness failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let res: serde_json::Value =
+            serde_json::from_slice(&out.stdout).expect("valid JSON output from PS harness");
+
+        // Verify mid-run state
+        let mid: serde_json::Value =
+            serde_json::from_str(res["mid"].as_str().unwrap()).expect("mid GENERAL_DATA JSON");
+        assert_eq!(mid["deviceLanguageType"], 2);
+        assert_eq!(mid["gammaValue"].as_f64(), Some(2.200000047683716));
+        assert_eq!(mid["miniMapConfig"], 1);
+        assert_eq!(mid["keepMe"], "ok");
+        let mid_inp: serde_json::Value =
+            serde_json::from_str(mid["inputData"].as_str().unwrap()).expect("mid inputData JSON");
+        assert_eq!(mid_inp["mouseSenseIndex"], 2);
+        assert_eq!(mid_inp["mouseSenseIndexY"], 2);
+        assert_eq!(mid_inp["mouseFocusSenseIndex"], 2);
+        assert_eq!(mid_inp["mouseFocusSenseIndexY"], 2);
+        assert_eq!(mid_inp["scriptVersion"], "OSRELWin7.2.0");
+        assert_eq!(mid_inp["switchWalkRunByBtn"], false);
+
+        // Verify exact lossless restore (including deleting missing mouseFocusSenseIndexY)
+        let restored: serde_json::Value =
+            serde_json::from_str(res["restored"].as_str().unwrap()).expect("restored GENERAL_DATA");
+        assert_eq!(restored["deviceLanguageType"], 1);
+        assert_eq!(restored["gammaValue"].as_f64(), Some(2.45));
+        assert_eq!(restored["miniMapConfig"], 0);
+        assert_eq!(restored["keepMe"], "ok");
+        let restored_inp: serde_json::Value =
+            serde_json::from_str(restored["inputData"].as_str().unwrap())
+                .expect("restored inputData");
+        assert_eq!(restored_inp["mouseSenseIndex"], 4);
+        assert_eq!(restored_inp["mouseSenseIndexY"], 3);
+        assert_eq!(restored_inp["mouseFocusSenseIndex"], 0);
+        assert!(restored_inp.get("mouseFocusSenseIndexY").is_none());
+        assert_eq!(restored_inp["scriptVersion"], "OSRELWin7.2.0");
+
+        // Verify schema keys match Rust's GenshinGeneralDataExtraBackup
+        let extra = &res["extra"];
+        assert_eq!(extra["gamma_value"]["existed"], true);
+        assert_eq!(extra["gamma_value"]["value"].as_f64(), Some(2.45));
+        assert_eq!(extra["mini_map_config"]["existed"], true);
+        assert_eq!(extra["mini_map_config"]["value"], 0);
+        assert_eq!(extra["input_data_existed"], true);
+        assert_eq!(extra["mouse_sense_index"]["value"], 4);
+        assert_eq!(extra["mouse_focus_sense_index_y"]["existed"], false);
+
+        // Verify string gammaValue + absent miniMapConfig/inputData roundtrip losslessly
+        let mid_str: serde_json::Value =
+            serde_json::from_str(res["midStr"].as_str().unwrap()).expect("midStr JSON");
+        assert_eq!(mid_str["gammaValue"].as_f64(), Some(2.200000047683716));
+        assert_eq!(mid_str["miniMapConfig"], 1);
+        assert!(mid_str.get("inputData").is_none());
+
+        let restored_str: serde_json::Value =
+            serde_json::from_str(res["restoredStr"].as_str().unwrap()).expect("restoredStr JSON");
+        assert_eq!(restored_str["deviceLanguageType"], 9);
+        assert_eq!(restored_str["gammaValue"], "2.5");
+        assert!(restored_str["gammaValue"].is_string());
+        assert!(restored_str.get("miniMapConfig").is_none());
+        assert!(restored_str.get("inputData").is_none());
+        assert_eq!(restored_str["keep"], "yes");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn starter_runner_script_bot_log_monitor_isolates_daily_logs_and_detects_signals() {
+        let start = STARTER_RUNNER_SCRIPT
+            .find("function New-U16([int[]]$Codes)")
+            .expect("New-U16 marker");
+        let end = STARTER_RUNNER_SCRIPT
+            .find("# Mandatory, crash-safe pre-run display")
+            .expect("env backup marker");
+        let helpers = &STARTER_RUNNER_SCRIPT[start..end];
+
+        let root = std::env::temp_dir().join(format!(
+            "halcyon_ps51_logmon_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let root_ps = root.display().to_string().replace('\'', "''");
+        let harness = format!(
+            "$BotsRoot = '{root_ps}'\n\
+            $ProtectedProcs = @('Halcyon', 'pwsh', 'powershell')\n\
+            {helpers}\n\
+            $utf8 = [System.Text.UTF8Encoding]::new($false)\n\
+            $out = [ordered]@{{}}\n\
+            \n\
+            # 1. BetterGI: pre-existing same-day log with stale completion & abort markers MUST be ignored,\n\
+            #    and newly appended bytes MUST be read even while another handle holds FileShare.ReadWrite open.\n\
+            $bgiDir = Join-Path $BotsRoot 'BetterGI'\n\
+            $bgiLogDir = Join-Path $bgiDir 'log'\n\
+            New-Item -ItemType Directory -Path $bgiLogDir -Force | Out-Null\n\
+            $bgiExe = Join-Path $bgiDir 'BetterGI.exe'\n\
+            $bgiLog = Join-Path $bgiLogDir 'better-genshin-impact20261209.log'\n\
+            $bgiDone = New-U16 @(0x4E00,0x6761,0x9F99,0x548C,0x914D,0x7F6E,0x7EC4,0x4EFB,0x52A1,0x7ED3,0x675F)\n\
+            $bgiCancel = New-U16 @(0x4EFB,0x52A1,0x4E2D,0x65AD,0x003A,0x4EFB,0x52A1,0x88AB,0x53D6,0x6D88)\n\
+            $bgiNonFatal = New-U16 @(0x53D1,0x751F,0x975E,0x81F4,0x547D,0x5F02,0x5E38,0xFF0C,0x5DF2,0x8BB0,0x5F55,0x65E5,0x5FD7,0xFF0C,0x8BF7,0x67E5,0x770B,0x65E5,0x5FD7,0x8BE6,0x60C5,0x3002)\n\
+            $bgiNoCfg = New-U16 @(0x6CA1,0x6709,0x914D,0x7F6E,0x002C,0x9000,0x51FA,0x6267,0x884C,0x0021)\n\
+            [System.IO.File]::WriteAllText($bgiLog, \"[08:00:00] $bgiDone`r`n[08:01:00] $bgiCancel`r`n\", $utf8)\n\
+            $tBgi = New-BotLogTracker -GameKey 'GenshinImpact' -BotExePath $bgiExe -StartedAt (Get-Date)\n\
+            Update-BotLogTracker $tBgi\n\
+            $out.bgiStaleIgnored = ($null -eq (Test-BotLogSignal $tBgi))\n\
+            $writer = New-Object System.IO.FileStream($bgiLog, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)\n\
+            try {{\n\
+                $bytes = $utf8.GetBytes(\"[14:05:00] $bgiDone`r`n\")\n\
+                $writer.Write($bytes, 0, $bytes.Length)\n\
+                $writer.Flush()\n\
+                Update-BotLogTracker $tBgi\n\
+                $sig = Test-BotLogSignal $tBgi\n\
+                $out.bgiLockedReadOk = ($null -ne $sig -and $sig.Kind -eq 'success' -and $sig.ExitCode -eq 0)\n\
+            }} finally {{ $writer.Dispose() }}\n\
+            \n\
+            # 2. BetterGI abort (cancelled / non-fatal unhandled exception) & config_incomplete (0 tasks)\n\
+            $tBgiAbort = New-BotLogTracker -GameKey 'GenshinImpact' -BotExePath $bgiExe -StartedAt (Get-Date)\n\
+            [System.IO.File]::AppendAllText($bgiLog, \"[14:10:00] $bgiCancel`r`n\", $utf8)\n\
+            Update-BotLogTracker $tBgiAbort\n\
+            $sigAbort = Test-BotLogSignal $tBgiAbort\n\
+            $out.bgiCancelStatus = if ($sigAbort) {{ $sigAbort.Status }} else {{ $null }}\n\
+            $out.bgiCancelCode = if ($sigAbort) {{ $sigAbort.ExitCode }} else {{ -1 }}\n\
+            \n\
+            $tBgiExc = New-BotLogTracker -GameKey 'GenshinImpact' -BotExePath $bgiExe -StartedAt (Get-Date)\n\
+            [System.IO.File]::AppendAllText($bgiLog, \"[14:12:00] $bgiNonFatal`r`n\", $utf8)\n\
+            Update-BotLogTracker $tBgiExc\n\
+            $sigExc = Test-BotLogSignal $tBgiExc\n\
+            $out.bgiNonFatalStatus = if ($sigExc) {{ $sigExc.Status }} else {{ $null }}\n\
+            \n\
+            $tBgiZero = New-BotLogTracker -GameKey 'GenshinImpact' -BotExePath $bgiExe -StartedAt (Get-Date)\n\
+            [System.IO.File]::AppendAllText($bgiLog, \"[14:15:00] $bgiNoCfg`r`n\", $utf8)\n\
+            Update-BotLogTracker $tBgiZero\n\
+            $sigZero = Test-BotLogSignal $tBgiZero\n\
+            $out.bgiZeroStatus = if ($sigZero) {{ $sigZero.Status }} else {{ $null }}\n\
+            $out.bgiZeroCode = if ($sigZero) {{ $sigZero.ExitCode }} else {{ -1 }}\n\
+            \n\
+            # 3. ZZZ OneDragon: cmd wrapper resolution + success vs failure\n\
+            $zzzDir = Join-Path $BotsRoot 'OneDragon-Env\\ZenlessZoneZero-OneDragon-Test'\n\
+            $zzzLogDir = Join-Path $zzzDir '.log'\n\
+            New-Item -ItemType Directory -Path $zzzLogDir -Force | Out-Null\n\
+            $zzzCmd = Join-Path $BotsRoot 'run_zzz_onedragon.cmd'\n\
+            [System.IO.File]::WriteAllText($zzzCmd, \"@echo off`r`nset \"\"OD=$zzzDir\"\"`r`n\", $utf8)\n\
+            $zzzLog = Join-Path $zzzLogDir 'log.txt'\n\
+            $zzzOk = (New-U16 @(0x6307,0x4EE4)) + '[ ' + (New-U16 @(0x4E00,0x6761,0x9F99)) + ' ] ' + (New-U16 @(0x6267,0x884C,0x6210,0x529F))\n\
+            $zzzErr = (New-U16 @(0x6307,0x4EE4)) + '[ ' + (New-U16 @(0x4E00,0x6761,0x9F99)) + ' ] ' + (New-U16 @(0x6267,0x884C,0x5931,0x8D25))\n\
+            [System.IO.File]::WriteAllText($zzzLog, \"[05:00:00] $zzzOk`r`n\", $utf8)\n\
+            $tZzz = New-BotLogTracker -GameKey 'ZenlessZoneZero' -BotExePath $zzzCmd -StartedAt (Get-Date)\n\
+            Update-BotLogTracker $tZzz\n\
+            $out.zzzStaleIgnored = ($null -eq (Test-BotLogSignal $tZzz))\n\
+            [System.IO.File]::AppendAllText($zzzLog, \"[05:33:06] $zzzErr`r`n\", $utf8)\n\
+            Update-BotLogTracker $tZzz\n\
+            $sigZzzFail = Test-BotLogSignal $tZzz\n\
+            $out.zzzFailStatus = if ($sigZzzFail) {{ $sigZzzFail.Status }} else {{ $null }}\n\
+            $tZzz2 = New-BotLogTracker -GameKey 'ZenlessZoneZero' -BotExePath $zzzCmd -StartedAt (Get-Date)\n\
+            [System.IO.File]::AppendAllText($zzzLog, \"[06:00:00] $zzzOk`r`n\", $utf8)\n\
+            Update-BotLogTracker $tZzz2\n\
+            $sigZzzOk = Test-BotLogSignal $tZzz2\n\
+            $out.zzzOkKind = if ($sigZzzOk) {{ $sigZzzOk.Kind }} else {{ $null }}\n\
+            \n\
+            # 4. MAA (Arknights): log truncation/rotation + AllTasksCompleted vs SkipOnError override\n\
+            $maaDir = Join-Path $BotsRoot 'MAA'\n\
+            $maaDbg = Join-Path $maaDir 'debug'\n\
+            New-Item -ItemType Directory -Path $maaDbg -Force | Out-Null\n\
+            $maaExe = Join-Path $maaDir 'MAA.exe'\n\
+            $maaGui = Join-Path $maaDbg 'gui.log'\n\
+            $maaAsst = Join-Path $maaDbg 'asst.log'\n\
+            [System.IO.File]::WriteAllText($maaGui, ('x' * 500) + \"`r`nPost actions: ExitMAA`r`n\", $utf8)\n\
+            [System.IO.File]::WriteAllText($maaAsst, \"Assistant::append_callback | AllTasksCompleted`r`n\", $utf8)\n\
+            $tMaa = New-BotLogTracker -GameKey 'Arknights' -BotExePath $maaExe -StartedAt (Get-Date)\n\
+            Update-BotLogTracker $tMaa\n\
+            $out.maaStaleIgnored = ($null -eq (Test-BotLogSignal $tMaa))\n\
+            # Simulate MAA rotating gui.log on startup (new shorter file!)\n\
+            [System.IO.File]::WriteAllText($maaGui, \"MaaAssistantArknights GUI started`r`nPost actions: None`r`n\", $utf8)\n\
+            Update-BotLogTracker $tMaa\n\
+            $sigMaaOk = Test-BotLogSignal $tMaa\n\
+            $out.maaRotatedOk = ($null -ne $sigMaaOk -and $sigMaaOk.Kind -eq 'success')\n\
+            [System.IO.File]::AppendAllText($maaGui, \"Post actions skipped, due to error tasks`r`n\", $utf8)\n\
+            Update-BotLogTracker $tMaa\n\
+            $sigMaaErr = Test-BotLogSignal $tMaa\n\
+            $out.maaSkipOnErrStatus = if ($sigMaaErr) {{ $sigMaaErr.Status }} else {{ $null }}\n\
+            \n\
+            # 5. MXU (MaaEnd / MaaFgo): newly created daily log file after launch\n\
+            $mxuDir = Join-Path $BotsRoot 'MaaEnd'\n\
+            $mxuExe = Join-Path $mxuDir 'MaaEnd.exe'\n\
+            $tMxu = New-BotLogTracker -GameKey 'Endfield' -BotExePath $mxuExe -StartedAt (Get-Date)\n\
+            $mxuDbg = Join-Path $mxuDir 'debug'\n\
+            New-Item -ItemType Directory -Path $mxuDbg -Force | Out-Null\n\
+            $mxuLog = Join-Path $mxuDbg '2026-12-09-1.log'\n\
+            $mxuDone = (New-U16 @(0x6536,0x5230)) + ' state-changed' + (New-U16 @(0xFF0C,0x5DF2,0x5237,0x65B0,0x8FD0,0x884C,0x65F6,0x72B6,0x6001)) + ', kind: tasks-completed'\n\
+            [System.IO.File]::WriteAllText($mxuLog, \"[12:00:00] $mxuDone`r`n\", $utf8)\n\
+            Update-BotLogTracker $tMxu\n\
+            $sigMxuOk = Test-BotLogSignal $tMxu\n\
+            $out.mxuNewFileOk = ($null -ne $sigMxuOk -and $sigMxuOk.Kind -eq 'success')\n\
+            $tMxuStop = New-BotLogTracker -GameKey 'FateGrandOrder' -BotExePath (Join-Path $mxuDir 'MaaFgo.exe') -StartedAt (Get-Date)\n\
+            $mxuStop = (New-U16 @(0x6536,0x5230)) + ' state-changed' + (New-U16 @(0xFF0C,0x5DF2,0x5237,0x65B0,0x8FD0,0x884C,0x65F6,0x72B6,0x6001)) + ', kind: task-stopped'\n\
+            [System.IO.File]::AppendAllText($mxuLog, \"[12:01:00] $mxuStop`r`n\", $utf8)\n\
+            Update-BotLogTracker $tMxuStop\n\
+            $sigMxuStop = Test-BotLogSignal $tMxuStop\n\
+            $out.mxuStopStatus = if ($sigMxuStop) {{ $sigMxuStop.Status }} else {{ $null }}\n\
+            \n\
+            # 6. NKAS (Nikke): skips installer.txt, detects Wait until vs Request human takeover\n\
+            $nkasDir = Join-Path $BotsRoot 'NKAS'\n\
+            $nkasLogDir = Join-Path $nkasDir 'log'\n\
+            New-Item -ItemType Directory -Path $nkasLogDir -Force | Out-Null\n\
+            $nkasExe = Join-Path $nkasDir 'nkas.exe'\n\
+            $tNkas = New-BotLogTracker -GameKey 'Nikke' -BotExePath $nkasExe -StartedAt (Get-Date)\n\
+            [System.IO.File]::WriteAllText((Join-Path $nkasLogDir '2026-12-09_installer.txt'), \"Request human takeover`r`n\", $utf8)\n\
+            Update-BotLogTracker $tNkas\n\
+            $out.nkasInstallerIgnored = ($null -eq (Test-BotLogSignal $tNkas))\n\
+            $nkasLog = Join-Path $nkasLogDir '2026-12-09_nkas.txt'\n\
+            [System.IO.File]::WriteAllText($nkasLog, \"2026-12-09 12:00:00 | INFO | Wait until 2026-12-10 04:00:00 for task ``Daily```r`n\", $utf8)\n\
+            Update-BotLogTracker $tNkas\n\
+            $sigNkasOk = Test-BotLogSignal $tNkas\n\
+            $out.nkasWaitOk = ($null -ne $sigNkasOk -and $sigNkasOk.Kind -eq 'success')\n\
+            $tNkasErr = New-BotLogTracker -GameKey 'Nikke' -BotExePath $nkasExe -StartedAt (Get-Date)\n\
+            [System.IO.File]::AppendAllText($nkasLog, \"2026-12-09 12:05:00 | CRITICAL | Request human takeover`r`n\", $utf8)\n\
+            Update-BotLogTracker $tNkasErr\n\
+            $sigNkasErr = Test-BotLogSignal $tNkasErr\n\
+            $out.nkasTakeoverStatus = if ($sigNkasErr) {{ $sigNkasErr.Status }} else {{ $null }}\n\
+            \n\
+            # 7. StarRail returns null tracker (CLI self-exits with MARCH7TH_NON_INTERACTIVE=1)\n\
+            $out.hsrNullTracker = ($null -eq (New-BotLogTracker -GameKey 'StarRail' -BotExePath (Join-Path $BotsRoot 'run_hsr_dailies.cmd') -StartedAt (Get-Date)))\n\
+            \n\
+            $out | ConvertTo-Json -Depth 5 -Compress\n"
+        );
+
+        let tmp = root.join("harness.ps1");
+        fs::write(&tmp, &harness).unwrap();
+        let out = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                tmp.to_str().unwrap(),
+            ])
+            .output()
+            .expect("powershell.exe available");
+        let _ = fs::remove_dir_all(&root);
+        assert!(
+            out.status.success(),
+            "PowerShell bot log monitor harness failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let res: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!(
+                "Invalid JSON from PS harness ({e}):\nstdout={}\nstderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+        assert_eq!(res["bgiStaleIgnored"], true);
+        assert_eq!(res["bgiLockedReadOk"], true);
+        assert_eq!(res["bgiCancelStatus"], "bot_aborted");
+        assert_eq!(res["bgiCancelCode"], 6);
+        assert_eq!(res["bgiNonFatalStatus"], "bot_aborted");
+        assert_eq!(res["bgiZeroStatus"], "config_incomplete");
+        assert_eq!(res["bgiZeroCode"], 5);
+        assert_eq!(res["zzzStaleIgnored"], true);
+        assert_eq!(res["zzzFailStatus"], "bot_aborted");
+        assert_eq!(res["zzzOkKind"], "success");
+        assert_eq!(res["maaStaleIgnored"], true);
+        assert_eq!(res["maaRotatedOk"], true);
+        assert_eq!(res["maaSkipOnErrStatus"], "bot_aborted");
+        assert_eq!(res["mxuNewFileOk"], true);
+        assert_eq!(res["mxuStopStatus"], "bot_aborted");
+        assert_eq!(res["nkasInstallerIgnored"], true);
+        assert_eq!(res["nkasWaitOk"], true);
+        assert_eq!(res["nkasTakeoverStatus"], "bot_aborted");
+        assert_eq!(res["hsrNullTracker"], true);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn starter_runner_script_power_awake_and_auto_hdr_helpers_work_in_powershell_5_1() {
+        let awake_start = STARTER_RUNNER_SCRIPT
+            .find("if (-not ([System.Management.Automation.PSTypeName]'HalcyonPowerAwake').Type)")
+            .expect("HalcyonPowerAwake marker");
+        let awake_end = STARTER_RUNNER_SCRIPT
+            .find("$NeverHideProcs = @(")
+            .expect("NeverHideProcs marker");
+        let awake_block = &STARTER_RUNNER_SCRIPT[awake_start..awake_end];
+
+        let hdr_start = STARTER_RUNNER_SCRIPT
+            .find("function Set-HalcyonAutoHdrOffToken")
+            .expect("Set-HalcyonAutoHdrOffToken marker");
+        let hdr_end = STARTER_RUNNER_SCRIPT
+            .find("function Enter-HalcyonGameEnv")
+            .expect("Enter-HalcyonGameEnv marker");
+        let hdr_helpers = &STARTER_RUNNER_SCRIPT[hdr_start..hdr_end];
+
+        let test_subkey = format!(r"Software\HalcyonTest\AutoHdr_{}", std::process::id());
+        let harness = format!(
+            "{awake_block}\n\
+            $HalcyonDirectXPrefsSubkey = '{test_subkey}'\n\
+            {hdr_helpers}\n\
+            $out = [ordered]@{{}}\n\
+            \n\
+            # 1. Verify HalcyonPowerAwake compiles and toggles SetThreadExecutionState cleanly\n\
+            $out.awakeTypeLoaded = [bool]([System.Management.Automation.PSTypeName]'HalcyonPowerAwake').Type\n\
+            $prevSet = [HalcyonPowerAwake]::SetThreadExecutionState([uint32]0x80000003L)\n\
+            $prevClear = [HalcyonPowerAwake]::SetThreadExecutionState([uint32]0x80000000L)\n\
+            $out.awakeSetNonZero = ($prevSet -ne 0)\n\
+            $out.awakeClearNonZero = ($prevClear -ne 0)\n\
+            \n\
+            # 2. Pure token patching cases\n\
+            $out.tokEmpty = Set-HalcyonAutoHdrOffToken ''\n\
+            $out.tokGpuOnly = Set-HalcyonAutoHdrOffToken 'GpuPreference=2;'\n\
+            $out.tokHdrOn = Set-HalcyonAutoHdrOffToken 'AutoHDREnable=1;'\n\
+            $out.tokMixed = Set-HalcyonAutoHdrOffToken 'GpuPreference=2;AutoHDREnable=1;SwapEffectUpgradeEnable=1;'\n\
+            $out.tokCaseDup = Set-HalcyonAutoHdrOffToken 'autohdrenable=1;GpuPreference=2;AutoHDREnable=2;'\n\
+            \n\
+            # 3. Live HKCU snapshot / patch / double-crash / lossless restore on throwaway test subkey\n\
+            $hsrExe = 'D:\\Collapse\\SRGlb\\Games\\StarRail.exe'\n\
+            $efExe = 'D:\\GRYPHLINK\\games\\EndField Game\\Endfield.exe'\n\
+            try {{\n\
+                # Case A: Existing GpuPreference=2;AutoHDREnable=1; -> patched to 0, double-crash preserves snapshot, restored exactly\n\
+                $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($HalcyonDirectXPrefsSubkey)\n\
+                try {{ $k.SetValue($hsrExe, 'GpuPreference=2;AutoHDREnable=1;', [Microsoft.Win32.RegistryValueKind]::String) }} finally {{ $k.Dispose() }}\n\
+                $snap1 = Snapshot-HalcyonAutoHdrValue $hsrExe $HalcyonDirectXPrefsSubkey\n\
+                Apply-HalcyonAutoHdrOff $hsrExe $HalcyonDirectXPrefsSubkey\n\
+                # Simulate JSON roundtrip through active_game_env_backup.json\n\
+                $reloaded1 = ($snap1 | ConvertTo-Json -Depth 5 -Compress) | ConvertFrom-Json\n\
+                $kRead = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($HalcyonDirectXPrefsSubkey, $false)\n\
+                try {{ $out.hsrMid = [string]$kRead.GetValue($hsrExe) }} finally {{ $kRead.Dispose() }}\n\
+                # Re-apply (second crash run) without overwriting $reloaded1\n\
+                Apply-HalcyonAutoHdrOff $hsrExe $HalcyonDirectXPrefsSubkey\n\
+                Restore-HalcyonAutoHdrValue $reloaded1 $HalcyonDirectXPrefsSubkey\n\
+                $kRead2 = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($HalcyonDirectXPrefsSubkey, $false)\n\
+                try {{ $out.hsrRestored = [string]$kRead2.GetValue($hsrExe) }} finally {{ $kRead2.Dispose() }}\n\
+                \n\
+                # Case B: Absent value -> patched to AutoHDREnable=0;, deleted on restore\n\
+                $snap2 = Snapshot-HalcyonAutoHdrValue $efExe $HalcyonDirectXPrefsSubkey\n\
+                $out.efSnapExisted = $snap2.existed\n\
+                Apply-HalcyonAutoHdrOff $efExe $HalcyonDirectXPrefsSubkey\n\
+                $kRead3 = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($HalcyonDirectXPrefsSubkey, $false)\n\
+                try {{ $out.efMid = [string]$kRead3.GetValue($efExe) }} finally {{ $kRead3.Dispose() }}\n\
+                $reloaded2 = ($snap2 | ConvertTo-Json -Depth 5 -Compress) | ConvertFrom-Json\n\
+                Restore-HalcyonAutoHdrValue $reloaded2 $HalcyonDirectXPrefsSubkey\n\
+                $kRead4 = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($HalcyonDirectXPrefsSubkey, $false)\n\
+                try {{ $out.efDeletedAfterRestore = ($null -eq $kRead4.GetValue($efExe, $null)) }} finally {{ $kRead4.Dispose() }}\n\
+            }} finally {{\n\
+                try {{ [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($HalcyonDirectXPrefsSubkey, $false) }} catch {{}}\n\
+            }}\n\
+            $out | ConvertTo-Json -Depth 6 -Compress\n"
+        );
+
+        let tmp = std::env::temp_dir().join(format!(
+            "halcyon_ps51_awake_hdr_{}.ps1",
+            std::process::id()
+        ));
+        fs::write(&tmp, &harness).unwrap();
+        let out = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                tmp.to_str().unwrap(),
+            ])
+            .output()
+            .expect("powershell.exe available");
+        let _ = fs::remove_file(&tmp);
+        assert!(
+            out.status.success(),
+            "PowerShell awake/Auto-HDR harness failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let res: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!(
+                "Invalid JSON from PS harness ({e}):\nstdout={}\nstderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+        assert_eq!(res["awakeTypeLoaded"], true);
+        assert_eq!(res["awakeSetNonZero"], true);
+        assert_eq!(res["awakeClearNonZero"], true);
+        assert_eq!(res["tokEmpty"], "AutoHDREnable=0;");
+        assert_eq!(res["tokGpuOnly"], "GpuPreference=2;AutoHDREnable=0;");
+        assert_eq!(res["tokHdrOn"], "AutoHDREnable=0;");
+        assert_eq!(
+            res["tokMixed"],
+            "GpuPreference=2;AutoHDREnable=0;SwapEffectUpgradeEnable=1;"
+        );
+        assert_eq!(res["tokCaseDup"], "AutoHDREnable=0;GpuPreference=2;");
+        assert_eq!(res["hsrMid"], "GpuPreference=2;AutoHDREnable=0;");
+        assert_eq!(res["hsrRestored"], "GpuPreference=2;AutoHDREnable=1;");
+        assert_eq!(res["efSnapExisted"], false);
+        assert_eq!(res["efMid"], "AutoHDREnable=0;");
+        assert_eq!(res["efDeletedAfterRestore"], true);
     }
 
     fn bytes_to_hex(bytes: &[u8]) -> String {

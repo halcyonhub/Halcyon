@@ -1189,11 +1189,38 @@ fn mutate_bot_config_with_overrides(
 }
 
 pub fn recover_on_startup(state: &RoutineState) {
+    let mut recovered_games: Vec<String> = Vec::new();
+    let mut messages: Vec<String> = Vec::new();
+
     if let Ok(report) = restore_game_overrides_sync() {
         if report.recovered {
-            if let Ok(mut guard) = state.startup_recovery.lock() {
-                *guard = Some(report);
+            recovered_games.extend(report.games);
+            if let Some(msg) = report.message {
+                messages.push(msg);
             }
+        }
+    }
+
+    if let Ok(env_report) = crate::game_registry::recover_stale_bot_envs_on_startup_sync() {
+        if !env_report.restored_games.is_empty() {
+            for g in env_report.restored_games {
+                if !recovered_games.contains(&g) {
+                    recovered_games.push(g);
+                }
+            }
+            if let Some(msg) = env_report.message {
+                messages.push(msg);
+            }
+        }
+    }
+
+    if !recovered_games.is_empty() {
+        if let Ok(mut guard) = state.startup_recovery.lock() {
+            *guard = Some(OverrideRecoveryReport {
+                recovered: true,
+                games: recovered_games,
+                message: Some(messages.join(" ")),
+            });
         }
     }
 }
@@ -1206,7 +1233,24 @@ pub fn recover_interrupted_overrides_sync(
             return Ok(cached);
         }
     }
-    restore_game_overrides_sync()
+    let mut report = restore_game_overrides_sync()?;
+    if let Ok(env_report) = crate::game_registry::recover_stale_bot_envs_on_startup_sync() {
+        if !env_report.restored_games.is_empty() {
+            report.recovered = true;
+            for g in env_report.restored_games {
+                if !report.games.contains(&g) {
+                    report.games.push(g);
+                }
+            }
+            if let Some(env_msg) = env_report.message {
+                report.message = Some(match report.message {
+                    Some(existing) if !existing.is_empty() => format!("{existing} {env_msg}"),
+                    _ => env_msg,
+                });
+            }
+        }
+    }
+    Ok(report)
 }
 
 /* ===========================
@@ -1649,6 +1693,9 @@ fn run_single_game_step(
 ) -> Result<(), String> {
     let script_path = runner_script_path();
     let root_dir = automation_root_dir();
+    if script_path.exists() {
+        let _ = crate::setup_manager::ensure_workspace_scaffold(&root_dir);
+    }
     if !script_path.exists() {
         return Err(format!("Runner script not found at {}", script_path.display()));
     }
@@ -1677,6 +1724,10 @@ fn run_single_game_step(
         return Err(STOPPED_BY_USER.to_string());
     }
 
+    // Zero-touch bot config heal BEFORE OverrideGuard snapshots bot config files so
+    // newly seeded files exist and healed game_exe paths survive override restoration.
+    let _ = crate::bot_config::ensure_bot_runtime_config_ready(game_id);
+
     let override_guard = if !overrides.is_empty() {
         emit_log(
             events,
@@ -1690,6 +1741,31 @@ fn run_single_game_step(
         Some(OverrideGuard::apply(game_id, routine_id, overrides)?)
     } else {
         None
+    };
+
+    let env_guard = match crate::game_registry::BotEnvGuard::enter(game_id) {
+        Ok(g) => {
+            if let Some(summary) = g.applied_summary() {
+                emit_log(
+                    events,
+                    game_id,
+                    format!(
+                        "[Routine] Switched {game_id} to {summary} for bot run (will restore afterward)"
+                    ),
+                    "stdout",
+                );
+            }
+            Some(g)
+        }
+        Err(e) => {
+            emit_log(
+                events,
+                game_id,
+                format!("[Routine] Warning applying bot display/language profile for {game_id}: {e}"),
+                "stderr",
+            );
+            None
+        }
     };
 
     let pwsh = resolve_pwsh();
@@ -1742,6 +1818,7 @@ fn run_single_game_step(
         kill_process_tree(pid);
         let _ = child.kill();
         let _ = child.wait();
+        drop(env_guard);
         drop(override_guard);
         return Err(STOPPED_BY_USER.to_string());
     }
@@ -1792,6 +1869,25 @@ fn run_single_game_step(
     join_log_readers(out_handle.into_iter().chain(err_handle), guard);
     drop(bot_hider_guard);
     guard.detach_process(pid);
+
+    // Restore game display/language settings (idempotent if run_gacha_dailies.ps1 already restored).
+    if let Some(eg) = env_guard {
+        match eg.restore_now() {
+            Ok(true) => emit_log(
+                events,
+                game_id,
+                format!("[Routine] Restored original {game_id} display & language settings"),
+                "stdout",
+            ),
+            Ok(false) => {}
+            Err(e) => emit_log(
+                events,
+                game_id,
+                format!("[Routine] Warning restoring {game_id} display/language settings: {e}"),
+                "stderr",
+            ),
+        }
+    }
 
     // Explicitly restore overrides right after the step finishes (before any next step).
     if let Some(og) = override_guard {
@@ -1986,6 +2082,7 @@ fn run_routine_graph(
     trigger_node: RoutineNode,
     ui_state: UiStateStore,
 ) {
+    let mut awake_guard = Some(crate::win32_native::AwakeGuard::acquire());
     let events_ref = &events;
     let guard_ref = &guard;
     let mut had_failure = false;
@@ -2270,6 +2367,7 @@ fn run_routine_graph(
                             );
                         }
                         "lock_pc" => {
+                            awake_guard.take();
                             let res = hidden_cmd("rundll32.exe")
                                 .args(["user32.dll,LockWorkStation"])
                                 .spawn();
@@ -2293,6 +2391,7 @@ fn run_routine_graph(
                             }
                         }
                         "sleep" | "shutdown" => {
+                            awake_guard.take();
                             match execute_power_action_with_countdown(
                                 events_ref,
                                 guard_ref,

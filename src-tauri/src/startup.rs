@@ -339,6 +339,10 @@ impl CoreServices {
         let ui_state = UiStateStore::open_default();
 
         recover_on_startup(&routines);
+        // Automatically refresh existing users' run_gacha_dailies.ps1 on startup when a newer
+        // runner template ships (preserves # HALCYON-CUSTOM / foreign scripts, creates nothing
+        // if the user has not scaffolded a workspace yet).
+        let _ = crate::setup_manager::upgrade_existing_runner_script_sync();
         GameTrackerState::spawn_watcher(Arc::clone(&game_tracker), events.clone());
         crate::game_updater::register_ui_state(ui_state.clone());
 

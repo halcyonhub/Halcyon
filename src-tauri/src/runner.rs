@@ -3380,7 +3380,12 @@ fn update_bot_silent_sync(
     })();
 
     match outcome {
-        Ok(msg) => Ok(msg),
+        Ok(msg) => {
+            if activity_key.is_none() {
+                let _ = crate::bot_config::ensure_bot_runtime_config_ready(&game);
+            }
+            Ok(msg)
+        }
         Err(err) if crate::http_client::is_cancelled_err(&err) => {
             emit_progress(
                 events,
@@ -4730,6 +4735,7 @@ fn start_run_after_pre_update(
     thread::Builder::new()
         .name("halcyon-pre-daily-update".to_string())
         .spawn(move || {
+            let _awake_guard = crate::win32_native::AwakeGuard::acquire();
             let cancel = Arc::clone(guard.cancel_flag());
             let mut failure: Option<String> = None;
             for target in &targets {
@@ -4796,6 +4802,46 @@ impl RunLaunch {
             });
         }
 
+        // Zero-touch bot config heal: seed BetterGI defaults or backfill empty/stale
+        // game_exe paths before launching so existing users are healed automatically.
+        if game == "All" {
+            let _ = crate::bot_config::sync_all_bot_game_paths_if_missing();
+        } else {
+            let _ = crate::bot_config::ensure_bot_runtime_config_ready(&game);
+        }
+
+        // Mandatory crash-safe display/language switch for single-game runs (also guards
+        // against Stop/kill or custom runner scripts; `"All"` switches per-game inside
+        // run_gacha_dailies.ps1 with a post-run safety-net restore below).
+        let env_guard = if game != "All" {
+            match crate::game_registry::BotEnvGuard::enter(&game) {
+                Ok(g) => {
+                    if let Some(summary) = g.applied_summary() {
+                        events.emit_runner_log(RunnerLogEvent {
+                            line: format!(
+                                "[Halcyon] Switched {game} to {summary} for bot run (will restore afterward)"
+                            ),
+                            stream: "stdout".to_string(),
+                            game: game.clone(),
+                        });
+                    }
+                    Some(g)
+                }
+                Err(e) => {
+                    events.emit_runner_log(RunnerLogEvent {
+                        line: format!(
+                            "[Halcyon] Warning applying bot display/language profile for {game}: {e}"
+                        ),
+                        stream: "stderr".to_string(),
+                        game: game.clone(),
+                    });
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let mut child = match hidden_cmd(pwsh)
             .args(&args)
             .current_dir(&root_dir)
@@ -4805,6 +4851,7 @@ impl RunLaunch {
         {
             Ok(child) => child,
             Err(e) => {
+                drop(env_guard);
                 let msg = format!("Failed to launch runner: {e}");
                 guard.finish(SlotOutcome {
                     exit_code: None,
@@ -4821,6 +4868,7 @@ impl RunLaunch {
             kill_process_tree(pid);
             let _ = child.kill();
             let _ = child.wait();
+            drop(env_guard);
             return Err("Run stopped by user".to_string());
         }
         let hider_guard = if hide_bot_windows {
@@ -4880,10 +4928,18 @@ impl RunLaunch {
         let waiter = thread::Builder::new()
             .name("halcyon-dailies-wait".to_string())
             .spawn(move || {
+                let _awake_guard = crate::win32_native::AwakeGuard::acquire();
                 let hider_guard = hider_guard;
+                let env_guard = env_guard;
                 let exit_code = child.wait().ok().and_then(|s| s.code());
                 drop(hider_guard);
                 guard.detach_process(pid);
+                if let Some(eg) = env_guard {
+                    let _ = eg.restore_now();
+                } else if game == "All" {
+                    // Safety net if `"All"` was stopped/killed mid-game before PS finally ran.
+                    let _ = crate::game_registry::restore_all_bot_envs_sync(true);
+                }
                 invalidate_environment_scan_cache();
                 if guard.is_cancelled() {
                     // Stopped by the user: report it as such and skip the failure webhook.

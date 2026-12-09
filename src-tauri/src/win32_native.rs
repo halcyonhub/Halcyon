@@ -564,6 +564,53 @@ pub fn query_scheduled_task_xml_com(task_name: &str) -> Result<Option<String>, S
 #[cfg(windows)]
 pub(crate) use sys::{spawn_bot_window_hider, BotWindowHider};
 
+/// RAII guard that keeps the display and system awake on Windows via
+/// `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)`
+/// and restores normal sleep policy (`ES_CONTINUOUS`) on `Drop`.
+///
+/// Because `SetThreadExecutionState` is thread-affine on Windows, `AwakeGuard` is `!Send`
+/// and uses a thread-local depth counter so nested guards on the same worker thread only
+/// clear `ES_CONTINUOUS` when the outermost guard drops. No-op on non-Windows targets.
+pub(crate) struct AwakeGuard {
+    #[cfg(windows)]
+    active: bool,
+    _not_send: std::marker::PhantomData<*mut ()>,
+}
+
+impl AwakeGuard {
+    pub(crate) fn acquire() -> Self {
+        #[cfg(windows)]
+        let active = sys::acquire_thread_awake();
+        Self {
+            #[cfg(windows)]
+            active,
+            _not_send: std::marker::PhantomData,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_active(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.active
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+}
+
+impl Drop for AwakeGuard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if self.active {
+            self.active = false;
+            sys::release_thread_awake();
+        }
+    }
+}
+
 /* ===========================
    WINDOWS FFI + RAII GUARDS
 =========================== */
@@ -576,7 +623,7 @@ mod sys {
         TerminateReport,
     };
     use crate::game_tracker::win_proc;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::ffi::{c_char, c_void};
     use std::path::Path;
     use std::ptr::{null, null_mut};
@@ -636,6 +683,48 @@ mod sys {
     pub const MWMO_INPUTAVAILABLE: u32 = 0x0004;
 
     const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
+
+    const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+    const ES_DISPLAY_REQUIRED: u32 = 0x0000_0002;
+    const ES_CONTINUOUS: u32 = 0x8000_0000;
+
+    thread_local! {
+        static AWAKE_GUARD_DEPTH: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn acquire_thread_awake() -> bool {
+        AWAKE_GUARD_DEPTH.with(|depth| {
+            let cur = depth.get();
+            if cur == 0 {
+                let prev = unsafe {
+                    SetThreadExecutionState(
+                        ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED,
+                    )
+                };
+                if prev == 0 {
+                    return false;
+                }
+            }
+            depth.set(cur + 1);
+            true
+        })
+    }
+
+    pub(crate) fn release_thread_awake() {
+        AWAKE_GUARD_DEPTH.with(|depth| {
+            let cur = depth.get();
+            if cur == 0 {
+                return;
+            }
+            let next = cur - 1;
+            depth.set(next);
+            if next == 0 {
+                unsafe {
+                    SetThreadExecutionState(ES_CONTINUOUS);
+                }
+            }
+        });
+    }
 
     /// Upper bound on waiting for terminated processes to actually exit.
     const TERMINATE_EXIT_WAIT: Duration = Duration::from_millis(3000);
@@ -790,6 +879,7 @@ mod sys {
         fn GetExitCodeProcess(h_process: Handle, exit_code: *mut u32) -> i32;
         fn GetModuleHandleW(module_name: *const u16) -> *mut c_void;
         fn GetProcAddress(module: *mut c_void, proc_name: *const c_char) -> *mut c_void;
+        fn SetThreadExecutionState(es_flags: u32) -> u32;
     }
 
     #[link(name = "user32")]
@@ -2578,5 +2668,25 @@ mod tests {
             matched_any,
             "none of the standard built-in Windows tasks were readable via schtasks.exe"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn awake_guard_acquires_nests_and_releases_cleanly_on_worker_thread() {
+        std::thread::spawn(|| {
+            let outer = AwakeGuard::acquire();
+            assert!(outer.is_active(), "outer AwakeGuard must activate on Windows");
+            {
+                let inner = AwakeGuard::acquire();
+                assert!(inner.is_active(), "nested AwakeGuard must activate cleanly");
+            }
+            // Dropping inner must not prematurely clear ES_CONTINUOUS; re-acquiring still works.
+            let third = AwakeGuard::acquire();
+            assert!(third.is_active());
+            drop(third);
+            drop(outer);
+        })
+        .join()
+        .expect("awake guard test thread joined");
     }
 }

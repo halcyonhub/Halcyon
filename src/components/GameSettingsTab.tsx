@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { RotateCcw, Save, AlertCircle, FileCode2, ChevronDown } from "./icons";
+import { RotateCcw, Save, AlertCircle, FileCode2, ChevronDown, Monitor } from "./icons";
 import { halcyonToast } from "../lib/halcyonToast";
 import {
   DomainPickerField,
@@ -46,8 +46,10 @@ import {
 } from "../lib/gameOptions";
 import {
   getBotConfig,
+  getBotEnvProfile,
   saveBotConfig,
   type BetterGiSettings,
+  type BotEnvProfile,
   type FgoBattlePlanSummary,
   type MaaEndSettings,
   type MaaFgoSettings,
@@ -932,11 +934,18 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
   const [draft, setDraft] = useState<unknown>(null);
   const [error, setError] = useState<string | null>(null);
   const [fgoPlans, setFgoPlans] = useState<FgoBattlePlanSummary[]>([]);
+  const [botEnvProfile, setBotEnvProfile] = useState<BotEnvProfile | null>(null);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError(null);
+    setBotEnvProfile(null);
+    void getBotEnvProfile(gameId)
+      .then((profile) => {
+        if (active) setBotEnvProfile(profile);
+      })
+      .catch(() => {});
     getBotConfig(gameId)
       .then((res) => {
         if (!active) return;
@@ -976,6 +985,9 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
     try {
       await saveBotConfig(gameId, draft);
       setOriginal(draft);
+      void getBotEnvProfile(gameId)
+        .then((profile) => setBotEnvProfile(profile))
+        .catch(() => {});
       halcyonToast.success(`${meta.botName} config saved`, {
         category: "Config",
         description: `Updated automation settings for ${meta.name}.`,
@@ -1070,6 +1082,23 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
           </motion.button>
         </div>
       </div>
+
+      {/* Automatic bot-run environment notice (read-only core behavior) */}
+      {botEnvProfile && botEnvProfile.detail && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-white/[0.06] bg-[var(--bg-sidebar)]/80 px-3.5 py-2.5">
+          <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/[0.06] bg-[var(--bg-glyph-well)]">
+            <Monitor className="h-3 w-3" style={{ color: meta.accent }} />
+          </span>
+          <div className="min-w-0 flex-1 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+            <span className="font-medium text-[var(--text-secondary)]">
+              Automatic bot-run environment:
+            </span>{" "}
+            <span className="text-[var(--text-primary)]">{botEnvProfile.summary}</span>
+            <span className="mx-1.5 text-[var(--text-subtle)]">·</span>
+            <span>{botEnvProfile.detail}</span>
+          </div>
+        </div>
+      )}
 
       {/* BetterGI (Genshin Impact) */}
       {gameId === "GenshinImpact" &&

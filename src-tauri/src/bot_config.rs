@@ -66,6 +66,20 @@ pub(crate) fn bettergi_active_one_dragon_profile_path() -> Option<PathBuf> {
 }
 
 pub(crate) fn march7th_config_path() -> PathBuf {
+    if let Some(custom_exe) = crate::setup_manager::load_paths_config_sync()
+        .games
+        .get("StarRail")
+        .map(|g| g.bot_exe.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        let custom_path = PathBuf::from(&custom_exe);
+        if let Some(parent) = custom_path.parent() {
+            let cfg = parent.join("config.yaml");
+            if cfg.exists() {
+                return cfg;
+            }
+        }
+    }
     crate::setup_manager::bots_dir()
         .join("March7thAssistant")
         .join("March7thAssistant_full")
@@ -1478,7 +1492,11 @@ fn read_maaend_sync() -> Result<Value, String> {
             .and_then(|raw| serde_json::from_str::<MaaEndSettings>(&raw).ok())
             .unwrap_or_default()
     } else {
-        MaaEndSettings::default()
+        let mut defaults = MaaEndSettings::default();
+        if let Some(detected) = crate::setup_manager::resolve_existing_game_exe_sync("Endfield") {
+            defaults.game_path = detected;
+        }
+        defaults
     };
 
     Ok(json!({
@@ -1486,6 +1504,319 @@ fn read_maaend_sync() -> Result<Value, String> {
         "path": path.to_string_lossy(),
         "settings": settings
     }))
+}
+
+pub(crate) fn resolve_maaend_root_dir() -> PathBuf {
+    let paths = crate::setup_manager::load_paths_config_sync();
+    if let Some(entry) = paths.games.get("Endfield") {
+        let exe = entry.bot_exe.trim();
+        if !exe.is_empty() {
+            if let Some(parent) = Path::new(exe).parent() {
+                if parent.exists() {
+                    return parent.to_path_buf();
+                }
+            }
+        }
+    }
+    crate::setup_manager::bots_dir().join("MaaEnd")
+}
+
+/* ===========================
+   ZERO-TOUCH BOT CONFIG SEEDING & GAME_EXE AUTO-SYNC
+=========================== */
+
+fn normalize_existing_file(path: Option<&str>) -> Option<&str> {
+    path.map(str::trim)
+        .filter(|s| !s.is_empty() && Path::new(s).is_file())
+}
+
+fn is_missing_or_stale_file(current: &str) -> bool {
+    let trimmed = current.trim();
+    trimmed.is_empty() || !Path::new(trimmed).is_file()
+}
+
+/// Seed a minimal valid BetterGI `User/config.json` on fresh installs, or non-destructively
+/// backfill an empty/broken `genshinStartConfig.installPath` (and missing `linkedStartEnabled`)
+/// without clobbering existing user customizations. Also ensures a default One-Dragon profile exists.
+pub(crate) fn ensure_bettergi_runtime_config_at(
+    bettergi_root: &Path,
+    detected_game_exe: Option<&str>,
+) -> Result<bool, String> {
+    let valid_exe = normalize_existing_file(detected_game_exe);
+    let user_dir = bettergi_root.join("User");
+    let cfg_path = user_dir.join("config.json");
+    let mut changed = false;
+
+    if !cfg_path.exists() {
+        fs::create_dir_all(&user_dir)
+            .map_err(|e| format!("Failed to create BetterGI User dir: {e}"))?;
+        let mut start_cfg = serde_json::Map::new();
+        if let Some(exe) = valid_exe {
+            start_cfg.insert("installPath".to_string(), json!(exe));
+        }
+        start_cfg.insert("linkedStartEnabled".to_string(), json!(true));
+        start_cfg.insert("autoEnterGameEnabled".to_string(), json!(true));
+        start_cfg.insert("autoDisableGenshinHdrEnabled".to_string(), json!(true));
+        let cfg_val = json!({
+            "genshinStartConfig": Value::Object(start_cfg),
+            "autoFixWin11BitBlt": true,
+            "selectedOneDragonFlowConfigName": "默认配置",
+        });
+        let out = serde_json::to_string_pretty(&cfg_val)
+            .map_err(|e| format!("Failed to serialize BetterGI seed config: {e}"))?;
+        crate::http_client::atomic_write(&cfg_path, out.as_bytes())
+            .map_err(|e| format!("Failed to write BetterGI seed config: {e}"))?;
+        changed = true;
+    } else {
+        let raw = fs::read_to_string(&cfg_path)
+            .map_err(|e| format!("Failed to read BetterGI config.json: {e}"))?;
+        let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("Failed to parse BetterGI config.json: {e}"))?;
+        let mut dirty = false;
+
+        if let Some(exe) = valid_exe {
+            let cur_path = j_str(&v, &["genshinStartConfig", "installPath"], "");
+            if is_missing_or_stale_file(&cur_path) {
+                j_set(&mut v, &["genshinStartConfig", "installPath"], json!(exe));
+                dirty = true;
+            }
+        }
+
+        let linked_absent = v
+            .get("genshinStartConfig")
+            .and_then(|o| o.get("linkedStartEnabled"))
+            .is_none();
+        if linked_absent {
+            j_set(&mut v, &["genshinStartConfig", "linkedStartEnabled"], json!(true));
+            dirty = true;
+        }
+
+        if dirty {
+            let out = serde_json::to_string_pretty(&v)
+                .map_err(|e| format!("Failed to serialize BetterGI config.json: {e}"))?;
+            crate::http_client::atomic_write(&cfg_path, out.as_bytes())
+                .map_err(|e| format!("Failed to write BetterGI config.json: {e}"))?;
+            changed = true;
+        }
+    }
+
+    let od_seeded = ensure_bettergi_one_dragon_defaults(bettergi_root)?;
+    Ok(changed || od_seeded)
+}
+
+/// Non-destructively backfill March7thAssistant `config.yaml`'s `game_path` when it is
+/// empty, missing, or points to a non-existent file while Halcyon has a valid `StarRail.exe`.
+pub(crate) fn ensure_march7th_runtime_config_at(
+    config_path: &Path,
+    detected_game_exe: Option<&str>,
+) -> Result<bool, String> {
+    if !config_path.is_file() {
+        return Ok(false);
+    }
+    let Some(exe) = normalize_existing_file(detected_game_exe) else {
+        return Ok(false);
+    };
+    let raw = fs::read_to_string(config_path)
+        .map_err(|e| format!("Failed to read March7thAssistant config.yaml: {e}"))?;
+    let map = parse_yaml_top_level(&raw);
+    let cur = yaml_map_str(&map, "game_path", "");
+    if !is_missing_or_stale_file(&cur) {
+        return Ok(false);
+    }
+    let updated = yaml_set_keys(&raw, &[("game_path", format_yaml_scalar(exe, false))]);
+    crate::http_client::atomic_write(config_path, updated.as_bytes())
+        .map_err(|e| format!("Failed to write March7thAssistant config.yaml: {e}"))?;
+    Ok(true)
+}
+
+/// Non-destructively backfill OneDragon `config/01/game.yml`'s `game_path` when it is
+/// empty, missing, or points to a non-existent file while Halcyon has a valid `ZenlessZoneZero.exe`.
+pub(crate) fn ensure_onedragon_runtime_config_at(
+    cfg_dir: &Path,
+    detected_game_exe: Option<&str>,
+) -> Result<bool, String> {
+    let game_yml = cfg_dir.join("game.yml");
+    if !game_yml.is_file() {
+        return Ok(false);
+    }
+    let Some(exe) = normalize_existing_file(detected_game_exe) else {
+        return Ok(false);
+    };
+    let raw = fs::read_to_string(&game_yml)
+        .map_err(|e| format!("Failed to read OneDragon game.yml: {e}"))?;
+    let map = parse_yaml_top_level(&raw);
+    let cur = yaml_map_str(&map, "game_path", "");
+    if !is_missing_or_stale_file(&cur) {
+        return Ok(false);
+    }
+    let updated = yaml_set_keys(&raw, &[("game_path", format_yaml_scalar(exe, true))]);
+    crate::http_client::atomic_write(&game_yml, updated.as_bytes())
+        .map_err(|e| format!("Failed to write OneDragon game.yml: {e}"))?;
+    Ok(true)
+}
+
+fn backfill_existing_json_exe_keys(obj: &mut serde_json::Map<String, Value>, exe: &str) -> bool {
+    const EXE_KEYS: &[&str] = &["game_path", "GamePath", "client_path", "exe_path"];
+    let mut dirty = false;
+    for &key in EXE_KEYS {
+        let should_fill = match obj.get(key) {
+            Some(Value::String(s)) => is_missing_or_stale_file(s),
+            Some(Value::Null) => true,
+            _ => false,
+        };
+        if should_fill {
+            obj.insert(key.to_string(), json!(exe));
+            dirty = true;
+        }
+    }
+    dirty
+}
+
+/// Non-destructively backfill MaaEnd's `game_path` in Halcyon's `maaend_config.json` (and any
+/// existing path field in MaaEnd's native `config/mxu-MaaEnd.json` or `config/config.json`)
+/// when empty/missing/broken while Halcyon has a valid `Endfield.exe`.
+pub(crate) fn ensure_maaend_runtime_config_at(
+    maaend_config_path: &Path,
+    maaend_root: Option<&Path>,
+    detected_game_exe: Option<&str>,
+) -> Result<bool, String> {
+    let Some(exe) = normalize_existing_file(detected_game_exe) else {
+        return Ok(false);
+    };
+    let mut changed = false;
+
+    if maaend_config_path.is_file() {
+        let raw = fs::read_to_string(maaend_config_path)
+            .map_err(|e| format!("Failed to read MaaEnd config: {e}"))?;
+        let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("Failed to parse MaaEnd config: {e}"))?;
+        let cur = j_str(&v, &["game_path"], "");
+        if is_missing_or_stale_file(&cur) {
+            j_set(&mut v, &["game_path"], json!(exe));
+            let out = serde_json::to_string_pretty(&v)
+                .map_err(|e| format!("Failed to serialize MaaEnd config: {e}"))?;
+            crate::http_client::atomic_write(maaend_config_path, out.as_bytes())
+                .map_err(|e| format!("Failed to write MaaEnd config: {e}"))?;
+            changed = true;
+        }
+    } else if maaend_root.map(|r| r.exists()).unwrap_or(false) {
+        if let Some(parent) = maaend_config_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create Halcyon config folder: {e}"))?;
+        }
+        let defaults = MaaEndSettings {
+            game_path: exe.to_string(),
+            ..MaaEndSettings::default()
+        };
+        let out = serde_json::to_string_pretty(&defaults)
+            .map_err(|e| format!("Failed to serialize MaaEnd defaults: {e}"))?;
+        crate::http_client::atomic_write(maaend_config_path, out.as_bytes())
+            .map_err(|e| format!("Failed to write MaaEnd defaults: {e}"))?;
+        changed = true;
+    }
+
+    if let Some(root) = maaend_root {
+        for rel in ["config/mxu-MaaEnd.json", "config/config.json"] {
+            let p = root.join(rel);
+            if !p.is_file() {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&p) else {
+                continue;
+            };
+            let Ok(mut v) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
+                continue;
+            };
+            let mut dirty = false;
+            if let Some(obj) = v.as_object_mut() {
+                if backfill_existing_json_exe_keys(obj, exe) {
+                    dirty = true;
+                }
+                if let Some(instances) = obj.get_mut("instances").and_then(|x| x.as_array_mut()) {
+                    for inst in instances {
+                        if let Some(inst_obj) = inst.as_object_mut() {
+                            if backfill_existing_json_exe_keys(inst_obj, exe) {
+                                dirty = true;
+                            }
+                            if let Some(win32_obj) = inst_obj
+                                .get_mut("controller")
+                                .and_then(|c| c.get_mut("win32"))
+                                .and_then(|w| w.as_object_mut())
+                            {
+                                if backfill_existing_json_exe_keys(win32_obj, exe) {
+                                    dirty = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if dirty {
+                let out = serde_json::to_string_pretty(&v)
+                    .map_err(|e| format!("Failed to serialize {}: {e}", p.display()))?;
+                crate::http_client::atomic_write(&p, out.as_bytes())
+                    .map_err(|e| format!("Failed to write {}: {e}", p.display()))?;
+                changed = true;
+            }
+        }
+    }
+
+    Ok(changed)
+}
+
+/// Ensure the bot runtime config for `game` has valid zero-touch defaults and a valid `game_exe`
+/// path when Halcyon can resolve the game executable on disk, without overwriting existing user
+/// customizations.
+pub fn ensure_bot_runtime_config_ready(game: &str) -> Result<bool, String> {
+    let detected_exe = crate::setup_manager::resolve_existing_game_exe_sync(game);
+    match game {
+        "GenshinImpact" => {
+            let user_dir = bettergi_user_dir();
+            let Some(root) = user_dir.parent() else {
+                return Ok(false);
+            };
+            if !root.exists() {
+                return Ok(false);
+            }
+            ensure_bettergi_runtime_config_at(root, detected_exe.as_deref())
+        }
+        "StarRail" => {
+            ensure_march7th_runtime_config_at(&march7th_config_path(), detected_exe.as_deref())
+        }
+        "ZenlessZoneZero" => {
+            ensure_onedragon_runtime_config_at(
+                &resolve_onedragon_config_dir(),
+                detected_exe.as_deref(),
+            )
+        }
+        "Endfield" => {
+            let root = resolve_maaend_root_dir();
+            let root_opt = if root.exists() {
+                Some(root.as_path())
+            } else {
+                None
+            };
+            ensure_maaend_runtime_config_at(
+                &resolve_maaend_config_path(),
+                root_opt,
+                detected_exe.as_deref(),
+            )
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Backfill missing or broken `game_exe` paths across all supported bots (`BetterGI`,
+/// `March7thAssistant`, `OneDragon`, `MaaEnd`) without clobbering existing valid configs.
+/// Returns the list of game IDs whose bot config was updated.
+pub fn sync_all_bot_game_paths_if_missing() -> Vec<String> {
+    let mut updated = Vec::new();
+    for game in ["GenshinImpact", "StarRail", "ZenlessZoneZero", "Endfield"] {
+        if matches!(ensure_bot_runtime_config_ready(game), Ok(true)) {
+            updated.push(game.to_string());
+        }
+    }
+    updated
 }
 
 fn save_maaend_sync(settings_val: Value) -> Result<(), String> {
@@ -3346,6 +3677,199 @@ mod yaml_tests {
 
         // Second call must not overwrite an existing profile.
         assert!(!ensure_bettergi_one_dragon_defaults(&dir).unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bettergi_runtime_config_seeds_fresh_and_preserves_existing_user_choices() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_bgi_rt_seed_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let bgi_root = dir.join("BetterGI");
+        fs::create_dir_all(&bgi_root).unwrap();
+        let fake_exe = dir.join("GenshinImpact.exe");
+        fs::write(&fake_exe, b"stub").unwrap();
+        let exe_str = fake_exe.to_string_lossy().to_string();
+
+        // 1. Fresh install: seeds User/config.json + User/OneDragon/默认配置.json
+        assert!(ensure_bettergi_runtime_config_at(&bgi_root, Some(&exe_str)).unwrap());
+        let cfg_path = bgi_root.join("User").join("config.json");
+        let seeded: Value =
+            serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(seeded["genshinStartConfig"]["installPath"], exe_str);
+        assert_eq!(seeded["genshinStartConfig"]["linkedStartEnabled"], true);
+        assert_eq!(seeded["genshinStartConfig"]["autoEnterGameEnabled"], true);
+        assert_eq!(seeded["genshinStartConfig"]["autoDisableGenshinHdrEnabled"], true);
+        assert_eq!(seeded["autoFixWin11BitBlt"], true);
+        assert_eq!(seeded["selectedOneDragonFlowConfigName"], "默认配置");
+        assert!(bgi_root
+            .join("User")
+            .join("OneDragon")
+            .join("默认配置.json")
+            .is_file());
+
+        // Second call is an idempotent no-op.
+        assert!(!ensure_bettergi_runtime_config_at(&bgi_root, Some(&exe_str)).unwrap());
+
+        // 2. Existing config with explicit user choices (linkedStartEnabled=false, custom valid exe):
+        //    MUST NOT overwrite linkedStartEnabled or valid installPath or other flags.
+        let custom_exe = dir.join("CustomGenshin.exe");
+        fs::write(&custom_exe, b"stub2").unwrap();
+        let custom_str = custom_exe.to_string_lossy().to_string();
+        fs::write(
+            &cfg_path,
+            serde_json::to_string_pretty(&json!({
+                "genshinStartConfig": {
+                    "installPath": custom_str,
+                    "linkedStartEnabled": false,
+                    "autoEnterGameEnabled": false
+                },
+                "autoFixWin11BitBlt": false,
+                "customUserKey": "keep-me"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(!ensure_bettergi_runtime_config_at(&bgi_root, Some(&exe_str)).unwrap());
+        let preserved: Value =
+            serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(preserved["genshinStartConfig"]["installPath"], custom_str);
+        assert_eq!(preserved["genshinStartConfig"]["linkedStartEnabled"], false);
+        assert_eq!(preserved["genshinStartConfig"]["autoEnterGameEnabled"], false);
+        assert_eq!(preserved["autoFixWin11BitBlt"], false);
+        assert_eq!(preserved["customUserKey"], "keep-me");
+
+        // 3. Existing config with broken installPath and absent linkedStartEnabled:
+        //    backfills ONLY installPath and absent linkedStartEnabled, preserving other fields.
+        fs::write(
+            &cfg_path,
+            serde_json::to_string_pretty(&json!({
+                "genshinStartConfig": {
+                    "installPath": r"Z:\DoesNotExist\GenshinImpact.exe",
+                    "autoEnterGameEnabled": false
+                },
+                "customUserKey": "still-here"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(ensure_bettergi_runtime_config_at(&bgi_root, Some(&exe_str)).unwrap());
+        let healed: Value =
+            serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(healed["genshinStartConfig"]["installPath"], exe_str);
+        assert_eq!(healed["genshinStartConfig"]["linkedStartEnabled"], true);
+        assert_eq!(healed["genshinStartConfig"]["autoEnterGameEnabled"], false);
+        assert_eq!(healed["customUserKey"], "still-here");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn march7th_onedragon_and_maaend_backfill_empty_or_stale_game_paths_only() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_bot_path_sync_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Create real stub game executables
+        let hsr_exe = dir.join("StarRail.exe");
+        let hsr_alt = dir.join("AltStarRail.exe");
+        let zzz_exe = dir.join("ZenlessZoneZero.exe");
+        let ef_exe = dir.join("Endfield.exe");
+        for p in [&hsr_exe, &hsr_alt, &zzz_exe, &ef_exe] {
+            fs::write(p, b"stub").unwrap();
+        }
+        let hsr_str = hsr_exe.to_string_lossy().to_string();
+        let hsr_alt_str = hsr_alt.to_string_lossy().to_string();
+        let zzz_str = zzz_exe.to_string_lossy().to_string();
+        let ef_str = ef_exe.to_string_lossy().to_string();
+
+        // 1. March7thAssistant config.yaml: empty game_path -> backfilled, comments & CRLF preserved
+        let m7a_cfg = dir.join("config.yaml");
+        fs::write(
+            &m7a_cfg,
+            "power_enable: true\r\ngame_path: '' # hsr exe\r\nafter_finish: None\r\n",
+        )
+        .unwrap();
+        assert!(ensure_march7th_runtime_config_at(&m7a_cfg, Some(&hsr_str)).unwrap());
+        let m7a_after = fs::read_to_string(&m7a_cfg).unwrap();
+        assert_eq!(
+            parse_yaml_top_level(&m7a_after).get("game_path").map(String::as_str),
+            Some(hsr_str.as_str())
+        );
+        assert!(m7a_after.contains("# hsr exe"), "comment preserved: {m7a_after}");
+        assert!(m7a_after.contains("after_finish: None"));
+        // Valid path must NOT be overwritten by another valid path
+        assert!(!ensure_march7th_runtime_config_at(&m7a_cfg, Some(&hsr_alt_str)).unwrap());
+        // Non-existent detected exe must be ignored
+        fs::write(&m7a_cfg, "game_path: ''\n").unwrap();
+        assert!(
+            !ensure_march7th_runtime_config_at(&m7a_cfg, Some(r"Z:\Missing\StarRail.exe"))
+                .unwrap()
+        );
+
+        // 2. OneDragon config/01/game.yml: stale path -> backfilled, comments preserved
+        let od_dir = dir.join("od_01");
+        fs::create_dir_all(&od_dir).unwrap();
+        let od_game_yml = od_dir.join("game.yml");
+        fs::write(
+            &od_game_yml,
+            "game_language: en\ngame_path: 'Z:\\Old\\ZenlessZoneZero.exe' # zzz\n",
+        )
+        .unwrap();
+        assert!(ensure_onedragon_runtime_config_at(&od_dir, Some(&zzz_str)).unwrap());
+        let od_after = fs::read_to_string(&od_game_yml).unwrap();
+        assert_eq!(
+            parse_yaml_top_level(&od_after).get("game_path").map(String::as_str),
+            Some(zzz_str.as_str())
+        );
+        assert!(od_after.contains("# zzz"));
+        assert!(!ensure_onedragon_runtime_config_at(&od_dir, Some(&zzz_str)).unwrap());
+
+        // 3. MaaEnd: Halcyon maaend_config.json + native config/mxu-MaaEnd.json
+        let maaend_cfg = dir.join("maaend_config.json");
+        let maaend_root = dir.join("MaaEnd");
+        fs::create_dir_all(maaend_root.join("config")).unwrap();
+        let mxu_path = maaend_root.join("config").join("mxu-MaaEnd.json");
+        fs::write(
+            &mxu_path,
+            serde_json::to_string_pretty(&json!({
+                "GameSettingLanguage": "EN",
+                "instances": [{
+                    "name": "Default",
+                    "game_path": r"Z:\Stale\Endfield.exe",
+                    "keep": 123
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        assert!(
+            ensure_maaend_runtime_config_at(&maaend_cfg, Some(&maaend_root), Some(&ef_str))
+                .unwrap()
+        );
+        let saved_maaend: Value =
+            serde_json::from_str(&fs::read_to_string(&maaend_cfg).unwrap()).unwrap();
+        assert_eq!(saved_maaend["game_path"], ef_str);
+        assert_eq!(saved_maaend["preset"], "DailyFull");
+
+        let saved_mxu: Value =
+            serde_json::from_str(&fs::read_to_string(&mxu_path).unwrap()).unwrap();
+        assert_eq!(saved_mxu["GameSettingLanguage"], "EN");
+        assert_eq!(saved_mxu["instances"][0]["game_path"], ef_str);
+        assert_eq!(saved_mxu["instances"][0]["keep"], 123);
+
+        // Second call is an idempotent no-op (existing valid paths preserved)
+        assert!(
+            !ensure_maaend_runtime_config_at(&maaend_cfg, Some(&maaend_root), Some(&ef_str))
+                .unwrap()
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

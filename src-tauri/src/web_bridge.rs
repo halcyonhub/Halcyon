@@ -39,8 +39,8 @@ use crate::fgo_api::{
     get_fgo_status_sync, save_fgo_account_sync, search_fgo_servants_sync, update_fgo_ap_sync,
 };
 use crate::game_registry::{
-    get_full_game_settings_sync, get_game_display_lang_sync, save_full_game_settings_sync,
-    save_game_display_lang_sync,
+    get_full_game_settings_sync, get_game_display_lang_sync, resolve_bot_env_profile_sync,
+    save_full_game_settings_sync, save_game_display_lang_sync,
 };
 use crate::hoyo_profile::{
     fetch_hoyo_character_detail_sync, fetch_hoyo_ledgers, fetch_hoyo_profile_sync,
@@ -1058,6 +1058,7 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
             to_json(save_game_display_lang_sync(a.json("settings", "display/lang settings")?))
         }
         "get_full_game_settings" => to_json(get_full_game_settings_sync(&a.str(&["game"])?)),
+        "get_bot_env_profile" => val_json(resolve_bot_env_profile_sync(&a.str(&["game"])?)),
         "save_full_game_settings" => {
             to_json(save_full_game_settings_sync(a.json("settings", "full game settings")?))
         }

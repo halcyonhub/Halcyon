@@ -7,7 +7,7 @@ use crate::{
     fgo_api::{
         self, FgoApState, FgoNotesResponse, FgoServantDossier, FgoServantIndexEntry, FgoStatus,
     },
-    game_registry::{self, FullGameSettings, GameDisplayLangSettings},
+    game_registry::{self, BotEnvProfile, FullGameSettings, GameDisplayLangSettings},
     game_tracker::GameRuntimeSnapshot,
     game_updater::{self, GameUpdateInfo, GameUpdaterJobState, VerifyReport},
     hoyo_profile::{self, HoyoCharacterDetailResponse, HoyoLedgersBundle, HoyoProfileResponse},
@@ -349,6 +349,7 @@ blocking_cmd! {
     pub fn save_full_game_settings(settings: FullGameSettings) -> Result<(), String> => game_registry::save_full_game_settings_sync(settings);
     pub fn get_game_display_lang(game: String) -> Result<GameDisplayLangSettings, String> => game_registry::get_game_display_lang_sync(&game);
     pub fn save_game_display_lang(settings: GameDisplayLangSettings) -> Result<(), String> => game_registry::save_game_display_lang_sync(settings);
+    pub fn get_bot_env_profile(game: String) -> ok BotEnvProfile => game_registry::resolve_bot_env_profile_sync(&game);
 }
 
 /* ===========================

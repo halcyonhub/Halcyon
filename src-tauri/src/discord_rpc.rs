@@ -348,11 +348,29 @@ pub fn set_discord_rpc_sync(
         .filter(|s| s.len() >= 17 && s.len() <= 20 && s.chars().all(|c| c.is_ascii_digit()))
         .unwrap_or_else(|| DEFAULT_HALCYON_APP_ID.to_string());
 
-    // Coalesce concurrent RPC updates without piling up blocked Tokio threads
-    let mut guard = match state.inner.try_lock() {
-        Ok(g) => g,
-        Err(TryLockError::WouldBlock) => return Ok(false),
-        Err(TryLockError::Poisoned(_)) => return Err("RPC lock poisoned".to_string()),
+    // Disabling RPC always waits for any in-flight IPC call so clearing never gets dropped.
+    // Active updates briefly retry `try_lock` (normal IPC round-trips finish in ~5-30ms) so
+    // rapid transitions (e.g. "Automating dailies" -> "In Game" / idle) are not dropped by a
+    // concurrent 20s refresh tick, while still refusing to pile up threads on a hung Discord pipe.
+    let mut guard = if !enabled {
+        state
+            .inner
+            .lock()
+            .map_err(|_| "RPC lock poisoned".to_string())?
+    } else {
+        let deadline = Instant::now() + Duration::from_millis(300);
+        loop {
+            match state.inner.try_lock() {
+                Ok(g) => break g,
+                Err(TryLockError::WouldBlock) => {
+                    if Instant::now() >= deadline {
+                        return Ok(false);
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                Err(TryLockError::Poisoned(_)) => return Err("RPC lock poisoned".to_string()),
+            }
+        }
     };
 
     if !enabled {

@@ -1,7 +1,10 @@
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /* ===========================
    NATIVE WINDOWS REGISTRY FFI
@@ -21,6 +24,7 @@ mod win_reg {
     pub const REG_BINARY: u32 = 3;
     pub const REG_DWORD: u32 = 4;
     const ERROR_SUCCESS: i32 = 0;
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
 
     #[link(name = "advapi32")]
     unsafe extern "system" {
@@ -62,6 +66,8 @@ mod win_reg {
             cb_data: u32,
         ) -> i32;
 
+        fn RegDeleteValueW(hkey: HKEY, lp_value_name: *const u16) -> i32;
+
         fn RegCloseKey(hkey: HKEY) -> i32;
     }
 
@@ -82,6 +88,29 @@ mod win_reg {
                 Some(Self(hkey))
             } else {
                 None
+            }
+        }
+
+        pub fn open_existing_rw(subkey: &str) -> Result<Option<Self>, String> {
+            let wide = to_wide(subkey);
+            let mut hkey: HKEY = std::ptr::null_mut();
+            let rc = unsafe {
+                RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    wide.as_ptr(),
+                    0,
+                    KEY_READ | KEY_WRITE,
+                    &mut hkey,
+                )
+            };
+            if rc == ERROR_SUCCESS {
+                Ok(Some(Self(hkey)))
+            } else if rc == ERROR_FILE_NOT_FOUND {
+                Ok(None)
+            } else {
+                Err(format!(
+                    "Failed to open registry key HKCU\\{subkey} (code {rc})"
+                ))
             }
         }
 
@@ -235,6 +264,16 @@ mod win_reg {
             let wide = to_wide(s);
             let bytes: Vec<u8> = wide.iter().flat_map(|u| u.to_le_bytes()).collect();
             self.write_raw(name, REG_SZ, &bytes)
+        }
+
+        pub fn delete_value(&self, name: &str) -> Result<(), String> {
+            let wide = to_wide(name);
+            let rc = unsafe { RegDeleteValueW(self.0, wide.as_ptr()) };
+            if rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND {
+                Ok(())
+            } else {
+                Err(format!("Failed to delete registry value {name} (code {rc})"))
+            }
         }
     }
 
@@ -2079,9 +2118,1429 @@ pub fn save_game_display_lang_sync(settings: GameDisplayLangSettings) -> Result<
     save_full_game_settings_sync(full)
 }
 
+/* ===========================
+   MANDATORY BOT-RUN DISPLAY, LANGUAGE & IN-GAME ENVIRONMENT MANAGER
+   ===========================
+   Verified per-game bot environment requirements:
+
+   | GameId          | Bot                | Registry Subkey                          | Resolution & Mode        | Language & Extra In-Game Settings                                  |
+   |-----------------|--------------------|------------------------------------------|--------------------------|--------------------------------------------------------------------|
+   | GenshinImpact   | BetterGI           | HKCU\Software\miHoYo\Genshin Impact      | 1920x1080 Windowed       | Matches BetterGI otherConfig.gameCultureInfoName (default: cn);    |
+   |                 |                    |                                          |                          | GENERAL_DATA: inputData mouse sense 2 (slider 3), gammaValue       |
+   |                 |                    |                                          |                          | 2.200000047683716, miniMapConfig 1 (Lock Direction)                |
+   | StarRail        | March7thAssistant  | HKCU\Software\Cognosphere\Star Rail      | 1920x1080 Windowed       | Simplified Chinese (cn) — required by M7A OCR regardless of GUI    |
+   | ZenlessZoneZero | OneDragon          | HKCU\Software\miHoYo\ZenlessZoneZero     | 1920x1080 Windowed       | Matches OneDragon config/01/game.yml game_language (default: cn)   |
+   | Endfield        | MaaEnd             | HKCU\Software\Gryphline\Endfield         | 1920x1080 Windowed       | Matches MaaEnd config GameSettingLanguage/resource (default: cn)   |
+   | Arknights       | MAA                | HKCU\Software\Yostar\Arknights_EN        | 1920x1080 Windowed (PC)  | Unchanged (Yostar EN PC client is single-language; ADB skips)      |
+   | Nikke           | NIKKEAutoScript    | HKCU\Software\com_proximabeta\NIKKE      | Windowed only (no res)   | Unchanged (NKAS manages 720x1280 portrait via VDD/rotation; lang   |
+   |                 |                    |                                          |                          | is stored inside NIKKE's client profile, not Windows Registry)     |
+   | FateGrandOrder  | MaaFgo             | None (Android emulator / ADB)            | Emulator-managed (skip)  | Emulator-managed (skip cleanly without error)                      |
+*/
+
+const ENV_BACKUP_VERSION: u32 = 1;
+#[cfg(test)]
+const REG_SZ_TYPE: u32 = 1;
+const REG_BINARY_TYPE: u32 = 3;
+const REG_DWORD_TYPE: u32 = 4;
+const DIRECTX_GPU_PREFS_SUBKEY: &str = r"Software\Microsoft\DirectX\UserGpuPreferences";
+const GENSHIN_BOT_GAMMA_VALUE: f64 = 2.200000047683716;
+const GENSHIN_BOT_MINIMAP_LOCK: i64 = 1;
+const GENSHIN_BOT_MOUSE_SENSE_INDEX: i64 = 2;
+const GENSHIN_INPUT_SENSE_KEYS: [&str; 4] = [
+    "mouseSenseIndex",
+    "mouseSenseIndexY",
+    "mouseFocusSenseIndex",
+    "mouseFocusSenseIndexY",
+];
+
+/// Serializes all read-modify-write operations on `active_game_env_backup.json` within this process.
+static ENV_BACKUP_FILE_LOCK: Mutex<()> = Mutex::new(());
+
+fn env_backup_lock() -> std::sync::MutexGuard<'static, ()> {
+    ENV_BACKUP_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn active_game_env_backup_path() -> PathBuf {
+    crate::api_common::halcyon_data_dir().join("active_game_env_backup.json")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BotEnvProfile {
+    pub game: String,
+    pub bot_name: Option<String>,
+    pub applies: bool,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub display_mode: Option<String>,
+    pub text_language: Option<String>,
+    pub text_language_label: Option<String>,
+    pub summary: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BotEnvRecoveryReport {
+    pub restored_games: Vec<String>,
+    pub skipped_running_games: Vec<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct RegValueBackup {
+    existed: bool,
+    #[serde(default)]
+    reg_type: u32,
+    #[serde(default)]
+    data_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct GenshinGeneralDataLangBackup {
+    existed: bool,
+    #[serde(default)]
+    device_language_type: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct JsonFieldBackup {
+    existed: bool,
+    #[serde(default)]
+    value: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct GenshinGeneralDataExtraBackup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gamma_value: Option<JsonFieldBackup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mini_map_config: Option<JsonFieldBackup>,
+    #[serde(default)]
+    input_data_existed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mouse_sense_index: Option<JsonFieldBackup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mouse_sense_index_y: Option<JsonFieldBackup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mouse_focus_sense_index: Option<JsonFieldBackup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mouse_focus_sense_index_y: Option<JsonFieldBackup>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct ArknightsResolutionBackup {
+    existed: bool,
+    #[serde(default)]
+    value: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct AutoHdrBackup {
+    value_name: String,
+    existed: bool,
+    #[serde(default)]
+    original_value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct GameEnvBackupEntry {
+    game: String,
+    registry_subkey: String,
+    created_at: String,
+    #[serde(default)]
+    values: BTreeMap<String, RegValueBackup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    genshin_general_data_lang: Option<GenshinGeneralDataLangBackup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    genshin_general_data_extra: Option<GenshinGeneralDataExtraBackup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    arknights_resolution_setting: Option<ArknightsResolutionBackup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directx_auto_hdr: Option<AutoHdrBackup>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ActiveGameEnvBackup {
+    #[serde(default = "default_env_backup_version")]
+    version: u32,
+    #[serde(default)]
+    games: BTreeMap<String, GameEnvBackupEntry>,
+}
+
+fn default_env_backup_version() -> u32 {
+    ENV_BACKUP_VERSION
+}
+
+impl Default for ActiveGameEnvBackup {
+    fn default() -> Self {
+        Self {
+            version: ENV_BACKUP_VERSION,
+            games: BTreeMap::new(),
+        }
+    }
+}
+
+fn language_display_label(code: &str) -> &'static str {
+    match code {
+        "cn" => "Simplified Chinese",
+        "cht" => "Traditional Chinese",
+        "en" => "English",
+        "jp" => "Japanese",
+        "kr" => "Korean",
+        "fr" => "French",
+        "de" => "German",
+        "es" => "Spanish",
+        "pt" => "Portuguese",
+        "ru" => "Russian",
+        "th" => "Thai",
+        "vi" => "Vietnamese",
+        "id" => "Indonesian",
+        "tr" => "Turkish",
+        "it" => "Italian",
+        _ => "Simplified Chinese",
+    }
+}
+
+/// Map BetterGI `otherConfig.gameCultureInfoName` (e.g. `"zh-Hans"`, `"en"`, `"en-US"`,
+/// `"zh-Hant"`, `"ja"`, `"fr"`) to Halcyon's canonical Genshin text language code.
+/// Defaults to `"cn"` (`zh-Hans`) when empty or missing, matching BetterGI's C# default.
+pub(crate) fn map_bettergi_culture_to_lang(raw: Option<&str>) -> &'static str {
+    let cleaned = raw.unwrap_or("").trim().to_ascii_lowercase().replace('_', "-");
+    if cleaned.is_empty() {
+        return "cn";
+    }
+    if cleaned == "zh-hant"
+        || cleaned == "zh-tw"
+        || cleaned == "zh-hk"
+        || cleaned == "zh-mo"
+        || cleaned == "cht"
+    {
+        return "cht";
+    }
+    if cleaned == "zh-hans"
+        || cleaned == "zh-cn"
+        || cleaned == "zh-sg"
+        || cleaned == "zh"
+        || cleaned == "cn"
+    {
+        return "cn";
+    }
+    if cleaned == "en" || cleaned.starts_with("en-") {
+        return "en";
+    }
+    if cleaned == "fr" || cleaned.starts_with("fr-") {
+        return "fr";
+    }
+    if cleaned == "de" || cleaned.starts_with("de-") {
+        return "de";
+    }
+    if cleaned == "es" || cleaned.starts_with("es-") {
+        return "es";
+    }
+    if cleaned == "pt" || cleaned.starts_with("pt-") {
+        return "pt";
+    }
+    if cleaned == "ru" || cleaned.starts_with("ru-") {
+        return "ru";
+    }
+    if cleaned == "ja" || cleaned == "jp" || cleaned.starts_with("ja-") {
+        return "jp";
+    }
+    if cleaned == "ko" || cleaned == "kr" || cleaned.starts_with("ko-") {
+        return "kr";
+    }
+    if cleaned == "th" || cleaned.starts_with("th-") {
+        return "th";
+    }
+    if cleaned == "vi" || cleaned.starts_with("vi-") {
+        return "vi";
+    }
+    if cleaned == "id" || cleaned.starts_with("id-") {
+        return "id";
+    }
+    if cleaned == "tr" || cleaned.starts_with("tr-") {
+        return "tr";
+    }
+    if cleaned == "it" || cleaned.starts_with("it-") {
+        return "it";
+    }
+    "cn"
+}
+
+/// Extract BetterGI's target game text language from its `User/config.json` contents.
+pub(crate) fn parse_bettergi_game_lang_from_json(raw: &str) -> &'static str {
+    let parsed = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok();
+    let culture = parsed.as_ref().and_then(|v| {
+        v.get("otherConfig")
+            .or_else(|| v.get("OtherConfig"))
+            .and_then(|oc| {
+                oc.get("gameCultureInfoName")
+                    .or_else(|| oc.get("GameCultureInfoName"))
+            })
+            .and_then(|s| s.as_str())
+    });
+    map_bettergi_culture_to_lang(culture)
+}
+
+/// Map OneDragon `config/01/game.yml` `game_language` to ZZZ's registry language string.
+pub(crate) fn map_onedragon_lang_to_zzz(raw: Option<&str>) -> &'static str {
+    let cleaned = raw
+        .unwrap_or("")
+        .trim()
+        .trim_matches(|c| c == '\'' || c == '"')
+        .to_ascii_lowercase()
+        .replace('_', "-");
+    if cleaned.is_empty() {
+        return "cn";
+    }
+    if cleaned == "en" || cleaned.starts_with("en-") || cleaned == "english" {
+        return "en";
+    }
+    if cleaned == "cht"
+        || cleaned == "zh-tw"
+        || cleaned == "zh-hk"
+        || cleaned == "zh-hant"
+    {
+        return "cht";
+    }
+    if cleaned == "ja" || cleaned == "jp" || cleaned.starts_with("ja-") {
+        return "jp";
+    }
+    if cleaned == "ko" || cleaned == "kr" || cleaned.starts_with("ko-") {
+        return "kr";
+    }
+    "cn"
+}
+
+/// Extract OneDragon's configured `game_language` from `config/01/game.yml`.
+pub(crate) fn parse_onedragon_game_lang_from_yaml(raw: &str) -> &'static str {
+    let map = crate::bot_config::parse_yaml_top_level(raw);
+    map_onedragon_lang_to_zzz(map.get("game_language").map(String::as_str))
+}
+
+/// Map MaaEnd's configured language / resource hint (`GameSettingLanguage`, `language`,
+/// or `resource`) to Endfield's canonical language code. Defaults to `"cn"` (Simplified
+/// Chinese, MaaEnd's primary OCR pipeline).
+pub(crate) fn map_maaend_lang_to_endfield(raw: Option<&str>) -> &'static str {
+    let cleaned = raw.unwrap_or("").trim().to_ascii_lowercase().replace('_', "-");
+    if cleaned.is_empty() {
+        return "cn";
+    }
+    if cleaned == "en"
+        || cleaned.starts_with("en-")
+        || cleaned == "english"
+        || cleaned == "global"
+        || cleaned.contains("english")
+    {
+        return "en";
+    }
+    if cleaned == "cht"
+        || cleaned == "tw"
+        || cleaned == "zh-tw"
+        || cleaned == "zh-hant"
+        || cleaned.contains("traditional")
+    {
+        return "cht";
+    }
+    if cleaned == "jp" || cleaned == "ja" || cleaned.starts_with("ja-") || cleaned == "japanese" {
+        return "jp";
+    }
+    if cleaned == "kr" || cleaned == "ko" || cleaned.starts_with("ko-") || cleaned == "korean" {
+        return "kr";
+    }
+    "cn"
+}
+
+/// Extract MaaEnd's configured language from `config/mxu-MaaEnd.json` or `config/config.json`.
+pub(crate) fn parse_maaend_game_lang_from_json(raw: &str) -> &'static str {
+    let Ok(v) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
+        return "cn";
+    };
+    let candidate = v
+        .get("GameSettingLanguage")
+        .or_else(|| v.get("gameSettingLanguage"))
+        .or_else(|| v.get("game_language"))
+        .or_else(|| v.get("language"))
+        .or_else(|| v.get("resource"))
+        .and_then(|x| x.as_str());
+    map_maaend_lang_to_endfield(candidate)
+}
+
+fn read_bettergi_configured_lang() -> &'static str {
+    let cfg_path = crate::bot_config::bettergi_config_path();
+    fs::read_to_string(&cfg_path)
+        .ok()
+        .map(|raw| parse_bettergi_game_lang_from_json(&raw))
+        .unwrap_or("cn")
+}
+
+fn read_onedragon_configured_lang() -> &'static str {
+    let game_yml = crate::bot_config::resolve_onedragon_config_dir().join("game.yml");
+    fs::read_to_string(&game_yml)
+        .ok()
+        .map(|raw| parse_onedragon_game_lang_from_yaml(&raw))
+        .unwrap_or("cn")
+}
+
+fn resolve_maaend_root_dir() -> PathBuf {
+    let paths = crate::setup_manager::load_paths_config_sync();
+    if let Some(entry) = paths.games.get("Endfield") {
+        let exe = entry.bot_exe.trim();
+        if !exe.is_empty() {
+            if let Some(parent) = Path::new(exe).parent() {
+                if parent.exists() {
+                    return parent.to_path_buf();
+                }
+            }
+        }
+    }
+    crate::setup_manager::bots_dir().join("MaaEnd")
+}
+
+fn read_maaend_configured_lang() -> &'static str {
+    let root = resolve_maaend_root_dir();
+    for rel in ["config/mxu-MaaEnd.json", "config/config.json"] {
+        let p = root.join(rel);
+        if let Ok(raw) = fs::read_to_string(&p) {
+            return parse_maaend_game_lang_from_json(&raw);
+        }
+    }
+    "cn"
+}
+
+/// Pure resolver used by both runtime and unit tests.
+pub(crate) fn build_bot_env_profile(
+    game: &str,
+    bettergi_lang: Option<&str>,
+    onedragon_lang: Option<&str>,
+    maaend_lang: Option<&str>,
+) -> BotEnvProfile {
+    let bot_name = crate::game_meta::by_id(game)
+        .and_then(|g| g.bot_name)
+        .map(str::to_string);
+
+    match game {
+        "GenshinImpact" => {
+            let lang = map_bettergi_culture_to_lang(bettergi_lang);
+            let lang_label = language_display_label(lang);
+            BotEnvProfile {
+                game: game.to_string(),
+                bot_name,
+                applies: true,
+                width: Some(1920),
+                height: Some(1080),
+                display_mode: Some("windowed".to_string()),
+                text_language: Some(lang.to_string()),
+                text_language_label: Some(lang_label.to_string()),
+                summary: format!(
+                    "1920×1080 Windowed · {lang_label} · Sensitivity 3 · Default brightness · Locked minimap"
+                ),
+                detail: format!(
+                    "During bot runs, Halcyon temporarily switches Genshin Impact to 1920×1080 Windowed · {lang_label} (matching BetterGI's OCR language) with camera sensitivity 3, default brightness, and locked minimap, and restores your settings afterward."
+                ),
+            }
+        }
+        "StarRail" => {
+            let lang = "cn";
+            let lang_label = language_display_label(lang);
+            BotEnvProfile {
+                game: game.to_string(),
+                bot_name,
+                applies: true,
+                width: Some(1920),
+                height: Some(1080),
+                display_mode: Some("windowed".to_string()),
+                text_language: Some(lang.to_string()),
+                text_language_label: Some(lang_label.to_string()),
+                summary: format!("1920×1080 Windowed · {lang_label} · Auto-HDR off"),
+                detail: format!(
+                    "During bot runs, Halcyon temporarily switches Honkai: Star Rail to 1920×1080 Windowed · {lang_label} with Windows Auto-HDR off (required by March7thAssistant OCR) and restores your settings afterward."
+                ),
+            }
+        }
+        "ZenlessZoneZero" => {
+            let lang = map_onedragon_lang_to_zzz(onedragon_lang);
+            let lang_label = language_display_label(lang);
+            BotEnvProfile {
+                game: game.to_string(),
+                bot_name,
+                applies: true,
+                width: Some(1920),
+                height: Some(1080),
+                display_mode: Some("windowed".to_string()),
+                text_language: Some(lang.to_string()),
+                text_language_label: Some(lang_label.to_string()),
+                summary: format!("1920×1080 Windowed · {lang_label}"),
+                detail: format!(
+                    "During bot runs, Halcyon temporarily switches Zenless Zone Zero to 1920×1080 Windowed · {lang_label} (matching OneDragon's game language) and restores your settings afterward."
+                ),
+            }
+        }
+        "Endfield" => {
+            let lang = map_maaend_lang_to_endfield(maaend_lang);
+            let lang_label = language_display_label(lang);
+            BotEnvProfile {
+                game: game.to_string(),
+                bot_name,
+                applies: true,
+                width: Some(1920),
+                height: Some(1080),
+                display_mode: Some("windowed".to_string()),
+                text_language: Some(lang.to_string()),
+                text_language_label: Some(lang_label.to_string()),
+                summary: format!("1920×1080 Windowed · {lang_label} · Auto-HDR off"),
+                detail: format!(
+                    "During bot runs, Halcyon temporarily switches Arknights: Endfield to 1920×1080 Windowed · {lang_label} with Windows Auto-HDR off (required by MaaEnd) and restores your settings afterward."
+                ),
+            }
+        }
+        "Arknights" => BotEnvProfile {
+            game: game.to_string(),
+            bot_name,
+            applies: true,
+            width: Some(1920),
+            height: Some(1080),
+            display_mode: Some("windowed".to_string()),
+            text_language: None,
+            text_language_label: None,
+            summary: "1920×1080 Windowed (PC client)".to_string(),
+            detail: "During bot runs, Halcyon temporarily switches the Arknights PC client to 1920×1080 Windowed and restores your settings afterward. Emulator/ADB setups are left untouched."
+                .to_string(),
+        },
+        "Nikke" => BotEnvProfile {
+            game: game.to_string(),
+            bot_name,
+            applies: true,
+            width: None,
+            height: None,
+            display_mode: Some("windowed".to_string()),
+            text_language: None,
+            text_language_label: None,
+            summary: "Windowed mode (portrait size managed by NKAS)".to_string(),
+            detail: "During bot runs, Halcyon ensures NIKKE launches in Windowed mode and restores your display mode afterward. NKAS manages its 720×1280 portrait layout and in-game client language directly."
+                .to_string(),
+        },
+        "FateGrandOrder" => BotEnvProfile {
+            game: game.to_string(),
+            bot_name,
+            applies: false,
+            width: None,
+            height: None,
+            display_mode: None,
+            text_language: None,
+            text_language_label: None,
+            summary: "Emulator-managed (1280×720 16:9)".to_string(),
+            detail: "Fate/Grand Order runs inside an Android emulator via ADB, so Halcyon does not alter Windows Registry display or language settings during MaaFgo runs."
+                .to_string(),
+        },
+        _ => BotEnvProfile {
+            game: game.to_string(),
+            bot_name,
+            applies: false,
+            width: None,
+            height: None,
+            display_mode: None,
+            text_language: None,
+            text_language_label: None,
+            summary: String::new(),
+            detail: String::new(),
+        },
+    }
+}
+
+/// Resolve the live bot-run display & language profile for `game`, reading BetterGI,
+/// OneDragon, or MaaEnd's on-disk config when applicable.
+pub fn resolve_bot_env_profile_sync(game: &str) -> BotEnvProfile {
+    match game {
+        "GenshinImpact" => build_bot_env_profile(game, Some(read_bettergi_configured_lang()), None, None),
+        "ZenlessZoneZero" => {
+            build_bot_env_profile(game, None, Some(read_onedragon_configured_lang()), None)
+        }
+        "Endfield" => build_bot_env_profile(game, None, None, Some(read_maaend_configured_lang())),
+        _ => build_bot_env_profile(game, None, None, None),
+    }
+}
+
+/// Abstraction over HKCU registry access so the crash-safe snapshot/apply/restore state
+/// machine can be thoroughly unit-tested without touching the host Windows Registry.
+trait RegistryKeyOps {
+    fn read_raw(&self, name: &str) -> Option<(u32, Vec<u8>)>;
+    fn read_bin_utf8(&self, name: &str) -> Option<String>;
+    fn read_sz(&self, name: &str) -> Option<String>;
+    fn write_raw(&self, name: &str, typ: u32, data: &[u8]) -> Result<(), String>;
+    fn write_dword(&self, name: &str, val: u32) -> Result<(), String>;
+    fn write_bin_utf8(&self, name: &str, s: &str) -> Result<(), String>;
+    fn write_sz(&self, name: &str, s: &str) -> Result<(), String>;
+    fn delete_value(&self, name: &str) -> Result<(), String>;
+}
+
+trait RegistryStore {
+    type Key: RegistryKeyOps;
+    fn open_existing_rw(&self, subkey: &str) -> Result<Option<Self::Key>, String>;
+    fn open_or_create_rw(&self, subkey: &str) -> Result<Self::Key, String>;
+}
+
+#[cfg(windows)]
+impl RegistryKeyOps for win_reg::RegKey {
+    fn read_raw(&self, name: &str) -> Option<(u32, Vec<u8>)> {
+        win_reg::RegKey::read_raw(self, name)
+    }
+    fn read_bin_utf8(&self, name: &str) -> Option<String> {
+        win_reg::RegKey::read_bin_utf8(self, name)
+    }
+    fn read_sz(&self, name: &str) -> Option<String> {
+        win_reg::RegKey::read_sz(self, name)
+    }
+    fn write_raw(&self, name: &str, typ: u32, data: &[u8]) -> Result<(), String> {
+        win_reg::RegKey::write_raw(self, name, typ, data)
+    }
+    fn write_dword(&self, name: &str, val: u32) -> Result<(), String> {
+        win_reg::RegKey::write_dword(self, name, val)
+    }
+    fn write_bin_utf8(&self, name: &str, s: &str) -> Result<(), String> {
+        win_reg::RegKey::write_bin_utf8(self, name, s)
+    }
+    fn write_sz(&self, name: &str, s: &str) -> Result<(), String> {
+        win_reg::RegKey::write_sz(self, name, s)
+    }
+    fn delete_value(&self, name: &str) -> Result<(), String> {
+        win_reg::RegKey::delete_value(self, name)
+    }
+}
+
+#[cfg(windows)]
+struct WinRegistryStore;
+
+#[cfg(windows)]
+impl RegistryStore for WinRegistryStore {
+    type Key = win_reg::RegKey;
+    fn open_existing_rw(&self, subkey: &str) -> Result<Option<Self::Key>, String> {
+        win_reg::RegKey::open_existing_rw(subkey)
+    }
+    fn open_or_create_rw(&self, subkey: &str) -> Result<Self::Key, String> {
+        win_reg::RegKey::open_write(subkey)
+    }
+}
+
+#[cfg(not(windows))]
+struct NoopRegistryKey;
+
+#[cfg(not(windows))]
+impl RegistryKeyOps for NoopRegistryKey {
+    fn read_raw(&self, _name: &str) -> Option<(u32, Vec<u8>)> {
+        None
+    }
+    fn read_bin_utf8(&self, _name: &str) -> Option<String> {
+        None
+    }
+    fn read_sz(&self, _name: &str) -> Option<String> {
+        None
+    }
+    fn write_raw(&self, _name: &str, _typ: u32, _data: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+    fn write_dword(&self, _name: &str, _val: u32) -> Result<(), String> {
+        Ok(())
+    }
+    fn write_bin_utf8(&self, _name: &str, _s: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn write_sz(&self, _name: &str, _s: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn delete_value(&self, _name: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+struct WinRegistryStore;
+
+#[cfg(not(windows))]
+impl RegistryStore for WinRegistryStore {
+    type Key = NoopRegistryKey;
+    fn open_existing_rw(&self, _subkey: &str) -> Result<Option<Self::Key>, String> {
+        Ok(None)
+    }
+    fn open_or_create_rw(&self, _subkey: &str) -> Result<Self::Key, String> {
+        Ok(NoopRegistryKey)
+    }
+}
+
+fn discrete_keys_for_game(game: &str) -> &'static [&'static str] {
+    match game {
+        "GenshinImpact" => &[
+            "Screenmanager Resolution Width_h182942802",
+            "Screenmanager Resolution Height_h2627697771",
+            "Screenmanager Fullscreen mode_h3630240806",
+            "Screenmanager Is Fullscreen mode_h3981298716",
+        ],
+        "StarRail" | "ZenlessZoneZero" => &[
+            "Screenmanager Resolution Width_h182942802",
+            "Screenmanager Resolution Height_h2627697771",
+            "Screenmanager Fullscreen mode_h3630240806",
+            "Screenmanager Resolution Use Native_h1405027254",
+            "GraphicsSettings_PCResolution_h431323223",
+            "LanguageSettings_LocalTextLanguage_h2764291023",
+        ],
+        "Endfield" => &[
+            "Screenmanager Resolution Width_h182942802",
+            "Screenmanager Resolution Height_h2627697771",
+            "Screenmanager Fullscreen mode_h3630240806",
+            "Screenmanager Resolution Use Native_h1405027254",
+            "video_resolution_width_h583690364",
+            "video_resolution_height_h2517654917",
+            "video_full_screen_h1998742411",
+            "language_text_change_h1448997164",
+        ],
+        "Arknights" => &[
+            "Screenmanager Resolution Width_h182942802",
+            "Screenmanager Resolution Height_h2627697771",
+            "Screenmanager Fullscreen mode_h3630240806",
+            "Screenmanager Resolution Use Native_h1405027254",
+        ],
+        "Nikke" => &["Screenmanager Fullscreen mode_h3630240806"],
+        _ => &[],
+    }
+}
+
+fn load_env_backup_file(path: &Path) -> Result<ActiveGameEnvBackup, String> {
+    match fs::read_to_string(path) {
+        Ok(raw) => serde_json::from_str::<ActiveGameEnvBackup>(raw.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("Failed to parse {}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ActiveGameEnvBackup::default()),
+        Err(e) => Err(format!("Failed to read {}: {e}", path.display())),
+    }
+}
+
+fn save_env_backup_file(path: &Path, backup: &ActiveGameEnvBackup) -> Result<(), String> {
+    if backup.games.is_empty() {
+        match fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("Failed to remove {}: {e}", path.display())),
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create backup dir {}: {e}", parent.display()))?;
+    }
+    let serialized = serde_json::to_string_pretty(backup)
+        .map_err(|e| format!("Failed to serialize game env backup: {e}"))?;
+    crate::http_client::atomic_write(path, serialized.as_bytes())
+        .map_err(|e| format!("Failed to write {}: {e}", path.display()))
+}
+
+fn snapshot_json_field(obj: &serde_json::Map<String, Value>, key: &str) -> JsonFieldBackup {
+    match obj.get(key) {
+        Some(val) => JsonFieldBackup {
+            existed: true,
+            value: val.clone(),
+        },
+        None => JsonFieldBackup {
+            existed: false,
+            value: Value::Null,
+        },
+    }
+}
+
+fn restore_json_field(
+    obj: &mut serde_json::Map<String, Value>,
+    key: &str,
+    backup: &JsonFieldBackup,
+) {
+    if backup.existed {
+        obj.insert(key.to_string(), backup.value.clone());
+    } else {
+        obj.remove(key);
+    }
+}
+
+fn snapshot_game_env<K: RegistryKeyOps>(
+    game: &str,
+    subkey: &str,
+    reg: &K,
+) -> GameEnvBackupEntry {
+    let mut values = BTreeMap::new();
+    for &name in discrete_keys_for_game(game) {
+        if let Some((reg_type, bytes)) = reg.read_raw(name) {
+            values.insert(
+                name.to_string(),
+                RegValueBackup {
+                    existed: true,
+                    reg_type,
+                    data_b64: STANDARD.encode(bytes),
+                },
+            );
+        } else {
+            values.insert(
+                name.to_string(),
+                RegValueBackup {
+                    existed: false,
+                    reg_type: 0,
+                    data_b64: String::new(),
+                },
+            );
+        }
+    }
+
+    let (genshin_general_data_lang, genshin_general_data_extra) = if game == "GenshinImpact" {
+        if let Some(gen_val) = reg
+            .read_bin_utf8("GENERAL_DATA_h2389025596")
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        {
+            let lang = match gen_val.get("deviceLanguageType").and_then(|x| x.as_i64()) {
+                Some(n) => GenshinGeneralDataLangBackup {
+                    existed: true,
+                    device_language_type: n,
+                },
+                None => GenshinGeneralDataLangBackup {
+                    existed: false,
+                    device_language_type: 1,
+                },
+            };
+            let extra = gen_val.as_object().map(|obj| {
+                let gamma_value = Some(snapshot_json_field(obj, "gammaValue"));
+                let mini_map_config = Some(snapshot_json_field(obj, "miniMapConfig"));
+                let input_obj = obj
+                    .get("inputData")
+                    .and_then(|x| x.as_str())
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+                if let Some(inp) = input_obj.as_ref().and_then(|v| v.as_object()) {
+                    GenshinGeneralDataExtraBackup {
+                        gamma_value,
+                        mini_map_config,
+                        input_data_existed: true,
+                        mouse_sense_index: Some(snapshot_json_field(inp, "mouseSenseIndex")),
+                        mouse_sense_index_y: Some(snapshot_json_field(inp, "mouseSenseIndexY")),
+                        mouse_focus_sense_index: Some(snapshot_json_field(
+                            inp,
+                            "mouseFocusSenseIndex",
+                        )),
+                        mouse_focus_sense_index_y: Some(snapshot_json_field(
+                            inp,
+                            "mouseFocusSenseIndexY",
+                        )),
+                    }
+                } else {
+                    GenshinGeneralDataExtraBackup {
+                        gamma_value,
+                        mini_map_config,
+                        input_data_existed: false,
+                        mouse_sense_index: None,
+                        mouse_sense_index_y: None,
+                        mouse_focus_sense_index: None,
+                        mouse_focus_sense_index_y: None,
+                    }
+                }
+            });
+            (Some(lang), extra)
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+
+    let arknights_resolution_setting = if game == "Arknights" {
+        reg.read_bin_utf8("common_setting_h2012961537")
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .map(|v| match v.get("resolutionSetting") {
+                Some(rs) => ArknightsResolutionBackup {
+                    existed: true,
+                    value: rs.clone(),
+                },
+                None => ArknightsResolutionBackup {
+                    existed: false,
+                    value: Value::Null,
+                },
+            })
+    } else {
+        None
+    };
+
+    GameEnvBackupEntry {
+        game: game.to_string(),
+        registry_subkey: subkey.to_string(),
+        created_at: crate::runner::now_iso_like(),
+        values,
+        genshin_general_data_lang,
+        genshin_general_data_extra,
+        arknights_resolution_setting,
+        directx_auto_hdr: None,
+    }
+}
+
+/// Patch Windows 11 `HKCU\Software\Microsoft\DirectX\UserGpuPreferences` semicolon-delimited
+/// token strings to set `AutoHDREnable=0` while preserving all other tokens (e.g. `GpuPreference=2;`,
+/// `SwapEffectUpgradeEnable=1;`). Matches the PowerShell runner helper 1:1.
+pub(crate) fn patch_user_gpu_prefs_disable_auto_hdr(existing: Option<&str>) -> String {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut found = false;
+    if let Some(raw) = existing {
+        for part in raw.split(';') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some((k, _)) = trimmed.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("AutoHDREnable") {
+                    if !found {
+                        tokens.push("AutoHDREnable=0".to_string());
+                        found = true;
+                    }
+                    continue;
+                }
+            }
+            tokens.push(trimmed.to_string());
+        }
+    }
+    if !found {
+        tokens.push("AutoHDREnable=0".to_string());
+    }
+    let mut out = tokens.join(";");
+    out.push(';');
+    out
+}
+
+fn auto_hdr_target_exe(game: &str) -> Option<String> {
+    if matches!(game, "StarRail" | "Endfield") {
+        crate::setup_manager::resolve_existing_game_exe_sync(game)
+    } else {
+        None
+    }
+}
+
+fn snapshot_auto_hdr<S: RegistryStore>(
+    exe_path: &str,
+    store: &S,
+) -> Result<AutoHdrBackup, String> {
+    if let Some(dx_reg) = store.open_existing_rw(DIRECTX_GPU_PREFS_SUBKEY)? {
+        if let Some(orig) = dx_reg.read_sz(exe_path) {
+            return Ok(AutoHdrBackup {
+                value_name: exe_path.to_string(),
+                existed: true,
+                original_value: orig,
+            });
+        }
+    }
+    Ok(AutoHdrBackup {
+        value_name: exe_path.to_string(),
+        existed: false,
+        original_value: String::new(),
+    })
+}
+
+fn apply_auto_hdr_off<S: RegistryStore>(exe_path: &str, store: &S) -> Result<(), String> {
+    let dx_reg = store.open_or_create_rw(DIRECTX_GPU_PREFS_SUBKEY)?;
+    let existing = dx_reg.read_sz(exe_path);
+    let patched = patch_user_gpu_prefs_disable_auto_hdr(existing.as_deref());
+    dx_reg.write_sz(exe_path, &patched)
+}
+
+fn restore_auto_hdr<S: RegistryStore>(
+    backup: &AutoHdrBackup,
+    store: &S,
+) -> Result<(), String> {
+    let Some(dx_reg) = store.open_existing_rw(DIRECTX_GPU_PREFS_SUBKEY)? else {
+        return Ok(());
+    };
+    if backup.existed {
+        dx_reg.write_sz(&backup.value_name, &backup.original_value)?;
+    } else {
+        dx_reg.delete_value(&backup.value_name)?;
+    }
+    Ok(())
+}
+
+fn apply_bot_env_values<K: RegistryKeyOps>(
+    profile: &BotEnvProfile,
+    reg: &K,
+) -> Result<(), String> {
+    let w = profile.width.unwrap_or(1920) as u32;
+    let h = profile.height.unwrap_or(1080) as u32;
+
+    match profile.game.as_str() {
+        "GenshinImpact" => {
+            reg.write_dword("Screenmanager Resolution Width_h182942802", w)?;
+            reg.write_dword("Screenmanager Resolution Height_h2627697771", h)?;
+            reg.write_dword("Screenmanager Fullscreen mode_h3630240806", 3)?;
+            reg.write_dword("Screenmanager Is Fullscreen mode_h3981298716", 0)?;
+
+            if let Some(gen_str) = reg.read_bin_utf8("GENERAL_DATA_h2389025596") {
+                if let Ok(mut gen_json) = serde_json::from_str::<Value>(&gen_str) {
+                    if let Some(obj) = gen_json.as_object_mut() {
+                        if let Some(lang) = profile.text_language.as_deref() {
+                            obj.insert(
+                                "deviceLanguageType".to_string(),
+                                json!(genshin_text_to_int(lang)),
+                            );
+                        }
+                        obj.insert("gammaValue".to_string(), json!(GENSHIN_BOT_GAMMA_VALUE));
+                        obj.insert(
+                            "miniMapConfig".to_string(),
+                            json!(GENSHIN_BOT_MINIMAP_LOCK),
+                        );
+
+                        if let Some(input_str) =
+                            obj.get("inputData").and_then(|v| v.as_str()).map(str::to_string)
+                        {
+                            if let Ok(mut inp_json) = serde_json::from_str::<Value>(&input_str) {
+                                if let Some(inp_obj) = inp_json.as_object_mut() {
+                                    for key in GENSHIN_INPUT_SENSE_KEYS {
+                                        inp_obj.insert(
+                                            key.to_string(),
+                                            json!(GENSHIN_BOT_MOUSE_SENSE_INDEX),
+                                        );
+                                    }
+                                    let inp_serialized =
+                                        serde_json::to_string(&inp_json).map_err(|e| {
+                                            format!("Failed to serialize Genshin inputData: {e}")
+                                        })?;
+                                    obj.insert(
+                                        "inputData".to_string(),
+                                        Value::String(inp_serialized),
+                                    );
+                                }
+                            }
+                        }
+
+                        let serialized = serde_json::to_string(&gen_json).map_err(|e| {
+                            format!("Failed to serialize Genshin GENERAL_DATA: {e}")
+                        })?;
+                        reg.write_bin_utf8("GENERAL_DATA_h2389025596", &serialized)?;
+                    }
+                }
+            }
+        }
+        "StarRail" | "ZenlessZoneZero" => {
+            reg.write_dword("Screenmanager Resolution Width_h182942802", w)?;
+            reg.write_dword("Screenmanager Resolution Height_h2627697771", h)?;
+            reg.write_dword("Screenmanager Fullscreen mode_h3630240806", 3)?;
+            reg.write_dword("Screenmanager Resolution Use Native_h1405027254", 0)?;
+            let res_json = json!({
+                "width": w,
+                "height": h,
+                "isFullScreen": false
+            })
+            .to_string();
+            reg.write_bin_utf8("GraphicsSettings_PCResolution_h431323223", &res_json)?;
+            if let Some(lang) = profile.text_language.as_deref() {
+                reg.write_bin_utf8("LanguageSettings_LocalTextLanguage_h2764291023", lang)?;
+            }
+        }
+        "Endfield" => {
+            reg.write_dword("Screenmanager Resolution Width_h182942802", w)?;
+            reg.write_dword("Screenmanager Resolution Height_h2627697771", h)?;
+            reg.write_dword("Screenmanager Fullscreen mode_h3630240806", 3)?;
+            reg.write_dword("Screenmanager Resolution Use Native_h1405027254", 0)?;
+            reg.write_dword("video_resolution_width_h583690364", w)?;
+            reg.write_dword("video_resolution_height_h2517654917", h)?;
+            reg.write_dword("video_full_screen_h1998742411", 0)?;
+            if let Some(lang) = profile.text_language.as_deref() {
+                reg.write_dword("language_text_change_h1448997164", endfield_lang_to_int(lang))?;
+            }
+        }
+        "Arknights" => {
+            reg.write_dword("Screenmanager Resolution Width_h182942802", w)?;
+            reg.write_dword("Screenmanager Resolution Height_h2627697771", h)?;
+            reg.write_dword("Screenmanager Fullscreen mode_h3630240806", 3)?;
+            reg.write_dword("Screenmanager Resolution Use Native_h1405027254", 0)?;
+            if let Some(cs_str) = reg.read_bin_utf8("common_setting_h2012961537") {
+                if let Ok(mut cs) = serde_json::from_str::<Value>(&cs_str) {
+                    if let Some(obj) = cs.as_object_mut() {
+                        obj.insert(
+                            "resolutionSetting".to_string(),
+                            json!({
+                                "width": w,
+                                "height": h,
+                                "isFullScreen": 0,
+                                "isBorderless": 0
+                            }),
+                        );
+                        let serialized = serde_json::to_string(&cs).map_err(|e| {
+                            format!("Failed to serialize Arknights common_setting: {e}")
+                        })?;
+                        reg.write_bin_utf8("common_setting_h2012961537", &serialized)?;
+                    }
+                }
+            }
+        }
+        "Nikke" => {
+            // Only enforce Windowed mode; never overwrite resolution because NKAS
+            // relies on a 720x1280 portrait layout via VDD/rotation/emulator.
+            reg.write_dword("Screenmanager Fullscreen mode_h3630240806", 3)?;
+        }
+        _ => {}
+    }
+
+    Ok(())
+}
+
+fn restore_entry_to_registry<K: RegistryKeyOps>(
+    entry: &GameEnvBackupEntry,
+    reg: &K,
+) -> Result<(), String> {
+    for (name, val) in &entry.values {
+        if val.existed {
+            let bytes = STANDARD
+                .decode(&val.data_b64)
+                .map_err(|e| format!("Failed to decode registry backup for {name}: {e}"))?;
+            let reg_type = if val.reg_type == 0 {
+                if bytes.len() == 4 {
+                    REG_DWORD_TYPE
+                } else {
+                    REG_BINARY_TYPE
+                }
+            } else {
+                val.reg_type
+            };
+            reg.write_raw(name, reg_type, &bytes)?;
+        } else {
+            reg.delete_value(name)?;
+        }
+    }
+
+    if entry.genshin_general_data_lang.is_some() || entry.genshin_general_data_extra.is_some() {
+        if let Some(gen_str) = reg.read_bin_utf8("GENERAL_DATA_h2389025596") {
+            if let Ok(mut gen_json) = serde_json::from_str::<Value>(&gen_str) {
+                if let Some(obj) = gen_json.as_object_mut() {
+                    if let Some(gl) = &entry.genshin_general_data_lang {
+                        if gl.existed {
+                            obj.insert(
+                                "deviceLanguageType".to_string(),
+                                json!(gl.device_language_type),
+                            );
+                        } else {
+                            obj.remove("deviceLanguageType");
+                        }
+                    }
+                    if let Some(extra) = &entry.genshin_general_data_extra {
+                        if let Some(gamma) = &extra.gamma_value {
+                            restore_json_field(obj, "gammaValue", gamma);
+                        }
+                        if let Some(minimap) = &extra.mini_map_config {
+                            restore_json_field(obj, "miniMapConfig", minimap);
+                        }
+                        if extra.input_data_existed {
+                            if let Some(input_str) =
+                                obj.get("inputData").and_then(|v| v.as_str()).map(str::to_string)
+                            {
+                                if let Ok(mut inp_json) = serde_json::from_str::<Value>(&input_str)
+                                {
+                                    if let Some(inp_obj) = inp_json.as_object_mut() {
+                                        if let Some(f) = &extra.mouse_sense_index {
+                                            restore_json_field(inp_obj, "mouseSenseIndex", f);
+                                        }
+                                        if let Some(f) = &extra.mouse_sense_index_y {
+                                            restore_json_field(inp_obj, "mouseSenseIndexY", f);
+                                        }
+                                        if let Some(f) = &extra.mouse_focus_sense_index {
+                                            restore_json_field(inp_obj, "mouseFocusSenseIndex", f);
+                                        }
+                                        if let Some(f) = &extra.mouse_focus_sense_index_y {
+                                            restore_json_field(inp_obj, "mouseFocusSenseIndexY", f);
+                                        }
+                                        let inp_serialized =
+                                            serde_json::to_string(&inp_json).map_err(|e| {
+                                                format!("Failed to serialize Genshin inputData: {e}")
+                                            })?;
+                                        obj.insert(
+                                            "inputData".to_string(),
+                                            Value::String(inp_serialized),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let serialized = serde_json::to_string(&gen_json)
+                        .map_err(|e| format!("Failed to serialize Genshin GENERAL_DATA: {e}"))?;
+                    reg.write_bin_utf8("GENERAL_DATA_h2389025596", &serialized)?;
+                }
+            }
+        }
+    }
+
+    if let Some(ar) = &entry.arknights_resolution_setting {
+        if let Some(cs_str) = reg.read_bin_utf8("common_setting_h2012961537") {
+            if let Ok(mut cs) = serde_json::from_str::<Value>(&cs_str) {
+                if let Some(obj) = cs.as_object_mut() {
+                    if ar.existed {
+                        obj.insert("resolutionSetting".to_string(), ar.value.clone());
+                    } else {
+                        obj.remove("resolutionSetting");
+                    }
+                    let serialized = serde_json::to_string(&cs).map_err(|e| {
+                        format!("Failed to serialize Arknights common_setting: {e}")
+                    })?;
+                    reg.write_bin_utf8("common_setting_h2012961537", &serialized)?;
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn enter_bot_env_with_store<S: RegistryStore>(
+    profile: &BotEnvProfile,
+    auto_hdr_exe: Option<&str>,
+    backup_path: &Path,
+    store: &S,
+) -> Result<bool, String> {
+    if !profile.applies {
+        return Ok(false);
+    }
+    let Ok(subkey) = subkey_for_game(&profile.game) else {
+        return Ok(false);
+    };
+    let target_hdr_exe = if matches!(profile.game.as_str(), "StarRail" | "Endfield") {
+        auto_hdr_exe.map(str::trim).filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let reg_opt = store.open_existing_rw(subkey)?;
+    if reg_opt.is_none() && target_hdr_exe.is_none() {
+        return Ok(false);
+    }
+
+    let _lock = env_backup_lock();
+    let mut backup = load_env_backup_file(backup_path).unwrap_or_default();
+
+    // Double-crash guard: if a backup entry already exists for this game from an interrupted
+    // prior run (or an outer guard), preserve the TRUE original user snapshot instead of
+    // overwriting it with already-swapped bot values.
+    let created_new_snapshot = if let Some(existing) = backup.games.get_mut(&profile.game) {
+        if existing.directx_auto_hdr.is_none() {
+            if let Some(exe) = target_hdr_exe {
+                existing.directx_auto_hdr = Some(snapshot_auto_hdr(exe, store)?);
+                save_env_backup_file(backup_path, &backup)?;
+            }
+        }
+        false
+    } else {
+        let mut entry = if let Some(ref reg) = reg_opt {
+            snapshot_game_env(&profile.game, subkey, reg)
+        } else {
+            GameEnvBackupEntry {
+                game: profile.game.clone(),
+                registry_subkey: subkey.to_string(),
+                created_at: crate::runner::now_iso_like(),
+                values: BTreeMap::new(),
+                genshin_general_data_lang: None,
+                genshin_general_data_extra: None,
+                arknights_resolution_setting: None,
+                directx_auto_hdr: None,
+            }
+        };
+        if let Some(exe) = target_hdr_exe {
+            entry.directx_auto_hdr = Some(snapshot_auto_hdr(exe, store)?);
+        }
+        backup.games.insert(profile.game.clone(), entry);
+        save_env_backup_file(backup_path, &backup)?;
+        true
+    };
+
+    let apply_res = (|| -> Result<(), String> {
+        if let Some(ref reg) = reg_opt {
+            apply_bot_env_values(profile, reg)?;
+        }
+        if let Some(exe) = target_hdr_exe {
+            apply_auto_hdr_off(exe, store)?;
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = apply_res {
+        if created_new_snapshot {
+            if let Some(entry) = backup.games.remove(&profile.game) {
+                if let Some(ref reg) = reg_opt {
+                    let _ = restore_entry_to_registry(&entry, reg);
+                }
+                if let Some(ref hdr) = entry.directx_auto_hdr {
+                    let _ = restore_auto_hdr(hdr, store);
+                }
+                let _ = save_env_backup_file(backup_path, &backup);
+            }
+        }
+        return Err(err);
+    }
+
+    Ok(true)
+}
+
+fn restore_bot_env_for_game_with_store<S: RegistryStore>(
+    game: &str,
+    backup_path: &Path,
+    store: &S,
+) -> Result<bool, String> {
+    let _lock = env_backup_lock();
+    if !backup_path.exists() {
+        return Ok(false);
+    }
+    let mut backup = load_env_backup_file(backup_path)?;
+    let Some(entry) = backup.games.get(game).cloned() else {
+        return Ok(false);
+    };
+    if let Some(reg) = store.open_existing_rw(&entry.registry_subkey)? {
+        restore_entry_to_registry(&entry, &reg)?;
+    }
+    if let Some(ref hdr) = entry.directx_auto_hdr {
+        restore_auto_hdr(hdr, store)?;
+    }
+    backup.games.remove(game);
+    save_env_backup_file(backup_path, &backup)?;
+    Ok(true)
+}
+
+fn restore_all_bot_envs_with_store<S: RegistryStore, F: Fn(&str) -> bool>(
+    backup_path: &Path,
+    store: &S,
+    skip_running: bool,
+    is_game_active: F,
+) -> Result<BotEnvRecoveryReport, String> {
+    let _lock = env_backup_lock();
+    if !backup_path.exists() {
+        return Ok(BotEnvRecoveryReport::default());
+    }
+    let mut backup = load_env_backup_file(backup_path)?;
+    if backup.games.is_empty() {
+        let _ = save_env_backup_file(backup_path, &backup);
+        return Ok(BotEnvRecoveryReport::default());
+    }
+
+    let game_ids: Vec<String> = backup.games.keys().cloned().collect();
+    let mut restored_games = Vec::new();
+    let mut skipped_running_games = Vec::new();
+
+    for game_id in game_ids {
+        if skip_running && is_game_active(&game_id) {
+            skipped_running_games.push(game_id);
+            continue;
+        }
+        if let Some(entry) = backup.games.get(&game_id).cloned() {
+            if let Some(reg) = store.open_existing_rw(&entry.registry_subkey)? {
+                restore_entry_to_registry(&entry, &reg)?;
+            }
+            if let Some(ref hdr) = entry.directx_auto_hdr {
+                restore_auto_hdr(hdr, store)?;
+            }
+            backup.games.remove(&game_id);
+            restored_games.push(game_id);
+        }
+    }
+
+    save_env_backup_file(backup_path, &backup)?;
+
+    let message = if restored_games.is_empty() {
+        None
+    } else {
+        let names: Vec<&str> = restored_games
+            .iter()
+            .map(|id| crate::game_meta::display_name(id))
+            .collect();
+        Some(format!(
+            "Restored display & in-game settings for {} after an interrupted bot run.",
+            names.join(", ")
+        ))
+    };
+
+    Ok(BotEnvRecoveryReport {
+        restored_games,
+        skipped_running_games,
+        message,
+    })
+}
+
+fn is_game_or_bot_running(game_id: &str) -> bool {
+    let Some(meta) = crate::game_meta::by_id(game_id) else {
+        return false;
+    };
+    meta.process_exes
+        .iter()
+        .chain(meta.bot_exes.iter())
+        .any(|exe| crate::game_tracker::is_process_running(exe))
+}
+
+/// RAII guard for mandatory pre-run bot display & language switching.
+/// Snapshots original values to `%APPDATA%\Halcyon\active_game_env_backup.json` before
+/// applying, and restores on `restore_now()` or `Drop` (even on error or cancellation).
+pub struct BotEnvGuard {
+    game: Option<String>,
+    profile: Option<BotEnvProfile>,
+}
+
+impl BotEnvGuard {
+    pub fn enter(game: &str) -> Result<Self, String> {
+        let profile = resolve_bot_env_profile_sync(game);
+        let auto_hdr_exe = auto_hdr_target_exe(game);
+        let applied = enter_bot_env_with_store(
+            &profile,
+            auto_hdr_exe.as_deref(),
+            &active_game_env_backup_path(),
+            &WinRegistryStore,
+        )?;
+        if applied {
+            Ok(Self {
+                game: Some(game.to_string()),
+                profile: Some(profile),
+            })
+        } else {
+            Ok(Self {
+                game: None,
+                profile: None,
+            })
+        }
+    }
+
+    pub fn applied_summary(&self) -> Option<&str> {
+        self.profile.as_ref().map(|p| p.summary.as_str())
+    }
+
+    pub fn restore_now(mut self) -> Result<bool, String> {
+        let Some(game) = self.game.take() else {
+            return Ok(false);
+        };
+        restore_bot_env_for_game_sync(&game)
+    }
+}
+
+impl Drop for BotEnvGuard {
+    fn drop(&mut self) {
+        if let Some(game) = self.game.take() {
+            let _ = restore_bot_env_for_game_sync(&game);
+        }
+    }
+}
+
+pub fn restore_bot_env_for_game_sync(game: &str) -> Result<bool, String> {
+    restore_bot_env_for_game_with_store(game, &active_game_env_backup_path(), &WinRegistryStore)
+}
+
+/// Restore any leftover game display/language backups from a prior crashed or cancelled run.
+/// When `skip_running` is `true`, games whose client or bot process is currently alive are
+/// skipped and their backup entries preserved.
+pub fn restore_all_bot_envs_sync(skip_running: bool) -> Result<BotEnvRecoveryReport, String> {
+    restore_all_bot_envs_with_store(
+        &active_game_env_backup_path(),
+        &WinRegistryStore,
+        skip_running,
+        is_game_or_bot_running,
+    )
+}
+
+/// Called on Halcyon startup (`CoreServices::init` -> `recover_on_startup`) to restore any
+/// stale display/language backup left behind by a crash or reboot, skipping actively running games.
+pub fn recover_stale_bot_envs_on_startup_sync() -> Result<BotEnvRecoveryReport, String> {
+    restore_all_bot_envs_sync(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
 
     #[test]
     fn test_read_installed_games_settings_smoke() {
@@ -2099,5 +3558,705 @@ mod tests {
             let res = get_full_game_settings_sync(g);
             assert!(res.is_ok(), "Failed to read settings for {g}: {:?}", res);
         }
+    }
+
+    /* ===========================
+       IN-MEMORY REGISTRY HARNESS
+    =========================== */
+
+    type RegMap = HashMap<String, HashMap<String, (u32, Vec<u8>)>>;
+
+    struct MemRegStore {
+        keys: Rc<RefCell<RegMap>>,
+    }
+
+    struct MemRegKey {
+        subkey: String,
+        keys: Rc<RefCell<RegMap>>,
+    }
+
+    impl MemRegStore {
+        fn new() -> Self {
+            Self {
+                keys: Rc::new(RefCell::new(HashMap::new())),
+            }
+        }
+
+        fn insert_subkey(&self, subkey: &str) {
+            self.keys.borrow_mut().entry(subkey.to_string()).or_default();
+        }
+
+        fn set_dword(&self, subkey: &str, name: &str, val: u32) {
+            self.keys
+                .borrow_mut()
+                .entry(subkey.to_string())
+                .or_default()
+                .insert(name.to_string(), (REG_DWORD_TYPE, val.to_le_bytes().to_vec()));
+        }
+
+        fn set_bin_utf8(&self, subkey: &str, name: &str, s: &str) {
+            let mut bytes = s.as_bytes().to_vec();
+            bytes.push(0);
+            self.keys
+                .borrow_mut()
+                .entry(subkey.to_string())
+                .or_default()
+                .insert(name.to_string(), (REG_BINARY_TYPE, bytes));
+        }
+
+        fn set_sz(&self, subkey: &str, name: &str, s: &str) {
+            let mut wide: Vec<u16> = s.encode_utf16().collect();
+            wide.push(0);
+            let bytes: Vec<u8> = wide.iter().flat_map(|u| u.to_le_bytes()).collect();
+            self.keys
+                .borrow_mut()
+                .entry(subkey.to_string())
+                .or_default()
+                .insert(name.to_string(), (REG_SZ_TYPE, bytes));
+        }
+
+        fn get_dword(&self, subkey: &str, name: &str) -> Option<u32> {
+            let map = self.keys.borrow();
+            let (_, bytes) = map.get(subkey)?.get(name)?;
+            if bytes.len() >= 4 {
+                Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+            } else {
+                None
+            }
+        }
+
+        fn get_bin_utf8(&self, subkey: &str, name: &str) -> Option<String> {
+            let map = self.keys.borrow();
+            let (_, bytes) = map.get(subkey)?.get(name)?;
+            let end = bytes.iter().rposition(|&b| b != 0).map(|i| i + 1).unwrap_or(0);
+            Some(String::from_utf8_lossy(&bytes[..end]).to_string())
+        }
+
+        fn get_sz(&self, subkey: &str, name: &str) -> Option<String> {
+            let map = self.keys.borrow();
+            let (typ, bytes) = map.get(subkey)?.get(name)?;
+            if *typ == REG_SZ_TYPE {
+                let u16s: Vec<u16> = bytes
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect();
+                Some(String::from_utf16_lossy(&u16s).trim_end_matches('\0').to_string())
+            } else {
+                let end = bytes.iter().rposition(|&b| b != 0).map(|i| i + 1).unwrap_or(0);
+                Some(String::from_utf8_lossy(&bytes[..end]).to_string())
+            }
+        }
+
+        fn has_value(&self, subkey: &str, name: &str) -> bool {
+            self.keys
+                .borrow()
+                .get(subkey)
+                .map(|m| m.contains_key(name))
+                .unwrap_or(false)
+        }
+    }
+
+    impl RegistryKeyOps for MemRegKey {
+        fn read_raw(&self, name: &str) -> Option<(u32, Vec<u8>)> {
+            self.keys.borrow().get(&self.subkey)?.get(name).cloned()
+        }
+
+        fn read_bin_utf8(&self, name: &str) -> Option<String> {
+            let (typ, bytes) = self.read_raw(name)?;
+            if typ == REG_SZ_TYPE {
+                let u16s: Vec<u16> = bytes
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect();
+                return Some(String::from_utf16_lossy(&u16s).trim_end_matches('\0').to_string());
+            }
+            let end = bytes.iter().rposition(|&b| b != 0).map(|i| i + 1).unwrap_or(0);
+            Some(String::from_utf8_lossy(&bytes[..end]).to_string())
+        }
+
+        fn read_sz(&self, name: &str) -> Option<String> {
+            self.read_bin_utf8(name)
+        }
+
+        fn write_raw(&self, name: &str, typ: u32, data: &[u8]) -> Result<(), String> {
+            self.keys
+                .borrow_mut()
+                .get_mut(&self.subkey)
+                .ok_or_else(|| "missing subkey".to_string())?
+                .insert(name.to_string(), (typ, data.to_vec()));
+            Ok(())
+        }
+
+        fn write_dword(&self, name: &str, val: u32) -> Result<(), String> {
+            self.write_raw(name, REG_DWORD_TYPE, &val.to_le_bytes())
+        }
+
+        fn write_bin_utf8(&self, name: &str, s: &str) -> Result<(), String> {
+            let mut bytes = s.as_bytes().to_vec();
+            bytes.push(0);
+            self.write_raw(name, REG_BINARY_TYPE, &bytes)
+        }
+
+        fn write_sz(&self, name: &str, s: &str) -> Result<(), String> {
+            let mut wide: Vec<u16> = s.encode_utf16().collect();
+            wide.push(0);
+            let bytes: Vec<u8> = wide.iter().flat_map(|u| u.to_le_bytes()).collect();
+            self.write_raw(name, REG_SZ_TYPE, &bytes)
+        }
+
+        fn delete_value(&self, name: &str) -> Result<(), String> {
+            if let Some(m) = self.keys.borrow_mut().get_mut(&self.subkey) {
+                m.remove(name);
+            }
+            Ok(())
+        }
+    }
+
+    impl RegistryStore for MemRegStore {
+        type Key = MemRegKey;
+        fn open_existing_rw(&self, subkey: &str) -> Result<Option<Self::Key>, String> {
+            if self.keys.borrow().contains_key(subkey) {
+                Ok(Some(MemRegKey {
+                    subkey: subkey.to_string(),
+                    keys: Rc::clone(&self.keys),
+                }))
+            } else {
+                Ok(None)
+            }
+        }
+
+        fn open_or_create_rw(&self, subkey: &str) -> Result<Self::Key, String> {
+            self.insert_subkey(subkey);
+            Ok(MemRegKey {
+                subkey: subkey.to_string(),
+                keys: Rc::clone(&self.keys),
+            })
+        }
+    }
+
+    fn temp_backup_file(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_env_test_{}_{}",
+            tag,
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join("active_game_env_backup.json");
+        let _ = fs::remove_file(&p);
+        p
+    }
+
+    #[test]
+    fn bot_env_profile_matches_each_bots_exact_requirements() {
+        // BetterGI defaults to Simplified Chinese (zh-Hans -> cn) when unset, or matches configured culture
+        let gi_default = build_bot_env_profile("GenshinImpact", None, None, None);
+        assert!(gi_default.applies);
+        assert_eq!((gi_default.width, gi_default.height), (Some(1920), Some(1080)));
+        assert_eq!(gi_default.display_mode.as_deref(), Some("windowed"));
+        assert_eq!(gi_default.text_language.as_deref(), Some("cn"));
+        assert!(gi_default.summary.contains("Sensitivity 3"));
+        assert!(gi_default.summary.contains("Default brightness"));
+        assert!(gi_default.summary.contains("Locked minimap"));
+        assert!(gi_default.detail.contains("camera sensitivity 3"));
+        assert!(gi_default.detail.contains("default brightness"));
+        assert!(gi_default.detail.contains("locked minimap"));
+
+        let gi_en = build_bot_env_profile("GenshinImpact", Some("en-US"), None, None);
+        assert_eq!(gi_en.text_language.as_deref(), Some("en"));
+        assert_eq!(gi_en.text_language_label.as_deref(), Some("English"));
+
+        assert_eq!(
+            parse_bettergi_game_lang_from_json(r#"{"otherConfig":{"gameCultureInfoName":"zh-Hans"}}"#),
+            "cn"
+        );
+        assert_eq!(
+            parse_bettergi_game_lang_from_json(r#"{"otherConfig":{"gameCultureInfoName":"en"}}"#),
+            "en"
+        );
+        assert_eq!(
+            parse_bettergi_game_lang_from_json(r#"{"otherConfig":{"gameCultureInfoName":"zh-Hant"}}"#),
+            "cht"
+        );
+        assert_eq!(parse_bettergi_game_lang_from_json(r#"{}"#), "cn");
+
+        // StarRail (March7thAssistant): strictly 1920x1080 windowed + Simplified Chinese + Auto-HDR off
+        let hsr = build_bot_env_profile("StarRail", None, None, None);
+        assert!(hsr.applies);
+        assert_eq!((hsr.width, hsr.height), (Some(1920), Some(1080)));
+        assert_eq!(hsr.display_mode.as_deref(), Some("windowed"));
+        assert_eq!(hsr.text_language.as_deref(), Some("cn"));
+        assert!(hsr.summary.contains("Auto-HDR off"));
+        assert!(hsr.detail.contains("Auto-HDR off"));
+
+        // ZZZ (OneDragon): 1920x1080 windowed + matches game.yml game_language
+        assert_eq!(parse_onedragon_game_lang_from_yaml("game_language: en\n"), "en");
+        assert_eq!(parse_onedragon_game_lang_from_yaml("game_language: zh\n"), "cn");
+        let zzz_en = build_bot_env_profile("ZenlessZoneZero", None, Some("en"), None);
+        assert_eq!(zzz_en.text_language.as_deref(), Some("en"));
+        let zzz_zh = build_bot_env_profile("ZenlessZoneZero", None, Some("zh"), None);
+        assert_eq!(zzz_zh.text_language.as_deref(), Some("cn"));
+
+        // Endfield (MaaEnd): 1920x1080 windowed + matches MaaEnd config (defaults to cn) + Auto-HDR off
+        let ef_default = build_bot_env_profile("Endfield", None, None, None);
+        assert!(ef_default.applies);
+        assert_eq!((ef_default.width, ef_default.height), (Some(1920), Some(1080)));
+        assert_eq!(ef_default.text_language.as_deref(), Some("cn"));
+        assert!(ef_default.summary.contains("Auto-HDR off"));
+        assert!(ef_default.detail.contains("Auto-HDR off"));
+        assert_eq!(
+            parse_maaend_game_lang_from_json(r#"{"GameSettingLanguage":"EN"}"#),
+            "en"
+        );
+
+        // Arknights (MAA): 1920x1080 windowed PC client, text language unchanged
+        let ak = build_bot_env_profile("Arknights", None, None, None);
+        assert!(ak.applies);
+        assert_eq!((ak.width, ak.height), (Some(1920), Some(1080)));
+        assert_eq!(ak.text_language, None);
+
+        // NIKKE (NKAS): windowed mode only, no resolution override (portrait 720x1280 managed by NKAS)
+        let nikke = build_bot_env_profile("Nikke", None, None, None);
+        assert!(nikke.applies);
+        assert_eq!((nikke.width, nikke.height), (None, None));
+        assert_eq!(nikke.display_mode.as_deref(), Some("windowed"));
+        assert_eq!(nikke.text_language, None);
+
+        // FGO (MaaFgo): emulator-based, skips cleanly
+        let fgo = build_bot_env_profile("FateGrandOrder", None, None, None);
+        assert!(!fgo.applies);
+    }
+
+    #[test]
+    fn genshin_snapshot_apply_restore_preserves_general_data_and_guards_double_crash() {
+        let store = MemRegStore::new();
+        let subkey = subkey_for_game("GenshinImpact").unwrap();
+        store.set_dword(subkey, "Screenmanager Resolution Width_h182942802", 2560);
+        store.set_dword(subkey, "Screenmanager Resolution Height_h2627697771", 1440);
+        store.set_dword(subkey, "Screenmanager Fullscreen mode_h3630240806", 1);
+        // Intentionally omit Is Fullscreen mode to verify missing keys get deleted on restore
+        let orig_input_data = json!({
+            "scriptVersion": "OSRELWin7.2.0",
+            "mouseSensitivity": 10.0,
+            "joypadSenseIndex": 4,
+            "mouseSenseIndex": 4,
+            "mouseSenseIndexY": 3,
+            "mouseFocusSenseIndex": 0,
+            "switchWalkRunByBtn": false
+        })
+        .to_string();
+        let orig_gen = json!({
+            "deviceLanguageType": 1,
+            "deviceVoiceLanguageType": 2,
+            "volumeGlobal": 7,
+            "enableHDR": true,
+            "gammaValue": 2.45,
+            "miniMapConfig": 0,
+            "inputData": orig_input_data,
+            "customField": "keep-me"
+        })
+        .to_string();
+        store.set_bin_utf8(subkey, "GENERAL_DATA_h2389025596", &orig_gen);
+
+        let backup_path = temp_backup_file("genshin_double_crash");
+        let profile = build_bot_env_profile("GenshinImpact", Some("zh-Hans"), None, None);
+
+        // Run #1: enter bot env
+        assert!(enter_bot_env_with_store(&profile, None, &backup_path, &store).unwrap());
+        assert_eq!(store.get_dword(subkey, "Screenmanager Resolution Width_h182942802"), Some(1920));
+        assert_eq!(store.get_dword(subkey, "Screenmanager Resolution Height_h2627697771"), Some(1080));
+        assert_eq!(store.get_dword(subkey, "Screenmanager Fullscreen mode_h3630240806"), Some(3));
+        assert_eq!(store.get_dword(subkey, "Screenmanager Is Fullscreen mode_h3981298716"), Some(0));
+
+        let mid_gen: Value =
+            serde_json::from_str(&store.get_bin_utf8(subkey, "GENERAL_DATA_h2389025596").unwrap())
+                .unwrap();
+        assert_eq!(mid_gen["deviceLanguageType"], 2); // Simplified Chinese
+        assert_eq!(mid_gen["deviceVoiceLanguageType"], 2); // Untouched JP voice
+        assert_eq!(mid_gen["volumeGlobal"], 7);
+        assert_eq!(mid_gen["enableHDR"], true);
+        assert_eq!(mid_gen["customField"], "keep-me");
+        assert_eq!(mid_gen["gammaValue"].as_f64(), Some(GENSHIN_BOT_GAMMA_VALUE));
+        assert_eq!(mid_gen["miniMapConfig"], 1);
+
+        let mid_input: Value =
+            serde_json::from_str(mid_gen["inputData"].as_str().unwrap()).unwrap();
+        assert_eq!(mid_input["mouseSenseIndex"], 2);
+        assert_eq!(mid_input["mouseSenseIndexY"], 2);
+        assert_eq!(mid_input["mouseFocusSenseIndex"], 2);
+        assert_eq!(mid_input["mouseFocusSenseIndexY"], 2);
+        assert_eq!(mid_input["scriptVersion"], "OSRELWin7.2.0");
+        assert_eq!(mid_input["mouseSensitivity"], 10.0);
+        assert_eq!(mid_input["joypadSenseIndex"], 4);
+        assert_eq!(mid_input["switchWalkRunByBtn"], false);
+
+        // Simulate crash (no restore) + game saving new fields into BOTH GENERAL_DATA and inputData during run #1
+        let mut crashed_input = mid_input.clone();
+        crashed_input
+            .as_object_mut()
+            .unwrap()
+            .insert("inRunTouchpad".to_string(), json!(5));
+        let mut crashed_gen = mid_gen.clone();
+        crashed_gen
+            .as_object_mut()
+            .unwrap()
+            .insert("newInRunFlag".to_string(), json!(42));
+        crashed_gen
+            .as_object_mut()
+            .unwrap()
+            .insert("inputData".to_string(), Value::String(crashed_input.to_string()));
+        store.set_bin_utf8(subkey, "GENERAL_DATA_h2389025596", &crashed_gen.to_string());
+
+        // Run #2 enters BEFORE restore happened -> double-crash guard MUST preserve original values!
+        assert!(enter_bot_env_with_store(&profile, None, &backup_path, &store).unwrap());
+        assert_eq!(store.get_dword(subkey, "Screenmanager Resolution Width_h182942802"), Some(1920));
+
+        // Now restore completes cleanly
+        assert!(restore_bot_env_for_game_with_store("GenshinImpact", &backup_path, &store).unwrap());
+        assert!(!backup_path.exists(), "backup file removed when all games restored");
+        assert_eq!(store.get_dword(subkey, "Screenmanager Resolution Width_h182942802"), Some(2560));
+        assert_eq!(store.get_dword(subkey, "Screenmanager Resolution Height_h2627697771"), Some(1440));
+        assert_eq!(store.get_dword(subkey, "Screenmanager Fullscreen mode_h3630240806"), Some(1));
+        assert!(
+            !store.has_value(subkey, "Screenmanager Is Fullscreen mode_h3981298716"),
+            "key that did not exist before run must be deleted on restore"
+        );
+
+        let restored_gen: Value =
+            serde_json::from_str(&store.get_bin_utf8(subkey, "GENERAL_DATA_h2389025596").unwrap())
+                .unwrap();
+        assert_eq!(restored_gen["deviceLanguageType"], 1); // Original English restored!
+        assert_eq!(restored_gen["deviceVoiceLanguageType"], 2);
+        assert_eq!(restored_gen["gammaValue"].as_f64(), Some(2.45));
+        assert_eq!(restored_gen["miniMapConfig"], 0);
+        assert_eq!(restored_gen["newInRunFlag"], 42); // In-run state preserved!
+
+        let restored_input: Value =
+            serde_json::from_str(restored_gen["inputData"].as_str().unwrap()).unwrap();
+        assert_eq!(restored_input["mouseSenseIndex"], 4);
+        assert_eq!(restored_input["mouseSenseIndexY"], 3);
+        assert_eq!(restored_input["mouseFocusSenseIndex"], 0);
+        assert!(
+            restored_input.get("mouseFocusSenseIndexY").is_none(),
+            "nested inputData key that did not exist before run must be deleted on restore"
+        );
+        assert_eq!(restored_input["scriptVersion"], "OSRELWin7.2.0");
+        assert_eq!(restored_input["joypadSenseIndex"], 4);
+        assert_eq!(restored_input["inRunTouchpad"], 5); // In-run inputData key preserved!
+
+        // Second restore is an idempotent no-op
+        assert!(!restore_bot_env_for_game_with_store("GenshinImpact", &backup_path, &store).unwrap());
+        let _ = fs::remove_dir_all(backup_path.parent().unwrap());
+    }
+
+    #[test]
+    fn genshin_general_data_preserves_string_gamma_missing_fields_and_legacy_v4_backup() {
+        let store = MemRegStore::new();
+        let subkey = subkey_for_game("GenshinImpact").unwrap();
+        store.set_dword(subkey, "Screenmanager Resolution Width_h182942802", 1920);
+        store.set_dword(subkey, "Screenmanager Resolution Height_h2627697771", 1080);
+        store.set_dword(subkey, "Screenmanager Fullscreen mode_h3630240806", 3);
+        // gammaValue stored as string, miniMapConfig absent, inputData absent
+        store.set_bin_utf8(
+            subkey,
+            "GENERAL_DATA_h2389025596",
+            r#"{"deviceLanguageType":9,"gammaValue":"2.5","keepMe":123}"#,
+        );
+
+        let backup_path = temp_backup_file("genshin_edge_types");
+        let profile = build_bot_env_profile("GenshinImpact", Some("zh-Hans"), None, None);
+
+        assert!(enter_bot_env_with_store(&profile, None, &backup_path, &store).unwrap());
+        let mid: Value =
+            serde_json::from_str(&store.get_bin_utf8(subkey, "GENERAL_DATA_h2389025596").unwrap())
+                .unwrap();
+        assert_eq!(mid["gammaValue"].as_f64(), Some(GENSHIN_BOT_GAMMA_VALUE));
+        assert_eq!(mid["miniMapConfig"], 1);
+        assert!(mid.get("inputData").is_none(), "must not fabricate missing inputData");
+
+        assert!(restore_bot_env_for_game_with_store("GenshinImpact", &backup_path, &store).unwrap());
+        let restored: Value =
+            serde_json::from_str(&store.get_bin_utf8(subkey, "GENERAL_DATA_h2389025596").unwrap())
+                .unwrap();
+        assert_eq!(restored["deviceLanguageType"], 9);
+        assert_eq!(restored["gammaValue"], json!("2.5"));
+        assert!(restored["gammaValue"].is_string());
+        assert!(restored.get("miniMapConfig").is_none());
+        assert!(restored.get("inputData").is_none());
+        assert_eq!(restored["keepMe"], 123);
+
+        // Legacy v4 backup file (only genshin_general_data_lang, no genshin_general_data_extra)
+        store.set_bin_utf8(
+            subkey,
+            "GENERAL_DATA_h2389025596",
+            r#"{"deviceLanguageType":2,"gammaValue":2.2,"miniMapConfig":0}"#,
+        );
+        let legacy_backup = json!({
+            "version": 1,
+            "games": {
+                "GenshinImpact": {
+                    "game": "GenshinImpact",
+                    "registry_subkey": subkey,
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "values": {},
+                    "genshin_general_data_lang": {
+                        "existed": true,
+                        "device_language_type": 1
+                    }
+                }
+            }
+        });
+        fs::write(&backup_path, serde_json::to_string_pretty(&legacy_backup).unwrap()).unwrap();
+        assert!(restore_bot_env_for_game_with_store("GenshinImpact", &backup_path, &store).unwrap());
+        let after_legacy: Value =
+            serde_json::from_str(&store.get_bin_utf8(subkey, "GENERAL_DATA_h2389025596").unwrap())
+                .unwrap();
+        assert_eq!(after_legacy["deviceLanguageType"], 1);
+        assert_eq!(after_legacy["gammaValue"], 2.2);
+        assert_eq!(after_legacy["miniMapConfig"], 0);
+
+        let _ = fs::remove_dir_all(backup_path.parent().unwrap());
+    }
+
+    #[test]
+    fn starrail_zzz_endfield_arknights_nikke_and_fgo_roundtrip_and_startup_recovery() {
+        let store = MemRegStore::new();
+        let backup_path = temp_backup_file("multi_game_recovery");
+
+        // StarRail: 3440x1440 borderless English -> 1920x1080 windowed cn -> restored
+        let hsr_key = subkey_for_game("StarRail").unwrap();
+        store.set_dword(hsr_key, "Screenmanager Resolution Width_h182942802", 3440);
+        store.set_dword(hsr_key, "Screenmanager Resolution Height_h2627697771", 1440);
+        store.set_dword(hsr_key, "Screenmanager Fullscreen mode_h3630240806", 1);
+        store.set_bin_utf8(
+            hsr_key,
+            "GraphicsSettings_PCResolution_h431323223",
+            r#"{"width":3440,"height":1440,"isFullScreen":true}"#,
+        );
+        store.set_bin_utf8(hsr_key, "LanguageSettings_LocalTextLanguage_h2764291023", "en");
+        store.set_bin_utf8(hsr_key, "LanguageSettings_LocalAudioLanguage_h882585060", "jp");
+
+        let hsr_profile = build_bot_env_profile("StarRail", None, None, None);
+        assert!(enter_bot_env_with_store(&hsr_profile, None, &backup_path, &store).unwrap());
+        assert_eq!(
+            store.get_bin_utf8(hsr_key, "LanguageSettings_LocalTextLanguage_h2764291023").as_deref(),
+            Some("cn")
+        );
+        assert_eq!(
+            store.get_bin_utf8(hsr_key, "LanguageSettings_LocalAudioLanguage_h882585060").as_deref(),
+            Some("jp")
+        );
+
+        // ZZZ with OneDragon set to English -> switches display to 1920x1080 windowed and text to "en"
+        let zzz_key = subkey_for_game("ZenlessZoneZero").unwrap();
+        store.set_dword(zzz_key, "Screenmanager Resolution Width_h182942802", 2560);
+        store.set_dword(zzz_key, "Screenmanager Resolution Height_h2627697771", 1440);
+        store.set_dword(zzz_key, "Screenmanager Fullscreen mode_h3630240806", 0);
+        store.set_bin_utf8(zzz_key, "LanguageSettings_LocalTextLanguage_h2764291023", "jp");
+        let zzz_profile = build_bot_env_profile("ZenlessZoneZero", None, Some("en"), None);
+        assert!(enter_bot_env_with_store(&zzz_profile, None, &backup_path, &store).unwrap());
+        assert_eq!(
+            store.get_bin_utf8(zzz_key, "LanguageSettings_LocalTextLanguage_h2764291023").as_deref(),
+            Some("en")
+        );
+
+        // Endfield -> 1920x1080 windowed + cn (0)
+        let ef_key = subkey_for_game("Endfield").unwrap();
+        store.set_dword(ef_key, "video_resolution_width_h583690364", 2560);
+        store.set_dword(ef_key, "video_resolution_height_h2517654917", 1440);
+        store.set_dword(ef_key, "video_full_screen_h1998742411", 1);
+        store.set_dword(ef_key, "language_text_change_h1448997164", 1); // en
+        let ef_profile = build_bot_env_profile("Endfield", None, None, None);
+        assert!(enter_bot_env_with_store(&ef_profile, None, &backup_path, &store).unwrap());
+        assert_eq!(store.get_dword(ef_key, "video_resolution_width_h583690364"), Some(1920));
+        assert_eq!(store.get_dword(ef_key, "video_full_screen_h1998742411"), Some(0));
+        assert_eq!(store.get_dword(ef_key, "language_text_change_h1448997164"), Some(0));
+
+        // NIKKE -> windowed only, never overwrites width/height
+        let nikke_key = subkey_for_game("Nikke").unwrap();
+        store.set_dword(nikke_key, "Screenmanager Resolution Width_h182942802", 720);
+        store.set_dword(nikke_key, "Screenmanager Resolution Height_h2627697771", 1280);
+        store.set_dword(nikke_key, "Screenmanager Fullscreen mode_h3630240806", 1);
+        let nikke_profile = build_bot_env_profile("Nikke", None, None, None);
+        assert!(enter_bot_env_with_store(&nikke_profile, None, &backup_path, &store).unwrap());
+        assert_eq!(store.get_dword(nikke_key, "Screenmanager Resolution Width_h182942802"), Some(720));
+        assert_eq!(store.get_dword(nikke_key, "Screenmanager Resolution Height_h2627697771"), Some(1280));
+        assert_eq!(store.get_dword(nikke_key, "Screenmanager Fullscreen mode_h3630240806"), Some(3));
+
+        // Arknights PC client subkey absent (emulator user) -> skips cleanly without error
+        let ak_profile = build_bot_env_profile("Arknights", None, None, None);
+        assert!(!enter_bot_env_with_store(&ak_profile, None, &backup_path, &store).unwrap());
+
+        // FGO -> skips cleanly without error
+        let fgo_profile = build_bot_env_profile("FateGrandOrder", None, None, None);
+        assert!(!enter_bot_env_with_store(&fgo_profile, None, &backup_path, &store).unwrap());
+
+        // Startup recovery while StarRail is actively running: must skip StarRail and restore ZZZ, Endfield, Nikke!
+        let report = restore_all_bot_envs_with_store(&backup_path, &store, true, |g| g == "StarRail")
+            .unwrap();
+        assert_eq!(report.skipped_running_games, vec!["StarRail".to_string()]);
+        assert!(report.restored_games.contains(&"ZenlessZoneZero".to_string()));
+        assert!(report.restored_games.contains(&"Endfield".to_string()));
+        assert!(report.restored_games.contains(&"Nikke".to_string()));
+        // StarRail stays at bot env until finished
+        assert_eq!(
+            store.get_bin_utf8(hsr_key, "LanguageSettings_LocalTextLanguage_h2764291023").as_deref(),
+            Some("cn")
+        );
+        // ZZZ, Endfield, Nikke restored
+        assert_eq!(
+            store.get_bin_utf8(zzz_key, "LanguageSettings_LocalTextLanguage_h2764291023").as_deref(),
+            Some("jp")
+        );
+        assert_eq!(store.get_dword(ef_key, "video_resolution_width_h583690364"), Some(2560));
+        assert_eq!(store.get_dword(ef_key, "language_text_change_h1448997164"), Some(1));
+        assert_eq!(store.get_dword(nikke_key, "Screenmanager Fullscreen mode_h3630240806"), Some(1));
+
+        // Once StarRail exits, recovery restores it and deletes backup file
+        let report2 =
+            restore_all_bot_envs_with_store(&backup_path, &store, true, |_| false).unwrap();
+        assert_eq!(report2.restored_games, vec!["StarRail".to_string()]);
+        assert_eq!(store.get_dword(hsr_key, "Screenmanager Resolution Width_h182942802"), Some(3440));
+        assert_eq!(
+            store.get_bin_utf8(hsr_key, "LanguageSettings_LocalTextLanguage_h2764291023").as_deref(),
+            Some("en")
+        );
+        assert!(!backup_path.exists());
+
+        // Arknights PC client subkey present -> updates only resolutionSetting and restores cleanly
+        let ak_key = subkey_for_game("Arknights").unwrap();
+        store.insert_subkey(ak_key);
+        store.set_dword(ak_key, "Screenmanager Resolution Width_h182942802", 2560);
+        store.set_dword(ak_key, "Screenmanager Resolution Height_h2627697771", 1440);
+        store.set_dword(ak_key, "Screenmanager Fullscreen mode_h3630240806", 1);
+        store.set_bin_utf8(
+            ak_key,
+            "common_setting_h2012961537",
+            r#"{"musicVolume":0.5,"resolutionSetting":{"width":0,"height":0,"isFullScreen":1,"isBorderless":1}}"#,
+        );
+        assert!(enter_bot_env_with_store(&ak_profile, None, &backup_path, &store).unwrap());
+        let ak_mid: Value =
+            serde_json::from_str(&store.get_bin_utf8(ak_key, "common_setting_h2012961537").unwrap())
+                .unwrap();
+        assert_eq!(ak_mid["musicVolume"], 0.5);
+        assert_eq!(ak_mid["resolutionSetting"]["width"], 1920);
+        assert_eq!(ak_mid["resolutionSetting"]["isFullScreen"], 0);
+        assert!(restore_bot_env_for_game_with_store("Arknights", &backup_path, &store).unwrap());
+        let ak_restored: Value =
+            serde_json::from_str(&store.get_bin_utf8(ak_key, "common_setting_h2012961537").unwrap())
+                .unwrap();
+        assert_eq!(ak_restored["musicVolume"], 0.5);
+        assert_eq!(ak_restored["resolutionSetting"]["isBorderless"], 1);
+        assert_eq!(store.get_dword(ak_key, "Screenmanager Resolution Width_h182942802"), Some(2560));
+
+        let _ = fs::remove_dir_all(backup_path.parent().unwrap());
+    }
+
+    #[test]
+    fn auto_hdr_token_patching_covers_absent_existing_and_mixed_tokens() {
+        assert_eq!(patch_user_gpu_prefs_disable_auto_hdr(None), "AutoHDREnable=0;");
+        assert_eq!(patch_user_gpu_prefs_disable_auto_hdr(Some("")), "AutoHDREnable=0;");
+        assert_eq!(
+            patch_user_gpu_prefs_disable_auto_hdr(Some("GpuPreference=2;")),
+            "GpuPreference=2;AutoHDREnable=0;"
+        );
+        assert_eq!(
+            patch_user_gpu_prefs_disable_auto_hdr(Some("GpuPreference=2")),
+            "GpuPreference=2;AutoHDREnable=0;"
+        );
+        assert_eq!(
+            patch_user_gpu_prefs_disable_auto_hdr(Some("AutoHDREnable=1;")),
+            "AutoHDREnable=0;"
+        );
+        assert_eq!(
+            patch_user_gpu_prefs_disable_auto_hdr(Some(
+                "GpuPreference=2;AutoHDREnable=1;SwapEffectUpgradeEnable=1;"
+            )),
+            "GpuPreference=2;AutoHDREnable=0;SwapEffectUpgradeEnable=1;"
+        );
+        assert_eq!(
+            patch_user_gpu_prefs_disable_auto_hdr(Some("GpuPreference=2;autohdrenable=1;")),
+            "GpuPreference=2;AutoHDREnable=0;"
+        );
+        assert_eq!(
+            patch_user_gpu_prefs_disable_auto_hdr(Some(
+                "AutoHDREnable=1;GpuPreference=2;AutoHDREnable=2;"
+            )),
+            "AutoHDREnable=0;GpuPreference=2;"
+        );
+    }
+
+    #[test]
+    fn starrail_and_endfield_auto_hdr_snapshot_patch_double_crash_and_lossless_restore() {
+        let store = MemRegStore::new();
+        let backup_path = temp_backup_file("auto_hdr_roundtrip");
+
+        // 1. StarRail: existing GpuPreference=2;AutoHDREnable=1;SwapEffectUpgradeEnable=1;
+        let hsr_key = subkey_for_game("StarRail").unwrap();
+        let hsr_exe = r"D:\Collapse\SRGlb\Games\StarRail.exe";
+        store.set_dword(hsr_key, "Screenmanager Resolution Width_h182942802", 2560);
+        store.set_sz(
+            DIRECTX_GPU_PREFS_SUBKEY,
+            hsr_exe,
+            "GpuPreference=2;AutoHDREnable=1;SwapEffectUpgradeEnable=1;",
+        );
+
+        let hsr_profile = build_bot_env_profile("StarRail", None, None, None);
+        assert!(enter_bot_env_with_store(&hsr_profile, Some(hsr_exe), &backup_path, &store).unwrap());
+        assert_eq!(
+            store.get_sz(DIRECTX_GPU_PREFS_SUBKEY, hsr_exe).as_deref(),
+            Some("GpuPreference=2;AutoHDREnable=0;SwapEffectUpgradeEnable=1;")
+        );
+
+        // Double-crash guard: re-entering BEFORE restore must NOT overwrite the original AutoHDREnable=1 snapshot
+        assert!(enter_bot_env_with_store(&hsr_profile, Some(hsr_exe), &backup_path, &store).unwrap());
+        assert_eq!(
+            store.get_sz(DIRECTX_GPU_PREFS_SUBKEY, hsr_exe).as_deref(),
+            Some("GpuPreference=2;AutoHDREnable=0;SwapEffectUpgradeEnable=1;")
+        );
+
+        assert!(restore_bot_env_for_game_with_store("StarRail", &backup_path, &store).unwrap());
+        assert_eq!(
+            store.get_sz(DIRECTX_GPU_PREFS_SUBKEY, hsr_exe).as_deref(),
+            Some("GpuPreference=2;AutoHDREnable=1;SwapEffectUpgradeEnable=1;")
+        );
+        assert!(!backup_path.exists());
+
+        // 2. StarRail: existing GpuPreference=2; (no AutoHDREnable token before run) -> exact restore
+        store.set_sz(DIRECTX_GPU_PREFS_SUBKEY, hsr_exe, "GpuPreference=2;");
+        assert!(enter_bot_env_with_store(&hsr_profile, Some(hsr_exe), &backup_path, &store).unwrap());
+        assert_eq!(
+            store.get_sz(DIRECTX_GPU_PREFS_SUBKEY, hsr_exe).as_deref(),
+            Some("GpuPreference=2;AutoHDREnable=0;")
+        );
+        assert!(restore_bot_env_for_game_with_store("StarRail", &backup_path, &store).unwrap());
+        assert_eq!(
+            store.get_sz(DIRECTX_GPU_PREFS_SUBKEY, hsr_exe).as_deref(),
+            Some("GpuPreference=2;")
+        );
+
+        // 3. Endfield: value completely ABSENT before run -> written as AutoHDREnable=0; and DELETED on restore
+        let ef_key = subkey_for_game("Endfield").unwrap();
+        let ef_exe = r"D:\GRYPHLINK\games\EndField Game\Endfield.exe";
+        store.set_dword(ef_key, "video_resolution_width_h583690364", 2560);
+        assert!(!store.has_value(DIRECTX_GPU_PREFS_SUBKEY, ef_exe));
+
+        let ef_profile = build_bot_env_profile("Endfield", None, None, None);
+        assert!(enter_bot_env_with_store(&ef_profile, Some(ef_exe), &backup_path, &store).unwrap());
+        assert_eq!(
+            store.get_sz(DIRECTX_GPU_PREFS_SUBKEY, ef_exe).as_deref(),
+            Some("AutoHDREnable=0;")
+        );
+
+        // Simulate crash + startup recovery
+        let report =
+            restore_all_bot_envs_with_store(&backup_path, &store, true, |_| false).unwrap();
+        assert_eq!(report.restored_games, vec!["Endfield".to_string()]);
+        assert!(
+            !store.has_value(DIRECTX_GPU_PREFS_SUBKEY, ef_exe),
+            "absent Auto-HDR value must be deleted on restore"
+        );
+        assert!(!backup_path.exists());
+
+        let _ = fs::remove_dir_all(backup_path.parent().unwrap());
     }
 }

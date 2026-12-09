@@ -623,6 +623,19 @@ export interface GameDisplayLangSettings {
   note?: string | null;
 }
 
+export interface BotEnvProfile {
+  game: string;
+  bot_name?: string | null;
+  applies: boolean;
+  width?: number | null;
+  height?: number | null;
+  display_mode?: string | null;
+  text_language?: string | null;
+  text_language_label?: string | null;
+  summary: string;
+  detail: string;
+}
+
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -1306,6 +1319,10 @@ export async function saveFullGameSettings(
   settings: FullGameSettings
 ): Promise<void> {
   return callBackend<void>("save_full_game_settings", { settings });
+}
+
+export async function getBotEnvProfile(game: GameId): Promise<BotEnvProfile> {
+  return callBackend<BotEnvProfile>("get_bot_env_profile", { game });
 }
 
 /* ===========================

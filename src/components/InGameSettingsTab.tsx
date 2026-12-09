@@ -19,9 +19,11 @@ import { SegmentedControl } from "./SegmentedControl";
 import { GameFilesIntegrityCard } from "./GameUpdaterPanel";
 import { gentleEase, snappySpring } from "../lib/motion";
 import {
+  getBotEnvProfile,
   getFullGameSettings,
   saveFullGameSettings,
   type ArknightsGraphicsSettings,
+  type BotEnvProfile,
   type EndfieldGraphicsSettings,
   type FullGameSettings,
   type GenshinGraphicsSettings,
@@ -563,6 +565,7 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
   const [saving, setSaving] = useState(false);
   const [initial, setInitial] = useState<FullGameSettings | null>(null);
   const [draft, setDraft] = useState<FullGameSettings | null>(null);
+  const [botEnvProfile, setBotEnvProfile] = useState<BotEnvProfile | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
   const loadReqIdRef = useRef(0);
@@ -600,6 +603,16 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
 
   useEffect(() => {
     void load(gameId);
+    let active = true;
+    setBotEnvProfile(null);
+    void getBotEnvProfile(gameId)
+      .then((profile) => {
+        if (active) setBotEnvProfile(profile);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, [gameId]);
 
   const dirty = useMemo(
@@ -893,6 +906,23 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
           </motion.button>
         </div>
       </div>
+
+      {/* Automatic bot-run display & language profile notice (read-only core behavior) */}
+      {botEnvProfile && botEnvProfile.applies && botEnvProfile.detail && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-white/[0.06] bg-[var(--bg-sidebar)]/80 px-3.5 py-2.5">
+          <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/[0.06] bg-[var(--bg-glyph-well)]">
+            <Monitor className="h-3 w-3" style={{ color: meta.accent }} />
+          </span>
+          <div className="min-w-0 flex-1 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+            <span className="font-medium text-[var(--text-secondary)]">
+              Bot-run environment:
+            </span>{" "}
+            <span className="text-[var(--text-primary)]">{botEnvProfile.summary}</span>
+            <span className="mx-1.5 text-[var(--text-subtle)]">·</span>
+            <span>{botEnvProfile.detail}</span>
+          </div>
+        </div>
+      )}
 
       {/* 1. GRAPHICS & DISPLAY SETTINGS */}
       <SettingsCard
