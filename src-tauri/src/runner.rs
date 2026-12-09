@@ -5509,13 +5509,12 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.6.6";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.6.7";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **True Destroy-on-Tray WebView2 Teardown** — Closing or minimizing Halcyon to the system tray now destroys the Edge WebView2 window completely instead of keeping ~570 MB of Chromium alive in the background, dropping tray idle memory to a pure Rust host (~25–45 MB, zero `msedgewebview2.exe` processes) and recreating the UI on demand when reopened.
-- **Rust Background Discord RPC & Low-Priority Idle Throttling** — Moved Discord Rich Presence polling into a native Rust `BackgroundRpcWorker` and automatically lowers process priority while unloaded so presence, scheduled runs, and routines continue uninterrupted with near-zero background footprint.
-- **Silent `--minimized` Autostart & Single-Instance Wake** — Windows autostart now boots directly into the system tray without spawning a WebView2 window, `minimize_to_tray_during_run` tears down WebView2 during active bot runs, and re-launching Halcyon signals a Win32 single-instance wake event to reopen the UI cleanly.
-- **Zero-Race UI Re-Hydration** — Reopening Halcyon from the tray immediately re-hydrates active runs, visual routines, power countdowns, runtime status, and UI state without missing in-flight events."#;
+- **Reliable System Tray Menu in Admin Mode** — Allowlisted `WM_USER_TRAYICON` through Windows UIPI (`ChangeWindowMessageFilterEx`) so tray clicks and context menus keep working when Halcyon runs elevated as Administrator.
+- **Native Win32 Tray Hook for Windows 11 Overflow Flyout** — Added a self-cleaning Win32 `SetWindowSubclass` tray handler that renders the native right-click menu (`Open Halcyon`, `Run all dailies`, `Quit Halcyon`) at the cursor and handles left-click, double-click, and keyboard selection reliably even when `Shell_NotifyIconGetRect` fails in the Windows 11 overflow flyout.
+- **Reliable Window Focus on Tray Reopen** — Recreated and restored windows now consistently claim foreground focus past Windows' foreground lock while preserving Halcyon's ~25–45 MB zero-WebView2 tray idle footprint."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
