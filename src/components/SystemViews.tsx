@@ -1840,11 +1840,11 @@ export function UpdatesView({
 
         {/* Halcyon App status card (expandable patch notes just like bot cards) */}
         {(() => {
-          const halcyonVersion = halcyonUpdate?.current_version ?? "0.6.7";
+          const halcyonVersion = halcyonUpdate?.current_version ?? "0.6.8";
           const halcyonLatest = halcyonUpdate?.latest_version ?? halcyonVersion;
           const halcyonNotes =
             halcyonUpdate?.release_notes ||
-            "### Highlights\n- **Reliable System Tray Menu in Admin Mode** — Allowlisted `WM_USER_TRAYICON` through Windows UIPI (`ChangeWindowMessageFilterEx`) so tray clicks and context menus keep working when Halcyon runs elevated as Administrator.\n- **Native Win32 Tray Hook for Windows 11 Overflow Flyout** — Added a self-cleaning Win32 `SetWindowSubclass` tray handler that renders the native right-click menu (`Open Halcyon`, `Run all dailies`, `Quit Halcyon`) at the cursor and handles left-click, double-click, and keyboard selection reliably even when `Shell_NotifyIconGetRect` fails in the Windows 11 overflow flyout.\n- **Reliable Window Focus on Tray Reopen** — Recreated and restored windows now consistently claim foreground focus past Windows' foreground lock while preserving Halcyon's ~25–45 MB zero-WebView2 tray idle footprint.";
+            "### Highlights\n- **First-Party HoYoPlay & Multi-Source Game Auto-Detection** — Replaced hardcoded path guessing with a zero-spawn native Win32 detector that reads HoYoPlay registry keys (`Cognosphere\\HYP` / `miHoYo\\HYP`), Windows Uninstall entries (GRYPHLINK/Endfield, Arknights, NIKKE, Wuthering Waves, Morimens, and Android emulators), Steam `libraryfolders.vdf`, Epic Games manifests, Collapse `config.ini`, and `UserGpuPreferences` across all mounted drives (`C:`–`Z:`).\n- **Environment Scan & Companion Parity** — Wired the unified detector into `scan_environment`, Settings Auto-Detect, the game updater, Pity Tracker webcache lookup, Wuthering Waves `Client.log` discovery, Morimens config lookup, and the PowerShell runner so games installed via native HoYoPlay or on custom drives are detected immediately without manual path setup.";
           const halcyonExpanded =
             "__halcyon__" in expandedCards
               ? expandedCards["__halcyon__"]

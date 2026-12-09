@@ -311,11 +311,16 @@ fn summarize_banner(game: &str, spec: &BannerSpec, pulls_newest_first: &[PullRec
 }
 
 fn find_webcache_data2(game: &str) -> Result<PathBuf, String> {
-    let paths = load_paths_config_sync();
-    let game_exe = paths
-        .games
-        .get(game)
-        .map(|g| PathBuf::from(&g.game_exe))
+    let game_exe = crate::setup_manager::resolve_existing_game_exe_sync(game)
+        .map(PathBuf::from)
+        .or_else(|| {
+            let paths = load_paths_config_sync();
+            paths
+                .games
+                .get(game)
+                .map(|g| PathBuf::from(g.game_exe.trim()))
+                .filter(|p| !p.as_os_str().is_empty())
+        })
         .ok_or_else(|| format!("No game path configured for {game}"))?;
     let game_dir = game_exe
         .parent()

@@ -8,6 +8,7 @@ pub mod discord_webhook;
 pub mod endfield_api;
 pub mod events;
 pub mod fgo_api;
+pub mod game_detect;
 pub mod game_meta;
 pub mod game_updater;
 pub mod game_registry;

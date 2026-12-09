@@ -336,43 +336,8 @@ fn save_paths_config_sync(cfg: &PathsConfig) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
-fn logical_drives_mask() -> u32 {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetLogicalDrives() -> u32;
-    }
-    unsafe { GetLogicalDrives() }
-}
-
-/// Fast zero-disk-I/O check whether a Windows drive letter (e.g. `"D:"`) is mounted.
-pub(crate) fn drive_exists(drive: &str) -> bool {
-    #[cfg(windows)]
-    {
-        let Some(first) = drive.as_bytes().first().copied() else {
-            return false;
-        };
-        let upper = first.to_ascii_uppercase();
-        if !upper.is_ascii_uppercase() {
-            return false;
-        }
-        let bit = (upper - b'A') as u32;
-        let mask = logical_drives_mask();
-        // If GetLogicalDrives() fails (returns 0), fall back to allowing probes.
-        mask == 0 || (mask & (1u32 << bit)) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = drive;
-        true
-    }
-}
-
 fn first_existing_across_drives(rel_candidates: &[&str]) -> Option<String> {
-    for drive in ["C:", "D:", "E:", "F:", "G:"] {
-        if !drive_exists(drive) {
-            continue;
-        }
+    for drive in crate::game_detect::mounted_drives() {
         for rel in rel_candidates {
             let full = format!(r"{drive}\{rel}");
             if Path::new(&full).exists() {
@@ -431,6 +396,9 @@ pub(crate) fn detect_fgo_emulator_exe() -> Option<String> {
 }
 
 fn detect_fgo_emulator_exe_uncached() -> Option<String> {
+    if let Some(found) = crate::game_detect::detect_fgo_emulator_from_uninstall() {
+        return Some(found);
+    }
     if let Some(found) = first_existing_across_drives(FGO_EMULATOR_CANDIDATES) {
         return Some(found);
     }
@@ -1713,13 +1681,24 @@ function Resolve-HalcyonGameExe([string]$GameKey) {
                     if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { return $cand }
                 }
             }
+            try {
+                $hypHsr = (Get-ItemProperty -Path "HKCU:\Software\Cognosphere\HYP\1_0\hkrpg_global" -ErrorAction SilentlyContinue).GameInstallPath
+                if ($hypHsr) {
+                    $cand = Join-Path $hypHsr "StarRail.exe"
+                    if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
+                }
+            } catch {}
             $rels = @(
-                "Collapse\SRGlb\Games\StarRail.exe",
                 "Program Files\HoYoPlay\games\Star Rail Games\StarRail.exe",
+                "HoYoPlay\games\Star Rail Games\StarRail.exe",
+                "Games\HoYoPlay\games\Star Rail Games\StarRail.exe",
+                "Collapse\SRGlb\Games\StarRail.exe",
                 "Program Files\Star Rail\Games\StarRail.exe",
+                "Games\Star Rail Games\StarRail.exe",
                 "Games\Star Rail\StarRail.exe"
             )
-            foreach ($drive in @("C:", "D:", "E:", "F:", "G:")) {
+            $drives = [System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady } | ForEach-Object { $_.Name.TrimEnd('\') }
+            foreach ($drive in $drives) {
                 foreach ($rel in $rels) {
                     $full = "${drive}\${rel}"
                     if (Test-Path -LiteralPath $full -PathType Leaf) { return $full }
@@ -1737,9 +1716,11 @@ function Resolve-HalcyonGameExe([string]$GameKey) {
             $rels = @(
                 "GRYPHLINK\games\EndField Game\Endfield.exe",
                 "Program Files\GRYPHLINK\games\EndField Game\Endfield.exe",
+                "Games\GRYPHLINK\games\EndField Game\Endfield.exe",
                 "Games\EndField Game\Endfield.exe"
             )
-            foreach ($drive in @("C:", "D:", "E:", "F:", "G:")) {
+            $drives = [System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady } | ForEach-Object { $_.Name.TrimEnd('\') }
+            foreach ($drive in $drives) {
                 foreach ($rel in $rels) {
                     $full = "${drive}\${rel}"
                     if (Test-Path -LiteralPath $full -PathType Leaf) { return $full }
@@ -2693,14 +2674,20 @@ mod win_folder_dialog {
     }
 }
 
-const GAME_EXE_PROBES: &[(&str, &[&str], &[&str])] = &[
+pub(crate) const GAME_EXE_PROBES: &[(&str, &[&str], &[&str])] = &[
     (
         "GenshinImpact",
         &[
-            r"Collapse\GIGlb\Genshin Impact game\GenshinImpact.exe",
             r"Program Files\HoYoPlay\games\Genshin Impact game\GenshinImpact.exe",
+            r"HoYoPlay\games\Genshin Impact game\GenshinImpact.exe",
+            r"Games\HoYoPlay\games\Genshin Impact game\GenshinImpact.exe",
             r"Program Files\Genshin Impact\Genshin Impact game\GenshinImpact.exe",
+            r"Genshin Impact\Genshin Impact game\GenshinImpact.exe",
+            r"Games\Genshin Impact\Genshin Impact game\GenshinImpact.exe",
             r"Games\Genshin Impact game\GenshinImpact.exe",
+            r"Collapse\GIGlb\Genshin Impact game\GenshinImpact.exe",
+            r"Program Files\HoYoPlay\games\Genshin Impact game\YuanShen.exe",
+            r"HoYoPlay\games\Genshin Impact game\YuanShen.exe",
         ],
         &[
             r"Halcyon\bots\BetterGI\BetterGI\BetterGI.exe",
@@ -2712,10 +2699,16 @@ const GAME_EXE_PROBES: &[(&str, &[&str], &[&str])] = &[
     (
         "StarRail",
         &[
-            r"Collapse\SRGlb\Games\StarRail.exe",
             r"Program Files\HoYoPlay\games\Star Rail Games\StarRail.exe",
+            r"HoYoPlay\games\Star Rail Games\StarRail.exe",
+            r"Games\HoYoPlay\games\Star Rail Games\StarRail.exe",
             r"Program Files\Star Rail\Games\StarRail.exe",
+            r"Star Rail\Games\StarRail.exe",
+            r"Star Rail\Star Rail Games\StarRail.exe",
+            r"Games\Star Rail Games\StarRail.exe",
+            r"Games\Star Rail\Games\StarRail.exe",
             r"Games\Star Rail\StarRail.exe",
+            r"Collapse\SRGlb\Games\StarRail.exe",
         ],
         &[
             r"Halcyon\bots\run_hsr_dailies.cmd",
@@ -2727,9 +2720,13 @@ const GAME_EXE_PROBES: &[(&str, &[&str], &[&str])] = &[
     (
         "ZenlessZoneZero",
         &[
-            r"Collapse\ZZZGlb\ZenlessZoneZero Game\ZenlessZoneZero.exe",
             r"Program Files\HoYoPlay\games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+            r"HoYoPlay\games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+            r"Games\HoYoPlay\games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+            r"ZenlessZoneZero\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+            r"Games\ZenlessZoneZero\ZenlessZoneZero Game\ZenlessZoneZero.exe",
             r"Games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+            r"Collapse\ZZZGlb\ZenlessZoneZero Game\ZenlessZoneZero.exe",
         ],
         &[
             r"Halcyon\bots\run_zzz_onedragon.cmd",
@@ -2749,6 +2746,7 @@ const GAME_EXE_PROBES: &[(&str, &[&str], &[&str])] = &[
         &[
             r"GRYPHLINK\games\EndField Game\Endfield.exe",
             r"Program Files\GRYPHLINK\games\EndField Game\Endfield.exe",
+            r"Games\GRYPHLINK\games\EndField Game\Endfield.exe",
             r"Games\EndField Game\Endfield.exe",
         ],
         &[
@@ -2762,6 +2760,7 @@ const GAME_EXE_PROBES: &[(&str, &[&str], &[&str])] = &[
         "Arknights",
         &[
             r"YostarGames\Arknights_EN\Arknights.exe",
+            r"YostarGames\Arknights_EN_Gamelauncher\Arknights_EN\Arknights.exe",
             r"Program Files\YostarGames\Arknights_EN\Arknights.exe",
             r"Games\Arknights_EN\Arknights.exe",
         ],
@@ -2834,20 +2833,23 @@ pub(crate) fn resolve_existing_game_exe_sync(game: &str) -> Option<String> {
     if game == "FateGrandOrder" {
         return detect_fgo_emulator_exe().filter(|p| Path::new(p).is_file());
     }
-    let (_, g_cands, _) = GAME_EXE_PROBES.iter().find(|(id, _, _)| *id == game)?;
-    first_existing_across_drives(g_cands).filter(|p| Path::new(p).is_file())
+    crate::game_detect::detect_game_exe_cached(game)
 }
 
 pub fn auto_detect_paths_sync() -> Result<PathsConfig, String> {
     let mut cfg = load_paths_config_sync();
+    let detected_games = crate::game_detect::refresh_and_detect_all_games();
 
-    for (id, g_cands, b_cands) in GAME_EXE_PROBES {
+    for (id, _, b_cands) in GAME_EXE_PROBES {
         let entry = cfg.games.entry((*id).to_string()).or_default();
-        if !Path::new(&entry.game_exe).exists() {
+        if !Path::new(&entry.game_exe).is_file() {
             let detected = if *id == "FateGrandOrder" {
-                detect_fgo_emulator_exe()
+                detected_games
+                    .get(*id)
+                    .cloned()
+                    .or_else(detect_fgo_emulator_exe)
             } else {
-                first_existing_across_drives(g_cands)
+                detected_games.get(*id).cloned()
             };
             if let Some(found) = detected {
                 entry.game_exe = found;

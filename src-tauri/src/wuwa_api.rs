@@ -1563,21 +1563,24 @@ fn candidate_client_log_paths() -> Vec<PathBuf> {
 
     // 1. Walk up from configured PathsConfig.games["WutheringWaves"].game_exe
     let paths_cfg = load_paths_config_sync();
-    if let Some(entry) = paths_cfg.games.get("WutheringWaves") {
-        let configured = entry.game_exe.trim();
-        if !configured.is_empty() {
-            let mut cur = Path::new(configured).parent();
-            for _ in 0..6 {
-                let Some(dir) = cur else { break };
-                push_unique(dir.join(r"Client\Saved\Logs\Client.log"));
-                push_unique(dir.join(r"Wuthering Waves Game\Client\Saved\Logs\Client.log"));
-                push_unique(dir.join(r"Saved\Logs\Client.log"));
-                cur = dir.parent();
-            }
+    let configured_or_detected = paths_cfg
+        .games
+        .get("WutheringWaves")
+        .map(|e| e.game_exe.trim().to_string())
+        .filter(|s| !s.is_empty() && Path::new(s).is_file())
+        .or_else(|| crate::setup_manager::resolve_existing_game_exe_sync("WutheringWaves"));
+    if let Some(configured) = configured_or_detected {
+        let mut cur = Path::new(&configured).parent();
+        for _ in 0..6 {
+            let Some(dir) = cur else { break };
+            push_unique(dir.join(r"Client\Saved\Logs\Client.log"));
+            push_unique(dir.join(r"Wuthering Waves Game\Client\Saved\Logs\Client.log"));
+            push_unique(dir.join(r"Saved\Logs\Client.log"));
+            cur = dir.parent();
         }
     }
 
-    // 2. Standard Windows install locations across C:, D:, E:, F:
+    // 2. Standard Windows install locations across all mounted drives
     let rels = [
         r"Wuthering Waves\Wuthering Waves Game\Client\Saved\Logs\Client.log",
         r"Wuthering Waves\Client\Saved\Logs\Client.log",
@@ -1589,7 +1592,7 @@ fn candidate_client_log_paths() -> Vec<PathBuf> {
         r"Program Files (x86)\Steam\steamapps\common\Wuthering Waves\Wuthering Waves Game\Client\Saved\Logs\Client.log",
         r"Steam\steamapps\common\Wuthering Waves\Wuthering Waves Game\Client\Saved\Logs\Client.log",
     ];
-    for drive in ["C:", "D:", "E:", "F:"] {
+    for drive in crate::game_detect::mounted_drives() {
         for rel in rels {
             push_unique(PathBuf::from(format!(r"{drive}\{rel}")));
         }

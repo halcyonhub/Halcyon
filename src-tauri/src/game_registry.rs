@@ -620,20 +620,23 @@ fn halcyon_custom_args_path(game: &str) -> PathBuf {
 }
 
 fn morimens_config_path() -> Option<PathBuf> {
+    if let Some(resolved) = crate::setup_manager::resolve_existing_game_exe_sync("Morimens") {
+        let exe = PathBuf::from(resolved);
+        if let Some(dir) = exe.parent() {
+            return Some(dir.join("z1_use.cfg"));
+        }
+    }
     let paths = crate::setup_manager::load_paths_config_sync();
     if let Some(entry) = paths.games.get("Morimens") {
         let exe = PathBuf::from(entry.game_exe.trim());
         if let Some(dir) = exe.parent() {
             let cfg = dir.join("z1_use.cfg");
-            if cfg.exists() {
-                return Some(cfg);
-            }
-            if exe.exists() || dir.exists() {
+            if cfg.exists() || exe.exists() || dir.exists() {
                 return Some(cfg);
             }
         }
     }
-    for drive in ['C', 'D', 'E', 'F', 'G'] {
+    for drive in crate::game_detect::mounted_drives() {
         for rel in [
             r"SteamLibrary\steamapps\common\Morimens\z1_use.cfg",
             r"Program Files (x86)\Steam\steamapps\common\Morimens\z1_use.cfg",
@@ -641,7 +644,7 @@ fn morimens_config_path() -> Option<PathBuf> {
             r"Games\Morimens\z1_use.cfg",
             r"Morimens\z1_use.cfg",
         ] {
-            let candidate = PathBuf::from(format!("{drive}:\\{rel}"));
+            let candidate = PathBuf::from(format!(r"{drive}\{rel}"));
             if candidate.exists() {
                 return Some(candidate);
             }

@@ -1303,54 +1303,9 @@ fn scan_environment_uncached() -> EnvironmentScan {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(default_game_exe)
                 .to_string();
-            let mut game_detected = !game_exe.is_empty() && Path::new(&game_exe).exists();
-            if id == "Morimens" && !game_detected {
-                'morimens_drives: for drive in ["C:", "D:", "E:", "F:"] {
-                    if !crate::setup_manager::drive_exists(drive) {
-                        continue;
-                    }
-                    for rel in [
-                        r"SteamLibrary\steamapps\common\Morimens\Morimens.exe",
-                        r"Program Files (x86)\Steam\steamapps\common\Morimens\Morimens.exe",
-                        r"Steam\steamapps\common\Morimens\Morimens.exe",
-                        r"Games\Morimens\Morimens.exe",
-                    ] {
-                        let cand = format!(r"{drive}\{rel}");
-                        if Path::new(&cand).exists() {
-                            game_exe = cand;
-                            game_detected = true;
-                            break 'morimens_drives;
-                        }
-                    }
-                }
-            }
-            if id == "WutheringWaves" && !game_detected {
-                'wuwa_drives: for drive in ["C:", "D:", "E:", "F:"] {
-                    if !crate::setup_manager::drive_exists(drive) {
-                        continue;
-                    }
-                    for rel in [
-                        r"Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
-                        r"Wuthering Waves\Wuthering Waves Game\Client\Binaries\Win64\Client-Win64-Shipping.exe",
-                        r"Wuthering Waves\launcher.exe",
-                        r"Program Files\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
-                        r"Program Files\Wuthering Waves\launcher.exe",
-                        r"Program Files\Epic Games\WutheringWavesj3oWh\Wuthering Waves Game\Wuthering Waves.exe",
-                        r"Games\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
-                        r"SteamLibrary\steamapps\common\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
-                        r"Program Files (x86)\Steam\steamapps\common\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
-                    ] {
-                        let cand = format!(r"{drive}\{rel}");
-                        if Path::new(&cand).exists() {
-                            game_exe = cand;
-                            game_detected = true;
-                            break 'wuwa_drives;
-                        }
-                    }
-                }
-            }
-            if id == "FateGrandOrder" && !game_detected {
-                if let Some(found) = crate::setup_manager::detect_fgo_emulator_exe() {
+            let mut game_detected = !game_exe.is_empty() && Path::new(&game_exe).is_file();
+            if !game_detected {
+                if let Some(found) = crate::setup_manager::resolve_existing_game_exe_sync(id) {
                     game_exe = found;
                     game_detected = true;
                 }
@@ -5509,12 +5464,11 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.6.7";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.6.8";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Reliable System Tray Menu in Admin Mode** — Allowlisted `WM_USER_TRAYICON` through Windows UIPI (`ChangeWindowMessageFilterEx`) so tray clicks and context menus keep working when Halcyon runs elevated as Administrator.
-- **Native Win32 Tray Hook for Windows 11 Overflow Flyout** — Added a self-cleaning Win32 `SetWindowSubclass` tray handler that renders the native right-click menu (`Open Halcyon`, `Run all dailies`, `Quit Halcyon`) at the cursor and handles left-click, double-click, and keyboard selection reliably even when `Shell_NotifyIconGetRect` fails in the Windows 11 overflow flyout.
-- **Reliable Window Focus on Tray Reopen** — Recreated and restored windows now consistently claim foreground focus past Windows' foreground lock while preserving Halcyon's ~25–45 MB zero-WebView2 tray idle footprint."#;
+- **First-Party HoYoPlay & Multi-Source Game Auto-Detection** — Replaced hardcoded path guessing with a zero-spawn native Win32 detector that reads HoYoPlay registry keys (`Cognosphere\HYP` / `miHoYo\HYP`), Windows Uninstall entries (GRYPHLINK/Endfield, Arknights, NIKKE, Wuthering Waves, Morimens, and Android emulators), Steam `libraryfolders.vdf`, Epic Games manifests, Collapse `config.ini`, and `UserGpuPreferences` across all mounted drives (`C:`–`Z:`).
+- **Environment Scan & Companion Parity** — Wired the unified detector into `scan_environment`, Settings Auto-Detect, the game updater, Pity Tracker webcache lookup, Wuthering Waves `Client.log` discovery, Morimens config lookup, and the PowerShell runner so games installed via native HoYoPlay or on custom drives are detected immediately without manual path setup."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
