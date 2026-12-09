@@ -119,6 +119,9 @@ impl SingleInstanceHolder {
     }
 }
 
+/// Keeps the Tauri `Menu` handle alive for the entire process lifetime alongside the tray icon.
+struct TrayMenuHolder(#[allow(dead_code)] Menu<tauri::Wry>);
+
 /// RAII reset for `WindowBehaviorState::creating_main_window` so rapid clicks never deadlock
 /// or leave the flag stuck `true` if window creation fails.
 struct CreatingMainWindowGuard<'a>(&'a WindowBehaviorState);
@@ -158,6 +161,23 @@ pub(crate) fn exit_app_cleanly(app: &tauri::AppHandle) {
     app.exit(0);
 }
 
+/// Unminimize, show, and reliably bring `"main"` to the foreground on Windows (bypassing
+/// `tao`'s cached `MINIMIZED` flag check and Windows's foreground lock when triggered from
+/// Explorer's tray click or a background thread).
+fn focus_main_window(window: &tauri::WebviewWindow) {
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        let raw_hwnd = hwnd.0 as isize;
+        let _ = window.run_on_main_thread(move || {
+            let _ = crate::win32_native::bring_hwnd_to_foreground(raw_hwnd);
+        });
+    }
+    crate::game_tracker::set_main_window_visible(true);
+}
+
 /// Build the `"main"` WebView window from `tauri.conf.json`'s template config, applying the
 /// user's saved window size preset and Cozy Dark background color to prevent white flashes.
 fn create_main_window_now(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
@@ -179,10 +199,7 @@ fn create_main_window_now(app: &tauri::AppHandle) -> tauri::Result<tauri::Webvie
     }
 
     let window = WebviewWindowBuilder::from_config(app, &cfg)?.build()?;
-    let _ = window.show();
-    let _ = window.unminimize();
-    let _ = window.set_focus();
-    crate::game_tracker::set_main_window_visible(true);
+    focus_main_window(&window);
     Ok(window)
 }
 
@@ -191,10 +208,7 @@ fn create_main_window_now(app: &tauri::AppHandle) -> tauri::Result<tauri::Webvie
 /// triggered from tray callbacks) while guarding against duplicate window creation on rapid clicks.
 pub(crate) fn show_or_recreate_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-        crate::game_tracker::set_main_window_visible(true);
+        focus_main_window(&window);
         return;
     }
 
@@ -220,14 +234,50 @@ pub(crate) fn show_or_recreate_main_window(app: &tauri::AppHandle) {
             return;
         }
         if let Some(window) = app_handle.get_webview_window("main") {
-            let _ = window.show();
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-            crate::game_tracker::set_main_window_visible(true);
+            focus_main_window(&window);
             return;
         }
-        let _ = create_main_window_now(&app_handle);
+        if let Err(err) = create_main_window_now(&app_handle) {
+            eprintln!("[halcyon] failed to recreate main window from tray: {err}");
+        }
     });
+}
+
+fn dispatch_tray_action(app: &tauri::AppHandle, action: crate::win32_native::TrayMenuAction) {
+    match action {
+        crate::win32_native::TrayMenuAction::Open => {
+            show_or_recreate_main_window(app);
+        }
+        crate::win32_native::TrayMenuAction::RunAll => {
+            let core = app.state::<CoreServices>().inner().clone();
+            let hide_bot_windows = core.ui_state.get().prefs.hide_bot_windows;
+            std::thread::spawn(move || {
+                let _ = start_run_internal(
+                    core.events.clone(),
+                    &core.runner,
+                    "All".to_string(),
+                    hide_bot_windows,
+                );
+            });
+        }
+        crate::win32_native::TrayMenuAction::Quit => {
+            exit_app_cleanly(app);
+        }
+    }
+}
+
+fn should_open_window_on_tray_event(event: &TrayIconEvent) -> bool {
+    matches!(
+        event,
+        TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } | TrayIconEvent::DoubleClick {
+            button: MouseButton::Left,
+            ..
+        }
+    )
 }
 
 /// Single-slot background worker that runs Discord RPC IPC off the event-forwarder thread
@@ -786,34 +836,15 @@ pub fn run() {
                 .menu(&menu)
                 .tooltip("Halcyon")
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
-                        show_or_recreate_main_window(app);
+                .on_menu_event(|app, event| {
+                    if let Some(action) =
+                        crate::win32_native::TrayMenuAction::from_menu_id(event.id.as_ref())
+                    {
+                        dispatch_tray_action(app, action);
                     }
-                    "run_all" => {
-                        let core = app.state::<CoreServices>().inner().clone();
-                        let hide_bot_windows = core.ui_state.get().prefs.hide_bot_windows;
-                        std::thread::spawn(move || {
-                            let _ = start_run_internal(
-                                core.events.clone(),
-                                &core.runner,
-                                "All".to_string(),
-                                hide_bot_windows,
-                            );
-                        });
-                    }
-                    "quit" => {
-                        exit_app_cleanly(app);
-                    }
-                    _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
+                    if should_open_window_on_tray_event(&event) {
                         show_or_recreate_main_window(tray.app_handle());
                     }
                 });
@@ -821,7 +852,49 @@ pub fn run() {
             if let Some(icon) = app.default_window_icon() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
-            let _tray = tray_builder.build(app)?;
+            let tray = tray_builder.build(app)?;
+            app.manage(TrayMenuHolder(menu));
+
+            #[cfg(windows)]
+            {
+                let hook_app = app.handle().clone();
+                match tray.with_inner_tray_icon(|inner| {
+                    // Disable tray-icon's built-in right-click menu popup (which silently drops
+                    // clicks when Shell_NotifyIconGetRect fails in Windows 11 overflow/elevated
+                    // mode and omits UIPI allow-listing for WM_USER_TRAYICON) and handle tray
+                    // notifications directly via our Win32 subclass hook.
+                    inner.set_show_menu_on_right_click(false);
+                    inner.window_handle() as isize
+                }) {
+                    Ok(hwnd) if hwnd != 0 => {
+                        let installed = crate::win32_native::install_tray_window_hook(
+                            hwnd,
+                            Box::new(move |action| dispatch_tray_action(&hook_app, action)),
+                        );
+                        if !installed {
+                            eprintln!(
+                                "[halcyon] failed to install Win32 tray hook; falling back to default tray menu"
+                            );
+                            let _ = tray.with_inner_tray_icon(|inner| {
+                                inner.set_show_menu_on_right_click(true);
+                            });
+                        }
+                    }
+                    Ok(_) => {
+                        eprintln!(
+                            "[halcyon] tray icon returned null HWND; keeping default tray menu"
+                        );
+                        let _ = tray.with_inner_tray_icon(|inner| {
+                            inner.set_show_menu_on_right_click(true);
+                        });
+                    }
+                    Err(err) => {
+                        eprintln!("[halcyon] failed to access inner tray icon handle: {err}");
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            let _ = tray;
 
             Ok(())
         })
@@ -1035,7 +1108,11 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{screenshot_protocol_response, window_preset_dimensions, WindowBehaviorState};
+    use super::{
+        screenshot_protocol_response, should_open_window_on_tray_event, window_preset_dimensions,
+        WindowBehaviorState,
+    };
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent, TrayIconId};
 
     fn header<'a>(resp: &'a tauri::http::Response<Vec<u8>>, name: &str) -> &'a str {
         resp.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("")
@@ -1071,6 +1148,48 @@ mod tests {
         // Tray "Quit" always allows exit even while minimize_to_tray is enabled
         toggled.mark_allow_exit();
         assert!(!toggled.should_prevent_exit());
+    }
+
+    #[test]
+    fn tray_event_filter_opens_window_on_left_click_up_and_left_double_click() {
+        let pos = tauri::PhysicalPosition::new(0.0, 0.0);
+        let rect = tauri::Rect::default();
+        let id = TrayIconId::new("halcyon-tray");
+
+        assert!(should_open_window_on_tray_event(&TrayIconEvent::Click {
+            id: id.clone(),
+            position: pos,
+            rect,
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+        }));
+        assert!(should_open_window_on_tray_event(&TrayIconEvent::DoubleClick {
+            id: id.clone(),
+            position: pos,
+            rect,
+            button: MouseButton::Left,
+        }));
+        // Left down, right click, and right double-click must not open the window.
+        assert!(!should_open_window_on_tray_event(&TrayIconEvent::Click {
+            id: id.clone(),
+            position: pos,
+            rect,
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Down,
+        }));
+        assert!(!should_open_window_on_tray_event(&TrayIconEvent::Click {
+            id: id.clone(),
+            position: pos,
+            rect,
+            button: MouseButton::Right,
+            button_state: MouseButtonState::Up,
+        }));
+        assert!(!should_open_window_on_tray_event(&TrayIconEvent::DoubleClick {
+            id,
+            position: pos,
+            rect,
+            button: MouseButton::Right,
+        }));
     }
 
     #[test]

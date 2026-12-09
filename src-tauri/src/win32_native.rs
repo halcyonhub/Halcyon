@@ -484,6 +484,120 @@ impl fmt::Display for RunAsError {
 }
 
 /* ===========================
+   WINDOWS TRAY HOOK & FOREGROUND ACTIVATION
+=========================== */
+
+/// Callback message id used by `tray-icon` 0.25.x on Windows (`WM_USER_TRAYICON`).
+pub(crate) const WM_USER_TRAYICON: u32 = 6002;
+
+/// Native Win32 command IDs for Halcyon's tray popup menu (`TrackPopupMenuEx` + `TPM_RETURNCMD`).
+pub(crate) const TRAY_CMD_OPEN: u32 = 1001;
+pub(crate) const TRAY_CMD_RUN_ALL: u32 = 1002;
+pub(crate) const TRAY_CMD_QUIT: u32 = 1003;
+
+/// High-level action derived from a Windows `WM_USER_TRAYICON` notification `lparam`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrayCallbackAction {
+    /// Left-click release, left double-click, or keyboard/shell select -> open/focus main window.
+    OpenWindow,
+    /// Right-click release or context-menu request -> show native popup menu at cursor.
+    ShowContextMenu,
+}
+
+/// Action selected from Halcyon's tray icon or tray context menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrayMenuAction {
+    Open,
+    RunAll,
+    Quit,
+}
+
+impl TrayMenuAction {
+    /// Map a Win32 `TrackPopupMenuEx(..., TPM_RETURNCMD)` return code to a tray action.
+    pub(crate) fn from_command_id(cmd: u32) -> Option<Self> {
+        match cmd {
+            TRAY_CMD_OPEN => Some(Self::Open),
+            TRAY_CMD_RUN_ALL => Some(Self::RunAll),
+            TRAY_CMD_QUIT => Some(Self::Quit),
+            _ => None,
+        }
+    }
+
+    /// Map a Tauri/muda menu item id string to a tray action.
+    pub(crate) fn from_menu_id(id: &str) -> Option<Self> {
+        match id {
+            "show" => Some(Self::Open),
+            "run_all" => Some(Self::RunAll),
+            "quit" => Some(Self::Quit),
+            _ => None,
+        }
+    }
+}
+
+/// Classify a Win32 `WM_USER_TRAYICON` `lparam` into an action.
+///
+/// Extracts `LOWORD(lparam)` so both legacy `NOTIFYICONDATAW` (version 0, where `lparam`
+/// is the mouse message directly) and `NOTIFYICON_VERSION_4` (where `LOWORD(lparam)` is
+/// the notification event and `HIWORD(lparam)` is the icon id) work identically.
+pub(crate) fn classify_tray_callback_lparam(lparam: isize) -> Option<TrayCallbackAction> {
+    const WM_CONTEXTMENU: u32 = 0x007B;
+    const WM_LBUTTONUP: u32 = 0x0202;
+    const WM_LBUTTONDBLCLK: u32 = 0x0203;
+    const WM_RBUTTONUP: u32 = 0x0205;
+    const NIN_SELECT: u32 = 0x0400;
+    const NIN_KEYSELECT: u32 = 0x0401;
+
+    match (lparam as u32) & 0xFFFF {
+        WM_LBUTTONUP | WM_LBUTTONDBLCLK | NIN_SELECT | NIN_KEYSELECT => {
+            Some(TrayCallbackAction::OpenWindow)
+        }
+        WM_RBUTTONUP | WM_CONTEXTMENU => Some(TrayCallbackAction::ShowContextMenu),
+        _ => None,
+    }
+}
+
+/// Harden `tray-icon`'s hidden Windows tray HWND so right-click context menus and
+/// left-click/double-click window wakes work reliably across Windows 10/11 taskbar,
+/// `^` overflow flyout, elevated (Admin) mode, and zero-window tray idle:
+///
+/// 1. Whitelists `WM_USER_TRAYICON` (6002) and `TaskbarCreated` via
+///    `ChangeWindowMessageFilterEx` so Medium-IL `explorer.exe` notifications are never
+///    dropped by UIPI when Halcyon runs elevated.
+/// 2. Subclasses `hwnd` to handle `WM_RBUTTONUP`/`WM_CONTEXTMENU` and
+///    `WM_LBUTTONUP`/`WM_LBUTTONDBLCLK`/`NIN_SELECT`/`NIN_KEYSELECT` directly using
+///    `GetCursorPos` + `TrackPopupMenuEx(..., TPM_RETURNCMD)`, bypassing `tray-icon`'s
+///    `Shell_NotifyIconGetRect` early-return (`None => return 0`) and `SetForegroundWindow`
+///    foreground-lock failures.
+pub(crate) fn install_tray_window_hook(
+    hwnd: isize,
+    on_action: Box<dyn Fn(TrayMenuAction) + Send + 'static>,
+) -> bool {
+    #[cfg(windows)]
+    {
+        sys::install_tray_window_hook(hwnd, on_action)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, on_action);
+        false
+    }
+}
+
+/// Reliably unminimize, show, and bring a Win32 window to the foreground, bypassing
+/// Windows's foreground lock when triggered from Explorer's tray click or a background thread.
+pub(crate) fn bring_hwnd_to_foreground(hwnd: isize) -> bool {
+    #[cfg(windows)]
+    {
+        sys::bring_hwnd_to_foreground(hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        false
+    }
+}
+
+/* ===========================
    PUBLIC ENTRY POINTS
 =========================== */
 
@@ -618,9 +732,10 @@ impl Drop for AwakeGuard {
 #[cfg(windows)]
 mod sys {
     use super::{
-        cleanup_match, is_excluded_exe_wide, to_wide_null, trim_wide_nul,
-        wide_eq_ignore_ascii_case, ProcRow, ProcessRef, RunAsError, TargetScratch,
-        TerminateReport,
+        classify_tray_callback_lparam, cleanup_match, is_excluded_exe_wide, to_wide_null,
+        trim_wide_nul, wide_eq_ignore_ascii_case, ProcRow, ProcessRef, RunAsError, TargetScratch,
+        TerminateReport, TrayCallbackAction, TrayMenuAction, TRAY_CMD_OPEN, TRAY_CMD_QUIT,
+        TRAY_CMD_RUN_ALL, WM_USER_TRAYICON,
     };
     use crate::game_tracker::win_proc;
     use std::cell::{Cell, RefCell};
@@ -655,6 +770,31 @@ mod sys {
     const SEE_MASK_NOCLOSEPROCESS: u32 = 0x0000_0040;
     const SEE_MASK_NOASYNC: u32 = 0x0000_0100;
     const SEE_MASK_FLAG_NO_UI: u32 = 0x0000_0400;
+    pub type Hmenu = *mut c_void;
+    type SubclassProc =
+        unsafe extern "system" fn(Hwnd, u32, usize, isize, usize, usize) -> isize;
+
+    const HALCYON_TRAY_SUBCLASS_ID: usize = 0x4841_4C43;
+    const MSGFLT_ALLOW: u32 = 1;
+    const WM_NULL: u32 = 0x0000;
+    const WM_CONTEXTMENU: u32 = 0x007B;
+    const WM_NCDESTROY: u32 = 0x0082;
+    const WM_COMMAND: u32 = 0x0111;
+    const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
+    const ASFW_ANY: u32 = 0xFFFF_FFFF;
+    const HWND_TOPMOST: Hwnd = (-1isize) as Hwnd;
+    const HWND_NOTOPMOST: Hwnd = (-2isize) as Hwnd;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+    const MF_STRING: u32 = 0x0000;
+    const MF_SEPARATOR: u32 = 0x0800;
+    const TPM_LEFTALIGN: u32 = 0x0000;
+    const TPM_RIGHTBUTTON: u32 = 0x0002;
+    const TPM_BOTTOMALIGN: u32 = 0x0020;
+    const TPM_RETURNCMD: u32 = 0x0100;
+
     pub const SW_HIDE: i32 = 0;
     pub const SW_SHOWNORMAL: i32 = 1;
 
@@ -913,6 +1053,70 @@ mod sys {
             flags: u32,
         ) -> u32;
         fn PostThreadMessageW(thread_id: u32, msg: u32, w_param: usize, l_param: isize) -> i32;
+        fn ChangeWindowMessageFilterEx(
+            hwnd: Hwnd,
+            message: u32,
+            action: u32,
+            change_filter_struct: *mut c_void,
+        ) -> i32;
+        fn RegisterWindowMessageW(lp_string: *const u16) -> u32;
+        fn GetCursorPos(lp_point: *mut Point) -> i32;
+        fn GetForegroundWindow() -> Hwnd;
+        fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+        fn BringWindowToTop(hwnd: Hwnd) -> i32;
+        fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+        fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
+        fn IsIconic(hwnd: Hwnd) -> i32;
+        fn ShowWindow(hwnd: Hwnd, n_cmd_show: i32) -> i32;
+        fn SetWindowPos(
+            hwnd: Hwnd,
+            hwnd_insert_after: Hwnd,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> i32;
+        fn PostMessageW(hwnd: Hwnd, msg: u32, w_param: usize, l_param: isize) -> i32;
+        fn CreatePopupMenu() -> Hmenu;
+        fn DestroyMenu(h_menu: Hmenu) -> i32;
+        fn AppendMenuW(
+            h_menu: Hmenu,
+            u_flags: u32,
+            u_id_new_item: usize,
+            lp_new_item: *const u16,
+        ) -> i32;
+        fn SetMenuDefaultItem(h_menu: Hmenu, u_item: u32, f_by_pos: u32) -> i32;
+        fn TrackPopupMenuEx(
+            h_menu: Hmenu,
+            u_flags: u32,
+            x: i32,
+            y: i32,
+            hwnd: Hwnd,
+            lptpm: *mut c_void,
+        ) -> i32;
+    }
+
+    #[link(name = "comctl32")]
+    unsafe extern "system" {
+        fn SetWindowSubclass(
+            hwnd: Hwnd,
+            pfn_subclass: Option<SubclassProc>,
+            u_id_subclass: usize,
+            dw_ref_data: usize,
+        ) -> i32;
+        fn GetWindowSubclass(
+            hwnd: Hwnd,
+            pfn_subclass: Option<SubclassProc>,
+            u_id_subclass: usize,
+            pdw_ref_data: *mut usize,
+        ) -> i32;
+        fn RemoveWindowSubclass(
+            hwnd: Hwnd,
+            pfn_subclass: Option<SubclassProc>,
+            u_id_subclass: usize,
+        ) -> i32;
+        fn DefSubclassProc(hwnd: Hwnd, u_msg: u32, w_param: usize, l_param: isize) -> isize;
     }
 
     #[link(name = "gdi32")]
@@ -1867,6 +2071,265 @@ mod sys {
             Ok(Some(xml))
         }
     }
+
+    /* ---------- 6. Tray window hook & foreground activation ---------- */
+
+    /// `CreatePopupMenu()`, destroyed with `DestroyMenu` on drop.
+    pub(crate) struct OwnedMenu(Hmenu);
+
+    impl OwnedMenu {
+        pub(crate) fn create_tray_popup() -> Option<Self> {
+            let hmenu = unsafe { CreatePopupMenu() };
+            if hmenu.is_null() {
+                return None;
+            }
+            let menu = Self(hmenu);
+            let open_label = to_wide_null("Open Halcyon");
+            let run_all_label = to_wide_null("Run all dailies");
+            let quit_label = to_wide_null("Quit Halcyon");
+            unsafe {
+                AppendMenuW(menu.0, MF_STRING, TRAY_CMD_OPEN as usize, open_label.as_ptr());
+                SetMenuDefaultItem(menu.0, TRAY_CMD_OPEN, 0);
+                AppendMenuW(
+                    menu.0,
+                    MF_STRING,
+                    TRAY_CMD_RUN_ALL as usize,
+                    run_all_label.as_ptr(),
+                );
+                AppendMenuW(menu.0, MF_SEPARATOR, 0, null());
+                AppendMenuW(menu.0, MF_STRING, TRAY_CMD_QUIT as usize, quit_label.as_ptr());
+            }
+            Some(menu)
+        }
+
+        #[cfg(test)]
+        pub(crate) fn as_raw(&self) -> Hmenu {
+            self.0
+        }
+    }
+
+    impl Drop for OwnedMenu {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    DestroyMenu(self.0);
+                }
+            }
+        }
+    }
+
+    /// RAII guard for `AttachThreadInput(from, to, TRUE)` -> detaches on drop.
+    struct AttachedThreadInput {
+        from: u32,
+        to: u32,
+        active: bool,
+    }
+
+    impl AttachedThreadInput {
+        fn attach(from: u32, to: u32) -> Self {
+            let active = if from != 0 && to != 0 && from != to {
+                unsafe { AttachThreadInput(from, to, 1) != 0 }
+            } else {
+                false
+            };
+            Self { from, to, active }
+        }
+    }
+
+    impl Drop for AttachedThreadInput {
+        fn drop(&mut self) {
+            if self.active {
+                unsafe {
+                    AttachThreadInput(self.from, self.to, 0);
+                }
+            }
+        }
+    }
+
+    struct MenuOpenGuard<'a>(&'a Cell<bool>);
+
+    impl Drop for MenuOpenGuard<'_> {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
+    }
+
+    struct TrayHookState {
+        on_action: Box<dyn Fn(TrayMenuAction) + Send + 'static>,
+        menu_open: Cell<bool>,
+    }
+
+    fn force_foreground_hwnd(hwnd: Hwnd) -> bool {
+        if hwnd.is_null() {
+            return false;
+        }
+        unsafe {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            if SetForegroundWindow(hwnd) != 0 {
+                return true;
+            }
+            let fg = GetForegroundWindow();
+            let cur_tid = GetCurrentThreadId();
+            let fg_tid = if fg.is_null() {
+                0
+            } else {
+                GetWindowThreadProcessId(fg, null_mut())
+            };
+            let _attached = AttachedThreadInput::attach(cur_tid, fg_tid);
+            let _ = BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd) != 0
+        }
+    }
+
+    pub fn bring_hwnd_to_foreground(raw_hwnd: isize) -> bool {
+        if raw_hwnd == 0 {
+            return false;
+        }
+        let hwnd = raw_hwnd as Hwnd;
+        unsafe {
+            let cmd = if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW };
+            let _ = ShowWindow(hwnd, cmd);
+            let _ = BringWindowToTop(hwnd);
+            if force_foreground_hwnd(hwnd) {
+                return true;
+            }
+            // Last-resort Z-order nudge if an elevated/locked window held foreground focus:
+            // lift to topmost and immediately drop back to normal so Halcyon surfaces cleanly.
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+            let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+            let _ = SetForegroundWindow(hwnd);
+            GetForegroundWindow() == hwnd
+        }
+    }
+
+    fn show_native_tray_menu(hwnd: Hwnd) -> Option<TrayMenuAction> {
+        let menu = OwnedMenu::create_tray_popup()?;
+        let mut pt = Point { x: 0, y: 0 };
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+        }
+        let _ = force_foreground_hwnd(hwnd);
+        let selected = unsafe {
+            TrackPopupMenuEx(
+                menu.0,
+                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                pt.x,
+                pt.y,
+                hwnd,
+                null_mut(),
+            )
+        };
+        // Microsoft KB135788: post a benign WM_NULL after TrackPopupMenuEx so the taskbar
+        // finalizes the task switch and subsequent right-clicks open immediately.
+        unsafe {
+            let _ = PostMessageW(hwnd, WM_NULL, 0, 0);
+        }
+        drop(menu);
+        (selected > 0)
+            .then_some(selected as u32)
+            .and_then(TrayMenuAction::from_command_id)
+    }
+
+    unsafe extern "system" fn halcyon_tray_subclass_proc(
+        hwnd: Hwnd,
+        msg: u32,
+        w_param: usize,
+        l_param: isize,
+        u_id_subclass: usize,
+        dw_ref_data: usize,
+    ) -> isize {
+        if msg == WM_NCDESTROY {
+            unsafe {
+                RemoveWindowSubclass(hwnd, Some(halcyon_tray_subclass_proc), u_id_subclass);
+                if dw_ref_data != 0 {
+                    drop(Box::from_raw(dw_ref_data as *mut TrayHookState));
+                }
+                return DefSubclassProc(hwnd, msg, w_param, l_param);
+            }
+        }
+
+        if msg == WM_USER_TRAYICON && dw_ref_data != 0 {
+            let state = unsafe { &*(dw_ref_data as *const TrayHookState) };
+            match classify_tray_callback_lparam(l_param) {
+                Some(TrayCallbackAction::OpenWindow) => {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        (state.on_action)(TrayMenuAction::Open);
+                    }));
+                    return 0;
+                }
+                Some(TrayCallbackAction::ShowContextMenu) => {
+                    if state.menu_open.get() {
+                        return 0;
+                    }
+                    state.menu_open.set(true);
+                    let guard = MenuOpenGuard(&state.menu_open);
+                    let action = show_native_tray_menu(hwnd);
+                    drop(guard);
+                    if let Some(action) = action {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            (state.on_action)(action);
+                        }));
+                    }
+                    return 0;
+                }
+                None => {}
+            }
+        }
+
+        unsafe { DefSubclassProc(hwnd, msg, w_param, l_param) }
+    }
+
+    pub fn install_tray_window_hook(
+        raw_hwnd: isize,
+        on_action: Box<dyn Fn(TrayMenuAction) + Send + 'static>,
+    ) -> bool {
+        if raw_hwnd == 0 {
+            return false;
+        }
+        let hwnd = raw_hwnd as Hwnd;
+
+        unsafe {
+            // Allow tray notifications and Explorer restart messages through UIPI so
+            // elevated (Admin) Halcyon receives clicks from Medium-IL explorer.exe.
+            let _ = ChangeWindowMessageFilterEx(hwnd, WM_USER_TRAYICON, MSGFLT_ALLOW, null_mut());
+            let _ = ChangeWindowMessageFilterEx(hwnd, WM_CONTEXTMENU, MSGFLT_ALLOW, null_mut());
+            let _ = ChangeWindowMessageFilterEx(hwnd, WM_COMMAND, MSGFLT_ALLOW, null_mut());
+            let taskbar_created = RegisterWindowMessageW(to_wide_null("TaskbarCreated").as_ptr());
+            if taskbar_created != 0 {
+                let _ =
+                    ChangeWindowMessageFilterEx(hwnd, taskbar_created, MSGFLT_ALLOW, null_mut());
+            }
+
+            // Reclaim any prior state if re-installed on the same HWND.
+            let mut prev_ref_data: usize = 0;
+            let had_prev = GetWindowSubclass(
+                hwnd,
+                Some(halcyon_tray_subclass_proc),
+                HALCYON_TRAY_SUBCLASS_ID,
+                &mut prev_ref_data,
+            ) != 0;
+
+            let state_ptr = Box::into_raw(Box::new(TrayHookState {
+                on_action,
+                menu_open: Cell::new(false),
+            }));
+            let installed = SetWindowSubclass(
+                hwnd,
+                Some(halcyon_tray_subclass_proc),
+                HALCYON_TRAY_SUBCLASS_ID,
+                state_ptr as usize,
+            ) != 0;
+            if !installed {
+                drop(Box::from_raw(state_ptr));
+                return false;
+            }
+            if had_prev && prev_ref_data != 0 {
+                drop(Box::from_raw(prev_ref_data as *mut TrayHookState));
+            }
+            true
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2688,5 +3151,163 @@ mod tests {
         })
         .join()
         .expect("awake guard test thread joined");
+    }
+
+    #[test]
+    fn tray_callback_lparam_classification_handles_legacy_and_v4_notifications() {
+        // Legacy NOTIFYICONDATAW (uVersion == 0): raw WM_* messages in lparam
+        assert_eq!(
+            classify_tray_callback_lparam(0x0202), // WM_LBUTTONUP
+            Some(TrayCallbackAction::OpenWindow)
+        );
+        assert_eq!(
+            classify_tray_callback_lparam(0x0203), // WM_LBUTTONDBLCLK
+            Some(TrayCallbackAction::OpenWindow)
+        );
+        assert_eq!(
+            classify_tray_callback_lparam(0x0400), // NIN_SELECT
+            Some(TrayCallbackAction::OpenWindow)
+        );
+        assert_eq!(
+            classify_tray_callback_lparam(0x0401), // NIN_KEYSELECT
+            Some(TrayCallbackAction::OpenWindow)
+        );
+        assert_eq!(
+            classify_tray_callback_lparam(0x0205), // WM_RBUTTONUP
+            Some(TrayCallbackAction::ShowContextMenu)
+        );
+        assert_eq!(
+            classify_tray_callback_lparam(0x007B), // WM_CONTEXTMENU
+            Some(TrayCallbackAction::ShowContextMenu)
+        );
+
+        // NOTIFYICON_VERSION_4: HIWORD holds icon id, LOWORD holds event id
+        let v4_right_up = ((42usize << 16) | 0x0205) as isize;
+        let v4_context = ((7usize << 16) | 0x007B) as isize;
+        let v4_left_up = ((99usize << 16) | 0x0202) as isize;
+        assert_eq!(
+            classify_tray_callback_lparam(v4_right_up),
+            Some(TrayCallbackAction::ShowContextMenu)
+        );
+        assert_eq!(
+            classify_tray_callback_lparam(v4_context),
+            Some(TrayCallbackAction::ShowContextMenu)
+        );
+        assert_eq!(
+            classify_tray_callback_lparam(v4_left_up),
+            Some(TrayCallbackAction::OpenWindow)
+        );
+
+        // Non-activating mouse messages pass through untouched
+        for ignored in [0x0000isize, 0x0200, 0x0201, 0x0204, 0x0207, 0x0208] {
+            assert_eq!(
+                classify_tray_callback_lparam(ignored),
+                None,
+                "expected lparam 0x{ignored:X} to be ignored"
+            );
+        }
+    }
+
+    #[test]
+    fn tray_menu_action_maps_win32_commands_and_tauri_menu_ids() {
+        assert_eq!(TrayMenuAction::from_command_id(TRAY_CMD_OPEN), Some(TrayMenuAction::Open));
+        assert_eq!(
+            TrayMenuAction::from_command_id(TRAY_CMD_RUN_ALL),
+            Some(TrayMenuAction::RunAll)
+        );
+        assert_eq!(TrayMenuAction::from_command_id(TRAY_CMD_QUIT), Some(TrayMenuAction::Quit));
+        assert_eq!(TrayMenuAction::from_command_id(0), None);
+        assert_eq!(TrayMenuAction::from_command_id(9999), None);
+
+        assert_eq!(TrayMenuAction::from_menu_id("show"), Some(TrayMenuAction::Open));
+        assert_eq!(TrayMenuAction::from_menu_id("run_all"), Some(TrayMenuAction::RunAll));
+        assert_eq!(TrayMenuAction::from_menu_id("quit"), Some(TrayMenuAction::Quit));
+        assert_eq!(TrayMenuAction::from_menu_id("unknown"), None);
+        assert_eq!(TrayMenuAction::from_menu_id(""), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_tray_popup_menu_contains_expected_items_and_default_action() {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetMenuItemCount(h_menu: sys::Hmenu) -> i32;
+            fn GetMenuItemID(h_menu: sys::Hmenu, n_pos: i32) -> u32;
+            fn GetMenuDefaultItem(h_menu: sys::Hmenu, f_by_pos: u32, gmdi_flags: u32) -> u32;
+        }
+
+        let menu = sys::OwnedMenu::create_tray_popup().expect("CreatePopupMenu succeeded");
+        let raw = menu.as_raw();
+        // Open Halcyon, Run all dailies, separator, Quit Halcyon
+        assert_eq!(unsafe { GetMenuItemCount(raw) }, 4);
+        assert_eq!(unsafe { GetMenuItemID(raw, 0) }, TRAY_CMD_OPEN);
+        assert_eq!(unsafe { GetMenuItemID(raw, 1) }, TRAY_CMD_RUN_ALL);
+        assert_eq!(unsafe { GetMenuItemID(raw, 2) }, 0); // separator
+        assert_eq!(unsafe { GetMenuItemID(raw, 3) }, TRAY_CMD_QUIT);
+        assert_eq!(unsafe { GetMenuDefaultItem(raw, 0, 0) }, TRAY_CMD_OPEN);
+        drop(menu);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_tray_hook_dispatches_open_events_and_cleans_up_on_ncdestroy() {
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc,
+        };
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn SendMessageW(hwnd: *mut std::ffi::c_void, msg: u32, w: usize, l: isize) -> isize;
+        }
+
+        struct DropFlag(Arc<AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        // Rejects null handles cleanly.
+        assert!(!install_tray_window_hook(0, Box::new(|_| {})));
+        assert!(!bring_hwnd_to_foreground(0));
+
+        let hwnd = probe_window::create(false);
+        let open_count = Arc::new(AtomicUsize::new(0));
+        let dropped = Arc::new(AtomicBool::new(false));
+
+        let open_count_cb = Arc::clone(&open_count);
+        let drop_flag = DropFlag(Arc::clone(&dropped));
+        assert!(install_tray_window_hook(
+            hwnd as isize,
+            Box::new(move |action| {
+                let _keep = &drop_flag;
+                if action == TrayMenuAction::Open {
+                    open_count_cb.fetch_add(1, Ordering::SeqCst);
+                }
+            }),
+        ));
+
+        unsafe {
+            // Left-click release, double-click, and keyboard select all trigger OpenWindow
+            SendMessageW(hwnd, WM_USER_TRAYICON, 0, 0x0202); // WM_LBUTTONUP
+            SendMessageW(hwnd, WM_USER_TRAYICON, 0, 0x0203); // WM_LBUTTONDBLCLK
+            SendMessageW(hwnd, WM_USER_TRAYICON, 0, 0x0400); // NIN_SELECT
+            SendMessageW(hwnd, WM_USER_TRAYICON, 0, 0x0401); // NIN_KEYSELECT
+            // Hover / button-down must NOT trigger OpenWindow
+            SendMessageW(hwnd, WM_USER_TRAYICON, 0, 0x0200); // WM_MOUSEMOVE
+            SendMessageW(hwnd, WM_USER_TRAYICON, 0, 0x0201); // WM_LBUTTONDOWN
+        }
+        assert_eq!(open_count.load(Ordering::SeqCst), 4);
+        assert!(!dropped.load(Ordering::SeqCst));
+
+        // Destroying the window triggers WM_NCDESTROY, removing the subclass and dropping state.
+        unsafe {
+            probe_window::DestroyWindow(hwnd);
+        }
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "TrayHookState must be freed on WM_NCDESTROY"
+        );
     }
 }
