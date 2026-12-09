@@ -13,20 +13,97 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const AUTOSTART_TASK_NAME: &str = "HalcyonAutostart";
 
-pub(crate) fn bettergi_user_dir() -> PathBuf {
-    if let Some(custom_exe) = crate::setup_manager::load_paths_config_sync()
+/// Return the parent directory of `bot_exe` followed by up to `max_ancestors`
+/// ancestor directories (e.g. `max_ancestors = 2` yields parent, grandparent,
+/// great-grandparent).
+fn bot_exe_candidate_dirs(bot_exe: &str, max_ancestors: usize) -> Vec<PathBuf> {
+    let trimmed = bot_exe.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut dirs = Vec::new();
+    let mut cur = Path::new(trimmed).parent();
+    for _ in 0..=max_ancestors {
+        let Some(d) = cur else {
+            break;
+        };
+        if d.as_os_str().is_empty() {
+            break;
+        }
+        dirs.push(d.to_path_buf());
+        cur = d.parent();
+    }
+    dirs
+}
+
+fn custom_bot_exe_for(game_id: &str) -> Option<String> {
+    crate::setup_manager::load_paths_config_sync()
         .games
-        .get("GenshinImpact")
+        .get(game_id)
         .map(|g| g.bot_exe.trim().to_string())
         .filter(|s| !s.is_empty())
-    {
-        let custom_path = PathBuf::from(&custom_exe);
-        if let Some(parent) = custom_path.parent() {
-            let user_dir = parent.join("User");
-            if user_dir.exists() || custom_path.exists() {
-                return user_dir;
+}
+
+fn is_wrapper_script(path: &str) -> bool {
+    Path::new(path.trim())
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+        .unwrap_or(false)
+}
+
+fn is_bettergi_root_dir(dir: &Path) -> bool {
+    dir.is_dir()
+        && (dir.join("User").join("config.json").is_file()
+            || dir.join("BetterGI.exe").is_file())
+}
+
+pub(crate) fn resolve_bettergi_root_from(
+    custom_bot_exe: Option<&str>,
+    bots_dir: &Path,
+) -> Option<PathBuf> {
+    if let Some(exe) = custom_bot_exe.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidates = bot_exe_candidate_dirs(exe, 2);
+        if let Some(dir) = candidates
+            .iter()
+            .find(|d| d.join("User").join("config.json").is_file())
+        {
+            return Some(dir.clone());
+        }
+        if let Some(dir) = candidates.iter().find(|d| is_bettergi_root_dir(d)) {
+            return Some(dir.clone());
+        }
+        let custom_path = Path::new(exe);
+        if custom_path.is_file() && !is_wrapper_script(exe) {
+            if let Some(parent) = custom_path.parent() {
+                return Some(parent.to_path_buf());
             }
         }
+    }
+
+    let nested = bots_dir.join("BetterGI").join("BetterGI");
+    let flat = bots_dir.join("BetterGI");
+    for cand in [&nested, &flat] {
+        if cand.join("User").join("config.json").is_file() {
+            return Some(cand.clone());
+        }
+    }
+    for cand in [nested, flat] {
+        if is_bettergi_root_dir(&cand) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_bettergi_root_dir() -> Option<PathBuf> {
+    let custom_exe = custom_bot_exe_for("GenshinImpact");
+    resolve_bettergi_root_from(custom_exe.as_deref(), &crate::setup_manager::bots_dir())
+}
+
+pub(crate) fn bettergi_user_dir() -> PathBuf {
+    if let Some(root) = resolve_bettergi_root_dir() {
+        return root.join("User");
     }
     crate::setup_manager::bots_dir()
         .join("BetterGI")
@@ -65,20 +142,53 @@ pub(crate) fn bettergi_active_one_dragon_profile_path() -> Option<PathBuf> {
     }
 }
 
-pub(crate) fn march7th_config_path() -> PathBuf {
-    if let Some(custom_exe) = crate::setup_manager::load_paths_config_sync()
-        .games
-        .get("StarRail")
-        .map(|g| g.bot_exe.trim().to_string())
-        .filter(|s| !s.is_empty())
-    {
-        let custom_path = PathBuf::from(&custom_exe);
-        if let Some(parent) = custom_path.parent() {
-            let cfg = parent.join("config.yaml");
-            if cfg.exists() {
-                return cfg;
-            }
+fn is_march7th_root_dir(dir: &Path) -> bool {
+    dir.is_dir()
+        && (dir.join("config.yaml").is_file()
+            || dir.join("March7th Assistant.exe").is_file()
+            || dir.join("m7a.exe").is_file()
+            || dir.join("March7th Launcher.exe").is_file())
+}
+
+pub(crate) fn resolve_march7th_root_from(
+    custom_bot_exe: Option<&str>,
+    bots_dir: &Path,
+) -> Option<PathBuf> {
+    if let Some(exe) = custom_bot_exe.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidates = bot_exe_candidate_dirs(exe, 2);
+        if let Some(dir) = candidates.iter().find(|d| d.join("config.yaml").is_file()) {
+            return Some(dir.clone());
         }
+        if let Some(dir) = candidates.iter().find(|d| is_march7th_root_dir(d)) {
+            return Some(dir.clone());
+        }
+    }
+
+    let full = bots_dir
+        .join("March7thAssistant")
+        .join("March7thAssistant_full");
+    let flat = bots_dir.join("March7thAssistant");
+    for cand in [&full, &flat] {
+        if cand.join("config.yaml").is_file() {
+            return Some(cand.clone());
+        }
+    }
+    for cand in [full, flat] {
+        if is_march7th_root_dir(&cand) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_march7th_root_dir() -> Option<PathBuf> {
+    let custom_exe = custom_bot_exe_for("StarRail");
+    resolve_march7th_root_from(custom_exe.as_deref(), &crate::setup_manager::bots_dir())
+}
+
+pub(crate) fn march7th_config_path() -> PathBuf {
+    if let Some(root) = resolve_march7th_root_dir() {
+        return root.join("config.yaml");
     }
     crate::setup_manager::bots_dir()
         .join("March7thAssistant")
@@ -95,26 +205,114 @@ fn hidden_cmd(program: &str) -> Command {
     cmd
 }
 
-pub(crate) fn resolve_onedragon_config_dir() -> PathBuf {
-    let env_root = crate::setup_manager::bots_dir().join("OneDragon-Env");
-    if let Ok(entries) = fs::read_dir(&env_root) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with("ZenlessZoneZero-OneDragon") {
-                    let cfg = p.join("config").join("01");
-                    if cfg.exists() {
-                        return cfg;
-                    }
-                }
-            }
+fn is_onedragon_exe_root(dir: &Path) -> bool {
+    dir.is_dir()
+        && (dir.join("OneDragon-RuntimeLauncher.exe").is_file()
+            || dir.join("OneDragon-Launcher.exe").is_file())
+}
+
+fn is_onedragon_root_dir(dir: &Path) -> bool {
+    dir.is_dir()
+        && (dir.join("config").join("01").is_dir()
+            || is_onedragon_exe_root(dir)
+            || dir.join("config").is_dir())
+}
+
+pub(crate) fn resolve_onedragon_root_from(
+    custom_bot_exe: Option<&str>,
+    bots_dir: &Path,
+) -> Option<PathBuf> {
+    // 1. Check custom bot_exe parent and up to 2 ancestor directories.
+    if let Some(exe) = custom_bot_exe.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidates = bot_exe_candidate_dirs(exe, 2);
+        if let Some(dir) = candidates
+            .iter()
+            .find(|d| d.join("config").join("01").is_dir())
+        {
+            return Some(dir.clone());
+        }
+        if let Some(dir) = candidates.iter().find(|d| is_onedragon_exe_root(d)) {
+            return Some(dir.clone());
+        }
+        if let Some(dir) = candidates
+            .iter()
+            .find(|d| d.as_path() != bots_dir && d.join("config").is_dir())
+        {
+            return Some(dir.clone());
         }
     }
-    env_root
+
+    // 2. Check <bots_dir>\OneDragon-Env\ZenlessZoneZero-OneDragon* (and any OneDragon root inside),
+    //    <bots_dir>\OneDragon, and <bots_dir>\OneDragon-Env.
+    let env_root = bots_dir.join("OneDragon-Env");
+    let mut env_subdirs: Vec<PathBuf> = fs::read_dir(&env_root)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    env_subdirs.sort();
+
+    // Pass 2a: existing config\01 directory
+    for p in &env_subdirs {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if (name.starts_with("ZenlessZoneZero-OneDragon") || is_onedragon_exe_root(p))
+            && p.join("config").join("01").is_dir()
+        {
+            return Some(p.clone());
+        }
+    }
+    for direct in [bots_dir.join("OneDragon"), env_root.clone()] {
+        if direct.join("config").join("01").is_dir() {
+            return Some(direct);
+        }
+    }
+
+    // Pass 2b: fresh OneDragon install root (even if config\01 hasn't been created yet)
+    for p in &env_subdirs {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.starts_with("ZenlessZoneZero-OneDragon") && is_onedragon_root_dir(p) {
+            return Some(p.clone());
+        }
+    }
+    for p in &env_subdirs {
+        if is_onedragon_exe_root(p) {
+            return Some(p.clone());
+        }
+    }
+    for direct in [bots_dir.join("OneDragon"), env_root] {
+        if is_onedragon_root_dir(&direct) {
+            return Some(direct);
+        }
+    }
+
+    None
+}
+
+pub(crate) fn resolve_onedragon_root_dir() -> Option<PathBuf> {
+    let custom_exe = custom_bot_exe_for("ZenlessZoneZero");
+    resolve_onedragon_root_from(custom_exe.as_deref(), &crate::setup_manager::bots_dir())
+}
+
+pub(crate) fn resolve_onedragon_config_dir_from(
+    custom_bot_exe: Option<&str>,
+    bots_dir: &Path,
+) -> PathBuf {
+    if let Some(root) = resolve_onedragon_root_from(custom_bot_exe, bots_dir) {
+        return root.join("config").join("01");
+    }
+    bots_dir
+        .join("OneDragon-Env")
         .join("ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment")
         .join("config")
         .join("01")
+}
+
+pub(crate) fn resolve_onedragon_config_dir() -> PathBuf {
+    let custom_exe = custom_bot_exe_for("ZenlessZoneZero");
+    resolve_onedragon_config_dir_from(custom_exe.as_deref(), &crate::setup_manager::bots_dir())
 }
 
 /* ===========================
@@ -511,9 +709,35 @@ fn read_bettergi_from_user_dir(user_dir: &Path) -> Result<Value, String> {
     }))
 }
 
-fn read_bettergi_sync() -> Result<Value, String> {
-    let user_dir = bettergi_user_dir();
+fn read_bettergi_from(
+    custom_bot_exe: Option<&str>,
+    bots_dir: &Path,
+    detected_game_exe: Option<&str>,
+) -> Result<Value, String> {
+    let Some(root) = resolve_bettergi_root_from(custom_bot_exe, bots_dir) else {
+        let fallback_cfg = bots_dir
+            .join("BetterGI")
+            .join("BetterGI")
+            .join("User")
+            .join("config.json");
+        return Ok(json!({
+            "exists": false,
+            "path": fallback_cfg.to_string_lossy(),
+            "settings": null
+        }));
+    };
+    let user_dir = root.join("User");
+    if !user_dir.join("config.json").is_file() {
+        let _ = ensure_bettergi_runtime_config_at(&root, detected_game_exe);
+    }
     read_bettergi_from_user_dir(&user_dir)
+}
+
+fn read_bettergi_sync() -> Result<Value, String> {
+    let custom_exe = custom_bot_exe_for("GenshinImpact");
+    let bots = crate::setup_manager::bots_dir();
+    let detected_exe = crate::setup_manager::resolve_existing_game_exe_sync("GenshinImpact");
+    read_bettergi_from(custom_exe.as_deref(), &bots, detected_exe.as_deref())
 }
 
 fn save_bettergi_to_user_dir(user_dir: &Path, settings_val: Value) -> Result<(), String> {
@@ -608,7 +832,24 @@ fn save_bettergi_to_user_dir(user_dir: &Path, settings_val: Value) -> Result<(),
 }
 
 fn save_bettergi_sync(settings_val: Value) -> Result<(), String> {
-    let user_dir = bettergi_user_dir();
+    let custom_exe = custom_bot_exe_for("GenshinImpact");
+    let bots = crate::setup_manager::bots_dir();
+    let Some(root) = resolve_bettergi_root_from(custom_exe.as_deref(), &bots) else {
+        let fallback_cfg = bots
+            .join("BetterGI")
+            .join("BetterGI")
+            .join("User")
+            .join("config.json");
+        return Err(format!(
+            "BetterGI config not found: {}",
+            fallback_cfg.display()
+        ));
+    };
+    let user_dir = root.join("User");
+    if !user_dir.join("config.json").is_file() {
+        let detected_exe = crate::setup_manager::resolve_existing_game_exe_sync("GenshinImpact");
+        ensure_bettergi_runtime_config_at(&root, detected_exe.as_deref())?;
+    }
     save_bettergi_to_user_dir(&user_dir, settings_val)
 }
 
@@ -905,16 +1146,27 @@ pub(crate) fn yaml_set_nested_map_val(content: &str, parent: &str, child_key: &s
     out
 }
 
-fn read_march7th_sync() -> Result<Value, String> {
-    let path_buf = march7th_config_path();
-    let path = path_buf.as_path();
-    let path_str = path_buf.to_string_lossy().to_string();
-    if !path.exists() {
+fn read_march7th_from(
+    custom_bot_exe: Option<&str>,
+    bots_dir: &Path,
+    detected_game_exe: Option<&str>,
+) -> Result<Value, String> {
+    let Some(root) = resolve_march7th_root_from(custom_bot_exe, bots_dir) else {
+        let fallback_cfg = bots_dir
+            .join("March7thAssistant")
+            .join("March7thAssistant_full")
+            .join("config.yaml");
         return Ok(json!({
             "exists": false,
-            "path": path_str,
+            "path": fallback_cfg.to_string_lossy(),
             "settings": null
         }));
+    };
+    let path_buf = root.join("config.yaml");
+    let path = path_buf.as_path();
+    let path_str = path_buf.to_string_lossy().to_string();
+    if !path.is_file() {
+        let _ = ensure_march7th_runtime_config_at(path, detected_game_exe);
     }
     let raw = fs::read_to_string(path)
         .map_err(|e| format!("Failed to read March7thAssistant config.yaml: {e}"))?;
@@ -965,11 +1217,35 @@ fn read_march7th_sync() -> Result<Value, String> {
     }))
 }
 
-fn save_march7th_sync(settings_val: Value) -> Result<(), String> {
+fn read_march7th_sync() -> Result<Value, String> {
+    let custom_exe = custom_bot_exe_for("StarRail");
+    let bots = crate::setup_manager::bots_dir();
+    let detected_exe = crate::setup_manager::resolve_existing_game_exe_sync("StarRail");
+    read_march7th_from(custom_exe.as_deref(), &bots, detected_exe.as_deref())
+}
+
+fn save_march7th_to(
+    custom_bot_exe: Option<&str>,
+    bots_dir: &Path,
+    settings_val: Value,
+) -> Result<(), String> {
     let s: March7thSettings = serde_json::from_value(settings_val)
         .map_err(|e| format!("Invalid March7thAssistant settings payload: {e}"))?;
-    let path_buf = march7th_config_path();
+    let Some(root) = resolve_march7th_root_from(custom_bot_exe, bots_dir) else {
+        let fallback_cfg = bots_dir
+            .join("March7thAssistant")
+            .join("March7thAssistant_full")
+            .join("config.yaml");
+        return Err(format!(
+            "March7thAssistant config not found: {}",
+            fallback_cfg.display()
+        ));
+    };
+    let path_buf = root.join("config.yaml");
     let path = path_buf.as_path();
+    if !path.is_file() {
+        ensure_march7th_runtime_config_at(path, None)?;
+    }
     let raw = fs::read_to_string(path)
         .map_err(|e| format!("Failed to read March7thAssistant config.yaml: {e}"))?;
 
@@ -1019,6 +1295,12 @@ fn save_march7th_sync(settings_val: Value) -> Result<(), String> {
     crate::http_client::atomic_write(path, updated.as_bytes())
         .map_err(|e| format!("Failed to write March7thAssistant config.yaml: {e}"))?;
     Ok(())
+}
+
+fn save_march7th_sync(settings_val: Value) -> Result<(), String> {
+    let custom_exe = custom_bot_exe_for("StarRail");
+    let bots = crate::setup_manager::bots_dir();
+    save_march7th_to(custom_exe.as_deref(), &bots, settings_val)
 }
 
 /* ===========================
@@ -1334,14 +1616,22 @@ pub(crate) fn render_onedragon_group_apps(apps: &[OneDragonAppToggle], nl: &str)
     out
 }
 
-fn read_onedragon_sync() -> Result<Value, String> {
-    let cfg_dir = resolve_onedragon_config_dir();
-    if !cfg_dir.exists() {
+fn read_onedragon_from(
+    custom_bot_exe: Option<&str>,
+    bots_dir: &Path,
+    detected_game_exe: Option<&str>,
+) -> Result<Value, String> {
+    let Some(root) = resolve_onedragon_root_from(custom_bot_exe, bots_dir) else {
+        let fallback_cfg = resolve_onedragon_config_dir_from(custom_bot_exe, bots_dir);
         return Ok(json!({
             "exists": false,
-            "path": cfg_dir.to_string_lossy(),
+            "path": fallback_cfg.to_string_lossy(),
             "settings": null
         }));
+    };
+    let cfg_dir = root.join("config").join("01");
+    if !cfg_dir.join("game.yml").is_file() {
+        let _ = ensure_onedragon_runtime_config_at(&cfg_dir, detected_game_exe);
     }
 
     let game_yml = fs::read_to_string(cfg_dir.join("game.yml")).unwrap_or_default();
@@ -1375,13 +1665,30 @@ fn read_onedragon_sync() -> Result<Value, String> {
     }))
 }
 
-fn save_onedragon_sync(settings_val: Value) -> Result<(), String> {
+fn read_onedragon_sync() -> Result<Value, String> {
+    let custom_exe = custom_bot_exe_for("ZenlessZoneZero");
+    let bots = crate::setup_manager::bots_dir();
+    let detected_exe = crate::setup_manager::resolve_existing_game_exe_sync("ZenlessZoneZero");
+    read_onedragon_from(custom_exe.as_deref(), &bots, detected_exe.as_deref())
+}
+
+fn save_onedragon_to(
+    custom_bot_exe: Option<&str>,
+    bots_dir: &Path,
+    settings_val: Value,
+) -> Result<(), String> {
     let s: OneDragonSettings = serde_json::from_value(settings_val)
         .map_err(|e| format!("Invalid OneDragon settings payload: {e}"))?;
-    let cfg_dir = resolve_onedragon_config_dir();
-    if !cfg_dir.exists() {
-        return Err(format!("OneDragon config folder not found: {}", cfg_dir.display()));
-    }
+    let Some(root) = resolve_onedragon_root_from(custom_bot_exe, bots_dir) else {
+        let fallback_cfg = resolve_onedragon_config_dir_from(custom_bot_exe, bots_dir);
+        return Err(format!(
+            "OneDragon config folder not found: {}",
+            fallback_cfg.display()
+        ));
+    };
+    let cfg_dir = root.join("config").join("01");
+    fs::create_dir_all(&cfg_dir)
+        .map_err(|e| format!("Failed to create OneDragon config folder: {e}"))?;
 
     // 1. game.yml
     let game_path_file = cfg_dir.join("game.yml");
@@ -1436,6 +1743,12 @@ fn save_onedragon_sync(settings_val: Value) -> Result<(), String> {
     Ok(())
 }
 
+fn save_onedragon_sync(settings_val: Value) -> Result<(), String> {
+    let custom_exe = custom_bot_exe_for("ZenlessZoneZero");
+    let bots = crate::setup_manager::bots_dir();
+    save_onedragon_to(custom_exe.as_deref(), &bots, settings_val)
+}
+
 /* ===========================
    MAAEND (ARKNIGHTS: ENDFIELD)
 =========================== */
@@ -1484,41 +1797,89 @@ pub(crate) fn resolve_maaend_config_path() -> PathBuf {
     crate::api_common::halcyon_data_dir().join("maaend_config.json")
 }
 
-fn read_maaend_sync() -> Result<Value, String> {
-    let path = resolve_maaend_config_path();
-    let settings = if path.exists() {
-        fs::read_to_string(&path)
+fn is_maaend_root_dir(dir: &Path) -> bool {
+    dir.is_dir()
+        && (dir.join("MaaEnd.exe").is_file()
+            || dir.join("MFAAvalonia.exe").is_file()
+            || dir.join("MaaPiCli.exe").is_file()
+            || dir.join("config").join("mxu-MaaEnd.json").is_file()
+            || dir.join("config").join("config.json").is_file())
+}
+
+pub(crate) fn resolve_maaend_root_from(
+    custom_bot_exe: Option<&str>,
+    bots_dir: &Path,
+) -> Option<PathBuf> {
+    if let Some(exe) = custom_bot_exe.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidates = bot_exe_candidate_dirs(exe, 2);
+        if let Some(dir) = candidates.iter().find(|d| is_maaend_root_dir(d)) {
+            return Some(dir.clone());
+        }
+        if is_wrapper_script(exe) {
+            if let Some(parent) = Path::new(exe).parent() {
+                let sibling = parent.join("MaaEnd");
+                if is_maaend_root_dir(&sibling) {
+                    return Some(sibling);
+                }
+            }
+        } else if Path::new(exe).is_file() {
+            if let Some(parent) = Path::new(exe).parent() {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    let default_root = bots_dir.join("MaaEnd");
+    if is_maaend_root_dir(&default_root) {
+        return Some(default_root);
+    }
+    None
+}
+
+pub(crate) fn resolve_maaend_root_opt() -> Option<PathBuf> {
+    let custom_exe = custom_bot_exe_for("Endfield");
+    resolve_maaend_root_from(custom_exe.as_deref(), &crate::setup_manager::bots_dir())
+}
+
+fn read_maaend_from(
+    config_path: &Path,
+    maaend_root: Option<&Path>,
+    detected_game_exe: Option<&str>,
+) -> Result<Value, String> {
+    if !config_path.is_file() && maaend_root.is_none() {
+        return Ok(json!({
+            "exists": false,
+            "path": config_path.to_string_lossy(),
+            "settings": null
+        }));
+    }
+    if !config_path.is_file() && maaend_root.is_some() {
+        let _ = ensure_maaend_runtime_config_at(config_path, maaend_root, detected_game_exe);
+    }
+    let settings = if config_path.is_file() {
+        fs::read_to_string(config_path)
             .ok()
             .and_then(|raw| serde_json::from_str::<MaaEndSettings>(&raw).ok())
             .unwrap_or_default()
     } else {
         let mut defaults = MaaEndSettings::default();
-        if let Some(detected) = crate::setup_manager::resolve_existing_game_exe_sync("Endfield") {
-            defaults.game_path = detected;
+        if let Some(exe) = normalize_existing_file(detected_game_exe) {
+            defaults.game_path = exe.to_string();
         }
         defaults
     };
 
     Ok(json!({
         "exists": true,
-        "path": path.to_string_lossy(),
+        "path": config_path.to_string_lossy(),
         "settings": settings
     }))
 }
 
-pub(crate) fn resolve_maaend_root_dir() -> PathBuf {
-    let paths = crate::setup_manager::load_paths_config_sync();
-    if let Some(entry) = paths.games.get("Endfield") {
-        let exe = entry.bot_exe.trim();
-        if !exe.is_empty() {
-            if let Some(parent) = Path::new(exe).parent() {
-                if parent.exists() {
-                    return parent.to_path_buf();
-                }
-            }
-        }
-    }
-    crate::setup_manager::bots_dir().join("MaaEnd")
+fn read_maaend_sync() -> Result<Value, String> {
+    let path = resolve_maaend_config_path();
+    let root = resolve_maaend_root_opt();
+    let detected = crate::setup_manager::resolve_existing_game_exe_sync("Endfield");
+    read_maaend_from(&path, root.as_deref(), detected.as_deref())
 }
 
 /* ===========================
@@ -1604,16 +1965,59 @@ pub(crate) fn ensure_bettergi_runtime_config_at(
     Ok(changed || od_seeded)
 }
 
-/// Non-destructively backfill March7thAssistant `config.yaml`'s `game_path` when it is
-/// empty, missing, or points to a non-existent file while Halcyon has a valid `StarRail.exe`.
+/// Seed a minimal valid March7thAssistant `config.yaml` on fresh installs, or non-destructively
+/// backfill `game_path` when it is empty, missing, or points to a non-existent file while
+/// Halcyon has a valid `StarRail.exe`.
 pub(crate) fn ensure_march7th_runtime_config_at(
     config_path: &Path,
     detected_game_exe: Option<&str>,
 ) -> Result<bool, String> {
+    let valid_exe = normalize_existing_file(detected_game_exe);
     if !config_path.is_file() {
-        return Ok(false);
+        if let Some(parent) = config_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create March7thAssistant config dir: {e}"))?;
+        }
+        let game_path_val = valid_exe
+            .map(|exe| format_yaml_scalar(exe, false))
+            .unwrap_or_else(|| "''".to_string());
+        let seed = format!(
+            "power_enable: true\n\
+             instance_type: 拟造花萼（赤）\n\
+             calyx_golden_preference: Jarilo-VI\n\
+             use_reserved_trailblaze_power: false\n\
+             use_fuel: false\n\
+             echo_of_war_enable: false\n\
+             borrow_enable: true\n\
+             daily_enable: true\n\
+             daily_material_enable: true\n\
+             reward_enable: true\n\
+             reward_dispatch_enable: true\n\
+             reward_mail_enable: true\n\
+             reward_assist_enable: true\n\
+             reward_quest_enable: true\n\
+             reward_srpass_enable: true\n\
+             reward_redemption_code_enable: true\n\
+             activity_enable: true\n\
+             activity_dailycheckin_enable: true\n\
+             weekly_divergent_enable: false\n\
+             currencywars_enable: false\n\
+             forgottenhall_enable: false\n\
+             purefiction_enable: false\n\
+             apocalyptic_enable: false\n\
+             relic_bag_cleanup_enable: false\n\
+             break_down_level_four_relicset: false\n\
+             after_finish: None\n\
+             log_overlay_enable: true\n\
+             exit_after_failure: true\n\
+             check_update: true\n\
+             game_path: {game_path_val}\n"
+        );
+        crate::http_client::atomic_write(config_path, seed.as_bytes())
+            .map_err(|e| format!("Failed to write March7thAssistant seed config.yaml: {e}"))?;
+        return Ok(true);
     }
-    let Some(exe) = normalize_existing_file(detected_game_exe) else {
+    let Some(exe) = valid_exe else {
         return Ok(false);
     };
     let raw = fs::read_to_string(config_path)
@@ -1629,17 +2033,29 @@ pub(crate) fn ensure_march7th_runtime_config_at(
     Ok(true)
 }
 
-/// Non-destructively backfill OneDragon `config/01/game.yml`'s `game_path` when it is
-/// empty, missing, or points to a non-existent file while Halcyon has a valid `ZenlessZoneZero.exe`.
+/// Seed a minimal valid OneDragon `config/01/game.yml` on fresh installs, or non-destructively
+/// backfill `game_path` when it is empty, missing, or points to a non-existent file while
+/// Halcyon has a valid `ZenlessZoneZero.exe`.
 pub(crate) fn ensure_onedragon_runtime_config_at(
     cfg_dir: &Path,
     detected_game_exe: Option<&str>,
 ) -> Result<bool, String> {
+    let valid_exe = normalize_existing_file(detected_game_exe);
     let game_yml = cfg_dir.join("game.yml");
     if !game_yml.is_file() {
-        return Ok(false);
+        fs::create_dir_all(cfg_dir)
+            .map_err(|e| format!("Failed to create OneDragon config dir: {e}"))?;
+        let game_path_val = valid_exe
+            .map(|exe| format_yaml_scalar(exe, true))
+            .unwrap_or_else(|| "''".to_string());
+        let seed = format!(
+            "game_language: en\ngame_region: asia\ngame_path: {game_path_val}\n"
+        );
+        crate::http_client::atomic_write(&game_yml, seed.as_bytes())
+            .map_err(|e| format!("Failed to write OneDragon seed game.yml: {e}"))?;
+        return Ok(true);
     }
-    let Some(exe) = normalize_existing_file(detected_game_exe) else {
+    let Some(exe) = valid_exe else {
         return Ok(false);
     };
     let raw = fs::read_to_string(&game_yml)
@@ -1680,34 +2096,34 @@ pub(crate) fn ensure_maaend_runtime_config_at(
     maaend_root: Option<&Path>,
     detected_game_exe: Option<&str>,
 ) -> Result<bool, String> {
-    let Some(exe) = normalize_existing_file(detected_game_exe) else {
-        return Ok(false);
-    };
+    let valid_exe = normalize_existing_file(detected_game_exe);
     let mut changed = false;
 
     if maaend_config_path.is_file() {
-        let raw = fs::read_to_string(maaend_config_path)
-            .map_err(|e| format!("Failed to read MaaEnd config: {e}"))?;
-        let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
-            .map_err(|e| format!("Failed to parse MaaEnd config: {e}"))?;
-        let cur = j_str(&v, &["game_path"], "");
-        if is_missing_or_stale_file(&cur) {
-            j_set(&mut v, &["game_path"], json!(exe));
-            let out = serde_json::to_string_pretty(&v)
-                .map_err(|e| format!("Failed to serialize MaaEnd config: {e}"))?;
-            crate::http_client::atomic_write(maaend_config_path, out.as_bytes())
-                .map_err(|e| format!("Failed to write MaaEnd config: {e}"))?;
-            changed = true;
+        if let Some(exe) = valid_exe {
+            let raw = fs::read_to_string(maaend_config_path)
+                .map_err(|e| format!("Failed to read MaaEnd config: {e}"))?;
+            let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+                .map_err(|e| format!("Failed to parse MaaEnd config: {e}"))?;
+            let cur = j_str(&v, &["game_path"], "");
+            if is_missing_or_stale_file(&cur) {
+                j_set(&mut v, &["game_path"], json!(exe));
+                let out = serde_json::to_string_pretty(&v)
+                    .map_err(|e| format!("Failed to serialize MaaEnd config: {e}"))?;
+                crate::http_client::atomic_write(maaend_config_path, out.as_bytes())
+                    .map_err(|e| format!("Failed to write MaaEnd config: {e}"))?;
+                changed = true;
+            }
         }
     } else if maaend_root.map(|r| r.exists()).unwrap_or(false) {
         if let Some(parent) = maaend_config_path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create Halcyon config folder: {e}"))?;
         }
-        let defaults = MaaEndSettings {
-            game_path: exe.to_string(),
-            ..MaaEndSettings::default()
-        };
+        let mut defaults = MaaEndSettings::default();
+        if let Some(exe) = valid_exe {
+            defaults.game_path = exe.to_string();
+        }
         let out = serde_json::to_string_pretty(&defaults)
             .map_err(|e| format!("Failed to serialize MaaEnd defaults: {e}"))?;
         crate::http_client::atomic_write(maaend_config_path, out.as_bytes())
@@ -1715,7 +2131,7 @@ pub(crate) fn ensure_maaend_runtime_config_at(
         changed = true;
     }
 
-    if let Some(root) = maaend_root {
+    if let (Some(root), Some(exe)) = (maaend_root, valid_exe) {
         for rel in ["config/mxu-MaaEnd.json", "config/config.json"] {
             let p = root.join(rel);
             if !p.is_file() {
@@ -1764,6 +2180,134 @@ pub(crate) fn ensure_maaend_runtime_config_at(
     Ok(changed)
 }
 
+/// Seed Halcyon's `maa_config.json` on fresh MAA installs, or non-destructively backfill
+/// an empty/broken `game_path` when Halcyon has a valid `Arknights.exe`.
+pub(crate) fn ensure_maa_runtime_config_at(
+    maa_config_path: &Path,
+    maa_root: Option<&Path>,
+    detected_game_exe: Option<&str>,
+) -> Result<bool, String> {
+    let valid_exe = normalize_existing_file(detected_game_exe);
+    if maa_config_path.is_file() {
+        let Some(exe) = valid_exe else {
+            return Ok(false);
+        };
+        let raw = fs::read_to_string(maa_config_path)
+            .map_err(|e| format!("Failed to read MAA config: {e}"))?;
+        let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("Failed to parse MAA config: {e}"))?;
+        let cur = j_str(&v, &["game_path"], "");
+        if is_missing_or_stale_file(&cur) {
+            j_set(&mut v, &["game_path"], json!(exe));
+            let out = serde_json::to_string_pretty(&v)
+                .map_err(|e| format!("Failed to serialize MAA config: {e}"))?;
+            crate::http_client::atomic_write(maa_config_path, out.as_bytes())
+                .map_err(|e| format!("Failed to write MAA config: {e}"))?;
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    if maa_root.map(|r| r.exists()).unwrap_or(false) {
+        if let Some(parent) = maa_config_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create Halcyon config folder: {e}"))?;
+        }
+        let mut defaults = MaaSettings::default();
+        if let Some(exe) = valid_exe {
+            defaults.game_path = exe.to_string();
+        }
+        let out = serde_json::to_string_pretty(&defaults)
+            .map_err(|e| format!("Failed to serialize MAA defaults: {e}"))?;
+        crate::http_client::atomic_write(maa_config_path, out.as_bytes())
+            .map_err(|e| format!("Failed to write MAA defaults: {e}"))?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Seed Halcyon's `nkas_config.json` on fresh NKAS installs, or non-destructively backfill
+/// an empty/broken `game_path` when Halcyon has a valid `nikke.exe`.
+pub(crate) fn ensure_nkas_runtime_config_at(
+    nkas_config_path: &Path,
+    nkas_root: Option<&Path>,
+    detected_game_exe: Option<&str>,
+) -> Result<bool, String> {
+    let valid_exe = normalize_existing_file(detected_game_exe);
+    if nkas_config_path.is_file() {
+        let Some(exe) = valid_exe else {
+            return Ok(false);
+        };
+        let raw = fs::read_to_string(nkas_config_path)
+            .map_err(|e| format!("Failed to read NKAS config: {e}"))?;
+        let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("Failed to parse NKAS config: {e}"))?;
+        let cur = j_str(&v, &["game_path"], "");
+        if is_missing_or_stale_file(&cur) {
+            j_set(&mut v, &["game_path"], json!(exe));
+            let out = serde_json::to_string_pretty(&v)
+                .map_err(|e| format!("Failed to serialize NKAS config: {e}"))?;
+            crate::http_client::atomic_write(nkas_config_path, out.as_bytes())
+                .map_err(|e| format!("Failed to write NKAS config: {e}"))?;
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    if nkas_root.map(|r| r.exists()).unwrap_or(false) {
+        if let Some(parent) = nkas_config_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create Halcyon config folder: {e}"))?;
+        }
+        let mut defaults = NkasSettings::default();
+        if let Some(exe) = valid_exe {
+            defaults.game_path = exe.to_string();
+        }
+        let out = serde_json::to_string_pretty(&defaults)
+            .map_err(|e| format!("Failed to serialize NKAS defaults: {e}"))?;
+        crate::http_client::atomic_write(nkas_config_path, out.as_bytes())
+            .map_err(|e| format!("Failed to write NKAS defaults: {e}"))?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Seed Halcyon's `maafgo_config.json` (and MaaFgo's `config/mxu-MaaFgo.json`) on fresh
+/// MaaFgo installs without overwriting existing user customizations.
+pub(crate) fn ensure_maafgo_runtime_config_at(
+    maafgo_config_path: &Path,
+    maafgo_root: Option<&Path>,
+) -> Result<bool, String> {
+    let mut changed = false;
+    let settings = if maafgo_config_path.is_file() {
+        fs::read_to_string(maafgo_config_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<MaaFgoSettings>(&raw).ok())
+            .unwrap_or_default()
+    } else if maafgo_root.map(|r| r.exists()).unwrap_or(false) {
+        if let Some(parent) = maafgo_config_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create Halcyon config folder: {e}"))?;
+        }
+        let defaults = MaaFgoSettings::default();
+        let out = serde_json::to_string_pretty(&defaults)
+            .map_err(|e| format!("Failed to serialize MaaFgo defaults: {e}"))?;
+        crate::http_client::atomic_write(maafgo_config_path, out.as_bytes())
+            .map_err(|e| format!("Failed to write MaaFgo defaults: {e}"))?;
+        changed = true;
+        defaults
+    } else {
+        return Ok(false);
+    };
+
+    if let Some(root) = maafgo_root.filter(|r| r.exists()) {
+        let mxu_path = root.join("config").join("mxu-MaaFgo.json");
+        if !mxu_path.is_file() {
+            let _ = sync_mxu_maafgo_config_at(root, &settings)?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
 /// Ensure the bot runtime config for `game` has valid zero-touch defaults and a valid `game_exe`
 /// path when Halcyon can resolve the game executable on disk, without overwriting existing user
 /// customizations.
@@ -1771,47 +2315,72 @@ pub fn ensure_bot_runtime_config_ready(game: &str) -> Result<bool, String> {
     let detected_exe = crate::setup_manager::resolve_existing_game_exe_sync(game);
     match game {
         "GenshinImpact" => {
-            let user_dir = bettergi_user_dir();
-            let Some(root) = user_dir.parent() else {
+            let Some(root) = resolve_bettergi_root_dir() else {
                 return Ok(false);
             };
-            if !root.exists() {
-                return Ok(false);
-            }
-            ensure_bettergi_runtime_config_at(root, detected_exe.as_deref())
+            ensure_bettergi_runtime_config_at(&root, detected_exe.as_deref())
         }
         "StarRail" => {
-            ensure_march7th_runtime_config_at(&march7th_config_path(), detected_exe.as_deref())
+            let Some(root) = resolve_march7th_root_dir() else {
+                return Ok(false);
+            };
+            ensure_march7th_runtime_config_at(&root.join("config.yaml"), detected_exe.as_deref())
         }
         "ZenlessZoneZero" => {
+            let Some(root) = resolve_onedragon_root_dir() else {
+                return Ok(false);
+            };
             ensure_onedragon_runtime_config_at(
-                &resolve_onedragon_config_dir(),
+                &root.join("config").join("01"),
                 detected_exe.as_deref(),
             )
         }
         "Endfield" => {
-            let root = resolve_maaend_root_dir();
-            let root_opt = if root.exists() {
-                Some(root.as_path())
-            } else {
-                None
-            };
+            let root = resolve_maaend_root_opt();
             ensure_maaend_runtime_config_at(
                 &resolve_maaend_config_path(),
-                root_opt,
+                root.as_deref(),
                 detected_exe.as_deref(),
             )
+        }
+        "Arknights" => {
+            let root = resolve_maa_root_opt();
+            ensure_maa_runtime_config_at(
+                &resolve_maa_config_path(),
+                root.as_deref(),
+                detected_exe.as_deref(),
+            )
+        }
+        "Nikke" => {
+            let root = resolve_nkas_root_opt();
+            ensure_nkas_runtime_config_at(
+                &resolve_nkas_config_path(),
+                root.as_deref(),
+                detected_exe.as_deref(),
+            )
+        }
+        "FateGrandOrder" => {
+            let root = resolve_maafgo_root_opt();
+            ensure_maafgo_runtime_config_at(&resolve_maafgo_config_path(), root.as_deref())
         }
         _ => Ok(false),
     }
 }
 
-/// Backfill missing or broken `game_exe` paths across all supported bots (`BetterGI`,
-/// `March7thAssistant`, `OneDragon`, `MaaEnd`) without clobbering existing valid configs.
+/// Backfill missing or broken `game_exe` paths and seed missing first-run configs across all
+/// supported bots without clobbering existing valid configs.
 /// Returns the list of game IDs whose bot config was updated.
 pub fn sync_all_bot_game_paths_if_missing() -> Vec<String> {
     let mut updated = Vec::new();
-    for game in ["GenshinImpact", "StarRail", "ZenlessZoneZero", "Endfield"] {
+    for game in [
+        "GenshinImpact",
+        "StarRail",
+        "ZenlessZoneZero",
+        "Endfield",
+        "Arknights",
+        "Nikke",
+        "FateGrandOrder",
+    ] {
         if matches!(ensure_bot_runtime_config_ready(game), Ok(true)) {
             updated.push(game.to_string());
         }
@@ -1881,21 +2450,90 @@ pub(crate) fn resolve_maa_config_path() -> PathBuf {
     crate::api_common::halcyon_data_dir().join("maa_config.json")
 }
 
-fn read_maa_sync() -> Result<Value, String> {
-    let path = resolve_maa_config_path();
-    let settings = if path.exists() {
-        fs::read_to_string(&path)
+fn is_maa_root_dir(dir: &Path) -> bool {
+    dir.is_dir()
+        && (dir.join("MAA.exe").is_file()
+            || dir.join("MaaCore.dll").is_file()
+            || dir.join("config").join("gui.json").is_file())
+}
+
+pub(crate) fn resolve_maa_root_from(
+    custom_bot_exe: Option<&str>,
+    bots_dir: &Path,
+) -> Option<PathBuf> {
+    if let Some(exe) = custom_bot_exe.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidates = bot_exe_candidate_dirs(exe, 2);
+        if let Some(dir) = candidates.iter().find(|d| is_maa_root_dir(d)) {
+            return Some(dir.clone());
+        }
+        if is_wrapper_script(exe) {
+            if let Some(parent) = Path::new(exe).parent() {
+                let sibling = parent.join("MAA");
+                if is_maa_root_dir(&sibling) {
+                    return Some(sibling);
+                }
+            }
+        } else if Path::new(exe).is_file() {
+            if let Some(parent) = Path::new(exe).parent() {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    for cand in [
+        bots_dir.join("MAA"),
+        bots_dir.join("MAA").join("MAA"),
+    ] {
+        if is_maa_root_dir(&cand) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_maa_root_opt() -> Option<PathBuf> {
+    let custom_exe = custom_bot_exe_for("Arknights");
+    resolve_maa_root_from(custom_exe.as_deref(), &crate::setup_manager::bots_dir())
+}
+
+fn read_maa_from(
+    config_path: &Path,
+    maa_root: Option<&Path>,
+    detected_game_exe: Option<&str>,
+) -> Result<Value, String> {
+    if !config_path.is_file() && maa_root.is_none() {
+        return Ok(json!({
+            "exists": false,
+            "path": config_path.to_string_lossy(),
+            "settings": null
+        }));
+    }
+    if !config_path.is_file() && maa_root.is_some() {
+        let _ = ensure_maa_runtime_config_at(config_path, maa_root, detected_game_exe);
+    }
+    let settings = if config_path.is_file() {
+        fs::read_to_string(config_path)
             .ok()
             .and_then(|raw| serde_json::from_str::<MaaSettings>(&raw).ok())
             .unwrap_or_default()
     } else {
-        MaaSettings::default()
+        let mut defaults = MaaSettings::default();
+        if let Some(exe) = normalize_existing_file(detected_game_exe) {
+            defaults.game_path = exe.to_string();
+        }
+        defaults
     };
     Ok(json!({
         "exists": true,
-        "path": path.to_string_lossy(),
+        "path": config_path.to_string_lossy(),
         "settings": settings
     }))
+}
+
+fn read_maa_sync() -> Result<Value, String> {
+    let path = resolve_maa_config_path();
+    let root = resolve_maa_root_opt();
+    let detected = crate::setup_manager::resolve_existing_game_exe_sync("Arknights");
+    read_maa_from(&path, root.as_deref(), detected.as_deref())
 }
 
 fn save_maa_sync(settings_val: Value) -> Result<(), String> {
@@ -1958,21 +2596,108 @@ pub(crate) fn resolve_nkas_config_path() -> PathBuf {
     crate::api_common::halcyon_data_dir().join("nkas_config.json")
 }
 
-fn read_nkas_sync() -> Result<Value, String> {
-    let path = resolve_nkas_config_path();
-    let settings = if path.exists() {
-        fs::read_to_string(&path)
+fn is_nkas_root_dir(dir: &Path) -> bool {
+    dir.is_dir()
+        && [
+            "nkas.exe",
+            "NKAS.exe",
+            "nkas-win-x64.exe",
+            "gui.py",
+            "nkas.py",
+            "launcher.bat",
+            "nkas.bat",
+        ]
+        .iter()
+        .any(|m| dir.join(m).is_file())
+}
+
+pub(crate) fn resolve_nkas_root_from(
+    custom_bot_exe: Option<&str>,
+    bots_dir: &Path,
+) -> Option<PathBuf> {
+    if let Some(exe) = custom_bot_exe.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidates = bot_exe_candidate_dirs(exe, 2);
+        if let Some(dir) = candidates.iter().find(|d| is_nkas_root_dir(d)) {
+            return Some(dir.clone());
+        }
+        if is_wrapper_script(exe) {
+            if let Some(parent) = Path::new(exe).parent() {
+                let sibling = parent.join("NKAS");
+                if is_nkas_root_dir(&sibling) {
+                    return Some(sibling);
+                }
+            }
+        } else if Path::new(exe).is_file() {
+            if let Some(parent) = Path::new(exe).parent() {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    let base = bots_dir.join("NKAS");
+    if is_nkas_root_dir(&base) {
+        return Some(base);
+    }
+    let mut subdirs: Vec<PathBuf> = fs::read_dir(&base)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    subdirs.sort();
+    for p in subdirs {
+        if is_nkas_root_dir(&p) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_nkas_root_opt() -> Option<PathBuf> {
+    let custom_exe = custom_bot_exe_for("Nikke");
+    resolve_nkas_root_from(custom_exe.as_deref(), &crate::setup_manager::bots_dir())
+}
+
+fn read_nkas_from(
+    config_path: &Path,
+    nkas_root: Option<&Path>,
+    detected_game_exe: Option<&str>,
+) -> Result<Value, String> {
+    if !config_path.is_file() && nkas_root.is_none() {
+        return Ok(json!({
+            "exists": false,
+            "path": config_path.to_string_lossy(),
+            "settings": null
+        }));
+    }
+    if !config_path.is_file() && nkas_root.is_some() {
+        let _ = ensure_nkas_runtime_config_at(config_path, nkas_root, detected_game_exe);
+    }
+    let settings = if config_path.is_file() {
+        fs::read_to_string(config_path)
             .ok()
             .and_then(|raw| serde_json::from_str::<NkasSettings>(&raw).ok())
             .unwrap_or_default()
     } else {
-        NkasSettings::default()
+        let mut defaults = NkasSettings::default();
+        if let Some(exe) = normalize_existing_file(detected_game_exe) {
+            defaults.game_path = exe.to_string();
+        }
+        defaults
     };
     Ok(json!({
         "exists": true,
-        "path": path.to_string_lossy(),
+        "path": config_path.to_string_lossy(),
         "settings": settings
     }))
+}
+
+fn read_nkas_sync() -> Result<Value, String> {
+    let path = resolve_nkas_config_path();
+    let root = resolve_nkas_root_opt();
+    let detected = crate::setup_manager::resolve_existing_game_exe_sync("Nikke");
+    read_nkas_from(&path, root.as_deref(), detected.as_deref())
 }
 
 fn save_nkas_sync(settings_val: Value) -> Result<(), String> {
@@ -2056,28 +2781,55 @@ pub(crate) fn resolve_maafgo_config_path() -> PathBuf {
     crate::api_common::halcyon_data_dir().join("maafgo_config.json")
 }
 
-fn resolve_maafgo_root() -> PathBuf {
-    let paths = crate::setup_manager::load_paths_config_sync();
-    if let Some(entry) = paths.games.get("FateGrandOrder") {
-        let exe = entry.bot_exe.trim();
-        if !exe.is_empty() {
-            let p = PathBuf::from(exe);
-            if let Some(parent) = p.parent() {
-                if parent.exists() {
-                    return parent.to_path_buf();
+fn is_maafgo_root_dir(dir: &Path) -> bool {
+    dir.is_dir()
+        && (dir.join("MaaFgo.exe").is_file()
+            || dir.join("mxu.exe").is_file()
+            || dir.join("MFAAvalonia.exe").is_file()
+            || dir.join("MaaPiCli.exe").is_file()
+            || dir.join("config").join("mxu-MaaFgo.json").is_file())
+}
+
+pub(crate) fn resolve_maafgo_root_from(
+    custom_bot_exe: Option<&str>,
+    bots_dir: &Path,
+) -> Option<PathBuf> {
+    if let Some(exe) = custom_bot_exe.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidates = bot_exe_candidate_dirs(exe, 2);
+        if let Some(dir) = candidates.iter().find(|d| is_maafgo_root_dir(d)) {
+            return Some(dir.clone());
+        }
+        if is_wrapper_script(exe) {
+            if let Some(parent) = Path::new(exe).parent() {
+                let sibling = parent.join("MaaFgo");
+                if is_maafgo_root_dir(&sibling) {
+                    return Some(sibling);
                 }
+            }
+        } else if Path::new(exe).is_file() {
+            if let Some(parent) = Path::new(exe).parent() {
+                return Some(parent.to_path_buf());
             }
         }
     }
-    crate::setup_manager::bots_dir().join("MaaFgo")
+    let default_root = bots_dir.join("MaaFgo");
+    if is_maafgo_root_dir(&default_root) {
+        return Some(default_root);
+    }
+    None
+}
+
+pub(crate) fn resolve_maafgo_root_opt() -> Option<PathBuf> {
+    let custom_exe = custom_bot_exe_for("FateGrandOrder");
+    resolve_maafgo_root_from(custom_exe.as_deref(), &crate::setup_manager::bots_dir())
+}
+
+fn resolve_maafgo_root() -> PathBuf {
+    resolve_maafgo_root_opt().unwrap_or_else(|| crate::setup_manager::bots_dir().join("MaaFgo"))
 }
 
 fn resolve_maafgo_battle_dir() -> PathBuf {
     resolve_maafgo_root().join("config").join("Battle")
-}
-
-fn resolve_maafgo_mxu_config_path() -> PathBuf {
-    resolve_maafgo_root().join("config").join("mxu-MaaFgo.json")
 }
 
 fn mxu_select(case_name: &str) -> Value {
@@ -2098,7 +2850,14 @@ fn mxu_input(key: &str, val: &str) -> Value {
 /// under a dedicated `"Halcyon"` instance so `MaaFgo.exe --autostart --instance Halcyon --quit-after-run`
 /// runs hands-off without opening or configuring any Chinese GUI.
 pub(crate) fn sync_mxu_maafgo_config(s: &MaaFgoSettings) -> Result<PathBuf, String> {
-    let mxu_path = resolve_maafgo_mxu_config_path();
+    sync_mxu_maafgo_config_at(&resolve_maafgo_root(), s)
+}
+
+pub(crate) fn sync_mxu_maafgo_config_at(
+    maafgo_root: &Path,
+    s: &MaaFgoSettings,
+) -> Result<PathBuf, String> {
+    let mxu_path = maafgo_root.join("config").join("mxu-MaaFgo.json");
     if let Some(parent) = mxu_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create MaaFgo config folder: {e}"))?;
@@ -2315,10 +3074,19 @@ pub(crate) fn sync_mxu_maafgo_config(s: &MaaFgoSettings) -> Result<PathBuf, Stri
     Ok(mxu_path)
 }
 
-fn read_maafgo_sync() -> Result<Value, String> {
-    let path = resolve_maafgo_config_path();
-    let settings = if path.exists() {
-        fs::read_to_string(&path)
+fn read_maafgo_from(config_path: &Path, maafgo_root: Option<&Path>) -> Result<Value, String> {
+    if !config_path.is_file() && maafgo_root.is_none() {
+        return Ok(json!({
+            "exists": false,
+            "path": config_path.to_string_lossy(),
+            "settings": null
+        }));
+    }
+    if !config_path.is_file() && maafgo_root.is_some() {
+        let _ = ensure_maafgo_runtime_config_at(config_path, maafgo_root);
+    }
+    let settings = if config_path.is_file() {
+        fs::read_to_string(config_path)
             .ok()
             .and_then(|raw| serde_json::from_str::<MaaFgoSettings>(&raw).ok())
             .unwrap_or_default()
@@ -2327,9 +3095,15 @@ fn read_maafgo_sync() -> Result<Value, String> {
     };
     Ok(json!({
         "exists": true,
-        "path": path.to_string_lossy(),
+        "path": config_path.to_string_lossy(),
         "settings": settings
     }))
+}
+
+fn read_maafgo_sync() -> Result<Value, String> {
+    let path = resolve_maafgo_config_path();
+    let root = resolve_maafgo_root_opt();
+    read_maafgo_from(&path, root.as_deref())
 }
 
 fn save_maafgo_sync(settings_val: Value) -> Result<(), String> {
@@ -3870,6 +4644,193 @@ mod yaml_tests {
             !ensure_maaend_runtime_config_at(&maaend_cfg, Some(&maaend_root), Some(&ef_str))
                 .unwrap()
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn onedragon_resolution_and_fresh_install_seeding() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_od_resolve_seed_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let bots_dir = dir.join("bots");
+        fs::create_dir_all(bots_dir.join("OneDragon-Env")).unwrap();
+        let zzz_exe = dir.join("ZenlessZoneZero.exe");
+        fs::write(&zzz_exe, b"stub").unwrap();
+        let zzz_str = zzz_exe.to_string_lossy().to_string();
+
+        // 1. Absent OneDragon (empty OneDragon-Env dir) MUST return exists: false
+        assert!(resolve_onedragon_root_from(None, &bots_dir).is_none());
+        let absent = read_onedragon_from(None, &bots_dir, Some(&zzz_str)).unwrap();
+        assert_eq!(absent["exists"], false);
+        assert!(absent["settings"].is_null());
+
+        // 2. Fresh OneDragon install in OneDragon-Env\ZenlessZoneZero-OneDragon-v2.9.0 without config\01
+        let od_root = bots_dir
+            .join("OneDragon-Env")
+            .join("ZenlessZoneZero-OneDragon-v2.9.0");
+        fs::create_dir_all(&od_root).unwrap();
+        fs::write(od_root.join("OneDragon-RuntimeLauncher.exe"), b"stub").unwrap();
+        let wrapper = bots_dir.join("run_zzz_onedragon.cmd");
+        fs::write(&wrapper, b"@echo off\r\n").unwrap();
+        let wrapper_str = wrapper.to_string_lossy().to_string();
+
+        assert_eq!(
+            resolve_onedragon_root_from(Some(&wrapper_str), &bots_dir),
+            Some(od_root.clone())
+        );
+        let fresh_read =
+            read_onedragon_from(Some(&wrapper_str), &bots_dir, Some(&zzz_str)).unwrap();
+        assert_eq!(fresh_read["exists"], true);
+        assert_eq!(fresh_read["settings"]["game_language"], "en");
+        assert_eq!(fresh_read["settings"]["game_region"], "asia");
+        assert_eq!(fresh_read["settings"]["game_path"], zzz_str);
+        assert!(od_root.join("config").join("01").join("game.yml").is_file());
+
+        // 3. Custom bot_exe nested inside a custom OneDragon root (2 ancestors up, no config\01 yet)
+        let custom_root = dir.join("CustomOneDragon");
+        let nested_cmd = custom_root.join("tools").join("bin").join("launch.cmd");
+        fs::create_dir_all(nested_cmd.parent().unwrap()).unwrap();
+        fs::write(&nested_cmd, b"@echo off\r\n").unwrap();
+        fs::write(custom_root.join("OneDragon-Launcher.exe"), b"stub").unwrap();
+        let nested_str = nested_cmd.to_string_lossy().to_string();
+
+        assert_eq!(
+            resolve_onedragon_root_from(Some(&nested_str), &bots_dir),
+            Some(custom_root.clone())
+        );
+        let save_payload = json!({
+            "game_language": "en",
+            "game_region": "america",
+            "game_path": zzz_str,
+            "charge_plan_loop": true,
+            "restore_charge": "不使用",
+            "charge_category": "",
+            "charge_mission_type": "",
+            "charge_mission_name": "",
+            "apps": [{ "app_id": "email", "enabled": true }]
+        });
+        save_onedragon_to(Some(&nested_str), &bots_dir, save_payload).unwrap();
+        let custom_read = read_onedragon_from(Some(&nested_str), &bots_dir, None).unwrap();
+        assert_eq!(custom_read["exists"], true);
+        assert_eq!(custom_read["settings"]["game_region"], "america");
+        assert_eq!(custom_read["settings"]["game_path"], zzz_str);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn all_sibling_bots_fresh_install_seeding_and_absent_detection() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_all_bots_seed_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let bots_dir = dir.join("bots");
+        let data_dir = dir.join("data");
+        fs::create_dir_all(&bots_dir).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let gi_exe = dir.join("GenshinImpact.exe");
+        let hsr_exe = dir.join("StarRail.exe");
+        let ef_exe = dir.join("Endfield.exe");
+        let ak_exe = dir.join("Arknights.exe");
+        let nikke_exe = dir.join("nikke.exe");
+        for p in [&gi_exe, &hsr_exe, &ef_exe, &ak_exe, &nikke_exe] {
+            fs::write(p, b"stub").unwrap();
+        }
+        let gi_s = gi_exe.to_string_lossy().to_string();
+        let hsr_s = hsr_exe.to_string_lossy().to_string();
+        let ef_s = ef_exe.to_string_lossy().to_string();
+        let ak_s = ak_exe.to_string_lossy().to_string();
+        let nikke_s = nikke_exe.to_string_lossy().to_string();
+
+        // 1. Absent bots MUST all report exists: false and create no config files
+        assert_eq!(read_bettergi_from(None, &bots_dir, Some(&gi_s)).unwrap()["exists"], false);
+        assert_eq!(read_march7th_from(None, &bots_dir, Some(&hsr_s)).unwrap()["exists"], false);
+        let maaend_cfg = data_dir.join("maaend_config.json");
+        let maa_cfg = data_dir.join("maa_config.json");
+        let nkas_cfg = data_dir.join("nkas_config.json");
+        let maafgo_cfg = data_dir.join("maafgo_config.json");
+        assert_eq!(read_maaend_from(&maaend_cfg, None, Some(&ef_s)).unwrap()["exists"], false);
+        assert_eq!(read_maa_from(&maa_cfg, None, Some(&ak_s)).unwrap()["exists"], false);
+        assert_eq!(read_nkas_from(&nkas_cfg, None, Some(&nikke_s)).unwrap()["exists"], false);
+        assert_eq!(read_maafgo_from(&maafgo_cfg, None).unwrap()["exists"], false);
+        assert!(!maaend_cfg.exists() && !maa_cfg.exists() && !nkas_cfg.exists() && !maafgo_cfg.exists());
+
+        // 2. BetterGI fresh install (flat BetterGI\BetterGI.exe, no User\config.json)
+        let bgi_root = bots_dir.join("BetterGI");
+        fs::create_dir_all(&bgi_root).unwrap();
+        fs::write(bgi_root.join("BetterGI.exe"), b"stub").unwrap();
+        let bgi_res = read_bettergi_from(None, &bots_dir, Some(&gi_s)).unwrap();
+        assert_eq!(bgi_res["exists"], true);
+        assert_eq!(bgi_res["settings"]["install_path"], gi_s);
+        assert!(bgi_root.join("User").join("config.json").is_file());
+
+        // 3. March7thAssistant fresh install via custom bot_exe (no config.yaml yet)
+        let m7a_custom = dir.join("CustomM7A");
+        fs::create_dir_all(&m7a_custom).unwrap();
+        let m7a_exe = m7a_custom.join("March7th Assistant.exe");
+        fs::write(&m7a_exe, b"stub").unwrap();
+        let m7a_exe_s = m7a_exe.to_string_lossy().to_string();
+        let m7a_res = read_march7th_from(Some(&m7a_exe_s), &bots_dir, Some(&hsr_s)).unwrap();
+        assert_eq!(m7a_res["exists"], true);
+        assert_eq!(m7a_res["settings"]["game_path"], hsr_s);
+        assert!(m7a_custom.join("config.yaml").is_file());
+
+        // 4. MaaEnd fresh install via .cmd wrapper pointing to sibling MaaEnd dir
+        let maaend_root = bots_dir.join("MaaEnd");
+        fs::create_dir_all(&maaend_root).unwrap();
+        fs::write(maaend_root.join("MaaEnd.exe"), b"stub").unwrap();
+        let ef_cmd = bots_dir.join("run_endfield_dailies.cmd");
+        fs::write(&ef_cmd, b"@echo off\r\n").unwrap();
+        let ef_cmd_s = ef_cmd.to_string_lossy().to_string();
+        let resolved_ef = resolve_maaend_root_from(Some(&ef_cmd_s), &bots_dir);
+        assert_eq!(resolved_ef, Some(maaend_root.clone()));
+        let ef_res =
+            read_maaend_from(&maaend_cfg, resolved_ef.as_deref(), Some(&ef_s)).unwrap();
+        assert_eq!(ef_res["exists"], true);
+        assert_eq!(ef_res["settings"]["game_path"], ef_s);
+        assert!(maaend_cfg.is_file());
+
+        // 5. MAA fresh install
+        let maa_root = bots_dir.join("MAA");
+        fs::create_dir_all(&maa_root).unwrap();
+        fs::write(maa_root.join("MAA.exe"), b"stub").unwrap();
+        let resolved_maa = resolve_maa_root_from(None, &bots_dir);
+        assert_eq!(resolved_maa, Some(maa_root));
+        let maa_res = read_maa_from(&maa_cfg, resolved_maa.as_deref(), Some(&ak_s)).unwrap();
+        assert_eq!(maa_res["exists"], true);
+        assert_eq!(maa_res["settings"]["game_path"], ak_s);
+        assert!(maa_cfg.is_file());
+
+        // 6. NKAS fresh install inside versioned subdir bots\NKAS\NKAS_v1
+        let nkas_root = bots_dir.join("NKAS").join("NKAS_v1");
+        fs::create_dir_all(&nkas_root).unwrap();
+        fs::write(nkas_root.join("nkas.exe"), b"stub").unwrap();
+        let resolved_nkas = resolve_nkas_root_from(None, &bots_dir);
+        assert_eq!(resolved_nkas, Some(nkas_root));
+        let nkas_res =
+            read_nkas_from(&nkas_cfg, resolved_nkas.as_deref(), Some(&nikke_s)).unwrap();
+        assert_eq!(nkas_res["exists"], true);
+        assert_eq!(nkas_res["settings"]["game_path"], nikke_s);
+        assert!(nkas_cfg.is_file());
+
+        // 7. MaaFgo fresh install via .cmd wrapper -> seeds maafgo_config.json & mxu-MaaFgo.json
+        let maafgo_root = bots_dir.join("MaaFgo");
+        fs::create_dir_all(&maafgo_root).unwrap();
+        fs::write(maafgo_root.join("MaaFgo.exe"), b"stub").unwrap();
+        let fgo_cmd = bots_dir.join("run_fgo_dailies.cmd");
+        fs::write(&fgo_cmd, b"@echo off\r\n").unwrap();
+        let fgo_cmd_s = fgo_cmd.to_string_lossy().to_string();
+        let resolved_fgo = resolve_maafgo_root_from(Some(&fgo_cmd_s), &bots_dir);
+        assert_eq!(resolved_fgo, Some(maafgo_root.clone()));
+        let fgo_res = read_maafgo_from(&maafgo_cfg, resolved_fgo.as_deref()).unwrap();
+        assert_eq!(fgo_res["exists"], true);
+        assert!(maafgo_cfg.is_file());
+        assert!(maafgo_root.join("config").join("mxu-MaaFgo.json").is_file());
 
         let _ = fs::remove_dir_all(&dir);
     }

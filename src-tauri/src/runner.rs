@@ -1317,28 +1317,17 @@ fn scan_environment_uncached() -> EnvironmentScan {
                 if Path::new(cb).exists() {
                     (cb.to_string(), true)
                 } else {
-                    let fallback = match id {
-                        "Endfield" => find_maaend_exe(),
-                        "Nikke" => find_nkas_exe(),
-                        "FateGrandOrder" => find_maafgo_exe(),
-                        _ => None,
-                    };
-                    match fallback {
+                    match find_fallback_bot_exe(id) {
                         Some(p) => (p.to_string_lossy().to_string(), true),
                         None => (cb.to_string(), false),
                     }
                 }
             } else {
-                let fallback = match id {
-                    "Endfield" => find_maaend_exe(),
-                    "Nikke" => find_nkas_exe(),
-                    "FateGrandOrder" => find_maafgo_exe(),
-                    _ => None,
-                };
-                match fallback {
+                match find_fallback_bot_exe(id) {
                     Some(p) => (p.to_string_lossy().to_string(), true),
                     None => {
-                        let exists = !default_bot_exe.is_empty() && Path::new(&default_bot_exe).exists();
+                        let exists =
+                            !default_bot_exe.is_empty() && Path::new(&default_bot_exe).exists();
                         (default_bot_exe, exists)
                     }
                 }
@@ -1737,6 +1726,84 @@ fn find_archive_extractor() -> Option<ArchiveExtractor> {
     None
 }
 
+fn find_bettergi_exe_in(bots: &Path) -> Option<PathBuf> {
+    let candidates = [
+        bots.join("BetterGI").join("BetterGI").join("BetterGI.exe"),
+        bots.join("BetterGI").join("BetterGI.exe"),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn find_bettergi_exe() -> Option<PathBuf> {
+    find_bettergi_exe_in(&crate::setup_manager::bots_dir())
+}
+
+fn find_march7th_exe_in(bots: &Path) -> Option<PathBuf> {
+    let candidates = [
+        bots.join("run_hsr_dailies.cmd"),
+        bots.join("March7thAssistant")
+            .join("March7thAssistant_full")
+            .join("March7th Assistant.exe"),
+        bots.join("March7thAssistant")
+            .join("March7thAssistant_full")
+            .join("m7a.exe"),
+        bots.join("March7thAssistant")
+            .join("March7th Assistant.exe"),
+        bots.join("March7thAssistant").join("m7a.exe"),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn find_march7th_exe() -> Option<PathBuf> {
+    find_march7th_exe_in(&crate::setup_manager::bots_dir())
+}
+
+fn find_onedragon_exe_in(bots: &Path) -> Option<PathBuf> {
+    let wrapper = bots.join("run_zzz_onedragon.cmd");
+    if wrapper.is_file() {
+        return Some(wrapper);
+    }
+    if let Some(od_dir) = find_onedragon_dir_in(bots) {
+        for exe in ["OneDragon-RuntimeLauncher.exe", "OneDragon-Launcher.exe"] {
+            let cand = od_dir.join(exe);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn find_onedragon_exe() -> Option<PathBuf> {
+    find_onedragon_exe_in(&crate::setup_manager::bots_dir())
+}
+
+fn find_maa_exe_in(bots: &Path) -> Option<PathBuf> {
+    let candidates = [
+        bots.join("run_arknights_dailies.cmd"),
+        bots.join("MAA").join("MAA.exe"),
+        bots.join("MAA").join("MAA").join("MAA.exe"),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn find_maa_exe() -> Option<PathBuf> {
+    find_maa_exe_in(&crate::setup_manager::bots_dir())
+}
+
+fn find_fallback_bot_exe(game_id: &str) -> Option<PathBuf> {
+    match game_id {
+        "GenshinImpact" => find_bettergi_exe(),
+        "StarRail" => find_march7th_exe(),
+        "ZenlessZoneZero" => find_onedragon_exe(),
+        "Endfield" => find_maaend_exe(),
+        "Arknights" => find_maa_exe(),
+        "Nikke" => find_nkas_exe(),
+        "FateGrandOrder" => find_maafgo_exe(),
+        _ => None,
+    }
+}
+
 fn find_maaend_exe() -> Option<PathBuf> {
     let bots = crate::setup_manager::bots_dir();
     let candidates = [
@@ -1801,15 +1868,17 @@ fn find_nkas_exe() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
-fn find_onedragon_dir() -> Option<PathBuf> {
-    let root = crate::setup_manager::bots_dir().join("OneDragon-Env");
+fn find_onedragon_dir_in(bots: &Path) -> Option<PathBuf> {
+    let root = bots.join("OneDragon-Env");
     if let Ok(entries) = fs::read_dir(&root) {
+        let mut subdirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        subdirs.sort();
         let mut non_git_candidate: Option<PathBuf> = None;
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if !p.is_dir() {
-                continue;
-            }
+        for p in subdirs {
             if p.join(".git").exists() {
                 return Some(p);
             }
@@ -1824,16 +1893,25 @@ fn find_onedragon_dir() -> Option<PathBuf> {
             return non_git_candidate;
         }
     }
-    let preferred = root.join("ZenlessZoneZero-OneDragon");
-    if preferred.exists() {
-        return Some(preferred);
+    for candidate in [
+        root.join("ZenlessZoneZero-OneDragon"),
+        root.join("ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment"),
+        bots.join("OneDragon"),
+    ] {
+        if candidate.exists() {
+            return Some(candidate);
+        }
     }
-    let fallback = root.join("ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment");
-    if fallback.exists() {
-        Some(fallback)
-    } else {
-        None
+    if root.join("OneDragon-RuntimeLauncher.exe").exists()
+        || root.join("OneDragon-Launcher.exe").exists()
+    {
+        return Some(root);
     }
+    None
+}
+
+fn find_onedragon_dir() -> Option<PathBuf> {
+    find_onedragon_dir_in(&crate::setup_manager::bots_dir())
 }
 
 fn fetch_release_json_via_expanded_assets(repo: &str) -> Option<serde_json::Value> {
@@ -5464,11 +5542,11 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.6.8";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.6.9";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **First-Party HoYoPlay & Multi-Source Game Auto-Detection** — Replaced hardcoded path guessing with a zero-spawn native Win32 detector that reads HoYoPlay registry keys (`Cognosphere\HYP` / `miHoYo\HYP`), Windows Uninstall entries (GRYPHLINK/Endfield, Arknights, NIKKE, Wuthering Waves, Morimens, and Android emulators), Steam `libraryfolders.vdf`, Epic Games manifests, Collapse `config.ini`, and `UserGpuPreferences` across all mounted drives (`C:`–`Z:`).
-- **Environment Scan & Companion Parity** — Wired the unified detector into `scan_environment`, Settings Auto-Detect, the game updater, Pity Tracker webcache lookup, Wuthering Waves `Client.log` discovery, Morimens config lookup, and the PowerShell runner so games installed via native HoYoPlay or on custom drives are detected immediately without manual path setup."#;
+- **First-Run Bot Config Auto-Seeding Across All 7 Bots** — Fresh installs of OneDragon (ZZZ), BetterGI (Genshin), March7thAssistant (HSR), MaaEnd (Endfield), MAA (Arknights), NKAS (NIKKE), and MaaFgo (FGO) now auto-seed minimal valid config files on first read/install (with detected game paths pre-filled) so Halcyon's Bot Config tab works immediately without needing to open each bot GUI once first.
+- **Custom Bot Path & Fallback Detection Parity** — All 7 bot config resolvers now honor custom `bot_exe` paths in Settings → Paths (walking up to 2 ancestor directories), and `scan_environment` now includes dynamic fallback executable finders for all 7 bots (`BetterGI`, `March7thAssistant`, `OneDragon`, `MaaEnd`, `MAA`, `NKAS`, `MaaFgo`) across standard, flat, and versioned install layouts."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -7395,6 +7473,59 @@ mod native_fast_path_tests {
         assert_eq!(one["stopped"], serde_json::json!(["BetterGI (PID 4120)"]));
         assert_eq!(one["count"], 1);
         assert_eq!(one["denied"], serde_json::json!(["GenshinImpact (PID 77)"]));
+    }
+
+    #[test]
+    fn fallback_bot_exe_finders_detect_standard_and_versioned_layouts() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_runner_bot_finders_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Empty bots dir -> all return None
+        assert!(find_bettergi_exe_in(&dir).is_none());
+        assert!(find_march7th_exe_in(&dir).is_none());
+        assert!(find_onedragon_exe_in(&dir).is_none());
+        assert!(find_maa_exe_in(&dir).is_none());
+
+        // BetterGI flat layout
+        let bgi_flat = dir.join("BetterGI").join("BetterGI.exe");
+        fs::create_dir_all(bgi_flat.parent().unwrap()).unwrap();
+        fs::write(&bgi_flat, b"stub").unwrap();
+        assert_eq!(find_bettergi_exe_in(&dir), Some(bgi_flat));
+
+        // March7thAssistant nested exe (no wrapper cmd yet)
+        let m7a_exe = dir
+            .join("March7thAssistant")
+            .join("March7thAssistant_full")
+            .join("March7th Assistant.exe");
+        fs::create_dir_all(m7a_exe.parent().unwrap()).unwrap();
+        fs::write(&m7a_exe, b"stub").unwrap();
+        assert_eq!(find_march7th_exe_in(&dir), Some(m7a_exe));
+
+        // OneDragon versioned folder without wrapper cmd
+        let od_exe = dir
+            .join("OneDragon-Env")
+            .join("ZenlessZoneZero-OneDragon-v2.9.0")
+            .join("OneDragon-RuntimeLauncher.exe");
+        fs::create_dir_all(od_exe.parent().unwrap()).unwrap();
+        fs::write(&od_exe, b"stub").unwrap();
+        assert_eq!(find_onedragon_exe_in(&dir), Some(od_exe));
+
+        // Wrapper cmd takes priority for OneDragon when present
+        let od_cmd = dir.join("run_zzz_onedragon.cmd");
+        fs::write(&od_cmd, b"@echo off\r\n").unwrap();
+        assert_eq!(find_onedragon_exe_in(&dir), Some(od_cmd));
+
+        // MAA exe
+        let maa_exe = dir.join("MAA").join("MAA.exe");
+        fs::create_dir_all(maa_exe.parent().unwrap()).unwrap();
+        fs::write(&maa_exe, b"stub").unwrap();
+        assert_eq!(find_maa_exe_in(&dir), Some(maa_exe));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Manual benchmark (captures the real screen in memory, writes nothing):
