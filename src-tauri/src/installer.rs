@@ -193,7 +193,7 @@ fn scheduled_tasks_update_script(installed_exe: &Path, workspace_dir: &Path) -> 
 $updated = @()
 $tAuto = Get-ScheduledTask -TaskName 'HalcyonAutostart' -ErrorAction SilentlyContinue
 if ($tAuto) {{
-    $act = New-ScheduledTaskAction -Execute {exe}
+    $act = New-ScheduledTaskAction -Execute {exe} -Argument '--minimized'
     Set-ScheduledTask -TaskName 'HalcyonAutostart' -Action $act | Out-Null
     if ($?) {{ $updated += 'HalcyonAutostart' }}
 }}
@@ -397,6 +397,15 @@ fn elevated_relaunch_script(exe: &Path) -> String {
     format!(
         "Start-Process -FilePath {} -Verb RunAs",
         ps_single_quoted(&exe.to_string_lossy())
+    )
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn elevated_relaunch_with_wait_script(exe: &Path, wait_pid: u32) -> String {
+    format!(
+        "{} -ArgumentList @('--post-install-wait', '{}')",
+        elevated_relaunch_script(exe),
+        wait_pid
     )
 }
 
@@ -1514,7 +1523,7 @@ pub fn relaunch_as_admin_sync() -> Result<(), String> {
     {
         let exe = std::env::current_exe()
             .map_err(|e| format!("Failed to resolve current executable: {e}"))?;
-        let ps = elevated_relaunch_script(&exe);
+        let ps = elevated_relaunch_with_wait_script(&exe, std::process::id());
         let out = hidden_cmd("powershell.exe")
             .args([
                 "-NoProfile",
@@ -1658,7 +1667,10 @@ mod tests {
                     ("-Execute ", vec![exe.to_string(), exe.to_string(), exe.to_string()]),
                     (
                         "-Argument ",
-                        vec![format!("-NoProfile -ExecutionPolicy Bypass -File \"{runner_s}\" -Game All")],
+                        vec![
+                            "--minimized".to_string(),
+                            format!("-NoProfile -ExecutionPolicy Bypass -File \"{runner_s}\" -Game All"),
+                        ],
                     ),
                     ("-WorkingDirectory ", vec![root_s.clone(), root_s.clone()]),
                 ],

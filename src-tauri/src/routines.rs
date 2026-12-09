@@ -1937,6 +1937,7 @@ fn execute_power_action_with_countdown(
     action: &str,
     routine_name: &str,
 ) -> Result<PowerStepOutcome, String> {
+    let deadline = guard.begin_power_countdown(POWER_COUNTDOWN, action, routine_name);
     events.emit_power_countdown(PowerCountdownEvent {
         active: true,
         action: action.to_string(),
@@ -1944,7 +1945,7 @@ fn execute_power_action_with_countdown(
         routine_name: routine_name.to_string(),
     });
 
-    let mut decision = guard.await_power_countdown(POWER_COUNTDOWN);
+    let mut decision = guard.await_power_countdown_until(deadline);
     // Last re-check immediately before acting: a cancel or stop racing the deadline wins.
     if decision == PowerDecision::Proceed && guard.power_cancelled() {
         decision = PowerDecision::Cancelled;

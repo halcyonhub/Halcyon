@@ -993,6 +993,7 @@ import {
   stopRoutine,
   syncPityFromWebcache,
   verifyArknightsEmailCode,
+  type ActiveRoutineRun,
   type AppBootstrapSnapshot,
   type ArknightsNotesResponse,
   type ArknightsStatus,
@@ -2976,7 +2977,19 @@ export default function App() {
     setPrefs((prev) => {
       const next = { ...prev, ...patch };
       localStorage.setItem(STORAGE_PREFS, JSON.stringify(next));
-      if ("hideBotWindows" in patch || "minimizeToTrayDuringRun" in patch) {
+      if (
+        "hideBotWindows" in patch ||
+        "minimizeToTrayDuringRun" in patch ||
+        "minimizeToTrayOnClose" in patch ||
+        "lowerResourceUsageDuringRun" in patch ||
+        "windowSize" in patch ||
+        "discordRpcEnabled" in patch ||
+        "discordRpcShowGame" in patch ||
+        "discordRpcShowAccountDetails" in patch ||
+        "discordRpcShowIdle" in patch ||
+        "discordRpcClientId" in patch ||
+        "discordRpcGameClientIds" in patch
+      ) {
         saveUiState({ prefs: next }).catch(() => {});
       }
       return next;
@@ -3676,6 +3689,46 @@ export default function App() {
     return initialBootstrapPromiseRef.current;
   }, []);
 
+  const hydrateActiveRoutine = useCallback(
+    (
+      activeRout: ActiveRoutineRun | null | undefined,
+      routineDocs?: RoutineDocument[] | null
+    ) => {
+      if (!activeRout) {
+        setActiveRoutineId(null);
+        setActiveRoutineGame(null);
+        return;
+      }
+      setActiveRoutineId(activeRout.routineId);
+      const entries = Object.entries(activeRout.nodeStates ?? {});
+      for (const [nodeId, status] of entries) {
+        setLiveNodeState(`${activeRout.routineId}:${nodeId}`, {
+          routineId: activeRout.routineId,
+          nodeId,
+          status,
+        });
+      }
+      const docs = routineDocs ?? routinesRef.current;
+      const doc = docs.find((r) => r.id === activeRout.routineId);
+      if (doc) {
+        let runningGame: GameId | null = null;
+        for (const [nodeId, status] of entries) {
+          if (status !== "running") continue;
+          const node = doc.nodes.find((n) => n.id === nodeId);
+          if (node?.type === "game") {
+            const g = node.data?.gameId ?? node.data?.game;
+            if (typeof g === "string" && g in GAMES) {
+              runningGame = g as GameId;
+              break;
+            }
+          }
+        }
+        setActiveRoutineGame(runningGame);
+      }
+    },
+    []
+  );
+
   const refreshData = useCallback(async (bootstrap?: AppBootstrapSnapshot | null) => {
     try {
       const [
@@ -3715,7 +3768,9 @@ export default function App() {
         getWuwaStatus().catch(() => null),
         getFgoStatus().catch(() => null),
         listRoutines().catch(() => null),
-        getActiveRoutine().catch(() => null),
+        bootstrap != null
+          ? Promise.resolve(bootstrap.active_routine)
+          : getActiveRoutine().catch(() => null),
       ]);
       if (env) setScan(env);
       if (hist) setHistory(hist);
@@ -3735,7 +3790,10 @@ export default function App() {
         setFgoStatus(fgoSt);
       }
       if (routineList) setRoutines(routineList);
-      setActiveRoutineId(activeRout?.routineId ?? null);
+      hydrateActiveRoutine(activeRout, routineList);
+      if (bootstrap?.power_countdown?.active) {
+        setPowerCountdownState(bootstrap.power_countdown);
+      }
       if (bootstrap?.pity_summary != null) {
         setPitySummary(bootstrap.pity_summary);
       } else {
@@ -3775,6 +3833,7 @@ export default function App() {
     refreshMorimensProfile,
     handleSyncWuwa,
     refreshFgoProfile,
+    hydrateActiveRoutine,
   ]);
 
   const handleToggleAutostart = async (enabled: boolean) => {
@@ -4267,6 +4326,10 @@ export default function App() {
           setHistory(snap.run_history);
         }
         setActiveRunGame(snap.active_run?.game ?? null);
+        hydrateActiveRoutine(snap.active_routine);
+        setPowerCountdownState(
+          snap.power_countdown?.active ? snap.power_countdown : null
+        );
         if (snap.pity_summary) {
           setPitySummary(snap.pity_summary);
         }
@@ -4302,6 +4365,7 @@ export default function App() {
     finalizeUiStateOnError,
     applyRuntimeSnapshot,
     refreshInstallStatus,
+    hydrateActiveRoutine,
   ]);
 
   useEffect(() => {
@@ -4314,13 +4378,23 @@ export default function App() {
           hydrateUiStateFromSaved(snap.ui_state);
           setWebhookCfg(snap.webhook_config);
           applyRuntimeSnapshot(snap.runtime_status.games);
+          setActiveRunGame(snap.active_run?.game ?? null);
+          hydrateActiveRoutine(snap.active_routine);
+          setPowerCountdownState(
+            snap.power_countdown?.active ? snap.power_countdown : null
+          );
           void refreshData(snap);
         })
         .catch(() => {
           void refreshData(null);
         });
     });
-  }, [hydrateUiStateFromSaved, applyRuntimeSnapshot, refreshData]);
+  }, [
+    hydrateUiStateFromSaved,
+    applyRuntimeSnapshot,
+    hydrateActiveRoutine,
+    refreshData,
+  ]);
 
   // Stamina / Sanity Overcap Alert watcher (persisted cooldown + optional digest bundling)
   useEffect(() => {

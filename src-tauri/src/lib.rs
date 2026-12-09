@@ -46,39 +46,287 @@ use crate::{
     runner::start_run_internal,
     web_bridge::AssetResolverFn,
 };
+use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Condvar, Mutex,
 };
+use std::time::Duration;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Emitter, LogicalSize, Manager, Size, WindowEvent,
+    window::Color,
+    Emitter, LogicalSize, Manager, Size, WebviewWindowBuilder, WindowEvent,
 };
 
-struct WindowBehaviorState {
+const COZY_DARK_WINDOW_BG: Color = Color(0x16, 0x14, 0x12, 0xFF);
+const BACKGROUND_EVENT_POLL_SECS: u64 = 20;
+
+pub(crate) struct WindowBehaviorState {
     minimize_to_tray: AtomicBool,
+    allow_exit: AtomicBool,
+    creating_main_window: AtomicBool,
+}
+
+impl WindowBehaviorState {
+    fn new(minimize_to_tray: bool) -> Self {
+        Self {
+            minimize_to_tray: AtomicBool::new(minimize_to_tray),
+            allow_exit: AtomicBool::new(false),
+            creating_main_window: AtomicBool::new(false),
+        }
+    }
+
+    fn set_minimize_to_tray(&self, enabled: bool) {
+        self.minimize_to_tray.store(enabled, Ordering::Relaxed);
+    }
+
+    fn mark_allow_exit(&self) {
+        self.allow_exit.store(true, Ordering::Release);
+    }
+
+    fn is_exit_allowed(&self) -> bool {
+        self.allow_exit.load(Ordering::Acquire)
+    }
+
+    /// Closing `"main"` destroys the WebView2 window to the system tray whenever
+    /// `minimize_to_tray` is enabled and the user did not press Alt+F4.
+    fn should_close_to_tray(&self, alt_f4_pressed: bool) -> bool {
+        self.minimize_to_tray.load(Ordering::Relaxed) && !alt_f4_pressed
+    }
+
+    /// Prevent Tauri from exiting when the last WebView window is destroyed to tray,
+    /// unless an explicit exit path (tray Quit, Alt+F4, `minimize_to_tray == false`,
+    /// updater/uninstaller/relaunch) has set `allow_exit`.
+    fn should_prevent_exit(&self) -> bool {
+        !self.allow_exit.load(Ordering::Acquire)
+    }
 }
 
 impl Default for WindowBehaviorState {
     fn default() -> Self {
-        Self {
-            minimize_to_tray: AtomicBool::new(true),
+        Self::new(true)
+    }
+}
+
+struct SingleInstanceHolder(Mutex<Option<SingleInstanceGuard>>);
+
+impl SingleInstanceHolder {
+    fn release(&self) {
+        if let Ok(mut guard) = self.0.lock() {
+            let _ = guard.take();
         }
     }
 }
 
+/// RAII reset for `WindowBehaviorState::creating_main_window` so rapid clicks never deadlock
+/// or leave the flag stuck `true` if window creation fails.
+struct CreatingMainWindowGuard<'a>(&'a WindowBehaviorState);
+
+impl Drop for CreatingMainWindowGuard<'_> {
+    fn drop(&mut self) {
+        self.0
+            .creating_main_window
+            .store(false, Ordering::Release);
+    }
+}
+
+fn window_preset_dimensions(preset: &str) -> (f64, f64) {
+    match preset {
+        "small" => (940.0, 620.0),
+        _ => (1180.0, 760.0),
+    }
+}
+
+pub(crate) fn sync_minimize_to_tray_from_prefs(app: &tauri::AppHandle, enabled: bool) {
+    if let Some(behavior) = app.try_state::<WindowBehaviorState>() {
+        behavior.set_minimize_to_tray(enabled);
+    }
+}
+
+pub(crate) fn exit_app_cleanly(app: &tauri::AppHandle) {
+    if let Some(behavior) = app.try_state::<WindowBehaviorState>() {
+        behavior.mark_allow_exit();
+    }
+    if let Some(core) = app.try_state::<CoreServices>() {
+        let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
+        let _ = core.ui_state.flush();
+    }
+    if let Some(holder) = app.try_state::<SingleInstanceHolder>() {
+        holder.release();
+    }
+    app.exit(0);
+}
+
+/// Build the `"main"` WebView window from `tauri.conf.json`'s template config, applying the
+/// user's saved window size preset and Cozy Dark background color to prevent white flashes.
+fn create_main_window_now(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    let mut cfg = app
+        .config()
+        .app
+        .windows
+        .first()
+        .cloned()
+        .ok_or_else(|| tauri::Error::AssetNotFound("main window config missing".into()))?;
+    cfg.create = true;
+    if cfg.background_color.is_none() {
+        cfg.background_color = Some(COZY_DARK_WINDOW_BG);
+    }
+    if let Some(core) = app.try_state::<CoreServices>() {
+        let (w, h) = window_preset_dimensions(&core.ui_state.get().prefs.window_size);
+        cfg.width = w;
+        cfg.height = h;
+    }
+
+    let window = WebviewWindowBuilder::from_config(app, &cfg)?.build()?;
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    crate::game_tracker::set_main_window_visible(true);
+    Ok(window)
+}
+
+/// Canonical wake helper: focus `"main"` if it already exists, or recreate it on demand
+/// off the main event-loop thread (avoiding the Windows WebView2 `wry#583` deadlock when
+/// triggered from tray callbacks) while guarding against duplicate window creation on rapid clicks.
+pub(crate) fn show_or_recreate_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        crate::game_tracker::set_main_window_visible(true);
+        return;
+    }
+
+    let Some(behavior) = app.try_state::<WindowBehaviorState>() else {
+        return;
+    };
+    if behavior.is_exit_allowed() {
+        return;
+    }
+    if behavior
+        .creating_main_window
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        let behavior = app_handle.state::<WindowBehaviorState>();
+        let _guard = CreatingMainWindowGuard(behavior.inner());
+        if behavior.is_exit_allowed() {
+            return;
+        }
+        if let Some(window) = app_handle.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+            crate::game_tracker::set_main_window_visible(true);
+            return;
+        }
+        let _ = create_main_window_now(&app_handle);
+    });
+}
+
+/// Single-slot background worker that runs Discord RPC IPC off the event-forwarder thread
+/// so a slow/hung Discord pipe can never delay power-countdown wakes or runner state events.
+struct BackgroundRpcWorker {
+    pending: Arc<(
+        Mutex<Option<(AppPreferences, crate::discord_rpc::RpcActivityInput)>>,
+        Condvar,
+    )>,
+}
+
+impl BackgroundRpcWorker {
+    fn spawn(rpc: Arc<crate::discord_rpc::DiscordRpcState>) -> Self {
+        let pending: Arc<(
+            Mutex<Option<(AppPreferences, crate::discord_rpc::RpcActivityInput)>>,
+            Condvar,
+        )> = Arc::new((Mutex::new(None), Condvar::new()));
+        let worker_pending = Arc::clone(&pending);
+        std::thread::spawn(move || {
+            let (lock, cv) = &*worker_pending;
+            loop {
+                let job = {
+                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    while guard.is_none() {
+                        guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                    }
+                    guard.take()
+                };
+                if let Some((prefs, input)) = job {
+                    let derived =
+                        crate::discord_rpc::derive_background_rpc_activity(&prefs, &input);
+                    let _ = crate::discord_rpc::apply_derived_rpc_sync(&rpc, derived);
+                }
+            }
+        });
+        Self { pending }
+    }
+
+    fn schedule(&self, prefs: AppPreferences, input: crate::discord_rpc::RpcActivityInput) {
+        let (lock, cv) = &*self.pending;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some((prefs, input));
+        cv.notify_one();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RpcPrefsKey {
+    enabled: bool,
+    show_game: bool,
+    show_idle: bool,
+    client_id: String,
+    game_client_ids: std::collections::BTreeMap<String, String>,
+}
+
+impl RpcPrefsKey {
+    fn from_prefs(prefs: &AppPreferences) -> Self {
+        Self {
+            enabled: prefs.discord_rpc_enabled,
+            show_game: prefs.discord_rpc_show_game,
+            show_idle: prefs.discord_rpc_show_idle,
+            client_id: prefs.discord_rpc_client_id.clone(),
+            game_client_ids: prefs.discord_rpc_game_client_ids.clone(),
+        }
+    }
+}
+
+fn load_routine_node_games(routine_id: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for routine in crate::routines::load_routines_sync().unwrap_or_default() {
+        if routine.id == routine_id {
+            for node in routine.nodes {
+                if node.node_type == "game" {
+                    let game = node
+                        .data
+                        .get("gameId")
+                        .or_else(|| node.data.get("game"))
+                        .and_then(|v| v.as_str());
+                    if let Some(g) = game {
+                        if crate::game_meta::by_id(g).is_some() {
+                            map.insert(node.id, g.to_string());
+                        }
+                    }
+                }
+            }
+            break;
+        }
+    }
+    map
+}
+
 #[tauri::command]
 fn set_minimize_to_tray(state: tauri::State<'_, WindowBehaviorState>, enabled: bool) {
-    state.minimize_to_tray.store(enabled, Ordering::Relaxed);
+    state.set_minimize_to_tray(enabled);
 }
 
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
-    let core = app.state::<CoreServices>();
-    let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
-    let _ = core.ui_state.flush();
-    app.exit(0);
+    exit_app_cleanly(&app);
 }
 
 #[cfg(windows)]
@@ -105,10 +353,7 @@ fn set_window_size_preset(
     preset: String,
     recenter: Option<bool>,
 ) -> Result<(), String> {
-    let (w, h) = match preset.as_str() {
-        "small" => (940.0, 620.0),
-        _ => (1180.0, 760.0),
-    };
+    let (w, h) = window_preset_dimensions(preset.as_str());
     // Temporarily allow resize if platform enforces resizable on programmatic set_size
     let _ = window.set_resizable(true);
     let res = window
@@ -197,6 +442,28 @@ pub fn run() {
         return;
     }
 
+    // Enforce desktop single-instance before initializing CoreServices or WebView2.
+    // Secondary interactive launches wake/recreate the tray instance's window and exit cleanly.
+    let single_instance = match SingleInstanceGuard::acquire_for_cli(&cli) {
+        Ok(guard) => guard,
+        Err(SingleInstanceError::AlreadyRunning) => {
+            if !cli.start_minimized {
+                let _ = startup::signal_running_instance_wake();
+            }
+            return;
+        }
+        Err(_) => {
+            // Fall through if OS mutex creation unexpectedly fails
+            SingleInstanceGuard::acquire_with_name(DEFAULT_MUTEX_NAME, true)
+                .expect("bypassed guard never fails")
+        }
+    };
+    let wake_listener = if !single_instance.is_bypassed() {
+        startup::SingleInstanceWakeListener::create_default()
+    } else {
+        None
+    };
+
     let core = CoreServices::init();
 
     if cli.mode == StartupMode::HeadlessBridge {
@@ -205,6 +472,8 @@ pub fn run() {
     }
 
     let cli_routine_id = cli.run_routine_id.clone();
+    let start_in_tray = cli.should_start_in_tray();
+    let initial_minimize_to_tray = core.ui_state.get().prefs.minimize_to_tray_on_close;
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -218,80 +487,261 @@ pub fn run() {
         })
         .manage(core.clone())
         .manage(cli)
-        .manage(WindowBehaviorState::default())
+        .manage(WindowBehaviorState::new(initial_minimize_to_tray))
+        .manage(SingleInstanceHolder(Mutex::new(Some(single_instance))))
         .setup(move |app| {
-            // Bridge unified CoreServices EventSink -> Tauri frontend events
+            if start_in_tray {
+                // Boot straight into the system tray with zero msedgewebview2.exe processes.
+                crate::game_tracker::set_main_window_visible(false);
+            } else {
+                create_main_window_now(app.handle())?;
+            }
+
+            // Wake/recreate the main window whenever a second `Halcyon.exe` launch signals us.
+            if let Some(listener) = wake_listener {
+                let wake_handle = app.handle().clone();
+                std::thread::spawn(move || loop {
+                    if wake_handle
+                        .try_state::<WindowBehaviorState>()
+                        .is_some_and(|b| b.is_exit_allowed())
+                    {
+                        break;
+                    }
+                    if listener.wait_timeout_ms(500) {
+                        if wake_handle
+                            .try_state::<WindowBehaviorState>()
+                            .is_some_and(|b| !b.is_exit_allowed())
+                        {
+                            show_or_recreate_main_window(&wake_handle);
+                        }
+                    }
+                });
+            }
+
+            // Bridge unified CoreServices EventSink -> Tauri frontend events & tray-mode
+            // background automation (Discord RPC, process priority, auto-tray during runs).
             let event_rx = core.events.subscribe_desktop();
             let forward_handle = app.handle().clone();
-            let forward_ui_state = core.ui_state.clone();
+            let forward_core = core.clone();
+            let rpc_worker = BackgroundRpcWorker::spawn(Arc::clone(&core.discord_rpc));
             std::thread::spawn(move || {
                 let mut automation_active = false;
                 let mut auto_hidden_for_run = false;
 
-                while let Ok(ev) = event_rx.recv() {
-                    match &ev {
-                        CoreEvent::RunnerLog(payload) => {
-                            let _ = forward_handle.emit("runner:log", payload);
-                        }
-                        CoreEvent::RunnerState(payload) => {
-                            if payload.running {
-                                if !automation_active {
-                                    automation_active = true;
-                                    if forward_ui_state.get().prefs.minimize_to_tray_during_run {
-                                        if let Some(win) = forward_handle.get_webview_window("main") {
-                                            if win.is_visible().unwrap_or(false) {
-                                                let _ = win.hide();
-                                                crate::game_tracker::set_main_window_visible(false);
-                                                auto_hidden_for_run = true;
+                let initial_snap = forward_core.game_tracker.snapshot();
+                let mut running_game =
+                    crate::discord_rpc::first_running_game_from_snapshot(&initial_snap);
+                let mut active_run_game = forward_core
+                    .runner
+                    .slot
+                    .active_run()
+                    .map(|r| r.game);
+                let mut active_routine_id = forward_core
+                    .runner
+                    .slot
+                    .active_routine()
+                    .map(|r| r.routine_id);
+                let mut active_routine_name = forward_core
+                    .runner
+                    .slot
+                    .active_routine()
+                    .map(|r| r.routine_name);
+                let mut active_routine_game: Option<String> = None;
+                let mut routine_node_games: HashMap<String, String> = HashMap::new();
+
+                let mut last_rpc_input = crate::discord_rpc::RpcActivityInput {
+                    active_run_game: active_run_game.clone(),
+                    active_routine_name: active_routine_name.clone(),
+                    active_routine_game: active_routine_game.clone(),
+                    running_game: running_game.clone(),
+                };
+                let mut last_rpc_prefs = RpcPrefsKey::from_prefs(&forward_core.ui_state.get().prefs);
+                let mut needs_initial_tray_rpc = start_in_tray;
+                let mut last_low_priority = false;
+
+                if start_in_tray {
+                    let prefs = forward_core.ui_state.get().prefs;
+                    rpc_worker.schedule(prefs, last_rpc_input.clone());
+                    needs_initial_tray_rpc = false;
+                }
+
+                loop {
+                    let recv = event_rx.recv_timeout(Duration::from_secs(BACKGROUND_EVENT_POLL_SECS));
+                    let is_heartbeat = match recv {
+                        Ok(ev) => {
+                            let main_alive = forward_handle.get_webview_window("main").is_some();
+                            match &ev {
+                                CoreEvent::RunnerLog(payload) => {
+                                    if main_alive {
+                                        let _ = forward_handle.emit("runner:log", payload);
+                                    }
+                                }
+                                CoreEvent::RunnerState(payload) => {
+                                    if payload.running {
+                                        active_run_game =
+                                            Some(payload.game.clone().unwrap_or_else(|| "All".to_string()));
+                                        if !automation_active {
+                                            automation_active = true;
+                                            if forward_core.ui_state.get().prefs.minimize_to_tray_during_run
+                                            {
+                                                if let Some(win) =
+                                                    forward_handle.get_webview_window("main")
+                                                {
+                                                    if win.is_visible().unwrap_or(false) {
+                                                        // Destroy WebView2 during automation so games/bots
+                                                        // don't compete with ~500 MB of idle Chromium.
+                                                        let _ = win.destroy();
+                                                        crate::game_tracker::set_main_window_visible(false);
+                                                        auto_hidden_for_run = true;
+                                                    }
+                                                }
                                             }
                                         }
+                                    } else {
+                                        active_run_game = None;
+                                        automation_active = false;
+                                        if auto_hidden_for_run {
+                                            auto_hidden_for_run = false;
+                                            show_or_recreate_main_window(&forward_handle);
+                                        }
+                                    }
+                                    if main_alive {
+                                        let _ = forward_handle.emit("runner:state", payload);
                                     }
                                 }
-                            } else {
-                                automation_active = false;
-                                if auto_hidden_for_run {
-                                    auto_hidden_for_run = false;
-                                    if let Some(win) = forward_handle.get_webview_window("main") {
-                                        let _ = win.show();
-                                        let _ = win.unminimize();
-                                        let _ = win.set_focus();
-                                        crate::game_tracker::set_main_window_visible(true);
+                                CoreEvent::RoutineNodeState(payload) => {
+                                    if payload.status == "running" {
+                                        if active_routine_id.as_deref()
+                                            != Some(payload.routine_id.as_str())
+                                        {
+                                            routine_node_games =
+                                                load_routine_node_games(&payload.routine_id);
+                                        }
+                                        if let Some(game) = routine_node_games.get(&payload.node_id)
+                                        {
+                                            active_routine_game = Some(game.clone());
+                                        }
+                                    }
+                                    if main_alive {
+                                        let _ = forward_handle.emit("routine:node_state", payload);
+                                    }
+                                }
+                                CoreEvent::RoutineState(payload) => {
+                                    if payload.running {
+                                        active_routine_id = payload.routine_id.clone();
+                                        active_routine_name = payload
+                                            .routine_name
+                                            .clone()
+                                            .or_else(|| {
+                                                forward_core
+                                                    .runner
+                                                    .slot
+                                                    .active_routine()
+                                                    .map(|r| r.routine_name)
+                                            })
+                                            .or_else(|| payload.routine_id.clone());
+                                        routine_node_games = payload
+                                            .routine_id
+                                            .as_deref()
+                                            .map(load_routine_node_games)
+                                            .unwrap_or_default();
+                                    } else {
+                                        active_routine_id = None;
+                                        active_routine_name = None;
+                                        active_routine_game = None;
+                                        routine_node_games.clear();
+                                    }
+                                    if main_alive {
+                                        let _ = forward_handle.emit("routine:state", payload);
+                                    }
+                                }
+                                CoreEvent::PowerCountdown(payload) => {
+                                    // Wake or recreate the window so the user can see and cancel the 30s countdown.
+                                    if payload.active {
+                                        show_or_recreate_main_window(&forward_handle);
+                                    }
+                                    if main_alive {
+                                        let _ =
+                                            forward_handle.emit("routine:power_countdown", payload);
+                                    }
+                                }
+                                CoreEvent::GameRuntime(payload) => {
+                                    running_game =
+                                        crate::discord_rpc::first_running_game_from_snapshot(
+                                            payload,
+                                        );
+                                    if main_alive {
+                                        let _ = forward_handle.emit("game:runtime", payload);
+                                    }
+                                }
+                                CoreEvent::ActivityProgress(payload) => {
+                                    if main_alive {
+                                        let _ = forward_handle.emit("activity:progress", payload);
+                                    }
+                                }
+                                CoreEvent::GameUpdaterProgress(payload) => {
+                                    if main_alive {
+                                        let _ =
+                                            forward_handle.emit("game_updater:progress", payload);
+                                    }
+                                }
+                                CoreEvent::GameVerifyDone(payload) => {
+                                    if main_alive {
+                                        let _ = forward_handle
+                                            .emit("game_updater:verify_done", payload);
                                     }
                                 }
                             }
-                            let _ = forward_handle.emit("runner:state", payload);
+                            false
                         }
-                        CoreEvent::RoutineNodeState(payload) => {
-                            let _ = forward_handle.emit("routine:node_state", payload);
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => true,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
+
+                    let current_input = crate::discord_rpc::RpcActivityInput {
+                        active_run_game: active_run_game.clone(),
+                        active_routine_name: active_routine_name.clone(),
+                        active_routine_game: active_routine_game.clone(),
+                        running_game: running_game.clone(),
+                    };
+                    let prefs = forward_core.ui_state.get().prefs;
+                    let current_prefs_key = RpcPrefsKey::from_prefs(&prefs);
+
+                    // While the WebView is unloaded in the tray, Rust owns Discord RPC & low-priority
+                    // process state so presence and resource throttling stay seamlessly up to date.
+                    let main_alive_now = forward_handle.get_webview_window("main").is_some();
+                    if !main_alive_now {
+                        let low_priority = prefs.lower_resource_usage_during_run
+                            && (active_run_game.is_some()
+                                || active_routine_id.is_some()
+                                || running_game.is_some());
+                        if low_priority != last_low_priority {
+                            last_low_priority = low_priority;
+                            let _ = crate::runner::set_process_low_priority_sync(low_priority);
                         }
-                        CoreEvent::RoutineState(payload) => {
-                            let _ = forward_handle.emit("routine:state", payload);
-                        }
-                        CoreEvent::PowerCountdown(payload) => {
-                            // Wake the window so the user can see and cancel the 30s countdown
-                            if payload.active {
-                                if let Some(win) = forward_handle.get_webview_window("main") {
-                                    let _ = win.show();
-                                    let _ = win.unminimize();
-                                    let _ = win.set_focus();
-                                    crate::game_tracker::set_main_window_visible(true);
-                                }
-                            }
-                            let _ = forward_handle.emit("routine:power_countdown", payload);
-                        }
-                        CoreEvent::GameRuntime(payload) => {
-                            let _ = forward_handle.emit("game:runtime", payload);
-                        }
-                        CoreEvent::ActivityProgress(payload) => {
-                            let _ = forward_handle.emit("activity:progress", payload);
-                        }
-                        CoreEvent::GameUpdaterProgress(payload) => {
-                            let _ = forward_handle.emit("game_updater:progress", payload);
-                        }
-                        CoreEvent::GameVerifyDone(payload) => {
-                            let _ = forward_handle.emit("game_updater:verify_done", payload);
+
+                        let input_changed = current_input != last_rpc_input;
+                        let prefs_changed = current_prefs_key != last_rpc_prefs;
+                        let needs_reconnect = is_heartbeat
+                            && !forward_core.discord_rpc.is_connected()
+                            && crate::discord_rpc::derive_background_rpc_activity(
+                                &prefs,
+                                &current_input,
+                            )
+                            .is_some();
+
+                        if input_changed
+                            || prefs_changed
+                            || needs_initial_tray_rpc
+                            || needs_reconnect
+                        {
+                            needs_initial_tray_rpc = false;
+                            rpc_worker.schedule(prefs, current_input.clone());
                         }
                     }
+
+                    last_rpc_input = current_input;
+                    last_rpc_prefs = current_prefs_key;
                 }
             });
 
@@ -338,12 +788,7 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
-                            crate::game_tracker::set_main_window_visible(true);
-                        }
+                        show_or_recreate_main_window(app);
                     }
                     "run_all" => {
                         let core = app.state::<CoreServices>().inner().clone();
@@ -358,10 +803,7 @@ pub fn run() {
                         });
                     }
                     "quit" => {
-                        let core = app.state::<CoreServices>();
-                        let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
-                        let _ = core.ui_state.flush();
-                        app.exit(0);
+                        exit_app_cleanly(app);
                     }
                     _ => {}
                 })
@@ -372,13 +814,7 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        let app = tray.app_handle();
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
-                            crate::game_tracker::set_main_window_visible(true);
-                        }
+                        show_or_recreate_main_window(tray.app_handle());
                     }
                 });
 
@@ -400,19 +836,19 @@ pub fn run() {
                         && window.is_visible().unwrap_or(true);
                     crate::game_tracker::set_main_window_visible(visible);
                 }
-                WindowEvent::CloseRequested { api, .. } => {
+                WindowEvent::CloseRequested { .. } => {
                     let behavior = window.state::<WindowBehaviorState>();
-                    if behavior.minimize_to_tray.load(Ordering::Relaxed) && !is_alt_f4_pressed() {
-                        // Hide to system tray instead of closing (Alt+F4 always quits the full process)
-                        let _ = window.hide();
+                    if behavior.should_close_to_tray(is_alt_f4_pressed()) {
+                        // Allow the WebViewWindow to close and destroy cleanly so WebView2 tears
+                        // down all msedgewebview2.exe processes; RunEvent::ExitRequested keeps
+                        // the Rust tray host alive while !allow_exit.
                         crate::game_tracker::set_main_window_visible(false);
-                        api.prevent_close();
                     } else {
-                        let core = window.state::<CoreServices>();
-                        let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
-                        let _ = core.ui_state.flush();
-                        window.app_handle().exit(0);
+                        exit_app_cleanly(window.app_handle());
                     }
+                }
+                WindowEvent::Destroyed => {
+                    crate::game_tracker::set_main_window_visible(false);
                 }
                 _ => {}
             }
@@ -575,21 +1011,73 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app_handle, event| {
-            if let tauri::RunEvent::Exit = event {
-                let core = app_handle.state::<CoreServices>();
-                let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
-                let _ = core.ui_state.flush();
+        .run(|app_handle, event| match event {
+            tauri::RunEvent::ExitRequested { api, .. } => {
+                if app_handle
+                    .try_state::<WindowBehaviorState>()
+                    .is_some_and(|behavior| behavior.should_prevent_exit())
+                {
+                    api.prevent_exit();
+                }
             }
+            tauri::RunEvent::Exit => {
+                if let Some(core) = app_handle.try_state::<CoreServices>() {
+                    let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
+                    let _ = core.ui_state.flush();
+                }
+                if let Some(holder) = app_handle.try_state::<SingleInstanceHolder>() {
+                    holder.release();
+                }
+            }
+            _ => {}
         });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::screenshot_protocol_response;
+    use super::{screenshot_protocol_response, window_preset_dimensions, WindowBehaviorState};
 
     fn header<'a>(resp: &'a tauri::http::Response<Vec<u8>>, name: &str) -> &'a str {
         resp.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("")
+    }
+
+    #[test]
+    fn exit_policy_keeps_app_alive_on_tray_close_and_exits_on_explicit_quit() {
+        // Closing window with minimize_to_tray enabled destroys window to tray and blocks exit
+        let state = WindowBehaviorState::new(true);
+        assert!(state.should_close_to_tray(false));
+        assert!(state.should_prevent_exit());
+
+        // Alt+F4 bypasses tray close and triggers explicit exit
+        assert!(!state.should_close_to_tray(true));
+        state.mark_allow_exit();
+        assert!(!state.should_prevent_exit());
+    }
+
+    #[test]
+    fn exit_policy_exits_when_minimize_to_tray_is_disabled_or_tray_quit_invoked() {
+        let disabled = WindowBehaviorState::new(false);
+        assert!(!disabled.should_close_to_tray(false));
+        assert!(disabled.should_prevent_exit());
+        disabled.mark_allow_exit();
+        assert!(!disabled.should_prevent_exit());
+
+        // Toggling minimize_to_tray at runtime flips close behavior immediately
+        let toggled = WindowBehaviorState::new(true);
+        toggled.set_minimize_to_tray(false);
+        assert!(!toggled.should_close_to_tray(false));
+        toggled.set_minimize_to_tray(true);
+        assert!(toggled.should_close_to_tray(false));
+        // Tray "Quit" always allows exit even while minimize_to_tray is enabled
+        toggled.mark_allow_exit();
+        assert!(!toggled.should_prevent_exit());
+    }
+
+    #[test]
+    fn window_preset_dimensions_match_expected_sizes() {
+        assert_eq!(window_preset_dimensions("small"), (940.0, 620.0));
+        assert_eq!(window_preset_dimensions("default"), (1180.0, 760.0));
+        assert_eq!(window_preset_dimensions("unknown"), (1180.0, 760.0));
     }
 
     #[test]

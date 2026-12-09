@@ -22,7 +22,8 @@
         "maximizable": false,
         "center": true,
         "decorations": false,
-        "backgroundColor": "#141413"
+        "backgroundColor": "#141413",
+        "create": false
       }
     ],
     "security": {

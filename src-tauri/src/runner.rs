@@ -213,6 +213,9 @@ pub enum PowerDecision {
 #[derive(Debug, Default)]
 struct PowerControl {
     countdown_active: bool,
+    countdown_action: Option<String>,
+    countdown_routine_name: Option<String>,
+    countdown_deadline: Option<Instant>,
     /// Latched for the rest of the run, so a cancel sent just before the countdown starts
     /// still wins.
     cancel: bool,
@@ -320,6 +323,36 @@ impl AutomationSlot {
 
     pub fn active_routine(&self) -> Option<ActiveRoutineRun> {
         self.lock().as_ref().and_then(|e| e.routine.clone())
+    }
+
+    /// Snapshot of any currently active Sleep/Shutdown countdown with live remaining seconds
+    /// so a WebView recreated on demand from the tray hydrates the modal with zero race.
+    pub fn active_power_countdown(&self) -> Option<crate::routines::PowerCountdownEvent> {
+        let slot = self.lock();
+        let entry = slot.as_ref()?;
+        if !entry.power.countdown_active {
+            return None;
+        }
+        let remaining_secs = entry
+            .power
+            .countdown_deadline
+            .map(|d| d.saturating_duration_since(Instant::now()).as_secs_f64().ceil() as u32)
+            .unwrap_or(0)
+            .max(1);
+        Some(crate::routines::PowerCountdownEvent {
+            active: true,
+            action: entry
+                .power
+                .countdown_action
+                .clone()
+                .unwrap_or_else(|| "sleep".to_string()),
+            seconds_total: remaining_secs,
+            routine_name: entry
+                .power
+                .countdown_routine_name
+                .clone()
+                .unwrap_or_else(|| entry.label.clone()),
+        })
     }
 
     /// Ask whatever run holds the slot (daily run *or* routine) to stop: latch its cancel
@@ -503,19 +536,49 @@ impl ActiveSlotGuard {
         self.with_entry(|e| e.routine.clone()).flatten()
     }
 
+    /// Record an active sleep/shutdown countdown *before* emitting the UI wake event so a
+    /// freshly recreated WebView calling `bootstrap_app_state` immediately sees the countdown.
+    pub fn begin_power_countdown(
+        &self,
+        total: Duration,
+        action: &str,
+        routine_name: &str,
+    ) -> Instant {
+        let deadline = Instant::now() + total;
+        if let Ok(mut slot) = self.slot.entry.lock() {
+            if let Some(e) = slot.as_mut().filter(|e| e.run_id == self.run_id) {
+                e.power.countdown_active = true;
+                e.power.countdown_action = Some(action.to_string());
+                e.power.countdown_routine_name = Some(routine_name.to_string());
+                e.power.countdown_deadline = Some(deadline);
+                e.power.run_now = false;
+            }
+        }
+        deadline
+    }
+
     /// Hold a sleep/shutdown countdown of `total` for this run.
     ///
     /// Fail closed: a stop, a power cancel (even one sent before the countdown began), a
     /// vanished slot entry or a poisoned lock all yield [`PowerDecision::Cancelled`].
     pub fn await_power_countdown(&self, total: Duration) -> PowerDecision {
         let deadline = Instant::now() + total;
+        self.await_power_countdown_until(deadline)
+    }
+
+    /// Wait until a countdown previously armed by [`Self::begin_power_countdown`] reaches
+    /// `deadline`, is cancelled, or is skipped via run-now.
+    pub fn await_power_countdown_until(&self, deadline: Instant) -> PowerDecision {
         let Ok(mut slot) = self.slot.entry.lock() else {
             return PowerDecision::Cancelled;
         };
         match slot.as_mut().filter(|e| e.run_id == self.run_id) {
             Some(e) => {
-                e.power.countdown_active = true;
-                e.power.run_now = false;
+                if !e.power.countdown_active {
+                    e.power.countdown_active = true;
+                    e.power.countdown_deadline = Some(deadline);
+                    e.power.run_now = false;
+                }
             }
             None => return PowerDecision::Cancelled,
         }
@@ -539,6 +602,9 @@ impl ActiveSlotGuard {
                     let mut guard = poisoned.into_inner().0;
                     if let Some(e) = guard.as_mut().filter(|e| e.run_id == self.run_id) {
                         e.power.countdown_active = false;
+                        e.power.countdown_action = None;
+                        e.power.countdown_routine_name = None;
+                        e.power.countdown_deadline = None;
                         e.power.run_now = false;
                     }
                     return PowerDecision::Cancelled;
@@ -547,6 +613,9 @@ impl ActiveSlotGuard {
         };
         if let Some(e) = slot.as_mut().filter(|e| e.run_id == self.run_id) {
             e.power.countdown_active = false;
+            e.power.countdown_action = None;
+            e.power.countdown_routine_name = None;
+            e.power.countdown_deadline = None;
             e.power.run_now = false;
         }
         decision

@@ -8,15 +8,229 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_HALCYON_APP_ID: &str = "1575574401481445406";
+pub const DISCORD_RPC_HALCYON_ICON: &str = "https://halcyonhub.github.io/assets/icon-halcyon.png";
 const IPC_READ_TIMEOUT: Duration = Duration::from_secs(2);
 const IPC_CLEAR_TIMEOUT: Duration = Duration::from_millis(400);
 const BACKOFF_INITIAL_SECS: u64 = 20;
 const BACKOFF_MAX_SECS: u64 = 120;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct RpcButton {
     pub label: String,
     pub url: String,
+}
+
+/// Snapshot of live automation and running-game state used to derive Discord Rich Presence
+/// purely in Rust while the main WebView window is destroyed in the system tray.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RpcActivityInput {
+    pub active_run_game: Option<String>,
+    pub active_routine_name: Option<String>,
+    pub active_routine_game: Option<String>,
+    pub running_game: Option<String>,
+}
+
+/// Resolved Discord Rich Presence payload produced by [`derive_background_rpc_activity`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DerivedRpcActivity {
+    pub client_id: String,
+    pub details: String,
+    pub activity_state: String,
+    pub large_image: Option<String>,
+    pub large_text: Option<String>,
+    pub small_image: Option<String>,
+    pub small_text: Option<String>,
+    pub buttons: Option<Vec<RpcButton>>,
+}
+
+/// Canonical per-game Discord RPC application IDs (mirroring `DISCORD_RPC_APPS` in `src/lib/tauri.ts`).
+pub fn game_app_id(game_id: &str) -> &'static str {
+    match game_id {
+        "GenshinImpact" => "1575577444734210178",
+        "StarRail" => "1575578430056046643",
+        "ZenlessZoneZero" => "1575577892874748016",
+        "Endfield" => "1576647200505593916",
+        "Arknights" => "1576647540227448934",
+        "Nikke" => "1576647666266407192",
+        "Morimens" => "1576647725943103670",
+        "WutheringWaves" => "1576862742328119398",
+        "FateGrandOrder" => "1577000803477233765",
+        _ => DEFAULT_HALCYON_APP_ID,
+    }
+}
+
+/// Canonical per-game Discord RPC large-image URLs (mirroring `DISCORD_RPC_GAME_ASSETS`).
+pub fn game_asset_url(game_id: &str) -> Option<&'static str> {
+    match game_id {
+        "GenshinImpact" => Some("https://halcyonhub.github.io/assets/icon-genshin.jpg"),
+        "StarRail" => Some("https://halcyonhub.github.io/assets/icon-hsr.jpg"),
+        "ZenlessZoneZero" => Some("https://halcyonhub.github.io/assets/icon-zzz.jpg"),
+        "Endfield" => Some("https://halcyonhub.github.io/assets/icon-endfield.jpg"),
+        "Arknights" => Some("https://halcyonhub.github.io/assets/icon-arknights.jpg"),
+        "Nikke" => Some("https://halcyonhub.github.io/assets/icon-nikke.jpg"),
+        "Morimens" => Some("https://halcyonhub.github.io/assets/icon-morimens.jpg"),
+        "WutheringWaves" => Some("https://halcyonhub.github.io/assets/icon-wuwa.jpg"),
+        "FateGrandOrder" => Some("https://halcyonhub.github.io/assets/icon-fgo.jpg"),
+        _ => None,
+    }
+}
+
+fn valid_snowflake_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if (17..=20).contains(&trimmed.len()) && trimmed.chars().all(|c| c.is_ascii_digit()) {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+/// Pick the first currently running game in canonical [`crate::game_meta::GAMES`] order.
+pub fn first_running_game_from_snapshot(
+    snap: &crate::game_tracker::GameRuntimeSnapshot,
+) -> Option<String> {
+    for meta in crate::game_meta::GAMES {
+        if snap.games.get(meta.id).is_some_and(|entry| entry.running) {
+            return Some(meta.id.to_string());
+        }
+    }
+    None
+}
+
+/// Derive the Discord Rich Presence activity from persisted [`AppPreferences`] and current
+/// backend runtime state. Mirrors the frontend payload logic in `src/App.tsx` so Discord
+/// RPC continues updating seamlessly ("In Game", "Automating dailies", idle, privacy mode)
+/// even when the main WebView window is destroyed in the system tray.
+pub fn derive_background_rpc_activity(
+    prefs: &crate::ui_state::AppPreferences,
+    input: &RpcActivityInput,
+) -> Option<DerivedRpcActivity> {
+    if !prefs.discord_rpc_enabled {
+        return None;
+    }
+
+    let custom_override = valid_snowflake_id(&prefs.discord_rpc_client_id);
+
+    let active_bot_game = input
+        .active_run_game
+        .as_deref()
+        .and_then(crate::game_meta::by_id)
+        .or_else(|| {
+            input
+                .active_routine_game
+                .as_deref()
+                .and_then(crate::game_meta::by_id)
+        });
+    let running_game = input
+        .running_game
+        .as_deref()
+        .and_then(crate::game_meta::by_id);
+
+    let target_game = active_bot_game.or(running_game);
+
+    if let Some(meta) = target_game {
+        if prefs.discord_rpc_show_game {
+            let per_game_custom = prefs
+                .discord_rpc_game_client_ids
+                .get(meta.id)
+                .and_then(|raw| valid_snowflake_id(raw));
+            let resolved_client_id = per_game_custom
+                .or_else(|| custom_override.clone())
+                .unwrap_or_else(|| game_app_id(meta.id).to_string());
+            let uses_shared_halcyon = resolved_client_id == DEFAULT_HALCYON_APP_ID;
+            let is_automating = active_bot_game.is_some();
+
+            let details = if is_automating {
+                if uses_shared_halcyon {
+                    format!("{} · Automating dailies", meta.display_name)
+                } else {
+                    "Automating dailies".to_string()
+                }
+            } else if uses_shared_halcyon {
+                format!("{} · In Game", meta.display_name)
+            } else {
+                "In Game".to_string()
+            };
+
+            let activity_state = if is_automating {
+                meta.bot_name.unwrap_or("").to_string()
+            } else {
+                String::new()
+            };
+
+            return Some(DerivedRpcActivity {
+                client_id: resolved_client_id,
+                details,
+                activity_state,
+                large_image: game_asset_url(meta.id).map(str::to_string),
+                large_text: Some(meta.display_name.to_string()),
+                small_image: Some(DISCORD_RPC_HALCYON_ICON.to_string()),
+                small_text: Some("Halcyon".to_string()),
+                buttons: None,
+            });
+        }
+    }
+
+    let has_active_automation = input
+        .active_run_game
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || input
+            .active_routine_name
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+
+    if has_active_automation {
+        let label = input
+            .active_routine_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| match input.active_run_game.as_deref() {
+                Some("All") => "All Dailies".to_string(),
+                Some(id) => crate::game_meta::by_id(id)
+                    .map(|m| m.display_name.to_string())
+                    .unwrap_or_else(|| {
+                        let trimmed = id.trim();
+                        if trimmed.is_empty() {
+                            "Dailies".to_string()
+                        } else {
+                            trimmed.to_string()
+                        }
+                    }),
+                None => "Dailies".to_string(),
+            });
+
+        return Some(DerivedRpcActivity {
+            client_id: custom_override.unwrap_or_else(|| DEFAULT_HALCYON_APP_ID.to_string()),
+            details: if prefs.discord_rpc_show_game {
+                format!("Running {label}")
+            } else {
+                "Automating dailies".to_string()
+            },
+            activity_state: String::new(),
+            large_image: Some(DISCORD_RPC_HALCYON_ICON.to_string()),
+            large_text: Some("Halcyon".to_string()),
+            small_image: None,
+            small_text: None,
+            buttons: None,
+        });
+    }
+
+    if prefs.discord_rpc_show_idle {
+        return Some(DerivedRpcActivity {
+            client_id: custom_override.unwrap_or_else(|| DEFAULT_HALCYON_APP_ID.to_string()),
+            details: "Idle in Halcyon".to_string(),
+            activity_state: "Ready for daily routines".to_string(),
+            large_image: Some(DISCORD_RPC_HALCYON_ICON.to_string()),
+            large_text: Some("Halcyon Automation Hub".to_string()),
+            small_image: None,
+            small_text: None,
+            buttons: None,
+        });
+    }
+
+    None
 }
 
 struct RpcConnection {
@@ -37,6 +251,24 @@ struct RpcInner {
 #[derive(Clone, Default)]
 pub struct DiscordRpcState {
     inner: Arc<Mutex<RpcInner>>,
+}
+
+impl DiscordRpcState {
+    /// Non-blocking check whether an IPC connection is currently open.
+    pub fn is_connected(&self) -> bool {
+        self.inner
+            .try_lock()
+            .map(|guard| guard.conn.is_some())
+            .unwrap_or(true)
+    }
+
+    /// Non-blocking check whether a presence payload is currently active.
+    pub fn has_active_presence(&self) -> bool {
+        self.inner
+            .try_lock()
+            .map(|guard| guard.conn.is_some() && guard.last_payload_hash.is_some())
+            .unwrap_or(true)
+    }
 }
 
 #[cfg(windows)]
@@ -495,4 +727,155 @@ pub fn clear_discord_rpc_sync(state: &DiscordRpcState) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Apply a background-derived Discord RPC activity (or clear any active presence when `None`).
+pub fn apply_derived_rpc_sync(
+    state: &DiscordRpcState,
+    derived: Option<DerivedRpcActivity>,
+) -> Result<bool, String> {
+    match derived {
+        Some(act) => set_discord_rpc_sync(
+            state,
+            true,
+            Some(act.client_id),
+            act.details,
+            act.activity_state,
+            act.large_image,
+            act.large_text,
+            act.small_image,
+            act.small_text,
+            act.buttons,
+        ),
+        None => {
+            if state.has_active_presence() {
+                clear_discord_rpc_sync(state)?;
+            }
+            Ok(false)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_state::AppPreferences;
+
+    #[test]
+    fn disabled_rpc_always_returns_none() {
+        let mut prefs = AppPreferences::default();
+        prefs.discord_rpc_enabled = false;
+        prefs.discord_rpc_show_idle = true;
+        let input = RpcActivityInput {
+            running_game: Some("GenshinImpact".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(derive_background_rpc_activity(&prefs, &input), None);
+    }
+
+    #[test]
+    fn running_game_uses_dedicated_app_id_and_in_game_details() {
+        let prefs = AppPreferences::default();
+        let input = RpcActivityInput {
+            running_game: Some("StarRail".to_string()),
+            ..Default::default()
+        };
+        let act = derive_background_rpc_activity(&prefs, &input).expect("presence active");
+        assert_eq!(act.client_id, game_app_id("StarRail"));
+        assert_eq!(act.details, "In Game");
+        assert_eq!(act.activity_state, "");
+        assert_eq!(act.large_image.as_deref(), game_asset_url("StarRail"));
+        assert_eq!(act.large_text.as_deref(), Some("Honkai: Star Rail"));
+        assert_eq!(act.small_image.as_deref(), Some(DISCORD_RPC_HALCYON_ICON));
+        assert_eq!(act.small_text.as_deref(), Some("Halcyon"));
+    }
+
+    #[test]
+    fn active_bot_overrides_running_game_and_shows_bot_name() {
+        let prefs = AppPreferences::default();
+        let input = RpcActivityInput {
+            active_run_game: Some("GenshinImpact".to_string()),
+            running_game: Some("StarRail".to_string()),
+            ..Default::default()
+        };
+        let act = derive_background_rpc_activity(&prefs, &input).expect("presence active");
+        assert_eq!(act.client_id, game_app_id("GenshinImpact"));
+        assert_eq!(act.details, "Automating dailies");
+        assert_eq!(act.activity_state, "BetterGI");
+    }
+
+    #[test]
+    fn privacy_mode_hides_game_title_during_automation_and_gameplay() {
+        let mut prefs = AppPreferences::default();
+        prefs.discord_rpc_show_game = false;
+        prefs.discord_rpc_show_idle = false;
+
+        // Playing a game with show_game off -> hidden
+        let playing = RpcActivityInput {
+            running_game: Some("ZenlessZoneZero".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(derive_background_rpc_activity(&prefs, &playing), None);
+
+        // Running dailies with show_game off -> generic "Automating dailies" under Halcyon app
+        let running = RpcActivityInput {
+            active_run_game: Some("ZenlessZoneZero".to_string()),
+            ..Default::default()
+        };
+        let act = derive_background_rpc_activity(&prefs, &running).expect("generic automating");
+        assert_eq!(act.client_id, DEFAULT_HALCYON_APP_ID);
+        assert_eq!(act.details, "Automating dailies");
+        assert_eq!(act.large_image.as_deref(), Some(DISCORD_RPC_HALCYON_ICON));
+    }
+
+    #[test]
+    fn custom_per_game_and_shared_client_id_overrides_work() {
+        let mut prefs = AppPreferences::default();
+        prefs.discord_rpc_client_id = DEFAULT_HALCYON_APP_ID.to_string();
+        let input = RpcActivityInput {
+            running_game: Some("GenshinImpact".to_string()),
+            ..Default::default()
+        };
+        let shared = derive_background_rpc_activity(&prefs, &input).expect("shared app");
+        assert_eq!(shared.client_id, DEFAULT_HALCYON_APP_ID);
+        assert_eq!(shared.details, "Genshin Impact · In Game");
+
+        prefs
+            .discord_rpc_game_client_ids
+            .insert("GenshinImpact".to_string(), "123456789012345678".to_string());
+        let per_game = derive_background_rpc_activity(&prefs, &input).expect("per-game override");
+        assert_eq!(per_game.client_id, "123456789012345678");
+        assert_eq!(per_game.details, "In Game");
+    }
+
+    #[test]
+    fn idle_and_all_dailies_states_derive_accurately() {
+        let mut prefs = AppPreferences::default();
+        prefs.discord_rpc_show_idle = false;
+        assert_eq!(
+            derive_background_rpc_activity(&prefs, &RpcActivityInput::default()),
+            None
+        );
+
+        prefs.discord_rpc_show_idle = true;
+        let idle = derive_background_rpc_activity(&prefs, &RpcActivityInput::default())
+            .expect("idle status");
+        assert_eq!(idle.client_id, DEFAULT_HALCYON_APP_ID);
+        assert_eq!(idle.details, "Idle in Halcyon");
+        assert_eq!(idle.activity_state, "Ready for daily routines");
+
+        let all_run = RpcActivityInput {
+            active_run_game: Some("All".to_string()),
+            ..Default::default()
+        };
+        let all = derive_background_rpc_activity(&prefs, &all_run).expect("all dailies");
+        assert_eq!(all.details, "Running All Dailies");
+
+        let routine_run = RpcActivityInput {
+            active_routine_name: Some("Sunday Weeklies".to_string()),
+            ..Default::default()
+        };
+        let routine = derive_background_rpc_activity(&prefs, &routine_run).expect("routine run");
+        assert_eq!(routine.details, "Running Sunday Weeklies");
+    }
 }

@@ -3372,6 +3372,8 @@ export interface AppBootstrapSnapshot {
   environment: EnvironmentScan | null;
   run_history: RunHistoryResponse | null;
   active_run: ActiveRun | null;
+  active_routine: ActiveRoutineRun | null;
+  power_countdown: PowerCountdownEvent | null;
   webhook_config: WebhookConfig;
   runtime_status: GameRuntimeSnapshot;
   pity_summary: GamePitySummary[] | null;

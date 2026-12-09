@@ -3190,7 +3190,7 @@ fn read_hkcu_run_autostart() -> bool {
 }
 
 fn write_hkcu_run_autostart(exe: &str) -> Result<(), String> {
-    let value = format!("\"{exe}\"");
+    let value = format!("\"{exe}\" --minimized");
     let out = hidden_cmd("reg.exe")
         .args([
             "add",
@@ -3263,6 +3263,7 @@ fn build_autostart_task_xml(exe: &str, elevated: bool) -> String {
   <Actions Context="Author">
     <Exec>
       <Command>{exe_xml}</Command>
+      <Arguments>--minimized</Arguments>
     </Exec>
   </Actions>
 </Task>"#
@@ -3450,7 +3451,7 @@ if ($t) {{
         let script = format!(
             r#"$ErrorActionPreference = 'Stop'
 $user = "$env:USERDOMAIN\$env:USERNAME"
-$action = New-ScheduledTaskAction -Execute {exe_lit}
+$action = New-ScheduledTaskAction -Execute {exe_lit} -Argument '--minimized'
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Days 0)

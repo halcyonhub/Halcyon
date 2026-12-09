@@ -10,6 +10,7 @@ use crate::runner::RunnerState;
 use crate::ui_state::UiStateStore;
 
 pub const DEFAULT_MUTEX_NAME: &str = r"Local\HalcyonDesktopSingleInstance";
+pub const DEFAULT_WAKE_EVENT_NAME: &str = r"Local\HalcyonDesktopWakeEvent";
 
 /* ===========================
    CLI PARSING
@@ -47,6 +48,7 @@ pub struct CliOptions {
     pub post_install_wait_pid: Option<u32>,
     pub update_game: Option<String>,
     pub no_auto_elevate: bool,
+    pub start_minimized: bool,
 }
 
 impl CliOptions {
@@ -72,12 +74,15 @@ impl CliOptions {
         let mut post_install_wait_pid: Option<u32> = None;
         let mut update_game: Option<String> = None;
         let mut no_auto_elevate = false;
+        let mut start_minimized = false;
 
         let mut i = 0;
         while i < items.len() {
             let a = items[i].as_str();
             if a == "--headless-bridge" {
                 headless_bridge = true;
+            } else if a == "--minimized" || a == "--start-minimized" || a == "--tray" {
+                start_minimized = true;
             } else if a == "--install" || a == "--setup" {
                 force_install_ui = true;
             } else if a == "--no-auto-elevate" {
@@ -173,7 +178,17 @@ impl CliOptions {
             post_install_wait_pid,
             update_game,
             no_auto_elevate,
+            start_minimized,
         }
+    }
+
+    /// Returns `true` when this launch should boot straight into the system tray without
+    /// spawning the main WebView2 window until the user explicitly opens it.
+    pub fn should_start_in_tray(&self) -> bool {
+        self.start_minimized
+            && !self.force_install_ui
+            && !self.uninstall
+            && self.mode == StartupMode::Gui
     }
 
     /// Returns `true` when this launch MUST bypass the single-instance desktop mutex
@@ -219,6 +234,8 @@ mod win_mutex {
 
     pub type HANDLE = *mut c_void;
     pub const ERROR_ALREADY_EXISTS: u32 = 183;
+    pub const EVENT_MODIFY_STATE: u32 = 0x0002;
+    pub const WAIT_OBJECT_0: u32 = 0x0000_0000;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -227,6 +244,19 @@ mod win_mutex {
             b_initial_owner: i32,
             lp_name: *const u16,
         ) -> HANDLE;
+        pub fn CreateEventW(
+            lp_event_attributes: *const c_void,
+            b_manual_reset: i32,
+            b_initial_state: i32,
+            lp_name: *const u16,
+        ) -> HANDLE;
+        pub fn OpenEventW(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            lp_name: *const u16,
+        ) -> HANDLE;
+        pub fn SetEvent(h_event: HANDLE) -> i32;
+        pub fn WaitForSingleObject(h_handle: HANDLE, dw_milliseconds: u32) -> u32;
         pub fn GetLastError() -> u32;
         pub fn CloseHandle(h_object: HANDLE) -> i32;
     }
@@ -307,6 +337,98 @@ impl Drop for SingleInstanceGuard {
                 win_mutex::CloseHandle(handle);
             }
         }
+    }
+}
+
+/// Auto-reset Win32 named event listener used by the primary Halcyon process so
+/// relaunching `Halcyon.exe` while idling in the tray wakes/recreates the main window
+/// without needing a second WebView2 instance or external single-instance plugin.
+pub struct SingleInstanceWakeListener {
+    #[cfg(windows)]
+    handle: win_mutex::HANDLE,
+}
+
+// SAFETY: Win32 event handles can be waited on and closed from any thread.
+unsafe impl Send for SingleInstanceWakeListener {}
+
+impl SingleInstanceWakeListener {
+    pub fn create_default() -> Option<Self> {
+        Self::create_with_name(DEFAULT_WAKE_EVENT_NAME)
+    }
+
+    pub fn create_with_name(name: &str) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            let wide = win_mutex::to_wide(name);
+            let handle = unsafe {
+                win_mutex::CreateEventW(std::ptr::null(), 0, 0, wide.as_ptr())
+            };
+            if handle.is_null() {
+                None
+            } else {
+                Some(Self { handle })
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = name;
+            None
+        }
+    }
+
+    /// Block up to `timeout_ms` waiting for a secondary launch to signal this event.
+    /// Returns `true` when signaled, `false` on timeout or error.
+    pub fn wait_timeout_ms(&self, timeout_ms: u32) -> bool {
+        #[cfg(windows)]
+        {
+            let res = unsafe { win_mutex::WaitForSingleObject(self.handle, timeout_ms) };
+            res == win_mutex::WAIT_OBJECT_0
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = timeout_ms;
+            false
+        }
+    }
+}
+
+impl Drop for SingleInstanceWakeListener {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if !self.handle.is_null() {
+            unsafe {
+                win_mutex::CloseHandle(self.handle);
+            }
+            self.handle = std::ptr::null_mut();
+        }
+    }
+}
+
+/// Signal the already-running primary Halcyon instance to show or recreate its main window.
+pub fn signal_running_instance_wake() -> bool {
+    signal_wake_event(DEFAULT_WAKE_EVENT_NAME)
+}
+
+pub fn signal_wake_event(name: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let wide = win_mutex::to_wide(name);
+        let handle = unsafe {
+            win_mutex::OpenEventW(win_mutex::EVENT_MODIFY_STATE, 0, wide.as_ptr())
+        };
+        if handle.is_null() {
+            return false;
+        }
+        let ok = unsafe { win_mutex::SetEvent(handle) } != 0;
+        unsafe {
+            win_mutex::CloseHandle(handle);
+        }
+        ok
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        false
     }
 }
 
@@ -473,5 +595,34 @@ mod tests {
         let after_release = SingleInstanceGuard::acquire_with_name(&mutex_name, false)
             .expect("lock succeeds after first guard drops");
         assert!(!after_release.is_bypassed());
+    }
+
+    #[test]
+    fn parses_minimized_tray_flags_and_keeps_single_instance() {
+        for flag in ["--minimized", "--start-minimized", "--tray"] {
+            let cli = CliOptions::parse_args(["halcyon.exe", flag]);
+            assert_eq!(cli.mode, StartupMode::Gui);
+            assert!(cli.start_minimized);
+            assert!(cli.should_start_in_tray());
+            assert!(!cli.bypasses_single_instance());
+        }
+
+        // Installer/uninstall launches always show their UI even if --minimized is present
+        let install_cli = CliOptions::parse_args(["halcyon.exe", "--minimized", "--install"]);
+        assert!(!install_cli.should_start_in_tray());
+        let uninstall_cli = CliOptions::parse_args(["halcyon.exe", "--minimized", "--uninstall"]);
+        assert!(!uninstall_cli.should_start_in_tray());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wake_event_signals_primary_listener() {
+        let name = format!(r"Local\HalcyonTestWake_{}", std::process::id());
+        let listener = SingleInstanceWakeListener::create_with_name(&name)
+            .expect("create wake event");
+        assert!(!listener.wait_timeout_ms(10), "initially non-signaled");
+        assert!(signal_wake_event(&name), "signaling open event succeeds");
+        assert!(listener.wait_timeout_ms(200), "listener observes signal");
+        assert!(!listener.wait_timeout_ms(10), "auto-reset returns to non-signaled");
     }
 }

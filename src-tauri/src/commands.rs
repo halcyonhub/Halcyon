@@ -19,8 +19,8 @@ use crate::{
     nikke_api::{self, NikkeNotesResponse, NikkeStatus},
     pity_tracker::{self, GamePitySummary},
     routines::{
-        self, ActiveRoutineRun, OverrideRecoveryReport, RoutineDocument, RoutineDryRunResult,
-        RoutineScheduleStatus,
+        self, ActiveRoutineRun, OverrideRecoveryReport, PowerCountdownEvent, RoutineDocument,
+        RoutineDryRunResult, RoutineScheduleStatus,
     },
     runner::{
         self, ActiveRun, BotUpdateInfo, EnvironmentScan, HalcyonUpdateInfo, LogFileContent,
@@ -264,7 +264,7 @@ pub async fn install_halcyon_update(
         let app_handle = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(750));
-            app_handle.exit(0);
+            crate::exit_app_cleanly(&app_handle);
         });
     }
 
@@ -497,13 +497,6 @@ blocking_cmd! {
     pub fn get_ui_state(core: State<'_, CoreServices>) -> Result<Value, String> {
         let store = core.ui_state.clone();
         => store.get_json_value()
-    };
-    pub fn save_ui_state(core: State<'_, CoreServices>, state: Value) -> Result<(), String> {
-        let store = core.ui_state.clone();
-        => {
-            store.merge_json_value(state)?;
-            Ok(())
-        }
     };
     pub fn get_remote_access_status(core: State<'_, CoreServices>) -> ok RemoteAccessStatus {
         let store = core.ui_state.clone();
@@ -787,15 +780,28 @@ pub async fn get_install_status(
 }
 
 #[tauri::command]
-pub async fn handoff_to_installed_halcyon(
+pub async fn save_ui_state(
     app: tauri::AppHandle,
     core: State<'_, CoreServices>,
+    state: Value,
+) -> Result<(), String> {
+    let store = core.ui_state.clone();
+    run_blocking("Task failed", move || {
+        let updated = store.merge_json_value(state)?;
+        crate::sync_minimize_to_tray_from_prefs(&app, updated.prefs.minimize_to_tray_on_close);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn handoff_to_installed_halcyon(
+    app: tauri::AppHandle,
+    _core: State<'_, CoreServices>,
     installed_exe: String,
 ) -> Result<(), String> {
-    let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
-    let _ = core.ui_state.flush();
     crate::installer::handoff_to_installed_exe(&installed_exe)?;
-    app.exit(0);
+    crate::exit_app_cleanly(&app);
     Ok(())
 }
 
@@ -811,19 +817,17 @@ pub async fn uninstall_halcyon(
         crate::installer::uninstall_halcyon_sync(request, Some(&events))
     })
     .await?;
-    app.exit(0);
+    crate::exit_app_cleanly(&app);
     Ok(())
 }
 
 #[tauri::command]
 pub async fn relaunch_as_admin(
     app: tauri::AppHandle,
-    core: State<'_, CoreServices>,
+    _core: State<'_, CoreServices>,
 ) -> Result<(), String> {
     run_blocking("Task failed", crate::installer::relaunch_as_admin_sync).await?;
-    let _ = crate::discord_rpc::clear_discord_rpc_sync(&core.discord_rpc);
-    let _ = core.ui_state.flush();
-    app.exit(0);
+    crate::exit_app_cleanly(&app);
     Ok(())
 }
 
@@ -907,6 +911,8 @@ pub struct AppBootstrapSnapshot {
     pub environment: Option<EnvironmentScan>,
     pub run_history: Option<RunHistoryResponse>,
     pub active_run: Option<ActiveRun>,
+    pub active_routine: Option<ActiveRoutineRun>,
+    pub power_countdown: Option<PowerCountdownEvent>,
     pub webhook_config: WebhookConfig,
     pub runtime_status: GameRuntimeSnapshot,
     pub pity_summary: Option<Vec<GamePitySummary>>,
@@ -931,6 +937,8 @@ pub fn bootstrap_app_state_sync(
         let ui_state = core.ui_state.get_json_value().unwrap_or(Value::Null);
         let runtime_status = core.game_tracker.snapshot();
         let active_run = runner::get_runner_status_sync(&core.runner);
+        let active_routine = core.runner.slot.active_routine();
+        let power_countdown = core.runner.slot.active_power_countdown();
 
         AppBootstrapSnapshot {
             install_status,
@@ -938,6 +946,8 @@ pub fn bootstrap_app_state_sync(
             environment: environment.join().ok(),
             run_history: run_history.join().ok(),
             active_run,
+            active_routine,
+            power_countdown,
             webhook_config: webhook_config.join().unwrap_or_default(),
             runtime_status,
             pity_summary: pity_summary.join().ok(),
@@ -980,6 +990,8 @@ mod tests {
         assert!(snap.run_history.is_some());
         assert!(snap.pity_summary.is_some());
         assert!(snap.active_run.is_none(), "no run is active in a fresh RunnerState");
+        assert!(snap.active_routine.is_none(), "no routine is active in a fresh RunnerState");
+        assert!(snap.power_countdown.is_none(), "no countdown is active in a fresh RunnerState");
         // Same value `get_ui_state` returns (`null` on first run, before any ui_state.json).
         assert_eq!(snap.ui_state, core.ui_state.get_json_value().unwrap());
 
@@ -989,10 +1001,12 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "active_routine",
                 "active_run",
                 "environment",
                 "install_status",
                 "pity_summary",
+                "power_countdown",
                 "run_history",
                 "runtime_status",
                 "ui_state",
