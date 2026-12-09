@@ -3,13 +3,13 @@ export const RELEASE_MODE: "released" | "coming-soon" = "released";
 export const REPO_URL = "https://github.com/halcyonhub/halcyon";
 export const RELEASES_URL = "https://github.com/halcyonhub/halcyon/releases/latest";
 export const BENCHMARK_URL = "https://github.com/halcyonhub/halcyon/blob/main/docs/PERFORMANCE.md";
-export const FALLBACK_VERSION = "v0.6.4";
+export const FALLBACK_VERSION = "v0.6.5";
 export const FALLBACK_SETUP_URL =
-  "https://github.com/halcyonhub/halcyon/releases/latest/download/Halcyon_0.6.4_x64-setup.exe";
+  "https://github.com/halcyonhub/halcyon/releases/latest/download/Halcyon_0.6.5_x64-setup.exe";
 export const FALLBACK_MSI_URL =
-  "https://github.com/halcyonhub/halcyon/releases/latest/download/Halcyon_0.6.4_x64_en-US.msi";
-export const FALLBACK_SETUP_SIZE = "15.8 MB";
-export const FALLBACK_MSI_SIZE = "7.9 MB";
+  "https://github.com/halcyonhub/halcyon/releases/latest/download/Halcyon_0.6.5_x64_en-US.msi";
+export const FALLBACK_SETUP_SIZE = "16.0 MB";
+export const FALLBACK_MSI_SIZE = "8.0 MB";
 
 export interface GameInfo {
   id: string;

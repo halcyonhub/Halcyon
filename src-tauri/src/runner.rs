@@ -5440,14 +5440,13 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.6.4";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.6.5";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Passphrase-Encrypted Portable Backups (AES-256-GCM)** — Export settings and saved game accounts encrypted with PBKDF2-HMAC-SHA256 (200k iterations) and restore cleanly across PCs with automatic Windows DPAPI re-sealing.
-- **QR Code Pairing & Local Bridge Toggle** — Pair phones over Tailscale via a scannable Cozy Dark QR code, a built-in HTTP 401 browser pairing gate, and a desktop toggle to shut down `127.0.0.1:1422` when Remote Access is off.
-- **Native Win32 COM Scheduler & Cleaner Task Cleanup** — Replaced `schtasks.exe` startup queries with native `ITaskService` COM (`<5ms`), elevated scheduled-task removal only when tasks exist, and removed all remaining legacy workspace-root fallbacks.
-- **Unified Profile Studios & UI Polish** — Consolidated all 9 game profile views onto shared studio shells with 100% visual parity and restored the animated rolling daily reset countdown on game overviews.
-- **Hardened Engineering & Codegen** — Auto-generated Rust-to-TypeScript IPC DTOs (`ts-rs`), 382 automated unit/property/Stateright tests, and synced GitHub Actions CI with Linux `cargo kani` formal proofs."#;
+- **Automatic Bot Environment Switching & Crash-Safe Restore** — Halcyon now automatically snapshots and switches display resolution, windowed mode, per-bot text language, Genshin `GENERAL_DATA` (camera sensitivity, brightness, minimap lock), and Windows 11 Auto-HDR suppression (HSR & Endfield) before each bot run, restoring your exact play settings cleanly afterward or on startup recovery.
+- **Active Log-Based Completion & Stall Monitoring** — Added live log watching across BetterGI, ZZZ-OneDragon, MAA, MaaEnd, MaaFgo, and NKAS (plus non-interactive mode for March7thAssistant) to detect completion, aborts, or stuck idle bots automatically, paired with hardened Discord RPC status transitions.
+- **Keep-Awake Power Guard** — Holds Windows `SetThreadExecutionState` during active daily runs and visual routines so sleep or display power-off never interrupts overnight automation.
+- **Zero-Touch Bot Seeding & Runner v7 Auto-Upgrade** — Seeds default bot configs and auto-syncs `game_exe` paths out of the box, and automatically upgrades existing users' `run_gacha_dailies.ps1` to v7 on launch."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
