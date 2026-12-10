@@ -43,6 +43,7 @@ pub(crate) const GLOBAL_CLEANUP_PROCS: &[&str] = &[
     "March7th Assistant",
     "m7a",
     "OneDragon-RuntimeLauncher",
+    "OneDragon-Launcher",
     "HD-Player",
     "MuMuPlayer",
     "MuMuNxMain",
