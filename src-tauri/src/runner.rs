@@ -5544,11 +5544,11 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.6.13";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.6.14";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Locked Simplified Chinese Bot-Run Environment & Auto-Heal** — Hardcoded bot-run text language to Simplified Chinese (`cn`) for Zenless Zone Zero (`OneDragon`), Genshin Impact (`BetterGI`), and Arknights: Endfield (`MaaEnd`) alongside Honkai: Star Rail, automatically healing existing `game_language: en` → `cn` in `config/01/game_account.yml` and upgrading `run_gacha_dailies.ps1` (v10) with crash-safe Windows Auto-HDR off across all four games. Your personal display, graphics, and language settings are still automatically snapshotted before and restored after every run.
-- **Protected Bot-Run Visual & Control Settings** — Removed breakable bot-run language, capture, and HDR overrides (`game_language`, `auto_disable_hdr`, `capture_mode`, `auto_fix_win11_bitblt`, `controller_mode`) from the Config tab and enforced working capture/control defaults in the backend while keeping your personal normal-play settings in the Game tab fully editable."#;
+- **Real ZZZ (`GENERAL_DATA.bin`) Language Switching & Lossless Restore** — Implemented ZZZ's `GENERAL_DATA.bin` (`Sleepy` codec) in both Rust and `run_gacha_dailies.ps1` (v11) so bot runs actually switch ZZZ's in-game text language (`DeviceLanguageType`) to Simplified Chinese (`2`) before launch and losslessly restore your exact original language afterward (with double-crash protection and startup recovery), replacing the ignored Star Rail registry key.
+- **ZZZ Game Tab & Display Keys Sync** — Wired ZZZ's personal Game tab text & voice language settings to `GENERAL_DATA.bin` (supporting all 13 text languages) and synced ZZZ's `Screenmanager ... Default` resolution/windowed registry keys (`Fullscreen mode = 3` for Windowed)."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]

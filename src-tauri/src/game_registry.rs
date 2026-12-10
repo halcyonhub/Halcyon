@@ -556,6 +556,410 @@ fn genshin_audio_to_int(s: &str) -> i64 {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+fn zzz_text_from_int(n: i64) -> &'static str {
+    match n {
+        1 => "en",
+        2 => "cn",
+        3 => "cht",
+        4 => "fr",
+        5 => "de",
+        6 => "es",
+        7 => "pt",
+        8 => "ru",
+        9 => "jp",
+        10 => "kr",
+        11 => "th",
+        12 => "vi",
+        13 => "id",
+        _ => "en",
+    }
+}
+
+fn zzz_text_to_int(s: &str) -> i64 {
+    match s {
+        "cn" => 2,
+        "cht" => 3,
+        "fr" => 4,
+        "de" => 5,
+        "es" => 6,
+        "pt" => 7,
+        "ru" => 8,
+        "jp" => 9,
+        "kr" => 10,
+        "th" => 11,
+        "vi" => 12,
+        "id" => 13,
+        _ => 1,
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn zzz_audio_from_int(n: i64) -> &'static str {
+    match n {
+        1 => "en",
+        2 => "cn",
+        3 => "jp",
+        4 => "kr",
+        _ => "en",
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn zzz_audio_to_int(s: &str) -> i64 {
+    match s {
+        "cn" => 2,
+        "jp" => 3,
+        "kr" => 4,
+        _ => 1,
+    }
+}
+
+/* ===========================
+   ZZZ GENERAL_DATA.bin (SLEEPY CODEC)
+=========================== */
+
+/// 22-byte .NET BinaryFormatter header preceding the 7-bit LEB128 payload length in ZZZ's `GENERAL_DATA.bin`.
+const ZZZ_GENERAL_DATA_HEADER: [u8; 22] = [
+    0x00, 0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x06, 0x01, 0x00, 0x00, 0x00,
+];
+/// 1-byte .NET BinaryFormatter `MessageEnd` footer at the end of `GENERAL_DATA.bin`.
+const ZZZ_GENERAL_DATA_FOOTER: u8 = 0x0B;
+/// 29-byte repeating XOR key (UTF-8 of `"UnіtуΕnginе.GаmeΟbjeсt"`).
+const ZZZ_SLEEPY_MAGIC: [u8; 29] = [
+    0x55, 0x6e, 0xd1, 0x96, 0x74, 0xd1, 0x83, 0xce, 0x95, 0x6e, 0x67, 0x69, 0x6e, 0xd0, 0xb5,
+    0x2e, 0x47, 0xd0, 0xb0, 0x6d, 0x65, 0xce, 0x9f, 0x62, 0x6a, 0x65, 0xd1, 0x81, 0x74,
+];
+
+/// Decode Zenless Zone Zero's `GENERAL_DATA.bin` (`Sleepy` BinaryFormatter format) into its UTF-8 JSON text.
+pub(crate) fn decode_zzz_general_data_bin(data: &[u8]) -> Result<String, String> {
+    if data.len() < ZZZ_GENERAL_DATA_HEADER.len() + 2 {
+        return Err(format!(
+            "ZZZ GENERAL_DATA.bin is too short ({} bytes)",
+            data.len()
+        ));
+    }
+    if data[..ZZZ_GENERAL_DATA_HEADER.len()] != ZZZ_GENERAL_DATA_HEADER {
+        return Err("ZZZ GENERAL_DATA.bin has an unrecognized BinaryFormatter header".to_string());
+    }
+
+    // 7-bit unsigned LEB128 length of the obfuscated payload
+    let mut pos = ZZZ_GENERAL_DATA_HEADER.len();
+    let mut enc_len: usize = 0;
+    let mut shift: u32 = 0;
+    loop {
+        let Some(&byte) = data.get(pos) else {
+            return Err("ZZZ GENERAL_DATA.bin ended inside length varint".to_string());
+        };
+        pos += 1;
+        if shift >= 35 {
+            return Err("ZZZ GENERAL_DATA.bin length varint overflow".to_string());
+        }
+        let low = (byte & 0x7F) as usize;
+        if shift == 28 && low > 0x0F {
+            return Err("ZZZ GENERAL_DATA.bin length varint exceeds u32".to_string());
+        }
+        enc_len |= low << shift;
+        if (byte & 0x80) == 0 {
+            break;
+        }
+        shift += 7;
+    }
+
+    let Some(end) = pos.checked_add(enc_len) else {
+        return Err("ZZZ GENERAL_DATA.bin payload length overflow".to_string());
+    };
+    if end.checked_add(1) != Some(data.len()) {
+        return Err(format!(
+            "ZZZ GENERAL_DATA.bin size mismatch: expected {} bytes, got {}",
+            end.saturating_add(1),
+            data.len()
+        ));
+    }
+    if data.get(end).copied() != Some(ZZZ_GENERAL_DATA_FOOTER) {
+        return Err("ZZZ GENERAL_DATA.bin missing 0x0B BinaryFormatter footer".to_string());
+    }
+
+    let enc = &data[pos..end];
+    let mut out = Vec::with_capacity(enc.len());
+    let mut eepy = false;
+    for (i, &c) in enc.iter().enumerate() {
+        let n = i % ZZZ_SLEEPY_MAGIC.len();
+        let m = ZZZ_SLEEPY_MAGIC[n];
+        let ch = c ^ m;
+        if (m & 0xC0) == 0xC0 {
+            eepy = ch != 0;
+        } else {
+            out.push(if eepy { ch.wrapping_add(0x40) } else { ch });
+            eepy = false;
+        }
+    }
+
+    String::from_utf8(out).map_err(|e| format!("Invalid UTF-8 in ZZZ GENERAL_DATA.bin: {e}"))
+}
+
+/// Encode UTF-8 JSON text into Zenless Zone Zero's `GENERAL_DATA.bin` (`Sleepy` BinaryFormatter format).
+pub(crate) fn encode_zzz_general_data_bin(json: &str) -> Vec<u8> {
+    let plain = json.as_bytes();
+    let mut enc = Vec::with_capacity(plain.len() + plain.len() / 2 + 16);
+    let mut i: usize = 0;
+    let mut j: usize = 0;
+    while j < plain.len() {
+        let mut n = i % ZZZ_SLEEPY_MAGIC.len();
+        let mut ch = plain[j];
+        if (ZZZ_SLEEPY_MAGIC[n] & 0xC0) == 0xC0 {
+            let eepy = if ch >= 0x40 {
+                ch = ch.wrapping_sub(0x40);
+                1u8
+            } else {
+                0u8
+            };
+            enc.push(eepy ^ ZZZ_SLEEPY_MAGIC[n]);
+            i += 1;
+            n = i % ZZZ_SLEEPY_MAGIC.len();
+        }
+        enc.push(ch ^ ZZZ_SLEEPY_MAGIC[n]);
+        i += 1;
+        j += 1;
+    }
+
+    let mut out = Vec::with_capacity(ZZZ_GENERAL_DATA_HEADER.len() + 5 + enc.len() + 1);
+    out.extend_from_slice(&ZZZ_GENERAL_DATA_HEADER);
+
+    let mut v = enc.len();
+    loop {
+        let mut b = (v & 0x7F) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if v == 0 {
+            break;
+        }
+    }
+
+    out.extend_from_slice(&enc);
+    out.push(ZZZ_GENERAL_DATA_FOOTER);
+    out
+}
+
+struct JsonIntFieldSpan {
+    key_start: usize,
+    val_start: usize,
+    val_end: usize,
+}
+
+fn find_top_level_json_int_field(json: &str, field: &str) -> Option<JsonIntFieldSpan> {
+    let bytes = json.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    let mut depth: usize = 0;
+
+    while i < n {
+        match bytes[i] {
+            b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b'"' => {
+                let key_start = i;
+                i += 1;
+                let str_start = i;
+                let mut escaped = false;
+                while i < n {
+                    let b = bytes[i];
+                    if escaped {
+                        escaped = false;
+                        i += 1;
+                    } else if b == b'\\' {
+                        escaped = true;
+                        i += 1;
+                    } else if b == b'"' {
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                if i >= n {
+                    return None;
+                }
+                let str_end = i;
+                i += 1;
+
+                if depth == 1 && &bytes[str_start..str_end] == field.as_bytes() {
+                    let mut j = i;
+                    while j < n && matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n') {
+                        j += 1;
+                    }
+                    if j < n && bytes[j] == b':' {
+                        j += 1;
+                        while j < n && matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n') {
+                            j += 1;
+                        }
+                        let val_start = j;
+                        if j < n && bytes[j] == b'-' {
+                            j += 1;
+                        }
+                        let digits_start = j;
+                        while j < n && bytes[j].is_ascii_digit() {
+                            j += 1;
+                        }
+                        if j > digits_start
+                            && (j == n || !matches!(bytes[j], b'.' | b'e' | b'E'))
+                        {
+                            return Some(JsonIntFieldSpan {
+                                key_start,
+                                val_start,
+                                val_end: j,
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    None
+}
+
+pub(crate) fn read_zzz_general_data_int_field(json: &str, field: &str) -> Option<i64> {
+    let span = find_top_level_json_int_field(json, field)?;
+    json.get(span.val_start..span.val_end)?.parse::<i64>().ok()
+}
+
+/// Losslessly patch a top-level integer field in ZZZ's `GENERAL_DATA.bin` JSON,
+/// preserving exact whitespace, key order, and all other fields.
+pub(crate) fn patch_zzz_general_data_int_field(json: &str, field: &str, value: i64) -> String {
+    if let Some(span) = find_top_level_json_int_field(json, field) {
+        let mut out = String::with_capacity(json.len() + 16);
+        out.push_str(&json[..span.val_start]);
+        out.push_str(&value.to_string());
+        out.push_str(&json[span.val_end..]);
+        return out;
+    }
+
+    if let Some(open_idx) = json.find('{') {
+        let rest = &json[open_idx + 1..];
+        let is_empty = rest.trim_start().starts_with('}');
+        let sep = if is_empty { "" } else { "," };
+        return format!("{}\"{field}\" : {value}{sep}{rest}", &json[..open_idx + 1]);
+    }
+
+    json.to_string()
+}
+
+fn remove_zzz_general_data_int_field(json: &str, field: &str) -> String {
+    let Some(span) = find_top_level_json_int_field(json, field) else {
+        return json.to_string();
+    };
+    let bytes = json.as_bytes();
+
+    // Prefer removing the preceding comma (preserves formatting of earlier fields cleanly)
+    let mut prev = span.key_start;
+    while prev > 0 && matches!(bytes[prev - 1], b' ' | b'\t' | b'\r' | b'\n') {
+        prev -= 1;
+    }
+    if prev > 0 && bytes[prev - 1] == b',' {
+        let mut out = String::with_capacity(json.len());
+        out.push_str(&json[..prev - 1]);
+        out.push_str(&json[span.val_end..]);
+        return out;
+    }
+
+    // Otherwise remove trailing comma if present
+    let mut next = span.val_end;
+    while next < bytes.len() && matches!(bytes[next], b' ' | b'\t' | b'\r' | b'\n') {
+        next += 1;
+    }
+    if next < bytes.len() && bytes[next] == b',' {
+        let mut out = String::with_capacity(json.len());
+        out.push_str(&json[..span.key_start]);
+        out.push_str(&json[next + 1..]);
+        return out;
+    }
+
+    let mut out = String::with_capacity(json.len());
+    out.push_str(&json[..span.key_start]);
+    out.push_str(&json[span.val_end..]);
+    out
+}
+
+pub(crate) fn resolve_zzz_general_data_path_from_exe(exe_path: &str) -> Option<PathBuf> {
+    let trimmed = exe_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let game_dir = Path::new(trimmed).parent()?;
+    if game_dir.as_os_str().is_empty() {
+        return None;
+    }
+    Some(
+        game_dir
+            .join("ZenlessZoneZero_Data")
+            .join("Persistent")
+            .join("LocalStorage")
+            .join("GENERAL_DATA.bin"),
+    )
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn resolve_zzz_general_data_path() -> Option<PathBuf> {
+    let exe = crate::setup_manager::resolve_existing_game_exe_sync("ZenlessZoneZero")?;
+    resolve_zzz_general_data_path_from_exe(&exe)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn read_zzz_general_data_langs_from_path(path: &Path) -> Option<(Option<String>, Option<String>)> {
+    if !path.is_file() {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    let json = decode_zzz_general_data_bin(&bytes).ok()?;
+    let text = read_zzz_general_data_int_field(&json, "DeviceLanguageType")
+        .filter(|&n| n >= 1)
+        .map(|n| zzz_text_from_int(n).to_string());
+    let audio = read_zzz_general_data_int_field(&json, "DeviceLanguageVoiceType")
+        .filter(|&n| n >= 1)
+        .map(|n| zzz_audio_from_int(n).to_string());
+    Some((text, audio))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn write_zzz_general_data_langs_to_path(
+    path: &Path,
+    text_language: Option<&str>,
+    audio_language: Option<&str>,
+) -> Result<(), String> {
+    if !path.is_file() {
+        return Ok(());
+    }
+    let bytes = fs::read(path)
+        .map_err(|e| format!("Failed to read ZZZ GENERAL_DATA.bin ({}): {e}", path.display()))?;
+    let mut json = decode_zzz_general_data_bin(&bytes)?;
+    if let Some(tl) = text_language.map(str::trim).filter(|s| !s.is_empty()) {
+        json = patch_zzz_general_data_int_field(&json, "DeviceLanguageType", zzz_text_to_int(tl));
+    }
+    if let Some(al) = audio_language.map(str::trim).filter(|s| !s.is_empty()) {
+        json = patch_zzz_general_data_int_field(
+            &json,
+            "DeviceLanguageVoiceType",
+            zzz_audio_to_int(al),
+        );
+    }
+    let encoded = encode_zzz_general_data_bin(&json);
+    crate::http_client::atomic_write(path, &encoded)
+        .map_err(|e| format!("Failed to write ZZZ GENERAL_DATA.bin ({}): {e}", path.display()))
+}
+
 fn endfield_lang_from_int(n: i32) -> &'static str {
     match n {
         0 => "cn",
@@ -1348,14 +1752,28 @@ pub fn get_full_game_settings_sync(game: &str) -> Result<FullGameSettings, Strin
                 .unwrap_or(0)
                 != 0;
 
-            if let Some(t) = reg.read_bin_utf8("LanguageSettings_LocalTextLanguage_h2764291023") {
-                if !t.is_empty() {
-                    text_language = t;
+            if game == "StarRail" {
+                if let Some(t) = reg.read_bin_utf8("LanguageSettings_LocalTextLanguage_h2764291023")
+                {
+                    if !t.is_empty() {
+                        text_language = t;
+                    }
                 }
-            }
-            if let Some(a) = reg.read_bin_utf8("LanguageSettings_LocalAudioLanguage_h882585060") {
-                if !a.is_empty() {
-                    audio_language = a;
+                if let Some(a) =
+                    reg.read_bin_utf8("LanguageSettings_LocalAudioLanguage_h882585060")
+                {
+                    if !a.is_empty() {
+                        audio_language = a;
+                    }
+                }
+            } else if let Some(gd_path) = resolve_zzz_general_data_path() {
+                if let Some((tl, al)) = read_zzz_general_data_langs_from_path(&gd_path) {
+                    if let Some(t) = tl {
+                        text_language = t;
+                    }
+                    if let Some(a) = al {
+                        audio_language = a;
+                    }
                 }
             }
         }
@@ -1809,6 +2227,21 @@ pub fn save_full_game_settings_sync(s: FullGameSettings) -> Result<(), String> {
         }
         "StarRail" | "ZenlessZoneZero" => {
             let _ = reg.write_dword("Screenmanager Resolution Use Native_h1405027254", 0);
+            if s.game == "ZenlessZoneZero" {
+                let _ = reg.write_dword("Screenmanager Resolution Width Default_h680557497", w as u32);
+                let _ = reg.write_dword(
+                    "Screenmanager Resolution Height Default_h1380706816",
+                    h as u32,
+                );
+                let _ = reg.write_dword(
+                    "Screenmanager Fullscreen mode Default_h401710285",
+                    unity_fs_mode,
+                );
+                let _ = reg.write_dword(
+                    "Screenmanager Resolution Use Native Default_h1405981789",
+                    0,
+                );
+            }
             let res_json = json!({
                 "width": w,
                 "height": h,
@@ -1874,19 +2307,26 @@ pub fn save_full_game_settings_sync(s: FullGameSettings) -> Result<(), String> {
                     "AudioSettings_MuteOnLostFocus_h155528073",
                     if s.mute_when_minimized { 1 } else { 0 },
                 );
-            }
 
-            // Language
-            if !s.text_language.trim().is_empty() {
-                reg.write_bin_utf8(
-                    "LanguageSettings_LocalTextLanguage_h2764291023",
-                    s.text_language.trim(),
-                )?;
-            }
-            if !s.audio_language.trim().is_empty() {
-                reg.write_bin_utf8(
-                    "LanguageSettings_LocalAudioLanguage_h882585060",
-                    s.audio_language.trim(),
+                // Language (HSR stores text & audio language in Registry)
+                if !s.text_language.trim().is_empty() {
+                    reg.write_bin_utf8(
+                        "LanguageSettings_LocalTextLanguage_h2764291023",
+                        s.text_language.trim(),
+                    )?;
+                }
+                if !s.audio_language.trim().is_empty() {
+                    reg.write_bin_utf8(
+                        "LanguageSettings_LocalAudioLanguage_h882585060",
+                        s.audio_language.trim(),
+                    )?;
+                }
+            } else if let Some(gd_path) = resolve_zzz_general_data_path() {
+                // ZZZ stores text & voice language in GENERAL_DATA.bin (Sleepy codec), not Registry
+                write_zzz_general_data_langs_to_path(
+                    &gd_path,
+                    Some(&s.text_language),
+                    Some(&s.audio_language),
                 )?;
             }
         }
@@ -2204,6 +2644,14 @@ struct GenshinGeneralDataLangBackup {
     device_language_type: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct ZzzGeneralDataLangBackup {
+    path: String,
+    existed: bool,
+    #[serde(default)]
+    device_language_type: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct JsonFieldBackup {
     existed: bool,
@@ -2255,6 +2703,8 @@ struct GameEnvBackupEntry {
     genshin_general_data_lang: Option<GenshinGeneralDataLangBackup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     genshin_general_data_extra: Option<GenshinGeneralDataExtraBackup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    zzz_general_data_lang: Option<ZzzGeneralDataLangBackup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     arknights_resolution_setting: Option<ArknightsResolutionBackup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2562,13 +3012,24 @@ fn discrete_keys_for_game(game: &str) -> &'static [&'static str] {
             "Screenmanager Fullscreen mode_h3630240806",
             "Screenmanager Is Fullscreen mode_h3981298716",
         ],
-        "StarRail" | "ZenlessZoneZero" => &[
+        "StarRail" => &[
             "Screenmanager Resolution Width_h182942802",
             "Screenmanager Resolution Height_h2627697771",
             "Screenmanager Fullscreen mode_h3630240806",
             "Screenmanager Resolution Use Native_h1405027254",
             "GraphicsSettings_PCResolution_h431323223",
             "LanguageSettings_LocalTextLanguage_h2764291023",
+        ],
+        "ZenlessZoneZero" => &[
+            "Screenmanager Resolution Width_h182942802",
+            "Screenmanager Resolution Height_h2627697771",
+            "Screenmanager Resolution Width Default_h680557497",
+            "Screenmanager Resolution Height Default_h1380706816",
+            "Screenmanager Fullscreen mode_h3630240806",
+            "Screenmanager Fullscreen mode Default_h401710285",
+            "Screenmanager Resolution Use Native_h1405027254",
+            "Screenmanager Resolution Use Native Default_h1405981789",
+            "GraphicsSettings_PCResolution_h431323223",
         ],
         "Endfield" => &[
             "Screenmanager Resolution Width_h182942802",
@@ -2753,6 +3214,7 @@ fn snapshot_game_env<K: RegistryKeyOps>(
         values,
         genshin_general_data_lang,
         genshin_general_data_extra,
+        zzz_general_data_lang: None,
         arknights_resolution_setting,
         directx_auto_hdr: None,
     }
@@ -2843,6 +3305,56 @@ fn restore_auto_hdr<S: RegistryStore>(
     Ok(())
 }
 
+fn snapshot_zzz_general_data_lang(path: &Path) -> Result<Option<ZzzGeneralDataLangBackup>, String> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let bytes = fs::read(path)
+        .map_err(|e| format!("Failed to read ZZZ GENERAL_DATA.bin ({}): {e}", path.display()))?;
+    let json = decode_zzz_general_data_bin(&bytes)?;
+    let (existed, device_language_type) =
+        match read_zzz_general_data_int_field(&json, "DeviceLanguageType") {
+            Some(n) => (true, n),
+            None => (false, 1),
+        };
+    Ok(Some(ZzzGeneralDataLangBackup {
+        path: path.to_string_lossy().into_owned(),
+        existed,
+        device_language_type,
+    }))
+}
+
+fn apply_zzz_general_data_lang(path: &Path, lang_int: i64) -> Result<(), String> {
+    if !path.is_file() {
+        return Ok(());
+    }
+    let bytes = fs::read(path)
+        .map_err(|e| format!("Failed to read ZZZ GENERAL_DATA.bin ({}): {e}", path.display()))?;
+    let json = decode_zzz_general_data_bin(&bytes)?;
+    let patched = patch_zzz_general_data_int_field(&json, "DeviceLanguageType", lang_int);
+    let encoded = encode_zzz_general_data_bin(&patched);
+    crate::http_client::atomic_write(path, &encoded)
+        .map_err(|e| format!("Failed to write ZZZ GENERAL_DATA.bin ({}): {e}", path.display()))
+}
+
+fn restore_zzz_general_data_lang(backup: &ZzzGeneralDataLangBackup) -> Result<(), String> {
+    let path = Path::new(&backup.path);
+    if !path.is_file() {
+        return Ok(());
+    }
+    let bytes = fs::read(path)
+        .map_err(|e| format!("Failed to read ZZZ GENERAL_DATA.bin ({}): {e}", path.display()))?;
+    let json = decode_zzz_general_data_bin(&bytes)?;
+    let restored = if backup.existed {
+        patch_zzz_general_data_int_field(&json, "DeviceLanguageType", backup.device_language_type)
+    } else {
+        remove_zzz_general_data_int_field(&json, "DeviceLanguageType")
+    };
+    let encoded = encode_zzz_general_data_bin(&restored);
+    crate::http_client::atomic_write(path, &encoded)
+        .map_err(|e| format!("Failed to write ZZZ GENERAL_DATA.bin ({}): {e}", path.display()))
+}
+
 fn apply_bot_env_values<K: RegistryKeyOps>(
     profile: &BotEnvProfile,
     reg: &K,
@@ -2903,7 +3415,7 @@ fn apply_bot_env_values<K: RegistryKeyOps>(
                 }
             }
         }
-        "StarRail" | "ZenlessZoneZero" => {
+        "StarRail" => {
             reg.write_dword("Screenmanager Resolution Width_h182942802", w)?;
             reg.write_dword("Screenmanager Resolution Height_h2627697771", h)?;
             reg.write_dword("Screenmanager Fullscreen mode_h3630240806", 3)?;
@@ -2918,6 +3430,23 @@ fn apply_bot_env_values<K: RegistryKeyOps>(
             if let Some(lang) = profile.text_language.as_deref() {
                 reg.write_bin_utf8("LanguageSettings_LocalTextLanguage_h2764291023", lang)?;
             }
+        }
+        "ZenlessZoneZero" => {
+            reg.write_dword("Screenmanager Resolution Width_h182942802", w)?;
+            reg.write_dword("Screenmanager Resolution Height_h2627697771", h)?;
+            reg.write_dword("Screenmanager Resolution Width Default_h680557497", w)?;
+            reg.write_dword("Screenmanager Resolution Height Default_h1380706816", h)?;
+            reg.write_dword("Screenmanager Fullscreen mode_h3630240806", 3)?;
+            reg.write_dword("Screenmanager Fullscreen mode Default_h401710285", 3)?;
+            reg.write_dword("Screenmanager Resolution Use Native_h1405027254", 0)?;
+            reg.write_dword("Screenmanager Resolution Use Native Default_h1405981789", 0)?;
+            let res_json = json!({
+                "width": w,
+                "height": h,
+                "isFullScreen": false
+            })
+            .to_string();
+            reg.write_bin_utf8("GraphicsSettings_PCResolution_h431323223", &res_json)?;
         }
         "Endfield" => {
             reg.write_dword("Screenmanager Resolution Width_h182942802", w)?;
@@ -3076,6 +3605,7 @@ fn restore_entry_to_registry<K: RegistryKeyOps>(
 fn enter_bot_env_with_store<S: RegistryStore>(
     profile: &BotEnvProfile,
     auto_hdr_exe: Option<&str>,
+    zzz_general_data_path: Option<&Path>,
     backup_path: &Path,
     store: &S,
 ) -> Result<bool, String> {
@@ -3093,8 +3623,13 @@ fn enter_bot_env_with_store<S: RegistryStore>(
     } else {
         None
     };
+    let target_zzz_gd = if profile.game == "ZenlessZoneZero" {
+        zzz_general_data_path.filter(|p| p.is_file())
+    } else {
+        None
+    };
     let reg_opt = store.open_existing_rw(subkey)?;
-    if reg_opt.is_none() && target_hdr_exe.is_none() {
+    if reg_opt.is_none() && target_hdr_exe.is_none() && target_zzz_gd.is_none() {
         return Ok(false);
     }
 
@@ -3105,11 +3640,23 @@ fn enter_bot_env_with_store<S: RegistryStore>(
     // prior run (or an outer guard), preserve the TRUE original user snapshot instead of
     // overwriting it with already-swapped bot values.
     let created_new_snapshot = if let Some(existing) = backup.games.get_mut(&profile.game) {
+        let mut updated_existing = false;
         if existing.directx_auto_hdr.is_none() {
             if let Some(exe) = target_hdr_exe {
                 existing.directx_auto_hdr = Some(snapshot_auto_hdr(exe, store)?);
-                save_env_backup_file(backup_path, &backup)?;
+                updated_existing = true;
             }
+        }
+        if existing.zzz_general_data_lang.is_none() {
+            if let Some(gd_path) = target_zzz_gd {
+                if let Some(snap) = snapshot_zzz_general_data_lang(gd_path)? {
+                    existing.zzz_general_data_lang = Some(snap);
+                    updated_existing = true;
+                }
+            }
+        }
+        if updated_existing {
+            save_env_backup_file(backup_path, &backup)?;
         }
         false
     } else {
@@ -3123,10 +3670,14 @@ fn enter_bot_env_with_store<S: RegistryStore>(
                 values: BTreeMap::new(),
                 genshin_general_data_lang: None,
                 genshin_general_data_extra: None,
+                zzz_general_data_lang: None,
                 arknights_resolution_setting: None,
                 directx_auto_hdr: None,
             }
         };
+        if let Some(gd_path) = target_zzz_gd {
+            entry.zzz_general_data_lang = snapshot_zzz_general_data_lang(gd_path)?;
+        }
         if let Some(exe) = target_hdr_exe {
             entry.directx_auto_hdr = Some(snapshot_auto_hdr(exe, store)?);
         }
@@ -3139,6 +3690,11 @@ fn enter_bot_env_with_store<S: RegistryStore>(
         if let Some(ref reg) = reg_opt {
             apply_bot_env_values(profile, reg)?;
         }
+        if let Some(gd_path) = target_zzz_gd {
+            if let Some(lang) = profile.text_language.as_deref() {
+                apply_zzz_general_data_lang(gd_path, zzz_text_to_int(lang))?;
+            }
+        }
         if let Some(exe) = target_hdr_exe {
             apply_auto_hdr_off(exe, store)?;
         }
@@ -3150,6 +3706,9 @@ fn enter_bot_env_with_store<S: RegistryStore>(
             if let Some(entry) = backup.games.remove(&profile.game) {
                 if let Some(ref reg) = reg_opt {
                     let _ = restore_entry_to_registry(&entry, reg);
+                }
+                if let Some(ref zzz_lang) = entry.zzz_general_data_lang {
+                    let _ = restore_zzz_general_data_lang(zzz_lang);
                 }
                 if let Some(ref hdr) = entry.directx_auto_hdr {
                     let _ = restore_auto_hdr(hdr, store);
@@ -3178,6 +3737,9 @@ fn restore_bot_env_for_game_with_store<S: RegistryStore>(
     };
     if let Some(reg) = store.open_existing_rw(&entry.registry_subkey)? {
         restore_entry_to_registry(&entry, &reg)?;
+    }
+    if let Some(ref zzz_lang) = entry.zzz_general_data_lang {
+        restore_zzz_general_data_lang(zzz_lang)?;
     }
     if let Some(ref hdr) = entry.directx_auto_hdr {
         restore_auto_hdr(hdr, store)?;
@@ -3215,6 +3777,9 @@ fn restore_all_bot_envs_with_store<S: RegistryStore, F: Fn(&str) -> bool>(
         if let Some(entry) = backup.games.get(&game_id).cloned() {
             if let Some(reg) = store.open_existing_rw(&entry.registry_subkey)? {
                 restore_entry_to_registry(&entry, &reg)?;
+            }
+            if let Some(ref zzz_lang) = entry.zzz_general_data_lang {
+                restore_zzz_general_data_lang(zzz_lang)?;
             }
             if let Some(ref hdr) = entry.directx_auto_hdr {
                 restore_auto_hdr(hdr, store)?;
@@ -3268,9 +3833,17 @@ impl BotEnvGuard {
     pub fn enter(game: &str) -> Result<Self, String> {
         let profile = resolve_bot_env_profile_sync(game);
         let auto_hdr_exe = auto_hdr_target_exe(game);
+        let zzz_gd_path = if game == "ZenlessZoneZero" {
+            auto_hdr_exe
+                .as_deref()
+                .and_then(resolve_zzz_general_data_path_from_exe)
+        } else {
+            None
+        };
         let applied = enter_bot_env_with_store(
             &profile,
             auto_hdr_exe.as_deref(),
+            zzz_gd_path.as_deref(),
             &active_game_env_backup_path(),
             &WinRegistryStore,
         )?;
@@ -3642,7 +4215,7 @@ mod tests {
         let profile = build_bot_env_profile("GenshinImpact");
 
         // Run #1: enter bot env
-        assert!(enter_bot_env_with_store(&profile, None, &backup_path, &store).unwrap());
+        assert!(enter_bot_env_with_store(&profile, None, None, &backup_path, &store).unwrap());
         assert_eq!(store.get_dword(subkey, "Screenmanager Resolution Width_h182942802"), Some(1920));
         assert_eq!(store.get_dword(subkey, "Screenmanager Resolution Height_h2627697771"), Some(1080));
         assert_eq!(store.get_dword(subkey, "Screenmanager Fullscreen mode_h3630240806"), Some(3));
@@ -3688,7 +4261,7 @@ mod tests {
         store.set_bin_utf8(subkey, "GENERAL_DATA_h2389025596", &crashed_gen.to_string());
 
         // Run #2 enters BEFORE restore happened -> double-crash guard MUST preserve original values!
-        assert!(enter_bot_env_with_store(&profile, None, &backup_path, &store).unwrap());
+        assert!(enter_bot_env_with_store(&profile, None, None, &backup_path, &store).unwrap());
         assert_eq!(store.get_dword(subkey, "Screenmanager Resolution Width_h182942802"), Some(1920));
 
         // Now restore completes cleanly
@@ -3746,7 +4319,7 @@ mod tests {
         let backup_path = temp_backup_file("genshin_edge_types");
         let profile = build_bot_env_profile("GenshinImpact");
 
-        assert!(enter_bot_env_with_store(&profile, None, &backup_path, &store).unwrap());
+        assert!(enter_bot_env_with_store(&profile, None, None, &backup_path, &store).unwrap());
         let mid: Value =
             serde_json::from_str(&store.get_bin_utf8(subkey, "GENERAL_DATA_h2389025596").unwrap())
                 .unwrap();
@@ -3817,7 +4390,7 @@ mod tests {
         store.set_bin_utf8(hsr_key, "LanguageSettings_LocalAudioLanguage_h882585060", "jp");
 
         let hsr_profile = build_bot_env_profile("StarRail");
-        assert!(enter_bot_env_with_store(&hsr_profile, None, &backup_path, &store).unwrap());
+        assert!(enter_bot_env_with_store(&hsr_profile, None, None, &backup_path, &store).unwrap());
         assert_eq!(
             store.get_bin_utf8(hsr_key, "LanguageSettings_LocalTextLanguage_h2764291023").as_deref(),
             Some("cn")
@@ -3827,17 +4400,53 @@ mod tests {
             Some("jp")
         );
 
-        // ZZZ (OneDragon): switches display to 1920x1080 windowed and text strictly to "cn"
+        // ZZZ (OneDragon): switches display (including Default Screenmanager keys) to 1920x1080 windowed
+        // and text strictly to 2 (Simplified Chinese) inside GENERAL_DATA.bin (never touching HSR's registry key)
         let zzz_key = subkey_for_game("ZenlessZoneZero").unwrap();
         store.set_dword(zzz_key, "Screenmanager Resolution Width_h182942802", 2560);
         store.set_dword(zzz_key, "Screenmanager Resolution Height_h2627697771", 1440);
-        store.set_dword(zzz_key, "Screenmanager Fullscreen mode_h3630240806", 0);
-        store.set_bin_utf8(zzz_key, "LanguageSettings_LocalTextLanguage_h2764291023", "en");
+        store.set_dword(zzz_key, "Screenmanager Resolution Width Default_h680557497", 2560);
+        store.set_dword(zzz_key, "Screenmanager Resolution Height Default_h1380706816", 1440);
+        store.set_dword(zzz_key, "Screenmanager Fullscreen mode_h3630240806", 1);
+        store.set_dword(zzz_key, "Screenmanager Fullscreen mode Default_h401710285", 1);
+        store.set_dword(zzz_key, "Screenmanager Resolution Use Native_h1405027254", 1);
+        store.set_dword(zzz_key, "Screenmanager Resolution Use Native Default_h1405981789", 1);
+        let zzz_gd_path = backup_path.parent().unwrap().join("zzz_multi_GENERAL_DATA.bin");
+        let zzz_orig_json = "{\r\n    \"DeviceLanguageType\"     : 1,\r\n    \"DeviceLanguageVoiceType\" : -1\r\n}";
+        fs::write(&zzz_gd_path, encode_zzz_general_data_bin(zzz_orig_json)).unwrap();
         let zzz_profile = build_bot_env_profile("ZenlessZoneZero");
-        assert!(enter_bot_env_with_store(&zzz_profile, None, &backup_path, &store).unwrap());
+        assert!(
+            enter_bot_env_with_store(&zzz_profile, None, Some(&zzz_gd_path), &backup_path, &store)
+                .unwrap()
+        );
         assert_eq!(
-            store.get_bin_utf8(zzz_key, "LanguageSettings_LocalTextLanguage_h2764291023").as_deref(),
-            Some("cn")
+            store.get_dword(zzz_key, "Screenmanager Resolution Width_h182942802"),
+            Some(1920)
+        );
+        assert_eq!(
+            store.get_dword(zzz_key, "Screenmanager Resolution Width Default_h680557497"),
+            Some(1920)
+        );
+        assert_eq!(
+            store.get_dword(zzz_key, "Screenmanager Resolution Height Default_h1380706816"),
+            Some(1080)
+        );
+        assert_eq!(
+            store.get_dword(zzz_key, "Screenmanager Fullscreen mode_h3630240806"),
+            Some(3)
+        );
+        assert_eq!(
+            store.get_dword(zzz_key, "Screenmanager Fullscreen mode Default_h401710285"),
+            Some(3)
+        );
+        assert!(
+            !store.has_value(zzz_key, "LanguageSettings_LocalTextLanguage_h2764291023"),
+            "ZZZ must never write Star Rail's ignored LanguageSettings_LocalTextLanguage key"
+        );
+        let zzz_mid_json = decode_zzz_general_data_bin(&fs::read(&zzz_gd_path).unwrap()).unwrap();
+        assert_eq!(
+            read_zzz_general_data_int_field(&zzz_mid_json, "DeviceLanguageType"),
+            Some(2)
         );
 
         // Endfield -> 1920x1080 windowed + cn (0)
@@ -3847,7 +4456,7 @@ mod tests {
         store.set_dword(ef_key, "video_full_screen_h1998742411", 1);
         store.set_dword(ef_key, "language_text_change_h1448997164", 1); // en
         let ef_profile = build_bot_env_profile("Endfield");
-        assert!(enter_bot_env_with_store(&ef_profile, None, &backup_path, &store).unwrap());
+        assert!(enter_bot_env_with_store(&ef_profile, None, None, &backup_path, &store).unwrap());
         assert_eq!(store.get_dword(ef_key, "video_resolution_width_h583690364"), Some(1920));
         assert_eq!(store.get_dword(ef_key, "video_full_screen_h1998742411"), Some(0));
         assert_eq!(store.get_dword(ef_key, "language_text_change_h1448997164"), Some(0));
@@ -3858,18 +4467,18 @@ mod tests {
         store.set_dword(nikke_key, "Screenmanager Resolution Height_h2627697771", 1280);
         store.set_dword(nikke_key, "Screenmanager Fullscreen mode_h3630240806", 1);
         let nikke_profile = build_bot_env_profile("Nikke");
-        assert!(enter_bot_env_with_store(&nikke_profile, None, &backup_path, &store).unwrap());
+        assert!(enter_bot_env_with_store(&nikke_profile, None, None, &backup_path, &store).unwrap());
         assert_eq!(store.get_dword(nikke_key, "Screenmanager Resolution Width_h182942802"), Some(720));
         assert_eq!(store.get_dword(nikke_key, "Screenmanager Resolution Height_h2627697771"), Some(1280));
         assert_eq!(store.get_dword(nikke_key, "Screenmanager Fullscreen mode_h3630240806"), Some(3));
 
         // Arknights PC client subkey absent (emulator user) -> skips cleanly without error
         let ak_profile = build_bot_env_profile("Arknights");
-        assert!(!enter_bot_env_with_store(&ak_profile, None, &backup_path, &store).unwrap());
+        assert!(!enter_bot_env_with_store(&ak_profile, None, None, &backup_path, &store).unwrap());
 
         // FGO -> skips cleanly without error
         let fgo_profile = build_bot_env_profile("FateGrandOrder");
-        assert!(!enter_bot_env_with_store(&fgo_profile, None, &backup_path, &store).unwrap());
+        assert!(!enter_bot_env_with_store(&fgo_profile, None, None, &backup_path, &store).unwrap());
 
         // Startup recovery while StarRail is actively running: must skip StarRail and restore ZZZ, Endfield, Nikke!
         let report = restore_all_bot_envs_with_store(&backup_path, &store, true, |g| g == "StarRail")
@@ -3884,9 +4493,16 @@ mod tests {
             Some("cn")
         );
         // ZZZ, Endfield, Nikke restored
+        let zzz_restored_json =
+            decode_zzz_general_data_bin(&fs::read(&zzz_gd_path).unwrap()).unwrap();
+        assert_eq!(zzz_restored_json, zzz_orig_json);
         assert_eq!(
-            store.get_bin_utf8(zzz_key, "LanguageSettings_LocalTextLanguage_h2764291023").as_deref(),
-            Some("en")
+            store.get_dword(zzz_key, "Screenmanager Resolution Width Default_h680557497"),
+            Some(2560)
+        );
+        assert_eq!(
+            store.get_dword(zzz_key, "Screenmanager Fullscreen mode Default_h401710285"),
+            Some(1)
         );
         assert_eq!(store.get_dword(ef_key, "video_resolution_width_h583690364"), Some(2560));
         assert_eq!(store.get_dword(ef_key, "language_text_change_h1448997164"), Some(1));
@@ -3914,7 +4530,7 @@ mod tests {
             "common_setting_h2012961537",
             r#"{"musicVolume":0.5,"resolutionSetting":{"width":0,"height":0,"isFullScreen":1,"isBorderless":1}}"#,
         );
-        assert!(enter_bot_env_with_store(&ak_profile, None, &backup_path, &store).unwrap());
+        assert!(enter_bot_env_with_store(&ak_profile, None, None, &backup_path, &store).unwrap());
         let ak_mid: Value =
             serde_json::from_str(&store.get_bin_utf8(ak_key, "common_setting_h2012961537").unwrap())
                 .unwrap();
@@ -3982,14 +4598,20 @@ mod tests {
         );
 
         let hsr_profile = build_bot_env_profile("StarRail");
-        assert!(enter_bot_env_with_store(&hsr_profile, Some(hsr_exe), &backup_path, &store).unwrap());
+        assert!(
+            enter_bot_env_with_store(&hsr_profile, Some(hsr_exe), None, &backup_path, &store)
+                .unwrap()
+        );
         assert_eq!(
             store.get_sz(DIRECTX_GPU_PREFS_SUBKEY, hsr_exe).as_deref(),
             Some("GpuPreference=2;AutoHDREnable=0;SwapEffectUpgradeEnable=1;")
         );
 
         // Double-crash guard: re-entering BEFORE restore must NOT overwrite the original AutoHDREnable=1 snapshot
-        assert!(enter_bot_env_with_store(&hsr_profile, Some(hsr_exe), &backup_path, &store).unwrap());
+        assert!(
+            enter_bot_env_with_store(&hsr_profile, Some(hsr_exe), None, &backup_path, &store)
+                .unwrap()
+        );
         assert_eq!(
             store.get_sz(DIRECTX_GPU_PREFS_SUBKEY, hsr_exe).as_deref(),
             Some("GpuPreference=2;AutoHDREnable=0;SwapEffectUpgradeEnable=1;")
@@ -4004,7 +4626,10 @@ mod tests {
 
         // 2. StarRail: existing GpuPreference=2; (no AutoHDREnable token before run) -> exact restore
         store.set_sz(DIRECTX_GPU_PREFS_SUBKEY, hsr_exe, "GpuPreference=2;");
-        assert!(enter_bot_env_with_store(&hsr_profile, Some(hsr_exe), &backup_path, &store).unwrap());
+        assert!(
+            enter_bot_env_with_store(&hsr_profile, Some(hsr_exe), None, &backup_path, &store)
+                .unwrap()
+        );
         assert_eq!(
             store.get_sz(DIRECTX_GPU_PREFS_SUBKEY, hsr_exe).as_deref(),
             Some("GpuPreference=2;AutoHDREnable=0;")
@@ -4017,11 +4642,14 @@ mod tests {
 
         // 3. ZZZ & GenshinImpact: preserve existing AppStatus=4; while disabling Auto-HDR, restore losslessly
         let zzz_key = subkey_for_game("ZenlessZoneZero").unwrap();
-        let zzz_exe = r"D:\Collapse\ZZZGlb\ZenlessZoneZero Game\ZenlessZoneZero.exe";
+        let zzz_exe = r"Z:\HalcyonFakeTest\ZZZGlb\ZenlessZoneZero Game\ZenlessZoneZero.exe";
         store.set_dword(zzz_key, "Screenmanager Resolution Width_h182942802", 2560);
         store.set_sz(DIRECTX_GPU_PREFS_SUBKEY, zzz_exe, "AppStatus=4;");
         let zzz_profile = build_bot_env_profile("ZenlessZoneZero");
-        assert!(enter_bot_env_with_store(&zzz_profile, Some(zzz_exe), &backup_path, &store).unwrap());
+        assert!(
+            enter_bot_env_with_store(&zzz_profile, Some(zzz_exe), None, &backup_path, &store)
+                .unwrap()
+        );
         assert_eq!(
             store.get_sz(DIRECTX_GPU_PREFS_SUBKEY, zzz_exe).as_deref(),
             Some("AppStatus=4;AutoHDREnable=0;")
@@ -4033,10 +4661,13 @@ mod tests {
         );
 
         let gi_key = subkey_for_game("GenshinImpact").unwrap();
-        let gi_exe = r"D:\Collapse\GIGlb\Genshin Impact game\GenshinImpact.exe";
+        let gi_exe = r"Z:\HalcyonFakeTest\GIGlb\Genshin Impact game\GenshinImpact.exe";
         store.set_dword(gi_key, "Screenmanager Resolution Width_h182942802", 2560);
         let gi_profile = build_bot_env_profile("GenshinImpact");
-        assert!(enter_bot_env_with_store(&gi_profile, Some(gi_exe), &backup_path, &store).unwrap());
+        assert!(
+            enter_bot_env_with_store(&gi_profile, Some(gi_exe), None, &backup_path, &store)
+                .unwrap()
+        );
         assert_eq!(
             store.get_sz(DIRECTX_GPU_PREFS_SUBKEY, gi_exe).as_deref(),
             Some("AutoHDREnable=0;")
@@ -4046,12 +4677,15 @@ mod tests {
 
         // 4. Endfield: value completely ABSENT before run -> written as AutoHDREnable=0; and DELETED on restore
         let ef_key = subkey_for_game("Endfield").unwrap();
-        let ef_exe = r"D:\GRYPHLINK\games\EndField Game\Endfield.exe";
+        let ef_exe = r"Z:\HalcyonFakeTest\GRYPHLINK\games\EndField Game\Endfield.exe";
         store.set_dword(ef_key, "video_resolution_width_h583690364", 2560);
         assert!(!store.has_value(DIRECTX_GPU_PREFS_SUBKEY, ef_exe));
 
         let ef_profile = build_bot_env_profile("Endfield");
-        assert!(enter_bot_env_with_store(&ef_profile, Some(ef_exe), &backup_path, &store).unwrap());
+        assert!(
+            enter_bot_env_with_store(&ef_profile, Some(ef_exe), None, &backup_path, &store)
+                .unwrap()
+        );
         assert_eq!(
             store.get_sz(DIRECTX_GPU_PREFS_SUBKEY, ef_exe).as_deref(),
             Some("AutoHDREnable=0;")
@@ -4068,5 +4702,198 @@ mod tests {
         assert!(!backup_path.exists());
 
         let _ = fs::remove_dir_all(backup_path.parent().unwrap());
+    }
+
+    #[test]
+    fn zzz_sleepy_codec_roundtrip_covers_evil_bytes_varint_and_invalid_inputs() {
+        // 1. Empty, tiny, < 0x40, >= 0x40, non-ASCII UTF-8 (evil-adjacent and multi-byte),
+        //    and multi-byte LEB128 varint lengths (> 127 and > 16384 bytes)
+        let cases = [
+            "".to_string(),
+            "{}".to_string(),
+            "{\r\n    \"DeviceLanguageType\"     : 1,\r\n    \"DeviceLanguageVoiceType\" : -1\r\n}"
+                .to_string(),
+            "0123456789 !\"#$%&'()*+,-./:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\t\r\n"
+                .to_string(),
+            "{\"cn\":\"简体中文\",\"jp\":\"日本語\",\"kr\":\"한국어\",\"emoji\":\"🎮⚡\",\"edge\":\"@?~\\u0000\"}"
+                .to_string(),
+            format!("{{\"pad\":\"{}\",\"DeviceLanguageType\" : 9}}", "A ".repeat(200)),
+            format!("{{\"big\":\"{}\",\"DeviceLanguageType\" : 13}}", "简体09@?".repeat(2500)),
+        ];
+
+        for plain in &cases {
+            let encoded = encode_zzz_general_data_bin(plain);
+            assert_eq!(&encoded[..22], &ZZZ_GENERAL_DATA_HEADER);
+            assert_eq!(*encoded.last().unwrap(), ZZZ_GENERAL_DATA_FOOTER);
+            let decoded = decode_zzz_general_data_bin(&encoded).expect("sleepy roundtrip decode");
+            assert_eq!(&decoded, plain);
+            // Re-encoding must be byte-for-byte deterministic
+            assert_eq!(encode_zzz_general_data_bin(&decoded), encoded);
+        }
+
+        // Verify varint uses > 1 byte when payload > 127 bytes
+        let medium = encode_zzz_general_data_bin(&"x".repeat(300));
+        assert_ne!(medium[22] & 0x80, 0, "LEB128 length > 127 must set continuation bit");
+
+        // 2. Malformed inputs must return Err without panicking
+        assert!(decode_zzz_general_data_bin(&[]).is_err());
+        assert!(decode_zzz_general_data_bin(&[0u8; 23]).is_err());
+        let mut bad_hdr = encode_zzz_general_data_bin("{}");
+        bad_hdr[0] = 0xFF;
+        assert!(decode_zzz_general_data_bin(&bad_hdr).is_err());
+
+        let mut bad_footer = encode_zzz_general_data_bin("{}");
+        *bad_footer.last_mut().unwrap() = 0x0C;
+        assert!(decode_zzz_general_data_bin(&bad_footer).is_err());
+
+        let mut truncated = encode_zzz_general_data_bin("{\"a\":1}");
+        truncated.pop();
+        assert!(decode_zzz_general_data_bin(&truncated).is_err());
+
+        let mut bad_varint = ZZZ_GENERAL_DATA_HEADER.to_vec();
+        bad_varint.extend_from_slice(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x0B]);
+        assert!(decode_zzz_general_data_bin(&bad_varint).is_err());
+    }
+
+    #[test]
+    fn zzz_general_data_snapshot_patch_double_crash_and_lossless_restore() {
+        let store = MemRegStore::new();
+        let backup_path = temp_backup_file("zzz_general_data_roundtrip");
+        let gd_dir = backup_path.parent().unwrap();
+        let gd_path = gd_dir.join("GENERAL_DATA.bin");
+
+        let zzz_key = subkey_for_game("ZenlessZoneZero").unwrap();
+        store.set_dword(zzz_key, "Screenmanager Resolution Width_h182942802", 2560);
+        store.set_dword(zzz_key, "Screenmanager Resolution Height_h2627697771", 1440);
+        store.set_dword(zzz_key, "Screenmanager Resolution Width Default_h680557497", 1920);
+        store.set_dword(zzz_key, "Screenmanager Resolution Height Default_h1380706816", 1080);
+        store.set_dword(zzz_key, "Screenmanager Fullscreen mode_h3630240806", 1);
+        store.set_dword(zzz_key, "Screenmanager Fullscreen mode Default_h401710285", 3);
+        store.set_dword(zzz_key, "Screenmanager Resolution Use Native_h1405027254", 1);
+        store.set_dword(zzz_key, "Screenmanager Resolution Use Native Default_h1405981789", 1);
+
+        let orig_json = concat!(
+            "{\r\n",
+            "    \"Nested\" : {\r\n",
+            "        \"DeviceLanguageType\" : 99\r\n",
+            "    },\r\n",
+            "    \"EscapedNote\" : \"fake \\\"DeviceLanguageType\\\" : 77\",\r\n",
+            "    \"DeviceLanguageType\"     : 1,\r\n",
+            "    \"DeviceLanguageVoiceType\" : -1,\r\n",
+            "    \"KeepFloat\" : 1.2500,\r\n",
+            "    \"Label\" : \"绝区零\"\r\n",
+            "}"
+        );
+        fs::write(&gd_path, encode_zzz_general_data_bin(orig_json)).unwrap();
+
+        // Personal settings helpers read & write GENERAL_DATA.bin cleanly
+        assert_eq!(
+            read_zzz_general_data_langs_from_path(&gd_path),
+            Some((Some("en".to_string()), None))
+        );
+        write_zzz_general_data_langs_to_path(&gd_path, Some("jp"), Some("kr")).unwrap();
+        assert_eq!(
+            read_zzz_general_data_langs_from_path(&gd_path),
+            Some((Some("jp".to_string()), Some("kr".to_string())))
+        );
+        // Reset back to original fixture for bot-run test
+        fs::write(&gd_path, encode_zzz_general_data_bin(orig_json)).unwrap();
+
+        let profile = build_bot_env_profile("ZenlessZoneZero");
+        // Run #1: enter bot env -> snapshots 1, patches to 2 (Simplified Chinese)
+        assert!(
+            enter_bot_env_with_store(&profile, None, Some(&gd_path), &backup_path, &store).unwrap()
+        );
+        let mid_json = decode_zzz_general_data_bin(&fs::read(&gd_path).unwrap()).unwrap();
+        assert_eq!(
+            mid_json,
+            orig_json.replace(
+                "\"DeviceLanguageType\"     : 1,",
+                "\"DeviceLanguageType\"     : 2,"
+            ),
+            "patching DeviceLanguageType must preserve exact whitespace, nested keys, floats, and Unicode"
+        );
+
+        // Simulate in-run game write adding a new key while running at DeviceLanguageType = 2
+        let in_run_json = mid_json.replace(
+            "\"Label\" : \"绝区零\"\r\n}",
+            "\"Label\" : \"绝区零\",\r\n    \"InRunFlag\" : 42\r\n}",
+        );
+        fs::write(&gd_path, encode_zzz_general_data_bin(&in_run_json)).unwrap();
+
+        // Run #2 enters BEFORE restore (double-crash guard MUST preserve original snapshot = 1!)
+        assert!(
+            enter_bot_env_with_store(&profile, None, Some(&gd_path), &backup_path, &store).unwrap()
+        );
+
+        // Restore completes cleanly
+        assert!(restore_bot_env_for_game_with_store("ZenlessZoneZero", &backup_path, &store).unwrap());
+        assert!(!backup_path.exists());
+
+        let restored_json = decode_zzz_general_data_bin(&fs::read(&gd_path).unwrap()).unwrap();
+        assert_eq!(
+            read_zzz_general_data_int_field(&restored_json, "DeviceLanguageType"),
+            Some(1)
+        );
+        assert!(
+            restored_json.contains("\"DeviceLanguageType\"     : 1,"),
+            "exact spacing around DeviceLanguageType preserved on restore"
+        );
+        assert!(
+            restored_json.contains("\"InRunFlag\" : 42"),
+            "in-run changes made by the game must be preserved on restore"
+        );
+        assert!(restored_json.contains("\"DeviceLanguageType\" : 99"));
+        assert!(restored_json.contains("\"KeepFloat\" : 1.2500"));
+
+        // Verify absent DeviceLanguageType (existed=false) gets added on enter and removed on restore
+        let no_lang_json = "{\r\n    \"DeviceLanguageVoiceType\" : 3,\r\n    \"Keep\" : true\r\n}";
+        fs::write(&gd_path, encode_zzz_general_data_bin(no_lang_json)).unwrap();
+        assert!(
+            enter_bot_env_with_store(&profile, None, Some(&gd_path), &backup_path, &store).unwrap()
+        );
+        let mid_added = decode_zzz_general_data_bin(&fs::read(&gd_path).unwrap()).unwrap();
+        assert_eq!(
+            read_zzz_general_data_int_field(&mid_added, "DeviceLanguageType"),
+            Some(2)
+        );
+        assert!(restore_bot_env_for_game_with_store("ZenlessZoneZero", &backup_path, &store).unwrap());
+        let restored_removed = decode_zzz_general_data_bin(&fs::read(&gd_path).unwrap()).unwrap();
+        assert_eq!(
+            read_zzz_general_data_int_field(&restored_removed, "DeviceLanguageType"),
+            None
+        );
+        let parsed: Value =
+            serde_json::from_str(&restored_removed).expect("valid JSON after field removal");
+        assert_eq!(parsed["DeviceLanguageVoiceType"], 3);
+        assert_eq!(parsed["Keep"], true);
+
+        let _ = fs::remove_dir_all(gd_dir);
+    }
+
+    #[test]
+    fn zzz_general_data_live_file_read_only_byte_exact_roundtrip() {
+        let live_path = Path::new(
+            r"D:\Collapse\ZZZGlb\ZenlessZoneZero Game\ZenlessZoneZero_Data\Persistent\LocalStorage\GENERAL_DATA.bin",
+        );
+        if !live_path.is_file() {
+            return;
+        }
+        let orig_bytes = fs::read(live_path).expect("read-only access to live GENERAL_DATA.bin");
+        let decoded = decode_zzz_general_data_bin(&orig_bytes)
+            .expect("decode live GENERAL_DATA.bin cleanly");
+        assert!(
+            serde_json::from_str::<Value>(&decoded).is_ok(),
+            "decoded GENERAL_DATA.bin must be valid JSON"
+        );
+        assert!(
+            read_zzz_general_data_int_field(&decoded, "DeviceLanguageType").is_some(),
+            "live GENERAL_DATA.bin must contain DeviceLanguageType"
+        );
+        let reencoded = encode_zzz_general_data_bin(&decoded);
+        assert_eq!(
+            reencoded, orig_bytes,
+            "Rust Sleepy codec must roundtrip live GENERAL_DATA.bin byte-for-byte"
+        );
     }
 }

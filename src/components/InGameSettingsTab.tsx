@@ -104,6 +104,15 @@ const GENSHIN_TEXT_LANGS: SelectOption[] = [
   ]),
 ];
 
+const ZZZ_TEXT_LANGS: SelectOption[] = [
+  ...STANDARD_TEXT_LANGS,
+  ...toOptions([
+    ["fr", "Français"], ["de", "Deutsch"], ["es", "Español"], ["pt", "Português"],
+    ["ru", "Русский"], ["th", "ภาษาไทย"], ["vi", "Tiếng Việt"],
+    ["id", "Bahasa Indonesia"],
+  ]),
+];
+
 const AUDIO_LANGS = toOptions([
   ["en", "English"], ["cn", "中文 (Chinese)"], ["jp", "日本語 (Japanese)"], ["kr", "한국어 (Korean)"],
 ]);
@@ -783,6 +792,8 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
   const textLangOptions =
     gameId === "GenshinImpact"
       ? GENSHIN_TEXT_LANGS
+      : gameId === "ZenlessZoneZero"
+      ? ZZZ_TEXT_LANGS
       : gameId === "Morimens"
       ? ensureOption(MORIMENS_TEXT_LANGS, draft.text_language, draft.text_language)
       : STANDARD_TEXT_LANGS;

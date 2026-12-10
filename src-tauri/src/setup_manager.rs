@@ -466,7 +466,7 @@ pub fn set_workspace_root_sync(new_root: String, scaffold: bool) -> Result<Paths
 }
 
 /// Current version marker embedded in `STARTER_RUNNER_SCRIPT`.
-pub const STARTER_RUNNER_VERSION: u32 = 10;
+pub const STARTER_RUNNER_VERSION: u32 = 11;
 
 /// Starter `run_gacha_dailies.ps1` template using `$PSScriptRoot` so any custom install folder
 /// (`C:\Halcyon`, `D:\Halcyon`, etc.) works out of the box with hidden bot windows.
@@ -475,7 +475,7 @@ pub const STARTER_RUNNER_SCRIPT: &str = r#"<#
 .SYNOPSIS
     Halcyon modular gacha daily automation runner.
 #>
-# HALCYON-RUNNER-VERSION: 10
+# HALCYON-RUNNER-VERSION: 11
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
@@ -1556,6 +1556,106 @@ function Restore-HalcyonGenshinGeneralDataString([string]$GenStr, $LangBackup, $
     return $updated
 }
 
+$HalcyonZzzSleepyHeader = [byte[]]@(0x00, 0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x01, 0x00, 0x00, 0x00)
+$HalcyonZzzSleepyMagic = [byte[]]@(0x55, 0x6E, 0xD1, 0x96, 0x74, 0xD1, 0x83, 0xCE, 0x95, 0x6E, 0x67, 0x69, 0x6E, 0xD0, 0xB5, 0x2E, 0x47, 0xD0, 0xB0, 0x6D, 0x65, 0xCE, 0x9F, 0x62, 0x6A, 0x65, 0xD1, 0x81, 0x74)
+
+function Resolve-HalcyonZzzGeneralDataPath([string]$GameExePath) {
+    if (-not $GameExePath) { return $null }
+    $gameDir = Split-Path -Parent $GameExePath
+    if (-not $gameDir) { return $null }
+    $p1 = Join-Path $gameDir "ZenlessZoneZero_Data"
+    $p2 = Join-Path $p1 "Persistent"
+    $p3 = Join-Path $p2 "LocalStorage"
+    return (Join-Path $p3 "GENERAL_DATA.bin")
+}
+
+function Read-HalcyonZzzGeneralData([string]$FilePath) {
+    if (-not $FilePath -or -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return $null }
+    $raw = [System.IO.File]::ReadAllBytes($FilePath)
+    if ($null -eq $raw -or $raw.Length -lt 24) { return $null }
+    for ($h = 0; $h -lt 22; $h++) {
+        if ($raw[$h] -ne $HalcyonZzzSleepyHeader[$h]) { return $null }
+    }
+    $pos = 22
+    $encLen = 0
+    $shift = 0
+    while ($true) {
+        if ($pos -ge $raw.Length -or $shift -ge 35) { return $null }
+        $b = [int]$raw[$pos]
+        $pos++
+        if ($shift -eq 28 -and (($b -band 0x7F) -gt 0x0F)) { return $null }
+        $encLen = $encLen -bor (($b -band 0x7F) -shl $shift)
+        if (($b -band 0x80) -eq 0) { break }
+        $shift += 7
+    }
+    if (($pos + $encLen + 1) -ne $raw.Length -or $raw[$pos + $encLen] -ne 0x0B) { return $null }
+    $out = New-Object System.Collections.Generic.List[byte] $encLen
+    $eepy = $false
+    for ($i = 0; $i -lt $encLen; $i++) {
+        $n = $i % 29
+        $m = [int]$HalcyonZzzSleepyMagic[$n]
+        $ch = ([int]$raw[$pos + $i]) -bxor $m
+        if (($m -band 0xC0) -eq 0xC0) {
+            $eepy = ($ch -ne 0)
+        } else {
+            if ($eepy) { $ch = ($ch + 0x40) -band 0xFF }
+            [void]$out.Add([byte]$ch)
+            $eepy = $false
+        }
+    }
+    return [System.Text.Encoding]::UTF8.GetString($out.ToArray())
+}
+
+function Write-HalcyonZzzGeneralData([string]$FilePath, [string]$JsonText) {
+    if (-not $FilePath -or $null -eq $JsonText) { return }
+    $plain = [System.Text.Encoding]::UTF8.GetBytes($JsonText)
+    $enc = New-Object System.Collections.Generic.List[byte] ($plain.Length + 64)
+    $i = 0
+    $j = 0
+    while ($j -lt $plain.Length) {
+        $n = $i % 29
+        $m = [int]$HalcyonZzzSleepyMagic[$n]
+        $ch = [int]$plain[$j]
+        if (($m -band 0xC0) -eq 0xC0) {
+            if ($ch -ge 0x40) {
+                $ch = ($ch - 0x40) -band 0xFF
+                $ep = 1
+            } else {
+                $ep = 0
+            }
+            [void]$enc.Add([byte]($ep -bxor $m))
+            $i++
+            $n = $i % 29
+            $m = [int]$HalcyonZzzSleepyMagic[$n]
+        }
+        [void]$enc.Add([byte]($ch -bxor $m))
+        $i++
+        $j++
+    }
+    $buf = New-Object System.Collections.Generic.List[byte] (28 + $enc.Count)
+    $buf.AddRange($HalcyonZzzSleepyHeader)
+    $v = $enc.Count
+    do {
+        $b = $v -band 0x7F
+        $v = $v -shr 7
+        if ($v -ne 0) { $b = $b -bor 0x80 }
+        [void]$buf.Add([byte]$b)
+    } while ($v -ne 0)
+    $buf.AddRange($enc)
+    [void]$buf.Add([byte]0x0B)
+    $tmp = "${FilePath}.halcyon.tmp"
+    [System.IO.File]::WriteAllBytes($tmp, $buf.ToArray())
+    Move-Item -LiteralPath $tmp -Destination $FilePath -Force
+}
+
+function Patch-HalcyonZzzGeneralDataLang([string]$FilePath, [long]$LangInt) {
+    $json = Read-HalcyonZzzGeneralData $FilePath
+    if ($null -eq $json) { return $false }
+    $updated = Set-HalcyonJsonFieldToken $json "DeviceLanguageType" ([string]$LangInt)
+    Write-HalcyonZzzGeneralData $FilePath $updated
+    return $true
+}
+
 function Resolve-HalcyonGameExe([string]$GameKey) {
     try {
         if ($HalcyonPaths -and $HalcyonPaths.games -and $HalcyonPaths.games.$GameKey -and $HalcyonPaths.games.$GameKey.game_exe) {
@@ -1774,8 +1874,10 @@ function Enter-HalcyonGameEnv([string]$GameKey, [string]$BotExePath) {
         if (-not $HalcyonRegSubkeys.ContainsKey($GameKey)) { return }
         $subkey = $HalcyonRegSubkeys[$GameKey]
         $autoHdrExe = if ($GameKey -in @("GenshinImpact", "StarRail", "ZenlessZoneZero", "Endfield")) { Resolve-HalcyonGameExe $GameKey } else { $null }
+        $zzzGdPath = if ($GameKey -eq "ZenlessZoneZero" -and $autoHdrExe) { Resolve-HalcyonZzzGeneralDataPath $autoHdrExe } else { $null }
+        $hasZzzGd = [bool]($zzzGdPath -and (Test-Path -LiteralPath $zzzGdPath -PathType Leaf))
         $reg = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($subkey, $true)
-        if ($null -eq $reg -and -not $autoHdrExe) { return }
+        if ($null -eq $reg -and -not $autoHdrExe -and -not $hasZzzGd) { return }
         try {
             $backup = Load-HalcyonEnvBackup
             # Double-crash guard: never overwrite an existing pre-bot backup for this game.
@@ -1783,7 +1885,7 @@ function Enter-HalcyonGameEnv([string]$GameKey, [string]$BotExePath) {
                 $keysToSnap = switch ($GameKey) {
                     "GenshinImpact" { @("Screenmanager Resolution Width_h182942802", "Screenmanager Resolution Height_h2627697771", "Screenmanager Fullscreen mode_h3630240806", "Screenmanager Is Fullscreen mode_h3981298716") }
                     "StarRail" { @("Screenmanager Resolution Width_h182942802", "Screenmanager Resolution Height_h2627697771", "Screenmanager Fullscreen mode_h3630240806", "Screenmanager Resolution Use Native_h1405027254", "GraphicsSettings_PCResolution_h431323223", "LanguageSettings_LocalTextLanguage_h2764291023") }
-                    "ZenlessZoneZero" { @("Screenmanager Resolution Width_h182942802", "Screenmanager Resolution Height_h2627697771", "Screenmanager Fullscreen mode_h3630240806", "Screenmanager Resolution Use Native_h1405027254", "GraphicsSettings_PCResolution_h431323223", "LanguageSettings_LocalTextLanguage_h2764291023") }
+                    "ZenlessZoneZero" { @("Screenmanager Resolution Width_h182942802", "Screenmanager Resolution Height_h2627697771", "Screenmanager Resolution Width Default_h680557497", "Screenmanager Resolution Height Default_h1380706816", "Screenmanager Fullscreen mode_h3630240806", "Screenmanager Fullscreen mode Default_h401710285", "Screenmanager Resolution Use Native_h1405027254", "Screenmanager Resolution Use Native Default_h1405981789", "GraphicsSettings_PCResolution_h431323223") }
                     "Endfield" { @("Screenmanager Resolution Width_h182942802", "Screenmanager Resolution Height_h2627697771", "Screenmanager Fullscreen mode_h3630240806", "Screenmanager Resolution Use Native_h1405027254", "video_resolution_width_h583690364", "video_resolution_height_h2517654917", "video_full_screen_h1998742411", "language_text_change_h1448997164") }
                     "Arknights" { @("Screenmanager Resolution Width_h182942802", "Screenmanager Resolution Height_h2627697771", "Screenmanager Fullscreen mode_h3630240806", "Screenmanager Resolution Use Native_h1405027254") }
                     "Nikke" { @("Screenmanager Fullscreen mode_h3630240806") }
@@ -1823,31 +1925,72 @@ function Enter-HalcyonGameEnv([string]$GameKey, [string]$BotExePath) {
                         } catch {}
                     }
                 }
+                if ($GameKey -eq "ZenlessZoneZero" -and $hasZzzGd) {
+                    $zzzJson = Read-HalcyonZzzGeneralData $zzzGdPath
+                    if ($null -ne $zzzJson) {
+                        $m = [regex]::Match($zzzJson, '(?<!\\)"DeviceLanguageType"\s*:\s*(-?\d+)')
+                        if ($m.Success) {
+                            $entry["zzz_general_data_lang"] = [ordered]@{ path = $zzzGdPath; existed = $true; device_language_type = [long]$m.Groups[1].Value }
+                        } else {
+                            $entry["zzz_general_data_lang"] = [ordered]@{ path = $zzzGdPath; existed = $false; device_language_type = 1 }
+                        }
+                    }
+                }
                 if ($autoHdrExe) {
                     $entry["directx_auto_hdr"] = Snapshot-HalcyonAutoHdrValue $autoHdrExe
                 }
                 $backup.games[$GameKey] = $entry
                 Save-HalcyonEnvBackup $backup
-            } elseif ($autoHdrExe) {
+            } else {
                 $existingEntry = $backup.games[$GameKey]
-                $hasHdr = $false
-                if ($existingEntry -is [System.Collections.IDictionary]) {
-                    $hasHdr = $existingEntry.Contains("directx_auto_hdr") -and $null -ne $existingEntry["directx_auto_hdr"]
-                    if (-not $hasHdr) {
-                        $existingEntry["directx_auto_hdr"] = Snapshot-HalcyonAutoHdrValue $autoHdrExe
-                        Save-HalcyonEnvBackup $backup
-                    }
-                } elseif ($null -ne $existingEntry) {
-                    $hasHdr = ($existingEntry.PSObject.Properties.Name -contains "directx_auto_hdr") -and $null -ne $existingEntry.directx_auto_hdr
-                    if (-not $hasHdr) {
-                        $hdrSnap = Snapshot-HalcyonAutoHdrValue $autoHdrExe
-                        if ($existingEntry.PSObject.Properties.Name -contains "directx_auto_hdr") {
-                            $existingEntry.directx_auto_hdr = $hdrSnap
-                        } else {
-                            $existingEntry | Add-Member -MemberType NoteProperty -Name "directx_auto_hdr" -Value $hdrSnap
+                $updatedExisting = $false
+                if ($autoHdrExe -and $null -ne $existingEntry) {
+                    if ($existingEntry -is [System.Collections.IDictionary]) {
+                        if (-not ($existingEntry.Contains("directx_auto_hdr") -and $null -ne $existingEntry["directx_auto_hdr"])) {
+                            $existingEntry["directx_auto_hdr"] = Snapshot-HalcyonAutoHdrValue $autoHdrExe
+                            $updatedExisting = $true
                         }
-                        Save-HalcyonEnvBackup $backup
+                    } else {
+                        if (-not (($existingEntry.PSObject.Properties.Name -contains "directx_auto_hdr") -and $null -ne $existingEntry.directx_auto_hdr)) {
+                            $hdrSnap = Snapshot-HalcyonAutoHdrValue $autoHdrExe
+                            if ($existingEntry.PSObject.Properties.Name -contains "directx_auto_hdr") {
+                                $existingEntry.directx_auto_hdr = $hdrSnap
+                            } else {
+                                $existingEntry | Add-Member -MemberType NoteProperty -Name "directx_auto_hdr" -Value $hdrSnap
+                            }
+                            $updatedExisting = $true
+                        }
                     }
+                }
+                if ($GameKey -eq "ZenlessZoneZero" -and $hasZzzGd -and $null -ne $existingEntry) {
+                    $hasZzzSnap = $false
+                    if ($existingEntry -is [System.Collections.IDictionary]) {
+                        $hasZzzSnap = $existingEntry.Contains("zzz_general_data_lang") -and $null -ne $existingEntry["zzz_general_data_lang"]
+                    } else {
+                        $hasZzzSnap = ($existingEntry.PSObject.Properties.Name -contains "zzz_general_data_lang") -and $null -ne $existingEntry.zzz_general_data_lang
+                    }
+                    if (-not $hasZzzSnap) {
+                        $zzzJson = Read-HalcyonZzzGeneralData $zzzGdPath
+                        if ($null -ne $zzzJson) {
+                            $m = [regex]::Match($zzzJson, '(?<!\\)"DeviceLanguageType"\s*:\s*(-?\d+)')
+                            $zzzSnap = if ($m.Success) {
+                                [ordered]@{ path = $zzzGdPath; existed = $true; device_language_type = [long]$m.Groups[1].Value }
+                            } else {
+                                [ordered]@{ path = $zzzGdPath; existed = $false; device_language_type = 1 }
+                            }
+                            if ($existingEntry -is [System.Collections.IDictionary]) {
+                                $existingEntry["zzz_general_data_lang"] = $zzzSnap
+                            } elseif ($existingEntry.PSObject.Properties.Name -contains "zzz_general_data_lang") {
+                                $existingEntry.zzz_general_data_lang = $zzzSnap
+                            } else {
+                                $existingEntry | Add-Member -MemberType NoteProperty -Name "zzz_general_data_lang" -Value $zzzSnap
+                            }
+                            $updatedExisting = $true
+                        }
+                    }
+                }
+                if ($updatedExisting) {
+                    Save-HalcyonEnvBackup $backup
                 }
             }
 
@@ -1876,11 +2019,13 @@ function Enter-HalcyonGameEnv([string]$GameKey, [string]$BotExePath) {
                     "ZenlessZoneZero" {
                         $reg.SetValue("Screenmanager Resolution Width_h182942802", 1920, [Microsoft.Win32.RegistryValueKind]::DWord)
                         $reg.SetValue("Screenmanager Resolution Height_h2627697771", 1080, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Resolution Width Default_h680557497", 1920, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Resolution Height Default_h1380706816", 1080, [Microsoft.Win32.RegistryValueKind]::DWord)
                         $reg.SetValue("Screenmanager Fullscreen mode_h3630240806", 3, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Fullscreen mode Default_h401710285", 3, [Microsoft.Win32.RegistryValueKind]::DWord)
                         $reg.SetValue("Screenmanager Resolution Use Native_h1405027254", 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Resolution Use Native Default_h1405981789", 0, [Microsoft.Win32.RegistryValueKind]::DWord)
                         Write-HalcyonRegBinUtf8 $reg "GraphicsSettings_PCResolution_h431323223" '{"width":1920,"height":1080,"isFullScreen":false}'
-                        # Locked to Simplified Chinese ("cn") - required by OneDragon OCR & templates.
-                        Write-HalcyonRegBinUtf8 $reg "LanguageSettings_LocalTextLanguage_h2764291023" "cn"
                     }
                     "Endfield" {
                         $reg.SetValue("Screenmanager Resolution Width_h182942802", 1920, [Microsoft.Win32.RegistryValueKind]::DWord)
@@ -1916,6 +2061,10 @@ function Enter-HalcyonGameEnv([string]$GameKey, [string]$BotExePath) {
                         $reg.SetValue("Screenmanager Fullscreen mode_h3630240806", 3, [Microsoft.Win32.RegistryValueKind]::DWord)
                     }
                 }
+            }
+            if ($GameKey -eq "ZenlessZoneZero" -and $hasZzzGd) {
+                # Locked to Simplified Chinese (2) in GENERAL_DATA.bin - required by OneDragon OCR & templates.
+                [void](Patch-HalcyonZzzGeneralDataLang $zzzGdPath 2)
             }
             if ($autoHdrExe) {
                 Apply-HalcyonAutoHdrOff $autoHdrExe
@@ -1972,6 +2121,21 @@ function Exit-HalcyonGameEnv([string]$GameKey) {
                     }
                 } finally {
                     $reg.Dispose()
+                }
+            }
+        }
+        if ($entry.PSObject.Properties.Name -contains "zzz_general_data_lang" -and $entry.zzz_general_data_lang) {
+            $zl = $entry.zzz_general_data_lang
+            $zPath = if ($zl.PSObject.Properties.Name -contains "path") { [string]$zl.path } else { "" }
+            if ($zPath -and (Test-Path -LiteralPath $zPath -PathType Leaf)) {
+                $zzzJson = Read-HalcyonZzzGeneralData $zPath
+                if ($null -ne $zzzJson) {
+                    $restoredZzz = if ($zl.existed) {
+                        Set-HalcyonJsonFieldToken $zzzJson "DeviceLanguageType" ([string]([long]$zl.device_language_type))
+                    } else {
+                        Remove-HalcyonJsonField $zzzJson "DeviceLanguageType"
+                    }
+                    Write-HalcyonZzzGeneralData $zPath $restoredZzz
                 }
             }
         }
@@ -4508,10 +4672,10 @@ mod tests {
 
     #[test]
     fn runner_script_upgrade_respects_version_and_custom_opt_out() {
-        assert_eq!(STARTER_RUNNER_VERSION, 10);
+        assert_eq!(STARTER_RUNNER_VERSION, 11);
         let legacy_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\nWrite-Host 'old'";
         assert!(should_upgrade_runner_script(legacy_starter));
-        for v in 3..=9 {
+        for v in 3..=10 {
             let old_starter = format!(
                 "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: {v}\nWrite-Host 'v{v}'"
             );
@@ -4565,6 +4729,9 @@ mod tests {
         assert!(upgraded.contains("Snapshot-HalcyonGenshinGeneralDataExtra"));
         assert!(upgraded.contains("Apply-HalcyonGenshinGeneralData"));
         assert!(upgraded.contains("Restore-HalcyonGenshinGeneralDataString"));
+        assert!(upgraded.contains("Read-HalcyonZzzGeneralData"));
+        assert!(upgraded.contains("Write-HalcyonZzzGeneralData"));
+        assert!(upgraded.contains("Patch-HalcyonZzzGeneralDataLang"));
         assert!(upgraded.contains("New-BotLogTracker"));
         assert!(upgraded.contains("Test-BotLogSignal"));
         assert!(upgraded.contains("Wait-BotGraceAfterSignal"));
@@ -5056,6 +5223,198 @@ mod tests {
         assert_eq!(res["efSnapExisted"], false);
         assert_eq!(res["efMid"], "AutoHDREnable=0;");
         assert_eq!(res["efDeletedAfterRestore"], true);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn starter_runner_script_zzz_general_data_helpers_and_env_roundtrip_in_ps51() {
+        let start = STARTER_RUNNER_SCRIPT
+            .find("function Read-HalcyonRegBinUtf8")
+            .expect("Read-HalcyonRegBinUtf8 marker");
+        let end = STARTER_RUNNER_SCRIPT
+            .find("$results = @()")
+            .expect("$results marker");
+        let env_block = &STARTER_RUNNER_SCRIPT[start..end];
+
+        let root = std::env::temp_dir().join(format!(
+            "halcyon_ps51_zzz_gd_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let game_dir = root.join("ZenlessZoneZero Game");
+        let storage_dir = game_dir
+            .join("ZenlessZoneZero_Data")
+            .join("Persistent")
+            .join("LocalStorage");
+        fs::create_dir_all(&storage_dir).unwrap();
+        let fake_exe = game_dir.join("ZenlessZoneZero.exe");
+        fs::write(&fake_exe, b"fake").unwrap();
+        let gd_path = storage_dir.join("GENERAL_DATA.bin");
+        let backup_path = root.join("active_game_env_backup.json");
+
+        // Seed GENERAL_DATA.bin using Rust's Sleepy encoder (verifies Rust <-> PS5.1 byte parity)
+        let orig_json = concat!(
+            "{\r\n",
+            "    \"DeviceLanguageType\"     : 1,\r\n",
+            "    \"DeviceLanguageVoiceType\" : -1,\r\n",
+            "    \"KeepNote\" : \"hello-world\",\r\n",
+            "    \"KeepFloat\" : 1.2500\r\n",
+            "}"
+        );
+        let rust_encoded = crate::game_registry::encode_zzz_general_data_bin(orig_json);
+        fs::write(&gd_path, &rust_encoded).unwrap();
+
+        let zzz_subkey = format!(r"Software\HalcyonTest\ZzzEnv_{}", std::process::id());
+        let hdr_subkey = format!(r"Software\HalcyonTest\ZzzHdr_{}", std::process::id());
+        let fake_exe_ps = fake_exe.to_string_lossy().replace('\'', "''");
+        let gd_path_ps = gd_path.to_string_lossy().replace('\'', "''");
+        let backup_path_ps = backup_path.to_string_lossy().replace('\'', "''");
+        let bots_root_ps = root.join("bots").to_string_lossy().replace('\'', "''");
+
+        let harness = format!(
+            "function Ensure-Directory([string]$Path) {{ if (-not (Test-Path -LiteralPath $Path)) {{ [void](New-Item -ItemType Directory -Path $Path -Force) }} }}\n\
+            $BotsRoot = '{bots_root_ps}'\n\
+            $HalcyonEnvBackupPath = '{backup_path_ps}'\n\
+            $HalcyonDirectXPrefsSubkey = '{hdr_subkey}'\n\
+            $HalcyonRegSubkeys = @{{ ZenlessZoneZero = '{zzz_subkey}' }}\n\
+            $HalcyonPaths = [pscustomobject]@{{ games = [pscustomobject]@{{ ZenlessZoneZero = [pscustomobject]@{{ game_exe = '{fake_exe_ps}' }} }} }}\n\
+            {env_block}\n\
+            $out = [ordered]@{{}}\n\
+            try {{\n\
+                # 1. Verify Read/Write/Patch helpers directly against Rust-encoded GENERAL_DATA.bin\n\
+                $decodedInit = Read-HalcyonZzzGeneralData '{gd_path_ps}'\n\
+                $out.decodedMatchesRust = ($decodedInit -eq @'\n\
+{orig_json}\n\
+'@)\n\
+                Write-HalcyonZzzGeneralData '{gd_path_ps}' $decodedInit\n\
+                $out.reencodedLen = ([System.IO.File]::ReadAllBytes('{gd_path_ps}')).Length\n\
+                $out.patchOk = Patch-HalcyonZzzGeneralDataLang '{gd_path_ps}' 9\n\
+                $afterPatch = Read-HalcyonZzzGeneralData '{gd_path_ps}'\n\
+                $out.patchedHas9 = ($afterPatch.Contains('\"DeviceLanguageType\"     : 9,'))\n\
+                # Restore back to 1 before Enter/Exit test\n\
+                Write-HalcyonZzzGeneralData '{gd_path_ps}' $decodedInit\n\
+                \n\
+                # 2. Seed throwaway ZZZ HKCU subkey and run Enter -> double-crash -> Exit\n\
+                $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('{zzz_subkey}')\n\
+                try {{\n\
+                    $k.SetValue('Screenmanager Resolution Width_h182942802', 2560, [Microsoft.Win32.RegistryValueKind]::DWord)\n\
+                    $k.SetValue('Screenmanager Resolution Height_h2627697771', 1440, [Microsoft.Win32.RegistryValueKind]::DWord)\n\
+                    $k.SetValue('Screenmanager Resolution Width Default_h680557497', 2560, [Microsoft.Win32.RegistryValueKind]::DWord)\n\
+                    $k.SetValue('Screenmanager Resolution Height Default_h1380706816', 1440, [Microsoft.Win32.RegistryValueKind]::DWord)\n\
+                    $k.SetValue('Screenmanager Fullscreen mode_h3630240806', 1, [Microsoft.Win32.RegistryValueKind]::DWord)\n\
+                    $k.SetValue('Screenmanager Fullscreen mode Default_h401710285', 1, [Microsoft.Win32.RegistryValueKind]::DWord)\n\
+                    $k.SetValue('Screenmanager Resolution Use Native_h1405027254', 1, [Microsoft.Win32.RegistryValueKind]::DWord)\n\
+                    $k.SetValue('Screenmanager Resolution Use Native Default_h1405981789', 1, [Microsoft.Win32.RegistryValueKind]::DWord)\n\
+                }} finally {{ $k.Dispose() }}\n\
+                \n\
+                Enter-HalcyonGameEnv -GameKey 'ZenlessZoneZero' -BotExePath ''\n\
+                $midJson = Read-HalcyonZzzGeneralData '{gd_path_ps}'\n\
+                $out.midHasLang2 = ($midJson.Contains('\"DeviceLanguageType\"     : 2,'))\n\
+                $out.backupJsonRaw = [System.IO.File]::ReadAllText('{backup_path_ps}')\n\
+                $kr = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('{zzz_subkey}', $false)\n\
+                try {{\n\
+                    $out.midW = [int]$kr.GetValue('Screenmanager Resolution Width_h182942802')\n\
+                    $out.midWDef = [int]$kr.GetValue('Screenmanager Resolution Width Default_h680557497')\n\
+                    $out.midHDef = [int]$kr.GetValue('Screenmanager Resolution Height Default_h1380706816')\n\
+                    $out.midFs = [int]$kr.GetValue('Screenmanager Fullscreen mode_h3630240806')\n\
+                    $out.midFsDef = [int]$kr.GetValue('Screenmanager Fullscreen mode Default_h401710285')\n\
+                    $out.midNoHsrLangKey = ($null -eq $kr.GetValue('LanguageSettings_LocalTextLanguage_h2764291023', $null))\n\
+                }} finally {{ $kr.Dispose() }}\n\
+                \n\
+                # Simulate in-run game edit + second crash Enter-HalcyonGameEnv (double-crash guard)\n\
+                $inRunJson = $midJson.Replace('\"KeepFloat\" : 1.2500', '\"KeepFloat\" : 1.2500,\"InRunFlag\" : 42')\n\
+                Write-HalcyonZzzGeneralData '{gd_path_ps}' $inRunJson\n\
+                Enter-HalcyonGameEnv -GameKey 'ZenlessZoneZero' -BotExePath ''\n\
+                \n\
+                Exit-HalcyonGameEnv -GameKey 'ZenlessZoneZero'\n\
+                $restoredJson = Read-HalcyonZzzGeneralData '{gd_path_ps}'\n\
+                $out.restoredHasLang1 = ($restoredJson.Contains('\"DeviceLanguageType\"     : 1,'))\n\
+                $out.restoredHasInRun = ($restoredJson.Contains('\"InRunFlag\" : 42'))\n\
+                $out.backupRemoved = (-not (Test-Path -LiteralPath '{backup_path_ps}'))\n\
+                $kr2 = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('{zzz_subkey}', $false)\n\
+                try {{\n\
+                    $out.restoredW = [int]$kr2.GetValue('Screenmanager Resolution Width_h182942802')\n\
+                    $out.restoredWDef = [int]$kr2.GetValue('Screenmanager Resolution Width Default_h680557497')\n\
+                    $out.restoredFs = [int]$kr2.GetValue('Screenmanager Fullscreen mode_h3630240806')\n\
+                    $out.restoredFsDef = [int]$kr2.GetValue('Screenmanager Fullscreen mode Default_h401710285')\n\
+                }} finally {{ $kr2.Dispose() }}\n\
+            }} finally {{\n\
+                try {{ [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('{zzz_subkey}', $false) }} catch {{}}\n\
+                try {{ [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('{hdr_subkey}', $false) }} catch {{}}\n\
+            }}\n\
+            $out | ConvertTo-Json -Depth 6 -Compress\n"
+        );
+
+        let harness_path = root.join("zzz_harness.ps1");
+        fs::write(&harness_path, &harness).unwrap();
+        let out = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                harness_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("powershell.exe available");
+
+        // Verify Rust can also decode the final PS5.1-written GENERAL_DATA.bin
+        let final_bytes = fs::read(&gd_path).unwrap();
+        let rust_decoded_final =
+            crate::game_registry::decode_zzz_general_data_bin(&final_bytes).unwrap();
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(
+            out.status.success(),
+            "PowerShell ZZZ GENERAL_DATA.bin harness failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let res: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!(
+                "Invalid JSON from PS ZZZ harness ({e}):\nstdout={}\nstderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+
+        assert_eq!(res["decodedMatchesRust"], true);
+        assert_eq!(res["reencodedLen"].as_u64(), Some(rust_encoded.len() as u64));
+        assert_eq!(res["patchOk"], true);
+        assert_eq!(res["patchedHas9"], true);
+        assert_eq!(res["midHasLang2"], true);
+        assert_eq!(res["midW"], 1920);
+        assert_eq!(res["midWDef"], 1920);
+        assert_eq!(res["midHDef"], 1080);
+        assert_eq!(res["midFs"], 3);
+        assert_eq!(res["midFsDef"], 3);
+        assert_eq!(res["midNoHsrLangKey"], true);
+        assert_eq!(res["restoredHasLang1"], true);
+        assert_eq!(res["restoredHasInRun"], true);
+        assert_eq!(res["backupRemoved"], true);
+        assert_eq!(res["restoredW"], 2560);
+        assert_eq!(res["restoredWDef"], 2560);
+        assert_eq!(res["restoredFs"], 1);
+        assert_eq!(res["restoredFsDef"], 1);
+
+        // Verify PS5.1 backup JSON schema matches Rust's ZzzGeneralDataLangBackup
+        let backup_json: serde_json::Value =
+            serde_json::from_str(res["backupJsonRaw"].as_str().unwrap())
+                .expect("valid PS5.1 backup JSON");
+        let zzz_snap = &backup_json["games"]["ZenlessZoneZero"]["zzz_general_data_lang"];
+        assert_eq!(zzz_snap["existed"], true);
+        assert_eq!(zzz_snap["device_language_type"], 1);
+        assert_eq!(zzz_snap["path"].as_str(), Some(gd_path.to_str().unwrap()));
+
+        // Verify Rust decoded the PS5.1-written final GENERAL_DATA.bin losslessly
+        assert_eq!(
+            crate::game_registry::read_zzz_general_data_int_field(
+                &rust_decoded_final,
+                "DeviceLanguageType"
+            ),
+            Some(1)
+        );
+        assert!(rust_decoded_final.contains("\"InRunFlag\" : 42"));
     }
 
     fn bytes_to_hex(bytes: &[u8]) -> String {
