@@ -25,6 +25,7 @@ import {
   FGO_CHALDEA_GATE_TYPES,
   FGO_CONNECT_METHODS,
   FGO_DPS_SLOTS,
+  FGO_EVENT_ENTRY_INDICES,
   FGO_FILL_PRIORITIES,
   FGO_PRESETS,
   FGO_RESOURCE_PACKS,
@@ -884,8 +885,21 @@ function buildFgoFarmingSection(
       toggle("daily_battle", "Daily battle / quest farming", "Runs Chaldea Gate, Bleached Earth (Ordeal Call), Free Quests, or active Event farming nodes."),
       select("battle_plan", "Active battle plan", "Choose a scripted Turn 1/2/3 plan built below, or use Card Priority Auto-Battle.", planSelectOptions, { fallback: "", when: whenBattle }),
       select("chaldea_gate_type", "Chaldea Gate target", "Preferred Chaldea Gate daily quest when farming Ember, Training Grounds, or Treasure Vault QP.", FGO_CHALDEA_GATE_TYPES, { when: whenBattle }),
+      select(
+        "event_entry_index",
+        "Home screen event banner position",
+        "Which event banner on the FGO home screen to enter (counted top-to-bottom below the banner carousel; 1 = top banner).",
+        FGO_EVENT_ENTRY_INDICES,
+        { fallback: "1", when: (s) => s.daily_battle && s.preset === "EventFarming" }
+      ),
       select("run_count", "Battle run limit", "Maximum quest clears per run before stopping.", FGO_RUN_COUNTS, { when: whenBattle }),
       select("apple_refill", "AP refill apples", "Type of Fruit MaaFgo is allowed to consume when AP runs out.", FGO_APPLE_REFILLS, { when: whenBattle }),
+      toggle(
+        "apple_refill_fallback",
+        "Fallback to other apples when empty",
+        "When the chosen Fruit runs out, automatically falls back through Golden → Silver → Bronze → Cobalt Fruit (never Saint Quartz).",
+        (s) => s.daily_battle && s.apple_refill !== "None"
+      ),
       select("support_mode", "Support selection", "How MaaFgo picks a friend Support before entering battle.", FGO_SUPPORT_MODES, { fallback: "first", when: whenBattle }),
       select("card_strategy", "Card priority strategy", "Controls how MaaFgo selects command cards instead of picking randomly.", FGO_CARD_STRATEGIES, { fallback: "balanced", when: whenAutoBattle }),
       select("fill_priority", "Card fill priority", "Whether to complete Chains first or prioritize your Main DPS Servant's cards.", FGO_FILL_PRIORITIES, { fallback: "chain", when: whenAutoBattle }),

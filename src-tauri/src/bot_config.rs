@@ -3181,6 +3181,8 @@ pub struct MaaFgoSettings {
     pub chaldea_gate_type: String,
     pub run_count: String,
     pub apple_refill: String,
+    pub apple_refill_fallback: bool,
+    pub event_entry_index: String,
     pub battle_plan: String,
     pub card_strategy: String,
     pub fill_priority: String,
@@ -3209,6 +3211,8 @@ impl Default for MaaFgoSettings {
             chaldea_gate_type: "Ember".to_string(),
             run_count: "3".to_string(),
             apple_refill: "None".to_string(),
+            apple_refill_fallback: false,
+            event_entry_index: "1".to_string(),
             battle_plan: String::new(),
             card_strategy: "balanced".to_string(),
             fill_priority: "chain".to_string(),
@@ -3389,6 +3393,12 @@ pub(crate) fn sync_mxu_maafgo_config_at(
     );
     battle_opts.insert("原生自动战斗次数".to_string(), mxu_input("battle_count", &battle_count));
     battle_opts.insert("吃苹果".to_string(), mxu_select(apple_case));
+    if apple_case != "none" {
+        battle_opts.insert(
+            "消耗完后吃其他苹果".to_string(),
+            mxu_switch(s.apple_refill_fallback),
+        );
+    }
     battle_opts.insert("原生自动战斗跳过剧情".to_string(), mxu_switch(s.skip_story));
     battle_opts.insert("原生自动战斗羁绊满停止".to_string(), mxu_switch(s.stop_at_max_bond));
     battle_opts.insert("原生自动战斗使用Chaldea队伍".to_string(), mxu_switch(has_plan));
@@ -3431,6 +3441,18 @@ pub(crate) fn sync_mxu_maafgo_config_at(
     let (battle_task_name, battle_enabled) = if !s.daily_battle || s.preset == "BlueAppleOnly" {
         ("迦勒底之门", false)
     } else if s.preset == "EventFarming" {
+        let event_entry_idx = s
+            .event_entry_index
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&n| n >= 1)
+            .unwrap_or(1)
+            .to_string();
+        battle_opts.insert(
+            "活动处于主界面第几个".to_string(),
+            mxu_input("event_entry_index", &event_entry_idx),
+        );
         ("通用大活动", true)
     } else if s.preset == "OrdealCall" || s.chaldea_gate_type == "None" {
         battle_opts.insert("chapter".to_string(), mxu_select("OrdealCall"));
@@ -5847,6 +5869,116 @@ mod yaml_tests {
         assert_eq!(fgo_back.run_count, "5");
         assert_eq!(fgo_back.apple_refill, "Gold");
         assert!(fgo_root.join("config").join("mxu-MaaFgo.json").is_file());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maafgo_legacy_config_defaults_new_v2048_fields() {
+        // Legacy maafgo_config.json without `apple_refill_fallback` or `event_entry_index`
+        let legacy_json = r#"{
+            "preset": "EventFarming",
+            "resource_pack": "JP",
+            "battle_mode": "Native",
+            "chaldea_gate_type": "Ember",
+            "run_count": "5",
+            "apple_refill": "Gold",
+            "battle_plan": "",
+            "card_strategy": "balanced",
+            "fill_priority": "chain",
+            "preferred_dps_slot": "auto",
+            "support_mode": "first",
+            "auto_cast_extra_skills": true,
+            "auto_login": true,
+            "free_fp_summon": true,
+            "craft_blue_apples": false,
+            "daily_battle": true,
+            "claim_present_box": false,
+            "stop_at_max_bond": true,
+            "skip_story": true,
+            "connect_method": "MuMu",
+            "adb_address": "127.0.0.1:16384",
+            "emulator_path": "",
+            "after_finish": "CloseGame"
+        }"#;
+        let parsed: MaaFgoSettings = serde_json::from_str(legacy_json).unwrap();
+        assert!(!parsed.apple_refill_fallback);
+        assert_eq!(parsed.event_entry_index, "1");
+        assert_eq!(parsed.preset, "EventFarming");
+        assert_eq!(parsed.apple_refill, "Gold");
+    }
+
+    #[test]
+    fn maafgo_mxu_sync_apple_fallback_and_event_entry_index() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_maafgo_v2048_sync_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let read_battle_opts = |root: &Path| -> Value {
+            let raw = fs::read_to_string(root.join("config").join("mxu-MaaFgo.json")).unwrap();
+            let v: Value = serde_json::from_str(&raw).unwrap();
+            let inst = v["instances"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["id"] == "halcyon-default")
+                .unwrap();
+            let task = inst["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == "halcyon-battle")
+                .unwrap();
+            task["optionValues"].clone()
+        };
+
+        // 1. apple_refill == "None": omits 消耗完后吃其他苹果; non-EventFarming omits 活动处于主界面第几个
+        let mut s = MaaFgoSettings::default();
+        s.apple_refill = "None".to_string();
+        s.apple_refill_fallback = true;
+        s.preset = "DailyFull".to_string();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let opts = read_battle_opts(&dir);
+        assert_eq!(opts["吃苹果"], json!({ "type": "select", "caseName": "none" }));
+        assert!(opts.get("消耗完后吃其他苹果").is_none());
+        assert!(opts.get("活动处于主界面第几个").is_none());
+
+        // 2. apple_refill selected + EventFarming with valid index "3"
+        s.apple_refill = "Silver".to_string();
+        s.apple_refill_fallback = true;
+        s.preset = "EventFarming".to_string();
+        s.event_entry_index = "3".to_string();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let opts = read_battle_opts(&dir);
+        assert_eq!(opts["吃苹果"], json!({ "type": "select", "caseName": "silver" }));
+        assert_eq!(
+            opts["消耗完后吃其他苹果"],
+            json!({ "type": "switch", "value": true })
+        );
+        assert_eq!(
+            opts["活动处于主界面第几个"],
+            json!({ "type": "input", "values": { "event_entry_index": "3" } })
+        );
+
+        // 3. apple_refill_fallback = false still emits switch(false) when apple is selected;
+        //    zero / invalid event_entry_index values clamp to "1"
+        s.apple_refill_fallback = false;
+        for invalid in ["0", "-2", "", "abc"] {
+            s.event_entry_index = invalid.to_string();
+            sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+            let opts = read_battle_opts(&dir);
+            assert_eq!(
+                opts["消耗完后吃其他苹果"],
+                json!({ "type": "switch", "value": false })
+            );
+            assert_eq!(
+                opts["活动处于主界面第几个"],
+                json!({ "type": "input", "values": { "event_entry_index": "1" } })
+            );
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

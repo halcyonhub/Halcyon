@@ -600,6 +600,15 @@ export const FGO_APPLE_REFILLS: SelectOption[] = [
   { value: "Gold", label: "Golden Fruit" },
 ];
 
+export const FGO_EVENT_ENTRY_INDICES: SelectOption[] = [
+  { value: "1", label: "1st banner (Top)", sublabel: "Topmost event banner below the home carousel" },
+  { value: "2", label: "2nd banner", sublabel: "Second event banner from the top" },
+  { value: "3", label: "3rd banner", sublabel: "Third event banner from the top" },
+  { value: "4", label: "4th banner", sublabel: "Fourth event banner from the top" },
+  { value: "5", label: "5th banner", sublabel: "Fifth event banner from the top" },
+  { value: "6", label: "6th banner", sublabel: "Sixth event banner from the top" },
+];
+
 export const FGO_CONNECT_METHODS: SelectOption[] = [
   { value: "MuMu", label: "MuMuPlayer 12 (Auto ADB)", sublabel: "Recommended 1280×720 (16:9)" },
   { value: "LDPlayer", label: "LDPlayer 9 (Auto ADB)", sublabel: "Recommended 1280×720 (16:9)" },
