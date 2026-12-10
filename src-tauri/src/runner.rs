@@ -5542,11 +5542,11 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.6.9";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.6.10";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **First-Run Bot Config Auto-Seeding Across All 7 Bots** — Fresh installs of OneDragon (ZZZ), BetterGI (Genshin), March7thAssistant (HSR), MaaEnd (Endfield), MAA (Arknights), NKAS (NIKKE), and MaaFgo (FGO) now auto-seed minimal valid config files on first read/install (with detected game paths pre-filled) so Halcyon's Bot Config tab works immediately without needing to open each bot GUI once first.
-- **Custom Bot Path & Fallback Detection Parity** — All 7 bot config resolvers now honor custom `bot_exe` paths in Settings → Paths (walking up to 2 ancestor directories), and `scan_environment` now includes dynamic fallback executable finders for all 7 bots (`BetterGI`, `March7thAssistant`, `OneDragon`, `MaaEnd`, `MAA`, `NKAS`, `MaaFgo`) across standard, flat, and versioned install layouts."#;
+- **Cross-Platform CI & Verification Reliability** — Fixed Windows CRLF line-ending checks in `ts_bindings` tests and Linux Kani compilation visibility for `save_full_game_settings_sync`.
+- **CI Failure Webhook Alerts** — Added OpenBot failure webhook notifications to the GitHub Actions CI workflow for faster visibility into build or verification regressions."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]

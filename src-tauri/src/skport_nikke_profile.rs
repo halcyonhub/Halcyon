@@ -400,7 +400,7 @@ fn ak_format_module_code(t1: &str, t2: Option<&str>) -> Option<String> {
 }
 
 fn fetch_typed_json_stream<T: DeserializeOwned>(url: &str) -> Option<T> {
-    crate::http_client::get_json_stream(url, &[("User-Agent", "Halcyon/0.6.9")], 20).ok()
+    crate::http_client::get_json_stream(url, &[("User-Agent", "Halcyon/0.6.10")], 20).ok()
 }
 
 #[derive(Deserialize)]
@@ -2923,7 +2923,7 @@ fn nikke_catalog_path() -> PathBuf {
 }
 
 fn fetch_json_url(url: &str) -> Option<Value> {
-    http_get_json(url, &[("User-Agent", "Halcyon/0.6.9")], 12).ok()
+    http_get_json(url, &[("User-Agent", "Halcyon/0.6.10")], 12).ok()
 }
 
 static NIKKE_CATALOG_CACHE: CatalogCache<NikkeCatalogDisk> = CatalogCache::new();
