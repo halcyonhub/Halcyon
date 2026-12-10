@@ -2132,7 +2132,7 @@ pub fn save_game_display_lang_sync(settings: GameDisplayLangSettings) -> Result<
    |                 |                    |                                          |                          | GENERAL_DATA: inputData mouse sense 2 (slider 3), gammaValue       |
    |                 |                    |                                          |                          | 2.200000047683716, miniMapConfig 1 (Lock Direction)                |
    | StarRail        | March7thAssistant  | HKCU\Software\Cognosphere\Star Rail      | 1920x1080 Windowed       | Simplified Chinese (cn) — required by M7A OCR regardless of GUI    |
-   | ZenlessZoneZero | OneDragon          | HKCU\Software\miHoYo\ZenlessZoneZero     | 1920x1080 Windowed       | Matches OneDragon config/01/game.yml game_language (default: cn)   |
+   | ZenlessZoneZero | OneDragon          | HKCU\Software\miHoYo\ZenlessZoneZero     | 1920x1080 Windowed       | Matches OneDragon config/01/game_account.yml game_language (def cn)|
    | Endfield        | MaaEnd             | HKCU\Software\Gryphline\Endfield         | 1920x1080 Windowed       | Matches MaaEnd config GameSettingLanguage/resource (default: cn)   |
    | Arknights       | MAA                | HKCU\Software\Yostar\Arknights_EN        | 1920x1080 Windowed (PC)  | Unchanged (Yostar EN PC client is single-language; ADB skips)      |
    | Nikke           | NIKKEAutoScript    | HKCU\Software\com_proximabeta\NIKKE      | Windowed only (no res)   | Unchanged (NKAS manages 720x1280 portrait via VDD/rotation; lang   |
@@ -2384,7 +2384,7 @@ pub(crate) fn parse_bettergi_game_lang_from_json(raw: &str) -> &'static str {
     map_bettergi_culture_to_lang(culture)
 }
 
-/// Map OneDragon `config/01/game.yml` `game_language` to ZZZ's registry language string.
+/// Map OneDragon `config/01/game_account.yml` `game_language` to ZZZ's registry language string.
 pub(crate) fn map_onedragon_lang_to_zzz(raw: Option<&str>) -> &'static str {
     let cleaned = raw
         .unwrap_or("")
@@ -2414,10 +2414,12 @@ pub(crate) fn map_onedragon_lang_to_zzz(raw: Option<&str>) -> &'static str {
     "cn"
 }
 
-/// Extract OneDragon's configured `game_language` from `config/01/game.yml`.
-pub(crate) fn parse_onedragon_game_lang_from_yaml(raw: &str) -> &'static str {
+/// Extract OneDragon's configured `game_language` from `config/01/game_account.yml` (or legacy `game.yml`).
+/// Returns `None` if `game_language` is not present in the YAML so callers can fall back to another file or default.
+pub(crate) fn parse_onedragon_game_lang_from_yaml(raw: &str) -> Option<&'static str> {
     let map = crate::bot_config::parse_yaml_top_level(raw);
-    map_onedragon_lang_to_zzz(map.get("game_language").map(String::as_str))
+    map.get("game_language")
+        .map(|lang| map_onedragon_lang_to_zzz(Some(lang.as_str())))
 }
 
 /// Map MaaEnd's configured language / resource hint (`GameSettingLanguage`, `language`,
@@ -2476,12 +2478,20 @@ fn read_bettergi_configured_lang() -> &'static str {
         .unwrap_or("cn")
 }
 
+fn read_onedragon_configured_lang_from(cfg_dir: &Path) -> &'static str {
+    for name in ["game_account.yml", "game.yml"] {
+        if let Ok(raw) = fs::read_to_string(cfg_dir.join(name)) {
+            if let Some(lang) = parse_onedragon_game_lang_from_yaml(&raw) {
+                return lang;
+            }
+        }
+    }
+    "cn"
+}
+
 fn read_onedragon_configured_lang() -> &'static str {
-    let game_yml = crate::bot_config::resolve_onedragon_config_dir().join("game.yml");
-    fs::read_to_string(&game_yml)
-        .ok()
-        .map(|raw| parse_onedragon_game_lang_from_yaml(&raw))
-        .unwrap_or("cn")
+    let cfg_dir = crate::bot_config::resolve_onedragon_config_dir();
+    read_onedragon_configured_lang_from(&cfg_dir)
 }
 
 fn resolve_maaend_root_dir() -> PathBuf {
@@ -3791,9 +3801,21 @@ mod tests {
         assert!(hsr.summary.contains("Auto-HDR off"));
         assert!(hsr.detail.contains("Auto-HDR off"));
 
-        // ZZZ (OneDragon): 1920x1080 windowed + matches game.yml game_language
-        assert_eq!(parse_onedragon_game_lang_from_yaml("game_language: en\n"), "en");
-        assert_eq!(parse_onedragon_game_lang_from_yaml("game_language: zh\n"), "cn");
+        // ZZZ (OneDragon): 1920x1080 windowed + matches game_account.yml game_language (with legacy game.yml fallback)
+        assert_eq!(parse_onedragon_game_lang_from_yaml("game_language: en\n"), Some("en"));
+        assert_eq!(parse_onedragon_game_lang_from_yaml("game_language: zh\n"), Some("cn"));
+        assert_eq!(parse_onedragon_game_lang_from_yaml("original_hdr_value: AppStatus=4;\n"), None);
+        let od_tmp = std::env::temp_dir().join(format!("halcyon_reg_od_lang_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&od_tmp);
+        fs::create_dir_all(&od_tmp).unwrap();
+        fs::write(od_tmp.join("game.yml"), "original_hdr_value: AppStatus=4;\n").unwrap();
+        fs::write(od_tmp.join("game_account.yml"), "platform: PC\ngame_language: en\n").unwrap();
+        assert_eq!(read_onedragon_configured_lang_from(&od_tmp), "en");
+        fs::remove_file(od_tmp.join("game_account.yml")).unwrap();
+        assert_eq!(read_onedragon_configured_lang_from(&od_tmp), "cn");
+        fs::write(od_tmp.join("game.yml"), "game_language: en\n").unwrap();
+        assert_eq!(read_onedragon_configured_lang_from(&od_tmp), "en");
+        let _ = fs::remove_dir_all(&od_tmp);
         let zzz_en = build_bot_env_profile("ZenlessZoneZero", None, Some("en"), None);
         assert_eq!(zzz_en.text_language.as_deref(), Some("en"));
         let zzz_zh = build_bot_env_profile("ZenlessZoneZero", None, Some("zh"), None);

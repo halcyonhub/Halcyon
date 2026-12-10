@@ -5544,11 +5544,11 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.6.11";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.6.12";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Unattended ZZZ (OneDragon) Launch & Auto-Repair** — Fixed `run_zzz_onedragon.cmd` so `OneDragon-RuntimeLauncher.exe` / `OneDragon-Launcher.exe` runs with `-o --close-game` directly instead of opening the interactive GUI idle; existing broken wrappers are repaired automatically before each run while preserving custom source-launcher scripts.
-- **Zero-Setup HSR (`March7thAssistant`) Wrapper & Direct-Exe Args Guard** — Auto-creates `run_hsr_dailies.cmd` on fresh March7thAssistant installs/runs and upgrades `run_gacha_dailies.ps1` (v8) to inject unattended CLI flags automatically if `bot_exe` points directly at `OneDragon-RuntimeLauncher.exe`, `OneDragon-Launcher.exe`, or `m7a.exe`."#;
+- **ZZZ (OneDragon) `game_account.yml` Config Sync & Auto-Migration** — Fixed Halcyon reading/writing ZZZ's `game_path`, `game_language`, and `game_region` in `config/01/game_account.yml` (OneDragon's `GameAccountConfig`) instead of `config/01/game.yml`, fixing the `未配置游戏路径` launch failure on fresh setups and automatically migrating legacy Halcyon values while preserving existing user configs.
+- **Accurate ZZZ Language Preflight & Bot Settings Enums** — Updated Game Registry preflight and `run_gacha_dailies.ps1` (v9) to read `game_language` from `game_account.yml` first, and aligned ZZZ Bot Settings language (`en`, `cn`) and server region (`asia`, `eu`, `us`, `twhkmo`, `cn`, `cn_b`) options with OneDragon's native enums."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]

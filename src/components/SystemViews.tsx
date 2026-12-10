@@ -1840,11 +1840,11 @@ export function UpdatesView({
 
         {/* Halcyon App status card (expandable patch notes just like bot cards) */}
         {(() => {
-          const halcyonVersion = halcyonUpdate?.current_version ?? "0.6.11";
+          const halcyonVersion = halcyonUpdate?.current_version ?? "0.6.12";
           const halcyonLatest = halcyonUpdate?.latest_version ?? halcyonVersion;
           const halcyonNotes =
             halcyonUpdate?.release_notes ||
-            "### Highlights\n- **Unattended ZZZ (OneDragon) Launch & Auto-Repair** — Fixed `run_zzz_onedragon.cmd` so `OneDragon-RuntimeLauncher.exe` / `OneDragon-Launcher.exe` runs with `-o --close-game` directly instead of opening the interactive GUI idle; existing broken wrappers are repaired automatically before each run while preserving custom source-launcher scripts.\n- **Zero-Setup HSR (`March7thAssistant`) Wrapper & Direct-Exe Args Guard** — Auto-creates `run_hsr_dailies.cmd` on fresh March7thAssistant installs/runs and upgrades `run_gacha_dailies.ps1` (v8) to inject unattended CLI flags automatically if `bot_exe` points directly at `OneDragon-RuntimeLauncher.exe`, `OneDragon-Launcher.exe`, or `m7a.exe`.";
+            "### Highlights\n- **ZZZ (OneDragon) `game_account.yml` Config Sync & Auto-Migration** — Fixed Halcyon reading/writing ZZZ's `game_path`, `game_language`, and `game_region` in `config/01/game_account.yml` (OneDragon's `GameAccountConfig`) instead of `config/01/game.yml`, fixing the `未配置游戏路径` launch failure on fresh setups and automatically migrating legacy Halcyon values while preserving existing user configs.\n- **Accurate ZZZ Language Preflight & Bot Settings Enums** — Updated Game Registry preflight and `run_gacha_dailies.ps1` (v9) to read `game_language` from `game_account.yml` first, and aligned ZZZ Bot Settings language (`en`, `cn`) and server region (`asia`, `eu`, `us`, `twhkmo`, `cn`, `cn_b`) options with OneDragon's native enums.";
           const halcyonExpanded =
             "__halcyon__" in expandedCards
               ? expandedCards["__halcyon__"]

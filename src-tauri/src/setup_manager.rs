@@ -466,7 +466,7 @@ pub fn set_workspace_root_sync(new_root: String, scaffold: bool) -> Result<Paths
 }
 
 /// Current version marker embedded in `STARTER_RUNNER_SCRIPT`.
-pub const STARTER_RUNNER_VERSION: u32 = 8;
+pub const STARTER_RUNNER_VERSION: u32 = 9;
 
 /// Starter `run_gacha_dailies.ps1` template using `$PSScriptRoot` so any custom install folder
 /// (`C:\Halcyon`, `D:\Halcyon`, etc.) works out of the box with hidden bot windows.
@@ -475,7 +475,7 @@ pub const STARTER_RUNNER_SCRIPT: &str = r#"<#
 .SYNOPSIS
     Halcyon modular gacha daily automation runner.
 #>
-# HALCYON-RUNNER-VERSION: 8
+# HALCYON-RUNNER-VERSION: 9
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
@@ -1377,11 +1377,19 @@ function Resolve-HalcyonBetterGiLang([string]$BotExePath) {
 
 function Resolve-HalcyonOneDragonLang {
     try {
+        $candidates = New-Object System.Collections.Generic.List[string]
         $envRoot = Join-Path $BotsRoot "OneDragon-Env"
         if (Test-Path -LiteralPath $envRoot) {
             $dirs = Get-ChildItem -LiteralPath $envRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "ZenlessZoneZero-OneDragon*" }
-            foreach ($d in $dirs) {
-                $yml = Join-Path (Join-Path (Join-Path $d.FullName "config") "01") "game.yml"
+            foreach ($d in $dirs) { [void]$candidates.Add($d.FullName) }
+        }
+        foreach ($direct in @((Join-Path $BotsRoot "OneDragon"), $envRoot)) {
+            if (Test-Path -LiteralPath $direct) { [void]$candidates.Add($direct) }
+        }
+        foreach ($root in $candidates) {
+            $cfg01 = Join-Path (Join-Path $root "config") "01"
+            foreach ($fileName in @("game_account.yml", "game.yml")) {
+                $yml = Join-Path $cfg01 $fileName
                 if (Test-Path -LiteralPath $yml) {
                     $raw = Get-Content -LiteralPath $yml -Raw -Encoding UTF8
                     $m = [regex]::Match($raw, '(?m)^\s*game_language\s*:\s*([^\r\n#]+)')
@@ -4538,7 +4546,7 @@ mod tests {
 
     #[test]
     fn runner_script_upgrade_respects_version_and_custom_opt_out() {
-        assert_eq!(STARTER_RUNNER_VERSION, 8);
+        assert_eq!(STARTER_RUNNER_VERSION, 9);
         let legacy_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\nWrite-Host 'old'";
         assert!(should_upgrade_runner_script(legacy_starter));
         let v3_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: 3\nWrite-Host 'v3'";

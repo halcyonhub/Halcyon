@@ -705,14 +705,16 @@ const MARCH7TH_SECTIONS: SettingSectionSpec<March7thSettings>[] = [
 
 const ZZZ_LANGUAGES: SelectOption[] = [
   { value: "en", label: "English (en)" },
-  { value: "zh", label: "Chinese (zh)" },
+  { value: "cn", label: "Chinese (cn)" },
 ];
 
 const ZZZ_REGIONS: SelectOption[] = [
   { value: "asia", label: "Asia" },
-  { value: "europe", label: "Europe" },
-  { value: "america", label: "America" },
+  { value: "eu", label: "Europe (EU)" },
+  { value: "us", label: "America (US)" },
+  { value: "twhkmo", label: "TW / HK / MO" },
   { value: "cn", label: "China (CN)" },
+  { value: "cn_b", label: "China Bilibili (CN-B)" },
 ];
 
 const ONEDRAGON_SECTIONS: SettingSectionSpec<OneDragonSettings>[] = [

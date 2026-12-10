@@ -1616,6 +1616,37 @@ pub(crate) fn render_onedragon_group_apps(apps: &[OneDragonAppToggle], nl: &str)
     out
 }
 
+fn normalize_onedragon_language(raw: &str) -> String {
+    let cleaned = raw.trim().to_ascii_lowercase().replace('_', "-");
+    if cleaned.is_empty() {
+        return "en".to_string();
+    }
+    if cleaned == "en" || cleaned.starts_with("en-") || cleaned == "english" {
+        return "en".to_string();
+    }
+    if cleaned == "cn"
+        || cleaned == "zh"
+        || cleaned.starts_with("zh-")
+        || cleaned == "chinese"
+    {
+        return "cn".to_string();
+    }
+    cleaned
+}
+
+fn normalize_onedragon_region(raw: &str) -> String {
+    let cleaned = raw.trim().to_ascii_lowercase().replace('-', "_");
+    match cleaned.as_str() {
+        "" | "asia" => "asia".to_string(),
+        "us" | "america" | "na" => "us".to_string(),
+        "eu" | "europe" => "eu".to_string(),
+        "twhkmo" | "tw" | "hk" | "mo" | "sar" => "twhkmo".to_string(),
+        "cn" | "china" => "cn".to_string(),
+        "cn_b" | "cnb" | "bilibili" => "cn_b".to_string(),
+        _ => cleaned,
+    }
+}
+
 fn read_onedragon_from(
     custom_bot_exe: Option<&str>,
     bots_dir: &Path,
@@ -1630,26 +1661,36 @@ fn read_onedragon_from(
         }));
     };
     let cfg_dir = root.join("config").join("01");
-    if !cfg_dir.join("game.yml").is_file() {
+    if !cfg_dir.join("game_account.yml").is_file() {
         let _ = ensure_onedragon_runtime_config_at(&cfg_dir, detected_game_exe);
     }
 
-    let game_yml = fs::read_to_string(cfg_dir.join("game.yml")).unwrap_or_default();
+    let account_yml = fs::read_to_string(cfg_dir.join("game_account.yml")).unwrap_or_default();
+    let legacy_game_yml = fs::read_to_string(cfg_dir.join("game.yml")).unwrap_or_default();
     let charge_yml =
         fs::read_to_string(cfg_dir.join("one_dragon").join("charge_plan.yml")).unwrap_or_default();
     let group_yml =
         fs::read_to_string(cfg_dir.join("one_dragon").join("_group.yml")).unwrap_or_default();
 
-    let game_map = parse_yaml_top_level(&game_yml);
+    let account_map = parse_yaml_top_level(&account_yml);
+    let legacy_game_map = parse_yaml_top_level(&legacy_game_yml);
     let charge_map = parse_yaml_top_level(&charge_yml);
+
+    let od_str = |key: &str, default: &str| -> String {
+        let v = yaml_map_str(&account_map, key, "");
+        if !v.is_empty() {
+            return v;
+        }
+        yaml_map_str(&legacy_game_map, key, default)
+    };
 
     let (charge_category, charge_mission_type, charge_mission_name) =
         parse_onedragon_first_plan(&charge_yml);
 
     let s = OneDragonSettings {
-        game_language: yaml_map_str(&game_map, "game_language", "en"),
-        game_region: yaml_map_str(&game_map, "game_region", "asia"),
-        game_path: yaml_map_str(&game_map, "game_path", ""),
+        game_language: normalize_onedragon_language(&od_str("game_language", "en")),
+        game_region: normalize_onedragon_region(&od_str("game_region", "asia")),
+        game_path: od_str("game_path", ""),
         charge_plan_loop: yaml_map_bool(&charge_map, "loop", true),
         restore_charge: yaml_map_str(&charge_map, "restore_charge", "不使用"),
         charge_category,
@@ -1690,19 +1731,22 @@ fn save_onedragon_to(
     fs::create_dir_all(&cfg_dir)
         .map_err(|e| format!("Failed to create OneDragon config folder: {e}"))?;
 
-    // 1. game.yml
-    let game_path_file = cfg_dir.join("game.yml");
-    let game_raw = fs::read_to_string(&game_path_file).unwrap_or_default();
-    let game_updated = yaml_set_keys(
-        &game_raw,
-        &[
-            ("game_language", format_yaml_scalar(&s.game_language, false)),
-            ("game_region", format_yaml_scalar(&s.game_region, false)),
-            ("game_path", format_yaml_scalar(&s.game_path, true)),
-        ],
-    );
-    crate::http_client::atomic_write(&game_path_file, game_updated.as_bytes())
-        .map_err(|e| format!("Failed to write game.yml: {e}"))?;
+    // 1. game_account.yml (OneDragon GameAccountConfig: platform, game_language, game_region, game_path)
+    let account_file = cfg_dir.join("game_account.yml");
+    let account_raw = fs::read_to_string(&account_file).unwrap_or_default();
+    let account_map = parse_yaml_top_level(&account_raw);
+    let mut account_updates: Vec<(&str, String)> = Vec::with_capacity(4);
+    if !account_map.contains_key("platform") {
+        account_updates.push(("platform", "PC".to_string()));
+    }
+    let norm_lang = normalize_onedragon_language(&s.game_language);
+    let norm_region = normalize_onedragon_region(&s.game_region);
+    account_updates.push(("game_language", format_yaml_scalar(&norm_lang, false)));
+    account_updates.push(("game_region", format_yaml_scalar(&norm_region, false)));
+    account_updates.push(("game_path", format_yaml_scalar(&s.game_path, true)));
+    let account_updated = yaml_set_keys(&account_raw, &account_updates);
+    crate::http_client::atomic_write(&account_file, account_updated.as_bytes())
+        .map_err(|e| format!("Failed to write game_account.yml: {e}"))?;
 
     // 2. one_dragon/charge_plan.yml
     let charge_file = cfg_dir.join("one_dragon").join("charge_plan.yml");
@@ -2033,41 +2077,74 @@ pub(crate) fn ensure_march7th_runtime_config_at(
     Ok(true)
 }
 
-/// Seed a minimal valid OneDragon `config/01/game.yml` on fresh installs, or non-destructively
-/// backfill `game_path` when it is empty, missing, or points to a non-existent file while
-/// Halcyon has a valid `ZenlessZoneZero.exe`.
+/// Seed a minimal valid OneDragon `config/01/game_account.yml` (OneDragon's `GameAccountConfig`)
+/// on fresh installs, migrate legacy `game.yml` account keys from older Halcyon versions, or
+/// non-destructively backfill `game_path` when it is empty, missing, or points to a non-existent
+/// file while Halcyon has a valid `ZenlessZoneZero.exe`.
 pub(crate) fn ensure_onedragon_runtime_config_at(
     cfg_dir: &Path,
     detected_game_exe: Option<&str>,
 ) -> Result<bool, String> {
     let valid_exe = normalize_existing_file(detected_game_exe);
-    let game_yml = cfg_dir.join("game.yml");
-    if !game_yml.is_file() {
+    let account_yml = cfg_dir.join("game_account.yml");
+    let legacy_game_yml = cfg_dir.join("game.yml");
+    let legacy_raw = fs::read_to_string(&legacy_game_yml).unwrap_or_default();
+    let legacy_map = parse_yaml_top_level(&legacy_raw);
+    let legacy_exe = legacy_map
+        .get("game_path")
+        .and_then(|p| normalize_existing_file(Some(p.as_str())))
+        .map(str::to_string);
+    let fallback_exe = legacy_exe.as_deref().or(valid_exe);
+
+    if !account_yml.is_file() {
         fs::create_dir_all(cfg_dir)
             .map_err(|e| format!("Failed to create OneDragon config dir: {e}"))?;
-        let game_path_val = valid_exe
+        let lang = legacy_map
+            .get("game_language")
+            .map(|s| normalize_onedragon_language(s))
+            .unwrap_or_else(|| "en".to_string());
+        let region = legacy_map
+            .get("game_region")
+            .map(|s| normalize_onedragon_region(s))
+            .unwrap_or_else(|| "asia".to_string());
+        let game_path_val = fallback_exe
             .map(|exe| format_yaml_scalar(exe, true))
             .unwrap_or_else(|| "''".to_string());
         let seed = format!(
-            "game_language: en\ngame_region: asia\ngame_path: {game_path_val}\n"
+            "platform: PC\ngame_language: {lang}\ngame_region: {region}\ngame_path: {game_path_val}\n"
         );
-        crate::http_client::atomic_write(&game_yml, seed.as_bytes())
-            .map_err(|e| format!("Failed to write OneDragon seed game.yml: {e}"))?;
+        crate::http_client::atomic_write(&account_yml, seed.as_bytes())
+            .map_err(|e| format!("Failed to write OneDragon seed game_account.yml: {e}"))?;
         return Ok(true);
     }
-    let Some(exe) = valid_exe else {
-        return Ok(false);
-    };
-    let raw = fs::read_to_string(&game_yml)
-        .map_err(|e| format!("Failed to read OneDragon game.yml: {e}"))?;
+
+    let raw = fs::read_to_string(&account_yml)
+        .map_err(|e| format!("Failed to read OneDragon game_account.yml: {e}"))?;
     let map = parse_yaml_top_level(&raw);
     let cur = yaml_map_str(&map, "game_path", "");
     if !is_missing_or_stale_file(&cur) {
         return Ok(false);
     }
-    let updated = yaml_set_keys(&raw, &[("game_path", format_yaml_scalar(exe, true))]);
-    crate::http_client::atomic_write(&game_yml, updated.as_bytes())
-        .map_err(|e| format!("Failed to write OneDragon game.yml: {e}"))?;
+    let Some(exe) = fallback_exe else {
+        return Ok(false);
+    };
+    let mut updates: Vec<(&str, String)> = Vec::with_capacity(3);
+    if !map.contains_key("game_language") {
+        if let Some(legacy_lang) = legacy_map.get("game_language") {
+            let norm = normalize_onedragon_language(legacy_lang);
+            updates.push(("game_language", format_yaml_scalar(&norm, false)));
+        }
+    }
+    if !map.contains_key("game_region") {
+        if let Some(legacy_region) = legacy_map.get("game_region") {
+            let norm = normalize_onedragon_region(legacy_region);
+            updates.push(("game_region", format_yaml_scalar(&norm, false)));
+        }
+    }
+    updates.push(("game_path", format_yaml_scalar(exe, true)));
+    let updated = yaml_set_keys(&raw, &updates);
+    crate::http_client::atomic_write(&account_yml, updated.as_bytes())
+        .map_err(|e| format!("Failed to write OneDragon game_account.yml: {e}"))?;
     Ok(true)
 }
 
@@ -4653,23 +4730,40 @@ mod yaml_tests {
                 .unwrap()
         );
 
-        // 2. OneDragon config/01/game.yml: stale path -> backfilled, comments preserved
+        // 2. OneDragon config/01/game_account.yml: stale path -> backfilled, comments preserved
         let od_dir = dir.join("od_01");
         fs::create_dir_all(&od_dir).unwrap();
-        let od_game_yml = od_dir.join("game.yml");
+        let od_account_yml = od_dir.join("game_account.yml");
         fs::write(
-            &od_game_yml,
-            "game_language: en\ngame_path: 'Z:\\Old\\ZenlessZoneZero.exe' # zzz\n",
+            &od_account_yml,
+            "platform: PC\ngame_language: en\ngame_path: 'Z:\\Old\\ZenlessZoneZero.exe' # zzz\n",
         )
         .unwrap();
         assert!(ensure_onedragon_runtime_config_at(&od_dir, Some(&zzz_str)).unwrap());
-        let od_after = fs::read_to_string(&od_game_yml).unwrap();
+        let od_after = fs::read_to_string(&od_account_yml).unwrap();
         assert_eq!(
             parse_yaml_top_level(&od_after).get("game_path").map(String::as_str),
             Some(zzz_str.as_str())
         );
         assert!(od_after.contains("# zzz"));
         assert!(!ensure_onedragon_runtime_config_at(&od_dir, Some(&zzz_str)).unwrap());
+
+        // 2b. Legacy Halcyon config/01/game.yml (when game_account.yml is missing) migrates into game_account.yml
+        let od_legacy_dir = dir.join("od_legacy_01");
+        fs::create_dir_all(&od_legacy_dir).unwrap();
+        fs::write(
+            od_legacy_dir.join("game.yml"),
+            format!("game_language: zh\ngame_region: america\ngame_path: '{zzz_str}'\n"),
+        )
+        .unwrap();
+        assert!(ensure_onedragon_runtime_config_at(&od_legacy_dir, None).unwrap());
+        let migrated_raw = fs::read_to_string(od_legacy_dir.join("game_account.yml")).unwrap();
+        let migrated_map = parse_yaml_top_level(&migrated_raw);
+        assert_eq!(migrated_map.get("platform").map(String::as_str), Some("PC"));
+        assert_eq!(migrated_map.get("game_language").map(String::as_str), Some("cn"));
+        assert_eq!(migrated_map.get("game_region").map(String::as_str), Some("us"));
+        assert_eq!(migrated_map.get("game_path").map(String::as_str), Some(zzz_str.as_str()));
+        assert!(!ensure_onedragon_runtime_config_at(&od_legacy_dir, None).unwrap());
 
         // 3. MaaEnd: Halcyon maaend_config.json + native config/mxu-MaaEnd.json
         let maaend_cfg = dir.join("maaend_config.json");
@@ -4753,7 +4847,7 @@ mod yaml_tests {
         assert_eq!(fresh_read["settings"]["game_language"], "en");
         assert_eq!(fresh_read["settings"]["game_region"], "asia");
         assert_eq!(fresh_read["settings"]["game_path"], zzz_str);
-        assert!(od_root.join("config").join("01").join("game.yml").is_file());
+        assert!(od_root.join("config").join("01").join("game_account.yml").is_file());
 
         // 3. Custom bot_exe nested inside a custom OneDragon root (2 ancestors up, no config\01 yet)
         let custom_root = dir.join("CustomOneDragon");
@@ -4781,8 +4875,13 @@ mod yaml_tests {
         save_onedragon_to(Some(&nested_str), &bots_dir, save_payload).unwrap();
         let custom_read = read_onedragon_from(Some(&nested_str), &bots_dir, None).unwrap();
         assert_eq!(custom_read["exists"], true);
-        assert_eq!(custom_read["settings"]["game_region"], "america");
+        assert_eq!(custom_read["settings"]["game_region"], "us");
         assert_eq!(custom_read["settings"]["game_path"], zzz_str);
+        assert!(custom_root
+            .join("config")
+            .join("01")
+            .join("game_account.yml")
+            .is_file());
 
         let _ = fs::remove_dir_all(&dir);
     }
