@@ -3336,15 +3336,12 @@ fn update_bot_silent_sync(
                     control,
                 )?;
 
-                // Ensure run_zzz_onedragon.cmd exists so default bot_exe detection works cleanly
-                let cmd_wrapper = crate::setup_manager::bots_dir().join("run_zzz_onedragon.cmd");
-                if !cmd_wrapper.exists() {
-                    let dir_display = dir.to_string_lossy();
-                    let script = format!(
-                        "@echo off\r\ncd /d \"{dir_display}\"\r\nif exist \"OneDragon-RuntimeLauncher.exe\" (\r\n  start \"\" /wait \"OneDragon-RuntimeLauncher.exe\" %*\r\n) else (\r\n  start \"\" /wait \"OneDragon-Launcher.exe\" %*\r\n)\r\n"
-                    );
-                    let _ = fs::write(&cmd_wrapper, script);
-                }
+                // Ensure run_zzz_onedragon.cmd exists (and repair legacy GUI-only wrappers) so
+                // OneDragon launches in unattended one-dragon mode (-o --close-game).
+                let _ = crate::bot_config::ensure_onedragon_wrapper_at(
+                    &crate::setup_manager::bots_dir(),
+                    &dir,
+                );
 
                 Ok(res)
             }
@@ -3355,7 +3352,7 @@ fn update_bot_silent_sync(
                 if !target.exists() {
                     return Err("March7thAssistant folder not found.".to_string());
                 }
-                update_from_7z_release(
+                let res = update_from_7z_release(
                     key,
                     "March7thAssistant",
                     "moesnow/March7thAssistant",
@@ -3366,7 +3363,12 @@ fn update_bot_silent_sync(
                     mirror_ref,
                     events,
                     control,
-                )
+                )?;
+                let _ = crate::bot_config::ensure_march7th_wrapper_at(
+                    &crate::setup_manager::bots_dir(),
+                    &target,
+                );
+                Ok(res)
             }
             "GenshinImpact" => {
                 let target = crate::setup_manager::bots_dir()
@@ -5542,11 +5544,11 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.6.10";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.6.11";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Cross-Platform CI & Verification Reliability** — Fixed Windows CRLF line-ending checks in `ts_bindings` tests and Linux Kani compilation visibility for `save_full_game_settings_sync`.
-- **CI Failure Webhook Alerts** — Added OpenBot failure webhook notifications to the GitHub Actions CI workflow for faster visibility into build or verification regressions."#;
+- **Unattended ZZZ (OneDragon) Launch & Auto-Repair** — Fixed `run_zzz_onedragon.cmd` so `OneDragon-RuntimeLauncher.exe` / `OneDragon-Launcher.exe` runs with `-o --close-game` directly instead of opening the interactive GUI idle; existing broken wrappers are repaired automatically before each run while preserving custom source-launcher scripts.
+- **Zero-Setup HSR (`March7thAssistant`) Wrapper & Direct-Exe Args Guard** — Auto-creates `run_hsr_dailies.cmd` on fresh March7thAssistant installs/runs and upgrades `run_gacha_dailies.ps1` (v8) to inject unattended CLI flags automatically if `bot_exe` points directly at `OneDragon-RuntimeLauncher.exe`, `OneDragon-Launcher.exe`, or `m7a.exe`."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]

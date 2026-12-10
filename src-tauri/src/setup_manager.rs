@@ -466,7 +466,7 @@ pub fn set_workspace_root_sync(new_root: String, scaffold: bool) -> Result<Paths
 }
 
 /// Current version marker embedded in `STARTER_RUNNER_SCRIPT`.
-pub const STARTER_RUNNER_VERSION: u32 = 7;
+pub const STARTER_RUNNER_VERSION: u32 = 8;
 
 /// Starter `run_gacha_dailies.ps1` template using `$PSScriptRoot` so any custom install folder
 /// (`C:\Halcyon`, `D:\Halcyon`, etc.) works out of the box with hidden bot windows.
@@ -475,7 +475,7 @@ pub const STARTER_RUNNER_SCRIPT: &str = r#"<#
 .SYNOPSIS
     Halcyon modular gacha daily automation runner.
 #>
-# HALCYON-RUNNER-VERSION: 7
+# HALCYON-RUNNER-VERSION: 8
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
@@ -710,7 +710,7 @@ $Games = [ordered]@{
         BotArgs        = @()
         TimeoutMinutes = 25
         PostWaitSec    = 5
-        CleanupProcs   = @("ZenlessZoneZero", "OneDragon-RuntimeLauncher")
+        CleanupProcs   = @("ZenlessZoneZero", "OneDragon-RuntimeLauncher", "OneDragon-Launcher")
     }
     Arknights = @{
         Enabled        = $false
@@ -753,7 +753,7 @@ $Games = [ordered]@{
 $GlobalCleanupProcs = @(
     "GenshinImpact", "StarRail", "ZenlessZoneZero", "Arknights", "Endfield",
     "MaaEnd", "MaaFgo", "mxu", "nikke", "nikke_launcher", "nkas",
-    "MAA", "BetterGI", "March7th Assistant", "m7a", "OneDragon-RuntimeLauncher",
+    "MAA", "BetterGI", "March7th Assistant", "m7a", "OneDragon-RuntimeLauncher", "OneDragon-Launcher",
     "HD-Player", "MuMuPlayer", "MuMuNxMain", "MuMuNxDevice", "dnplayer"
 )
 $ProtectedProcs = @("Halcyon", "pwsh", "powershell", "WindowsTerminal", "conhost")
@@ -2050,8 +2050,27 @@ foreach ($key in $targets) {
                 $env:MARCH7TH_NON_INTERACTIVE = "1"
             }
 
+            $effectiveArgs = @($cfg.BotArgs)
+            $exeLeaf = (Split-Path -Leaf $exeToRun).ToLowerInvariant()
+            if ($key -eq "ZenlessZoneZero" -and $effectiveArgs.Count -eq 0) {
+                if ($exeLeaf -eq "onedragon-runtimelauncher.exe" -or $exeLeaf -eq "onedragon-launcher.exe") {
+                    $effectiveArgs = @("-o", "--close-game")
+                } elseif ($exeLeaf -eq "run_zzz_onedragon.cmd") {
+                    try {
+                        $cmdText = Get-Content -LiteralPath $exeToRun -Raw -ErrorAction Stop
+                        if ($cmdText -match '(?i)OneDragon-(Runtime)?Launcher\.exe' -and $cmdText -notmatch '(?i)(^|\s)(-o|--onedragon)(\s|$)') {
+                            $effectiveArgs = @("-o", "--close-game")
+                        }
+                    } catch {}
+                }
+            } elseif ($key -eq "StarRail" -and $effectiveArgs.Count -eq 0) {
+                if ($exeLeaf -eq "m7a.exe") {
+                    $effectiveArgs = @("daily", "--after-finish", "None")
+                }
+            }
+
             $startParams = @{ FilePath = $exeToRun; WorkingDirectory = (Split-Path -Parent $exeToRun); PassThru = $true }
-            if ($cfg.BotArgs -and $cfg.BotArgs.Count -gt 0) { $startParams.ArgumentList = $cfg.BotArgs }
+            if ($effectiveArgs.Count -gt 0) { $startParams.ArgumentList = $effectiveArgs }
             if ($ShouldHideBotWindows) { $startParams.WindowStyle = 'Hidden' }
             $proc = Start-Process @startParams
             $timeoutMs = [int]($cfg.TimeoutMinutes * 60 * 1000)
@@ -4519,7 +4538,7 @@ mod tests {
 
     #[test]
     fn runner_script_upgrade_respects_version_and_custom_opt_out() {
-        assert_eq!(STARTER_RUNNER_VERSION, 7);
+        assert_eq!(STARTER_RUNNER_VERSION, 8);
         let legacy_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\nWrite-Host 'old'";
         assert!(should_upgrade_runner_script(legacy_starter));
         let v3_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: 3\nWrite-Host 'v3'";
@@ -4530,6 +4549,8 @@ mod tests {
         assert!(should_upgrade_runner_script(v5_starter));
         let v6_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: 6\nWrite-Host 'v6'";
         assert!(should_upgrade_runner_script(v6_starter));
+        let v7_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: 7\nWrite-Host 'v7'";
+        assert!(should_upgrade_runner_script(v7_starter));
         assert!(!should_upgrade_runner_script(STARTER_RUNNER_SCRIPT));
 
         let custom_opt_out = format!("# HALCYON-CUSTOM\n{legacy_starter}");

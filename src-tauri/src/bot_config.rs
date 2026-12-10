@@ -2071,6 +2071,61 @@ pub(crate) fn ensure_onedragon_runtime_config_at(
     Ok(true)
 }
 
+/// Ensure `bots/run_zzz_onedragon.cmd` exists and launches OneDragon in unattended one-dragon
+/// mode (`-o --close-game`) rather than opening the interactive GUI.
+/// Repairs previously auto-generated Halcyon wrappers that invoked `OneDragon-RuntimeLauncher.exe`
+/// or `OneDragon-Launcher.exe` without `-o` / `--onedragon`, while preserving custom wrappers
+/// (e.g. direct `zzz_application_launcher.py -c` scripts or wrappers already passing `-o`).
+pub(crate) fn ensure_onedragon_wrapper_at(bots_dir: &Path, od_dir: &Path) -> Result<bool, String> {
+    if !is_onedragon_exe_root(od_dir) {
+        return Ok(false);
+    }
+    let wrapper = bots_dir.join("run_zzz_onedragon.cmd");
+    if wrapper.is_file() {
+        let existing = fs::read_to_string(&wrapper).unwrap_or_default();
+        let lower = existing.to_ascii_lowercase();
+        let invokes_exe_launcher = lower.contains("onedragon-runtimelauncher.exe")
+            || lower.contains("onedragon-launcher.exe");
+        let has_onedragon_flag = existing
+            .split_whitespace()
+            .any(|tok| tok.eq_ignore_ascii_case("-o") || tok.eq_ignore_ascii_case("--onedragon"));
+        if !invokes_exe_launcher || has_onedragon_flag {
+            return Ok(false);
+        }
+    }
+    fs::create_dir_all(bots_dir)
+        .map_err(|e| format!("Failed to create bots directory: {e}"))?;
+    let dir_display = od_dir.to_string_lossy();
+    let script = format!(
+        "@echo off\r\ncd /d \"{dir_display}\" || exit /b 2\r\nif exist \"OneDragon-RuntimeLauncher.exe\" (\r\n  \"OneDragon-RuntimeLauncher.exe\" -o --close-game %*\r\n  exit /b %ERRORLEVEL%\r\n)\r\nif exist \"OneDragon-Launcher.exe\" (\r\n  \"OneDragon-Launcher.exe\" -o --close-game %*\r\n  exit /b %ERRORLEVEL%\r\n)\r\nexit /b 2\r\n"
+    );
+    crate::http_client::atomic_write(&wrapper, script.as_bytes())
+        .map_err(|e| format!("Failed to write run_zzz_onedragon.cmd: {e}"))?;
+    Ok(true)
+}
+
+/// Ensure `bots/run_hsr_dailies.cmd` exists on fresh March7thAssistant installs so Halcyon runs
+/// unattended `m7a.exe power` + `m7a.exe daily` instead of opening the interactive GUI.
+/// Never overwrites an existing wrapper.
+pub(crate) fn ensure_march7th_wrapper_at(bots_dir: &Path, m7a_dir: &Path) -> Result<bool, String> {
+    if !m7a_dir.join("m7a.exe").is_file() && !m7a_dir.join("March7th Assistant.exe").is_file() {
+        return Ok(false);
+    }
+    let wrapper = bots_dir.join("run_hsr_dailies.cmd");
+    if wrapper.is_file() {
+        return Ok(false);
+    }
+    fs::create_dir_all(bots_dir)
+        .map_err(|e| format!("Failed to create bots directory: {e}"))?;
+    let dir_display = m7a_dir.to_string_lossy();
+    let script = format!(
+        "@echo off\r\ncd /d \"{dir_display}\" || exit /b 2\r\nif exist \"m7a.exe\" (\r\n  \"m7a.exe\" power --after-finish None\r\n  if errorlevel 1 exit /b %ERRORLEVEL%\r\n  \"m7a.exe\" daily --after-finish None\r\n  exit /b %ERRORLEVEL%\r\n)\r\n\"March7th Assistant.exe\" %*\r\nexit /b %ERRORLEVEL%\r\n"
+    );
+    crate::http_client::atomic_write(&wrapper, script.as_bytes())
+        .map_err(|e| format!("Failed to write run_hsr_dailies.cmd: {e}"))?;
+    Ok(true)
+}
+
 fn backfill_existing_json_exe_keys(obj: &mut serde_json::Map<String, Value>, exe: &str) -> bool {
     const EXE_KEYS: &[&str] = &["game_path", "GamePath", "client_path", "exe_path"];
     let mut dirty = false;
@@ -2324,16 +2379,27 @@ pub fn ensure_bot_runtime_config_ready(game: &str) -> Result<bool, String> {
             let Some(root) = resolve_march7th_root_dir() else {
                 return Ok(false);
             };
-            ensure_march7th_runtime_config_at(&root.join("config.yaml"), detected_exe.as_deref())
+            let cfg_changed = ensure_march7th_runtime_config_at(
+                &root.join("config.yaml"),
+                detected_exe.as_deref(),
+            )?;
+            let wrapper_changed =
+                ensure_march7th_wrapper_at(&crate::setup_manager::bots_dir(), &root)
+                    .unwrap_or(false);
+            Ok(cfg_changed || wrapper_changed)
         }
         "ZenlessZoneZero" => {
             let Some(root) = resolve_onedragon_root_dir() else {
                 return Ok(false);
             };
-            ensure_onedragon_runtime_config_at(
+            let cfg_changed = ensure_onedragon_runtime_config_at(
                 &root.join("config").join("01"),
                 detected_exe.as_deref(),
-            )
+            )?;
+            let wrapper_changed =
+                ensure_onedragon_wrapper_at(&crate::setup_manager::bots_dir(), &root)
+                    .unwrap_or(false);
+            Ok(cfg_changed || wrapper_changed)
         }
         "Endfield" => {
             let root = resolve_maaend_root_opt();
@@ -4831,6 +4897,70 @@ mod yaml_tests {
         assert_eq!(fgo_res["exists"], true);
         assert!(maafgo_cfg.is_file());
         assert!(maafgo_root.join("config").join("mxu-MaaFgo.json").is_file());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn onedragon_wrapper_seeds_repairs_legacy_gui_and_preserves_custom_scripts() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_onedragon_wrapper_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let bots_dir = dir.join("bots");
+        let od_root = bots_dir.join("OneDragon-Env").join("ZenlessZoneZero-OneDragon");
+        fs::create_dir_all(&od_root).unwrap();
+        fs::write(od_root.join("OneDragon-RuntimeLauncher.exe"), b"stub").unwrap();
+        let wrapper = bots_dir.join("run_zzz_onedragon.cmd");
+
+        // 1. Fresh install creates wrapper passing -o --close-game
+        assert!(ensure_onedragon_wrapper_at(&bots_dir, &od_root).unwrap());
+        let created = fs::read_to_string(&wrapper).unwrap();
+        assert!(created.contains("\"OneDragon-RuntimeLauncher.exe\" -o --close-game %*"));
+        assert!(!created.contains("start \"\" /wait"));
+
+        // 2. Idempotent once fixed
+        assert!(!ensure_onedragon_wrapper_at(&bots_dir, &od_root).unwrap());
+
+        // 3. Repairs broken legacy v0.6.x wrapper that opened GUI without -o
+        let legacy = "@echo off\r\ncd /d \"C:\\Halcyon\\bots\\OneDragon-Env\\ZenlessZoneZero-OneDragon\"\r\nif exist \"OneDragon-RuntimeLauncher.exe\" (\r\n  start \"\" /wait \"OneDragon-RuntimeLauncher.exe\" %*\r\n) else (\r\n  start \"\" /wait \"OneDragon-Launcher.exe\" %*\r\n)\r\n";
+        fs::write(&wrapper, legacy).unwrap();
+        assert!(ensure_onedragon_wrapper_at(&bots_dir, &od_root).unwrap());
+        let repaired = fs::read_to_string(&wrapper).unwrap();
+        assert!(repaired.contains("\"OneDragon-RuntimeLauncher.exe\" -o --close-game %*"));
+
+        // 4. Preserves custom python source launcher wrapper untouched
+        let custom = "@echo off\r\n\"%OD%\\.venv\\Scripts\\python.exe\" \"%OD%\\src\\zzz_od\\application\\zzz_application_launcher.py\" -c\r\n";
+        fs::write(&wrapper, custom).unwrap();
+        assert!(!ensure_onedragon_wrapper_at(&bots_dir, &od_root).unwrap());
+        assert_eq!(fs::read_to_string(&wrapper).unwrap(), custom);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn march7th_wrapper_seeds_once_and_preserves_existing() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_march7th_wrapper_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let bots_dir = dir.join("bots");
+        let m7a_root = bots_dir.join("March7thAssistant").join("March7thAssistant_full");
+        fs::create_dir_all(&m7a_root).unwrap();
+        fs::write(m7a_root.join("m7a.exe"), b"stub").unwrap();
+        let wrapper = bots_dir.join("run_hsr_dailies.cmd");
+
+        assert!(ensure_march7th_wrapper_at(&bots_dir, &m7a_root).unwrap());
+        let created = fs::read_to_string(&wrapper).unwrap();
+        assert!(created.contains("\"m7a.exe\" power --after-finish None"));
+        assert!(created.contains("\"m7a.exe\" daily --after-finish None"));
+
+        let custom = "@echo off\r\necho custom\r\n";
+        fs::write(&wrapper, custom).unwrap();
+        assert!(!ensure_march7th_wrapper_at(&bots_dir, &m7a_root).unwrap());
+        assert_eq!(fs::read_to_string(&wrapper).unwrap(), custom);
 
         let _ = fs::remove_dir_all(&dir);
     }

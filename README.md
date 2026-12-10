@@ -5,7 +5,7 @@
 
   <p>
     <a href="https://github.com/halcyonhub/Halcyon/releases/latest">
-      <img src="https://img.shields.io/badge/release-v0.6.10-d7d0c5?style=flat-square&labelColor=1e1c22" alt="Release v0.6.10" />
+      <img src="https://img.shields.io/badge/release-v0.6.11-d7d0c5?style=flat-square&labelColor=1e1c22" alt="Release v0.6.11" />
     </a>
     <img src="https://img.shields.io/badge/Windows%2010%2F11-x64-7E97B8?style=flat-square&labelColor=1e1c22" alt="Windows 10/11 x64" />
     <a href="./docs/PERFORMANCE.md">
@@ -27,12 +27,12 @@
 ## Quick start
 
 <p align="center">
-  <a href="https://github.com/halcyonhub/Halcyon/releases/latest/download/Halcyon_0.6.10_x64-setup.exe">
-    <img src="./.github/assets/btn-download-exe.svg" alt="Download Setup (.exe) v0.6.10 for Windows x64 (16.2 MB)" />
+  <a href="https://github.com/halcyonhub/Halcyon/releases/latest/download/Halcyon_0.6.11_x64-setup.exe">
+    <img src="./.github/assets/btn-download-exe.svg" alt="Download Setup (.exe) v0.6.11 for Windows x64 (16.2 MB)" />
   </a>
   &nbsp;
-  <a href="https://github.com/halcyonhub/Halcyon/releases/latest/download/Halcyon_0.6.10_x64_en-US.msi">
-    <img src="./.github/assets/btn-download-msi.svg" alt="MSI Installer (.msi) v0.6.10 for Windows x64 (8.1 MB)" />
+  <a href="https://github.com/halcyonhub/Halcyon/releases/latest/download/Halcyon_0.6.11_x64_en-US.msi">
+    <img src="./.github/assets/btn-download-msi.svg" alt="MSI Installer (.msi) v0.6.11 for Windows x64 (8.1 MB)" />
   </a>
   &nbsp;
   <a href="https://halcyonhub.github.io/">
@@ -159,7 +159,7 @@ View cohesive in-app dossiers across all nine games without hopping between HoYo
 
 Compiled natively with **Tauri v2 + Rust** (`lto = true`, `strip = true`, `opt-level = 3`) and **React 19 + Vite 8.3.8 (Rolldown)** using Windows' built-in Edge WebView2 instead of bundling Chromium:
 
-| Metric | Halcyon (`v0.6.10`) | Typical Electron hubs |
+| Metric | Halcyon (`v0.6.11`) | Typical Electron hubs |
 | :--- | :--- | :--- |
 | **Installer &amp; binary** | **16.2 MB** (`16.19 MiB`) standalone setup `.exe` (`halcyon.exe`), **8.1 MB** MSI (`8.10 MiB`) | 180–350 MB installed |
 | **Background &amp; active memory** | **`10.7 MiB`** working set (`2.0 MiB` private) headless Rust mode · **`~78 MiB`** active desktop host · **`0 MB`** when closed | 150–350+ MB in tray |

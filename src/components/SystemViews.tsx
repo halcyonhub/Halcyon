@@ -1840,11 +1840,11 @@ export function UpdatesView({
 
         {/* Halcyon App status card (expandable patch notes just like bot cards) */}
         {(() => {
-          const halcyonVersion = halcyonUpdate?.current_version ?? "0.6.10";
+          const halcyonVersion = halcyonUpdate?.current_version ?? "0.6.11";
           const halcyonLatest = halcyonUpdate?.latest_version ?? halcyonVersion;
           const halcyonNotes =
             halcyonUpdate?.release_notes ||
-            "### Highlights\n- **Cross-Platform CI & Verification Reliability** — Fixed Windows CRLF line-ending checks in `ts_bindings` tests and Linux Kani compilation visibility for `save_full_game_settings_sync`.\n- **CI Failure Webhook Alerts** — Added OpenBot failure webhook notifications to the GitHub Actions CI workflow for faster visibility into build or verification regressions.";
+            "### Highlights\n- **Unattended ZZZ (OneDragon) Launch & Auto-Repair** — Fixed `run_zzz_onedragon.cmd` so `OneDragon-RuntimeLauncher.exe` / `OneDragon-Launcher.exe` runs with `-o --close-game` directly instead of opening the interactive GUI idle; existing broken wrappers are repaired automatically before each run while preserving custom source-launcher scripts.\n- **Zero-Setup HSR (`March7thAssistant`) Wrapper & Direct-Exe Args Guard** — Auto-creates `run_hsr_dailies.cmd` on fresh March7thAssistant installs/runs and upgrades `run_gacha_dailies.ps1` (v8) to inject unattended CLI flags automatically if `bot_exe` points directly at `OneDragon-RuntimeLauncher.exe`, `OneDragon-Launcher.exe`, or `m7a.exe`.";
           const halcyonExpanded =
             "__halcyon__" in expandedCards
               ? expandedCards["__halcyon__"]
