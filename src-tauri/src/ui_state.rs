@@ -1684,9 +1684,12 @@ mod ts_bindings_codegen {
             )
         });
 
+        let on_disk_normalized = on_disk.replace("\r\n", "\n");
+        let rendered_normalized = rendered.replace("\r\n", "\n");
+
         assert_eq!(
-            on_disk,
-            rendered,
+            on_disk_normalized,
+            rendered_normalized,
             "src/lib/generated/ipc_types.ts has drifted from the Rust IPC DTOs.\nRegenerate with: HALCYON_UPDATE_TS_BINDINGS=1 cargo test --manifest-path src-tauri/Cargo.toml --lib ts_bindings"
         );
     }
